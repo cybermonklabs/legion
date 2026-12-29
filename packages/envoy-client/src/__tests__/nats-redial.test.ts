@@ -128,6 +128,22 @@ describe("brokerRedialDelays", () => {
     expect(gaps(plannedDials(() => 1 - 1e-12, 6))).toEqual([4_000, 8_000, 16_000, 20_000, 20_000]);
   });
 
+  test("a refusal for another list in the middle of a longer wait ends that wait 4 s after the last dial", () => {
+    const clock = handled(() => 1 - 1e-12);
+    for (const at of [0, 4_000, 12_000]) expect(clock.ask(at)).toBe(0);
+    clock.hold(2);
+    expect(clock.ask(15_000)).toBe(0);
+    clock.hold(undefined);
+    clock.anotherList("projects");
+    expect(clock.ask(15_030)).toBe(1_030);
+    expect(clock.ask(16_030)).toBe(2_030);
+    expect(clock.ask(18_900)).toBe(4_000);
+    for (const at of [19_000, 23_000, 27_000]) expect(clock.ask(at), `at ${at}`).toBe(0);
+    clock.anotherList(undefined);
+    expect(clock.ask(31_000)).toBe(0);
+    expect(clock.ask(35_000)).toBeGreaterThan(0);
+  });
+
   test("while the token is of another list each wait is 4 s at most, and the next refusal for another cause waits longer again", () => {
     const highest = () => 1 - 1e-12;
     const clock = handled(highest);

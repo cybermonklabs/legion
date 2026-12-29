@@ -87,7 +87,7 @@ func (s Store) storedPath(ctx context.Context, q queryer, session, lock string) 
 
 func (s Store) changeColumns() string {
 	return `c.place, c.link, c.transfer, c.from_path, c.to_path, c.at, c.from_path_ends, clock_timestamp() >= c.from_path_ends or ` +
-		ends.Store{Schema: s.Schema}.IsFinished("c.cut_number")
+		ends.Store{Schema: s.Schema}.PathIsCut("c.session", "c.cut_number")
 }
 
 func scanChange(row pgx.Row, before ...any) (RecordedChange, error) {

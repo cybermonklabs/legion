@@ -194,9 +194,6 @@ func servicesOfEachKind(t *testing.T) ([]config.NATSService, map[string]identity
 			entry.Account, pod = identity.Account{Kind: google.Kind, Address: measureAccount}, ""
 			records = [][2]string{{"service", measureAccount}}
 		}
-		if kind == config.NATSConnectionCut {
-			records = records[:1]
-		}
 		entries = append(entries, entry)
 		callers[raw] = identity.Caller{Account: entry.Account, Pod: pod, IssuedAt: now, Expiry: now.Add(time.Hour)}
 		rights = append(rights, labelledRight{"the service " + string(kind), connectingAs(entry.User(), raw), records})

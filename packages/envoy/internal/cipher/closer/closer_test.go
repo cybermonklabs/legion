@@ -146,8 +146,9 @@ func TestALookCutsWhatARowNamesAndNothingElse(t *testing.T) {
 	require.Error(t, seen.of(t, "n1", gone).Err, "the server ended a connection that it does not have")
 
 	d.change(nil)
-	report = lookOver(t, c, Row{Number: 7, Label: endedPath, Age: settle - time.Millisecond}, Row{Number: 9, Label: endedPath, Age: settle})
-	require.Equal(t, []State{Waiting, Finished}, report.States)
+	const longestSignIn = 4 * time.Second
+	report = lookOver(t, c, Row{Number: 6, Label: endedPath, Age: longestSignIn}, Row{Number: 7, Label: endedPath, Age: settle - time.Millisecond}, Row{Number: 9, Label: endedPath, Age: settle})
+	require.Equal(t, []State{Waiting, Waiting, Finished}, report.States)
 	for name, each := range map[string]*client{"younger than its row": younger, "named by its client alone": stranger, "a static user": static} {
 		require.False(t, each.IsClosed(), "a connection was cut that is %s", name)
 	}

@@ -6,11 +6,11 @@
 # must fail: TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds/a-changed-path/websocket
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -342,11 +342,8 @@
+@@ -371,11 +371,8 @@
  	case err != nil:
  		return nil, fmt.Errorf("sessionpath: read the path that ends: %w", err)
  	}
--	number, err := ends.Store{Schema: s.Schema}.Write(ctx, tx, "path", link, "path_changed")
+-	number, err := ends.Store{Schema: s.Schema}.WritePath(ctx, tx, session, link)
 -	if err != nil {
 -		return nil, err
 -	}

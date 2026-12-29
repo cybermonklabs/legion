@@ -385,11 +385,13 @@ without `NATS_SERVICE_TOKEN_FILE`, the file with its pod's own token for the aud
 `BROKER_NATS_K8S_AUDIENCE`, by which it signs in there. The start then logs
 `NATS connection cut state=on`. Without both settings it logs `NATS connection cut state=off`, a
 connection whose right has ended stays until its login ends, and the operator can end no pod and no
-account.
+account. Do not take the settings away again once a pod has ended: a broker without them does not ask
+for ended pods and lets it in.
 
 With both, each broker looks every 2 seconds for rights that have ended and has the hub's servers end
-their connections, within 10 seconds of the end. A right ends when a session's mail path changes, or
-when the operator ends a pod or an account (below). The cut is in force once every broker process of the
+their connections, within 10 seconds of the end. Such an end is a change of a session's mail path, a
+new link of it, or the operator's end of a pod or an account (below). A token, a credential or a sign-in
+that ends leaves its connections until their logins end. The cut is in force once every broker process of the
 stack runs with both settings. An end that was stored before that is not lost: the first look finds it.
 
 - **A server that gives no answer** keeps each end open, however long that is, since nobody knows which
@@ -435,7 +437,8 @@ The answer has the time from which the end counts (`ended_at`) and the number th
 `ends` (`cut`). The hub refuses such a token as `service_ended` in `broker_nats_callout_decisions_total`.
 A Kubernetes account is refused with `kubernetes_account`: its good pods would stay out with the bad one
 until each has a new token, which takes most of an hour, so end the one pod. While the ends cannot be
-read, every service is refused as `login_database_unread`, but not the operator. To let an ended pod in
+read, every service is refused as `login_database_unread`, but not the operator and not the broker's own
+login that cuts connections. To let an ended pod in
 again there is no request: delete the pod, and the one that replaces it has another uid.
 
 **What stays, and what a restore must keep.** The ends of pods and accounts stay for ever, in the
@@ -4820,7 +4823,7 @@ the broker.
   connections. A right has ended, and 10 seconds later its connections may still receive messages.
   Take the largest increase across pods over a few minutes and alert on any, since each pod counts the
   same end. `server_silent` says that a server of the hub is down, stands still or is not in the hub any
-  more, `server_unnamed` that `BROKER_NATS_SERVER_NAMES` lacks one, `connection_stays` that a server
+  more, or that the NATS writer hold is held, during which the broker cuts nothing, `server_unnamed` that `BROKER_NATS_SERVER_NAMES` lacks one, `connection_stays` that a server
   does not end a connection when it is asked to, and `kind_unknown` that an older release runs beside a
   newer one or after it: only the newer one can carry out such an end, so go forward to it. The WARN line `broker: the NATS connections of ended
   rights are not known to be gone 8 seconds after the find` names the servers. This alert is a page.

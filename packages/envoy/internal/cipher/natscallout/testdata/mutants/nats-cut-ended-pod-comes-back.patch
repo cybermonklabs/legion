@@ -1,7 +1,7 @@
 # nats-cut-ended-pod-comes-back: no sign-in of a service asks whether its pod or its account has ended.
 # package: ./internal/cipher/natscallout/
-# must fail: TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperator/an_ended_pod
-# must fail: TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperator/an_ended_account
+# must fail: TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut/an_ended_pod
+# must fail: TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut/an_ended_account
 # package: ./cmd/cipherd/
 # must fail: TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds/an-ended-pod/tcp
 # must fail: TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds/an-ended-pod/websocket

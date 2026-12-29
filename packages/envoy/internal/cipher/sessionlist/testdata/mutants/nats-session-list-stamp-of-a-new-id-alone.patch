@@ -5,11 +5,13 @@
 # must fail: TestAnotherListConsumesOnlyAnUnchangedFinishedLook/such-a-login-at-an-older-release
 --- a/packages/envoy/internal/cipher/logindb/migrations/0005_session_list_looks.up.sql
 +++ b/packages/envoy/internal/cipher/logindb/migrations/0005_session_list_looks.up.sql
-@@ -11,7 +11,7 @@
+@@ -11,8 +11,8 @@
+ end
  $$;
  
- create trigger session_lists_stamp before update on session_lists
+-create trigger session_lists_stamp before insert or update on session_lists
 -	for each row execute function session_lists_stamp();
++create trigger session_lists_stamp before update on session_lists
 +	for each row when (new.id is distinct from old.id) execute function session_lists_stamp();
  
  -- One look for the connections of a session whose program asks for another list (sessionlist.Look). stamp is
