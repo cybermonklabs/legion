@@ -25,7 +25,7 @@ const makeDirectory = temporaryDirectories("carry-rules-omp");
 const LEDGER = "envoy-stale-asks-prompted";
 const FILLER = "carry-rules-filler";
 const WITNESS = "carry-rules-witness";
-const ADVISOR_GATE = ["advisor-gate", "advisor-gate-record"];
+const UNCARRIED_KINDS = ["advisor-gate", "advisor-gate-record", "envoy-host-record"];
 const OTHER_SESSION = "another-session";
 const TODO_LIST = [{ name: "Plan", tasks: [{ content: "Seed the ledgers", status: "completed" }] }];
 const COMPACTION = [
@@ -57,9 +57,10 @@ export default function carryRulesSeeder(pi) {
     pi.appendEntry(${JSON.stringify(LEDGER)}, { session_id: session, prompted: "no ledger" });
     pi.appendEntry("user_todo_edit", { phases: ${JSON.stringify(TODO_LIST)} });
   });
-  seed("seed_advisor_gate", () => {
+  seed("seed_uncarried_kinds", () => {
     pi.appendEntry("advisor-gate", { toolCallId: "call-1", tool: "dispatch", decision: "allow" });
     pi.appendEntry("advisor-gate-record", { toolCallId: "call-1", tool: "dispatch", recordError: "unavailable" });
+    pi.appendEntry("envoy-host-record", { records: [] });
     pi.appendEntry(${JSON.stringify(WITNESS)}, { toolCallId: "call-1" });
   });
   pi.on("agent_start", (_event, context) => {
@@ -223,18 +224,18 @@ test.skipIf(skipped)(
 );
 
 test.skipIf(skipped)(
-  "a compaction's record carries no copy of the legacy advisor-gate entries",
+  "a compaction's record carries no copy of a host record or of the legacy advisor-gate entries",
   async () => {
-    const { entries, record, cut } = await compactedSession({ 1: "seed_advisor_gate" }, 2);
+    const { entries, record, cut } = await compactedSession({ 1: "seed_uncarried_kinds" }, 2);
     const seeded = entries.filter(
       (entry) =>
-        entry.type === "custom" && [...ADVISOR_GATE, WITNESS].includes(String(entry.customType))
+        entry.type === "custom" && [...UNCARRIED_KINDS, WITNESS].includes(String(entry.customType))
     );
-    expect(seeded.map(({ customType }) => customType)).toEqual([...ADVISOR_GATE, WITNESS]);
+    expect(seeded.map(({ customType }) => customType)).toEqual([...UNCARRIED_KINDS, WITNESS]);
     for (const entry of seeded) expect(entries.indexOf(entry)).toBeLessThan(cut);
     const carried = record.carried.map(({ entry }) => entry.customType);
     expect(carried).toContain(WITNESS);
 
-    expect(carried.filter((kind) => ADVISOR_GATE.includes(String(kind)))).toEqual([]);
+    expect(carried.filter((kind) => UNCARRIED_KINDS.includes(String(kind)))).toEqual([]);
   }
 );

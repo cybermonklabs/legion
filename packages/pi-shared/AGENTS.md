@@ -19,6 +19,6 @@
   Declare a `SessionReducer` for what the reader needs in the plugin's `src/session-reducers.ts`, and read it with `readReducer()`.
   Do not wrap a raw read in `readHistory()` on a path that every resume takes: it loads the whole transcript each time.
   `packages/pi-envoy/extensions/older-entries.test.ts` drives every hook of both plugins on such a session and names the line that reads; drive each new hook there too.
-  A read that has to stay for now goes into its `EXCEPTIONS`, with what ends it.
+  A read that has to stay for now goes into its `EXCEPTIONS`, with the function that reads and what ends it.
 
 - When bumping `ENVOY_PLUGIN_INTERFACE_VERSION`, update the expected version in `packages/daemon/internal/daemon/promptreferences_omp_test.go` in the same commit.

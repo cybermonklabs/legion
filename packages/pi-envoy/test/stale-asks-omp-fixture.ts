@@ -282,10 +282,11 @@ async function staleSession(
   const extensions = [envoy];
   if (options.sessionReducerReads !== undefined) {
     const reads = options.sessionReducerReads === "absent" ? undefined : 1;
-    const file = path.join(root, "envoy-reads.ts");
+    const file = path.join(extensionDir, `.envoy-reads-${process.pid}-${Date.now()}.ts`);
+    cleanup.push(() => rm(file, { force: true }));
     await writeFile(
       file,
-      `import envoy from ${JSON.stringify(envoy)};
+      `import envoy from "./envoy.ts";
 export default (pi) =>
   envoy(
     new Proxy(pi, {

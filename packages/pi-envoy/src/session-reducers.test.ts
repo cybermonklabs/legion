@@ -20,6 +20,16 @@ import { mayHaveDropped, withDropped } from "@legion/pi-shared/dropped-keys";
 import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import type { HostEntry, HostModel, SessionReducer } from "@legion/pi-shared/pi-types";
 import {
+  AT,
+  answer,
+  BINDING,
+  effect,
+  person,
+  record,
+  saved,
+  shown,
+} from "@legion/pi-shared/test/host-records";
+import {
   fullAnswer,
   generatedHistory,
   resumedAcross,
@@ -1905,6 +1915,236 @@ const encodedSize = (state: unknown) =>
   Buffer.from(Bun.zstdCompressSync(Buffer.from(JSON.stringify(state)))).toString("base64").length;
 
 const CARD_READS_BOUND = 24 * 1024;
+
+describe("what host records tell of a person's message, in a session opened from its newest compaction", () => {
+  const handled = handledAttemptsReducer(fence);
+  const PARENT = { sessionId: "parent-session", journalId: "parent-journal" };
+  const note = (content: string) => ({
+    type: "message",
+    message: { role: "assistant", content },
+  });
+  const tagged = (tag: string) => ({
+    type: "message",
+    message: { role: "user", tag, content: "Do this." },
+  });
+  const accepted = (id: string, binding = BINDING) =>
+    record(
+      `accepted-${binding.sessionId}-${id}`,
+      "acceptance-attempt",
+      { identity: person(id, binding), acceptedAt: AT },
+      binding
+    );
+  const unshown = (id: string, binding = BINDING) =>
+    record(
+      `unshown-${binding.sessionId}-${id}`,
+      "completion",
+      {
+        identity: person(id, binding),
+        confirmation: "confirmed",
+        outcome: { kind: "stop-not-known", shown: false, answer: answer(id) },
+      },
+      binding
+    );
+  const confirmed = (id: string, binding = BINDING) =>
+    record(
+      `confirmed-${binding.sessionId}-${id}`,
+      "display-confirmed",
+      {
+        completionId: `unshown-${binding.sessionId}-${id}`,
+        effect: effect(id, binding),
+      },
+      binding
+    );
+  const ask = (...messages: string[]): HandledQuery => ({ attempts: [], messages });
+  const told = (...messages: string[]) => ({
+    attempts: new Set<string>(),
+    messages: new Set(messages),
+  });
+
+  for (const { name, before, after } of [
+    { name: "one shown before the cut", before: shown("asked"), after: note("Next.") },
+    {
+      name: "one accepted before the cut whose row comes after it",
+      before: accepted("asked"),
+      after: tagged("asked"),
+    },
+    {
+      name: "one that ended unshown before the cut and is confirmed as shown after it",
+      before: unshown("asked"),
+      after: saved([confirmed("asked")]),
+    },
+  ]) {
+    test(`${name} is handled, and 72 hours later the read loads the history rather than miss it`, () => {
+      const young = history([saved([before]), note("The cut."), after]);
+      expect([...handledMessages(young)]).toEqual(["asked"]);
+      expect([...handledMessages(young.slice(1))]).toEqual([]);
+      expect(resumedAcross(handled, young, young, ask("asked", "never"), ["m1"], RESUME)).toEqual(
+        told("asked")
+      );
+
+      const old = history([
+        saved([before]),
+        ...Array.from({ length: 73 }, () => note("Later.")),
+        note("The cut."),
+        after,
+      ]);
+      expect(() => resumedAcross(handled, old, old, ask("asked"), ["m74"], RESUME)).toThrow(Fence);
+      expect(resumedAcross(handled, old, old, ask("never"), ["m74"], RESUME)).toEqual(told());
+      expect(fullAnswer(handled, old, old, RESUME, ask("asked"))).toEqual(told("asked"));
+    });
+  }
+
+  test("a fork takes no message that only its parent accepted, and keeps what its parent was shown", () => {
+    const entries = history([
+      saved([shown("seen", PARENT), accepted("parent-only", PARENT)]),
+      saved([accepted("own")]),
+      note("The cut."),
+      tagged("parent-only"),
+      tagged("own"),
+    ]);
+    const query = ask("seen", "parent-only", "own");
+    expect([...handledMessages(entries)]).toEqual(["seen", "own"]);
+    expect(resumedAcross(handled, entries, entries, query, ["m2"], RESUME)).toEqual(
+      told("seen", "own")
+    );
+  });
+
+  test("a message that ended unshown is confirmed as shown after records of another journal of the session", () => {
+    const upgraded = { ...BINDING, journalId: "a-newer-host-gave-it-one" };
+    const entries = history([
+      saved([unshown("asked"), unshown("asked-too")]),
+      saved([accepted("other", upgraded)]),
+      note("The cut."),
+      saved([confirmed("asked")]),
+    ]);
+    const query = ask("asked", "asked-too", "other");
+    expect([...handledMessages(entries)]).toEqual(["asked"]);
+    expect(resumedAcross(handled, entries, entries, query, ["m2"], RESUME)).toEqual(told("asked"));
+  });
+
+  test("generated histories give the full reader's answer, or load the history first", () => {
+    const messages = Array.from({ length: 12 }, (_, index) => `asked-${index}`);
+    const other = { ...BINDING, journalId: "a-newer-host-gave-it-one" };
+    const bindingAt = (index: number, returns: boolean) => {
+      if (index < 50) return PARENT;
+      return returns && index >= 110 && index < 150 ? other : BINDING;
+    };
+    for (const { interval, returns, loads } of [
+      { interval: 60_000, returns: false, loads: false },
+      { interval: 60_000, returns: true, loads: false },
+      { interval: HOUR, returns: false, loads: true },
+      { interval: HOUR, returns: true, loads: true },
+    ]) {
+      let answers = 0;
+      let fences = 0;
+      let tailDiffers = 0;
+      let shownByRow = 0;
+      for (let seed = 1; seed <= 32; seed++) {
+        const { entries, branch, cuts, now } = generatedHistory(
+          seed,
+          300,
+          START,
+          interval,
+          (index, random) => {
+            const binding = bindingAt(index, returns);
+            const id = String(messages[random(messages.length)]);
+            if (index === 150) return saved([accepted("first-after-the-return", binding)]);
+            switch (random(60)) {
+              case 0:
+              case 1:
+                return saved([accepted(id, binding)]);
+              case 2:
+              case 3:
+                return tagged(id);
+              case 4:
+                return saved([shown(id, binding)]);
+              case 5:
+              case 6:
+                return saved([unshown(id, binding)]);
+              case 7:
+              case 8:
+                return saved([confirmed(id, binding)]);
+              case 9:
+                return custom(HANDLED_ATTEMPT_ENTRY, { message_id: id, attempt: 1 });
+              case 10:
+                return custom(HANDLED_ATTEMPT_ENTRY, { message_id: id });
+              case 11:
+                return saved([
+                  record(
+                    `command-${index}`,
+                    "command-state",
+                    { identity: person(id, binding), command: "/jobs", state: "started" },
+                    binding
+                  ),
+                ]);
+              default:
+                return note(`Reply ${index}`);
+            }
+          }
+        );
+        const full = handledMessages(entries);
+        const attempts = handledAttempts(entries);
+        const byRecord = handledMessages(entries.filter(({ type }) => type === "custom"));
+        shownByRow += [...full].filter((id) => !byRecord.has(id)).length;
+        const tail = handledMessages(
+          entries.slice(entries.findIndex(({ id }) => id === cuts.at(-1)))
+        );
+        for (const message of messages) {
+          if (tail.has(message) !== full.has(message)) tailDiffers += 1;
+          const attempt = `${message}#1`;
+          for (const { query, expected } of [
+            { query: ask(message), expected: full.has(message) ? told(message) : told() },
+            {
+              query: { attempts: [attempt], messages: [] },
+              expected: { ...told(), attempts: new Set(attempts.has(attempt) ? [attempt] : []) },
+            },
+          ]) {
+            expect(fullAnswer(handled, entries, branch, now, query)).toEqual(expected);
+            try {
+              expect(resumedAcross(handled, entries, branch, query, cuts, now)).toEqual(expected);
+              answers += 1;
+            } catch (error) {
+              if (!(error instanceof Fence)) throw error;
+              fences += 1;
+            }
+          }
+        }
+      }
+      expect(answers).toBeGreaterThan(100);
+      expect(tailDiffers).toBeGreaterThan(100);
+      expect(shownByRow).toBeGreaterThan(5);
+      expect(fences > 0).toBe(loads);
+    }
+  });
+
+  test("a state is refused unless each of its rows has its fields", () => {
+    const empty = handled.init();
+    expect(handled.validate(empty)).toBe(true);
+    const full = {
+      attempts: [
+        ["asked", "asked#1", 1],
+        ["shown", null, null],
+      ],
+      binding: "[]",
+      accepted: [["later", 1]],
+      unshown: [["completion", "stopped", null, "[]"]],
+      dropped: "",
+    };
+    expect(handled.validate(full)).toBe(true);
+    for (const wrong of [
+      { attempts: [["asked", 1, 1]] },
+      { attempts: [["asked", "asked#1"]] },
+      { binding: undefined },
+      { accepted: undefined },
+      { accepted: [["later"]] },
+      { unshown: [["completion", null, 1, "[]"]] },
+      { unshown: [["completion", "stopped", 1]] },
+      { dropped: "short" },
+    ]) {
+      expect(handled.validate({ ...full, ...wrong })).toBe(false);
+    }
+  });
+});
 
 test("encoded states stay under fixed bounds as a session grows tenfold", () => {
   const bounds: [SessionReducer<unknown, unknown, never>, number][] = [

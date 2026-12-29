@@ -193,6 +193,10 @@
       "types": "./test/cross-imports.ts",
       "bun": "./test/cross-imports.ts"
     },
+    "./test/host-records": {
+      "types": "./test/host-records.ts",
+      "bun": "./test/host-records.ts"
+    },
     "./test/host-registry": {
       "types": "./test/host-registry.ts",
       "bun": "./test/host-registry.ts"

@@ -1,5 +1,13 @@
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
-import { handledAttemptKey, handledRecord } from "@legion/pi-shared/dispatch-user-turn";
+import { type HostRecord, projectRecords, sameBinding } from "@legion/envoy-client/host/records";
+import { customData } from "@legion/pi-shared/custom-entry";
+import {
+  dispatchMessage,
+  HANDLED_ATTEMPT_ENTRY,
+  handledAttemptKey,
+  handledRecord,
+  personRecords,
+} from "@legion/pi-shared/dispatch-user-turn";
 import {
   DROPPED_KEYS_FORMAT,
   isDroppedKeys,
@@ -7,6 +15,7 @@ import {
   withDropped,
 } from "@legion/pi-shared/dropped-keys";
 import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
+import { storedTag, stringField } from "@legion/pi-shared/read-once";
 import { pushRow, rowAt } from "./keyed-rows";
 
 /**
@@ -169,49 +178,117 @@ export interface HandledAttempts {
 }
 
 interface HandledState {
-  attempts: [messageId: string, key: string, at: number | null][];
+  attempts: [messageId: string, key: string | null, at: number | null][];
+  binding: string | null;
+  accepted: [messageId: string, at: number | null][];
+  unshown: [completionId: string, messageId: string, at: number | null, binding: string][];
   dropped: string;
 }
 
-const attemptOf = (row: HandledState["attempts"][number]) => row[1];
+const attemptOf = (row: HandledState["attempts"][number]) => row[1] ?? "";
 const messageOf = (row: HandledState["attempts"][number]) => row[0];
 const droppedAttempt = (key: string) => `attempt:${key}`;
 const droppedMessage = (id: string) => `message:${id}`;
 
+function noteShown(state: HandledState, messageId: string, at: number | null): void {
+  if (rowAt(state.attempts, messageOf, messageId) === undefined) {
+    pushRow(state.attempts, [messageId, null, at]);
+  }
+  state.accepted = state.accepted.filter(([id]) => id !== messageId);
+}
+
+function noteRecord(state: HandledState, record: HostRecord, at: number | null): void {
+  const binding = JSON.stringify([record.sessionId, record.journalId]);
+  if (record.kind === "display-confirmed") {
+    const { completionId, effect } = record.payload;
+    if (!sameBinding(effect.row.binding, record)) return;
+    const shown = state.unshown.find(([id, , , of]) => id === completionId && of === binding);
+    if (shown === undefined) return;
+    state.unshown = state.unshown.filter((row) => row !== shown);
+    noteShown(state, shown[1], at);
+    return;
+  }
+  if (projectRecords(record, [record]).kind !== "found") return;
+  if (state.binding !== binding) {
+    state.binding = binding;
+    state.accepted = [];
+  }
+  if (record.kind !== "acceptance-attempt" && record.kind !== "completion") return;
+  const messageId = dispatchMessage(record.payload.identity);
+  if (messageId === undefined) return;
+  if (record.kind === "completion" && record.payload.outcome.shown === true) {
+    noteShown(state, messageId, at);
+    return;
+  }
+  if (rowAt(state.attempts, messageOf, messageId) !== undefined) return;
+  if (record.kind === "completion") {
+    if (!state.unshown.some(([id, , , of]) => id === record.id && of === binding)) {
+      state.unshown.push([record.id, messageId, at, binding]);
+    }
+  } else if (!state.accepted.some(([id]) => id === messageId)) {
+    state.accepted.push([messageId, at]);
+  }
+}
+
 /**
- * Whether each attempt and message a query names was handled, on every branch, at any age
- * (`handledRecord`): the accept check asks about the attempt a frame names, and the agent
- * stream's restore about the messages its live turns are tagged with. A record's state keeps the
- * attempts first handled in the 72 hours before its build (`DELIVERY_DUPLICATE_WINDOW_MS`, the
- * stream's redelivery window) and a filter of the attempts and messages it drops: a query of one
- * it holds no attempt for, and may have dropped, throws the fence, so no attempt expires.
+ * Whether each attempt and message a query names was handled, on every branch, at any age: the
+ * accept check asks about the attempt a frame names, and the agent stream's restore about the
+ * messages its live turns are tagged with. A message is handled once an attempt of it is recorded
+ * (`handledRecord`), once a host record says it was shown, or once a row with its tag follows its
+ * acceptance, with no record of another binding between them (`handledMessages`).
+ *
+ * A record's state keeps what was first handled in the 72 hours before its build
+ * (`DELIVERY_DUPLICATE_WINDOW_MS`, the stream's redelivery window), and the messages accepted, or
+ * ended unshown, in them that a later entry can still show. A filter holds the attempts and
+ * messages it drops: a query of one it holds no row for, and may have dropped, throws the fence,
+ * so none expires.
  */
 export function handledAttemptsReducer(
   fence: HistoryFence
 ): SessionReducer<HandledState, HandledAttempts, HandledQuery> {
   return {
     id: "pi-envoy.handled-attempts",
-    version: 2,
+    version: 3,
     scope: "file",
-    retains: `the attempts of every branch first handled in the 72 hours before the record, and ${DROPPED_KEYS_FORMAT} of the older attempts and their messages`,
-    init: () => ({ attempts: [], dropped: "" }),
+    retains: `the attempts and shown messages of every branch first handled in the 72 hours before the record, the messages accepted or ended unshown in them that a later entry can show, and ${DROPPED_KEYS_FORMAT} of the older attempts and messages`,
+    init: () => ({ attempts: [], binding: null, accepted: [], unshown: [], dropped: "" }),
     step(state, entry) {
-      const record = handledRecord(entry);
-      if (record === undefined) return;
-      const key = handledAttemptKey(record.messageId, record.attempt);
-      if (rowAt(state.attempts, attemptOf, key) === undefined) {
-        pushRow(state.attempts, [record.messageId, key, entryTime(entry)]);
+      if (entry.type !== "custom") {
+        if (state.accepted.length === 0) return;
+        const tag = storedTag(entry.type === "message" ? entry.message : entry);
+        if (tag !== undefined && state.accepted.some(([id]) => id === tag)) {
+          noteShown(state, tag, entryTime(entry));
+        }
+        return;
       }
+      const record = handledRecord(entry);
+      if (record !== undefined) {
+        const key = handledAttemptKey(record.messageId, record.attempt);
+        if (rowAt(state.attempts, attemptOf, key) === undefined) {
+          pushRow(state.attempts, [record.messageId, key, entryTime(entry)]);
+        }
+        return;
+      }
+      const messageId = stringField(customData(entry, HANDLED_ATTEMPT_ENTRY), "message_id");
+      if (messageId !== undefined) noteShown(state, messageId, entryTime(entry));
+      for (const told of personRecords(entry)) noteRecord(state, told, entryTime(entry));
     },
     bound(state, builtAt) {
       const after = builtAt - DELIVERY_DUPLICATE_WINDOW_MS;
       const dropped: string[] = [];
-      const attempts = state.attempts.filter(([messageId, key, at]) => {
+      const keeps = (at: number | null, messageId: string, key: string | null = null): boolean => {
         if (at === null || at > after) return true;
-        dropped.push(droppedAttempt(key), droppedMessage(messageId));
+        dropped.push(droppedMessage(messageId));
+        if (key !== null) dropped.push(droppedAttempt(key));
         return false;
-      });
-      return { attempts, dropped: withDropped(state.dropped, dropped) };
+      };
+      return {
+        attempts: state.attempts.filter(([messageId, key, at]) => keeps(at, messageId, key)),
+        binding: state.binding,
+        accepted: state.accepted.filter(([messageId, at]) => keeps(at, messageId)),
+        unshown: state.unshown.filter(([, messageId, at]) => keeps(at, messageId)),
+        dropped: withDropped(state.dropped, dropped),
+      };
     },
     read(state, _now, query) {
       const attempts = new Set<string>();
@@ -234,19 +311,30 @@ export function handledAttemptsReducer(
       }
       return { attempts, messages };
     },
-    validate: (state): state is HandledState =>
-      typeof state === "object" &&
-      state !== null &&
-      "attempts" in state &&
-      Array.isArray(state.attempts) &&
-      state.attempts.every(
-        (row: unknown) =>
-          Array.isArray(row) &&
-          typeof row[0] === "string" &&
-          typeof row[1] === "string" &&
-          (row[2] === null || typeof row[2] === "number")
-      ) &&
-      "dropped" in state &&
-      isDroppedKeys(state.dropped),
+    validate(value): value is HandledState {
+      if (typeof value !== "object" || value === null) return false;
+      const { attempts, binding, accepted, unshown, dropped } = value as Record<string, unknown>;
+      const isTime = (at: unknown) => at === null || typeof at === "number";
+      const areRows = (rows: unknown, isRow: (row: readonly unknown[]) => boolean) =>
+        Array.isArray(rows) && rows.every((row: unknown) => Array.isArray(row) && isRow(row));
+      return (
+        areRows(
+          attempts,
+          ([messageId, key, at]) =>
+            typeof messageId === "string" && (key === null || typeof key === "string") && isTime(at)
+        ) &&
+        (binding === null || typeof binding === "string") &&
+        areRows(accepted, ([messageId, at]) => typeof messageId === "string" && isTime(at)) &&
+        areRows(
+          unshown,
+          ([completionId, messageId, at, of]) =>
+            typeof completionId === "string" &&
+            typeof messageId === "string" &&
+            isTime(at) &&
+            typeof of === "string"
+        ) &&
+        isDroppedKeys(dropped)
+      );
+    },
   };
 }

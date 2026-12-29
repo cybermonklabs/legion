@@ -51,7 +51,8 @@ export function hostRecordsFromEntry(entry: unknown): readonly unknown[] | undef
   return typeof entry === "object" && entry !== null ? storedRecords(entry) : undefined;
 }
 
-function personRecords(entry: object): readonly HostRecord[] {
+/** The host records of `entry` that tell what became of a person's message. */
+export function personRecords(entry: object): readonly HostRecord[] {
   return (hostRecordsFromEntry(entry) ?? []).flatMap((stored) => {
     const person = field(field(field(stored, "payload"), "identity"), "person");
     if (person === undefined && stringField(stored, "kind") !== "display-confirmed") return [];
@@ -62,7 +63,8 @@ function personRecords(entry: object): readonly HostRecord[] {
   });
 }
 
-function dispatchMessage({ source, person }: HandledIdentity): string | undefined {
+/** The Dispatch message `identity` names, where its words were addressed to a session. */
+export function dispatchMessage({ source, person }: HandledIdentity): string | undefined {
   return source === "dispatch" && isTargetedPost(person) ? person.id : undefined;
 }
 
@@ -125,6 +127,7 @@ const handled = grownFold<HandledWalk>(
   }
 );
 
+/** The attempt that a handled-attempt entry records. */
 export function handledRecord(
   entry: unknown
 ): { readonly messageId: string; readonly attempt: number } | undefined {

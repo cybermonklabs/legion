@@ -43,6 +43,7 @@ useExtensionHarness();
 useListenerRetryDelay(0);
 
 const PARENT = "ses_parent";
+const CHILD_SESSIONS = { Scout: "ses_child", Wren: "ses_sibling" };
 const ADDRESS = "subagent~c2VzX3BhcmVudA~ses_child";
 const TOPIC = `notifications.agent.${ADDRESS}`;
 const RELAY = `notifications.envoy.deliver.${PARENT}`;
@@ -246,6 +247,7 @@ function transcripts() {
   return {
     parent: file(`2026-09-23T00-00-00-000Z_${PARENT}.jsonl`),
     child: file(`2026-09-23T00-00-00-000Z_${PARENT}/Scout.jsonl`),
+    sibling: file(`2026-09-23T00-00-00-000Z_${PARENT}/Wren.jsonl`),
     other: file("2026-09-23T00-01-00-000Z_ses_other.jsonl"),
     remove: () => rmSync(directory, { recursive: true, force: true }),
   };
@@ -348,13 +350,13 @@ async function startParent(
     fixture.handlers.get("session_start")?.({}, context),
     5_000
   );
-  const enlistScout = (): TestAgentRef & { status: string } => {
+  const enlist = (name: "Scout" | "Wren"): TestAgentRef & { status: string } => {
     const scout = {
-      id: "Scout",
+      id: name,
       kind: "sub" as const,
       parentId: "Main",
-      session: { sessionManager: { getSessionId: () => "ses_child" } },
-      sessionFile: files.child,
+      session: { sessionManager: { getSessionId: () => CHILD_SESSIONS[name] } },
+      sessionFile: name === "Scout" ? files.child : files.sibling,
       status: "running",
     };
     testAgentRoster().splice(
@@ -397,7 +399,7 @@ async function startParent(
       return left;
     },
     startWorker: async (writesAfterMs: number) => {
-      const scout = enlistScout();
+      const scout = enlist("Scout");
       const linkID = crypto.randomUUID();
       const discovery = new BroadcastChannel(WORKER_CHANNEL);
       const link = new BroadcastChannel(`${WORKER_CHANNEL}.direct.${linkID}`);
@@ -444,8 +446,11 @@ async function startParent(
         },
       };
     },
-    startChild: async (options: { readonly write?: () => Promise<void> } = {}) => {
-      const scout = enlistScout();
+    startChild: async (
+      options: { readonly name?: "Wren"; readonly write?: () => Promise<void> } = {}
+    ) => {
+      const scout = enlist(options.name ?? "Scout");
+      const sessionID = CHILD_SESSIONS[options.name ?? "Scout"];
       const child = createPi();
       const got: string[] = [];
       await envoyExtension({
@@ -467,11 +472,11 @@ async function startParent(
         },
       } as unknown as PiApi);
       const childContext: SessionContext = {
-        ...sessionContext("ses_child"),
+        ...sessionContext(sessionID),
         sessionManager: {
           ...topLevelSession,
-          getSessionId: () => "ses_child",
-          getSessionFile: () => files.child,
+          getSessionId: () => sessionID,
+          getSessionFile: () => String(scout.sessionFile),
         },
       };
       const stopChild = rowSessionShutdown(child, childContext);
@@ -486,6 +491,14 @@ async function startParent(
             5_000
           );
           return answer?.details.sessionID;
+        },
+        follow: async (topic: string) => {
+          const subscribe = child.tools.find((tool) => tool.name === "envoy_subscribe");
+          await clock.stepping(
+            "the subagent's own topic",
+            subscribe?.execute("follow", { topics: [topic] }, undefined, undefined, childContext),
+            5_000
+          );
         },
         end: async (how: "parked" | "finished") => {
           const roster = testAgentRoster();
@@ -585,46 +598,64 @@ describe("mail for a task subagent that has ended", () => {
     })
   );
 
-  test(
-    "a message that the parent was told of is not told again after a restart from its newest compaction, though the ledger must first load its older entries",
-    row(async (clock, files) => {
-      const listener = mailListener(LISTENER_WINDOW);
-      const parent = await parkedSubagent(clock, listener, files);
-      listener.send("ses_peer", "are you there?");
-      await clock.steps(40_000, 500);
-      expect(parent.texts()).toEqual(["are you there?"]);
-      expect(settledSeqs(listener)).toEqual([1]);
+  for (const { live, name } of [
+    { live: "a sibling", name: "Wren" as const },
+    { live: "the subagent itself, back since,", name: undefined },
+  ]) {
+    test(
+      `a message that the parent was told of is given to nobody again after a restart from the newest compaction, while ${live} follows a topic and the ledger loads its older entries`,
+      row(async (clock, files) => {
+        const listener = mailListener(LISTENER_WINDOW);
+        const parent = await parkedSubagent(clock, listener, files);
+        listener.send("ses_peer", "are you there?");
+        await clock.steps(40_000, 500);
+        expect(parent.texts()).toEqual(["are you there?"]);
+        expect(settledSeqs(listener)).toEqual([1]);
 
-      const left = [...(await parent.end("killed"))] as HostEntry[];
-      testAgentRoster().splice(0);
-      const later = Array.from({ length: 200 }, (_, index) => ({
-        type: "custom",
-        customType: REPLAY_DELIVERED_ENTRY,
-        data: { event_id: `later-${index}`, at: Date.now() },
-      }));
-      const rows: HostEntry[] = [
-        ...left,
-        ...later,
-        { type: "message", message: { role: "user", content: "Go on." } },
-      ];
-      const cut = `entry-${rows.length - 1}`;
-      const compaction = { type: "compaction", summary: "Mail came.", firstKeptEntryId: cut };
-      const entries = [...rows, compaction].map((entry, index) => ({
-        ...entry,
-        id: `entry-${index}`,
-        parentId: index === 0 ? null : `entry-${index - 1}`,
-        timestamp: new Date().toISOString(),
-      }));
-      const restarted = await startParent(clock, listener, files, entries, cut);
-      expect(restarted.historyLoads()).toEqual([]);
+        const left = [...(await parent.end("killed"))] as HostEntry[];
+        testAgentRoster().splice(0);
+        const later = Array.from({ length: 200 }, (_, index) => ({
+          type: "custom",
+          customType: REPLAY_DELIVERED_ENTRY,
+          data: { event_id: `later-${index}`, at: Date.now() },
+        }));
+        const rows: HostEntry[] = [
+          ...left,
+          ...later,
+          { type: "message", message: { role: "user", content: "Go on." } },
+        ];
+        const cut = `entry-${rows.length - 1}`;
+        const compaction = { type: "compaction", summary: "Mail came.", firstKeptEntryId: cut };
+        const entries = [...rows, compaction].map((entry, index) => ({
+          ...entry,
+          id: `entry-${index}`,
+          parentId: index === 0 ? null : `entry-${index - 1}`,
+          timestamp: new Date().toISOString(),
+        }));
+        const restarted = await startParent(clock, listener, files, entries, cut);
+        const { sessionManager } = restarted.context;
+        const load = sessionManager.loadHistory;
+        Object.assign(sessionManager, {
+          loadHistory: async (reason?: string) => {
+            await new Promise((resolve) => setTimeout(resolve, 5_000));
+            await load?.(reason);
+          },
+        });
+        const child = await restarted.startChild({ ...(name !== undefined && { name }) });
+        await child.address();
+        await child.follow("notifications.github.acme.repo.pr.7");
+        await clock.steps(40_000, 1_000);
+        expect(restarted.historyLoads()).toEqual([]);
 
-      listener.repeat(1);
-      await clock.steps(180_000, 1_000);
-      expect(restarted.historyLoads()).toHaveLength(1);
-      expect(restarted.cards).toEqual([]);
-      expect(settledSeqs(listener)).toEqual([1]);
-    })
-  );
+        listener.repeat(1);
+        await clock.steps(20_000, 500);
+        expect(restarted.historyLoads()).toHaveLength(1);
+        expect(restarted.cards).toEqual([]);
+        expect(child.got).toEqual([]);
+        expect(settledSeqs(listener)).toEqual([1]);
+      })
+    );
+  }
 
   test(
     "79 waiting messages make one notice that a working session can read",

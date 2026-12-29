@@ -1,36 +1,25 @@
 import * as path from "node:path";
 import type { AnySessionReducer, HostEntry, PiApi, SessionContext } from "../src/pi-types";
 import { TestSessionHistoryNotLoadedError } from "./host-registry";
-import { resumedAnswer, type StoredState, storedState } from "./session-reducers";
+import { fullAnswer, resumedAnswer, type StoredState, storedState } from "./session-reducers";
 
 type SessionManager = SessionContext["sessionManager"];
 
 export const OLDER_ENTRIES_RULE =
   'this reads entries before the newest compaction; register a session reducer (rule "Read entries before the newest compaction through a session reducer" in packages/pi-shared/AGENTS.md)';
 
-/** A load of the older entries that a resume makes until something it names has changed. */
+/**
+ * A function that may load a resumed session's older entries, and read them after its load. An inline
+ * hook handler has no name to give here: the read needs a function of its own.
+ */
 export interface OlderReadException {
-  /** The file that reads, from the repository's root. */
+  /** The function's file, from the repository's root. */
   readonly file: string;
-  /** What names the one read there: the reason it gives `loadHistory()`, or the function it is in. */
-  readonly read: string;
+  readonly reader: string;
   /** Why it cannot use a session reducer yet. */
   readonly why: string;
   /** What ends it. */
   readonly until: string;
-}
-
-/** The reads of `olderReads` that no exception names, and the exceptions that name none of them. */
-export function withoutExceptions(
-  olderReads: readonly string[],
-  exceptions: readonly OlderReadException[]
-): { readonly reads: string[]; readonly unused: OlderReadException[] } {
-  const names = ({ file, read }: OlderReadException, older: string) =>
-    older.includes(`${file}:`) && older.includes(read);
-  return {
-    reads: olderReads.filter((older) => !exceptions.some((exception) => names(exception, older))),
-    unused: exceptions.filter((exception) => !olderReads.some((older) => names(exception, older))),
-  };
 }
 
 const repository = path.resolve(import.meta.dir, "../../..");
@@ -55,9 +44,16 @@ export interface CompactedSession {
  */
 export class CompactedSessionHost {
   readonly olderReads: string[] = [];
+  /** The exceptions whose function loaded or read older entries, which `olderReads` leaves out. */
+  readonly usedExceptions = new Set<OlderReadException>();
   /** The hook that runs now, named in `olderReads`. */
   hook = "load";
   readonly #reducers = new Map<string, AnySessionReducer>();
+  readonly #exceptions: readonly OlderReadException[];
+
+  constructor(exceptions: readonly OlderReadException[] = []) {
+    this.#exceptions = exceptions;
+  }
 
   readonly registration: Required<
     Pick<PiApi, "registerSessionReducer" | "registerCarryRule" | "sessionReducerReads">
@@ -68,6 +64,16 @@ export class CompactedSessionHost {
     },
     registerCarryRule: () => undefined,
   };
+
+  #note(what: string): void {
+    const { stack = "" } = new Error();
+    const frames = stack.split("\n").map((frame) => frame.trim().replace(/^at (async )?/, ""));
+    const exception = this.#exceptions.find(({ file, reader }) =>
+      frames.some((frame) => frame.startsWith(`${reader} (`) && frame.includes(`/${file}:`))
+    );
+    if (exception !== undefined) this.usedExceptions.add(exception);
+    else this.olderReads.push(`${this.hook}: ${what} ${readerIn(stack)}`);
+  }
 
   #refuse(what: string): never {
     const fence = new TestSessionHistoryNotLoadedError(`${what}: ${OLDER_ENTRIES_RULE}`);
@@ -81,8 +87,11 @@ export class CompactedSessionHost {
     const states = new Map<string, StoredState>();
     const cutAt = entries.findIndex((entry) => entry.id === cut);
     let loaded = false;
-    const every = (what: string): readonly HostEntry[] =>
-      loaded ? [...entries] : this.#refuse(what);
+    const every = (what: string): readonly HostEntry[] => {
+      if (!loaded) return this.#refuse(what);
+      this.#note(`${what} after a load`);
+      return [...entries];
+    };
     const sessionManager: SessionManager = {
       getSessionId: () => sessionID,
       getSessionFile: () => `/tmp/${sessionID}.jsonl`,
@@ -90,9 +99,7 @@ export class CompactedSessionHost {
       getLeafId: () => String(entries.at(-1)?.id),
       getEntry: (id) => {
         const index = entries.findIndex((entry) => entry.id === id);
-        return index === -1 || index >= cutAt || loaded
-          ? entries[index]
-          : this.#refuse(`getEntry("${id}")`);
+        return index === -1 || index >= cutAt ? entries[index] : every(`getEntry("${id}")`)[index];
       },
       getBranch: () => every("getBranch()"),
       getEntries: () => every("getEntries()"),
@@ -101,6 +108,7 @@ export class CompactedSessionHost {
         if (this.#reducers.get(reducer.id) !== stored) {
           return this.#refuse(`readReducer("${reducer.id}"), which no plugin registered`);
         }
+        if (loaded) return fullAnswer(reducer, entries, entries, now, query);
         const state =
           states.get(reducer.id) ??
           storedState(stored, entries, new Set(entries.map(({ id }) => id)), cut, compactedAt);
@@ -109,9 +117,7 @@ export class CompactedSessionHost {
       },
       isHistoryLoaded: () => loaded,
       loadHistory: async (reason = "no reason given") => {
-        this.olderReads.push(
-          `${this.hook}: loadHistory("${reason}") ${readerIn(new Error().stack)}`
-        );
+        this.#note(`loadHistory("${reason}")`);
         loaded = true;
       },
     };

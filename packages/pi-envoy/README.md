@@ -419,6 +419,7 @@ Each reads its own derived state and the loaded tail through `readReducer`, not 
 Path reducers exclude abandoned branches; file reducers retain their file-wide behavior.
 Handled attempts, command receipts, replay topics and sparse consumer follows have no new expiry.
 Handled-attempt keys and command receipts keep a 72-hour storage window.
+So do the Dispatch messages that a host record (`envoy-host-record`) says were shown, and those accepted, or ended without a display, that a later entry can still show.
 The replay ledger keeps its newest 128 records and written cards, within 16 KiB, and puts each older one younger than 72 hours in one of nine 9-hour slices, each a 2 KiB filter, dropped once everything it can hold is 72 hours old.
 Card times keep one row of each card event an entry named, the delivery, ledger time or card time its reads take; each entry that names an event moves its row to the newest end, touched at the reducer's clock, the newest time of any entry, so a delivery recorded before its card's message after an idle gap is as young as its own time.
 A resume record stores these rows by column, each event known by the first 10 bytes of its id's SHA-256, each time as the difference to the row before, and each touch in whole minutes.

@@ -6,7 +6,6 @@ import {
   CompactedSessionHost,
   OLDER_ENTRIES_RULE,
   type OlderReadException,
-  withoutExceptions,
 } from "@legion/pi-shared/test/compacted-session";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -28,8 +27,8 @@ import {
 } from "../test/listener-stand-in";
 
 const EXCEPTIONS: readonly OlderReadException[] = [];
-const EXCEPTION_RULE = `${OLDER_ENTRIES_RULE}; a read that has to stay for now goes into EXCEPTIONS in this file, with what ends it`;
-const olderReads: string[] = [];
+const EXCEPTION_RULE = `${OLDER_ENTRIES_RULE}; a read that has to stay for now goes into EXCEPTIONS in this file, with its function and what ends it`;
+const usedExceptions = new Set<OlderReadException>();
 
 mock.module("@oh-my-pi/pi-ai/error", () => ({ isCyberPolicyRefusal: () => false }));
 useExtensionHarness();
@@ -152,7 +151,7 @@ interface LoadedPlugins {
 
 /** Both plugins as Oh My Pi loads them, or pi-envoy alone, on a host that keeps every handler of an event. */
 async function load(role: boolean): Promise<LoadedPlugins> {
-  const host = new CompactedSessionHost();
+  const host = new CompactedSessionHost(EXCEPTIONS);
   const handlers = new Map<EventName, Handler[]>();
   const fixture = createPi();
   const open = (sessionID: string) => {
@@ -304,34 +303,46 @@ for (const { name, role } of [
       await shutdown();
       errors.mockRestore();
 
-      olderReads.push(...host.olderReads);
-      expect(withoutExceptions(host.olderReads, EXCEPTIONS).reads, EXCEPTION_RULE).toEqual([]);
+      for (const exception of host.usedExceptions) usedExceptions.add(exception);
+      expect(host.olderReads, EXCEPTION_RULE).toEqual([]);
       expect(failures).toEqual([]);
       expect(undriven(), "drive each new hook in this test too").toEqual([]);
     })
   );
 }
 
-test("each exception still names a read that the hooks make", () => {
-  const { unused } = withoutExceptions(olderReads, EXCEPTIONS);
-  expect(unused, "remove each exception that has ended").toEqual([]);
+test("each exception names a function that still reads older entries", () => {
+  const ended = EXCEPTIONS.filter((exception) => !usedExceptions.has(exception));
+  expect(ended, "remove each exception that has ended").toEqual([]);
 });
 
-test("an exception lets the one read pass that it names, and one that names none is unused", async () => {
-  const host = new CompactedSessionHost();
+test("an exception covers its function's load and reads, and no other function's, with the same words or after its load", async () => {
+  const exception = {
+    file: "packages/pi-envoy/extensions/older-entries.test.ts",
+    reader: "excepted",
+    why: "a test",
+    until: "the test ends",
+  };
+  const host = new CompactedSessionHost([exception, { ...exception, reader: "ended" }]);
   const { entries, cut } = transcript("ses_exceptions");
   const { sessionManager } = host.resume("ses_exceptions", entries, cut);
-  await sessionManager.loadHistory?.("the records");
-  await sessionManager.loadHistory?.("the cards");
-  const file = "packages/pi-envoy/extensions/older-entries.test.ts";
-  const exception = (read: string) => ({ file, read, why: "a test", until: "the test ends" });
-  const records = exception('loadHistory("the records")');
-  const ended = exception('loadHistory("the notices")');
+  async function excepted(): Promise<number> {
+    await sessionManager.loadHistory?.("the records");
+    const { length } = sessionManager.getEntries();
+    return length;
+  }
+  async function another(): Promise<void> {
+    await sessionManager.loadHistory?.("the records");
+  }
 
-  const { reads, unused } = withoutExceptions(host.olderReads, [records, ended]);
-  expect(reads).toEqual([expect.stringContaining('loadHistory("the cards")')]);
-  expect(unused).toEqual([ended]);
-  expect(
-    withoutExceptions(host.olderReads, [{ ...records, file: "packages/other.ts" }]).reads
-  ).toHaveLength(2);
+  expect(await excepted()).toBe(entries.length);
+  expect(host.olderReads).toEqual([]);
+  expect([...host.usedExceptions]).toEqual([exception]);
+  host.hook = "before_agent_start";
+  sessionManager.getEntries();
+  await another();
+  expect(host.olderReads).toEqual([
+    expect.stringContaining("before_agent_start: getEntries() after a load"),
+    expect.stringContaining('before_agent_start: loadHistory("the records") at another'),
+  ]);
 });

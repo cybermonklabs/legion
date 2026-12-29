@@ -8,7 +8,9 @@ body: |-
     Branch readers exclude abandoned branches; file readers retain handled attempts, command
     receipts, replay notices, topics and sparse consumer follows across every branch. Attempt keys,
     command receipts, card times and replay identities have explicit storage bounds: a query beyond
-    one loads full history before effects instead of returning an incomplete answer. The agent stream
+    one loads full history before effects instead of returning an incomplete answer. A Dispatch
+    message counts as handled also where a host record (`envoy-host-record`) says it was shown, or
+    where its row follows its acceptance. The agent stream
     and shown pictures restore from live context without reading pre-cut bodies, a compaction
     that keeps no entry (an empty `firstKeptEntryId`) included. Live-context reducer version 3
     also keeps the latest `/clear` and live-view navigation marker before the cut, so a resumed

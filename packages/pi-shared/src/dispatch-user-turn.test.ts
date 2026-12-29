@@ -1,17 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
-import type {
-  Binding,
-  CompletionPayload,
-  DispatchAnswer,
-  DurableEffect,
-  HostRecord,
-  HostRecordKind,
-  HostRecordPayloads,
-  RowReference,
-} from "@legion/envoy-client/host/records";
+import type { CompletionPayload, HostRecord } from "@legion/envoy-client/host/records";
 import { commentFrame } from "../test/comment-frames";
+import {
+  AT,
+  answer,
+  BINDING,
+  effect,
+  person,
+  record,
+  row,
+  saved,
+  shown,
+} from "../test/host-records";
 import {
   HANDLED_ATTEMPT_ENTRY,
   handledMessages,
@@ -19,93 +21,6 @@ import {
   isTargetedPost,
   typedInputReply,
 } from "./dispatch-user-turn";
-
-const BINDING: Binding = { sessionId: "reader-session", journalId: "reader-journal" };
-const AT = 1_700_000_000_000;
-
-function person(id: string, binding = BINDING): HandledIdentity {
-  return {
-    sessionId: binding.sessionId,
-    source: "dispatch",
-    eventId: `event-${id}`,
-    person: {
-      resource: "message",
-      id,
-      target: `session:${binding.sessionId}`,
-      mode: "steer",
-      attempt: 1,
-    },
-  };
-}
-
-function record<Kind extends HostRecordKind>(
-  id: string,
-  kind: Kind,
-  payload: HostRecordPayloads[Kind],
-  binding = BINDING
-): HostRecord<Kind> {
-  return {
-    format: 1,
-    required: true,
-    ...binding,
-    id,
-    recordedAt: AT,
-    kind,
-    payload,
-  } as HostRecord<Kind>;
-}
-
-function row(id: string, binding = BINDING): RowReference {
-  return {
-    binding,
-    journal: { journalId: binding.journalId, incarnation: binding.journalId },
-    location: { kind: "entry", entryId: id, ordinal: 1 },
-  };
-}
-
-function effect(id: string, binding = BINDING): DurableEffect {
-  const reference = row(id, binding);
-  return {
-    kind: "conversation",
-    row: reference,
-    receipt: {
-      binding,
-      journal: reference.journal,
-      frontier: { kind: "entry", entryId: id, ordinal: 1 },
-      fence: { kind: "local" },
-    },
-    confirmedAt: AT,
-  };
-}
-
-function answer(id: string): DispatchAnswer {
-  return {
-    kind: "dispatch-answer",
-    resource: "message",
-    id,
-    attempt: 1,
-    target: `session:${BINDING.sessionId}`,
-    mode: "steer",
-    confirmedAt: AT,
-  };
-}
-
-function saved(records: readonly HostRecord[]) {
-  return { type: "custom", customType: "envoy-host-record", data: { records } };
-}
-
-function shown(id: string, binding = BINDING): HostRecord<"completion"> {
-  return record(
-    `shown-${id}`,
-    "completion",
-    {
-      identity: person(id, binding),
-      confirmation: "confirmed",
-      outcome: { kind: "conversation", shown: true, effect: effect(id, binding) },
-    },
-    binding
-  );
-}
 
 describe("handledMessages", () => {
   test("retains a shown person's message from append-only host records without a legacy marker", () => {
