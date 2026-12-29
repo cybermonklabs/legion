@@ -323,29 +323,36 @@
 // A scrape opens no pool.
 //
 // dispatch_delivery_envelopes_parked_total{kind} counts the rows the GitHub intake wrote in
-// delivery_owed_envelopes for the reconcile, one for each envelope it did not apply in the
-// deliveries allowed. It counts the row written, not the acknowledgement of the envelope that
-// follows it. Today only a GitHub authority event is parked this way; each row written logs
-// "dispatch delivery: a GitHub authority delivery was parked past the cap" at ERROR. A later
-// delivery of an envelope whose row is still there writes no row, is acknowledged, and is not
-// counted.
+// delivery_owed_envelopes for the reconcile, one for each GitHub authority envelope it parked. An
+// envelope becomes parkable at 35 minutes of age, the time since the stream stored it; it is parked
+// on the first failed delivery at or past that age; that delivery can start later than 35 minutes
+// when it waits behind other handlers of its key, and a lost acknowledgement adds the consumer's
+// AckWait. A park write that Postgres refuses hands the envelope back, and the next failed delivery
+// tries again. It counts the row written, not the acknowledgement of the envelope that follows it.
+// Each row written logs "dispatch delivery: a GitHub authority delivery was parked past the cap"
+// at ERROR. A later delivery of an envelope whose row is still there writes no row, is
+// acknowledged, and is not counted.
 //
 // dispatch_delivery_start_past_end_total{name, moved_to} counts each creation of a delivery
 // durable that a take-over moved to the first message the stream holds, by durable; moved_to is
 // always first. The take-over reads the stream's ends once, and moves the start when it lay past
 // that read's end (a durable that is gone and whose recorded start lay there, or a durable whose
-// floor did), or when that read shows that the stream was created after the durable (the only
-// sign for a durable that delivered nothing). It counts after the creation succeeds. Each such
-// creation logs "dispatch delivery: a NATS consumer's start lay past the stream's end, or the
-// stream was created after it; it was created at created_at instead" at ERROR with start_seq, the
-// start it moved from. A take-over that keeps the durable it found creates nothing and counts
-// nothing.
+// floor did), or when that read shows that the stream was created after the durable, and its first
+// message lay below that start (the only sign for a durable that delivered nothing). It counts
+// after the creation succeeds. Each such creation logs "dispatch delivery: a NATS consumer's start
+// lay past the stream's end, or the stream was created after it; it was created at created_at
+// instead" at ERROR with start_seq, the start it moved from. A take-over that keeps the durable it
+// found creates nothing and counts nothing.
 //
 // dispatch_delivery_ack_floor_age_seconds{name} is, for each delivery durable this process holds,
-// the seconds its ack floor has stood while messages waited for their acknowledgement, counted from
-// the first check of the hold that saw them wait at that floor. It is 0 when none is pending, in a
-// process that holds no durable, and after the process stops or loses its hold. A check whose read
-// of the durable fails leaves the last value.
+// the seconds since the stream stored the oldest message the durable waits on: the first message
+// the stream holds after the durable's ack floor under the durable's filters, read at each check of
+// the hold, by this process's clock. It is 0 when none is pending, in a process that holds no
+// durable, and after the process stops or loses its hold. A check that cannot read the durable, or
+// that message, or that finds the durable delivering to another subscription, drops the durable's
+// series until a check reads both again. The check reads that message after the durable, not as
+// one snapshot: an acknowledgement or a purge between the two reads can make it name a later
+// message.
 //
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each

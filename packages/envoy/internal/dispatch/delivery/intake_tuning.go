@@ -27,7 +27,7 @@ type intakeTuning struct {
 	mergedHeadClock         clock.Clock
 	headWriteMaxDeliveries  uint64
 	headWriteRedeliverAfter time.Duration
-	envelopeParkAge         time.Duration // red stub: read by nothing here
+	envelopeParkAge         time.Duration
 	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
 	fallbackRetry           time.Duration
 	callWait                atomic.Int64
@@ -55,6 +55,7 @@ func newIntakeTuning() *intakeTuning {
 		mergedHeadClock:         clock.Real(),
 		headWriteMaxDeliveries:  headWriteMaxDeliveries,
 		headWriteRedeliverAfter: headWriteRedeliverAfter,
+		envelopeParkAge:         envelopeParkAge,
 		createDurable:           addDurable,
 		fallbackRetry:           intakeFallbackRetry,
 		log:                     slog.Default(),
@@ -139,13 +140,13 @@ func newIntakeMetrics(registry *metrics.Registry) *intakeMetrics {
 	made, _ := intakeMetricsByRegistry.LoadOrStore(registry, sync.OnceValue(func() *intakeMetrics {
 		m := &intakeMetrics{
 			parked: registry.NewCounter("dispatch_delivery_envelopes_parked_total",
-				"Rows the GitHub intake wrote in delivery_owed_envelopes for the reconcile, one per envelope not applied in the deliveries allowed, by kind; it counts the row written, not the acknowledgement that follows it"),
+				"Rows the GitHub intake wrote in delivery_owed_envelopes for the reconcile, one per authority envelope parked on its first failed delivery at or past the park age (35 minutes since the stream stored it, when the envelope becomes parkable; that delivery can start later, behind the other handlers of its key, and a lost acknowledgement adds the consumer's AckWait), by kind; it counts the row written, not the acknowledgement that follows it"),
 			startPastEnd: registry.NewCounter("dispatch_delivery_start_past_end_total",
-				"Creations of a durable a take-over moved to the stream's first message, by durable; moved_to is always first: the start lay past one read of the stream's end (a recorded start of a durable that was gone, or a durable's floor), or that read showed the stream was created after the durable; counted after the creation succeeds"),
+				"Creations of a durable a take-over moved to the stream's first message, by durable; moved_to is always first: the start lay past one read of the stream's end (a recorded start of a durable that was gone, or a durable's floor), or that read showed the stream was created after the durable, and its first message lay below that start; counted after the creation succeeds"),
 			floorAges: map[string]int64{},
 		}
 		registry.NewGaugeSetFunc("dispatch_delivery_ack_floor_age_seconds",
-			"Seconds a held durable's ack floor has stood while messages waited, from the first check that saw them wait, by durable; 0 when none is pending, when this process holds no durable, and after it stops or loses its hold; a check whose read of the durable fails keeps the last sample",
+			"Seconds since the stream stored the oldest message a held durable waits on (the first message the stream holds after its ack floor under its filters, read after the durable and not as one snapshot with it), by this process's clock, by durable; 0 when none is pending, when this process holds no durable, and after it stops or loses its hold; no series for a durable whose last check could not read the durable or that message, or found it delivering to another subscription",
 			m.floorAgeSamples)
 		return m
 	}))
@@ -171,6 +172,18 @@ func (m *intakeMetrics) ackFloorAge(name string, age time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.floorAges[name] = int64(age / time.Second)
+}
+
+// noFloorAge drops the floor-age sample of durable name, for a check that could not read the age or
+// found the durable delivering to another subscription: the gauge then has no series for it, rather
+// than the sample of a check before.
+func (m *intakeMetrics) noFloorAge(name string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.floorAges, name)
 }
 
 func (m *intakeMetrics) floorAgeSamples() []metrics.GaugeSample {

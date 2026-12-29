@@ -193,17 +193,19 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	}
 }
 
-// A GitHub authority event whose transaction fails is handed back until the deliveries allowed are
-// spent. Then it is kept in delivery_owed_envelopes and acknowledged, so the durable's ack floor
-// moves past it, and the reconcile's replay applies it once its transaction can commit. While the
-// envelope cannot be kept either, it is not acknowledged. The transaction fails because
+// A GitHub authority event whose transaction fails is handed back while it is younger than the
+// park age. From then it is kept in delivery_owed_envelopes and acknowledged, so the durable's ack
+// floor moves past it, and the reconcile's replay applies it once its transaction can commit. While
+// the envelope cannot be kept either, it is not acknowledged. The transaction fails because
 // github_repository_generations, which a privatized repository updates, is renamed away; the
 // owed table is renamed away too until the park may succeed, and a delivery whose read of its row
 // fails applies the event with no time of a park, so each hand-back comes from the transaction.
+// The age passes the park age when the test moves the intake's clock (shiftIntakeClock), once the
+// envelope has been handed back.
 //
-// Fails where the hand-back has no cap (the envelope holds the floor and is never kept), where the
-// envelope is acknowledged without being kept, and where the replay knows no authority kind.
-func TestAGitHubAuthorityEventPastTheCapIsParkedAcknowledgedAndAppliedByTheReconcile(t *testing.T) {
+// Fails where the hand-back has no bound (the envelope holds the floor and is never kept), where
+// the envelope is acknowledged without being kept, and where the replay knows no authority kind.
+func TestAGitHubAuthorityEventPastTheParkAgeIsParkedAcknowledgedAndAppliedByTheReconcile(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAuthorityGeneration(t, ctx, pool)
@@ -216,8 +218,9 @@ func TestAGitHubAuthorityEventPastTheCapIsParkedAcknowledgedAndAppliedByTheRecon
 	rename("github_repository_generations", "github_generations_away")
 	rename("delivery_owed_envelopes", "delivery_owed_envelopes_away")
 	logs := captureIntakeLogs(t)
-	const allowed = 3
-	capHeadWriteDeliveriesAt(t, allowed)
+	const parkAge = time.Hour
+	tuningFor(t).envelopeParkAge = parkAge
+	shift, _ := shiftIntakeClock(t)
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)
 	registry := metrics.New()
@@ -227,52 +230,45 @@ func TestAGitHubAuthorityEventPastTheCapIsParkedAcknowledgedAndAppliedByTheRecon
 		loadedSettingsCache(t, ctx, pool), NewAttributor())
 	startIntake(t, in)
 	awaitBoundDurable(t, client)
-	before := deliveryConsumerInfo(t, client).Delivered.Consumer
 	envelope := authorityTestEnvelope(t, "parked", "privatized")
 	if err := client.Publish(*envelope); err != nil {
 		t.Fatal(err)
 	}
 	logged := func(message string) []map[string]any {
-		var found []map[string]any
-		for _, record := range logs() {
-			if record["delivery_guid"] == envelope.SourceEventID && record["msg"] == message {
-				found = append(found, record)
-			}
-		}
-		return found
+		return authorityRecords(logs(), envelope.SourceEventID, message)
 	}
 
-	waitFor(t, func() bool { return deliveryConsumerInfo(t, client).Delivered.Consumer >= before+allowed+2 },
-		func() string { return fmt.Sprint(deliveryConsumerInfo(t, client)) })
+	waitFor(t, func() bool { return len(logged(authorityHandedBack)) >= 1 }, func() string { return fmt.Sprint(logs()) })
+	shift(parkAge)
+	waitFor(t, func() bool { return len(logged(authorityParkFailed)) >= 2 }, func() string { return fmt.Sprint(logs()) })
 	if info := deliveryConsumerInfo(t, client); info.AckFloor.Stream >= streamLastSeq(t, client) {
-		t.Fatalf("the envelope was acknowledged past the cap while delivery_owed_envelopes could not keep it: %+v", info)
+		t.Fatalf("the envelope was acknowledged past the park age while delivery_owed_envelopes could not keep it: %+v", info)
 	}
-	warned := logged("dispatch delivery: a GitHub authority event was not applied; handing the envelope back")
-	if len(warned) != allowed-1 {
-		t.Fatalf("logged %d hand-backs at WARN, want one for each delivery before the cap's: %v", len(warned), warned)
-	}
+	warned := logged(authorityHandedBack)
 	for index, record := range warned {
-		if delivery, _ := record["delivery"].(float64); record["level"] != "WARN" || delivery != float64(index+1) || record["subject"] != envelope.Topic || record["error"] == nil {
-			t.Errorf("hand-back %d = %v, want WARN at delivery %d with subject %s and the error", index+1, record, index+1, envelope.Topic)
+		delivery, _ := record["delivery"].(float64)
+		if record["level"] != "WARN" || delivery != float64(index+1) || loggedAge(t, record) >= parkAge || record["subject"] != envelope.Topic || record["error"] == nil {
+			t.Errorf("hand-back %d = %v, want WARN at delivery %d below the park age %s with subject %s and the error", index+1, record, index+1, parkAge, envelope.Topic)
 		}
 	}
-	unkept := logged("dispatch delivery: a GitHub authority delivery could not be parked past the cap; handing the envelope back, still holding an in-flight slot")
-	if len(unkept) == 0 {
-		t.Fatalf("no ERROR line names the envelope that could not be kept past the cap: %v", logs())
+	unkept := logged(authorityParkFailed)
+	first, _ := unkept[0]["deliveries"].(float64)
+	if unkept[0]["level"] != "ERROR" || first != float64(len(warned)+1) || unkept[0]["park_error"] == nil || unkept[0]["error"] == nil {
+		t.Fatalf("the first failed park = %v, want ERROR at delivery %d, the one after the last hand-back, with the authority error and the park's", unkept[0], len(warned)+1)
 	}
-	if deliveries, _ := unkept[0]["deliveries"].(float64); unkept[0]["level"] != "ERROR" || deliveries != allowed || unkept[0]["park_error"] == nil || unkept[0]["error"] == nil {
-		t.Fatalf("the first failed park = %v, want ERROR at delivery %d with the authority error and the park's", unkept[0], allowed)
+	if age := loggedAge(t, unkept[0]); age < parkAge {
+		t.Fatalf("the first park was tried at an age of %s, want at least the park age %s", age, parkAge)
 	}
 
 	rename("delivery_owed_envelopes_away", "delivery_owed_envelopes")
 	awaitAcknowledged(t, client)
-	parked := logged("dispatch delivery: a GitHub authority delivery was parked past the cap")
+	parked := logged(authorityParked)
 	if len(parked) != 1 {
 		t.Fatalf("logged %d parks, want one: %v", len(parked), parked)
 	}
 	if deliveries, _ := parked[0]["deliveries"].(float64); parked[0]["level"] != "ERROR" || parked[0]["kind"] != contracts.GitHubAuthorityKindRepository ||
-		deliveries <= allowed || parked[0]["subject"] != envelope.Topic || parked[0]["error"] == nil {
-		t.Fatalf("the park = %v, want ERROR naming kind %s, the subject, the error and a delivery past %d", parked[0], contracts.GitHubAuthorityKindRepository, allowed)
+		deliveries <= first || parked[0]["subject"] != envelope.Topic || parked[0]["error"] == nil {
+		t.Fatalf("the park = %v, want ERROR naming kind %s, the subject, the error and a delivery past %v", parked[0], contracts.GitHubAuthorityKindRepository, first)
 	}
 	var kind, payload string
 	if err := pool.QueryRow(ctx, `select kind, payload from delivery_owed_envelopes where delivery_guid = $1`, envelope.SourceEventID).Scan(&kind, &payload); err != nil {
@@ -368,7 +364,7 @@ func TestAParkedGitHubAuthorityEnvelopeOfEachKindIsAppliedByTheReconcile(t *test
 	}
 }
 
-// A revocation of a GitHub user's grant that was parked past the cap, and that the reconcile
+// A revocation of a GitHub user's grant that was parked past the park age, and that the reconcile
 // replays after the user linked their account again, leaves the new link: it was written after the
 // park, so after GitHub revoked the grant. A connection of the same user written before the park is
 // still ended with its reader proofs, so the replay did apply the revocation.
@@ -622,20 +618,20 @@ func TestARevocationTheIntakeDeliversWhileItsOwedRowCannotBeReadIsAppliedAndAckn
 	}
 }
 
-// A first delivery of a revocation, on the delivery the cap names, while another session holds
+// A first delivery of a revocation past the park age, while another session holds
 // delivery_owed_envelopes locked through the delivery and every table the revocation writes can be
 // written, is applied and acknowledged on that delivery: the read of the owed row gives up within
 // its own bound, is logged at WARN, and the revocation is applied with what is left of the half
-// budget the delivery at the cap gives it. Each connection of its user is ended with no token, its
-// reader proofs are deleted, and no row is parked. The budget is shortened to 10 s, so the half
-// budget is 5 s.
+// budget a delivery past the park age gives it. Each connection of its user is ended with no token,
+// its reader proofs are deleted, and no row is parked. The budget is shortened to 10 s, so the half
+// budget is 5 s, and the park age to a nanosecond, so the first delivery is past it.
 //
 // Fails at ce210272, where the read of the owed row runs on the transaction's context with no
 // bound of its own: it waits behind the lock for the whole half budget, so the authority
 // transaction cannot begin on the expired context, and the park, written on what is left of the
 // delivery's budget, waits behind the same lock until that ends too. The revocation is handed back
 // and delivered again, and the connection stays connected.
-func TestARevocationTheIntakeDeliversAtTheCapWhileAnotherSessionLocksTheOwedTableIsAppliedAndAcknowledgedOnThatDelivery(t *testing.T) {
+func TestARevocationTheIntakeDeliversPastTheParkAgeWhileAnotherSessionLocksTheOwedTableIsAppliedAndAcknowledgedOnThatDelivery(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const user, issuer, subject = 42, "https://issuer.example", "octocat"
@@ -650,7 +646,7 @@ func TestARevocationTheIntakeDeliversAtTheCapWhileAnotherSessionLocksTheOwedTabl
 		t.Fatal(err)
 	}
 	logs := captureIntakeLogs(t)
-	capHeadWriteDeliveriesAt(t, 1)
+	tuningFor(t).envelopeParkAge = time.Nanosecond
 	redeliverHeadWritesSoon(t)
 	tuningFor(t).messageTimeout = 10 * time.Second
 	client := intakeTestClient(t)
@@ -720,12 +716,15 @@ func TestARevocationTheIntakeDeliversAtTheCapWhileAnotherSessionLocksTheOwedTabl
 	}
 }
 
-// A GitHub authority event whose transaction fails is parked and acknowledged on the delivery the
-// cap names, with the owed table there from the start, and is not delivered again.
+// A GitHub authority event whose transaction fails is parked and acknowledged on its first delivery
+// past the park age, with the owed table there from the start, and is not delivered again: each
+// delivery before it hands the envelope back. The age passes the park age when the test moves the
+// intake's clock (shiftIntakeClock), once the envelope has been handed back.
 //
-// Fails where the park comes on a delivery after the one the cap names, and where the delivery
-// that writes the envelope's row hands the envelope back for a later delivery to acknowledge.
-func TestAGitHubAuthorityEventIsParkedAndAcknowledgedOnTheDeliveryTheCapNames(t *testing.T) {
+// Fails where the park comes on a delivery after the first one past the park age, or before the
+// park age, and where the delivery that writes the envelope's row hands the envelope back for a
+// later delivery to acknowledge.
+func TestAGitHubAuthorityEventIsParkedAndAcknowledgedOnTheFirstDeliveryPastTheParkAge(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAuthorityGeneration(t, ctx, pool)
@@ -733,8 +732,9 @@ func TestAGitHubAuthorityEventIsParkedAndAcknowledgedOnTheDeliveryTheCapNames(t 
 		t.Fatal(err)
 	}
 	logs := captureIntakeLogs(t)
-	const allowed = 3
-	capHeadWriteDeliveriesAt(t, allowed)
+	const parkAge = time.Hour
+	tuningFor(t).envelopeParkAge = parkAge
+	shift, _ := shiftIntakeClock(t)
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)
 	client := intakeTestClient(t)
@@ -742,32 +742,33 @@ func TestAGitHubAuthorityEventIsParkedAndAcknowledgedOnTheDeliveryTheCapNames(t 
 		loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, client)
 	before := deliveryConsumerInfo(t, client).Delivered.Consumer
-	envelope := authorityTestEnvelope(t, "parked-at-the-cap", "privatized")
+	envelope := authorityTestEnvelope(t, "parked-past-the-park-age", "privatized")
 	if err := client.Publish(*envelope); err != nil {
 		t.Fatal(err)
 	}
+	waitFor(t, func() bool { return len(authorityRecords(logs(), envelope.SourceEventID, authorityHandedBack)) >= 1 },
+		func() string { return fmt.Sprintf("the envelope was never handed back below the park age: %v", logs()) })
+	if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 0 {
+		t.Fatalf("the envelope was parked below the park age %s: %d rows owe it", parkAge, owed)
+	}
+	shift(parkAge)
 	awaitAcknowledged(t, client)
-	if delivered := deliveryConsumerInfo(t, client).Delivered.Consumer - before; delivered != allowed {
-		t.Fatalf("the durable delivered the envelope %d times up to its acknowledgement, want %d: the delivery the cap names parks it and has it acknowledged", delivered, allowed)
+	delivered := deliveryConsumerInfo(t, client).Delivered.Consumer - before
+	handedBack := authorityRecords(logs(), envelope.SourceEventID, authorityHandedBack)
+	if len(handedBack) == 0 || delivered != uint64(len(handedBack))+1 {
+		t.Fatalf("the durable delivered the envelope %d times up to its acknowledgement and it was handed back %d times, want at least one hand-back and one delivery more, the one that parks it: %v",
+			delivered, len(handedBack), logs())
 	}
-	var parked []map[string]any
-	again := 0
-	for _, record := range logs() {
-		if record["delivery_guid"] != envelope.SourceEventID {
-			continue
-		}
-		switch record["msg"] {
-		case "dispatch delivery: a GitHub authority delivery was parked past the cap":
-			parked = append(parked, record)
-		case "dispatch delivery: a GitHub authority delivery was parked before; acknowledging it again":
-			again++
-		}
+	parked := authorityRecords(logs(), envelope.SourceEventID, authorityParked)
+	again := authorityRecords(logs(), envelope.SourceEventID, "dispatch delivery: a GitHub authority delivery was parked before; acknowledging it again")
+	if len(parked) != 1 || len(again) != 0 {
+		t.Fatalf("logged %d parks and %d acknowledgements of an envelope parked before, want 1 and 0: %v", len(parked), len(again), logs())
 	}
-	if len(parked) != 1 || again != 0 {
-		t.Fatalf("logged %d parks and %d acknowledgements of an envelope parked before, want 1 and 0: %v", len(parked), again, logs())
+	if deliveries, _ := parked[0]["deliveries"].(float64); deliveries != float64(delivered) {
+		t.Fatalf("the park = %v, want it at delivery %d, the last", parked[0], delivered)
 	}
-	if deliveries, _ := parked[0]["deliveries"].(float64); deliveries != allowed {
-		t.Fatalf("the park = %v, want it at delivery %d", parked[0], allowed)
+	if age := loggedAge(t, parked[0]); age < parkAge {
+		t.Fatalf("the envelope was parked at an age of %s, want at least the park age %s", age, parkAge)
 	}
 	if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 1 {
 		t.Fatalf("%d rows owe the envelope, want the one the park wrote", owed)
@@ -778,7 +779,7 @@ func TestAGitHubAuthorityEventIsParkedAndAcknowledgedOnTheDeliveryTheCapNames(t 
 // did not reach the server) is acknowledged again, and the park is neither logged at ERROR nor
 // counted a second time.
 //
-// Fails where a park past the cap is counted whether or not it wrote the envelope's row.
+// Fails where a park past the park age is counted whether or not it wrote the envelope's row.
 func TestAGitHubAuthorityDeliveryParkedBeforeIsAcknowledgedAndNotCountedAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -789,7 +790,7 @@ func TestAGitHubAuthorityDeliveryParkedBeforeIsAcknowledgedAndNotCountedAgain(t 
 	envelope := authorityTestEnvelope(t, "parked-before", "privatized")
 	parkAuthorityEnvelope(t, ctx, pool, envelope)
 	logs := captureIntakeLogs(t)
-	capHeadWriteDeliveriesAt(t, 1)
+	tuningFor(t).envelopeParkAge = time.Nanosecond
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)
 	registry := metrics.New()

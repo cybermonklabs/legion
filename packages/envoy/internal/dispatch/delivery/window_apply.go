@@ -617,15 +617,42 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) 
 	}
 }
 
-func (in *Intake) windowUndecodable(ctx context.Context, subject string, cause error) bool {
+// windowUndecodable records the gap an envelope of a merge window repository that did not decode
+// leaves, so the repository owes a cold start (windowColdStartOwed), and has the envelope
+// acknowledged. envelope is the decoded envelope whose payload did not decode, or nil when the
+// envelope itself did not. While the gap cannot be recorded, it hands the envelope back as long as
+// the envelope's age, the time since the stream stored it, is below envelopeParkAge, or unknown
+// (pastParkAge). The first such delivery at or past that age has the envelope acknowledged with no
+// gap, logged at ERROR, so the durable's ack floor does not wait on it: the window event the
+// envelope carried is lost. That delivery can come later than envelopeParkAge, as a park of an
+// authority envelope can (githubAuthorityHandBack). Once the floor is past the envelope, the window
+// reconcile's repair takes the durable as caught up (caughtUp) and reads nothing for it; the slow
+// reconcile owes the repository a whole read once its last complete read is windowColdReadAge old,
+// or after windowColdReadPeriods repair passes (windowColdStartOwed), and makes it on a later pass
+// whose reads succeed. A refusal of the gap write longer than envelopeParkAge loses such an event
+// in this way.
+func (in *Intake) windowUndecodable(ctx context.Context, subject string, envelope *contracts.Envelope, cause error) bool {
 	repo, _, ok := windowSubjectOf(in.windowRepos, subject)
 	if !ok {
 		return false
 	}
-	if err := recordWindowGap(ctx, in.pool, repo, fmt.Sprintf("an envelope on %s did not decode: %v", subject, cause)); err != nil {
-		in.tuning.log.Error("dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back", "subject", subject, "error", err)
+	err := recordWindowGap(ctx, in.pool, repo, fmt.Sprintf("an envelope on %s did not decode: %v", subject, cause))
+	if err == nil {
+		in.tuning.log.Error("dispatch delivery: an envelope of the merge window did not decode; its repository owes a cold start", "subject", subject, "repo", repo, "error", cause)
+		return false
+	}
+	age, past, ageErr := in.pastParkAge(ctx, envelope)
+	if ageErr != nil {
+		in.tuning.log.Error("dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back",
+			"subject", subject, "error", err, "age_error", ageErr)
 		return true
 	}
-	in.tuning.log.Error("dispatch delivery: an envelope of the merge window did not decode; its repository owes a cold start", "subject", subject, "repo", repo, "error", cause)
+	if !past {
+		in.tuning.log.Error("dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back",
+			"subject", subject, "age", age, "park_age", in.tuning.envelopeParkAge, "error", err)
+		return true
+	}
+	in.tuning.log.Error("dispatch delivery: an envelope of the merge window that did not decode reached the park age, and its gap could not be recorded; acknowledging it: the window event it carried is lost, and the slow reconcile owes the repository a whole read once its last complete read is an hour old",
+		"subject", subject, "repo", repo, "age", age, "error", cause, "gap_error", err)
 	return false
 }

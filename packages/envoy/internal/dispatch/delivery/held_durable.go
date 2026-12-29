@@ -130,7 +130,6 @@ type heldDurable struct {
 	attemptHook func()
 	clock       intakeClock
 	holdClock   clock.Clock
-	floor       ackFloorSeen
 
 	mu           sync.Mutex
 	delivering   *intakeDelivery
@@ -352,13 +351,16 @@ func (d *heldDurable) check(ctx context.Context) {
 		return
 	}
 	info, err := d.lookupDurable(ctx)
+	if err != nil {
+		d.tuning.metrics.noFloorAge(d.name)
+	}
 	switch {
 	case errors.Is(err, natsgo.ErrConsumerNotFound):
 		d.recordLoss(ctx)
 	case err != nil:
 		return
 	case info.Config.DeliverSubject == d.subject:
-		d.observeAckFloor(info)
+		d.observeAckFloor(ctx, info)
 		if !deliveredNothing(info) {
 			d.resumeAt = bus.AckFloor(consumerPosition(info)) + 1
 		}
@@ -374,40 +376,74 @@ func (d *heldDurable) check(ctx context.Context) {
 		}
 	default:
 		d.tuning.log.Warn(durableDeliversElsewhere, "name", d.name)
+		d.tuning.metrics.noFloorAge(d.name)
 	}
 	d.stopDeliveringWithin(intakeHoldRenew)
 	d.subject = ""
 }
 
-// ackFloorSeen is where a held durable's ack floor stood, on which subscription, whether messages
-// waited at it, and since when.
-type ackFloorSeen struct {
-	subject string
-	seq     uint64
-	waiting bool
-	since   time.Time
-}
-
-// observeAckFloor sets the durable's floor-age gauge from a check's ConsumerInfo: the time its ack
-// floor has stood while messages waited for their acknowledgement, counted from the first check
-// that saw them wait at that floor, and 0 while none waits. A floor that stands only because no
-// message came counts nothing, and neither does the time before the check that first saw a message
-// wait, since nothing says when between the two checks it came. The time starts again with each
-// subscription, so a durable this process takes over again does not count the time before it held
-// it. A check whose read of the durable fails sets nothing, so the gauge keeps the last sample.
-func (d *heldDurable) observeAckFloor(info *natsgo.ConsumerInfo) {
-	now := d.holdClock.Now()
-	waiting := info.NumAckPending > 0
-	if d.floor.subject != d.subject || d.floor.seq != info.AckFloor.Stream || !waiting || !d.floor.waiting {
-		d.floor = ackFloorSeen{subject: d.subject, seq: info.AckFloor.Stream, waiting: waiting, since: now}
+// observeAckFloor sets the durable's floor-age gauge from a check's ConsumerInfo: the time since the
+// stream stored the oldest message the durable waits on (oldestWaiting), by the hold's clock, and 0
+// while no message waits for its acknowledgement. The time is the stream's, so the first check of a
+// subscription this process has just taken over reports the whole wait. A read of that message
+// that fails, or that finds none while the durable reports messages pending, gives no sample, as a
+// check whose read of the durable fails does (check): the gauge then shows no series for the
+// durable rather than a sample of a check before. Its limit: the age is this process's clock less
+// the NATS server's, so a skew between the two moves it by as much.
+func (d *heldDurable) observeAckFloor(ctx context.Context, info *natsgo.ConsumerInfo) {
+	if info.NumAckPending == 0 {
+		d.tuning.metrics.ackFloorAge(d.name, 0)
+		return
 	}
-	d.tuning.metrics.ackFloorAge(d.name, now.Sub(d.floor.since))
+	stored, found, err := d.oldestWaiting(ctx, info)
+	if err != nil || !found {
+		d.tuning.metrics.noFloorAge(d.name)
+		return
+	}
+	d.tuning.metrics.ackFloorAge(d.name, max(d.holdClock.Now().Sub(stored), 0))
 }
 
-// forgetAckFloor sets the durable's floor-age gauge to 0 and drops the floor sample, for a process
-// that no longer delivers the durable: it stopped, or it lost its hold.
+type storedAfterFloor struct {
+	at    time.Time
+	found bool
+}
+
+// oldestWaiting reads when the stream stored the oldest message the durable waits on: the first
+// message the stream holds after the durable's ack floor under the durable's filters
+// (bus.Client.FirstStoredAfter), within intakeHoldRenew and the hold. It reads by filter, not the
+// sequence after the floor: the server does not move a filtered durable's floor past messages of
+// other subjects it was not woken for, so the sequence after the floor can be another subject's
+// older message. A message after the floor that is gone from the stream is skipped the same way.
+// Its limits: it reads after the durable's ConsumerInfo, not as one snapshot with it, so an
+// acknowledgement, a purge or a new stream between the two reads can make it name a later message;
+// and it takes the earliest time among each filter's first message, so a step of the server's clock
+// between those messages can make it name one that is not the first by sequence. Its cost: one
+// stored-message read per filter of the durable, on each check that sees a message wait.
+func (d *heldDurable) oldestWaiting(ctx context.Context, info *natsgo.ConsumerInfo) (time.Time, bool, error) {
+	bounded, cancel := d.withinHold(ctx, intakeHoldRenew)
+	defer cancel()
+	read, _ := clock.WithShownDeadline(bounded)
+	oldest, err := onConnection(read, d.nats, func(call context.Context) (storedAfterFloor, error) {
+		at, found, err := d.nats.FirstStoredAfter(call, info.AckFloor.Stream, durableFilters(info.Config))
+		return storedAfterFloor{at: at, found: found}, err
+	})
+	return oldest.at, oldest.found, err
+}
+
+// durableFilters are the subjects a durable's config takes: its filters, or the whole stream.
+func durableFilters(config natsgo.ConsumerConfig) []string {
+	switch {
+	case len(config.FilterSubjects) > 0:
+		return config.FilterSubjects
+	case config.FilterSubject != "":
+		return []string{config.FilterSubject}
+	}
+	return []string{">"}
+}
+
+// forgetAckFloor sets the durable's floor-age gauge to 0, for a process that no longer delivers the
+// durable: it stopped, or it lost its hold.
 func (d *heldDurable) forgetAckFloor() {
-	d.floor = ackFloorSeen{}
 	d.tuning.metrics.ackFloorAge(d.name, 0)
 }
 

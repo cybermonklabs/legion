@@ -267,7 +267,7 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 		}},
 		{"an envelope that does not decode", func(t *testing.T, r *WindowReconcile, _ *windowTestFeed) {
 			in := &Intake{pool: r.pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-			if in.windowUndecodable(t.Context(), "notifications.github.acme.widgets.pr.7", errors.New("not JSON")) {
+			if in.windowUndecodable(t.Context(), "notifications.github.acme.widgets.pr.7", nil, errors.New("not JSON")) {
 				t.Fatal("the gap of an envelope that does not decode was not recorded")
 			}
 		}},
