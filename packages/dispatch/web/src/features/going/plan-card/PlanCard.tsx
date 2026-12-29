@@ -1002,9 +1002,15 @@ function RequestHeading({
   );
 }
 
-export function TurnView({ model }: { readonly model: RunModel }): ReactNode {
+export function TurnView({
+  model,
+  turn,
+}: {
+  readonly model: RunModel;
+  readonly turn: string;
+}): ReactNode {
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-plan-earlier="">
+    <div className="flex min-w-0 flex-col gap-3" data-plan-earlier={turn} tabIndex={-1}>
       <RequestHeading words={model.words} />
       {model.plan === undefined ? null : <PlanList model={model} plan={model.plan} />}
       {model.note === undefined ? null : (

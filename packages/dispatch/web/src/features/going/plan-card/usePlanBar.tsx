@@ -240,19 +240,33 @@ function restingModel(live: Run, login: string | undefined, toBox: () => void): 
 function EarlierTurn({
   id,
   login,
+  onUndo,
   toBox,
 }: {
   readonly id: string;
   readonly login: string | undefined;
+  readonly onUndo: () => void;
   readonly toBox: () => void;
 }): ReactNode {
   const live = useRun(id, login);
   const undoOpen = undoOpenOf(live);
+  const pressed = useRef(false);
+  const undone = live.local.undo !== undefined;
   useEffect(() => {
     if (live.gone || (live.ended && !undoOpen)) forgetRun(id);
   }, [id, live.ended, live.gone, undoOpen]);
+  useEffect(() => {
+    if (!undone || !pressed.current) return;
+    pressed.current = false;
+    document.querySelector<HTMLElement>(`[data-plan-earlier="${id}"]`)?.focus();
+  }, [id, undone]);
   if (live.gone || live.run === undefined) return null;
-  return <TurnView model={restingModel(live, login, toBox)} />;
+  const undoRun = () => {
+    pressed.current = true;
+    onUndo();
+    live.undoRun();
+  };
+  return <TurnView model={{ ...restingModel(live, login, toBox), undoRun }} turn={id} />;
 }
 
 export function usePlanBar(input: PlanBarInput): PlanBar {
@@ -600,7 +614,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     worked: run?.used.working_ms,
   };
   const earlier = shown.earlier.map((one) => (
-    <EarlierTurn id={one} key={one} login={input.login} toBox={toBox} />
+    <EarlierTurn id={one} key={one} login={input.login} onUndo={live.holdRead} toBox={toBox} />
   ));
   return {
     box: {

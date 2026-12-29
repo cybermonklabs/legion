@@ -308,6 +308,36 @@ test("a follow-up after Made 3 changes keeps that result and its Undo above the 
   }
 });
 
+test("Undo on an earlier result keeps the focus there and starts the new plan's 600 ms wait again", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({ lines: [], run: "run-1" }));
+  try {
+    await madeThree(bar);
+    await typeWords(bar, "and set DEMO-16 to P2");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await showPlan(bar, changePlan([planRow(0)], { run: "run-2" }), "run-2");
+    await tick(700, 100);
+    const earlier = runView().querySelector<HTMLElement>("[data-plan-earlier]");
+    if (earlier === null) throw new Error("the earlier result is not above the new turn");
+    await act(async () => within(earlier).getByRole("button", { name: "Undo" }).focus());
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(earlier.contains(document.activeElement)).toBe(true);
+    await bar.user.keyboard("{Enter}");
+    await act(async () => box().focus());
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-2/plan-review")).toEqual([]);
+    await tick(700, 100);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-2/plan-review")).toHaveLength(1);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a correction carries unticked rows and an edited title to the same rows of the new plan", async () => {
   const bar = openBar();
   try {

@@ -200,6 +200,7 @@ export interface Run extends Phase {
   readonly endBeforeNext: () => Promise<boolean>;
   readonly fresh: boolean;
   readonly gone: boolean;
+  readonly holdRead: () => void;
   readonly local: RunLocal;
   readonly lost: boolean;
   readonly notKept: readonly NotKept[];
@@ -339,11 +340,12 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       ? undefined
       : `${id}:${plan.plan}:${plan.version}`;
   const [readKey, setReadKey] = useState<string | undefined>(undefined);
+  const [readFrom, setReadFrom] = useState(0);
   useEffect(() => {
-    if (planKey === undefined) return;
+    if (planKey === undefined || readFrom < 0) return;
     const timer = setTimeout(() => setReadKey(planKey), PLAN_READ_MS);
     return () => clearTimeout(timer);
-  }, [planKey]);
+  }, [planKey, readFrom]);
   const readable = planKey !== undefined && readKey === planKey;
 
   const failedWith = (forId: string, refusal: Refusal) => (error: unknown) => {
@@ -483,6 +485,10 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     endBeforeNext,
     fresh,
     gone,
+    holdRead: () => {
+      setReadKey(undefined);
+      setReadFrom((count) => count + 1);
+    },
     local,
     lost,
     notKept: fits ? choices.notKept : NOTHING_LOST,
