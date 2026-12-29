@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,7 +42,7 @@ func TestANewPullRequestsMergeIsRecordedAsTheRunsDelivery(t *testing.T) {
 	pull := snapshot.PullRequests[0]
 	admitted := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
 		Project: "LEGION", Title: key, Phase: phase.Admitted, Generation: 1, Status: "in_progress",
-		DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}
+		DispatchStatus: "in_progress", HandedOver: true, Rank: "U", LastDispatchSeq: snapshot.Revision - 1}
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, admitted); err != nil {
 			return err
@@ -56,12 +58,16 @@ func TestANewPullRequestsMergeIsRecordedAsTheRunsDelivery(t *testing.T) {
 	}
 
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key+"/workflow" {
-			http.NotFound(w, r)
-			return
-		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(snapshot)
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/issues/" + key + "/workflow":
+			_ = json.NewEncoder(w).Encode(snapshot)
+		case "GET /api/v1/issues/" + key + "/events":
+			writeStoredMergeFinalization(t, w, r, snapshot)
+		default:
+			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.RequestURI())
+			http.NotFound(w, r)
+		}
 	}))
 	t.Cleanup(s.Close)
 	client := dispatch.New(s.URL, 1, s.Client().Transport)
@@ -130,5 +136,149 @@ func TestANewPullRequestsMergeIsRecordedAsTheRunsDelivery(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("read the flow readings: %v", err)
+	}
+}
+
+func TestAPullRequestMergedWhileTheDaemonWasDownSettlesAfterBoot(t *testing.T) {
+	t.Parallel()
+	const key, project = "LEGION-7", "LEGION"
+	for _, tc := range []struct {
+		name      string
+		protected bool
+	}{
+		{name: "protected delivery", protected: true},
+		{name: "merge outside the protected base"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			outcome := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+			providerTime := outcome.Add(-20 * time.Minute)
+			var reread atomic.Bool
+			clock := func() time.Time {
+				if reread.Load() {
+					return outcome.Add(time.Minute)
+				}
+				return outcome
+			}
+			st := openOutboxStore(t, isolatedOutboxPool(t))
+			pool, records := st.Pool(), record.NewStore()
+			snapshot := deliveredSnapshot(key, func(s *dispatch.WorkflowSnapshot) {
+				s.Attempts[0].Delivered = tc.protected
+				s.PullRequests[0].Protected = tc.protected
+			})
+			issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+				Project: project, Title: key, Phase: phase.Admitted, Generation: 1, Status: "in_progress",
+				DispatchStatus: "in_progress", HandedOver: true, Rank: "U", LastDispatchSeq: snapshot.Revision - 1}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+					return err
+				}
+				return records.OpenFlowRun(ctx, tx, issue, outcome.Add(-time.Hour), "admission", false)
+			}); err != nil {
+				t.Fatalf("keep the already admitted run from before the restart: %v", err)
+			}
+
+			var runID int64
+			var before *time.Time
+			if err := pool.QueryRow(ctx, `select id, delivered_at from flow_runs where project = $1 and issue = $2 and ended_at is null`,
+				project, key).Scan(&runID, &before); err != nil || before != nil {
+				t.Fatalf("before the roster read: run %d delivered at %v, want an open run without delivery: %v", runID, before, err)
+			}
+			pull := struct {
+				dispatch.WorkflowPull
+				MergedAt *time.Time `json:"merged_at"`
+			}{snapshot.PullRequests[0], &providerTime}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch req.Method + " " + req.URL.Path {
+				case "GET /api/v1/issues":
+					_ = json.NewEncoder(w).Encode([]map[string]any{{"key": key, "status": "in_progress", "labels": []string{"legion"}, "last_seq": snapshot.Revision}})
+				case "GET /api/v1/issues/" + key + "/events":
+					writeStoredMergeFinalization(t, w, req, snapshot)
+				case "GET /api/v2/projects/" + project + "/outside-task-grants":
+					_ = json.NewEncoder(w).Encode(map[string][]dispatch.OutsideTaskGrant{"grants": {}})
+				case "GET /api/v2/issues/" + key + "/workflow":
+					_ = json.NewEncoder(w).Encode(struct {
+						dispatch.WorkflowSnapshot
+						PullRequests any `json:"pull_requests"`
+					}{snapshot, []any{pull}})
+				default:
+					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.RequestURI())
+					http.NotFound(w, req)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client := dispatch.New(server.URL, 1, server.Client().Transport)
+			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Linger: time.Hour, Clock: clock}, quietLogger(), workflowtest.Core)
+			w := &workflowRuntime{bootStore: st, pool: pool, records: records, engine: engine, dispatch: client, dispatchProject: project,
+				projectID: "legion", log: quietLogger(), now: clock, issueReconcileWake: make(chan struct{}, 1)}
+			applied := make(chan error, 2)
+			queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, read dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+				if hint.Event != 0 || !hint.Reload {
+					t.Errorf("got hint %+v; want roster read without a delivered event", hint)
+				}
+				err := w.applyTaskSnapshot(ctx, read, client, nil)
+				applied <- err
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue.prepare = w.prepareTaskWorkflow
+			for pass := range 2 {
+				reread.Store(pass != 0)
+				if err := queue.readRoster(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := testwait.ReceiveWithin(t, taskCutoverObservation, "the merge snapshot from the boot roster", "Dispatch has committed it and sent no live finalized event", applied); err != nil {
+					t.Fatal(err)
+				}
+				var reached *time.Time
+				var repository *string
+				var number *int
+				var deliveredRuns int
+				if err := pool.QueryRow(ctx, `select delivered_at, delivery_pr_repo, delivery_pr_number,
+					(select count(*) from flow_runs where project = $1 and issue = $2 and delivered_at is not null)
+					from flow_runs where project = $1 and issue = $2 and id = $3 and ended_at is null`, project, key, runID).
+					Scan(&reached, &repository, &number, &deliveredRuns); err != nil {
+					t.Fatal(err)
+				}
+				if !tc.protected {
+					if reached != nil || repository != nil || number != nil || deliveredRuns != 0 || statusRowsOf(t, pool, key) != 0 {
+						t.Fatalf("roster pass %d recorded an unprotected merge or requested close", pass+1)
+					}
+					continue
+				}
+				if reached == nil || !reached.Equal(outcome) || repository == nil || *repository != pull.Repository ||
+					number == nil || *number != pull.Number || deliveredRuns != 1 {
+					t.Fatalf("roster pass %d credited %d runs; run %d records %v for %v#%v, want one credit for %s#%d at %s (provider time %s)",
+						pass+1, deliveredRuns, runID, reached, repository, number, pull.Repository, pull.Number, outcome, providerTime)
+				}
+				wantsOneCloseRow(t, pool, key, "in_progress")
+			}
+		})
+	}
+}
+
+func writeStoredMergeFinalization(t *testing.T, w http.ResponseWriter, req *http.Request, snapshot dispatch.WorkflowSnapshot) {
+	t.Helper()
+	last, err := strconv.ParseInt(req.URL.Query().Get("after"), 10, 64)
+	if err != nil || last < snapshot.Revision-1 {
+		t.Errorf("unexpected event history request %s for the saved revision %d", req.URL.RequestURI(), snapshot.Revision-1)
+		http.Error(w, "the fixture only holds the finalization", http.StatusBadRequest)
+		return
+	}
+	events := []json.RawMessage{}
+	if last == snapshot.Revision-1 {
+		pull := snapshot.PullRequests[0]
+		events = append(events, issueEvent(snapshot.Issue, snapshot.Revision, "pull_request.finalized",
+			dispatch.Actor{Kind: "system", ID: "pull-request-finalized"}, map[string]any{
+				"repository": pull.Repository, "number": pull.Number, "head": pull.Head, "merge": pull.Merge,
+				"state": pull.State, "base": pull.Base, "protected": pull.Protected,
+			}))
+	}
+	if err := json.NewEncoder(w).Encode(events); err != nil {
+		t.Errorf("write Dispatch event history: %v", err)
 	}
 }
