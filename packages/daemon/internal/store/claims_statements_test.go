@@ -476,6 +476,10 @@ func fixtureRows() []planRow {
 				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"})
 				return err
 			})),
+		one("internal/store Store.TreeOfRetaken 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
+			_, _, err := f.st.TreeOfRetaken(ctx, tx, planToken, "delivery-1")
+			return err
+		})),
 		one("internal/store Store.TreeLiveClaims 1",
 			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project", "tree"}, Rows: planTreeLive}),
 			func(ctx context.Context, f *planFixture) error {

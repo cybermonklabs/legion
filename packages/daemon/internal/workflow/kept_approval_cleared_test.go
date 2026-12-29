@@ -143,19 +143,19 @@ func TestAKeptApprovalThatStoodOnAnOpenGateIsForgotten(t *testing.T) {
 			t.Fatalf("the compose %s writes %q and names %#v, want nothing named", when, task, kept)
 		}
 	}
-	readmitted := func() (int, int) {
+	readmitted := func() []record.KeptApproval {
 		t.Helper()
-		var approved, latest int
+		var approvals []record.KeptApproval
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			var err error
-			approved, latest, err = records.ReadmittedApproval(t.Context(), tx, root.Key)
+			approvals, err = records.ReadmittedApprovals(t.Context(), tx, root.Key)
 			return err
 		})
-		return approved, latest
+		return approvals
 	}
 	compose("while the gate stands open")
-	if approved, latest := readmitted(); approved != 0 || latest != 0 {
-		t.Errorf("the kept approval after the compose over the open gate = %d, %d, want its row forgotten", approved, latest)
+	if left := readmitted(); len(left) != 0 {
+		t.Errorf("the kept approvals after the compose over the open gate = %+v, want none", left)
 	}
 	before := record.ToldStanding(gate)
 	gate.LatestVersion, gate.Verdict = 9, &record.GateVerdict{Version: 9, Current: false}

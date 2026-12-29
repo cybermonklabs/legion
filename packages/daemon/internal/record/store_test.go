@@ -3216,27 +3216,22 @@ func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
+	kept := func(t *testing.T, tx pgx.Tx, want ...KeptApproval) {
+		t.Helper()
+		got, err := records.ReadmittedApprovals(ctx, tx, "LEGION-211")
+		must(t, err)
+		if !slices.Equal(got, want) {
+			t.Fatalf("the approvals kept = %+v, want %+v", got, want)
+		}
+	}
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, issueFixture("LEGION-211"), phase.Implementing)
-		approved, latest, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
-		must(t, err)
-		if approved != 0 || latest != 0 {
-			t.Fatalf("a read with nothing kept = %d, %d, want zeros", approved, latest)
-		}
+		kept(t, tx)
 		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", KeptApproval{Step: DesignStepSpec, Approved: 2, Latest: 3}))
 		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", KeptApproval{Step: DesignStepSpec, Approved: 3, Latest: 4}))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		approved, latest, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
-		must(t, err)
-		if approved != 3 || latest != 4 {
-			t.Fatalf("read = %d, %d, want the newest kept, 3 and 4", approved, latest)
-		}
-		again, _, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
-		must(t, err)
-		if again != 3 {
-			t.Fatalf("a second read = %d, want 3: only a delivery forgets it", again)
-		}
+		kept(t, tx, KeptApproval{Step: DesignStepSpec, Approved: 3, Latest: 4})
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", KeptApproval{Step: DesignStepSpec, Approved: 4, Latest: 5}))
@@ -3245,11 +3240,7 @@ func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing
 		if forgotten.Approved != 0 {
 			t.Fatalf("the forget of an older approval answers %+v, want nothing", forgotten)
 		}
-		approved, latest, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
-		must(t, err)
-		if approved != 4 || latest != 5 {
-			t.Fatalf("after the forget = %d, %d, want the pair kept since, 4 and 5", approved, latest)
-		}
+		kept(t, tx, KeptApproval{Step: DesignStepSpec, Approved: 4, Latest: 5})
 		for _, other := range []KeptApproval{{Step: DesignStepCriteria, Approved: 4, Latest: 5}, {Step: DesignStepSpec, Artifact: "another-spec", Approved: 4, Latest: 5}} {
 			if forgotten, err = records.ForgetKeptDecisions(ctx, tx, "LEGION-211", KeptDecisions{KeptApproval: other}, 0); err != nil || forgotten.Approved != 0 {
 				t.Fatalf("the forget of %+v answers %+v, %v; want nothing: the versions of another step or document say nothing", other, forgotten, err)
@@ -3260,9 +3251,7 @@ func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing
 		if forgotten.Approved != 4 || forgotten.Latest != 5 {
 			t.Fatalf("the forget of the approval kept answers %+v, want 4 and 5", forgotten)
 		}
-		if approved, _, err := records.ReadmittedApproval(ctx, tx, "LEGION-211"); err != nil || approved != 0 {
-			t.Fatalf("after the forget of the pair it named = %d, %v, want zero", approved, err)
-		}
+		kept(t, tx)
 	})
 }
 
