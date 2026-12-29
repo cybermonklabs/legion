@@ -335,6 +335,9 @@ It does not interrupt a synchronous callback or register any provider client.
 
 `search_receipt(record)` selects only `id`, `embedder`, `text_version`, every step's `name`/`us`/`outcome`, `total_us`, `embed_us`, `less_embed_us`, `pipeline_version`, `status` and `http_status` from the existing search-record read shape.
 A caller can attach that result as a request's `search_record` member before saving the run.
+The selector keeps every step name, including `statement_count`, `statement_round_1`, `statement_slowest_walk`, `statement_slowest_exact`, `statement_round_2` and `statement_page`, with `us` in microseconds.
+The count, rounds and page are non-overlapping parts of `statement`, not extra time to add to it.
+The two slowest-read steps are overlapping diagnostics; never add them to the rounds.
 Private record fields, including words, callers, filters, results and opened hits, are excluded.
 The selector performs no network, item or database read.
 Receipt retrieval and correlation through a qualified runner are not implemented here; the selector and synthetic fixtures do not qualify a real copy response.

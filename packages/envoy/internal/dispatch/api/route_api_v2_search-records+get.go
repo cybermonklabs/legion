@@ -58,7 +58,18 @@ var _ = declareRow(func(s *server) routeRow {
 			"one for each kind whose count pass ended in a search filtered by status, author or a written time that " +
 			"held the process's extended-budget place, holds path besides (document or comment), its us the pass's " +
 			"time, and its outcome ok (a complete count), row_bound (it read past its row bound), timed_out (its " +
-			"time bound ended it) or indexes_missing (one of its indexes was not valid, ready and live); total_us, " +
+			"time bound ended it) or indexes_missing (one of its indexes was not valid, ready and live). " +
+			"A search by meaning also holds statement_count (its separate capped keyword count at the present), " +
+			"statement_page (the page query through its last row scanned and the rows closed), and, where it joins a vector queue, " +
+			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge), " +
+			"statement_slowest_walk and statement_slowest_exact (the slowest single read of each, exact reads after a short walk " +
+			"and by counted codes included), then statement_round_2 (from the merge through the candidate statements until it leaves the queue). " +
+			"These times use us, microseconds. Both slowest steps always appear for a joined queue, zero where none ran, " +
+			"with no kind, project or item count. They hold full item wall times, including settings and any rollback, not sums over connections, " +
+			"and can overlap the other steps. The two round times start no earlier than conn 0's join after its count and embedding wait; " +
+			"where helpers already merged, round 1 is zero. Count, rounds and page do not overlap; their sum is at most statement, " +
+			"which stays the whole time less bm25_read and embed_wait. Add neither the parts nor the maxima to statement. " +
+			"A count within a page query is not timed separately. Completed steps are appended as they end, except embed, whose place is reserved at its start; total_us, " +
 			"embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
 			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +

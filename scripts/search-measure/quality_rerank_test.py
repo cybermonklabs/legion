@@ -164,6 +164,12 @@ class CandidateMeasurementTest(unittest.TestCase):
             {"name": "keys", "us": 5, "outcome": "ok"},
             {"name": "numnode", "us": 7, "outcome": "ok"},
             {"name": "embed", "us": 100, "outcome": "ok"},
+            {"name": "statement_count", "us": 20, "outcome": "ok"},
+            {"name": "statement_round_1", "us": 90, "outcome": "ok"},
+            {"name": "statement_slowest_walk", "us": 60, "outcome": "ok"},
+            {"name": "statement_slowest_exact", "us": 40, "outcome": "ok"},
+            {"name": "statement_round_2", "us": 70, "outcome": "ok"},
+            {"name": "statement_page", "us": 80, "outcome": "ok"},
             {"name": "statement", "us": 500, "outcome": "timed_out"},
             {"name": "keyword_fallback", "us": 200, "outcome": "ok"},
             {"name": "rarest_words", "us": 11, "outcome": "ok"},
@@ -194,7 +200,7 @@ class CandidateMeasurementTest(unittest.TestCase):
             "less_embed_us": 1100, "pipeline_version": "synthetic-pipeline-v1",
             "status": "ok", "http_status": 200,
         })
-        self.assertEqual(sum(step["us"] for step in receipt["steps"]), 1022)
+        self.assertEqual(sum(step["us"] for step in receipt["steps"]), 1382)
         self.assertEqual(receipt["total_us"] - receipt["embed_us"], receipt["less_embed_us"])
         self.assertNotIn(private.encode(), gzip.decompress(replay_path.read_bytes()))
         for invalid in (-1, True, float("nan"), float("inf")):

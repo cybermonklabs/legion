@@ -34,6 +34,12 @@ const (
 	searchStepEmbedWait       = "embed_wait"
 	searchStepBM25Read        = "bm25_read"
 	searchStepStatement       = "statement"
+	searchStepStatementCount  = "statement_count"
+	searchStepRound1          = "statement_round_1"
+	searchStepSlowestWalk     = "statement_slowest_walk"
+	searchStepSlowestExact    = "statement_slowest_exact"
+	searchStepRound2          = "statement_round_2"
+	searchStepPage            = "statement_page"
 	searchStepKeywordFallback = "keyword_fallback"
 	searchStepPostMarks       = "post_marks"
 	searchStepAsksAtCut       = "asks_at_cut"
@@ -253,7 +259,7 @@ type searchTrace struct {
 }
 
 func newSearchTrace() *searchTrace {
-	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchStep, 0, 9),
+	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchStep, 0, 15),
 		resultKinds: []string{}, resultIDs: []string{}}
 }
 
@@ -298,6 +304,12 @@ type searchStepClock struct {
 
 func (t *searchTrace) start(name string) searchStepClock {
 	return searchStepClock{trace: t, name: name, started: time.Now()}
+}
+
+func (t *searchTrace) recordPart(name string, elapsed time.Duration, outcome string) {
+	if t != nil {
+		t.steps = append(t.steps, searchStep{Name: name, US: elapsed.Microseconds(), Outcome: outcome})
+	}
 }
 
 func (c searchStepClock) end(outcome string) int64 {

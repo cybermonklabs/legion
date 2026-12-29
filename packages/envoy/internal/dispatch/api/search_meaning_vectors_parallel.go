@@ -228,6 +228,7 @@ type meaningItemAnswer struct {
 	exhausted  bool
 	timeout    time.Duration
 	left       time.Duration
+	elapsed    time.Duration
 	rolledBack bool
 }
 
@@ -262,6 +263,9 @@ type meaningQueue struct {
 	running, takers, held   int
 	firstHeld               bool
 	started                 time.Time
+	mergedAt                time.Time
+	slowestWalk             time.Duration
+	slowestExact            time.Duration
 	fatal                   error
 	rows                    map[*meaningVectorArmKind]*meaningArmRows
 	causes                  []string
@@ -705,7 +709,9 @@ func (q *meaningQueue) serve(ctx context.Context, conn meaningConn, state *meani
 	for {
 		item, ok := q.next(state.role)
 		if ok {
+			started := q.clock.Now()
 			answer, err := q.runItem(ctx, conn, state, item)
+			answer.elapsed = q.clock.Now().Sub(started)
 			ok = !q.settle(ctx, state.role, item, answer, err)
 		}
 		if !ok {
@@ -915,8 +921,6 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 	if err := q.conn0Lock(ctx, conn, state); err != nil {
 		return answer, err
 	}
-	// pgx parses a batch's new statements before it runs any of them, and a parse waits for locks: a
-	// savepoint in the item's own batch does not stand yet when the item's parse fails.
 	opening := &pgx.Batch{}
 	savepoint := state.role != meaningOtherHelper || item.cold || path != 0
 	if savepoint {
@@ -1030,6 +1034,14 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 	defer q.mu.Unlock()
 	defer q.changed.Broadcast()
 	q.running--
+	if !answer.dropped && !answer.exhausted {
+		switch item.kind {
+		case meaningWalkItem:
+			q.slowestWalk = max(q.slowestWalk, answer.elapsed)
+		case meaningExactItem, meaningShortItem, meaningCodeItem:
+			q.slowestExact = max(q.slowestExact, answer.elapsed)
+		}
+	}
 	if err == nil {
 		switch {
 		case answer.dropped:
@@ -1148,6 +1160,7 @@ func meaningRowOrder(a, b meaningRow) int {
 
 func (q *meaningQueue) merge() {
 	q.merged = true
+	q.mergedAt = q.clock.Now()
 	for _, arm := range q.arms {
 		rows := q.rows[arm]
 		if rows == nil {
@@ -1268,6 +1281,29 @@ func (q *meaningQueue) recordFilteredPasses(trace *searchTrace) {
 			trace.steps = append(trace.steps, searchStep{Name: searchStepFilteredPass, US: pass.preparation.Microseconds(),
 				Outcome: pass.outcome.String(), Path: pass.graph})
 		}
+	}
+}
+
+func (q *meaningQueue) recordTimes(trace *searchTrace, started, ended time.Time, outcome string) {
+	if trace == nil {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	round1End := ended
+	round1Outcome := outcome
+	if !q.mergedAt.IsZero() {
+		round1End = q.mergedAt
+		if round1End.Before(started) {
+			round1End = started
+		}
+		round1Outcome = searchOutcomeOK
+	}
+	trace.recordPart(searchStepRound1, round1End.Sub(started), round1Outcome)
+	trace.recordPart(searchStepSlowestWalk, q.slowestWalk, searchOutcomeOK)
+	trace.recordPart(searchStepSlowestExact, q.slowestExact, searchOutcomeOK)
+	if !q.mergedAt.IsZero() {
+		trace.recordPart(searchStepRound2, ended.Sub(round1End), outcome)
 	}
 }
 
