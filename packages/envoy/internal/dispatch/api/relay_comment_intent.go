@@ -104,7 +104,9 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{}, err
 	}
 
-	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}}
+	state := relayAttemptState{
+		claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, foundNobody: attempt.ResolveError != nil && attempt.SessionID == nil,
+	}
 	switch {
 	case commentDeleted:
 		state.refuseReason = deletedPostDeliveryError
