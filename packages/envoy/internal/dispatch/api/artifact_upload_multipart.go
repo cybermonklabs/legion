@@ -60,7 +60,7 @@ func readMultipartActor(r *http.Request, parameters map[string]string) (*apiErro
 		}
 		var value *strings.Builder
 		keepActor := name == "actor" && actor == nil && len(r.Form["actor"]) == 0
-		limited := io.LimitedReader{R: part, N: memory + 1}
+		limited := io.LimitedReader{R: part, N: memory + 2}
 		var source io.Reader = &limited
 		if keepActor {
 			value = &strings.Builder{}
