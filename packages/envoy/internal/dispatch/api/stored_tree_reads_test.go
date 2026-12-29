@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -215,9 +216,9 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 		t.Fatalf("open the read-only transaction: %v", err)
 	}
 	reader := served.readDisplayTrees(held, true)
-	read := shapedComment{Comment: model.Comment{Body: body}}
-	read.shape(reader)
-	reader.resolve()
+	read := displaymodel.ShapedComment{Comment: model.Comment{Body: body}}
+	texttrees.ShapeComment(&read, reader)
+	reader.Resolve()
 	if read.BodyTree == nil {
 		t.Errorf("the shaping inside the read-only transaction answered no tree of %q", body)
 	}

@@ -118,10 +118,9 @@ type ownDismissRow struct {
 }
 
 const (
-	answerSite         = "api/ask_transitions.go#answerTransition asks.Answered"
+	answerSite         = "usecases/asking/endings.go#Answer asks.NowAnswered"
 	settleSite         = "asks/settle.go#Queue set asks.answer"
-	closeSite          = "api/ask_transitions.go#closeAsk closeAskTx"
-	reviewSite         = "api/reviews.go#recordReview closeAskTx"
+	reviewSite         = "usecases/asking/endings.go#AnswerRequest asks.NowAnswered"
 	commentSite        = "api/comment_create.go#writeComment queueCommentRow"
 	queueCommentSite   = "api/comment_create.go#queueCommentRow insert comments"
 	systemCommentSite  = "api/comment_create.go#queueIssueComment queueCommentRow"
@@ -143,7 +142,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 	)
 	rows := []ownDismissRow{
 		{name: "answer", site: answerSite, route: v1Answer, dismisses: true, drive: f.answer("v1")},
-		{name: "answer v2", site: closeSite, route: v2Answer, dismisses: true, drive: f.answer("v2")},
+		{name: "answer v2", site: answerSite, route: v2Answer, dismisses: true, drive: f.answer("v2")},
 		{name: "approval review", site: reviewSite, route: v1Review, dismisses: true, drive: f.review("OWNR", "v1", "approved")},
 		{name: "approval review v2", site: reviewSite, route: v2Review, dismisses: true, drive: f.review("OWNV", "v2", "approved")},
 		{name: "request for changes review", site: reviewSite, route: v1Review, dismisses: true, drive: f.review("OWNG", "v1", "changes_requested")},
@@ -164,7 +163,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				requireOwnWriteStatus(t, response, http.StatusOK)
 				return ownWrite{person: "alice", rootID: ask.ID}
 			}},
-		{name: "carried approval", site: "docs/approval_carry.go#answerApprovalAsk asks.Answered", route: "POST /api/v1/artifacts/{id}/edits",
+		{name: "carried approval", site: "docs/approval_carry.go#answerRequest asks.NowCarried", route: "POST /api/v1/artifacts/{id}/edits",
 			drive: func(t *testing.T) ownWrite {
 				issue := createInteractionIssue(t, f.handler, "OWNC", "A carried approval", "A spec")
 				assignIssue(t, f.handler, issue.Key, "bob")
@@ -179,11 +178,11 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				}
 				return ownWrite{person: "alice", rootID: request.ID}
 			}},
-		{name: "restored ask", site: "docs/ask_blocks.go#restoreRetractedAsk asks.Restored", route: "document settlement after a document edit",
+		{name: "restored ask", site: "docs/ask_blocks.go asks.NowRestored", route: "document settlement after a document edit",
 			reason: "the restoration copies an earlier answer from the event log; it does not accept a new answer from the editor"},
-		{name: "decline", site: "docs/ask_row.go#PlanAskResolution asks.Resolved", route: "POST /api/v1/asks/{id}/decline", dismisses: true, drive: f.decline("v1")},
-		{name: "decline v2", site: "docs/ask_row.go#PlanAskResolution asks.Resolved", route: "PUT /api/v2/asks/{id}/state (declined)", dismisses: true, drive: f.decline("v2")},
-		{name: "the asking session's resolve", site: "docs/ask_row.go#PlanAskResolution asks.Resolved", route: "POST /api/v1/asks/{id}/resolve, as the asking session",
+		{name: "decline", site: "usecases/asking/endings.go#close asks.NowResolved", route: "POST /api/v1/asks/{id}/decline", dismisses: true, drive: f.decline("v1")},
+		{name: "decline v2", site: "usecases/asking/endings.go#close asks.NowResolved", route: "PUT /api/v2/asks/{id}/state (declined)", dismisses: true, drive: f.decline("v2")},
+		{name: "the asking session's resolve", site: "usecases/asking/endings.go#close asks.NowResolved", route: "POST /api/v1/asks/{id}/resolve, as the asking session",
 			drive: func(t *testing.T) ownWrite {
 				ask := openAskAs(t, f.handler, f.issue, sessionActor()["id"].(string), "Should we ship?")
 				f.seedAskWithReaderThread(t, f.issue, ask)
@@ -193,7 +192,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				requireOwnWriteStatus(t, response, http.StatusOK)
 				return ownWrite{person: "alice", rootID: ask}
 			}},
-		{name: "withdrawal v2", site: "docs/ask_row.go#PlanAskResolution asks.Resolved", route: "PUT /api/v2/asks/{id}/state (retracted)",
+		{name: "withdrawal v2", site: "usecases/asking/endings.go#close asks.NowResolved", route: "PUT /api/v2/asks/{id}/state (retracted)",
 			drive: func(t *testing.T) ownWrite {
 				ask := f.createAsk(t, "alice", "v1")
 				createThreadComment(t, f.handler, f.issue, map[string]any{"body": "I have an update.", "ask_id": ask.ID}, "bob")
@@ -202,22 +201,22 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				requireOwnWriteStatus(t, response, http.StatusOK)
 				return ownWrite{person: "alice", rootID: ask.ID}
 			}},
-		{name: "reopened ask", site: "docs/ask_row.go#WriteRestoredAsks asks.Reopened", route: "issue reopen",
+		{name: "reopened ask", site: "usecases/asking/issue.go#RestoreOfIssue asks.NowReopened", route: "issue reopen",
 			reason: "reopen clears an ask's answer; it records no answer by the caller"},
-		{name: "ask create", site: "api/asks.go#openAsk insert asks", route: "POST /api/v1/issues/{key}/asks or /api/v1/artifacts/{id}/asks",
+		{name: "ask create", site: "asks/open.go#Open insert asks", route: "POST /api/v1/issues/{key}/asks or /api/v1/artifacts/{id}/asks",
 			drive: func(t *testing.T) ownWrite {
 				return ownWrite{person: "alice", rootID: f.createAsk(t, "alice", "v1").ID}
 			}},
-		{name: "ask create v2", site: "api/asks.go#openAsk insert asks", route: "POST /api/v2/issues/{key}/asks or /api/v2/artifacts/{id}/asks",
+		{name: "ask create v2", site: "asks/open.go#Open insert asks", route: "POST /api/v2/issues/{key}/asks or /api/v2/artifacts/{id}/asks",
 			drive: func(t *testing.T) ownWrite {
 				return ownWrite{person: "alice", rootID: f.createAsk(t, "alice", "v2").ID}
 			}},
-		{name: "approval request", site: "api/reviews.go#openApprovalAsk insert asks", route: "POST /api/v1/artifacts/{id}/approval-requests or /api/v2/artifacts/{id}/approval-requests",
+		{name: "approval request", site: "asks/open.go#Open insert asks", route: "POST /api/v1/artifacts/{id}/approval-requests or /api/v2/artifacts/{id}/approval-requests",
 			drive: func(t *testing.T) ownWrite {
 				issue := createInteractionIssue(t, f.handler, "OWNQ", "A requested spec", "A spec")
 				return ownWrite{person: "alice", rootID: requestApproval(t, f.handler, issue.PrimaryArtifactID).ID}
 			}},
-		{name: "ask block", site: "docs/ask_blocks.go#createAskBlock insert asks", route: "POST /api/v1/artifacts/{id}/edits",
+		{name: "ask block", site: "asks/open.go#Open insert asks", route: "POST /api/v1/artifacts/{id}/edits",
 			drive: func(t *testing.T) ownWrite {
 				issue := createInteractionIssue(t, f.handler, "OWNB", "A decision block", "Context\n")
 				asks := insertDecisionBlocks(t, f.handler, issue.Key, issue.PrimaryArtifactID, waveAsk, 2,
@@ -346,8 +345,6 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
 		{name: "ask catch-up", site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", route: "no HTTP route",
 			reason: "the boot step replays another build's settled ask rather than accepting an answer"},
-		{name: "ask backfill", site: "graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts", route: "no HTTP route",
-			reason: "the backfill states the facts an older ask row already holds; it writes no answer to that row"},
 		{name: "previous release's Send", site: "store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages", route: "no HTTP route (storetest)",
 			reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
 	}

@@ -10,7 +10,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -117,7 +119,7 @@ func TestAnAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 		t.Errorf("first answer at %s, its ask.answered created at %s: want the one transaction time",
 			first.Answer.At.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
 	}
-	firstAt := timestampValue(first.Answer.At)
+	firstAt := apiform.Timestamp(first.Answer.At)
 	changed := answerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
 	if changed.Answer == nil || !changed.Answer.At.After(first.Answer.At) {
 		t.Fatalf("changed answer %#v, want one after the first", changed.Answer)
@@ -159,7 +161,7 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 	snoozing := directServer(ahead)
 	snoozes := http.NewServeMux()
 	snoozes.HandleFunc("PUT /api/v1/me/asks/{id}/snooze", func(w http.ResponseWriter, r *http.Request) {
-		snoozing.putAskSnooze(w, withAdmittedCaller(t, snoozing, r))
+		snoozing.askRoutes().PutSnooze(w, withAdmittedCaller(t, snoozing, r))
 	})
 
 	hostNow := databaseNow(t, database.Pool).UTC()
@@ -188,7 +190,7 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 			}
 			continue
 		}
-		if stored := decodeBody[userAskSnooze](t, response); !parseTimestamp(t, stored.SnoozedUntil).Equal(probe.until) {
+		if stored := decodeBody[askroutes.UserAskSnooze](t, response); !parseTimestamp(t, stored.SnoozedUntil).Equal(probe.until) {
 			t.Errorf("snooze %s: stored %s, want %s", probe.name, stored.SnoozedUntil, probe.until.Format(time.RFC3339Nano))
 		}
 	}

@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch reads an ask in one place too. `internal/dispatch/asks` answers each read of an ask, and a
+  list of another subject takes a finished select from `internal/dispatch/asks/rows`, which holds the
+  one rule on who may see an ask. The routes of asks stand in `internal/dispatch/asks/routes`, with no
+  SQL and no handle on the database. Answers stay as they were, but for an ask on a file of an agent's
+  conversation, which no route can write: while a project is private, the Inbox and the lists now hide
+  it from whoever its own route refuses.
+  A page of asks (`GET /api/v2/asks`, an issue's page of threads) picks its asks first and reads only
+  those whole, so it no longer looks up every ask that it leaves out.
+time: 2026-12-28T19:00:00Z
+custom:
+  Issue: INFRA-8427

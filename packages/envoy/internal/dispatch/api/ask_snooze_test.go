@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -71,7 +72,7 @@ func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 		if saved.Code != http.StatusOK {
 			t.Fatalf("snooze %s: status=%d body=%s", askID, saved.Code, saved.Body.String())
 		}
-		if got := decodeBody[userAskSnooze](t, saved); !parseTimestamp(t, got.SnoozedUntil).Equal(until) {
+		if got := decodeBody[askroutes.UserAskSnooze](t, saved); !parseTimestamp(t, got.SnoozedUntil).Equal(until) {
 			t.Fatalf("snooze %s answered %q, want %s", askID, got.SnoozedUntil, until.Format(time.RFC3339Nano))
 		}
 	}

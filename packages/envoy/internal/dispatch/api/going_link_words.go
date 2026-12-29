@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/chips"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -146,7 +147,7 @@ var (
 		refs.VisibleKind("issue", "i.key", "$2")
 	goingAnswerDocumentQuery = `select a.name from artifacts a where a.ref_key = $1 and ` +
 		refs.VisibleKind("artifact", "a.ref_key", "$2")
-	goingAnswerAskQuery = `select k.question from asks k where k.id = ` + store.CastableUUID("$1::text") + ` and ` +
+	goingAnswerAskQuery = `select k.question from ` + askrows.Unchecked(askrows.ID, askrows.Question) + ` k where k.id = ` + store.CastableUUID("$1::text") + ` and ` +
 		refs.VisibleKind("ask", "k.id::text", "$2")
 	goingAnswerCommentQuery = `select c.body from comments c where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
 		refs.VisibleKind("comment", "c.id::text", "$2")

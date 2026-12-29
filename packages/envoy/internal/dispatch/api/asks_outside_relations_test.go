@@ -70,10 +70,20 @@ func TestEachWriteStatesItsRelationsInTheGraph(t *testing.T) {
 			t.Helper()
 			another.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), nil, http.StatusOK)
 		}},
+		{name: "a request that another session asks again", want: joined("ask.handed_back"), ask: request, then: func(t *testing.T, issue outsideIssue, _ string) {
+			t.Helper()
+			uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "spec.md", "# Revised\n\nTwo.\n")
+			rig.settle(t, issue.Spec)
+			another.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), nil, http.StatusCreated)
+		}},
 		{name: "a question's block", want: stated("anchored_to artifact {spec} by ask.opened", "part_of artifact {spec} by ask.opened"), ask: block},
 		{name: "a comment by another session", want: joined("comment.created"), ask: question, then: func(t *testing.T, issue outsideIssue, ask string) {
 			t.Helper()
 			comment(t, issue, ask, another, map[string]any{"body": "The left one."})
+		}},
+		{name: "a comment by the session that asked", want: stated(), ask: question, then: func(t *testing.T, issue outsideIssue, ask string) {
+			t.Helper()
+			comment(t, issue, ask, session, map[string]any{"body": "It has to be today."})
 		}},
 		{name: "a reply by a session that a comment names", want: joined("comment.answered"), ask: question, then: func(t *testing.T, issue outsideIssue, ask string) {
 			t.Helper()

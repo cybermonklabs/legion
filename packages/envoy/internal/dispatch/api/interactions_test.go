@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -326,14 +327,14 @@ func TestIssueAskDocumentReadKeepsOnlyAsksOnTheDocument(t *testing.T) {
 		t.Fatalf("answer unrelated ask: %d %s", response.Code, response.Body)
 	}
 	full := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	if full.Code != http.StatusOK || len(decodeBody[[]issueAskRow](t, full)) != 3 {
+	if full.Code != http.StatusOK || len(decodeBody[[]displaymodel.IssueAskRow](t, full)) != 3 {
 		t.Fatalf("control: both the anchored ask %s and unrelated ask %s must exist: %s", anchored.ID, unrelated.ID, full.Body)
 	}
 	scoped := dispatchRequest(t, handler, http.MethodGet, path+"?document="+issue.PrimaryArtifactID, nil, "alice")
 	if scoped.Code != http.StatusOK {
 		t.Fatalf("read document asks: %d %s", scoped.Code, scoped.Body)
 	}
-	rows := decodeBody[[]issueAskRow](t, scoped)
+	rows := decodeBody[[]displaymodel.IssueAskRow](t, scoped)
 	if len(rows) != 1 || rows[0].ID != anchored.ID || scoped.Body.Len() >= full.Body.Len() {
 		t.Fatalf("document ask read must keep only %s and fewer than %d bytes: %s", anchored.ID, full.Body.Len(), scoped.Body)
 	}
@@ -341,7 +342,7 @@ func TestIssueAskDocumentReadKeepsOnlyAsksOnTheDocument(t *testing.T) {
 	if withOpen.Code != http.StatusOK {
 		t.Fatalf("read document and open asks: %d %s", withOpen.Code, withOpen.Body)
 	}
-	kept := decodeBody[[]issueAskRow](t, withOpen)
+	kept := decodeBody[[]displaymodel.IssueAskRow](t, withOpen)
 	if len(kept) != 2 || kept[0].ID != anchored.ID || kept[1].ID != unrelated.ID {
 		t.Fatalf("Spec must also keep %s for Needs you without the unrelated answered ask: %s", unrelated.ID, withOpen.Body)
 	}
@@ -439,9 +440,11 @@ func TestListIssueAsksFiltersByState(t *testing.T) {
 	assertAsks("/api/v1/issues/"+issue.Key+"/asks?state=answered", "bob", answeredAsk.ID)
 	assertAsks("/api/v1/issues/"+issue.Key+"/asks?state=all", "", answeredAsk.ID, openAsk.ID, resolvedAsk.ID)
 
-	invalid := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state=bogus", nil, "bob")
-	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_ASK_STATE"`) {
-		t.Fatalf("list asks with invalid state: status=%d body=%s", invalid.Code, invalid.Body.String())
+	for _, state := range []string{"bogus", "resolved"} {
+		invalid := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state="+state, nil, "bob")
+		if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_ASK_STATE"`) {
+			t.Fatalf("list asks with the state %s: status=%d body=%s", state, invalid.Code, invalid.Body.String())
+		}
 	}
 }
 
@@ -1229,7 +1232,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 
 // TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent: a legacy open anchored ask whose
 // ask.opened event has been pruned is still readable through GET /api/v1/asks/{id}
-// (loadAsk's events.AskOpenedEventIDSQL falls back across ask.opened/answered/resolved/edited), and
+// (events.AskOpenedEventIDSQL falls back across ask.opened/answered/resolved/edited), and
 // the anchor-refresh cascade must find it the same way: a stricter ask.opened-only lookup there would
 // abort the whole document mutation with a load error when that row's anchor needs refreshing.
 // The cascade resolves it with events.OpenedEventIDs, which takes the lowest id among the same

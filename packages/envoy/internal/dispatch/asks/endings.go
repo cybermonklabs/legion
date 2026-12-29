@@ -1,0 +1,246 @@
+package asks
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// Ending is a way in which the state of an ask changes. The Now functions make the nine there
+// are, and each names what comes with it beside the row: whether it writes the ask's links, marks
+// them as told by its event, and has that event carry the ask as a route reads it. A settlement
+// runs before the block index holds the ask's block, so for its endings the ask's own block says
+// that a document holds the links.
+type Ending struct {
+	from   string
+	change Change
+	event  string
+	follows
+	given  *Given
+	named  []string
+	beside func(Ask) error
+}
+
+// Beside has write queue the caller's own rows about the ask, as the ending leaves it, between
+// the ask's row and its links. A row that a person's Inbox locks too goes there.
+func (e Ending) Beside(write func(Ask) error) Ending {
+	e.beside = write
+	return e
+}
+
+type follows struct {
+	writesLinks  bool
+	marksLinks   bool
+	routeEvent   bool
+	bySettlement bool
+	restores     bool
+}
+
+// Given names an answer by who gave it and when.
+type Given struct {
+	User string
+	At   time.Time
+}
+
+// NowAnswered is the answer to an open ask. named is who the answer's text names.
+func NowAnswered(answer model.AskAnswer, who model.Actor, named []string) Ending {
+	return Ending{
+		from: StateOpen, change: by(Answered(answer), who, answer.At), event: "ask.answered", named: named,
+		follows: follows{writesLinks: true, marksLinks: true, routeEvent: true},
+	}
+}
+
+// NowReanswered replaces the answer that replaced names with another of the same person.
+func NowReanswered(answer model.AskAnswer, who model.Actor, named []string, replaced Given) Ending {
+	ending := NowAnswered(answer, who, named)
+	ending.from, ending.given = StateAnswered, &replaced
+	return ending
+}
+
+// NowCarried is the approval of an open request that an earlier approval carries over to the
+// document's new version.
+func NowCarried(answer model.AskAnswer, who model.Actor) Ending {
+	return Ending{
+		from: StateOpen, change: by(Answered(answer), who, answer.At), event: "ask.answered",
+		follows: follows{writesLinks: true, marksLinks: true},
+	}
+}
+
+// NowResolved closes an open ask without an answer, for its asker or for the person asked.
+func NowResolved(resolution model.AskResolution) Ending {
+	return closing(resolution, follows{writesLinks: true, marksLinks: true, routeEvent: true})
+}
+
+// NowWithdrawn closes an open ask because its issue closed.
+func NowWithdrawn(resolution model.AskResolution) Ending {
+	return closing(resolution, follows{routeEvent: true})
+}
+
+// NowRemoved closes an open ask because its block left the document.
+func NowRemoved(resolution model.AskResolution) Ending {
+	return closing(resolution, follows{bySettlement: true})
+}
+
+// NowLeftResolved leaves a withdrawn approval request closed at the reopen of its issue, for the
+// reason that the resolution gives.
+func NowLeftResolved(resolution model.AskResolution) Ending {
+	ending := closing(resolution, follows{routeEvent: true})
+	ending.from = StateResolved
+	return ending
+}
+
+func closing(resolution model.AskResolution, with follows) Ending {
+	return Ending{
+		from: StateOpen, change: by(Resolved(resolution), resolution.Actor, resolution.At), event: "ask.resolved", follows: with,
+	}
+}
+
+// NowReopened opens a withdrawn ask again because its issue opened again.
+func NowReopened(who model.Actor, at time.Time) Ending {
+	return Ending{
+		from: StateResolved, change: by(Reopened(), who, at), event: "ask.opened",
+		follows: follows{writesLinks: true, marksLinks: true, routeEvent: true},
+	}
+}
+
+// NowRestored returns an ask to the state it had before its block left the document, because the
+// block came back.
+func NowRestored(who model.Actor, at time.Time) Ending {
+	return Ending{
+		from: StateResolved, change: by(Change{}, who, at),
+		follows: follows{writesLinks: true, bySettlement: true, restores: true},
+	}
+}
+
+func by(change Change, who model.Actor, at time.Time) Change {
+	change.Who, change.At = who, at
+	return change
+}
+
+// Settle changes the state of an ask. It fails with errStateMoved where the ask is not in the
+// state that the ending comes from.
+func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, ending Ending) (Ask, *Event, error) {
+	current, err := u.take(ctx, lock, id, ending.routeEvent)
+	if err != nil {
+		return Ask{}, nil, err
+	}
+	if current.ask.State != ending.from {
+		return Ask{}, nil, fmt.Errorf("settle ask %s from %s: it is %s: %w", id, ending.from, current.ask.State, errStateMoved)
+	}
+	previous := current.ask.Answer
+	if ending.given != nil && (previous == nil || !previous.At.Equal(ending.given.At) ||
+		model.CanonicalLogin(previous.User) != model.CanonicalLogin(ending.given.User)) {
+		return Ask{}, nil, fmt.Errorf("replace the answer of ask %s: another answer stands there: %w", id, errStateMoved)
+	}
+	if ending.restores {
+		if ending, err = u.restoring(ctx, id, ending); err != nil {
+			return Ask{}, nil, err
+		}
+	}
+	var held graphstore.Uncaused
+	ending.change.From, ending.change.Held = ending.from, &held
+	settled, err := u.planSettle(ctx, id, ending.change)
+	if err != nil {
+		return Ask{}, nil, err
+	}
+	if err := u.queue(ctx, settled.queue); err != nil {
+		return Ask{}, nil, err
+	}
+	next := current
+	next.ask.State, next.ask.Answer, next.ask.Resolution = settled.Ask.State, settled.Ask.Answer, settled.Ask.Resolution
+	next.followed = current.followed || next.ask.Approval != nil && next.ask.State == StateAnswered
+	if ending.beside != nil {
+		if err := ending.beside(next.ask); err != nil {
+			return Ask{}, nil, err
+		}
+	}
+	var changes model.ReferenceChanges
+	if ending.writesLinks {
+		at := refs.AskPartsAt(next.ask)
+		if next.ask.State == StateOpen && ending.routeEvent {
+			at = ending.change.At
+		}
+		inBlock := current.blockHeld
+		if ending.bySettlement {
+			inBlock = next.ask.BlockID != nil
+		}
+		if changes, err = u.queueAnswer(ctx, next.ask, inBlock, at); err != nil {
+			return Ask{}, nil, err
+		}
+	}
+	u.change(next)
+	ask := next.bare()
+	if ending.routeEvent {
+		ask = next.whole()
+	}
+	return ask, u.handOut(ask, ending.event, ending.change.Who, ending.payload(ask, changes, current.scope, previous), Event{
+		logins: events.ThreadLoginsOf(id), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held},
+	}), nil
+}
+
+func (e Ending) payload(ask Ask, changes model.ReferenceChanges, scope string, previous *model.AskAnswer) any {
+	payload := model.NewAskEventPayload(ask, changes, scope)
+	payload.Restored = e.restores
+	if e.event != "ask.answered" || e.restores {
+		return payload
+	}
+	answered := model.AskAnsweredEventPayload{AskEventPayload: payload, NamedTargets: e.named}
+	if e.given != nil {
+		answered.PreviousAnswer = previous
+	}
+	return answered
+}
+
+func (u *Unsent) restoring(ctx context.Context, id string, ending Ending) (Ending, error) {
+	prior, err := BeforeRemovalUnchecked(ctx, u.writes.Tx(), id)
+	if err != nil {
+		return Ending{}, err
+	}
+	ending.change = by(restored(prior.State, prior.Answer), ending.change.Who, ending.change.At)
+	ending.event, ending.marksLinks = "ask.opened", true
+	if prior.State == StateAnswered {
+		ending.event, ending.marksLinks = "ask.answered", false
+	}
+	return ending, nil
+}
+
+// BeforeRemovalUnchecked reads the ask as its last event before a removal of its block left it: open or
+// answered.
+func BeforeRemovalUnchecked(ctx context.Context, q store.Queryer, id string) (Ask, error) {
+	var payload []byte
+	if err := q.QueryRow(ctx, `
+		select payload from events
+		where type in ('ask.opened', 'ask.edited', 'ask.answered') and payload->>'id' = $1
+		order by id desc limit 1
+	`, id).Scan(&payload); err != nil {
+		return Ask{}, fmt.Errorf("load ask state before retraction: %w", err)
+	}
+	var prior Ask
+	if err := json.Unmarshal(payload, &prior); err != nil {
+		return Ask{}, fmt.Errorf("decode ask state before retraction: %w", err)
+	}
+	if prior.State != StateOpen && prior.State != StateAnswered {
+		return Ask{}, fmt.Errorf("ask %q state before retraction is %q", id, prior.State)
+	}
+	return prior, nil
+}
+
+// SettlementRetractionReason begins the reason of a retraction that a document's settlement writes,
+// for a question whose block left the document.
+const SettlementRetractionReason = "removed from the document in version"
+
+// Resolution is a resolution of the kind, with the words that Dispatch adds to a decline.
+func Resolution(kind, reason string, who model.Actor, at time.Time) model.AskResolution {
+	resolution := model.AskResolution{Kind: kind, Reason: reason, Actor: who, At: at.UTC()}
+	if kind == model.AskResolutionDeclined {
+		resolution.DispatchWords = model.DeclineDispatchWords
+	}
+	return resolution
+}

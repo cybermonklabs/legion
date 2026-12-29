@@ -251,7 +251,7 @@ func TestCommentPartySetRefusals(t *testing.T) {
 
 // A role reference always names a route the server takes: text reads a role token by the charset
 // model.ParseRoute reads `role:<token>` by, so the two readers agree and no role address can earn
-// the refusal an agent address of the wider grammar earns (partyTarget writes `role:` and the id).
+// the refusal an agent address of the wider grammar earns (mentions.partyTarget writes `role:` and the id).
 // If this test fails because it is brittle, delete it.
 func TestCommentBodyRoleTokensAreTheRouteRoleTokens(t *testing.T) {
 	t.Parallel()
@@ -450,10 +450,10 @@ func TestCommentPartiesOfNamesThePersonByKind(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if !slices.Equal(parties.targets, tc.targets) || !slices.Equal(parties.people, tc.people) ||
-				parties.named != tc.named {
+			if !slices.Equal(parties.Targets, tc.targets) || !slices.Equal(parties.People, tc.people) ||
+				parties.Named != tc.named {
 				t.Errorf("commentPartiesOf(%q) = %#v / people %#v / named %v, want %#v / people %#v / named %v",
-					tc.body, parties.targets, parties.people, parties.named, tc.targets, tc.people, tc.named)
+					tc.body, parties.Targets, parties.People, parties.Named, tc.targets, tc.people, tc.named)
 			}
 		})
 	}
@@ -468,11 +468,11 @@ func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("commentPartiesOf(%q) = %v", body, err)
 	}
-	if want := []string{"bob@example.com", "alice@example.com"}; !slices.Equal(parties.people, want) {
-		t.Fatalf("people = %#v, want %#v: each login once, in the order the body names them", parties.people, want)
+	if want := []string{"bob@example.com", "alice@example.com"}; !slices.Equal(parties.People, want) {
+		t.Fatalf("people = %#v, want %#v: each login once, in the order the body names them", parties.People, want)
 	}
-	if len(parties.targets) != 0 {
-		t.Fatalf("targets = %#v, want none: nothing is delivered to a person", parties.targets)
+	if len(parties.Targets) != 0 {
+		t.Fatalf("targets = %#v, want none: nothing is delivered to a person", parties.Targets)
 	}
 }
 
