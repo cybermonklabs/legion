@@ -1589,17 +1589,23 @@ export function yieldMarkPressTo(landingOwed: () => boolean): void {
 }
 
 interface Spot {
-  readonly next: Node | null;
+  readonly followers: readonly Node[];
   readonly node: Node;
   readonly parent: Node;
   readonly previous: Node | null;
+}
+
+function followersOf(node: Node): Node[] {
+  const followers: Node[] = [];
+  for (let next = node.nextSibling; next !== null; next = next.nextSibling) followers.push(next);
+  return followers;
 }
 
 function spotsOf(element: Element, within: Element): Spot[] {
   const spots: Spot[] = [];
   let node: Node = element;
   for (let parent = node.parentNode; parent !== null && node !== within; parent = node.parentNode) {
-    spots.push({ next: node.nextSibling, node, parent, previous: node.previousSibling });
+    spots.push({ followers: followersOf(node), node, parent, previous: node.previousSibling });
     node = parent;
   }
   return spots;
@@ -1628,12 +1634,14 @@ function rowControls(row: Element): Element[] {
 }
 
 function placeOfRemoval(controls: readonly Element[], spot: Spot): number {
-  const next = spot.next?.isConnected ? spot.next : null;
-  const through = spot.previous?.isConnected ? spot.previous : spot.parent;
+  const { followers, parent, previous } = spot;
+  const beside = followers[0]?.isConnected === true || previous?.isConnected !== true;
+  const next = beside ? followers.find(({ isConnected }) => isConnected) : undefined;
+  const through = previous?.isConnected ? previous : parent;
   let index = 0;
   for (const control of controls) {
     const before =
-      next === null
+      next === undefined
         ? through.contains(control) ||
           control.compareDocumentPosition(through) & Node.DOCUMENT_POSITION_FOLLOWING
         : control.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING;

@@ -1,4 +1,4 @@
-import { usePopupLayer } from "@legion/design/ui";
+import { type ListboxSearchProps, usePopupLayer } from "@legion/design/ui";
 import {
   type CSSProperties,
   type ReactNode,
@@ -13,12 +13,14 @@ import { ErrorBoundary } from "../features/shell/ErrorBoundary";
 import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { card } from "../theme/shell-classes";
+import { FieldSearch } from "./field-list";
+import { firstFocusableIn } from "./focus-place";
 import type { PanelDismissal, PanelPopoverProps } from "./PanelPopoverBody";
 import { usePanelNesting } from "./panel-nesting";
 import { loadPanelParts } from "./panel-parts-store";
 import { waitingPlace } from "./waiting-place";
 
-const WIDTH = 288;
+const WIDTH = 294;
 const GAP = 4;
 const WORDS_AFTER_MS = 300;
 
@@ -29,22 +31,39 @@ interface Failure {
   readonly error: unknown;
 }
 
-function Words({ failure, late }: { failure: Failure | undefined; late: boolean }): ReactNode {
+function Words({
+  className,
+  failure,
+  late,
+}: {
+  className: string | undefined;
+  failure: Failure | undefined;
+  late: boolean;
+}): ReactNode {
   if (failure !== undefined) throw failure.error;
-  return <p role="status">{late ? "Loading…" : null}</p>;
+  return (
+    <p className={className} role="status">
+      {late ? "Loading…" : null}
+    </p>
+  );
 }
 
 export function WaitingPanel({
   align,
   anchorRef,
+  className,
+  "data-palette": palette,
   focusOnOpen = true,
+  id,
   label,
+  onComposing,
   onOpenChange,
   returnFocusRef = anchorRef,
-}: Pick<
-  PanelPopoverProps,
-  "align" | "anchorRef" | "focusOnOpen" | "label" | "onOpenChange" | "returnFocusRef"
->): ReactNode {
+  search,
+}: PanelPopoverProps & {
+  readonly onComposing: (composing: boolean) => void;
+  readonly search: ListboxSearchProps | undefined;
+}): ReactNode {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   const [place, setPlace] = useState<CSSProperties>();
   const [late, setLate] = useState(false);
@@ -107,18 +126,32 @@ export function WaitingPanel({
     };
   }, [anchorRef, box, returnFocusRef]);
 
+  useEffect(() => () => onComposing(false), [onComposing]);
+
   useLayoutEffect(() => {
-    if (failure === undefined) return;
+    if (box === null) return;
+    if (failure === undefined) {
+      if (focusOnOpen) firstFocusableIn(box, () => true)?.focus({ preventScroll: true });
+      return;
+    }
     if (focusOnOpen || document.activeElement === anchorRef.current)
-      box?.focus({ preventScroll: true });
+      box.focus({ preventScroll: true });
   }, [anchorRef, box, failure, focusOnOpen]);
 
-  const words = failure === undefined ? "rounded-lg border p-3 text-sm" : "rounded-xl";
+  const searchBox = failure === undefined ? search : undefined;
+  const look =
+    failure !== undefined
+      ? "rounded-xl"
+      : `rounded-lg border text-sm ${searchBox === undefined ? "p-3" : "p-1"}`;
   return createPortal(
     <div
-      className={`fixed max-h-[45dvh] w-72 overflow-y-auto ${layer} ${
-        late || failure !== undefined ? `shadow-lg ${words} ${card}` : ""
-      }`}
+      className={`fixed w-[294px] overflow-y-auto ${layer} ${
+        late || failure !== undefined ? `shadow-lg ${look} ${card}` : "opacity-0"
+      } ${searchBox === undefined ? "" : className}`}
+      data-palette={searchBox === undefined ? undefined : palette}
+      id={id}
+      onCompositionEnd={() => setTimeout(onComposing, 0, false)}
+      onCompositionStart={() => onComposing(true)}
       ref={setBox}
       style={place}
       tabIndex={-1}
@@ -126,7 +159,12 @@ export function WaitingPanel({
       {...(focusOnOpen ? WAITING_MARK : undefined)}
     >
       <ErrorBoundary region={label === undefined ? "this panel" : `the ${label} panel`}>
-        <Words failure={failure} late={late} />
+        {searchBox === undefined ? null : <FieldSearch headRef={null} input={searchBox} />}
+        <Words
+          className={searchBox === undefined ? undefined : "px-3 py-1"}
+          failure={failure}
+          late={late}
+        />
       </ErrorBoundary>
     </div>,
     parent ?? document.body

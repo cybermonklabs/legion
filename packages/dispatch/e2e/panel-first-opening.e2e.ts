@@ -4,7 +4,10 @@ import type { Locator, Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
 import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject } from "./api";
+import { createAsk, createIssue, createProject, patchIssue } from "./api";
+import { defineRule, selectWords } from "./ask-card";
+import { documentEditor, openSpec } from "./editor";
+import { setModelRules } from "./fake-model-helpers";
 import { control, controlRow } from "./filters";
 import { paneScroller, selectRow } from "./inbox-pane";
 import { agentRowId, holdReadMarks, seedAgentThread, THREAD_SESSION } from "./inbox-threads";
@@ -239,8 +242,52 @@ test("the panels' script comes before the reader acts, so a panel opens in the f
   }
 });
 
-// SLOW(>=2s): the page is drawn, then two letters are typed while its script is held.
-test("letters typed at a list's button before the panels' script has come stand in its search, and the next one follows them @webkit @firefox", async ({
+const statusFunnel = (page: Page) => page.getByRole("button", { name: /^Filter Status/u });
+const statusSearch = (page: Page) => page.getByRole("combobox", { name: "Search Status" });
+const statusList = (page: Page) => page.getByRole("listbox", { name: "Status options" });
+
+for (const [by, open] of [
+  ["its first letter", (page: Page) => statusFunnel(page).focus()],
+  ["a press", (page: Page) => statusFunnel(page).click()],
+] as const) {
+  // SLOW(>=2s): the page is drawn, then words are typed and corrected while its script is held.
+  test(`the search of a list opened by ${by} before the panels' script has come takes words, spaces and Backspace, and keeps them and the focus as it comes @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const panels = await holdPanels(page);
+      await page.goto("/projects/CORE/issues");
+      await expect(page.getByText("First opening row")).toBeVisible();
+      await panels.asked;
+      const search = statusSearch(page);
+      await open(page);
+      await page.keyboard.type("in x");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.type("pr");
+      await expect(search).toHaveValue("in pr");
+      await expect(search).toBeFocused();
+      await expect(page.getByRole("status").filter({ hasText: "Loading…" })).toBeVisible();
+      await expect(statusList(page)).toHaveCount(0);
+
+      panels.release();
+      await expect(statusList(page).getByRole("option")).toHaveText([/In progress/u]);
+      await expect(search).toHaveValue("in pr");
+      await expect(search).toBeFocused();
+      await page.keyboard.press("o");
+      await expect(search).toHaveValue("in pro");
+      await page.keyboard.press("Escape");
+      await expect(search).toHaveCount(0);
+      await expect(statusFunnel(page)).toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// SLOW(>=2s): the page is drawn, and the script comes while an input method still writes.
+test("words that an input method is writing as the panels' script comes are finished in the list's search", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice");
@@ -250,29 +297,65 @@ test("letters typed at a list's button before the panels' script has come stand 
     await page.goto("/projects/CORE/issues");
     await expect(page.getByText("First opening row")).toBeVisible();
     await panels.asked;
-    const funnel = page.getByRole("button", { name: /^Filter Status/u });
-    await funnel.focus();
-    await page.keyboard.press("d");
-    await page.keyboard.press("o");
-    await expect(funnel).toHaveAttribute("aria-expanded", "true");
-    const search = page.getByRole("combobox", { name: "Search Status" });
-    await expect(search).toHaveCount(0);
-
+    await statusFunnel(page).click();
+    const cdp = await context.newCDPSession(page);
+    const write = (text: string) =>
+      cdp.send("Input.imeSetComposition", {
+        selectionEnd: text.length,
+        selectionStart: text.length,
+        text,
+      });
+    await write("d");
+    const came = page.waitForResponse(PANELS);
     panels.release();
-    await expect(search).toHaveValue("do");
-    await expect(search).toBeFocused();
-    await page.keyboard.press("n");
-    await expect(search).toHaveValue("don");
-    await expect(
-      page.getByRole("listbox", { name: "Status options" }).getByRole("option")
-    ).toHaveText([/^Done/u]);
-    await page.keyboard.press("Escape");
-    await expect(search).toHaveCount(0);
-    await expect(funnel).toBeFocused();
+    await (await came).finished();
+    await write("do");
+    await expect(statusList(page)).toHaveCount(0);
+    await cdp.send("Input.insertText", { text: "do" });
+    await expect(statusList(page)).toBeVisible();
+    await expect(statusSearch(page)).toHaveValue("do");
+    await expect(statusSearch(page)).toBeFocused();
   } finally {
     await context.close();
   }
 });
+
+const MEANING = "A lease is a claim that ends by itself unless its holder renews it. ".repeat(4);
+
+for (const [how, answer] of [
+  ["is on its way", async (page: Page) => void (await holdPanels(page))],
+  ["is refused", (page: Page) => page.route(PANELS, (route) => route.fulfill({ status: 404 }))],
+] as const) {
+  // SLOW(>=2s): a document is opened, and words of it are defined in a window of 200 px.
+  test(`the Define card stays inside a low window while the panels' script ${how} @webkit @firefox`, async ({
+    browser,
+  }) => {
+    await setModelRules([defineRule("lease", MEANING, [])]);
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The worker takes a lease on the queue.",
+      title: "Low window",
+    });
+    await patchIssue(issue.key, { status: "done" });
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await answer(page);
+      await openSpec(page, issue.key, "takes a lease");
+      const words = documentEditor(page).getByText("takes a lease");
+      await page.setViewportSize({ height: 200, width: 1440 });
+      await words.scrollIntoViewIfNeeded();
+      await words.click();
+      await selectWords(words, "lease");
+      await page.keyboard.press("d");
+      const card = page.locator("[data-define-popover]");
+      await expect(card).toContainText("A lease is a claim");
+      await expect(card).toBeInViewport({ ratio: 1 });
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 async function refusePanels(page: Page): Promise<{ loads: () => number; trigger: Locator }> {
   let loads = 0;

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import { act, cleanup, render, screen } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for the words an input method is still writing.
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { quietConsoleError } from "../__tests__/act-warnings";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymap } from "../features/shell/keymap";
@@ -213,7 +215,15 @@ test("typing on in the field that kept the focus ends the wait, and the panel do
   expect(field).toHaveValue("ab");
 });
 
-function Picker({ closings, fromRow = false }: { closings: ListClosing[]; fromRow?: boolean }) {
+function Picker({
+  closings,
+  fromRow = false,
+  picks = [],
+}: {
+  closings: ListClosing[];
+  fromRow?: boolean;
+  picks?: string[];
+}) {
   const [open, setOpen] = useState(false);
   const row = useRef<HTMLDivElement>(null);
   return (
@@ -232,7 +242,7 @@ function Picker({ closings, fromRow = false }: { closings: ListClosing[]; fromRo
           if (how !== undefined) closings.push(how);
           setOpen(next);
         }}
-        onPick={() => undefined}
+        onPick={(person) => picks.push(person)}
         open={open}
         options={["alice", "bob", "bobby"]}
         searchLabel="Search people"
@@ -242,18 +252,80 @@ function Picker({ closings, fromRow = false }: { closings: ListClosing[]; fromRo
   );
 }
 
-test("letters typed at a list's button before the code has come stand in its search as it comes", async () => {
+const searchPeople = () => screen.getByRole("combobox", { name: "Search people" });
+
+for (const [how, open] of Object.entries({
+  letter: async (user: UserEvent, trigger: HTMLElement) => {
+    trigger.focus();
+    await user.keyboard("b");
+  },
+  press: async (user: UserEvent, trigger: HTMLElement) => {
+    await user.click(trigger);
+    await user.keyboard("b");
+  },
+})) {
+  test(`the search of a list opened by a ${how} takes words, spaces and Backspace before the code has come, and keeps them as it comes`, async () => {
+    const user = userEvent.setup();
+    render(<Picker closings={[]} />, { wrapper: MemoryRouter });
+    await open(user, screen.getByRole("button", { name: "Assignee" }));
+    await user.keyboard("x{Backspace}o ");
+    expect(searchPeople()).toHaveValue("bo ");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.keyboard("{Backspace}b");
+    await arrives();
+    expect(searchPeople()).toHaveValue("bob");
+    expect(searchPeople()).toHaveFocus();
+    await user.keyboard("b");
+    expect(searchPeople()).toHaveValue("bobb");
+    expect(screen.getAllByRole("option").map(({ textContent }) => textContent)).toEqual(["bobby"]);
+  });
+}
+
+test("Enter picks from a list whose code has not come, as it does from a list on the page", async () => {
+  const user = userEvent.setup();
+  const closings: ListClosing[] = [];
+  const picks: string[] = [];
+  render(<Picker closings={closings} picks={picks} />, { wrapper: MemoryRouter });
+  const trigger = screen.getByRole("button", { name: "Assignee" });
+  trigger.focus();
+  await user.keyboard("bobb{Enter}");
+  expect(picks).toEqual(["bobby"]);
+  expect(closings.map(String)).toEqual(["pick"]);
+  expect(trigger).toHaveFocus();
+});
+
+test("words an input method is still writing keep their box as the code comes, and stand in the list once they are written", async () => {
   const user = userEvent.setup();
   render(<Picker closings={[]} />, { wrapper: MemoryRouter });
-  screen.getByRole("button", { name: "Assignee" }).focus();
-  await user.keyboard("bob");
+  await user.click(screen.getByRole("button", { name: "Assignee" }));
+  const written = searchPeople();
+  fireEvent.compositionStart(written);
+  fireEvent.input(written, { target: { value: "bob" } });
   await arrives();
-  const search = screen.getByRole("combobox", { name: "Search people" });
-  expect(search).toHaveValue("bob");
-  expect(search).toHaveFocus();
-  await user.keyboard("b");
-  expect(search).toHaveValue("bobb");
-  expect(screen.getAllByRole("option").map(({ textContent }) => textContent)).toEqual(["bobby"]);
+  expect(written).toBeInTheDocument();
+  expect(written).toHaveFocus();
+  fireEvent.compositionEnd(written);
+  await waitFor(() => expect(written).not.toBeInTheDocument());
+  expect(searchPeople()).toHaveValue("bob");
+  expect(searchPeople()).toHaveFocus();
+});
+
+test("a list whose code failed gives the focus of its search to the words that say so", async () => {
+  const quiet = quietConsoleError();
+  try {
+    const user = userEvent.setup();
+    render(<Picker closings={[]} />, { wrapper: MemoryRouter });
+    await user.click(screen.getByRole("button", { name: "Assignee" }));
+    expect(searchPeople()).toHaveFocus();
+    await act(async () => {
+      fail(new Error("Not found"));
+      await code.catch(() => undefined);
+    });
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByRole("alert").parentElement).toHaveFocus();
+  } finally {
+    quiet.mockRestore();
+  }
 });
 
 for (const [how, leave] of Object.entries({
@@ -279,10 +351,10 @@ for (const [how, leave] of Object.entries({
   });
 }
 
-function Card() {
+function Card({ top = 40 }: { top?: number }) {
   const box = useRef<HTMLDivElement>(null);
   const [anchor] = useState(() => {
-    const at = new DOMRect(40, 40, 300, 20);
+    const at = new DOMRect(40, top, 300, 20);
     return { getBoundingClientRect: () => at };
   });
   return (
@@ -322,6 +394,34 @@ test("a card keeps its words when the code never comes", async () => {
   );
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+for (const [when, wait] of Object.entries({
+  "before the code has come": () => Promise.resolve(),
+  "once the code has failed": () =>
+    act(async () => {
+      fail(new Error("the script did not come"));
+      await code.catch(() => undefined);
+    }),
+})) {
+  test(`a card stays inside a low window ${when}`, async () => {
+    const { innerHeight } = window;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 160 });
+    try {
+      for (const top of [-60, 0, 40, 69, 70, 110, 200]) {
+        const view = render(<Card top={top} />, { wrapper: MemoryRouter });
+        await wait();
+        const { style } = screen.getByRole("dialog", { name: "What it means" });
+        const near = Number.parseFloat(style.top || style.bottom);
+        expect(near, `at ${top} px`).toBeGreaterThanOrEqual(8);
+        expect(near + Number.parseFloat(style.maxHeight), `at ${top} px`).toBe(152);
+        expect(Number.parseFloat(style.maxHeight), `at ${top} px`).toBeGreaterThanOrEqual(56);
+        view.unmount();
+      }
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: innerHeight });
+    }
+  });
+}
 
 function Shortcuts({ ran }: { ran: string[] }) {
   useKeymap("global", [

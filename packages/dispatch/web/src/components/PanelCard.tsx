@@ -35,7 +35,7 @@ function WaitingCard({ anchor, className, sideOffset, ...props }: PanelCardProps
   return createPortal(
     <div
       {...props}
-      className={`fixed max-h-[45dvh] overflow-y-auto rounded-lg border shadow-lg ${layer} ${card} ${className}`}
+      className={`fixed overflow-y-auto rounded-lg border shadow-lg ${layer} ${card} ${className}`}
       style={style}
     />,
     parent ?? document.body

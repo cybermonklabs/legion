@@ -1,4 +1,11 @@
-import { type IconName, Listbox, scrollToShow, shownSpan, ToolbarButton } from "@legion/design/ui";
+import {
+  type IconName,
+  Listbox,
+  type ListboxSearchProps,
+  scrollToShow,
+  shownSpan,
+  ToolbarButton,
+} from "@legion/design/ui";
 import {
   type FocusEvent,
   type KeyboardEvent,
@@ -319,13 +326,8 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     if (disabled || ariaDisabled || event.ctrlKey || event.metaKey) return;
     const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
     const typed = !event.altKey && event.key.length === 1 && event.key !== " ";
-    if (!arrow && !typed) return;
-    if (open && inputRef.current !== null) return;
+    if (open || (!arrow && !typed)) return;
     event.preventDefault();
-    if (open) {
-      if (typed) search(query + event.key);
-      return;
-    }
     if (typed) {
       opensWith.current = event.key;
       onQueryChange?.(event.key);
@@ -475,6 +477,21 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
   };
 
+  const searchBox: ListboxSearchProps = {
+    "aria-activedescendant": activeRow === undefined ? undefined : optionId(activeRow),
+    "aria-controls": listboxId,
+    "aria-describedby": error === null ? undefined : errorId,
+    "aria-invalid": searchInvalid || undefined,
+    "aria-label": searchLabel,
+    ...marks?.search,
+    disabled,
+    onChange: (event) => search(event.target.value),
+    onKeyDown: handleKeyDown,
+    placeholder: searchPlaceholder,
+    ref: inputRef,
+    value: query,
+  };
+
   const pickedLabel = single && selected[0] !== undefined ? labelOf(selected[0]) : undefined;
   const triggerText = single
     ? (children ?? pickedLabel ?? label)
@@ -578,25 +595,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           }}
           open
           returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
+          search={searchBox}
           staysPut={staysPut}
         >
-          <FieldSearch
-            headRef={setHead}
-            input={{
-              "aria-activedescendant": activeRow === undefined ? undefined : optionId(activeRow),
-              "aria-controls": listboxId,
-              "aria-describedby": error === null ? undefined : errorId,
-              "aria-invalid": searchInvalid || undefined,
-              "aria-label": searchLabel,
-              ...marks?.search,
-              disabled,
-              onChange: (event) => search(event.target.value),
-              onKeyDown: handleKeyDown,
-              placeholder: searchPlaceholder,
-              ref: inputRef,
-              value: query,
-            }}
-          />
+          <FieldSearch headRef={setHead} input={searchBox} />
           <Listbox aria-label={`${label} options`} id={listboxId} multiple={!single}>
             {visibleDisabledOption === undefined ? null : (
               <FieldChoice
