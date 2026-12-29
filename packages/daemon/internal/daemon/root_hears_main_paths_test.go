@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -92,6 +94,7 @@ type mainPathRig struct {
 	asked     *rootHearsCalls
 	ran       int64
 	seq       int64
+	statusSeq int64
 	tick      int
 }
 
@@ -137,6 +140,9 @@ func (r *mainPathRig) waitingRoot() record.Issue {
 func (r *mainPathRig) put(issue record.Issue) {
 	r.t.Helper()
 	putOutboxIssue(r.t, r.pool, r.records, issue)
+	if issue.Key == r.key {
+		r.statusSeq = issue.LastDispatchSeq
+	}
 }
 
 func (r *mainPathRig) issue() record.Issue {
@@ -176,24 +182,38 @@ func (r *mainPathRig) decide(ask string) string {
 	return ref
 }
 
-func (r *mainPathRig) park() {
-	r.t.Helper()
-	r.apply("backlog", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "A", HandedOver: true})
-	if got := r.issue(); got.Status != "backlog" || !got.Lingers() {
-		r.t.Fatalf("the parked root = %+v, want it out of the workflow with its tree lingering", got)
+func (r *mainPathRig) moveFact(status string, seq int64) intake.DispatchIssue {
+	fact := intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
+		Status: status, StatusChanged: true, Title: "root", Rank: "A", HandedOver: true,
+		TaskRootHistory: &intake.TaskRootHistoryRead{After: r.statusSeq, Through: seq}}
+	if status == "todo" {
+		fact.PersonActor = alice.ID
 	}
+	return fact
 }
 
-func (r *mainPathRig) handBack() {
+func (r *mainPathRig) park() {
+	r.t.Helper()
+	fact := r.moveFact("backlog", r.nextSeq())
+	r.apply("backlog", fact)
+	if got := r.issue(); got.Status != "backlog" || !got.Lingers() || got.LastDispatchSeq != fact.Seq {
+		r.t.Fatalf("the parked root = %+v, want it lingering in backlog at revision %d", got, fact.Seq)
+	}
+	r.statusSeq = fact.Seq
+}
+
+func (r *mainPathRig) handBack() uint64 {
 	r.t.Helper()
 	before := r.issue().Generation
-	r.apply("todo-again", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: true})
+	fact := r.moveFact("todo", r.nextSeq())
+	r.apply("todo-again", fact)
 	got := r.issue()
-	if got.Generation != before+1 || got.Status != "in_progress" || got.Lingers() {
-		r.t.Fatalf("the re-admitted root = %+v, want generation %d running again", got, before+1)
+	if got.Generation != before+1 || got.Status != "in_progress" || got.DispatchStatus != "todo" ||
+		got.Lingers() || got.ReadmittedSeq != fact.Seq || got.LastDispatchSeq != fact.Seq {
+		r.t.Fatalf("the root after a person's todo = %+v, want generation %d admitted from move %d", got, before+1, fact.Seq)
 	}
+	r.statusSeq = fact.Seq
+	return got.Generation
 }
 
 func (r *mainPathRig) runStarts() {
@@ -231,6 +251,29 @@ func (r *mainPathRig) runStarts() {
 		r.ran = row.ID
 		r.waitMachine()
 	}
+}
+
+func (r *mainPathRig) queuedArchitectStart(generation uint64, entry int64) entryStartRow {
+	r.t.Helper()
+	starts := roleStartRows(r.t, r.pool, r.key, claim.RoleArchitect)
+	if len(starts) != 1 || starts[0].row.ID <= r.ran ||
+		starts[0].request.Generation != generation || starts[0].request.Entry != entry {
+		r.t.Fatalf("queued architect starts of %s = %+v, want one after row %d at generation %d entry %d",
+			r.key, starts, r.ran, generation, entry)
+	}
+	return starts[0]
+}
+
+func (r *mainPathRig) recordedStartDelivery(start entryStartRow) *supervise.Delivery {
+	r.t.Helper()
+	recorded := r.recordedClaim()
+	pending := recorded.Pending
+	if recorded.LastStartRow != start.row.ID || pending == nil || pending.ID == "" ||
+		pending.Generation != start.request.Generation || pending.Entry != start.request.Entry {
+		r.t.Fatalf("the architect recorded start row %d and delivery %+v, want row %d with a delivery at generation %d entry %d",
+			recorded.LastStartRow, pending, start.row.ID, start.request.Generation, start.request.Entry)
+	}
+	return pending
 }
 
 func (r *mainPathRig) runSuspend() {
@@ -321,6 +364,15 @@ func (r *mainPathRig) recordClaim() {
 	}
 }
 
+func (r *mainPathRig) recordedClaim() supervise.Claim {
+	r.t.Helper()
+	recorded, found, err := r.trees.ReadClaim(r.ctx, r.token)
+	if err != nil || !found {
+		r.t.Fatalf("read the architect claim %s: found=%t, err=%v", r.token, found, err)
+	}
+	return recorded
+}
+
 func (r *mainPathRig) waitMachine() {
 	r.t.Helper()
 	if machine, found := r.sup.Machine(r.token); found {
@@ -332,7 +384,36 @@ func (r *mainPathRig) prompts() []fake.Prompt { return r.conn.Prompts() }
 
 type mainPath struct {
 	name string
-	run  func(r *mainPathRig) string
+	run  func(r *mainPathRig) mainPathPrompt
+}
+
+type mainPathPrompt struct {
+	deliveryID string
+	replyIssue string
+	markers    []string
+}
+
+func firstFixtureMarker(message string, markers ...string) string {
+	for _, token := range strings.FieldsFunc(message, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-_:/", r)
+	}) {
+		token = strings.Trim(token, ":")
+		if slices.Contains(markers, token) {
+			return token
+		}
+	}
+	return ""
+}
+
+func (p mainPathPrompt) markerOf(message string) string {
+	if p.replyIssue != "" {
+		opening, _, complete := strings.Cut(strings.TrimSpace(message), ".")
+		if !complete || firstFixtureMarker(opening, p.replyIssue) != p.replyIssue {
+			return ""
+		}
+		message = opening
+	}
+	return firstFixtureMarker(message, p.markers...)
 }
 
 var mainPaths = []mainPath{
@@ -342,7 +423,7 @@ var mainPaths = []mainPath{
 	{"a person's act already in the record resumes the architect in place", toldInPlacePath},
 }
 
-func freshAdmissionPath(r *mainPathRig) string {
+func freshAdmissionPath(r *mainPathRig) mainPathPrompt {
 	r.put(r.waitingRoot())
 	ref := r.decide(mainPathAsk)
 	r.admitPass()
@@ -350,14 +431,15 @@ func freshAdmissionPath(r *mainPathRig) string {
 		r.t.Fatalf("the admitted root = %+v, want generation 1 running", got)
 	}
 	r.runStarts()
-	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, ref) {
+	pending := r.machine().Claim().Pending
+	if pending == nil || firstFixtureMarker(pending.Task, ref) != ref {
 		r.t.Fatalf("the architect's pending task = %#v, want the start's task naming %s", pending, ref)
 	}
 	r.bringUp()
-	return ref
+	return mainPathPrompt{deliveryID: pending.ID, markers: []string{ref}}
 }
 
-func readmissionPath(r *mainPathRig) string {
+func readmissionPath(r *mainPathRig) mainPathPrompt {
 	r.put(r.waitingRoot())
 	r.admitPass()
 	r.runStarts()
@@ -368,14 +450,15 @@ func readmissionPath(r *mainPathRig) string {
 	ref := r.decide(mainPathAsk)
 	r.handBack()
 	r.runStarts()
-	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, ref) {
+	pending := r.machine().Claim().Pending
+	if pending == nil || firstFixtureMarker(pending.Task, ref) != ref {
 		r.t.Fatalf("the resumed architect's pending task = %#v, want the re-admission's task naming %s", pending, ref)
 	}
 	r.bringUp()
-	return ref
+	return mainPathPrompt{deliveryID: pending.ID, markers: []string{ref}}
 }
 
-func answeredResumePath(r *mainPathRig) string {
+func answeredResumePath(r *mainPathRig) mainPathPrompt {
 	root := r.waitingRoot()
 	root.Status, root.Phase = "in_progress", phase.AwaitingPerson
 	root.Awaiting = &record.Awaiting{Ask: mainPathAsk, Since: record.EventMark{Seq: 10}}
@@ -388,12 +471,17 @@ func answeredResumePath(r *mainPathRig) string {
 	if got.Phase != phase.Admitted || got.Status != "in_progress" || got.Awaiting != nil || got.HandoutSeq == 0 {
 		r.t.Fatalf("the resumed root = %+v, want it admitted and running again on the resume's handout", got)
 	}
+	start := r.queuedArchitectStart(1, 1)
+	if waiting := start.request.Awaiting; waiting == nil || waiting.Ask != mainPathAsk || waiting.AnsweredBy != record.AnsweredByAsk {
+		r.t.Fatalf("architect resume row %d records answer %+v, want an answer to %q", start.row.ID, waiting, mainPathAsk)
+	}
 	r.runStarts()
-	return fmt.Sprintf("A person answered your ask %s on %s", mainPathAsk, r.key)
+	return mainPathPrompt{deliveryID: r.recordedStartDelivery(start).ID, markers: []string{mainPathAsk}}
 }
 
-func toldInPlacePath(r *mainPathRig) string {
+func toldInPlacePath(r *mainPathRig) mainPathPrompt {
 	const child = "LEGION-452"
+	const answeredAsk, unansweredAsk = "ask-a", "ask-b"
 	r.put(r.waitingRoot())
 	parent := r.key
 	r.put(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -404,11 +492,11 @@ func toldInPlacePath(r *mainPathRig) string {
 	r.bringUp()
 	r.takeTheTask()
 	r.recordClaim()
-	for _, ask := range []string{"ask-a", "ask-b"} {
+	for _, ask := range []string{answeredAsk, unansweredAsk} {
 		r.apply("opened:"+ask, intake.DispatchAskOpened{Key: r.key, Ask: ask, Kind: record.AskQuestion,
 			AuthorSession: "ses-architect", Mark: record.EventMark{Seq: r.nextSeq()}})
 	}
-	r.apply("replied:ask-a", intake.DispatchAskReply{Key: r.key, Ask: "ask-a", WaitingOn: "agent", Actor: alice,
+	r.apply("replied:"+answeredAsk, intake.DispatchAskReply{Key: r.key, Ask: answeredAsk, WaitingOn: "agent", Actor: alice,
 		Mark: record.EventMark{Seq: r.nextSeq()}})
 	if got := r.issue(); got.DeclaredSeq == 0 || got.AwaitingPerson() {
 		r.t.Fatalf("the root while a child of its tree is in a phase = %+v, want it admitted with its hand-back declared", got)
@@ -418,8 +506,14 @@ func toldInPlacePath(r *mainPathRig) string {
 	if got := r.issue(); got.Phase != phase.Admitted || got.AwaitingPerson() {
 		r.t.Fatalf("the root told in place = %+v, want it admitted, holding its slot", got)
 	}
+	start := r.queuedArchitectStart(1, 2)
+	if waiting := start.request.Awaiting; waiting == nil || waiting.Ask != unansweredAsk ||
+		waiting.AnsweredBy != record.AnsweredByReply || waiting.AnsweredDetail != answeredAsk {
+		r.t.Fatalf("architect resume row %d records answer %+v, want the reply to %q with %q still awaiting an answer",
+			start.row.ID, waiting, answeredAsk, unansweredAsk)
+	}
 	r.runStarts()
-	return fmt.Sprintf("A person answered or replied in the thread of ask %s on %s", "ask-a", r.key)
+	return mainPathPrompt{deliveryID: r.recordedStartDelivery(start).ID, replyIssue: r.key, markers: []string{answeredAsk, unansweredAsk}}
 }
 
 func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
@@ -431,15 +525,27 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 				rig := newMainPathRig(t, wired)
 				want := path.run(rig)
 				prompts := rig.prompts()
-				carried := 0
+				if len(prompts) == 0 {
+					t.Fatalf("RootHears wired=%t: the architect was sent no prompts, want delivery %q", wired, want.deliveryID)
+				}
+				marker := want.markers[0]
+				delivered, carried := 0, 0
 				for _, prompt := range prompts {
-					if strings.Contains(prompt.Message, want) {
+					if prompt.DeliveryID == want.deliveryID {
+						delivered++
+					}
+					if want.markerOf(prompt.Message) == marker {
 						carried++
 					}
 				}
-				if len(prompts) == 0 || carried != 1 || !strings.Contains(prompts[len(prompts)-1].Message, want) {
-					t.Fatalf("RootHears wired=%t: the architect was prompted %d times with %+v, want its last prompt, and only it, carrying %q",
-						wired, len(prompts), prompts, want)
+				last := prompts[len(prompts)-1]
+				if last.DeliveryID != want.deliveryID || delivered != 1 {
+					t.Fatalf("RootHears wired=%t: last delivery was %q and delivery %q was sent %d times, want it sent once and last",
+						wired, last.DeliveryID, want.deliveryID, delivered)
+				}
+				if lastMarker := want.markerOf(last.Message); lastMarker != marker || carried != 1 {
+					t.Fatalf("RootHears wired=%t: last delivery %q first names %q in %q and %d prompts first name %q, want only the last prompt to name it first",
+						wired, last.DeliveryID, lastMarker, last.Message, carried, marker)
 				}
 				sent[wired] = len(prompts)
 				if !wired {
@@ -448,10 +554,10 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 					}
 					continue
 				}
-				asked := rig.asked.about(prompts[len(prompts)-1].DeliveryID)
+				asked := rig.asked.about(last.DeliveryID)
 				if len(asked) == 0 {
 					t.Fatalf("the task prompted as %s was never put to RootHears; every root architect's task of a run is",
-						prompts[len(prompts)-1].DeliveryID)
+						last.DeliveryID)
 				}
 				for _, call := range asked {
 					if !call.hears || call.claim != rig.token || call.delivery.Phase != "" || call.delivery.Generation == 0 {
@@ -475,8 +581,9 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 		rig.park()
 		rig.bringUp()
 		pending := rig.machine().Claim().Pending
-		if pending == nil || !strings.Contains(pending.Task, ref) || !pending.DeliveredAt.IsZero() {
-			t.Fatalf("the parked root's task = %#v, want it pending and unsent on the ready claim", pending)
+		if pending == nil || pending.Generation != 1 || pending.Entry != 1 ||
+			!strings.Contains(pending.Task, ref) || !pending.DeliveredAt.IsZero() {
+			t.Fatalf("the parked root's task = %#v, want generation 1 entry 1 pending and unsent on the ready claim", pending)
 		}
 		if got := rig.prompts(); len(got) != 0 {
 			t.Fatalf("the architect of a parked root was prompted %+v, want nothing: no run of the root owns it", got)
@@ -491,17 +598,37 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 			}
 		}
 
-		rig.handBack()
+		parked := rig.issue()
+		todo := rig.moveFact("todo", rig.seq+1)
+		todo.TaskRootHistory.Through = todo.Seq - 1
+		rig.apply("todo-with-truncated-history", todo)
+		if got := rig.issue(); got.Status != "backlog" || got.DispatchStatus != "backlog" || !got.Lingers() ||
+			got.Generation != parked.Generation || got.LastDispatchSeq != parked.LastDispatchSeq || got.ReadmittedSeq != parked.ReadmittedSeq {
+			t.Fatalf("the root after todo with history through %d = %+v, want it still parked at revision %d in generation %d",
+				todo.TaskRootHistory.Through, got, parked.LastDispatchSeq, parked.Generation)
+		}
+		if starts := roleStartRows(t, rig.pool, rig.key, claim.RoleArchitect); len(starts) != 0 {
+			t.Fatalf("todo with truncated history queued architect starts %+v, want none", starts)
+		}
+
+		generation := rig.handBack()
+		starts := roleStartRows(t, rig.pool, rig.key, claim.RoleArchitect)
+		if len(starts) != 1 || starts[0].row.ID <= rig.ran || starts[0].request.Generation != generation ||
+			starts[0].request.Entry != pending.Entry+1 || starts[0].request.Task == "" {
+			t.Fatalf("architect starts = %+v, want one start after row %d for generation %d entry %d",
+				starts, rig.ran, generation, pending.Entry+1)
+		}
 		rig.runStarts()
 		prompts := rig.prompts()
-		if len(prompts) != 1 || prompts[0].DeliveryID == pending.ID ||
-			!strings.Contains(prompts[0].Message, workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(prompts[0].Message, ref) {
-			t.Fatalf("after the re-admission the architect was prompted %+v, want generation 2's own task alone, not the held task %s",
-				prompts, pending.ID)
+		if len(prompts) != 1 || prompts[0].DeliveryID == "" || prompts[0].DeliveryID == pending.ID ||
+			strings.Contains(prompts[0].Message, ref) {
+			t.Fatalf("after re-admission the architect was prompted %+v, want one new delivery with no reference to %s", prompts, ref)
 		}
-		if now := rig.machine().Claim().Pending; now == nil || now.ID != prompts[0].DeliveryID || now.Generation != 2 {
-			t.Fatalf("after the re-admission the architect holds %#v, want generation 2's task %s in the held task's place",
-				now, prompts[0].DeliveryID)
+		recorded := rig.recordedClaim()
+		if now := recorded.Pending; recorded.LastStartRow != starts[0].row.ID || now == nil || now.ID != prompts[0].DeliveryID ||
+			now.Generation != generation || now.Entry != pending.Entry+1 {
+			t.Fatalf("after re-admission the architect recorded start row %d and delivery %#v, want row %d and delivery %s of generation %d entry %d",
+				recorded.LastStartRow, now, starts[0].row.ID, prompts[0].DeliveryID, generation, pending.Entry+1)
 		}
 		if asked := rig.asked.about(pending.ID); len(asked) != len(refused) {
 			t.Fatalf("RootHears was asked about the held task %s after the re-admission (%+v), want it retired unsent",

@@ -21,9 +21,11 @@ type shimConn struct {
 	*fake.Conn
 	dedupe shimwire.Dedupe
 	lose   atomic.Bool
+	sends  atomic.Int64
 }
 
 func (s *shimConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	s.sends.Add(1)
 	forward, replies := s.dedupe.DaemonFrame(shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message})
 	if !forward {
 		for _, reply := range replies {
@@ -55,7 +57,16 @@ func earlierPromptsTurn(t *testing.T, r *newsPathRig, machine *supervise.Machine
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 }
 
-func theReopeningIsToldByTheNextNewsTask(t *testing.T, r *newsPathRig, machine *supervise.Machine, shim *shimConn) {
+func (s *shimConn) wantResendFromRecord(t *testing.T, original string) {
+	t.Helper()
+	reached := s.sentToTheAgent()
+	if s.sends.Load() != 2 || len(reached) != 1 || reached[0].DeliveryID != original {
+		t.Fatalf("the shim saw %d sends and forwarded %+v, want two sends and only the first prompt of %s forwarded",
+			s.sends.Load(), reached, original)
+	}
+}
+
+func theReopeningIsToldByTheNextNewsTask(t *testing.T, r *newsPathRig, machine *supervise.Machine, shim *shimConn, original string) {
 	t.Helper()
 	shim.FailPrompt(nil)
 	endTurn(r.ctx, t, machine, machine.Claim().Token)
@@ -64,16 +75,18 @@ func theReopeningIsToldByTheNextNewsTask(t *testing.T, r *newsPathRig, machine *
 		t.Fatalf("the reviewer holds %+v after the earlier prompt's turn, want the task that turn ran settled", held)
 	}
 	before := len(shim.sentToTheAgent())
+	opening := r.toldOf(pathRoot, record.AudienceHolder).Opening
 	r.sweepNews()
 	r.run(ofKind(record.OutboxKindDesignChanges))
 	if got := r.run(startOf(pathRoot, claim.RoleReviewer, true)); len(got) != 1 {
 		t.Fatalf("the reviewer's news-only starts after the sweep = %d, want the one that tells the reopening", len(got))
 	}
 	told := r.delivered(machine)
-	reached := shim.sentToTheAgent()[before:]
-	if len(reached) != 1 || reached[0].DeliveryID != told.ID || !strings.Contains(reached[0].Message, carriedOpened) {
-		t.Fatalf("the prompts that reached the agent after the sweep = %+v, want the news task %s leading with the opening", reached, told.ID)
+	wantNewsPrompt(t, shim.sentToTheAgent()[before:], told, "r2")
+	if told.ID == original {
+		t.Fatalf("the sweep reused delivery %s, want a new delivery to reach the agent after the shim answered the resend", original)
 	}
+	wantHolderOpening(t, wantHolderSpecNews(t, told, pathRoot, 3, 4), pathRoot, opening, false)
 	r.startTurn(machine)
 	r.wantTold("after the confirmation of the task that told the opening", pathRoot, record.AudienceHolder, 4, false)
 }
@@ -88,8 +101,9 @@ func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRea
 	r.conns.Register(token, shim)
 	r.queueNewsTask(pathRoot)
 	first := r.delivered(reviewer)
-	if reached := shim.sentToTheAgent(); len(reached) != 1 || reached[0].DeliveryID != first.ID || strings.Contains(reached[0].Message, carriedOpened) {
-		t.Fatalf("the prompts that reached the agent = %+v, want the news task %s, without an opening", reached, first.ID)
+	wantNewsPrompt(t, shim.sentToTheAgent(), first, "r2")
+	if news := wantHolderSpecNews(t, first, pathRoot, 3, 4); len(news.Openings) != 0 {
+		t.Fatalf("the original delivery has openings %+v, want none before the gate reopened", news.Openings)
 	}
 
 	r.closeAndReopen()
@@ -102,10 +116,11 @@ func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRea
 	shim.FailPrompt(keptBusy)
 	r.conns.Register(token, shim)
 	r.hello(restored)
+	shim.wantResendFromRecord(t, first.ID)
 
 	earlierPromptsTurn(t, r, restored, first.ID)
 	r.wantTold("after the turn and the result of the prompt the earlier daemon sent", pathRoot, record.AudienceHolder, 3, true)
-	theReopeningIsToldByTheNextNewsTask(t, r, restored, shim)
+	theReopeningIsToldByTheNextNewsTask(t, r, restored, shim, first.ID)
 }
 
 func TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead(t *testing.T) {
@@ -123,8 +138,12 @@ func TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgent
 	if first == nil || !first.ConfirmedAt.IsZero() || !first.DeliveredAt.IsZero() {
 		t.Fatalf("the reviewer holds %+v after the lost answer, want its news task waiting, unread", first)
 	}
-	if reached := shim.sentToTheAgent(); len(reached) != 1 || reached[0].DeliveryID != first.ID || strings.Contains(reached[0].Message, carriedOpened) {
-		t.Fatalf("the prompts that reached the agent = %+v, want the news task %s, without an opening", reached, first.ID)
+	if reached := shim.sentToTheAgent(); len(reached) != 1 || reached[0].DeliveryID != first.ID || reached[0].SendID == "" ||
+		!strings.Contains(reached[0].Message, "r2") {
+		t.Fatalf("the prompts that reached the agent = %+v, want the news task %s", reached, first.ID)
+	}
+	if news := wantHolderSpecNews(t, *first, pathRoot, 3, 4); len(news.Openings) != 0 {
+		t.Fatalf("the original delivery has openings %+v, want none before the gate reopened", news.Openings)
 	}
 
 	r.closeAndReopen()
@@ -132,8 +151,9 @@ func TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgent
 	shim.lose.Store(false)
 	shim.FailPrompt(keptBusy)
 	r.hello(reviewer)
+	shim.wantResendFromRecord(t, first.ID)
 
 	earlierPromptsTurn(t, r, reviewer, first.ID)
 	r.wantTold("after the turn and the result of the prompt whose answer was lost", pathRoot, record.AudienceHolder, 3, true)
-	theReopeningIsToldByTheNextNewsTask(t, r, reviewer, shim)
+	theReopeningIsToldByTheNextNewsTask(t, r, reviewer, shim, first.ID)
 }

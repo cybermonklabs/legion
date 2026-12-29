@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -33,16 +34,56 @@ func pendingNewsOf(t *testing.T, machine *supervise.Machine) record.DeliveryNews
 	return news
 }
 
+func wantHolderSpecNews(t *testing.T, delivery supervise.Delivery, issue string, from, to int) record.DeliveryNews {
+	t.Helper()
+	var news record.DeliveryNews
+	if err := json.Unmarshal(delivery.News, &news); err != nil {
+		t.Fatalf("decode news of delivery %s: %v", delivery.ID, err)
+	}
+	if len(news.Items) != 1 {
+		t.Fatalf("delivery %s has news items %+v, want one item for %s", delivery.ID, news.Items, issue)
+	}
+	item := news.Items[0]
+	if item.Issue != issue || item.Audience != record.AudienceHolder || item.Step != record.DesignStepSpec ||
+		item.Artifact != pathDoc || item.From == nil || *item.From != from || item.To != to || item.HistoryUnread != nil {
+		t.Fatalf("delivery %s has item %+v, want the holder of %s to receive %s from version %d to %d",
+			delivery.ID, item, issue, pathDoc, from, to)
+	}
+	return news
+}
+
+func wantHolderOpening(t *testing.T, news record.DeliveryNews, issue string, seq int, closed bool) {
+	t.Helper()
+	if seq <= 0 || len(news.Openings) != 1 || news.Openings[0].Issue != issue ||
+		news.Openings[0].Audience != record.AudienceHolder || news.Openings[0].Seq != seq || news.Openings[0].Closed != closed {
+		t.Fatalf("delivery has openings %+v, want one opening of %s's holder with sequence %d and closed %t",
+			news.Openings, issue, seq, closed)
+	}
+}
+
+func wantNewsPrompt(t *testing.T, prompts []fake.Prompt, sent supervise.Delivery, markers ...string) {
+	t.Helper()
+	if len(prompts) != 1 || prompts[0].DeliveryID != sent.ID || prompts[0].SendID == "" || prompts[0].SendID != sent.MarkedBy {
+		t.Fatalf("prompts = %+v, want one prompt for delivery %s acknowledged by send %s", prompts, sent.ID, sent.MarkedBy)
+	}
+	for _, marker := range markers {
+		if !strings.Contains(prompts[0].Message, marker) {
+			t.Fatalf("prompt of delivery %s = %q, want fixture marker %q", sent.ID, prompts[0].Message, marker)
+		}
+	}
+}
+
 func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
 	r.told(pathRoot, record.AudienceHolder, 3)
 	r.told(pathRoot, record.AudienceArchitect, 4)
+	const changedSection = "widget load envelope"
 	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 		changes := dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}
 		if pair.To == 4 {
 			changes = dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-				Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}}
+				Sections: []dispatch.SectionChange{{Heading: changedSection, Change: dispatch.ChangeChanged}}}
 		}
 		return changes, nil
 	}
@@ -57,39 +98,42 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 	r.wantTold("after the reviewer's phase task", pathRoot, record.AudienceHolder, 3, false)
 
 	ownTurn(r.ctx, t, reviewer, token)
+	r.holdTaskLaunches()
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the move = %d, want the one the move queued", len(got))
 	}
 	if got := r.run(startOf(pathRoot, claim.RoleReviewer, true)); len(got) != 1 {
 		t.Fatalf("the reviewer's news-only starts = %d, want the one the reconcile queued", len(got))
 	}
-	if news := pendingNewsOf(t, reviewer); len(news.Items) != 1 || news.Items[0].To != 4 || len(news.Openings) != 0 {
+	composed := reviewer.Claim().Pending
+	if composed == nil || !composed.DeliveredAt.IsZero() {
+		t.Fatalf("the reviewer holds %+v, want an unsent news task", composed)
+	}
+	if news := wantHolderSpecNews(t, *composed, pathRoot, 3, 4); len(news.Openings) != 0 {
 		t.Fatalf("the reviewer's news task carries %+v, want the item of version 4 and no opening", news)
 	}
 
 	r.dispatchEvent(intake.DispatchArtifactChangesRequested, 4)
-	r.run(ofKind(record.OutboxKindRoleMessage))
-	closed := r.publishedTo(token)
-	if len(closed) != 1 || !strings.HasPrefix(closed[0], "The design gate of LEGION-800 closed") {
-		t.Fatalf("the reviewer's role messages after the changes request = %q, want the one closed message", closed)
-	}
+	r.wantGateRevision(record.DesignStepSpec, pathDoc, 4, 0)
+	r.publishGateMessage(pathRoot, token, pathDoc)
 
 	mark, before := r.lastRowID(), len(conn.Prompts())
 	r.dispatchEvent(intake.DispatchArtifactApproved, 4)
 	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 3, true)
+	r.wantGateRevision(record.DesignStepSpec, pathDoc, 4, 4)
+	opening := r.toldOf(pathRoot, record.AudienceHolder).Opening
 	r.run(ofKind(record.OutboxKindDesignChanges))
 	r.run(ofKind(record.OutboxKindRoleMessage))
 
 	endTurn(r.ctx, t, reviewer, token)
 	sent := r.delivered(reviewer)
 	prompted := promptsAfter(conn, before)
-	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
-		t.Fatalf("the reviewer's prompts after the opening = %+v, want the news task, once", prompted)
+	wantNewsPrompt(t, prompted, sent, changedSection)
+	if sent.ID != composed.ID {
+		t.Fatalf("the reviewer got delivery %s, want the held task %s", sent.ID, composed.ID)
 	}
-	const opened = "The design gate of LEGION-800 opened: a person approved version 4 of its spec document (artifact-800)"
-	if strings.Count(prompted[0].Message, opened) != 1 || !strings.Contains(prompted[0].Message, "version 4, since version 3, which your phase last took") {
-		t.Fatalf("the reviewer's news task = %q, want it to lead with the opening once, %q, and tell version 4", prompted[0].Message, opened)
-	}
+	wantHolderOpening(t, wantHolderSpecNews(t, sent, pathRoot, 3, 4), pathRoot, opening, false)
+	r.wantTold("after the news task was sent, before its turn", pathRoot, record.AudienceHolder, 3, true)
 	r.startTurn(reviewer)
 	r.wantTold("after the news task's confirmation", pathRoot, record.AudienceHolder, 4, false)
 	if addressed := r.seenSince(mark, addressedTo(pathRoot, claim.RoleReviewer, token)); len(addressed) != 0 {
@@ -113,6 +157,7 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 	if prompted := promptsAfter(conn, before); len(prompted) != 0 {
 		t.Fatalf("the reviewer's prompts after a carried ask-only version = %+v, want none", prompted)
 	}
+	r.wantWorkUnchanged(4, 5, false)
 	r.wantTold("after the carried ask-only version", pathRoot, record.AudienceHolder, 5, false)
 }
 
@@ -187,7 +232,8 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 
 func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *testing.T) {
 	t.Parallel()
-	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
+	const title = "widget provider retry"
+	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, title: title, at: phase.Implementing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	clock := &heldClock{}
@@ -202,6 +248,7 @@ func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *t
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
+	r.holdTaskLaunches()
 	r.run(ofKind(record.OutboxKindDesignChanges))
 	newsStarts := r.run(startOf(pathRoot, claim.RoleTester, true))
 	if len(newsStarts) != 1 {
@@ -216,7 +263,8 @@ func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *t
 		t.Fatalf("report the provider error of the tester's turn: %v", err)
 	}
 	owed := tester.Claim().Pending
-	if owed == nil || owed.Task != phaseTask.Task || !owed.ConfirmedAt.IsZero() || owed.ProviderErrorRetries != 1 {
+	if owed == nil || owed.Phase != phase.Testing || owed.Generation != phaseTask.Generation || owed.Entry != phaseTask.Entry ||
+		owed.NewsOnly || !owed.ConfirmedAt.IsZero() || owed.ProviderErrorRetries != 1 {
 		t.Fatalf("the tester holds %+v after the provider error, want its phase task taken back to be sent again", owed)
 	}
 
@@ -233,9 +281,10 @@ func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *t
 		t.Fatalf("the ladder's first wait fired %d timers, want the one the provider error armed", fired)
 	}
 	testwait.Eventually(t, "the phase task sent again", func() bool { return len(conn.Prompts()) == 2 })
-	again := conn.Prompts()[1]
-	if again.DeliveryID != owed.ID || !strings.Contains(again.Message, phaseTask.Task) {
-		t.Fatalf("the tester's second prompt = %+v, want its phase task again under %s", again, owed.ID)
+	retried := conn.Prompts()
+	if retried[1].DeliveryID != owed.ID || retried[1].SendID == "" || retried[1].SendID == retried[0].SendID ||
+		!strings.Contains(retried[1].Message, title) {
+		t.Fatalf("the tester's second prompt = %+v, want its phase task again under %s with title %q", retried[1], owed.ID, title)
 	}
 
 	r.delivered(tester)
@@ -247,8 +296,11 @@ func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *t
 		t.Fatal("the tester's news-only start still waits once the tester holds no task, want it run")
 	}
 	news := r.delivered(tester)
-	if prompted := conn.Prompts(); len(prompted) != 3 || prompted[2].DeliveryID != news.ID ||
-		!strings.Contains(prompted[2].Message, "version 5, since version 4, which your phase last took") {
-		t.Fatalf("the tester's prompts = %+v, want the news task third, telling version 5", prompted)
+	wantNewsPrompt(t, promptsAfter(conn, 2), news, "r2")
+	if !news.NewsOnly || news.ID == owed.ID {
+		t.Fatalf("the tester's third prompt is delivery %s (news-only %t), want a news task distinct from the retried phase task %s",
+			news.ID, news.NewsOnly, owed.ID)
 	}
+	wantHolderSpecNews(t, news, pathRoot, 4, 5)
+	r.wantTold("after the news task was sent, before its turn", pathRoot, record.AudienceHolder, 4, true)
 }

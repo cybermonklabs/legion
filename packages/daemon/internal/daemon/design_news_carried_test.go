@@ -44,6 +44,7 @@ func (r *newsPathRig) reviewerBetweenTurns(key string) (*supervise.Machine, *fak
 
 func (r *newsPathRig) queueNewsTask(key string) {
 	r.t.Helper()
+	r.holdTaskLaunches()
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) == 0 {
 		r.t.Fatal("no design_changes row ran, want the one the move into reviewing queued")
 	}
@@ -151,9 +152,14 @@ func TestALateTurnOfAFirstPromptLeavesTheOpeningItsResendRenderedOwed(t *testing
 	reviewer, conn, token := r.reviewerBetweenTurns(pathRoot)
 	r.queueNewsTask(pathRoot)
 	first := r.delivered(reviewer)
+	wantNewsPrompt(t, promptsAfter(conn, 1), first, "r2")
+	if news := wantHolderSpecNews(t, first, pathRoot, 3, 4); len(news.Openings) != 0 {
+		t.Fatalf("the first delivery has openings %+v, want none before the gate reopened", news.Openings)
+	}
 
 	r.closeAndReopen()
 	r.wantTold("at the reopening", pathRoot, record.AudienceHolder, 3, true)
+	opening := r.toldOf(pathRoot, record.AudienceHolder).Opening
 	if fired := clock.fire(wait); fired != 1 {
 		t.Fatalf("timers fired at the wait for the first prompt's turn = %d, want that one wait", fired)
 	}
@@ -165,9 +171,15 @@ func TestALateTurnOfAFirstPromptLeavesTheOpeningItsResendRenderedOwed(t *testing
 	before := len(conn.Prompts())
 	r.hello(reviewer)
 	resent := promptsAfter(conn, before)
-	if len(resent) != 1 || resent[0].DeliveryID != first.ID || !strings.Contains(resent[0].Message, carriedOpened) {
-		t.Fatalf("the resend = %+v, want one prompt under %s rendered with the opening the reopening owes", resent, first.ID)
+	if len(resent) != 1 || resent[0].DeliveryID != first.ID || resent[0].SendID == "" || resent[0].SendID == first.MarkedBy ||
+		!strings.Contains(resent[0].Message, "r2") {
+		t.Fatalf("the resend = %+v, want another send of delivery %s", resent, first.ID)
 	}
+	rewritten := reviewer.Claim().Pending
+	if rewritten == nil || rewritten.ID != first.ID {
+		t.Fatalf("the reviewer holds %+v after the resend, want delivery %s", rewritten, first.ID)
+	}
+	wantHolderOpening(t, wantHolderSpecNews(t, *rewritten, pathRoot, 3, 4), pathRoot, opening, false)
 	if state := reviewer.Claim().State; state != supervise.StateWorking {
 		t.Fatalf("the reviewer is %s after the shim's answer, want working for the first prompt's turn", state)
 	}
@@ -190,10 +202,11 @@ func TestALateTurnOfAFirstPromptLeavesTheOpeningItsResendRenderedOwed(t *testing
 		t.Fatalf("the reviewer's news-only starts after the sweep = %d, want the one that tells version 4 and the opening", len(got))
 	}
 	next := r.delivered(reviewer)
-	if prompted := promptsAfter(conn, before); len(prompted) != 1 || prompted[0].DeliveryID != next.ID ||
-		strings.Count(prompted[0].Message, carriedOpened) != 1 || !strings.Contains(prompted[0].Message, "version 4, since version 3") {
-		t.Fatalf("the reviewer's prompts after the sweep = %+v, want one task telling version 4 and the opening", prompted)
+	wantNewsPrompt(t, promptsAfter(conn, before), next, "r2")
+	if next.ID == first.ID {
+		t.Fatalf("the sweep reused delivery %s, want a new delivery for the still-owed news", next.ID)
 	}
+	wantHolderOpening(t, wantHolderSpecNews(t, next, pathRoot, 3, 4), pathRoot, opening, false)
 	r.startTurn(reviewer)
 	r.wantTold("after the confirmation of the task that told version 4 and the opening", pathRoot, record.AudienceHolder, 4, false)
 }
@@ -280,12 +293,17 @@ func TestAConfirmedNewsTaskANewerTaskReplacedBeforeItsTurnsResultGivesItsNewsBac
 	r.told(pathRoot, record.AudienceHolder, 3)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	reviewer, conn, token := r.reviewerBetweenTurns(pathRoot)
+	before := len(conn.Prompts())
 	r.queueNewsTask(pathRoot)
 	news := r.delivered(reviewer)
+	wantNewsPrompt(t, promptsAfter(conn, before), news, "r2")
+	wantHolderSpecNews(t, news, pathRoot, 3, 4)
 	r.startTurn(reviewer)
 	r.wantTold("after the news task's confirmation", pathRoot, record.AudienceHolder, 4, false)
+	before = len(conn.Prompts())
 
-	if err := reviewer.Handle(r.ctx, supervise.RequestDeliver{Claim: token, Task: "Say where the review stands."}); err != nil {
+	const operatorTask = "Say where the review stands."
+	if err := reviewer.Handle(r.ctx, supervise.RequestDeliver{Claim: token, Task: operatorTask}); err != nil {
 		t.Fatalf("the operator's task: %v", err)
 	}
 	if held := reviewer.Claim().Pending; held == nil || held.ID == news.ID {
@@ -301,20 +319,23 @@ func TestAConfirmedNewsTaskANewerTaskReplacedBeforeItsTurnsResultGivesItsNewsBac
 	testwait.Returns(t, "the reviewer's machine's decisions in flight to end", reviewer.Wait)
 	r.wantTold("after the provider error the fence dropped", pathRoot, record.AudienceHolder, 3, false)
 
-	r.delivered(reviewer)
+	operator := r.delivered(reviewer)
+	prompted := promptsAfter(conn, before)
+	wantNewsPrompt(t, prompted, operator, operatorTask)
 	r.startTurn(reviewer)
 	endTurn(r.ctx, t, reviewer, token)
-	before := len(conn.Prompts())
+	before = len(conn.Prompts())
 	r.sweepNews()
 	r.run(ofKind(record.OutboxKindDesignChanges))
 	if got := r.run(startOf(pathRoot, claim.RoleReviewer, true)); len(got) != 1 {
 		t.Fatalf("the reviewer's news-only starts after the sweep = %d, want the one that carries the news again", len(got))
 	}
 	again := r.delivered(reviewer)
-	if prompted := promptsAfter(conn, before); len(prompted) != 1 || prompted[0].DeliveryID != again.ID ||
-		!strings.Contains(prompted[0].Message, "version 4, since version 3, which your phase last took") {
-		t.Fatalf("the reviewer's prompts after the sweep = %+v, want the news task again, once", prompted)
+	wantNewsPrompt(t, promptsAfter(conn, before), again, "r2")
+	if again.ID == news.ID || again.ID == operator.ID {
+		t.Fatalf("the sweep sent delivery %s, want a new task for the news the provider error returned", again.ID)
 	}
+	wantHolderSpecNews(t, again, pathRoot, 3, 4)
 	r.startTurn(reviewer)
 	r.wantTold("after the confirmation of the news sent again", pathRoot, record.AudienceHolder, 4, false)
 }
@@ -427,6 +448,7 @@ func (r *newsPathRig) checksEvent(kind intake.DispatchArtifactKind, version int)
 
 func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNothing(t *testing.T) {
 	t.Parallel()
+	const approvedChecks, currentChecks = 3, 4
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing},
 		pathMember{key: pathChild, parent: pathRoot, at: phase.Testing})
 	r.inTx(func(tx pgx.Tx) error {
@@ -462,13 +484,15 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	r.wantTold("at the opening", pathChild, record.AudienceHolder, 3, true)
 
-	r.checksEvent(intake.DispatchArtifactVersion, 3)
+	r.checksEvent(intake.DispatchArtifactVersion, approvedChecks)
+	r.wantGateRevision(record.DesignStepCriteria, pathChecks, approvedChecks, 2)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	before := len(conn.Prompts())
 	endTurn(r.ctx, t, reviewer, token)
 	sent := r.delivered(reviewer)
-	if prompted := promptsAfter(conn, before); len(prompted) != 1 || prompted[0].DeliveryID != sent.ID || strings.Contains(prompted[0].Message, "opened") {
-		t.Fatalf("the reviewer's prompts while the gate is closed = %+v, want the news task, saying nothing of an opening", prompted)
+	wantNewsPrompt(t, promptsAfter(conn, before), sent, "r2")
+	if news := wantHolderSpecNews(t, sent, pathChild, 3, 4); len(news.Openings) != 0 {
+		t.Fatalf("the reviewer's closed-gate delivery has openings %+v, want none", news.Openings)
 	}
 	r.startTurn(reviewer)
 	endTurn(r.ctx, t, reviewer, token)
@@ -476,11 +500,17 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		t.Fatalf("the reviewer took spec %d after the news task's confirmation, want 4", took)
 	}
 
-	r.checksEvent(intake.DispatchArtifactApproved, 3)
-	r.run(ofKind(record.OutboxKindRoleMessage))
-	if published := r.publishedTo(token); len(published) == 0 || !strings.HasPrefix(published[len(published)-1], "The design gate of LEGION-800 opened") {
-		t.Fatalf("the reviewer's role messages = %q, want the opened message last", published)
+	r.marks++
+	reviewMark := record.EventMark{Seq: r.marks}
+	approval := intake.DispatchArtifact{
+		Key: r.root, ArtifactID: pathChecks, Kind: intake.DispatchArtifactApproved, Actor: dispatch.Actor{Kind: "user", ID: "alice"},
+		Version: approvedChecks, Mark: reviewMark, Latest: currentChecks,
+		DigestOwed: new(false), Verdict: new(true), VerdictMark: reviewMark,
 	}
+	applyFact(t, r.pool, "dispatch", "criteria-approval-current", approval, r.engine, r.admission)
+	r.wantGateRevision(record.DesignStepCriteria, pathChecks, currentChecks, approvedChecks)
+	r.publishGateMessage(pathChild, token, pathChecks, approvedChecks, currentChecks)
+	r.wantTold("after the opening's role message", pathChild, record.AudienceHolder, 4, false)
 
 	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 		if pair.ArtifactID == pathDoc && pair.To == 5 {
@@ -500,6 +530,7 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 	if prompted := promptsAfter(conn, before); len(prompted) != 0 {
 		t.Fatalf("the reviewer's prompts after a carried ask-only version = %+v, want none", prompted)
 	}
+	r.wantWorkUnchanged(4, 5, false)
 	r.wantTold("after the carried ask-only version", pathChild, record.AudienceHolder, 5, false)
 }
 

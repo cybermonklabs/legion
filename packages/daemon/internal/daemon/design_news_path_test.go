@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -46,8 +48,8 @@ const (
 )
 
 type pathMember struct {
-	key, parent string
-	at          phase.Phase
+	key, parent, title string
+	at                 phase.Phase
 }
 
 type pathRow struct {
@@ -135,7 +137,7 @@ func pathHead(key string) string { return "head-" + strings.ToLower(key) }
 func (r *newsPathRig) member(m pathMember, i int) {
 	r.t.Helper()
 	issue := record.Issue{Key: m.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: r.root, Title: m.key, Phase: m.at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Tree: r.root, Title: cmp.Or(m.title, m.key), Phase: m.at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: fmt.Sprintf("A%d", i), LastDispatchSeq: 1}
 	if m.parent != "" {
 		issue.Parent = &m.parent
@@ -201,6 +203,40 @@ func (r *newsPathRig) wantTold(when, issue string, audience record.DesignAudienc
 	if took, known := row.Took(record.DesignStepSpec); !known || took != version || row.OpeningOwed != owed {
 		r.t.Fatalf("%s: %s's %s took version %d (known %t) owing the opening %t, want version %d owing it %t",
 			when, issue, audience, took, known, row.OpeningOwed, version, owed)
+	}
+}
+
+func (r *newsPathRig) wantGateRevision(step record.DesignStep, artifact string, latest, approved int) {
+	r.t.Helper()
+	var gate record.DesignGate
+	r.inTx(func(tx pgx.Tx) error {
+		gates, err := r.records.GatesOf(r.ctx, tx, r.root)
+		gate = gates[step]
+		return err
+	})
+	gotApproved := 0
+	if gate.ApprovedVersion != nil {
+		gotApproved = *gate.ApprovedVersion
+	}
+	if gate.ArtifactID != artifact || gate.LatestVersion != latest || gotApproved != approved {
+		r.t.Fatalf("%s gate = %+v, approved version %d, want artifact %s, latest version %d and approved version %d",
+			step, gate, gotApproved, artifact, latest, approved)
+	}
+}
+
+func (r *newsPathRig) wantWorkUnchanged(from, to int, unchanged bool) {
+	r.t.Helper()
+	pair := record.VersionPair{ArtifactID: pathDoc, From: from, To: to}
+	var changes record.DesignChanges
+	r.inTx(func(tx pgx.Tx) error {
+		recorded, err := r.records.DesignChangesOf(r.ctx, tx, []record.VersionPair{pair})
+		changes = recorded[pair]
+		return err
+	})
+	if changes.State != record.DesignChangesRead || changes.DecisionOnly != !unchanged || changes.Unchanged != unchanged ||
+		len(changes.Sections) != 0 || len(changes.Blocks) != 0 {
+		r.t.Fatalf("changes for %+v = %+v, want a read with decision-only %t, unchanged %t and no changed sections or blocks",
+			pair, changes, !unchanged, unchanged)
 	}
 }
 
@@ -307,6 +343,11 @@ func (r *newsPathRig) run(match func(pathRow) bool) []pathRow {
 		}
 	}
 	return rows
+}
+
+func (r *newsPathRig) holdTaskLaunches() {
+	r.t.Helper()
+	holdWorkerLaunches(r.t, r.ctx, r.pool, nil)
 }
 
 func (r *newsPathRig) still(row pathRow) (bool, int) {
@@ -453,9 +494,58 @@ func (r *newsPathRig) publishedTo(token claim.Token) []string {
 	return bodies
 }
 
+func (r *newsPathRig) publishGateMessage(issue string, token claim.Token, artifact string, versions ...int) {
+	r.t.Helper()
+	before := len(r.notices.publishes())
+	rows := r.run(ofKind(record.OutboxKindRoleMessage))
+	var queued []int64
+	for _, row := range rows {
+		if row.issue == issue && row.payload.(record.RoleMessage).Role == string(token) {
+			queued = append(queued, row.id)
+		}
+	}
+	var published []int64
+	for _, message := range r.notices.publishes()[before:] {
+		if message.topic != notify.RoleTopicPrefix+string(token) {
+			continue
+		}
+		id, _, _, ok := record.ParseOutboxKey(message.key)
+		if !ok {
+			r.t.Fatalf("role publication to %s = %+v, want an outbox ID", token, message)
+		}
+		wantGateNotice(r.t, message.message, artifact, versions...)
+		published = append(published, id)
+	}
+	if len(queued) != 1 || !slices.Equal(published, queued) {
+		r.t.Fatalf("gate event queued %v and published %v to %s, want exactly one message with the queued ID", queued, published, token)
+	}
+}
+
+func wantGateNotice(t *testing.T, message, artifact string, versions ...int) []string {
+	t.Helper()
+	for _, paragraph := range strings.Split(message, "\n\n") {
+		if !strings.Contains(paragraph, artifact) {
+			continue
+		}
+		numbers := strings.FieldsFunc(paragraph, func(r rune) bool { return r < '0' || r > '9' })
+		if !slices.ContainsFunc(versions, func(version int) bool {
+			return !slices.Contains(numbers, strconv.Itoa(version))
+		}) {
+			return numbers
+		}
+	}
+	t.Fatalf("gate notice = %q, want document %s and versions %v together", message, artifact, versions)
+	return nil
+}
+
 func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheReviewersStart(t *testing.T) {
 	t.Parallel()
-	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
+	const title, section = "widget backlog review", "load envelope boundary"
+	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, title: title, at: phase.Implementing})
+	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
+		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
+			Sections: []dispatch.SectionChange{{Heading: section, Change: dispatch.ChangeChanged}}}, nil
+	}
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	testerToken := mustClaimToken(t, pathRoot, claim.RoleTester)
@@ -470,6 +560,7 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
+	r.holdTaskLaunches()
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the approval = %d, want the one the opening queued", len(got))
 	}
@@ -525,24 +616,18 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	reviewer, reviewerConn := r.connect(pathRoot, claim.RoleReviewer)
 	sent := r.delivered(reviewer)
 	prompted := reviewerConn.Prompts()
-	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
-		t.Fatalf("the reviewer's prompts = %+v, want its phase task, once", prompted)
+	wantNewsPrompt(t, prompted, sent, title, section)
+	_, queuedRound, queuedNamed := reviewround.Split(starts[0].payload.(record.SuperviseRequest).Task)
+	_, round, named := reviewround.Split(prompted[0].Message)
+	queuedRevision := queuedRound[strings.LastIndexByte(queuedRound, ' ')+1:]
+	revision := round[strings.LastIndexByte(round, ' ')+1:]
+	if !queuedNamed || !named || revision != queuedRevision || !sent.RoundNamed ||
+		sent.NewsOnly || sent.Phase != phase.Reviewing || sent.Entry != 1 {
+		t.Fatalf("the reviewer got delivery %s for %s entry %d (news-only %t) with review revision %q, want the entry 1 phase task with revision %q at the end",
+			sent.ID, sent.Phase, sent.Entry, sent.NewsOnly, revision, queuedRevision)
 	}
-	own, round, named := reviewround.Split(starts[0].payload.(record.SuperviseRequest).Task)
-	if !named || !strings.HasSuffix(prompted[0].Message, round) {
-		t.Fatalf("the reviewer's prompt = %q, want it to end with the two sentences of its round its start names", prompted[0].Message)
-	}
-	for _, want := range []string{
-		own,
-		"The design gate of LEGION-800 opened: a person approved version 5 of its spec document (artifact-800)",
-		"The approved design of LEGION-800 changed for LEGION-800, which you hold in reviewing:",
-		"version 5, since version 4, which your phase last took",
-		`"Design" changed`,
-	} {
-		if !strings.Contains(prompted[0].Message, want) {
-			t.Fatalf("the reviewer's prompt = %q, want it to say %q", prompted[0].Message, want)
-		}
-	}
+	news := wantHolderSpecNews(t, sent, pathRoot, 4, 5)
+	wantHolderOpening(t, news, pathRoot, r.toldOf(pathRoot, record.AudienceHolder).Opening, false)
 	r.wantTold("after the reviewer's task was sent, before its turn took it", pathRoot, record.AudienceHolder, 4, true)
 	r.startTurn(reviewer)
 	r.wantTold("after the reviewer's turn confirmed its task", pathRoot, record.AudienceHolder, 5, false)
@@ -550,7 +635,20 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 
 func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedItSaysClosed(t *testing.T) {
 	t.Parallel()
+	const (
+		section         = "widget load envelope"
+		approvedVersion = 5
+		closedVersion   = 6
+	)
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
+	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
+		heading := "stale workshop minutes"
+		if pair == (record.VersionPair{ArtifactID: pathDoc, From: 4, To: approvedVersion}) {
+			heading = section
+		}
+		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
+			Sections: []dispatch.SectionChange{{Heading: heading, Change: dispatch.ChangeChanged}}}, nil
+	}
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	token := mustClaimToken(t, pathRoot, claim.RoleReviewer)
@@ -563,35 +661,52 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 	endTurn(r.ctx, t, reviewer, token)
 	ownTurn(r.ctx, t, reviewer, token)
 
-	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
-	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
+	r.dispatchEvent(intake.DispatchArtifactVersion, approvedVersion)
+	r.dispatchEvent(intake.DispatchArtifactApproved, approvedVersion)
+	r.holdTaskLaunches()
 	r.run(ofKind(record.OutboxKindDesignChanges))
 	if got := r.run(startOf(pathRoot, claim.RoleReviewer, true)); len(got) != 1 {
 		t.Fatalf("the reviewer's news-only starts = %d, want the one the reconcile queued", len(got))
 	}
+	r.wantGateRevision(record.DesignStepSpec, pathDoc, approvedVersion, approvedVersion)
 	composed := reviewer.Claim().Pending
-	if composed == nil || !composed.DeliveredAt.IsZero() || !strings.Contains(composed.Task, "The design gate of LEGION-800 opened: a person approved version 5") {
-		t.Fatalf("the reviewer's news task as composed = %+v, want it held behind the turn, saying the gate opened at version 5", composed)
+	if composed == nil || !composed.DeliveredAt.IsZero() {
+		t.Fatalf("the reviewer's news task as composed = %+v, want it held behind the turn", composed)
 	}
+	opening := r.toldOf(pathRoot, record.AudienceHolder).Opening
+	wantHolderOpening(t, wantHolderSpecNews(t, *composed, pathRoot, 4, approvedVersion), pathRoot, opening, false)
 
-	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
+	beforeClose := r.lastRowID()
+	r.dispatchEvent(intake.DispatchArtifactVersion, closedVersion)
+	r.wantGateRevision(record.DesignStepSpec, pathDoc, closedVersion, approvedVersion)
+	closed := r.held(func(row pathRow) bool {
+		message, ok := row.payload.(record.RoleMessage)
+		return row.id > beforeClose && row.issue == pathRoot && ok && message.Role == string(token)
+	})
+	if len(closed) != 1 {
+		t.Fatalf("role messages queued for the reviewer by the gate closing = %+v, want one", closed)
+	}
+	closedNotice := closed[0].payload.(record.RoleMessage).Body
 	endTurn(r.ctx, t, reviewer, token)
 	sent := r.delivered(reviewer)
 	prompted := promptsAfter(conn, 1)
-	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
-		t.Fatalf("the reviewer's prompts after its turn = %+v, want the news task, once", prompted)
+	wantNewsPrompt(t, prompted, sent, section)
+	gateVersions := wantGateNotice(t, prompted[0].Message, pathDoc, closedVersion)
+	if slices.Contains(gateVersions, strconv.Itoa(approvedVersion)) {
+		t.Fatalf("the reviewer's gate notice names approved revision %d beside closed revision %d, want the approved revision only in the version changes: %q",
+			approvedVersion, closedVersion, prompted[0].Message)
 	}
-	const closed = "The design gate of LEGION-800 closed: version 6 of its spec document (artifact-800) is with its reviewer"
-	if !strings.Contains(prompted[0].Message, closed) || strings.Contains(prompted[0].Message, "opened") {
-		t.Fatalf("the news task sent = %q, want it to say %q and nothing of an opening", prompted[0].Message, closed)
+	if !slices.Contains(strings.Split(prompted[0].Message, "\n\n"), closedNotice) {
+		t.Fatalf("delivery %s did not carry the reviewer's closing notice from outbox row %d:\nwant paragraph %q\nprompt %q",
+			sent.ID, closed[0].id, closedNotice, prompted[0].Message)
 	}
-	if !strings.Contains(prompted[0].Message, "version 5, since version 4, which your phase last took") {
-		t.Fatalf("the news task sent = %q, want the approval of version 5, which still stands, told", prompted[0].Message)
+	if sent.ID != composed.ID {
+		t.Fatalf("the reviewer got delivery %s, want the held task %s", sent.ID, composed.ID)
 	}
+	wantHolderOpening(t, wantHolderSpecNews(t, sent, pathRoot, 4, approvedVersion), pathRoot, opening, true)
+	r.wantTold("before the closed-gate task's turn", pathRoot, record.AudienceHolder, 4, false)
 	r.startTurn(reviewer)
-	if took, _ := r.toldOf(pathRoot, record.AudienceHolder).Took(record.DesignStepSpec); took != 5 {
-		t.Fatalf("the reviewer's holder took %d after the confirmation, want 5: the approval it told stands", took)
-	}
+	r.wantTold("after the closed-gate task's turn", pathRoot, record.AudienceHolder, approvedVersion, false)
 }
 
 func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *testing.T) {
@@ -773,11 +888,8 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	}
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
-	r.run(ofKind(record.OutboxKindRoleMessage))
-	closed := r.publishedTo(token)
-	if len(closed) != 1 || !strings.HasPrefix(closed[0], "The design gate of LEGION-800 closed: version 5 of its spec document (artifact-800)") {
-		t.Fatalf("the %s's role messages after version 5 = %q, want the one closed message", role, closed)
-	}
+	r.wantGateRevision(record.DesignStepSpec, pathDoc, 5, 4)
+	r.publishGateMessage(pathRoot, token, pathDoc)
 
 	mark, promptsBefore := r.lastRowID(), len(conn.Prompts())
 	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
@@ -785,12 +897,16 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	}
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 4, true)
+	r.wantGateRevision(record.DesignStepSpec, pathDoc, 5, 5)
+	opening := r.toldOf(pathRoot, record.AudienceHolder).Opening
 	r.run(ofKind(record.OutboxKindRoleMessage))
+	r.holdTaskLaunches()
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the approval = %d, want the one the opening queued", len(got))
 	}
 	r.run(startOf(pathRoot, role, true))
 	sent := r.delivered(holder)
+	r.wantTold("after the opening task was sent, before its turn", pathRoot, record.AudienceHolder, 4, true)
 	r.startTurn(holder)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 
@@ -802,26 +918,12 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("the %s's role topic carried %q, want the closed message alone", role, published)
 	}
 	prompted := promptsAfter(conn, promptsBefore)
-	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
-		t.Fatalf("the %s's prompts after the approval = %+v, want the news task, once", role, prompted)
+	wantNewsPrompt(t, prompted, sent, pathDoc)
+	if strings.Contains(sent.Task, "\n- ") {
+		t.Fatalf("the %s's opening task has a list: %q", role, sent.Task)
 	}
-	why := "Version 5 of its spec document (artifact-800) differs from it only in ask blocks."
-	if unchanged {
-		why = "Version 5 of its spec document (artifact-800) holds the same text as version 4."
-	}
-	for _, want := range []string{
-		"The design gate of LEGION-800 opened: a person approved version 5 of its spec document (artifact-800)",
-		"Nothing your issue holds changed since version 4, which your phase took. " + why,
-	} {
-		if !strings.Contains(prompted[0].Message, want) {
-			t.Fatalf("the %s's news task = %q, want it to say %q", role, prompted[0].Message, want)
-		}
-	}
-	for _, list := range []string{"Sections:", "which you hold in", "Dispatch named no"} {
-		if strings.Contains(prompted[0].Message, list) {
-			t.Fatalf("the %s's news task = %q, want no change list", role, prompted[0].Message)
-		}
-	}
+	wantHolderOpening(t, wantHolderSpecNews(t, sent, pathRoot, 4, 5), pathRoot, opening, false)
+	r.wantWorkUnchanged(4, 5, unchanged)
 	r.wantTold("after the news task's confirmation", pathRoot, record.AudienceHolder, 5, false)
 }
 
