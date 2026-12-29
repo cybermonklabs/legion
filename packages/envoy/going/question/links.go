@@ -160,6 +160,7 @@ type edit struct {
 // It answers false when the text cannot be made so.
 func (l *linker) clean(text string) (string, bool) {
 	for range cleanPasses {
+		l.readBytes += len(text)
 		doc, source, found := readAnswer(text)
 		edits, whole := l.edits(source, doc, found)
 		if !whole {
@@ -304,6 +305,7 @@ func applyEdits(text string, edits []edit) string {
 }
 
 func (l *linker) drawsSafely(text string) bool {
+	l.readBytes += len(text)
 	safe := true
 	walkDrawn(pmdoc.ReadForDisplay(text, pmdoc.DisplayLatest), func(node *pmdoc.Node) {
 		if !drawnNodes[node.Type] {
