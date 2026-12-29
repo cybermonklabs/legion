@@ -242,6 +242,11 @@ func (p *planner) words(asked intent) error {
 	var picked []chosen
 	values := map[string]agentloop.Question{}
 	for _, c := range offered {
+		if score := found["pick:"+c.id()].Noul; score > perhaps && score <= likely {
+			if err := p.source.Note(p.ctx, "Left out: "+c.action.name(c.target)+", since I was not sure that you asked for it"); err != nil {
+				return err
+			}
+		}
 		if !found.yes("pick:" + c.id()) {
 			continue
 		}
@@ -264,6 +269,11 @@ func (p *planner) words(asked intent) error {
 			if err := p.source.Note(p.ctx, "Left out: "+p.missing(a)); err != nil {
 				return err
 			}
+		}
+	}
+	if asked.actions["comment"] && p.describedOnly && !p.searched {
+		if err := p.source.Note(p.ctx, "Left out: comments on issues that you described but did not name, beside the other changes; ask for them on their own"); err != nil {
+			return err
 		}
 	}
 	if len(picked) == 0 {
