@@ -1,0 +1,5 @@
+kind: Fixed
+body: A queued issue close yields when a person parks the issue after the close was requested.
+time: 2026-12-29T11:27:39Z
+custom:
+    Issue: INFRA-3570
