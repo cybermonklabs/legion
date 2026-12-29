@@ -275,6 +275,11 @@ func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 
 func storeLegacyStatusComment(t *testing.T, rig *privateProjectRig, parent, body string) string {
 	t.Helper()
+	return storeCommentOf(t, rig, parent, parentStatusRuleActor, body)
+}
+
+func storeCommentOf(t *testing.T, rig *privateProjectRig, parent string, author model.Actor, body string) string {
+	t.Helper()
 	tx, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -285,7 +290,7 @@ func storeLegacyStatusComment(t *testing.T, rig *privateProjectRig, parent, body
 	if err := lockPatchOwners(t.Context(), tx, parent); err != nil {
 		t.Fatal(err)
 	}
-	event, _, err := rig.served.queueIssueComment(t.Context(), tx, ledger, issueOwner(parent), parentStatusRuleActor, body)
+	event, _, err := rig.served.queueIssueComment(t.Context(), tx, ledger, issueOwner(parent), author, body)
 	if err != nil {
 		t.Fatal(err)
 	}
