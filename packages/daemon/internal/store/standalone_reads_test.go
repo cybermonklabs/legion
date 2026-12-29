@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 type sentStatements struct {
@@ -120,10 +122,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, _, err := s.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit)
 			return err
 		}},
-		{name: "PodKeepOf", run: func(ctx context.Context, s *Store) error {
-			_, err := s.PodKeepOf(ctx, "legion", "LEGION-1")
-			return err
-		}},
 		{name: "IssueSuspension", locks: 1, run: func(ctx context.Context, s *Store) error {
 			_, err := s.IssueSuspension(ctx, "legion", IssueClose{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false })
 			return err
@@ -132,12 +130,12 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.PodReplacements(ctx, "legion")
 			return err
 		}},
-		{name: "PodReleaseConfirmationNow", locks: 1, run: func(ctx context.Context, s *Store) error {
-			_, _, err := s.PodReleaseConfirmationNow(ctx, "legion", "LEGION-1", "pod-1")
-			return err
-		}},
 		{name: "ProjectReleaseStopSet", run: func(ctx context.Context, s *Store) error {
 			_, err := s.ProjectReleaseStopSet(ctx, "legion")
+			return err
+		}},
+		{name: "PublishedNoticeKeyKept", run: func(ctx context.Context, s *Store) error {
+			_, err := PublishedNoticeKeyKept(ctx, s.pool, "legion-outbox:7:1797000000000000")
 			return err
 		}},
 	} {
@@ -166,4 +164,73 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAStandaloneReadJoinsTheTransactionItsCallerHasOpen(t *testing.T) {
+	t.Parallel()
+	s := migratedStore(t)
+	ctx := pg.Track(context.Background(), pg.ClassUnmarked)
+	committed := tmuxClaim("legion-LEGION-209-implementer")
+	if err := claimWritten(s.PutClaim(ctx, committed)); err != nil {
+		t.Fatalf("put the committed claim: %v", err)
+	}
+	const committedKey = "legion-outbox:7:1797000000000000"
+	if err := KeepPublishedNoticeKey(ctx, s.pool, committedKey); err != nil {
+		t.Fatalf("keep the committed key: %v", err)
+	}
+
+	t.Run("a write", func(t *testing.T) {
+		written := tmuxClaim("legion-LEGION-209-tester")
+		const writtenKey = "legion-outbox:8:1797000000000000"
+		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := claimWritten(s.putClaim(ctx, tx, written)); err != nil {
+				return err
+			}
+			if err := KeepPublishedNoticeKey(ctx, s.pool, writtenKey); err != nil {
+				return err
+			}
+			read, found, err := s.ClaimOfProject(ctx, "legion", written.Token)
+			if err != nil {
+				return err
+			}
+			if !found || read.Token != written.Token {
+				t.Errorf("ClaimOfProject inside the write that put %s = %+v, found %t; want the claim the write put", written.Token, read, found)
+			}
+			kept, err := PublishedNoticeKeyKept(ctx, s.pool, writtenKey)
+			if err != nil {
+				return err
+			}
+			if !kept {
+				t.Errorf("PublishedNoticeKeyKept inside the write that kept %s = false, want the key the write kept", writtenKey)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("the reads inside an open write: %v", err)
+		}
+	})
+
+	t.Run("a repeatable-read snapshot", func(t *testing.T) {
+		snapshot := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+		err := TransactWith(ctx, s.pool, snapshot, func(ctx context.Context, tx pgx.Tx) error {
+			read, found, err := s.ClaimOfProject(ctx, "legion", committed.Token)
+			if err != nil {
+				return err
+			}
+			if !found || read.Token != committed.Token {
+				t.Errorf("ClaimOfProject inside the snapshot = %+v, found %t; want the committed claim %s", read, found, committed.Token)
+			}
+			kept, err := PublishedNoticeKeyKept(ctx, s.pool, committedKey)
+			if err != nil {
+				return err
+			}
+			if !kept {
+				t.Errorf("PublishedNoticeKeyKept inside the snapshot = false, want the committed key %s", committedKey)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("the reads inside an open snapshot: %v", err)
+		}
+	})
 }

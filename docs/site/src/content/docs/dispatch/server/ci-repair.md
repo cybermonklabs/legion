@@ -30,6 +30,8 @@ Duplicate receipts do not repeat a read that may have reached GitHub.
 Denied, rate-limited or unusable answers leave the receipt unread.
 The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer or by its own delivery, applied by the CI intake; a full backfill does not cover it.
 
+The down file of migration `20261223055212_ci_stub_rows` serves only a rollback of Dispatch below its [rollback floor](/legion/dispatch/server/processes/), which is not supported.
+
 ## Logs and metrics
 
 - `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.
@@ -46,9 +48,3 @@ The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer 
 
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake.
   Receipt recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.
-
-## Rolling back past the stub rows
-
-Before you move Dispatch's image back past migration `20261223055212`, stop every process of this build, then delete the rows whose `stub` is true from `ci_check_runs`, `ci_check_suites` and `ci_workflow_runs`.
-An older build cannot read a stub's nulls, so it parks each later delivery of that object.
-A stub holds only the facts of a read, so the deletion loses no CI result.

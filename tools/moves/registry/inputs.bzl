@@ -2,13 +2,18 @@
 
 registry_inputs holds the comparison, projected from the selected Git commits with pinned Git on
 Linux and keyed on CI's selection, not the checkout tree. Bazel also fetches it again when this file
-or a .bzl file that it loads changes, the list of the head's packages among them.
+or a .bzl file that it loads changes.
 registry_head_bazel holds the sealed nested Bazel that a bazel_format map runs, made from the
 checkout's own pins, and the tree of the head's files that the bazel_format fixture runs it in.
+
+This file loads no list that changes with the tree, such as PACKAGES of @legion_workspace_packages.
+Bazel gives each of these two repositories an attribute that is a digest of this file and of each
+.bzl file it loads. Another attribute of each names a target of the main repository, so bazel-diff
+has every repository that can name it, @bun among them, depend on it. With such a load, ci would
+select every target that uses @bun whenever the list changed.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
-load("@legion_workspace_packages//:packages.bzl", "PACKAGES")
 load("//tools/moves/internal/sealedbazel:repository_cache.bzl", "ci_tools_row", "list_repository_cache", "repository_cache")
 
 _VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
@@ -258,7 +263,8 @@ def _registry_head_bazel_impl(rctx):
         rctx.file("_tree/" + name, text, executable = False)
     rctx.file("_tree/.bazelrc", head[".bazelrc"] + "\ncommon --incompatible_disallow_empty_glob=false\n", executable = False)
 
-    markers = [package + "/BUILD.bazel" for package, _ in PACKAGES if package and package + "/BUILD.bazel" not in head]
+    packages = json.decode(rctx.read(rctx.attr._packages))
+    markers = [package + "/BUILD.bazel" for package in packages if package and package + "/BUILD.bazel" not in head]
     for name in markers:
         rctx.file("_tree/" + name, "", executable = False)
     result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "tree.tar", "-C", "_tree", "--"] + sorted(head.keys() + markers))
@@ -310,6 +316,7 @@ filegroup(
 registry_head_bazel = repository_rule(
     implementation = _registry_head_bazel_impl,
     attrs = {
+        "_packages": attr.label(default = "@legion_workspace_packages//:packages.json", allow_single_file = True),
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
     doc = "The sealed nested Bazel of the checkout's module graph, and the tree of the head's files the bazel_format fixture runs it in: " +
@@ -349,6 +356,7 @@ registry_gazelle_cache = rule(
     attrs = {
         "bazel": attr.label(mandatory = True, allow_single_file = True, cfg = "exec", doc = "@registry_head_bazel//:bazel."),
         "modules": attr.label(mandatory = True, allow_single_file = True, doc = "The tree's Go module tree (go_module_proxy, mode sums)."),
+        "packages": attr.label(mandatory = True, allow_single_file = True, doc = "A target that changes with the head's package list. The action does not read it, since the tree already holds an empty BUILD.bazel at each package. bazel-diff does not see the list that @registry_head_bazel reads, so ci selects this target through this attribute when the list changes."),
         "repository_cache": attr.label(mandatory = True, doc = "@registry_head_bazel//:repository_cache."),
         "repository_cache_listing": attr.label(mandatory = True, allow_single_file = True, doc = "@registry_head_bazel//:repository-cache.txt."),
         "tree": attr.label(mandatory = True, allow_single_file = True, doc = "@registry_head_bazel//:tree.tar."),

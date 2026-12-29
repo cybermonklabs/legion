@@ -124,12 +124,14 @@ pinned_go_module_proxy(
     ],
 )
 
+pmdoc_module_pins = [
+    "//packages/envoy:go.mod",
+    "//packages/envoy:go.sum",
+]
+
 pinned_go_module_proxy(
     name = "pmdoc_head_proxy",
-    srcs = [
-        "//packages/envoy:go.mod",
-        "//packages/envoy:go.sum",
-    ],
+    srcs = pmdoc_module_pins,
 )
 
 baseline_history_repository = use_repo_rule(
@@ -139,12 +141,7 @@ baseline_history_repository = use_repo_rule(
 
 baseline_history_repository(
     name = "baseline_history_inputs",
-    depth = 11,
-    main = "055ea8883d68512432aa89faf5919e96b39781fa",
-    release = "b53a7a8dc62853ee41df9f9dcbaef6381964a919",
-    release_sha256 = "9bdcc6bc66b4e5af5deaae555084bcd04bf6942f9c619b59b9847b4605773826",
-    source = "7c48ad0bb8411ccfb5e97c869093519b7da4fb32",
-    source_sha256 = "dfe7bc8a9fbd7b034adb9fdba6a95b96a04be65c76bf06779e7c0e7da33e8a95",
+    pins = "//packages/envoy/internal/dispatch/store/cmd/baseline:history_pins.json",
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -217,13 +214,11 @@ use_repo(
     "com_github_coreos_go_oidc_v3",
     "com_github_distribution_reference",
     "com_github_docker_docker",
-    "com_github_docker_go_connections",
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",
     "com_github_google_go_github_v93",
     "com_github_google_pprof",
-    "com_github_google_shlex",
     "com_github_google_uuid",
     "com_github_googleapis_enterprise_certificate_proxy",
     "com_github_googleapis_gax_go_v2",
@@ -419,9 +414,9 @@ bun_checkout(
     install = "@codegraph_cli_deps//:package.json",
 )
 
-proof_sdk_fetch_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
+proof_sdk_offline_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_offline_repository")
 
-proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
+proof_sdk_offline_repository(name = "proof_sdk_offline_fetch")
 
 quality_npm_cache = use_repo_rule("//tools/quality/internal/tools:npm_cache.bzl", "npm_cache")
 
@@ -502,10 +497,17 @@ change_base(
     names = ["*.up.sql"],
     paths = [
         "packages/envoy/internal/broker/store/migrations/",
+        "packages/envoy/internal/cipher/logindb/migrations/",
         "packages/envoy/internal/cipher/store/migrations/",
         "packages/envoy/internal/dispatch/store/migrations/",
         "packages/envoy/internal/dispatch/telemetry/schema/",
     ],
+)
+
+change_base(
+    name = "login_level_records_base",
+    archive = True,
+    paths = ["packages/envoy/natslevel/records/"],
 )
 
 change_base(
@@ -514,6 +516,7 @@ change_base(
     paths = [
         "packages/envoy/checknames/",
         "packages/envoy/cievidence/",
+        "packages/envoy/commitid/",
         "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
@@ -686,3 +689,11 @@ vet_tags_repository(name = "legion_vet_tags")
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 
 owner_order(name = "owner_order")
+
+pmdoc_comparison_proxy = use_repo_rule("//packages/envoy/internal/dispatch/pmdoc/gen:differential.bzl", "pmdoc_comparison_proxy")
+
+pmdoc_comparison_proxy(
+    name = "pmdoc_comparison_proxy",
+    base_state = "@pmdoc_base_modules//:state",
+    head_pins = pmdoc_module_pins,
+)

@@ -2,7 +2,7 @@ import { type Stats, unwatchFile, watchFile } from "node:fs"
 import { type FileHandle, open, rm, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises"
+import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises"
 import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
@@ -44,7 +44,11 @@ import {
   releasedOnResume,
 } from "@legion/envoy-client/delivery-ledger"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
-import { DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import {
+  DISPATCH_IN_PROCESS_DEADLINE_MS,
+  DispatchClient,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
@@ -92,6 +96,7 @@ import {
   type ToolArgumentsByOperation,
   type ToolSpec,
   toMessageMetadata,
+  withSpelledExpectsReply,
 } from "@legion/envoy-client/tool-contract"
 import {
   createEnvoyClient,
@@ -116,13 +121,15 @@ import {
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
+import { replayPendingTaskReports } from "@legion/pi-shared/legion-phase-ops"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
-import { connect } from "nats"
+import { connect } from "@nats-io/transport-node"
 import { z } from "zod"
 import {
+  MOD_PLUGIN_NAME,
   type ModContentBlock,
   type ModEvent,
   WITHDRAWABLE_MESSAGE_LIMIT,
@@ -130,6 +137,7 @@ import {
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 }
+import { CARD_HEAD, pluginWords } from "./agent-stream-claude"
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
 import {
@@ -149,15 +157,18 @@ import {
   createChannelTopics,
   deliveryIdentity,
 } from "./channel-topics"
+import { conversationHolds, rowReachesDisk } from "./claude-conversation"
 import {
+  type ClaudeSessionEnvironment,
   claudeProjectDirectory,
   claudeSessionId,
   configuredValue,
   findClaudeTranscript,
   pluginDataDirectory,
+  transcriptSessionId,
 } from "./claude-session"
-import { claudeTimelineRow } from "./claude-transcript-events"
 import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
+import { claudeTimelineRow } from "./claude-transcript-events"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -191,7 +202,7 @@ import {
   legionToolDefinition,
 } from "./legion-tool"
 import { type ModLink, startModLink } from "./mod-link"
-import { type ModSession, type ModStopSession, modSession } from "./mod-session"
+import { type MessageEnd, type ModSession, type ModStopSession, modSession } from "./mod-session"
 import {
   type ReplayStateFile,
   type ReplayStateWriter,
@@ -250,6 +261,7 @@ const CHANNEL_INSTRUCTIONS =
 const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
+const STOP_ANSWERS_WAIT_MS = 3_000
 const HANDOFF_FLUSH_TIMEOUT_MS = 10_000
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -300,7 +312,7 @@ interface ChannelNotificationOf<Take, Block> {
 export type ChannelNotification = ChannelNotificationOf<TakenMessage, ModContentBlock>
 
 export type DeliveryReceiptAnswer =
-  | { readonly as: "row"; readonly uuid: string }
+  | { readonly as: "row"; readonly uuid?: string }
   | { readonly as: "prompt" }
 
 export type DeliveryReceipt = (
@@ -321,9 +333,7 @@ export interface DurableScanResult {
   readonly position?: DurableScanPosition
 }
 
-export type FindDurableEvent = (
-  eventId: string,
-) => Promise<DurableScanResult>
+export type FindDurableEvent = (eventId: string) => Promise<DurableScanResult>
 
 export function terminalNotifier(
   claude: Pick<ModSession, "show" | "showStatus">,
@@ -331,7 +341,11 @@ export function terminalNotifier(
   findDurable?: FindDurableEvent,
 ): ChannelNotifier {
   return {
-    notification: async ({ content, blocks, eventId, dispatchMessageId, status }) => {
+    notification: async (
+      { content, blocks, eventId, dispatchMessageId, status },
+      _relayDeliveryKey,
+      checkRecipient,
+    ) => {
       if (status === true) {
         await claude.showStatus(content)
         return "taken"
@@ -340,6 +354,7 @@ export function terminalNotifier(
       let skipHint: DurableScanPosition | undefined
       if (eventId !== undefined && findDurable !== undefined) {
         const scan = await findDurable(eventId)
+        checkRecipient?.()
         if (scan.answer !== undefined) return "taken"
         if (!scan.definitive) {
           throw new Error("durable scan inconclusive (I/O error); retry later")
@@ -354,8 +369,19 @@ export function terminalNotifier(
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
         ...(verified ? { serverVerifiedAbsent: true as const } : {}),
       })
-      if (receipt === undefined) return "taken"
-      return { taken: "taken", receipt: receipt(answer, content, skipHint) }
+      const { end } = answer
+      if (receipt === undefined) return end === undefined ? "taken" : { settlement: end }
+      if (end === undefined) return { taken: "taken", receipt: receipt(answer, content, skipHint) }
+      let isLetGo = false
+      return {
+        settlement: end.then((as) => {
+          isLetGo = as === "let go"
+          return as
+        }),
+        receipt: async () => {
+          if (!isLetGo) await receipt({ as: "row" }, content, skipHint)
+        },
+      }
     },
   }
 }
@@ -367,11 +393,22 @@ function fieldContainsText(field: unknown, text: string): boolean {
   if (typeof field === "string") return field.includes(text)
   if (!Array.isArray(field)) return false
   for (const block of field) {
+    if (typeof block === "string" && block.includes(text)) return true
     if (typeof block !== "object" || block === null) continue
     if ("text" in block && typeof block.text === "string" && block.text.includes(text)) return true
-    if ("content" in block && typeof block.content === "string" && block.content.includes(text)) return true
+    if ("content" in block && typeof block.content === "string" && block.content.includes(text))
+      return true
   }
   return false
+}
+
+function fieldHoldsCard(field: unknown, text: string, head: string): boolean {
+  const blocks: unknown[] = Array.isArray(field) ? field : [field]
+  return blocks.some((block) => {
+    const words =
+      typeof block === "object" && block !== null && "text" in block ? block.text : block
+    return typeof words === "string" && pluginWords(words).startsWith(head) && words.includes(text)
+  })
 }
 
 function receiptEntryMatch(
@@ -380,23 +417,51 @@ function receiptEntryMatch(
   answer: DeliveryReceiptAnswer,
   content: string,
 ): boolean {
-  const timeline = claudeTimelineRow(data, sessionId)
+  const timeline = deliveredRow(data, sessionId)
   if (timeline === undefined) return false
-  if (timeline.compaction !== undefined) return false
-  if (data["isMeta"] === true) return false
-  if (data["isCompactSummary"] === true) return false
-  const type = data["type"]
-  if (type !== "attachment" && type !== "user") return false
   if (answer.as === "row") {
-    return timeline.uuid === answer.uuid && pluginDeliveryContainsText(data, content)
+    return (
+      (answer.uuid === undefined || timeline.uuid === answer.uuid) &&
+      pluginDeliveryContainsText(data, content)
+    )
   }
   return timeline.type === "user" && pluginDeliveryContainsText(data, content)
 }
 
-function pluginDeliveryContainsText(data: Record<string, unknown>, text: string): boolean {
+function pluginRowWords(data: Record<string, unknown>): string | undefined {
+  const { origin, message } = data
+  if (typeof origin !== "object" || origin === null) return undefined
+  const { kind, name, asUser } = origin as Record<string, unknown>
+  if (kind !== "plugin" || name !== MOD_PLUGIN_NAME || asUser === true) return undefined
+  if (typeof message !== "object" || message === null || !("content" in message)) return undefined
+  const { content } = message
+  const text = Array.isArray(content) ? content[0]?.text : content
+  return typeof text === "string" ? pluginWords(text) : undefined
+}
+
+function deliveredRow(
+  data: Record<string, unknown>,
+  sessionId: string,
+): ReturnType<typeof claudeTimelineRow> {
+  const { type } = data
+  if (type !== "attachment" && type !== "user") return undefined
+  if (data["isCompactSummary"] === true) return undefined
+  if (data["isMeta"] === true && pluginRowWords(data) === undefined) return undefined
+  const timeline = claudeTimelineRow(data, sessionId)
+  return timeline?.compaction === undefined ? timeline : undefined
+}
+
+function pluginDeliveryContainsText(
+  data: Record<string, unknown>,
+  text: string,
+  head = text,
+): boolean {
+  const words = pluginRowWords(data)
+  if (words?.startsWith(head) && words.includes(text)) return true
   const attachment = data["attachment"]
-  if (typeof attachment === "object" && attachment !== null && "content" in attachment) {
-    if (fieldContainsText(attachment.content, text)) return true
+  if (typeof attachment === "object" && attachment !== null) {
+    const { content, heldContent } = attachment as Record<string, unknown>
+    return fieldHoldsCard(content, text, head) || fieldHoldsCard(heldContent, text, head)
   }
   const pp = data["pluginPrompt"]
   if (typeof pp === "object" && pp !== null && "text" in pp) {
@@ -556,7 +621,12 @@ export function claudeDeliveryReceipt(
         if (path !== undefined) {
           cachedPath = path
           const result = await scanTranscript(
-            path, sessionId, answer, content, receiptSignal, firstPosition,
+            path,
+            sessionId,
+            answer,
+            content,
+            receiptSignal,
+            firstPosition,
           )
           firstPosition = undefined
           if (result === "found") return
@@ -580,7 +650,6 @@ export function claudeDeliveryReceipt(
     }
   }
 }
-
 
 async function findDurableEventInTranscript(
   path: string,
@@ -628,29 +697,14 @@ async function findDurableEventInTranscript(
           if (line.includes(eventId)) {
             const data = parseLine(line)
             if (data !== undefined) {
-              const type = data["type"]
-              if (type !== "attachment" && type !== "user") {
-                from = nl + 1
-                continue
-              }
-              if (data["isCompactSummary"] === true) {
-                from = nl + 1
-                continue
-              }
-              if (data["isMeta"] === true) {
-                from = nl + 1
-                continue
-              }
-              const timeline = claudeTimelineRow(data, sessionId)
+              const timeline = deliveredRow(data, sessionId)
               if (
                 timeline !== undefined &&
-                timeline.compaction === undefined &&
-                pluginDeliveryContainsText(data, needle)
+                pluginDeliveryContainsText(data, needle, CARD_HEAD) &&
+                (await conversationHolds(path, sessionId, new Set([timeline.uuid])))
               ) {
                 const answer: DeliveryReceiptAnswer =
-                  timeline.type === "user"
-                    ? { as: "prompt" }
-                    : { as: "row", uuid: timeline.uuid }
+                  timeline.type === "user" ? { as: "prompt" } : { as: "row", uuid: timeline.uuid }
                 return {
                   answer,
                   definitive: true,
@@ -673,10 +727,7 @@ async function findDurableEventInTranscript(
   }
 }
 
-export function claudeFindDurableEvent(
-  configDir: string,
-  sessionId: string,
-): FindDurableEvent {
+export function claudeFindDurableEvent(configDir: string, sessionId: string): FindDurableEvent {
   let cachedPath: string | undefined
   return async (eventId) => {
     const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
@@ -693,16 +744,87 @@ export function claudeFindDurableEvent(
   }
 }
 
+export async function claudeConversationHolds(
+  configDir: string,
+  sessionId: string,
+  rows: readonly string[],
+): Promise<boolean> {
+  if (rows.length === 0) return false
+  const path = await findClaudeTranscript(configDir, sessionId, true)
+  return path !== undefined && (await conversationHolds(path, sessionId, new Set(rows)))
+}
+
+const SENT_ROW_MS = 30_000
+
+export async function claudeRowOnDisk(
+  configDir: string,
+  sessionId: string,
+  rows: readonly string[],
+  timeoutMs = SENT_ROW_MS,
+): Promise<void> {
+  try {
+    const find = () => findClaudeTranscript(configDir, sessionId)
+    if (rows.length === 0 || (await rowReachesDisk(find, rows, timeoutMs))) return
+    process.stderr.write(
+      `envoy-channel: the transcript of ${sessionId} does not hold a person's message ${timeoutMs / 1000} s after a request carried it; Envoy is answered done\n`,
+    )
+  } catch (error) {
+    process.stderr.write(
+      `envoy-channel: could not read whether the transcript of ${sessionId} holds a message — ${messageFor(error)}\n`,
+    )
+  }
+}
+
+function notifierPerSession(
+  sessionId: () => string,
+  notifierOf: (sessionId: string) => ChannelNotifier,
+): ChannelNotifier {
+  let served = { sessionId: sessionId(), notifier: notifierOf(sessionId()) }
+  return {
+    ...served.notifier,
+    notification(message, relayDeliveryKey, checkRecipient) {
+      const current = sessionId()
+      if (served.sessionId !== current) {
+        served = { sessionId: current, notifier: notifierOf(current) }
+      }
+      return served.notifier.notification(message, relayDeliveryKey, checkRecipient)
+    },
+  }
+}
+
 export function claudeNotifier(
   claude: Pick<ModSession, "connected" | "show" | "showStatus">,
   receipt?: DeliveryReceipt,
   findDurable?: FindDurableEvent,
   pane?: ChannelNotifier,
 ): ChannelNotifier {
-  return {
-    ...(pane ?? terminalNotifier(claude, receipt, findDurable)),
-    note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
-  }
+  return (
+    pane ?? {
+      ...terminalNotifier(claude, receipt, findDurable),
+      note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
+    }
+  )
+}
+
+/** Shows a session its messages, and confirms each from the transcript that Claude Code writes. */
+export function claudeSessionNotifier(options: {
+  readonly claude: Pick<ModSession, "connected" | "show" | "showStatus">
+  readonly configDir: string
+  readonly environment: ClaudeSessionEnvironment
+  readonly pane?: ChannelNotifier | undefined
+  readonly sessionId: () => string
+  readonly signal: AbortSignal
+}): ChannelNotifier {
+  const { claude, configDir, environment, pane, sessionId, signal } = options
+  return notifierPerSession(sessionId, (served) => {
+    const transcript = transcriptSessionId(served, environment)
+    return claudeNotifier(
+      claude,
+      claudeDeliveryReceipt(configDir, transcript, signal),
+      claudeFindDurableEvent(configDir, transcript),
+      pane,
+    )
+  })
 }
 
 export interface ChannelWithdrawal {
@@ -715,12 +837,22 @@ export interface TakenWithReceipt {
   readonly receipt: Promise<void>
 }
 
-export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal | TakenWithReceipt
+export interface WaitingMessage {
+  readonly settlement: Promise<MessageEnd>
+  readonly receipt?: () => Promise<void>
+}
+
+export type ChannelNotificationOutcome =
+  | "taken"
+  | ChannelWithdrawal
+  | TakenWithReceipt
+  | WaitingMessage
 
 interface ChannelNotifierOf<Notification> {
   notification(
     notification: Notification,
     relayDeliveryKey?: string,
+    checkRecipient?: () => void,
   ): Promise<ChannelNotificationOutcome> | Promise<void>
   card?(notification: Notification): Promise<ChannelNotificationOutcome | undefined>
   note?(content: string): Promise<void> | undefined
@@ -742,7 +874,11 @@ type RelaySettlement = "done" | "nak"
 type ReplyOnClose = () => Promise<RelaySettlement>
 type ChannelDeliveryResult =
   | ChannelDeliveryOutcome
-  | { readonly settlement: Promise<RelaySettlement | ChannelDeliveryOutcome> }
+  | {
+      readonly settlement: Promise<RelaySettlement | ChannelDeliveryOutcome>
+      readonly waits?: true
+      readonly receipt?: () => Promise<void>
+    }
   | { readonly receipt: Promise<void> }
 type PreparedChannelHandoffOf<Handoff> =
   | { readonly handoff: Handoff }
@@ -757,6 +893,7 @@ interface UserTurnRouting {
 interface ChannelDeliveryLifetime {
   readonly isOpen: () => boolean
   readonly started: () => void
+  readonly notWritten?: () => void
   readonly replyOnClose: (reply: ReplyOnClose) => void
 }
 
@@ -925,7 +1062,9 @@ function parseArguments<Operation extends EnvoyToolOperation>(
   spec: ToolSpec & { readonly operation: Operation },
   input: unknown,
 ): ToolArgumentsByOperation[Operation] {
-  return argumentsSchema(spec).parse(input) as ToolArgumentsByOperation[Operation]
+  return argumentsSchema(spec).parse(
+    withSpelledExpectsReply(input),
+  ) as ToolArgumentsByOperation[Operation]
 }
 
 export function mcpResult(value: unknown): {
@@ -994,7 +1133,7 @@ class ClosedRelayError extends Error {
 }
 
 export async function userTurnDispatchClient(
-  identity: SessionIdentity,
+  identity: Pick<SessionIdentity, "id" | "directory">,
   configFile: SessionConfigFile,
   ms: number,
 ): Promise<DispatchClient | undefined> {
@@ -1588,7 +1727,7 @@ interface ShownTakeContext {
   readonly write: PreparedChannelHandoff | undefined
   readonly outcome: Exclude<
     Awaited<ReturnType<PreparedUserTurn["handoff"]>>,
-    ChannelWithdrawal | "withdrawn" | "refused"
+    ChannelWithdrawal | "withdrawn" | "refused" | { readonly settlement: Promise<MessageEnd> }
   >
 }
 
@@ -1740,13 +1879,25 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
                 const card = notification(shown, shown.content)
                 return shown.envelope !== undefined && input.notifier.card !== undefined
                   ? input.notifier.card(card)
-                  : input.notifier.notification(card, deliveryKey)
+                  : input.notifier.notification(card, deliveryKey, () => {
+                      try {
+                        checkRecipient()
+                      } catch (error) {
+                        lifetime.notWritten?.()
+                        throw error
+                      }
+                    })
               })
             : await write.handoff()
         if (typeof outcome === "object" && "settlement" in outcome) {
           return {
+            waits: true,
+            ...("receipt" in outcome && outcome.receipt !== undefined
+              ? { receipt: outcome.receipt }
+              : {}),
             settlement: outcome.settlement.then((end) => {
               if (end === "withdrawn") return end
+              recordShownTake({ input, rendered, recipient, write, outcome: "taken" })
               list(rendered)
               return true
             }),
@@ -2293,6 +2444,7 @@ interface RelayHandoff {
   readonly frame: ConsumerFrame
   readonly claim: DeliveryClaim
   handed: boolean
+  waits: boolean
   replyOnClose: ReplyOnClose | undefined
   closing?: Promise<void>
 }
@@ -2410,14 +2562,18 @@ function installRelay(
     handoff: RelayHandoff,
     refusal: CloseRefusal,
   ): Promise<void> | undefined => {
-    if (!handoff.handed) handoff.claim.release()
-    if (handoff.replyOnClose === undefined) {
+    const giveBack = (): void => {
+      handoff.claim.release()
       handoff.frame.nak(refusal)
+    }
+    if (handoff.replyOnClose === undefined) {
+      giveBack()
       return undefined
     }
+    if (!handoff.handed || handoff.waits) handoff.claim.release()
     handoff.closing ??= handoff
       .replyOnClose()
-      .then((answer) => (answer === "nak" ? handoff.frame.nak(refusal) : handoff.frame.done()))
+      .then((answer) => (answer === "nak" ? giveBack() : handoff.frame.done()))
     return handoff.closing
   }
 
@@ -2437,7 +2593,13 @@ function installRelay(
       frame.done()
       return
     }
-    const handoff: RelayHandoff = { frame, claim, handed: false, replyOnClose: undefined }
+    const handoff: RelayHandoff = {
+      frame,
+      claim,
+      handed: false,
+      waits: false,
+      replyOnClose: undefined,
+    }
     owner.handoffs.add(handoff)
     let outcome: ChannelDeliveryOutcome | RelaySettlement
     let receiptPromise: Promise<void> | undefined
@@ -2456,6 +2618,9 @@ function installRelay(
             handoff.handed = true
             handoff.replyOnClose = undefined
           },
+          notWritten: () => {
+            handoff.handed = false
+          },
           replyOnClose: (reply) => {
             handoff.replyOnClose = reply
           },
@@ -2463,11 +2628,18 @@ function installRelay(
       )
       frame.release()
       const result = await queued
-      if (typeof result === "object" && "receipt" in result) {
+      if (typeof result !== "object") outcome = result
+      else if ("settlement" in result) {
+        handoff.waits = result.waits === true
+        if (handoff.waits && !relayOpen(owner)) {
+          await finishClosedHandoff(handoff, closedRelayRefusal())
+          return
+        }
+        outcome = await result.settlement
+        receiptPromise = outcome === true ? result.receipt?.() : undefined
+      } else {
         receiptPromise = result.receipt
         outcome = true
-      } else {
-        outcome = typeof result === "object" ? await result.settlement : result
       }
     } catch (error) {
       if (error instanceof ClosedRelayError) {
@@ -3598,6 +3770,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       registrations.stop()
       unwatchHandoffFile()
       closeRelay()
+      const answersBy = Date.now() + STOP_ANSWERS_WAIT_MS
       const settleBy = Date.now() + shutdownSettleMs
       const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
         .then(async () => {
@@ -3630,6 +3803,10 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           `envoy-channel: session deregistration failed — ${messageFor(failure.error)}\n`,
         )
       }
+      await settledWithin(
+        Promise.all(Array.from(routers, (router) => router.answersPosted())),
+        Math.max(0, answersBy - Date.now()),
+      )
       await vars.stateWriter?.idle()
       for (const idle of dispatchIdles({ routers, landing })) await idle
     },
@@ -3883,6 +4060,18 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const claimBooted = Promise.withResolvers<void>()
   let reportFirstTurn: (() => void) | undefined
   const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
+  const activeClaim = () => {
+    const active = claim?.capability()
+    return active?.sessionID === identity.id ? active : undefined
+  }
+  const claimDispatch = async (sessionID: string): Promise<DispatchClient | undefined> => {
+    if (sessionID !== identity.id || stopping) return undefined
+    return userTurnDispatchClient(
+      { id: sessionID, directory: identity.directory },
+      configFile,
+      DISPATCH_IN_PROCESS_DEADLINE_MS,
+    )
+  }
   const phaseHook =
     pane === undefined || daemon === undefined
       ? undefined
@@ -3921,10 +4110,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
     if (daemon !== undefined && request.params.name === LEGION_TOOL_NAME) {
       const legionRuntime: LegionToolRuntime = {
         daemon,
-        claim: () => claim?.capability(),
+        claim: activeClaim,
         env: process.env,
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
+        dispatch: claimDispatch,
       }
       const answer = await answerLegionTool(
         legionRuntime,
@@ -3958,6 +4148,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       ? tmuxPaneInput({ TMUX: process.env["TMUX"], TMUX_PANE: process.env["TMUX_PANE"] })
       : undefined
   const claude: ModSession = modSession({
+    sessionId: () => identity.id,
     ...(paneInput === undefined ? {} : { pane: paneInput }),
     link: {
       request: (call, args, requestOptions) => {
@@ -3974,12 +4165,18 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const booting = new AbortController()
   const receiptConfigDir =
     configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude")
-  const notifier = claudeNotifier(
+  const environment = {
+    ENVOY_SESSION_ID: overrideSessionId,
+    CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
+  }
+  const notifier = claudeSessionNotifier({
     claude,
-    claudeDeliveryReceipt(receiptConfigDir, claudeRuntimeId, booting.signal),
-    claudeFindDurableEvent(receiptConfigDir, claudeRuntimeId),
-    paneCards,
-  )
+    configDir: receiptConfigDir,
+    environment,
+    pane: paneCards,
+    sessionId: () => identity.id,
+    signal: booting.signal,
+  })
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
 
@@ -4040,6 +4237,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
+      holdsRow: (sessionId, rows) =>
+        claudeConversationHolds(
+          receiptConfigDir,
+          transcriptSessionId(sessionId, environment),
+          rows,
+        ),
+      rowOnDisk: (sessionId, rows) =>
+        claudeRowOnDisk(receiptConfigDir, transcriptSessionId(sessionId, environment), rows),
       refreshSettings: () => agentStream?.refresh(),
       reply,
       session: claude,
@@ -4233,6 +4438,16 @@ export async function runEnvoyChannelServer(): Promise<void> {
         stop: endPane,
         onFirstTurn: (started) => {
           reportFirstTurn = started
+        },
+        replayTaskReports: (sessionID, signal) => {
+          if (sessionID === identity.id) {
+            void replayPendingTaskReports({
+              session: sessionID,
+              dispatch: () => claimDispatch(sessionID),
+              signal,
+              warn: logLegionLine,
+            })
+          }
         },
       })
       void claim.booted.then(claimBooted.resolve)

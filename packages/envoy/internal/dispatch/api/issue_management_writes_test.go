@@ -98,33 +98,6 @@ var (
 	twoTreesOfOneArchitect = treeShape{child: "in_progress", whole: true, sharedArchitect: true}
 )
 
-func (rig *legionStatusRig) managedTree(t *testing.T, shape treeShape) managedTree {
-	t.Helper()
-	tree := managedTree{root: rig.issue(t, []string{"legion"}, "", "in_progress")}
-	rootHolders := []issueRoleHolder{architectOf(childStatusArchitect)}
-	if shape.whole {
-		rootHolders = append(rootHolders, issueRoleHolder{Role: "implementer", Session: implementerOfTheRoot})
-	}
-	rig.publishRoles(t, tree.root, rootHolders...)
-	if shape.child != "" {
-		tree.child = rig.issue(t, nil, tree.root, shape.child)
-	}
-	if shape.whole {
-		requireTaken(t, "the daemon publishes the child's task holder", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
-			"/api/v2/issues/"+tree.child+"/role-holder-session-set", map[string]any{"holders": []issueRoleHolderSetEntry{
-				{Role: "implementer", Session: taskHolderOfTheChild, Claim: claimTokenOf(tree.child, "implementer"), WorksStep: true},
-			}}), http.StatusOK)
-		tree.sibling = rig.issue(t, nil, tree.root, "todo")
-		tree.other = rig.issue(t, []string{"legion"}, "", "in_progress")
-		otherArchitect := architectOfAnotherTree
-		if shape.sharedArchitect {
-			otherArchitect = childStatusArchitect
-		}
-		rig.publishRoles(t, tree.other, architectOf(otherArchitect))
-	}
-	return tree
-}
-
 type loadHold struct {
 	holding atomic.Pointer[string]
 	reached chan struct{}
@@ -803,5 +776,181 @@ func TestAWriteReadsTheProvenSessionsSettingBeforeItReservesAGitHubLink(t *testi
 	written := decodeBody[model.Issue](t, answer)
 	if written.Status != "in_progress" || !slices.ContainsFunc(written.ExternalLinks, func(held model.ExternalLink) bool { return held.URL == link }) {
 		t.Errorf("the PATCH of %s wrote status %q and links %v, want in_progress and %s", issue, written.Status, written.ExternalLinks, link)
+	}
+}
+
+func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
+	t.Parallel()
+	const (
+		rootArchitect = "ses-display-root-architect"
+		rootWorker    = "ses-display-root-worker"
+		manager       = "ses-display-other-tree-manager"
+		unrelated     = "ses-display-unrelated-architect"
+	)
+	for _, project := range []struct {
+		name    string
+		project managementProject
+	}{{"listed", listedProject}, {"unlisted", unlistedProject}} {
+		t.Run(project.name, func(t *testing.T) {
+			t.Parallel()
+			serving := project.project.serving
+			serving.settle = time.Hour
+			rig := newLegionStatusRigOn(t, serving)
+			architect := rig.provenSession(t, rootArchitect)
+			worker := rig.provenSession(t, rootWorker)
+			managerActor := rig.provenSession(t, manager)
+			unrelatedActor := rig.provenSession(t, unrelated)
+			daemon := rig.credential(t, legionDaemonToken)
+			person := rig.credential(t, legionBrowserSignIn)
+			spoof := legionCredential{send: rig.bearer("agent-token",
+				map[string]any{"kind": "session", "id": rootArchitect, "proven": true})}
+			architectEvent := model.Actor{Kind: "session", ID: rootArchitect, Proven: true}
+			workerEvent := model.Actor{Kind: "session", ID: rootWorker, Proven: true}
+			daemonEvent := model.Actor{Kind: "session", ID: "legion-daemon:" + brokerTestProject, Proven: true}
+
+			t.Run("legacy-publication", func(t *testing.T) {
+				legacyDaemon := rig.credential(t, "the shared token naming the daemon's session")
+				for _, route := range childStatusRoutes[:2] {
+					for _, stage := range []string{"testing", "needs_review"} {
+						t.Run(route.version+"/"+stage, func(t *testing.T) {
+							root := rig.issue(t, []string{"legion"}, "", "in_progress")
+							holders := []issueRoleHolder{architectOf(rootArchitect)}
+							requireTaken(t, "publish the architect while proven sessions are off", legacyDaemon.send(t, http.MethodPut,
+								"/api/v1/issues/"+root+"/role-holders", map[string]any{"holders": holders}), http.StatusOK)
+							requireDisplayHolder(t, rig, root, rootArchitect, "architect", false)
+							requireRootDisplayRefused(t, rig, root, route, architect, stage)
+
+							rig.publishRoles(t, root, holders...)
+							requireDisplayHolder(t, rig, root, rootArchitect, "architect", true)
+							seq := issueLastSeq(t, rig.database, root)
+							requireTaken(t, "the daemon republishes the architect's authority", route.write(t, rig, architect, root, stage, false), http.StatusOK)
+							requireRootDisplayPatchRecord(t, rig, root, seq, stage, "status", stage, architectEvent)
+						})
+					}
+				}
+			})
+
+			requireTaken(t, "require proven sessions", person.send(t, http.MethodPut,
+				"/api/v1/projects/"+brokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
+			otherTree := rig.issue(t, []string{"legion"}, "", "in_progress")
+			rig.publishRoles(t, otherTree, architectOf(manager))
+			requireDisplayHolder(t, rig, otherTree, manager, "architect", true)
+			rig.issue(t, nil, otherTree, "triage")
+			unrelatedTree := rig.issue(t, []string{"legion"}, "", "in_progress")
+			rig.publishRoles(t, unrelatedTree, architectOf(unrelated))
+			requireDisplayHolder(t, rig, unrelatedTree, unrelated, "architect", true)
+
+			for _, route := range childStatusRoutes[:2] {
+				t.Run(route.version, func(t *testing.T) {
+					for _, stage := range []string{"testing", "needs_review"} {
+						t.Run(stage, func(t *testing.T) {
+							newRoot := func(t *testing.T) string {
+								t.Helper()
+								root := rig.issue(t, []string{"Legion"}, "", "in_progress")
+								rig.publishRoles(t, root, architectOf(rootArchitect), issueRoleHolder{Role: "implementer", Session: rootWorker})
+								requireDisplayHolder(t, rig, root, rootArchitect, "architect", true)
+								requireDisplayHolder(t, rig, root, rootWorker, "implementer", true)
+								return root
+							}
+							for _, caller := range []struct {
+								name string
+								as   legionCredential
+							}{
+								{"worker-on-root", worker},
+								{"manager-of-another-tree", managerActor},
+								{"unrelated-architect", unrelatedActor},
+								{"project-daemon", daemon},
+								{"person", person},
+								{"shared-token-spoof", spoof},
+							} {
+								t.Run(caller.name, func(t *testing.T) {
+									requireRootDisplayRefused(t, rig, newRoot(t), route, caller.as, stage)
+								})
+							}
+							t.Run("root-architect", func(t *testing.T) {
+								root := newRoot(t)
+								seq := issueLastSeq(t, rig.database, root)
+								requireTaken(t, "the root architect sets "+stage, route.write(t, rig, architect, root, stage, false), http.StatusOK)
+								requireRootDisplayPatchRecord(t, rig, root, seq, stage, "status", stage, architectEvent)
+
+								const title = "A worker edits a displayed root"
+								seq = issueLastSeq(t, rig.database, root)
+								requireTaken(t, "a worker can edit the title during "+stage, worker.send(t, http.MethodPatch,
+									"/api/"+route.version+"/issues/"+root, map[string]any{"title": title}), http.StatusOK)
+								requireRootDisplayPatchRecord(t, rig, root, seq, stage, "title", title, workerEvent)
+							})
+							t.Run("non-legion", func(t *testing.T) {
+								issue := rig.issue(t, nil, "", "in_progress")
+								seq := issueLastSeq(t, rig.database, issue)
+								requireTaken(t, "a worker sets "+stage+" on a non-Legion issue", route.write(t, rig, worker, issue, stage, false), http.StatusOK)
+								requireRootDisplayPatchRecord(t, rig, issue, seq, stage, "status", stage, workerEvent)
+							})
+						})
+					}
+					t.Run("in_progress", func(t *testing.T) {
+						for _, transition := range []struct {
+							name, from string
+							as         legionCredential
+							actor      model.Actor
+						}{
+							{"worker", "triage", worker, workerEvent},
+							{"project-daemon", "todo", daemon, daemonEvent},
+						} {
+							t.Run(transition.name, func(t *testing.T) {
+								root := rig.issue(t, []string{"legion"}, "", transition.from)
+								seq := issueLastSeq(t, rig.database, root)
+								requireTaken(t, "a permitted writer moves the root into progress",
+									route.write(t, rig, transition.as, root, "in_progress", false), http.StatusOK)
+								requireRootDisplayPatchRecord(t, rig, root, seq, "in_progress", "status", "in_progress", transition.actor)
+							})
+						}
+					})
+				})
+			}
+		})
+	}
+}
+
+func requireDisplayHolder(t *testing.T, rig *legionStatusRig, issue, session, role string, proven bool) {
+	t.Helper()
+	var got string
+	var proof bool
+	err := rig.database.Pool.QueryRow(t.Context(), `select role, daemon_proven from issue_role_session_holders
+		where issue_key = $1 and session = $2`, issue, session).Scan(&got, &proof)
+	if err != nil || got != role || proof != proven {
+		t.Fatalf("%s holds %q on %s with daemon proof %t, err=%v; want %q with proof %t", session, got, issue, proof, err, role, proven)
+	}
+}
+
+func requireRootDisplayRefused(t *testing.T, rig *legionStatusRig, root string, route childStatusRoute, as legionCredential, stage string) {
+	t.Helper()
+	before := childStatusSnapshotOf(t, rig, root)
+	requireChildStatusRefusal(t, route.write(t, rig, as, root, stage, false), "STATUS_WRITE_NOT_PERMITTED", "only the issue architect")
+	requireChildStatusUnchanged(t, rig, before, root)
+}
+
+func requireRootDisplayPatchRecord(t *testing.T, rig *legionStatusRig, root string, seq int, status, field, value string, actor model.Actor) {
+	t.Helper()
+	var gotStatus, gotValue, eventType, eventStatus, eventValue, statusRole string
+	var gotSeq int
+	var gotActor model.Actor
+	var changed bool
+	err := rig.database.Pool.QueryRow(t.Context(), `
+		select i.status, i.last_seq, to_jsonb(i)->>$2::text, e.type, e.payload->>'status', e.payload->>$2::text,
+			e.payload->'changed' ? $2::text, e.actor->>'kind', e.actor->>'id',
+			coalesce((e.actor->>'proven')::boolean, false), coalesce(e.payload->>'status_role', '')
+		from issues i join events e on e.issue_key = i.key and e.seq = i.last_seq
+		where i.key = $1 and i.parent_key is null
+	`, root, field).Scan(&gotStatus, &gotSeq, &gotValue, &eventType, &eventStatus, &eventValue,
+		&changed, &gotActor.Kind, &gotActor.ID, &gotActor.Proven, &statusRole)
+	if err != nil {
+		t.Fatalf("read committed root %s and its last event: %v", root, err)
+	}
+	if gotStatus != status || gotSeq != seq+1 || gotValue != value || eventType != "issue.updated" ||
+		eventStatus != status || eventValue != value || !changed || statusRole != "" ||
+		gotActor.Kind != actor.Kind || gotActor.ID != actor.ID || gotActor.Proven != actor.Proven {
+		t.Fatalf("%s after %d: row %s at %d, %s=%q; event %s %s %s=%q changed=%t actor=%+v status_role=%q; want %s at %d, %s=%q by %+v",
+			root, seq, gotStatus, gotSeq, field, gotValue, eventType, eventStatus, field, eventValue, changed, gotActor, statusRole,
+			status, seq+1, field, value, actor)
 	}
 }

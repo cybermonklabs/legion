@@ -271,13 +271,13 @@ func (r *rig) smokeRoleMessage(token claim.Token) {
 	}
 	topic := notify.RoleTopicPrefix + string(token)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	holder, err := notify.New(r.front.url, strings.TrimSpace(string(daemonToken))).Publish(ctx, topic, "rig smoke "+marker,
+	taken, err := notify.New(r.front.url, strings.TrimSpace(string(daemonToken))).Publish(ctx, topic, "rig smoke "+marker,
 		map[string]string{"kind": "rig-smoke", "claim": string(token), "reason": marker}, "rig-smoke-"+marker)
 	cancel()
 	if err != nil {
 		r.fails("publish", "publish to %s: %v", topic, err)
 	}
-	r.note("the publish to %s answered 200, stored for the holder %q", topic, holder)
+	r.note("the publish to %s answered 200, stored for the holder %q", topic, taken.Holder)
 	var cards []string
 	if !testwait.Holds(2*time.Minute, time.Second, func() bool {
 		cards = rigCards(r.claim(token).SessionFile, marker)
