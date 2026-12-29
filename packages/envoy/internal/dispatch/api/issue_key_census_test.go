@@ -694,6 +694,48 @@ func issueKeyBodyRows() []issueKeyRow {
 				fromStep("", pathIssueProject), firstTask(map[string]any{"needs": []any{"dispatch://$"}})),
 		)
 	}
+	importBase := func(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) {
+		t.Helper()
+		issue := tour.issue(t)
+		project := legionProjectOf(issue.Key)
+		request := outageByItsDaemon(t, tour, project, map[string]any{
+			"import_id": uuid.NewString(),
+			"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 1,
+				"tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false}}},
+			"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": uuid.NewString(), "current": true}},
+		})
+		request.Path = map[string]string{"key": issue.Key}
+		return project, request
+	}
+	importNeed := func(reference func(existing string) string) func(*testing.T, *routeTour, apiRoute) (string, tourRequest) {
+		return func(t *testing.T, tour *routeTour, route apiRoute) (string, tourRequest) {
+			t.Helper()
+			project, request := importBase(t, tour, route)
+			created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": project, "title": "A sibling the import needs", "spec": "# Spec\n\nA passage the import reads."}, "alice")
+			if created.Code != http.StatusCreated {
+				t.Fatalf("create a sibling in %s: %d %s", project, created.Code, created.Body.String())
+			}
+			sibling := decodeBody[tourIssue](t, created)
+			awaitSettled(t, tour.database, sibling.Document)
+			body, _ := request.Body.(map[string]any)
+			plan, _ := body["plan"].(map[string]any)
+			tasks, _ := plan["tasks"].([]map[string]any)
+			tasks[0]["needs"] = []any{reference(sibling.Key)}
+			return project, request
+		}
+	}
+	rows = append(rows,
+		answered("PUT /api/v2/issues/{key}/workflow/import", "plan.tasks[].needs[]", http.StatusTeapot, "CENSUS_PROBE_E",
+			importNeed(func(existing string) string { return "dispatch://" + existing }), func(map[string]any, string) {}),
+		answered("PUT /api/v2/issues/{key}/workflow/import", "plan.tasks[].needs[]", http.StatusTeapot, "CENSUS_PROBE_B",
+			importBase, func(body map[string]any, unborn string) {
+				plan, _ := body["plan"].(map[string]any)
+				tasks, _ := plan["tasks"].([]any)
+				task, _ := tasks[0].(map[string]any)
+				task["needs"] = []any{"dispatch://" + unborn}
+			}),
+	)
 	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {
 		rows = append(rows,
 			refused(route, "exclude_issue", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issue": "$"})),
