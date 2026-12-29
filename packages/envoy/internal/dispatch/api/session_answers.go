@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -22,7 +23,10 @@ const (
 )
 
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
-	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks."
+	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks. " +
+	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
+	"a session that a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); the deployment's shared token and a " +
+	"service-account token name no person and are not judged so."
 
 func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -32,12 +36,26 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 	}
 }
 
+// refuseAnswersOfAnotherPerson holds a read of a session's answers to the person rule of a direct
+// conversation's read (refuseNamedConversationSession): the answers carry the direct messages
+// written to the session, which a credential without the person scope reads only as a session of
+// its own person.
+func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) error {
+	if caller.Credential.Holds(model.ScopePerson) {
+		return nil
+	}
+	return s.refuseNamedConversationSession(ctx, caller, session)
+}
+
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
 	session, err := requestSessionID(r)
+	if err == nil {
+		err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -316,11 +316,9 @@ func cutAnswer(w http.ResponseWriter, status int, prefix string) {
 	panic(http.ErrAbortHandler)
 }
 
-// A GraphQL refusal whose body is cut short keeps the rate signal its status and headers carry, on
-// queries alone where the bytes received do not name a secondary limit. A 429 with Retry-After and
-// requests remaining reads secondary by its status and headers, but a whole answer with those
-// headers and a RATE_LIMITED entry is a limit on the GraphQL points, and the cut may have taken
-// that entry: the answer is ambiguous, and holds the installation's queries, not its REST calls.
+// A cut-off GraphQL 429 with Retry-After and requests remaining holds the installation and the
+// App's queries. The caller gets the original status, headers and read cause alongside the rate
+// error. The body stays unavailable to readers.
 func TestIncompleteGraphQLRefusalKeepsItsRateSignal(t *testing.T) {
 	ctx := t.Context()
 	fake := startLimitGitHub(t)
@@ -338,44 +336,38 @@ func TestIncompleteGraphQLRefusalKeepsItsRateSignal(t *testing.T) {
 	const query = "query { viewer { login } }"
 	body, status, header, err := client.GraphQL(ctx, token, query, nil)
 	if !errors.Is(err, io.ErrUnexpectedEOF) || status != http.StatusTooManyRequests ||
-		header.Get("Retry-After") != "7200" || string(body) != `{"message":"cut` {
-		t.Fatalf("query returned %q, %d, %v, %v; want the cut answer beside the read error", body, status, header, err)
+		header.Get("Retry-After") != "7200" || body != nil {
+		t.Fatalf("query returned %q, %d, %v, %v; want only the refusal metadata and the read cause", body, status, header, err)
 	}
 	limited, ok := AsRateLimit(err)
-	if !ok || limited.Scope != "graphql:installation:7" || limited.Wait != 2*time.Hour {
-		t.Fatalf("rate error = %+v; want a two-hour GraphQL installation limit", limited)
+	installation := InstallationScope(7)
+	if !ok || !limited.Incomplete || limited.Scope != installation || limited.Wait != 2*time.Hour {
+		t.Fatalf("rate error = %+v; want an incomplete two-hour secondary limit on %s", limited, installation)
 	}
-	limit, found, err := ledger.InForce(ctx, "graphql:installation:7")
+	limit, found, err := ledger.InForce(ctx, installation)
 	if err != nil || !found || limit.Wait < 119*time.Minute || limit.Wait > 2*time.Hour {
-		t.Errorf("GraphQL ledger = %+v, %t, %v; want a two-hour limit", limit, found, err)
+		t.Fatalf("installation ledger = %+v, %t, %v; want a two-hour limit", limit, found, err)
 	}
 	if !limited.Until.Equal(limit.Until) {
 		t.Errorf("query rate error ends %v; want the ledger's deadline %v", limited.Until, limit.Until)
 	}
-	if _, found, err := ledger.Get(ctx, "installation:7"); err != nil || found {
-		t.Errorf("REST ledger found = %t, err = %v; want no row: the answer may have been a limit on the points", found, err)
+	appLimit, found, err := ledger.InForce(ctx, GraphQLScope)
+	if err != nil || !found || appLimit.Wait < 119*time.Minute || appLimit.Wait > 2*time.Hour {
+		t.Fatalf("App GraphQL ledger = %+v, %t, %v; want a two-hour limit", appLimit, found, err)
 	}
 	_, _, _, err = client.GraphQL(ctx, token, query, nil)
 	held, ok := AsRateLimit(err)
-	if !ok || !held.Held || held.Scope != limit.Scope || !held.Until.Equal(limit.Until) {
-		t.Errorf("next query: %v; want the pre-send hold ending %v", err, limit.Until)
+	if !ok || !held.Held || held.Scope != appLimit.Scope || !held.Until.Equal(appLimit.Until) {
+		t.Errorf("next query: %v; want the pre-send hold on %s ending %v", err, appLimit.Scope, appLimit.Until)
 	}
 	if got := fake.count("POST /graphql"); got != 1 {
 		t.Errorf("GitHub got %d queries; want only the refused one", got)
 	}
 }
 
-// A GraphQL limit answer cut short holds the installation's queries alone, where the whole answer
-// it was cut from may hold every call of the installation. Each pair is one answer, whole and cut
-// short in transit, with the same status and headers:
-//   - GitHub's own secondary error, in the top-level message: whole, the installation; cut, queries
-//     alone, since the cut takes the field the wording is attributed by.
-//   - The same words in a repository's own data at 200 with no requests remaining: whole and cut,
-//     queries alone, since no answer reads `data`.
-//   - A 429 with Retry-After, requests remaining and no wording: whole, the installation by its
-//     status and headers; cut, queries alone, since the cut may have taken a RATE_LIMITED entry.
-//   - A 200 with Retry-After and a RATE_LIMITED entry: whole, queries alone by that entry; cut
-//     before the envelope, queries alone.
+// A cut-off GraphQL refusal holds the same scopes as the whole answer when the evidence that
+// names the limit arrives. At HTTP 200, a rate header on a cut-off answer establishes no hold
+// by itself, and wording inside the query's own data never names a refusal.
 func TestAGraphQLLimitCutShortHoldsQueriesWhereTheWholeAnswerMayHoldTheInstallation(t *testing.T) {
 	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
 	const dataPhrase = `{"data":{"repository":{"issue":{"title":"You have exceeded a secondary rate limit","body":"steps to reproduce"}}}}`
@@ -398,19 +390,19 @@ func TestAGraphQLLimitCutShortHoldsQueriesWhereTheWholeAnswerMayHoldTheInstallat
 		{"GitHub's secondary error, whole", map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "10"},
 			whole(http.StatusForbidden, secondary), "installation:7"},
 		{"GitHub's secondary error, cut inside its message", map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "10"},
-			cut(http.StatusForbidden, secondary, 60), "graphql:installation:7"},
+			cut(http.StatusForbidden, secondary, 60), "installation:7"},
 		{"a repository's data phrase at 200 with none remaining, whole", map[string]string{"X-RateLimit-Remaining": "0"},
 			whole(http.StatusOK, dataPhrase), "graphql:installation:7"},
 		{"a repository's data phrase at 200 with none remaining, cut after the phrase", map[string]string{"X-RateLimit-Remaining": "0"},
-			cut(http.StatusOK, dataPhrase, 90), "graphql:installation:7"},
+			cut(http.StatusOK, dataPhrase, 90), ""},
 		{"a 429 with Retry-After and no wording, whole", map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "10"},
 			whole(http.StatusTooManyRequests, `{"message":"slow down"}`), "installation:7"},
 		{"a 429 with Retry-After and no wording, cut", map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "10"},
-			cut(http.StatusTooManyRequests, `{"message":"slow down"}`, 12), "graphql:installation:7"},
+			cut(http.StatusTooManyRequests, `{"message":"slow down"}`, 12), "installation:7"},
 		{"a 200 with Retry-After and RATE_LIMITED, whole", map[string]string{"Retry-After": "600"},
 			whole(http.StatusOK, rateLimited), "graphql:installation:7"},
 		{"a 200 with Retry-After and RATE_LIMITED, cut before its envelope", map[string]string{"Retry-After": "600"},
-			cut(http.StatusOK, rateLimited, 16), "graphql:installation:7"},
+			cut(http.StatusOK, rateLimited, 16), ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -430,15 +422,19 @@ func TestAGraphQLLimitCutShortHoldsQueriesWhereTheWholeAnswerMayHoldTheInstallat
 			}
 			_, _, _, err = client.GraphQL(ctx, token, "query { viewer { login } }", nil)
 			limited, ok := AsRateLimit(err)
-			if !ok || limited.Scope != row.want {
+			if row.want == "" {
+				if ok || !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("query error = %v; want the read error with no rate limit", err)
+				}
+			} else if !ok || limited.Scope != row.want {
 				t.Fatalf("rate error = %v (%+v); want a limit on %s", err, limited, row.want)
 			}
-			other := "installation:7"
-			if row.want == other {
-				other = "graphql:installation:7"
-			}
-			if _, found, err := ledger.Get(ctx, other); err != nil || found {
-				t.Errorf("the ledger holds a row under %s (%v), want only %s", other, err, row.want)
+			installation := InstallationScope(7)
+			for _, scope := range []string{installation, GraphQLInstallationScope(7), GraphQLScope} {
+				want := scope == row.want || scope == GraphQLScope && row.want == installation
+				if _, found, err := ledger.Get(ctx, scope); err != nil || found != want {
+					t.Errorf("ledger row on %s: found %t, error %v; want found %t", scope, found, err, want)
+				}
 			}
 		})
 	}

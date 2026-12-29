@@ -3,6 +3,7 @@ package githubapp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -71,7 +72,7 @@ func (*restAnswer) Close() error                        { return nil }
 
 // ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
 // The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
-// When the headers or bytes already read establish a limit, it also carries that rate error.
+// When the headers or bytes already read establish a limit, the rate error wraps the read error.
 type ResponseReadError struct {
 	Status int
 	causes [2]error
@@ -322,6 +323,22 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	response.Body = answer
 	if err != nil {
 		githubrate.Incomplete(req.Context())
+	}
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		var kind githubrate.LimitKind
+		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
+		answer.primary = kind == githubrate.PrimaryLimit
+		if answer.limited != nil {
+			answer.limited.Incomplete = !answer.complete || bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && !json.Valid(data)
+			if answer.limited.Incomplete && !exhaustedWindow(response.Header) {
+				answer.limited.resource, answer.limited.reset = "", time.Time{}
+			}
+			if err != nil {
+				answer.limited.readErr = &ResponseReadError{Status: status, causes: [2]error{err}}
+			}
+		}
+	}
+	if err != nil && (answer.limited == nil || call.raw && !call.authenticated) {
 		call.readErr = err
 		if status/100 != 2 {
 			incomplete := &ResponseReadError{Status: status, causes: [2]error{err}}
@@ -338,11 +355,6 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 		return
 	}
 	call.answer = answer
-	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
-		var kind githubrate.LimitKind
-		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
-		answer.primary = kind == githubrate.PrimaryLimit
-	}
 }
 
 type restBody struct {
@@ -700,6 +712,9 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		return nil, 0, nil, call.refused
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
+		if answer.limited != nil && answer.limited.Incomplete && (!call.raw || call.authenticated) {
+			return nil, 0, nil, answer.limited
+		}
 		if answer.limited != nil && (!call.raw || call.returnLimit && call.authenticated) {
 			return answer.body, answer.status, answer.header, answer.limited
 		}
