@@ -75,7 +75,7 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	if count := loaded.Doc.StructCount(); count != maxUpdateItems-margin {
 		t.Fatalf("the stored document holds %d items, want %d", count, maxUpdateItems-margin)
 	}
-	if err := refuseUndecodable(loaded.Doc); err != nil {
+	if err := refuseWholeDocumentDecode(loaded.Doc); err != nil {
 		t.Fatalf("the fixture is past the cap before any write: %v", err)
 	}
 	replaced := slices.Collect(maps.Keys(loaded.Doc.StateVector()))
