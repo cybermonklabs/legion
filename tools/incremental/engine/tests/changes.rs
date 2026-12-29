@@ -12,7 +12,7 @@ use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Handed, Kept, Part, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
-use incremental::store::{LOOKED_AT, Maker, Record, Withdrawal};
+use incremental::store::{LOOKED_AT, Maker, Record, Store, Withdrawal};
 use incremental::world::{Known, Moment, Since, Stamp, Stamps, World, digest};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -1533,6 +1533,122 @@ fn the_files_of_a_unit_that_is_gone() {
     assert_eq!(engine.clear_gone(&BTreeSet::new()).unwrap(), 0);
     assert_eq!(engine.clear_gone(&BTreeSet::from(["gone".to_owned()])).unwrap(), 1);
     assert_eq!(names(&scratch.path("out")), ["common", "gone.edited", "stays.edited", "stays.own"]);
+}
+
+/// How many units have a record of `version` that is taken in, and how many questions and notes were taken in for all.
+fn taken_in(engine: &Engine, version: &str) -> (usize, usize, usize) {
+    let store = engine.store();
+    let units: BTreeSet<&String> = store.units().collect();
+    let of_version = |unit: &&&String| store.records(unit).iter().any(|record| record.maker.version == version);
+    (units.iter().filter(of_version).count(), store.facts.questions.len(), store.facts.notes.len())
+}
+
+/// The records of another version of the plug-in serve no run. Where each unit has one of this version, none of them is taken
+/// in: not with ten runs of the other version in the store, and not one of its questions. The program of the older version still
+/// keeps all by its own. Where one unit has a record only of the other version, that says why it runs.
+#[test]
+fn the_records_of_another_version_wait_until_a_unit_has_no_other() {
+    let scratch = Scratch::new();
+    let names = ["a", "b", "c"];
+    names.iter().for_each(|name| scratch.write(&format!("{name}.in"), "1"));
+    let run = |name: &str| {
+        scratch.write(&format!("{name}.out"), name);
+        with_path(done(name, vec![Asked::Alone(file(&format!("{name}.in")))]), "text", &format!("{name}.out"))
+    };
+    let mut plugin = Closures::new(names.map(unit).into(), |_, asked| yes(asked), run);
+    plugin.version = "2";
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(|end| matches!(end, End::Ran(Why::NoRecord, _))), "{ends:?}");
+    let open = |plugin: &mut Closures, wanted: &[&str]| {
+        let store = Store::open_to_run(&scratch.store_dir()).unwrap();
+        let mut engine = Engine::new(World::new(scratch.path("")), store, Some(plugin), Maker::default()).unwrap();
+        let wanted: Vec<String> = wanted.iter().map(|name| (*name).to_owned()).collect();
+        let ends = drive(&mut engine, &wanted, 1).unwrap();
+        (ends, [taken_in(&engine, "1"), taken_in(&engine, "2")])
+    };
+    let is_kept = |ends: &BTreeMap<String, End>| ends.values().all(|end| *end == KEPT);
+    let (ends, before) = open(&mut plugin, &[]);
+    assert!(is_kept(&ends));
+    // Ten runs of the older version, of which each asks something that no run of this one asks.
+    plugin.version = "1";
+    for time in 0..10 {
+        names.iter().for_each(|name| scratch.write(&format!("{name}.in"), &format!("{time}")));
+        scratch.drive(&mut plugin);
+    }
+    names.iter().for_each(|name| scratch.write(&format!("{name}.in"), "1"));
+    plugin.version = "2";
+    let (ends, now) = open(&mut plugin, &[]);
+    assert!(is_kept(&ends), "{ends:?}");
+    assert_eq!(now[0].0, 0, "a record of the other version is taken in");
+    assert_eq!(now, before, "as much is taken in as before that version ran");
+    // The control: whoever opens the store to look at all of it has them.
+    let all = scratch.store();
+    assert!(names.iter().all(|name| all.records(name).iter().any(|record| record.maker.version == "1")));
+    assert!(all.facts.notes.len() > now[1].2);
+    plugin.version = "1";
+    assert!(is_kept(&open(&mut plugin, &[]).0), "the older version has its own");
+    // A unit that only the older version made.
+    scratch.write("d.in", "1");
+    plugin.units.push(unit("d"));
+    scratch.drive(&mut plugin);
+    plugin.version = "2";
+    let (ends, now) = open(&mut plugin, &["a"]);
+    assert!(is_kept(&ends) && now[0].0 == 0, "nobody asked for it: {now:?}");
+    let (ends, _) = open(&mut plugin, &[]);
+    assert!(ran_without(&ends["d"], "closures 1 made it, and this is closures 2"), "{ends:?}");
+    assert_eq!(names.map(|name| ends[name].clone()), names.map(|_| KEPT));
+}
+
+/// What a unit left that the project does not have any more, where only the other version of the plug-in made it. It goes, and
+/// not what a unit of the project has as an output by a record of whichever version. The same where a result comes back at whose
+/// places the other version left something else.
+#[test]
+fn what_another_version_left_is_known_though_its_records_wait() {
+    let scratch = Scratch::new();
+    let version = Cell::new("1");
+    let run = |name: &str| {
+        let mut ran = done(name, Vec::new());
+        let mut makes = |at: &str, path: &str| {
+            scratch.write(path, at);
+            ran = with_path(ran.clone(), at, path);
+        };
+        makes("own", &format!("out/{name}.own"));
+        // The old version writes one file more.
+        if version.get() == "1" {
+            makes("more", &format!("out/{name}.more"));
+        }
+        if name != "stays" {
+            makes("common", "out/common");
+        }
+        ran
+    };
+    let plugin =
+        |units: &[&str]| Closures::new(units.iter().map(|one| unit(one)).collect(), |_, asked| yes(asked), run);
+    for name in ["stays", "theirs", "gone"] {
+        assert!(matches!(scratch.drive(&mut plugin(&[name]))[name], End::Ran(..)));
+    }
+    version.set("2");
+    let mut new = plugin(&["stays"]);
+    new.version = "2";
+    fs::remove_file(scratch.path("out/stays.more")).unwrap();
+    assert!(matches!(scratch.drive(&mut new)["stays"], End::Ran(..)));
+    version.set("1");
+    assert_eq!(scratch.drive(&mut plugin(&["stays"]))["stays"], RESTORED, "the old version puts its own back");
+    assert_eq!(
+        names(&scratch.path("out")),
+        ["common", "gone.more", "gone.own", "stays.more", "stays.own", "theirs.more", "theirs.own"]
+    );
+    fs::remove_file(scratch.path("out/stays.own")).unwrap();
+    let store = Store::open_to_run(&scratch.store_dir()).unwrap();
+    let mut engine = Engine::new(World::new(scratch.path("")), store, Some(&mut new), Maker::default()).unwrap();
+    let units: BTreeSet<String> = engine.store().units().cloned().collect();
+    assert_eq!(units, BTreeSet::from(["gone", "stays", "theirs"].map(str::to_owned)));
+    assert_eq!(engine.clear_gone(&BTreeSet::from(["gone".to_owned()])).unwrap(), 2);
+    let now = ["common", "stays.more", "theirs.more", "theirs.own"];
+    assert_eq!(names(&scratch.path("out")), now, "`theirs` has its files by a record of the other version alone");
+    assert_eq!(drive(&mut engine, &[], 1).unwrap()["stays"], RESTORED);
+    assert_eq!(names(&scratch.path("out")), ["common", "stays.own", "theirs.more", "theirs.own"]);
+    assert_eq!(taken_in(&engine, "1").0, 0, "all that by what waits");
 }
 
 /// An output that the engine can not put back, here because a file lies where its directory was: its unit fails without a

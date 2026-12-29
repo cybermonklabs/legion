@@ -112,7 +112,7 @@ fn run(options: Options) -> Result<u8> {
     // Lake loads the project while this thread reads the store. Neither needs anything of the other.
     let (lakeside, cache) = (beside("lakeside", "LAKESIDE")?, options.cache.clone());
     let loading = std::thread::spawn(move || load(&lakeside, &root, &cache));
-    let mut store = Store::open(&options.store)?;
+    let mut store = Store::open_to_run(&options.store)?;
     for refused in &store.refused {
         eprintln!("not used: {refused}");
     }

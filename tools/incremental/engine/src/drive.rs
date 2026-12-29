@@ -275,13 +275,30 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
 /// be one that another unit makes, and nobody knows which, so each unit that makes others is wanted then.
 fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[String]) -> Result<()> {
     let units = engine.units(maker)?;
-    let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())))?;
     let of_project: BTreeMap<&str, bool> = units.iter().map(|unit| (unit.unit.as_str(), unit.makes)).collect();
     let seeks = maker.is_none() && wanted.iter().any(|one| !of_project.contains_key(one.as_str()));
     let mut are_wanted: BTreeSet<String> = wanted.iter().cloned().collect();
     are_wanted.extend(of_project.iter().filter(|(_, makes)| seeks && **makes).map(|(unit, _)| (*unit).to_owned()));
     let is_wanted = |unit: &str| maker.is_none() && (wanted.is_empty() || are_wanted.contains(unit));
+    // To follow what each unit needs costs more than to see that each has a record of this version.
+    if engine.store().has_waiting() && units.iter().any(|unit| engine.store().records(&unit.unit).is_empty()) {
+        engine.meet(needed(&units, |unit| maker.is_some() || is_wanted(unit)));
+    }
+    let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())))?;
     plan.add(maker, &units, &reads, is_wanted)
+}
+
+/// Those of these units that are wanted, with all that they need.
+fn needed(units: &[Unit], is_wanted: impl Fn(&str) -> bool) -> impl Iterator<Item = &str> {
+    let by_name: HashMap<&str, &Unit> = units.iter().map(|unit| (unit.unit.as_str(), unit)).collect();
+    let mut next: Vec<&Unit> = units.iter().filter(|unit| is_wanted(&unit.unit)).collect();
+    let mut needed: BTreeSet<&str> = BTreeSet::new();
+    while let Some(unit) = next.pop() {
+        if needed.insert(&unit.unit) {
+            next.extend(unit.needs.iter().filter_map(|need| by_name.get(need.as_str())));
+        }
+    }
+    needed.into_iter()
 }
 
 /// A request to run units.
