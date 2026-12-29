@@ -57,7 +57,8 @@ type runner struct {
 	origin   string
 	log      *runLog
 	progress io.Writer
-	// evidence takes what both sides did at each request at which they differ, where it is set.
+	// evidence takes what both sides did at each request at which they differ or wrote a row in other
+	// steps, where it is set.
 	evidence *json.Encoder
 	// private is each side's path from each table to projects (privatePaths), by which a row a
 	// Setup wrote is found in a private project.
@@ -142,13 +143,14 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 				r.log.Unheld = append(r.log.Unheld, unheld{Request: at, Route: request.Mount, Side: side(which).String(), Row: row})
 			}
 		}
-		known, settled := len(r.log.Differences), sides[base].unsettled == "" && sides[head].unsettled == ""
+		known, rewritten := len(r.log.Differences), len(r.log.Rewritten)
+		settled := sides[base].unsettled == "" && sides[head].unsettled == ""
 		if settled {
 			r.compare(at, request, sides)
 		} else {
 			r.stop(at, requests, sides)
 		}
-		if err := r.keep(at, request, sides, r.log.Differences[known:]); err != nil {
+		if err := r.keep(at, request, sides, r.log.Differences[known:], len(r.log.Rewritten) > rewritten); err != nil {
 			return err
 		}
 		if !settled {
@@ -222,7 +224,7 @@ func (r *runner) compare(at int, request sidebyside.Request, sides [2]served) {
 	case again && len(rows)+len(found) > 0:
 		r.cmp.here = here
 		copy(r.cmp.counted, counted)
-		rows = r.cmp.unlike(r.cmp.pairUp(at, r.shapes, left, right))
+		rows = r.cmp.byWrite(pairings, r.cmp.pairUp(at, r.shapes, left, right))
 	case again:
 		r.log.Rewritten = append(r.log.Rewritten, r.cmp.steppedOtherwise(at, pairings, undone)...)
 	}

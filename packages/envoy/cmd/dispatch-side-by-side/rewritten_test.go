@@ -38,14 +38,15 @@ func TestARowWrittenAnotherNumberOfTimesIsNoDifferenceWhereEverythingEndsTheSame
 		base, head []change
 		answers    [2]string
 		rewritten  bool
+		passing    bool
 	}{
-		{"written once instead of twice", twice, once(event("1")), [2]string{`{"ok":1}`, `{"ok":1}`}, true},
-		{"written twice instead of once", once(event("1")), twice, [2]string{`{"ok":1}`, `{"ok":1}`}, true},
-		{"with another value at the end", twice, []change{ask(other, "Again?", "1", "7", "First?", "1"), event("1")}, [2]string{`{"ok":1}`, `{"ok":1}`}, false},
-		{"with one event more", twice, once(event("1"), event("2")), [2]string{`{"ok":1}`, `{"ok":1}`}, false},
-		{"with one byte more in the answer", twice, once(event("1")), [2]string{`{"ok":1}`, `{"ok":11}`}, false},
-		{"in two transactions, so that a reader can see the first", []change{twice[0], ask(id, "Again?", "2", "8", "Again?", "1"), event("1")}, once(event("1")), [2]string{`{"ok":1}`, `{"ok":1}`}, false},
-		{"with the row left as it was", twice, []change{event("1")}, [2]string{`{"ok":1}`, `{"ok":1}`}, false},
+		{"written once instead of twice", twice, once(event("1")), [2]string{`{"ok":1}`, `{"ok":1}`}, true, false},
+		{"written twice instead of once", once(event("1")), twice, [2]string{`{"ok":1}`, `{"ok":1}`}, true, false},
+		{"with another value at the end", twice, []change{ask(other, "Again?", "1", "7", "First?", "1"), event("1")}, [2]string{`{"ok":1}`, `{"ok":1}`}, false, false},
+		{"with one event more", twice, once(event("1"), event("2")), [2]string{`{"ok":1}`, `{"ok":1}`}, false, true},
+		{"with one byte more in the answer", twice, once(event("1")), [2]string{`{"ok":1}`, `{"ok":11}`}, false, true},
+		{"in two transactions, so that a reader can see the first", []change{twice[0], ask(id, "Again?", "2", "8", "Again?", "1"), event("1")}, once(event("1")), [2]string{`{"ok":1}`, `{"ok":1}`}, false, false},
+		{"with the row left as it was", twice, []change{event("1")}, [2]string{`{"ok":1}`, `{"ok":1}`}, false, false},
 	} {
 		r := &runner{cmp: onePlainRequest(), shapes: shapes, log: newRunLog(nil)}
 		request := sidebyside.Request{Mount: "POST /asks/{id}/again", Method: http.MethodPost, Target: "/asks/1/again", Writes: true}
@@ -53,6 +54,15 @@ func TestARowWrittenAnotherNumberOfTimesIsNoDifferenceWhereEverythingEndsTheSame
 		if !tc.rewritten {
 			if len(r.log.Rewritten) != 0 || !slices.ContainsFunc(r.log.Differences, func(found difference) bool { return strings.HasPrefix(found.Where, "table asks") }) {
 				t.Errorf("%s: %+v let pass, differences %+v; want none let pass and the row's writes among the differences", tc.name, r.log.Rewritten, r.log.Differences)
+			}
+			for _, found := range r.log.Differences {
+				if want := tc.passing && strings.HasPrefix(found.Where, "table asks"); found.Passing != want {
+					t.Errorf("%s: %+v, want it marked as replaced later in its transaction: %t", tc.name, found, want)
+				}
+			}
+			r.log.Requests = []sidebyside.Request{request}
+			if summary := newReport(nil, nil, r.log, scope{}).markdown(); strings.Contains(summary, replacedLater) != tc.passing {
+				t.Errorf("%s: the report says that a write was %s: %t, want %t:\n%s", tc.name, replacedLater, !tc.passing, tc.passing, summary)
 			}
 			continue
 		}

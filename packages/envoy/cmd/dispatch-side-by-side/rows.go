@@ -94,7 +94,26 @@ func (c *comparer) unlike(pairings []*pairing) []difference {
 				p.found[l] = c.columns(p.at, p.table, p.shape, p.left[l], p.right[r])
 			}
 		}
-		found = append(found, p.differences(c)...)
+		differences := p.differences(c)
+		p.parted = len(differences) > 0
+		found = append(found, differences...)
+	}
+	return found
+}
+
+// byWrite answers how the rows part write by write, where ended are the same rows' pairings by how each
+// transaction left them (ends), after unlike.
+func (c *comparer) byWrite(ended, written []*pairing) []difference {
+	parted := map[string]bool{}
+	for _, p := range ended {
+		parted[p.table] = p.parted
+	}
+	var found []difference
+	for _, p := range written {
+		for _, one := range c.unlike([]*pairing{p}) {
+			one.Passing = !parted[p.table]
+			found = append(found, one)
+		}
 	}
 	return found
 }
@@ -108,7 +127,8 @@ func byTable(changes []change) map[string][]change {
 }
 
 // pairing is the pairing of one table's rows: for each row of the base, the row of the head it
-// pairs with and the differences between them, found when they paired.
+// pairs with and the differences between them, found when they paired. parted says whether unlike found
+// any in the table.
 type pairing struct {
 	at          int
 	table       string
@@ -118,6 +138,7 @@ type pairing struct {
 	pair        []int
 	paired      []bool
 	found       [][]difference
+	parted      bool
 }
 
 func newPairing(at int, table string, shape tableShape, left, right []change) *pairing {

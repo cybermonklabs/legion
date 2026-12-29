@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -179,7 +178,7 @@ func resumeSideBySideSettlements(t *testing.T, served *server, database *store.S
 		return nil
 	}
 	// A world with test hooks runs a second document service, which no request writes through.
-	if err := served.deps.Docs.(*docs.Service).ResumeOwedSettlementsForTest(testwait.Context(t), 0); err != nil {
+	if err := routedDocuments(t, served).ResumeOwedSettlementsForTest(testwait.Context(t), 0); err != nil {
 		t.Fatalf("resume the settlements still owed: %v", err)
 	}
 	return left

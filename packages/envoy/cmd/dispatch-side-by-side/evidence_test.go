@@ -26,33 +26,41 @@ func evidenceIn(t *testing.T, dir string) []evidence {
 	return kept
 }
 
+// sendKept sends the notes' requests to both servers and keeps their evidence in dir.
+func sendKept(t *testing.T, left, right notesServer, dir string) *runLog {
+	t.Helper()
+	sides := [2]*sideServers{startNotes(t, t.Context(), left), startNotes(t, t.Context(), right)}
+	sides[head].which = head
+	shapes, err := tableShapes(t.Context(), sides[base].pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(filepath.Join(dir, differingFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	log := newRunLog(nil)
+	log.Requests = notesRequests
+	r := &runner{cmp: newComparer(), client: newClient(), sides: sides, shapes: shapes, log: log, evidence: evidenceWriter(file)}
+	if err := r.sendAll(t.Context(), notesRequests); err != nil {
+		t.Fatal(err)
+	}
+	return log
+}
+
 // The two servers part in one member of their answer alone. The evidence of each such request holds both
 // whole answers and the rows that agree too, and a request that agrees has none.
 func TestARequestThatDiffersKeepsBothWholeAnswersAndRows(t *testing.T) {
 	t.Parallel()
 	faulty := alike
 	faulty.answers = func(id, made string) any { return map[string]any{"id": id, "made": made, "draft": true} }
-	sides := [2]*sideServers{startNotes(t, t.Context(), alike), startNotes(t, t.Context(), faulty)}
-	sides[head].which = head
-	shapes, err := tableShapes(t.Context(), sides[base].pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, log := t.TempDir(), newRunLog(nil)
-	log.Requests = notesRequests
+	out := t.TempDir()
 	world := filepath.Join(out, "world-1")
-	if err := os.Mkdir(world, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	file, err := os.Create(filepath.Join(world, differingFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	r := &runner{cmp: newComparer(), client: newClient(), sides: sides, shapes: shapes, log: log, evidence: evidenceWriter(file)}
-	if err := r.sendAll(t.Context(), notesRequests); err != nil {
-		t.Fatal(err)
-	}
+	log := sendKept(t, alike, faulty, world)
 
 	unbuilt := newRunLog(nil)
 	unbuilt.Requests = notesRequests[:2]
@@ -92,6 +100,39 @@ func TestARequestThatDiffersKeepsBothWholeAnswersAndRows(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(world, differingFile)); !os.IsNotExist(err) {
 		t.Errorf("the world's own evidence is still there (%v), want the joined file alone", err)
+	}
+}
+
+// The one server drafts each note and finishes it in the same transaction. No row, event or answer then
+// differs, and the evidence holds both sides' writes, or a reader could not see what the report lets pass.
+func TestARowWrittenInOtherStepsKeepsBothSidesWrites(t *testing.T) {
+	t.Parallel()
+	drafting := alike
+	drafting.drafts = true
+	dir := t.TempDir()
+	log := sendKept(t, alike, drafting, dir)
+	if len(log.Differences) != 0 || len(log.Rewritten) != 2 {
+		t.Fatalf("differences %+v, let pass %+v; want the two notes let pass and no difference", log.Differences, log.Rewritten)
+	}
+	kept := evidenceIn(t, dir)
+	if len(kept) != 2 || kept[0].Request != 0 || kept[1].Request != 2 {
+		t.Fatalf("evidence %+v, want a line for each of the requests 0 and 2", kept)
+	}
+	for _, one := range kept {
+		if !one.Rewritten || one.Differences == nil || len(one.Differences) != 0 {
+			t.Errorf("request %d: rewritten %t with the differences %+v, want it marked and an empty list", one.Request, one.Rewritten, one.Differences)
+		}
+		for which, want := range map[side][]any{base: {"alice"}, head: {"draft of alice", "alice"}} {
+			var authors []any
+			for _, written := range map[side]sideEvidence{base: one.Base, head: one.Head}[which].Changes {
+				if written.Table == "notes" {
+					authors = append(authors, written.New["author"])
+				}
+			}
+			if !slices.Equal(authors, want) {
+				t.Errorf("request %d: the %s wrote the note's author as %v, want %v", one.Request, which, authors, want)
+			}
+		}
 	}
 }
 

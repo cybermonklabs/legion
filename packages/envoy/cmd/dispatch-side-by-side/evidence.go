@@ -13,33 +13,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
-// differingFile holds a line, an evidence, for each request at which the two sides differ. Each world
-// writes its own as it goes, and joinEvidence makes one of them.
+// differingFile holds a line, an evidence, for each request at which the two sides differ, and for each at
+// which they only wrote a row in other steps, whose line has no differences. Each world writes its own as
+// it goes, and joinEvidence makes one of them.
 const differingFile = "differing.jsonl"
 
-// evidence is all that the run saw of one request at which the two sides differ, the parts that agree
-// among them: a difference names only the place where the sides part. A difference of the servers' boot
-// or of the tables after the last request is no request's, so the report alone holds it.
+// evidence is all that the run saw of one such request, the parts that agree among them: a difference names
+// only the place where the sides part. A difference of the servers' boot or of the tables after the last
+// request is no request's, so the report alone holds it.
 type evidence struct {
 	// Request is the request's number, from 0: in its world's file the world's, in the joined one the
 	// report's.
-	Request     int          `json:"request"`
-	World       string       `json:"world"`
-	Mount       string       `json:"mount"`
-	Step        string       `json:"step,omitempty"`
-	Caller      string       `json:"caller"`
-	Setup       int          `json:"setup,omitempty"`
-	Differences []parting    `json:"differences"`
-	Base        sideEvidence `json:"base"`
-	Head        sideEvidence `json:"head"`
+	Request     int       `json:"request"`
+	World       string    `json:"world"`
+	Mount       string    `json:"mount"`
+	Step        string    `json:"step,omitempty"`
+	Caller      string    `json:"caller"`
+	Setup       int       `json:"setup,omitempty"`
+	Differences []parting `json:"differences"`
+	// Rewritten says that the sides differ in nothing but the steps in which one transaction wrote a row.
+	Rewritten bool         `json:"rewritten,omitempty"`
+	Base      sideEvidence `json:"base"`
+	Head      sideEvidence `json:"head"`
 }
 
 // parting is a difference without its request, which the evidence numbers.
 type parting struct {
-	Where string `json:"where"`
-	Row   string `json:"row,omitempty"`
-	Base  string `json:"base"`
-	Head  string `json:"head"`
+	Where   string `json:"where"`
+	Row     string `json:"row,omitempty"`
+	Base    string `json:"base"`
+	Head    string `json:"head"`
+	Passing bool   `json:"passing,omitempty"`
 }
 
 // sideEvidence is what one side was sent and what it did, up to the end of its settle, as it stands on
@@ -68,21 +72,23 @@ type sentRequest struct {
 	Body   []byte      `json:"body,omitempty"`
 }
 
-// keep writes what the run saw of a request at which the two sides differ.
-func (r *runner) keep(at int, request sidebyside.Request, sides [2]served, differences []difference) error {
-	if r.evidence == nil || len(differences) == 0 {
+// keep writes what the run saw of a request at which the two sides differ or wrote a row in other steps.
+func (r *runner) keep(at int, request sidebyside.Request, sides [2]served, differences []difference, rewritten bool) error {
+	if r.evidence == nil || len(differences) == 0 && !rewritten {
 		return nil
 	}
-	if err := r.evidence.Encode(evidenceOf(at, request, sides, differences)); err != nil {
+	kept := evidenceOf(at, request, sides, differences)
+	kept.Rewritten = rewritten
+	if err := r.evidence.Encode(kept); err != nil {
 		return fmt.Errorf("keep what both sides did at request %d: %w", at, err)
 	}
 	return nil
 }
 
 func evidenceOf(at int, request sidebyside.Request, sides [2]served, differences []difference) evidence {
-	kept := evidence{Request: at, World: request.World, Mount: request.Mount, Step: request.Step, Caller: request.Caller, Setup: request.Setup}
+	kept := evidence{Request: at, World: request.World, Mount: request.Mount, Step: request.Step, Caller: request.Caller, Setup: request.Setup, Differences: []parting{}}
 	for _, found := range differences {
-		kept.Differences = append(kept.Differences, parting{Where: found.Where, Row: found.Row, Base: found.Base, Head: found.Head})
+		kept.Differences = append(kept.Differences, parting{Where: found.Where, Row: found.Row, Base: found.Base, Head: found.Head, Passing: found.Passing})
 	}
 	for which, into := range map[side]*sideEvidence{base: &kept.Base, head: &kept.Head} {
 		done := sides[which]

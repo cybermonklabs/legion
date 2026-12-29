@@ -55,6 +55,9 @@ type difference struct {
 	Row     string `json:"row,omitempty"`
 	Base    string `json:"base"`
 	Head    string `json:"head"`
+	// Passing says that the run finds no difference in the table's rows as each transaction left them:
+	// the sides part in a write that a later write of the same transaction replaced.
+	Passing bool `json:"passing,omitempty"`
 }
 
 const absent = "(absent)"

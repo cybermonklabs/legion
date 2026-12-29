@@ -658,7 +658,7 @@ func (r report) markdown() string {
 		line("Request %d, %s: %s.", r.First[0].Request, r.First[0].drive(), countOf(len(r.First)))
 		line("")
 		for _, found := range r.First {
-			line("- %s%s: base %s, head %s", found.Where, found.row(), clip(found.Base), clip(found.Head))
+			line("- %s%s%s: base %s, head %s", found.Where, found.row(), found.passing(), clip(found.Base), clip(found.Head))
 		}
 		line("")
 		line("## Differences by where they are (%d)", len(r.Tally))
@@ -675,12 +675,16 @@ func (r report) markdown() string {
 		line("")
 		line("%s holds, by the request's number, the whole of what both sides were sent, answered, stored and published there.", differingFile)
 		line("")
+		if slices.ContainsFunc(r.Differences, func(found located) bool { return found.Passing }) {
+			line("A write that is %s is no value the request left: the run finds no difference in the rows of its table as each transaction left them, and no other transaction reads what stood between.", replacedLater)
+			line("")
+		}
 		for k, found := range r.Differences {
 			if k == shownDifferences {
 				line("- … and %d more, in report.json", len(r.Differences)-shownDifferences)
 				break
 			}
-			line("- request %d, %s: %s%s: base %s, head %s", found.Request, found.drive(), found.Where, found.row(), clip(found.Base), clip(found.Head))
+			line("- request %d, %s: %s%s%s: base %s, head %s", found.Request, found.drive(), found.Where, found.row(), found.passing(), clip(found.Base), clip(found.Head))
 		}
 	}
 	if len(r.Accepted) > 0 {
@@ -699,7 +703,7 @@ func (r report) markdown() string {
 	line("## Rows written another number of times, or in other steps, by one transaction (%d)", len(r.Rewritten))
 	line("")
 	if len(r.Rewritten) > 0 {
-		line("No difference. At each of these requests the run compared, once the transaction had ended, every row with all its values, the events with their order, and the answer: all are the same on both sides.")
+		line("No difference. At each of these requests the run compared, once the transaction had ended, every row with all its values, the events with their order, and the answer: all are the same on both sides. %s holds both sides' writes there.", differingFile)
 		line("")
 	}
 	for _, count := range r.Rewritten {
@@ -778,6 +782,16 @@ func (found located) row() string {
 		return ""
 	}
 	return " (" + found.Row + ")"
+}
+
+// replacedLater is how the report marks a difference that is Passing.
+const replacedLater = "replaced later in its transaction"
+
+func (found located) passing() string {
+	if !found.Passing {
+		return ""
+	}
+	return ", " + replacedLater
 }
 
 func clip(text string) string {
