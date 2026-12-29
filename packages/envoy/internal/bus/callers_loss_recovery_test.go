@@ -3,7 +3,9 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -314,93 +316,311 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 	}
 }
 
-// cutBeforeSendAgain is a step's log handler that cuts hold, and waits for conn's RECONNECTING,
-// the first time the step logs that it sends a request again (sentAgain's WARN, which it logs
-// before its wait and its send again): the send again then meets the outage. cut reports whether
-// it has. The wait is the status event alone, registered before the cut: it runs on the step's
-// goroutine, where a test may not fail, and a row whose event never came gives up on the step's
-// answer instead.
-type cutBeforeSendAgain struct {
+// cutAtSendAgain is a client's log handler that, once armed, cuts the hold and waits for the
+// connection's RECONNECTING the first time a step logs that it sends a request again (sentAgain's
+// WARN, which it logs before its wait and its send again): the send again then meets the outage.
+// The wait is the status event alone, registered before the cut: it runs on the step's goroutine,
+// where a test may not fail, and a row whose event never came gives up on the step's sends instead.
+type cutAtSendAgain struct {
 	slog.Handler
-	once *sync.Once
-	cut  *atomic.Bool
+	armed *atomic.Pointer[sendAgainCut]
+}
+
+type sendAgainCut struct {
+	once sync.Once
 	hold *testnats.ReplyHold
 	conn *nats.Conn
 }
 
-func (h cutBeforeSendAgain) Handle(ctx context.Context, record slog.Record) error {
-	if strings.HasPrefix(record.Message, "envoy nats stream request unanswered; sending it again") {
-		h.once.Do(func() {
-			reconnecting := h.conn.StatusChanged(nats.RECONNECTING)
-			h.hold.Cut()
+func (h cutAtSendAgain) Handle(ctx context.Context, record slog.Record) error {
+	if cut := h.armed.Load(); cut != nil && strings.HasPrefix(record.Message, "envoy nats stream request unanswered; sending it again") {
+		cut.once.Do(func() {
+			reconnecting := cut.conn.StatusChanged(nats.RECONNECTING)
+			cut.hold.Cut()
 			<-reconnecting
-			h.cut.Store(true)
 		})
 	}
 	return h.Handler.Handle(ctx, record)
 }
 
-func (h cutBeforeSendAgain) WithAttrs(attrs []slog.Attr) slog.Handler {
+func (h cutAtSendAgain) WithAttrs(attrs []slog.Attr) slog.Handler {
 	h.Handler = h.Handler.WithAttrs(attrs)
 	return h
 }
 
-func (h cutBeforeSendAgain) WithGroup(name string) slog.Handler {
+func (h cutAtSendAgain) WithGroup(name string) slog.Handler {
 	h.Handler = h.Handler.WithGroup(name)
 	return h
 }
 
-// A keeper's read of the stream (keepStream) or of a bucket it raises (readBucketStream) that drew
-// no answer within its read limit is sent again once the client is connected again, when the
-// connection drops between that limit's end and the send again: it waits for the reconnect as it
-// does for a read the drop lost, rather than send into the outage, where nats.go refuses the send
-// (ErrReconnecting) and the keeper's pass ends on it. Each row reads with a first read limit of
-// 50 ms (firstReadLimitKey) while the hold withholds the read's reply, so the limit ends with the
-// connection up, and its logger cuts the hold as the step logs its send again
-// (cutBeforeSendAgain). The step must stay unanswered for outage while the hold refuses every
-// reconnect, and be answered once the hold is restored.
+// stepSends records, for each send of a step's read, whether the client's connection was up as
+// the send began. With the client's ReconnectBufSize of -1, nats.go refuses at once, before it
+// writes a byte, a send that begins while the connection is down.
+type stepSends struct {
+	conn *nats.Conn
+	mu   sync.Mutex
+	up   []bool
+}
+
+func (s *stepSends) began() {
+	up := s.conn.Status() == nats.CONNECTED
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.up = append(s.up, up)
+}
+
+func (s *stepSends) read() []bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.up)
+}
+
+// sendsOf is a step's JetStream context that records each read of stream it is given (stepSends)
+// and passes every call on, the reads that keep the stream's served settings included.
+type sendsOf struct {
+	nats.JetStreamContext
+	stream string
+	sends  *stepSends
+}
+
+func (j sendsOf) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if stream == j.stream {
+		j.sends.began()
+	}
+	return j.JetStreamContext.StreamInfo(stream, opts...)
+}
+
+func (j sendsOf) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
+	if stream == j.stream {
+		j.sends.began()
+	}
+	return readServedStream(j.JetStreamContext, stream, opts...)
+}
+
+func (j sendsOf) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return updateServedStream(j.JetStreamContext, cfg, settings, opts...)
+}
+
+// listenerCheckTimeout is the deadline of a listener's check of a bucket it copies
+// (cmd/listener's bucketCheckTimeout).
+const listenerCheckTimeout = 10 * time.Second
+
+// A step's read that drew no answer within its read limit is sent again once the client is
+// connected again, when the connection drops between that limit's end and the send again: the send
+// again meets the outage, where nats.go refuses it before it leaves (ErrReconnecting), and the step
+// waits for the reconnect, as it does for a read the drop lost, then sends once more. The rows are
+// a keeper's read of the stream (keepStream), of a bucket it raises (readBucketStream), that read
+// under the keeper's probe of the bucket (Client.keepBuckets), and a start's open of a bucket's
+// handle (wrapKeyValue). Each row reads with a first read limit of 50 ms (firstReadLimitKey) while
+// the hold withholds the first read's reply, so that limit ends with the connection up, and the
+// client's logger cuts the hold as the step logs its send again (cutAtSendAgain).
 //
-// The control: each row requires the cut to have come from the step's log line, so a step that
-// stopped logging its send again, or that sent nothing again, fails the row rather than pass it.
-func TestAKeepersReadSentAgainIntoAnOutageWaitsForTheReconnect(t *testing.T) {
+// Each row records whether the connection was up as each of the step's sends began (stepSends),
+// and holds the outage until it has seen a send begin into it: a row that restored the link first
+// would pass on a step that never met a refusal. It then requires that, for outage, no other send
+// begins and the step does not answer, so that a step that sends again throughout the outage fails
+// as a step that ends on the refusal does. Once the hold is restored, the step must be answered by
+// one more send, begun with the connection up: the sends are up, down, up.
+//
+// The keeper's row also requires that a listener's probe of the same bucket (ProbeCopiedBucket),
+// made while the keeper waits for the reconnect, reads within the deadline of a listener's check
+// (listenerCheckTimeout): the keeper holds the bucket's probe for a send, not across the waits
+// between its sends, so the listener's check does not spend its deadline on the keeper's reconnect.
+// Its control: the client's JetStream context must take the keeper's probe of the bucket, or the
+// listener's read would not wait on the keeper at all.
+func TestAStepsReadSentAgainIntoAnOutageWaitsForTheReconnect(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_send_again_outage"
+	bucketRead := jsAPI("STREAM.INFO", "KV_"+bucket)
 	for _, row := range []struct {
-		name   string
-		prefix func(client *Client) string
-		step   func(ctx context.Context, logger *slog.Logger, client *Client) error
+		name      string
+		options   []ConnectOption
+		prefix    string
+		start     func(t *testing.T, client *Client, sends *stepSends) func(ctx context.Context) error
+		alongside func(t *testing.T, client *Client, answers <-chan error)
 	}{
-		{"keepStream", func(*Client) string { return streamInfoSubject }, func(ctx context.Context, logger *slog.Logger, client *Client) error {
+		{"keepStream", nil, streamInfoSubject, func(_ *testing.T, client *Client, sends *stepSends) func(context.Context) error {
 			cfg := *client.streamConfig
-			_, err := keepStream(ctx, logger, client.JS(), &cfg, serverDefaultsAnUnsetCap(client.Conn.ConnectedServerVersion()))
-			return err
+			unsetCap := serverDefaultsAnUnsetCap(client.Conn.ConnectedServerVersion())
+			return func(ctx context.Context) error {
+				_, err := keepStream(ctx, client.log(), sendsOf{client.JS(), Stream, sends}, &cfg, unsetCap)
+				return err
+			}
+		}, nil},
+		{"readBucketStream", nil, bucketRead, func(t *testing.T, client *Client, sends *stepSends) func(context.Context) error {
+			heldBucket(t, client, bucket)
+			return func(ctx context.Context) error {
+				_, err := readBucketStream(ctx, client.log(), sendsOf{client.JS(), "KV_" + bucket, sends}, bucket)
+				return err
+			}
+		}, nil},
+		{"Client.keepBuckets, beside a listener's probe", []ConnectOption{WithKeptBuckets(bucket), WithKeepInterval(time.Hour)}, bucketRead, func(t *testing.T, client *Client, sends *stepSends) func(context.Context) error {
+			heldBucket(t, client, bucket)
+			if reads, ok := client.JS().(refusalReads); !ok || reads.owner != client || !client.tracksBucket(bucket) {
+				t.Fatalf("control: the client's JetStream context %T does not take the keeper's probe of %s, so a listener's read of it would not wait on the keeper", client.JS(), bucket)
+			}
+			return func(ctx context.Context) error {
+				client.keepBuckets(ctx, sendsOf{client.JS(), "KV_" + bucket, sends}, []string{bucket}, 2)
+				return nil
+			}
+		}, func(t *testing.T, client *Client, _ <-chan error) {
+			js := client.JS()
+			read := make(chan struct{})
+			ctx, cancel := context.WithTimeout(testwait.Context(t), listenerCheckTimeout)
+			defer cancel()
+			probe := runHeld(func() error {
+				_, err := ProbeCopiedBucket(ctx, js, bucket, func() (*nats.StreamInfo, error) {
+					close(read)
+					return js.StreamInfo("KV_" + bucket)
+				})
+				return err
+			})
+			err := testwait.Receive(t, "a listener's probe of the bucket, made while the keeper waits for the reconnect", probe)
+			select {
+			case <-read:
+			default:
+				t.Fatalf("a listener's probe of the bucket, within the %s of a listener's check, answered %v without a read while the keeper waited for the reconnect, want it read: the keeper held the bucket's probe across its wait", listenerCheckTimeout, err)
+			}
 		}},
-		{"readBucketStream", func(*Client) string { return jsAPI("STREAM.INFO", "KV_"+bucket) }, func(ctx context.Context, logger *slog.Logger, client *Client) error {
-			_, err := readBucketStream(ctx, logger, client.JS(), bucket)
-			return err
-		}},
+		{"wrapKeyValue, a start's handle open", nil, bucketRead, func(t *testing.T, client *Client, sends *stepSends) func(context.Context) error {
+			legacy := heldBucket(t, client, bucket).Legacy()
+			trace := jetstream.WithClientTrace(&jetstream.ClientTrace{RequestSent: func(subject string, _ []byte) {
+				if subject == bucketRead {
+					sends.began()
+				}
+			}})
+			return func(ctx context.Context) error {
+				_, err := wrapKeyValue(ctx, client.Connection(), legacy, false, startSendsAgain, openOrCreate, trace)
+				return err
+			}
+		}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			armed := new(atomic.Pointer[sendAgainCut])
+			logger := slog.New(cutAtSendAgain{Handler: followsDefault.Handler(), armed: armed})
+			client, hold := heldClient(t, append([]ConnectOption{WithLogger(logger)}, row.options...)...)
+			t.Cleanup(hold.Restore)
+			conn := client.Connection()
+			if conn.Opts.ReconnectBufSize != -1 {
+				t.Fatalf("control: the client's ReconnectBufSize = %d, want -1, so that nats.go refuses a send begun while the connection is down", conn.Opts.ReconnectBufSize)
+			}
+			sends := &stepSends{conn: conn}
+			step := row.start(t, client, sends)
+			armed.Store(&sendAgainCut{hold: hold, conn: conn})
+			ctx := context.WithValue(testwait.Context(t), firstReadLimitKey{}, 50*time.Millisecond)
+			held := heldNow(hold, row.prefix)
+			answers := runHeld(func() error { return step(ctx) })
+			awaitWithheld(t, "the step's first read", held, noFlush, answers)
+			into := testwait.UntilBeforeAnswer(t, "a send of the step's read to begin into the outage", "the step", answers, func() ([]bool, bool) {
+				up := sends.read()
+				return up, slices.Contains(up, false)
+			})
+			if len(into) < 2 || !into[0] {
+				t.Fatalf("the step's sends began with the connection up = %v, want the first up, the read the hold withheld, before one into the outage", into)
+			}
+			if row.alongside != nil {
+				row.alongside(t, client, answers)
+			}
+			testwait.Quiet(t, "the step's answer", answers, outage,
+				"a send into the outage is refused at once, and a step that ends on that refusal answers within a pause; the only later action, the restore, is what a step waiting for the reconnect waits for")
+			if up := sends.read(); !slices.Equal(up, []bool{true, false}) {
+				t.Fatalf("the step's sends began with the connection up = %v by the outage's end, want [true false]: one send into the outage, refused, then a wait for the reconnect, not a send again into the outage", up)
+			}
+			hold.Restore()
+			if err := testwait.Receive(t, "the step's answer once the connection was back", answers); err != nil {
+				t.Fatalf("the step whose read was sent again into the outage answered %v once the connection was back, want its read answered", err)
+			}
+			if up := sends.read(); !slices.Equal(up, []bool{true, false, true}) {
+				t.Fatalf("the step's sends began with the connection up = %v, want [true false true]: the one send after the refused one begun once the client was connected again", up)
+			}
+		})
+	}
+}
+
+var errSentAfterTheReply = errors.New("the step sent its read again after the server's reply")
+
+// A send again that the server answered is the step's answer, even where the connection drops
+// between the reply and the client's read of its state, so that namedOn names the reply
+// ErrReconnecting as it names nats.go's refusal of a send: only a send that nats.go refused before
+// it left is sent again once the connection is back (sentAgain). Each row's step is sentAgain over
+// a read whose first send draws no answer and whose second send begins after the hold cut the
+// connection. In "the server's reply", the second send answers the server's own reply to a read of
+// a stream it does not hold, which namedOn names while the client reconnects: the step must answer
+// that reply after two sends, with the connection still down. In "nats.go's refusal", the second
+// send is the read itself, which nats.go refuses before it leaves: the step must wait for the
+// reconnect, and answer the server's reply to its third send.
+//
+// The control: each row's second send must answer ErrReconnecting named on the client's
+// connection, as namedOn names both, so a row whose answer was not so named fails rather than
+// passes on the step's answer alone.
+func TestOnlyASendNatsRefusedIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
+	t.Parallel()
+	const absent = "KV_envoy_absent_bucket"
+	for _, row := range []struct {
+		name    string
+		refused bool
+	}{
+		{"the server's reply", false},
+		{"nats.go's refusal", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			client, hold := heldClient(t)
 			t.Cleanup(hold.Restore)
-			if row.name == "readBucketStream" {
-				heldBucket(t, client, bucket)
+			conn := client.Connection()
+			ctx := testwait.Context(t)
+			read := func() error {
+				_, err := client.JS().StreamInfo(absent)
+				return err
 			}
-			var cut atomic.Bool
-			logger := slog.New(cutBeforeSendAgain{Handler: client.log().Handler(), once: &sync.Once{}, cut: &cut, hold: hold, conn: client.Connection()})
-			ctx := context.WithValue(testwait.Context(t), firstReadLimitKey{}, 50*time.Millisecond)
-			held := heldNow(hold, row.prefix(client))
-			answers := runHeld(func() error { return row.step(ctx, logger, client) })
-			awaitWithheld(t, "the step's read", held, noFlush, answers)
-			testwait.Quiet(t, "the answer of the step's read", answers, outage,
-				"a read sent again into the outage is refused (ErrReconnecting) and the step ends on it; the only later action, the restore, is what the step waits for")
-			if !cut.Load() {
-				t.Fatal("control: the step logged no send again within the outage, so the row never cut the connection between a read's limit and its send again")
+			reply := read()
+			if !errors.Is(reply, nats.ErrStreamNotFound) || errors.Is(reply, ErrReconnecting) {
+				t.Fatalf("the server's reply to a read of a stream it does not hold = %v, want nats.ErrStreamNotFound", reply)
 			}
+			reconnecting := conn.StatusChanged(nats.RECONNECTING)
+			hold.Cut()
+			testwait.Receive(t, "the client's RECONNECTING once the hold cut its connection", reconnecting)
+			sends := &stepSends{conn: conn}
+			seconds := make(chan error, 1)
+			answers := runHeld(func() error {
+				_, err := sentAgain(ctx, client.log(), absent+" STREAM.INFO", func() (struct{}, error) {
+					sends.began()
+					switch sent := len(sends.read()); {
+					case sent == 1:
+						return struct{}{}, fmt.Errorf("no answer within %s: %w", firstReadLimit, context.DeadlineExceeded)
+					case sent == 2 && row.refused:
+						err := read()
+						seconds <- err
+						return struct{}{}, err
+					case sent == 2:
+						err := namedOn(ctx, conn, reply)
+						seconds <- err
+						return struct{}{}, err
+					case !row.refused:
+						return struct{}{}, errSentAfterTheReply
+					}
+					return struct{}{}, read()
+				})
+				return err
+			})
+			var named reconnectingSend
+			if second := testwait.Receive(t, "the step's second send", seconds); !errors.As(second, &named) || named.conn != conn {
+				t.Fatalf("control: the step's second send answered %v, want ErrReconnecting named on the client's connection, as namedOn names both a reply and a refusal while the client reconnects", second)
+			}
+			if !row.refused {
+				err := testwait.Receive(t, "the step's answer", answers)
+				if up := sends.read(); !errors.Is(err, nats.ErrStreamNotFound) || len(up) != 2 || conn.Status() == nats.CONNECTED {
+					t.Fatalf("the step whose second send the server answered = %v after %d sends (connection %s), want the server's nats.ErrStreamNotFound after 2, with the connection still down", err, len(up), conn.Status())
+				}
+				return
+			}
+			testwait.Quiet(t, "the step's answer", answers, outage,
+				"a step that ends on nats.go's refusal answers within a pause; the only later action, the restore, is what a step waiting for the reconnect waits for")
 			hold.Restore()
-			if err := testwait.Receive(t, "the answer of the step's read once the connection was back", answers); err != nil {
-				t.Fatalf("the step whose read was sent again into the outage answered %v once the connection was back, want its read answered", err)
+			err := testwait.Receive(t, "the step's answer once the connection was back", answers)
+			if up := sends.read(); !errors.Is(err, nats.ErrStreamNotFound) || !slices.Equal(up, []bool{false, false, true}) {
+				t.Fatalf("the step whose second send nats.go refused = %v after sends begun with the connection up = %v, want the server's nats.ErrStreamNotFound to a third send begun once connected again", err, up)
 			}
 		})
 	}
