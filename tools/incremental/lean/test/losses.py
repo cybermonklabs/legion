@@ -1534,11 +1534,13 @@ run_cmd do
 # entries, waits, and writes the mark `done` last; `Used` waits for that mark and only then lists. The edit gives `Give`
 # one more entry.
 #
-# It was written to show the second decision of a kept unit (`Drive::list_again`), and it cannot, for a reason that holds
-# for every case of this shape: `Used` has to wait for a path that is not there when it begins, or the build from nothing
-# has no one result; a path that was missing while a unit ran leaves its record as one that may miss something, so `Used`
-# is never kept, and a unit that is never kept is never decided a second time. In a build where nothing changed, neither
-# module is kept. The second decision is a rule that only the engine's own tests can show.
+# It was written to show the second decision of a kept unit (`Drive::list_again`), and it cannot. As the runner drives it,
+# `Used` is never kept at all: it has to wait for a path that is not there when it begins, or the build from nothing has
+# no one result, and a path that was missing while a unit ran leaves the record as one that may miss something. Built in
+# steps instead (build, a comment in `Used`, build), `Used` is kept where nothing changed, and then the edit keeps it on
+# the listing from before: that is the wrong keep of case 51, which every program of the gate shows, with and without the
+# early start. The second decision is a rule that only the engine's own tests can show, because no Lean plug-in names
+# what compile-time code writes.
 case("lists-a-directory-of-its-own", "made", "compile-time code writes one more entry into a directory that compile-time code of another module lists", """
 == Give
 import Lean.Elab.Command
