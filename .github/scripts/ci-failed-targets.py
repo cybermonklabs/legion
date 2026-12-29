@@ -427,6 +427,54 @@ def archive_collection_windows(root, claims, index, stopped_at):
     return windows
 
 
+def collector_output_root(archive_root):
+    """Find the original Bazel output directory while its runner files still exist."""
+    try:
+        location = (archive_root.parent / 'testlogs-path').read_text(encoding='utf-8').rstrip('\n')
+        testlogs = Path(location)
+        return testlogs.resolve(strict=True).parents[1] if testlogs.is_absolute() else None
+    except (OSError, RuntimeError, ValueError, IndexError):
+        return None
+
+
+def wrong_local_report_label(uri, label, outputs):
+    try:
+        source = Path(unquote(urlsplit(uri).path))
+        if not source.is_absolute():
+            return False
+        source = source.resolve(strict=True)
+        if not source.is_file():
+            return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    logs = ('testlogs', *report_target(label).parts)
+    return not source.is_relative_to(outputs) or source.relative_to(outputs).parts[1:len(logs) + 1] != logs
+
+
+def discard_rejected_local_claims(root, claims, files):
+    outputs = None
+    for path, entries in claims.items():
+        if len(entries) < 2:
+            continue
+        # One copyable XML URI would be in the producer's index if copied. Its
+        # absence alone says nothing when the index or source may be unavailable.
+        local = [entry for entry in entries if len(entry.uris) == 1
+                 and entry.uris[0].lower().startswith('file:') and entry.uris[0] not in files]
+        if not local:
+            continue
+        indexed_blobs = [blob for entry in entries for uri in entry.uris
+                         if files.get(uri) == path and (blob := HOSTED_CAS_XML.fullmatch(uri))]
+        if not indexed_blobs:
+            continue
+        if outputs is None:
+            outputs = collector_output_root(root)
+            if outputs is None:
+                return
+        rejected = {entry for entry in local if wrong_local_report_label(entry.uris[0], entry.attempt[0], outputs)}
+        if rejected and any(read_report(root, path, blob, True)[1] is None for blob in indexed_blobs):
+            claims[path] = [entry for entry in entries if entry not in rejected]
+
+
 def hosted_report_paths(evidence, namespaced, archive_bep, stopped_at, files):
     paths = hosted_report_candidates(evidence, namespaced)
     owners = report_path_owners(paths)
@@ -434,7 +482,12 @@ def hosted_report_paths(evidence, namespaced, archive_bep, stopped_at, files):
     if scan is None:
         return {}
     claims, collection_start = scan
-    windows = archive_collection_windows(archive_bep.parent.resolve(), claims, files, collection_start)
+    try:
+        root = archive_bep.parent.resolve()
+    except (OSError, RuntimeError):
+        return {}
+    discard_rejected_local_claims(root, claims, files)
+    windows = archive_collection_windows(root, claims, files, collection_start)
     for path, entries in claims.items():
         owners[path] = {entry.attempt for entry in entries
                         if any(start < entry.end and entry.start < end for start, end in windows)}

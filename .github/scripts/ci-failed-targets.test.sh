@@ -361,6 +361,43 @@ class FailedTargets(unittest.TestCase):
                 kept = ('missing_xml', None) if status == 'FAILED' and wrote_xml else ('reported_cases', path)
                 self.assertEqual((row['case_evidence'], row['xml_path']), kept)
 
+    def test_local_source_rejection_needs_the_resolved_file_and_archive_evidence(self):
+        reader = runpy.run_path(writer)
+        retry_uri = cas_uri(XML)
+        prefix = [start('test'), test_attempt('//demo:x', retry_uri, attempt=2),
+                  event('testSummary', {'overallStatus': 'FAILED'}, '//demo:x')]
+        saved = ''.join(json.dumps(row) + '\n' for row in prefix).encode()
+        report = 'failed-tests/demo/x/run-1-shard-1-attempt-2/test.xml'
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Path(directory)
+            root = runner / 'bazel-bep'
+            testlogs = runner / 'bazel-out/fast/testlogs'
+            correct = testlogs / 'demo/x/run-1-shard-1-attempt-2/test.xml'
+            wrong = testlogs / 'demo/other/test.xml'
+            for path in (root / report, correct, wrong):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(XML)
+            alias = wrong.with_name('alias.xml')
+            alias.symlink_to(correct)
+            (runner / 'testlogs-path').write_text(f'{testlogs}\n')
+            bep = root / 'bep.json'
+            index = root / 'test-xml-index.json'
+            for source, producer_index, expected in (
+                (wrong, {retry_uri: report}, ('reported_cases', report)),
+                (wrong, {}, ('missing_xml', None)),
+                (wrong.with_name('unavailable.xml'), {retry_uri: report}, ('missing_xml', None)),
+                (correct, {retry_uri: report, correct.as_uri(): report}, ('missing_xml', None)),
+                (alias, {retry_uri: report, alias.as_uri(): report}, ('missing_xml', None)),
+            ):
+                with self.subTest(source=source.name, indexed=bool(producer_index)):
+                    nested = test_attempt('//demo:x/run-1-shard-1-attempt-2', source.as_uri())
+                    nested['testResult']['status'] = 'FAILED'
+                    bep.write_bytes(saved + json.dumps(nested).encode() + b'\n')
+                    index.write_text(json.dumps(producer_index))
+                    evidence = reader['read_events'](bep, 'test', 124, 'a' * 40, len(saved))
+                    row, = reader['test_attempts'](evidence, index, bep, len(saved))
+                    self.assertEqual((row['case_evidence'], row['xml_path']), expected)
+
     def test_a_report_uri_the_collector_cannot_copy_does_not_claim_the_path(self):
         retry_label = '//demo:x'
         nested_label = '//demo:x/run-1-shard-1-attempt-2'
@@ -462,6 +499,23 @@ class FailedTargets(unittest.TestCase):
 
             with patch.object(Path, 'open', unreadable_event_file):
                 row, = reader['test_attempts'](evidence, None, bep, len(payload))
+            self.assertEqual((row['label'], row['case_evidence'], row['xml_path']), (retry_label, 'missing_xml', None))
+            self.assertEqual(evidence.failures, {(retry_label, '', 'test_failure', 'FAILED')})
+
+            real_resolve = Path.resolve
+            root_resolutions = 0
+
+            def unavailable_attachment_root(directory, *args, **kwargs):
+                nonlocal root_resolutions
+                if directory == root:
+                    root_resolutions += 1
+                    if root_resolutions == 2:
+                        raise OSError('archive root became unavailable after the ownership scan')
+                return real_resolve(directory, *args, **kwargs)
+
+            with patch.object(Path, 'resolve', unavailable_attachment_root):
+                row, = reader['test_attempts'](evidence, None, bep, len(payload))
+            self.assertEqual(root_resolutions, 2)
             self.assertEqual((row['label'], row['case_evidence'], row['xml_path']), (retry_label, 'missing_xml', None))
             self.assertEqual(evidence.failures, {(retry_label, '', 'test_failure', 'FAILED')})
 
