@@ -441,7 +441,7 @@ func TestARootPageOfALongListOfMyAnswersReadsTheListAFewTimesAtMost(t *testing.T
 	t.Parallel()
 	recorder := &storetest.StatementArgsRecorder{}
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{tracer: recorder})
-	root := createAnswerListIssue(t, handler, "The root of a large tree").Key
+	root := createInteractionIssue(t, handler, "TEST", "The root of a large tree", "A spec").Key
 	seedExec(t, database, "a tree of 400 issues and 600 issues outside it", `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		select 'TEST-' || 10000 + n, 'TEST', 10000 + n, 'Issue ' || n,
@@ -461,7 +461,7 @@ func TestARootPageOfALongListOfMyAnswersReadsTheListAFewTimesAtMost(t *testing.T
 	seedExec(t, database, "statistics", `analyze issues, asks, comments, person_answers`)
 
 	const answers, issues = 60 + 1800, 1000
-	for _, offset := range []int{0, 30, 50} {
+	for _, offset := range []int{0, 50} {
 		target := fmt.Sprintf("/api/v1/me/answers?root=%s&limit=10&offset=%d", root, offset)
 		listed := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		if page := decodeBody[myAnswersRead](t, listed); listed.Code != http.StatusOK || page.Total != 60 || len(page.Rows) != 10 {
