@@ -1,4 +1,4 @@
-import { shadowAskAct } from "./ask-marker.ts";
+import { shadowAskAct } from "../../../skills/owner-proxy/scripts/lib/ask-marker.ts";
 import {
   type GraphAct,
   type GraphEntry,

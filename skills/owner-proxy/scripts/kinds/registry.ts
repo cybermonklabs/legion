@@ -1,0 +1,93 @@
+import type { Mode, ProxyConfig } from "../lib/config.ts";
+import type { ProxyEntry } from "../lib/entry.ts";
+
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+
+export interface SourceScope {
+  config: ProxyConfig;
+  projects?: readonly string[];
+  excludeProjects?: readonly string[];
+}
+
+export interface SourceItem {
+  item: string;
+  project: string;
+  revision: JsonValue;
+  arrived: string;
+  keys?: readonly string[];
+  ownerWait?: boolean;
+}
+
+export type SourceResult =
+  | { ok: true; count: number; items: SourceItem[]; [key: string]: unknown }
+  | { ok: false; error: string; [key: string]: unknown };
+
+export interface EventIndexRow {
+  id: number;
+  type: string;
+  kind?: string;
+  project?: string;
+}
+
+export interface SourceEvent {
+  id: number;
+  at: string;
+  item: SourceItem;
+  state: "waiting" | "closed" | "agent";
+  ownerAnswer?: unknown;
+}
+
+export interface Source {
+  kind: string;
+  readWaiting(scope: SourceScope): Promise<SourceResult>;
+  readFull(scope: SourceScope): Promise<SourceResult>;
+  fromEvents?(event: EventIndexRow, scope: SourceScope): Promise<SourceEvent | null>;
+}
+
+export type WorkReason = "new" | "changed" | "resume" | "intent" | "overdue" | "teach" | "review";
+
+export interface WorkItem {
+  kind: string;
+  item: string;
+  entry_id: string;
+  reason: WorkReason;
+  revision: JsonValue;
+  arrived: string;
+  free_at: string | null;
+  project: string;
+  mode: Mode;
+  slot?: number;
+  judge_session?: string;
+  packetDir?: string;
+}
+
+export interface KindRegistration {
+  kind: string;
+  source: Omit<Source, "kind">;
+  judge(work: WorkItem, config: ProxyConfig): Promise<{ session: string; pid: number }>;
+  act?(entry: ProxyEntry, config: ProxyConfig): Promise<unknown>;
+  reportSection?(entries: readonly ProxyEntry[], config: ProxyConfig): string | Promise<string>;
+  verdictDueMs?: number | ((config: ProxyConfig) => number);
+  cap?: number;
+}
+
+const sources = new Map<string, Source>();
+const kinds = new Map<string, KindRegistration>();
+
+export function registerSource(source: Source): void {
+  if (sources.has(source.kind)) throw new Error(`Source already registered for ${source.kind}`);
+  sources.set(source.kind, source);
+}
+
+export function registerKind(kind: KindRegistration): void {
+  registerSource({ ...kind.source, kind: kind.kind });
+  kinds.set(kind.kind, kind);
+}
+
+export function registeredSources(): readonly Source[] {
+  return [...sources.values()];
+}
+
+export function registeredKind(kind: string): KindRegistration | undefined {
+  return kinds.get(kind);
+}

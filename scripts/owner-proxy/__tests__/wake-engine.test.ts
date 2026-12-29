@@ -1,0 +1,211 @@
+import { describe, expect, test } from "bun:test";
+import { type WakeEntry, type WakeScope, runWake } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import type { EventIndexRow, SourceEvent, SourceResult } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+
+const at = "2026-12-29T10:00:00.000Z";
+const waited = "2026-12-29T09:58:00.000Z";
+const first = { item: "dispatch://SAMPLE-1/ask/first", project: "SAMPLE", arrived: waited, revision: 1 };
+const second = { item: "dispatch://SAMPLE-1/ask/second", project: "SAMPLE", arrived: waited, revision: 1 };
+const fakeRecords: WakeEntry[] = [{ type: "start", kind: "proxy", id: "start", at }, { type: "cursor", kind: "proxy", id: "initial", at, cursor: 10 }, { type: "wake", kind: "proxy", id: "wake", at, full: true }];
+
+function fixture(options: {
+  records?: WakeEntry[];
+  events?: EventIndexRow[];
+  pageSize?: number;
+  details?: SourceEvent[];
+  waiting?: SourceResult[];
+  full?: SourceResult;
+  active?: boolean;
+  now?: string;
+  alwaysAsk?: string[];
+  judgeRunning?(session: string): boolean;
+} = {}) {
+  const records = [...(options.records ?? fakeRecords)];
+  const calls: string[] = [];
+  const notices: string[] = [];
+  const scope: WakeScope = {
+    kind: "questions",
+    mode: (project) => project === "OTHER" ? "off" : "shadow",
+    waiting: async () => {
+      calls.push("waiting");
+      return options.waiting?.shift() ?? { ok: true, count: 0, items: [] };
+    },
+    full: async () => {
+      calls.push("full");
+      return options.full ?? { ok: true, count: 0, items: [] };
+    },
+    fromEvent: async (row) => {
+      calls.push(`event:${row.id}`);
+      return options.details?.find((detail) => detail.id === row.id) ?? null;
+    },
+  };
+  const execute = () => runWake({
+    now: new Date(options.now ?? at),
+    records: [...records],
+    sources: options.active === false ? [] : [scope],
+    dispatch: {
+      pageSize: options.pageSize,
+      head: async () => { calls.push("head"); return 10; },
+      events: async (cursor) => {
+        calls.push(`events:${cursor}`);
+        const rows = options.events ?? [];
+        if (options.pageSize === undefined) return rows;
+        if (!records.some((entry) => entry.type === "cursor" && entry.cursor === cursor)) {
+          throw new Error(`Event page ${cursor} was requested before its cursor was saved`);
+        }
+        return rows.filter(({ id }) => id > cursor).slice(0, options.pageSize);
+      },
+    },
+    append: async (fields) => {
+      const entry = { ...fields, id: String(records.length), at: options.now ?? at } as WakeEntry;
+      records.push(entry);
+      return entry;
+    },
+    report: async ({ type }) => { notices.push(type); },
+    alwaysAsk: options.alwaysAsk ?? [],
+    judgeRunning: options.judgeRunning,
+  });
+  return { records, calls, notices, execute };
+}
+
+describe("one owner-proxy wake", () => {
+  test("performs no source read or record write when all kinds are off", async () => {
+    const run = fixture({ active: false });
+    const count = run.records.length;
+    expect((await run.execute()).work).toEqual([]);
+    expect(run.calls).toEqual([]);
+    expect(run.records).toHaveLength(count);
+  });
+
+  test("stores an event's found state before advancing its cursor and deduplicates on replay", async () => {
+    const run = fixture({
+      events: [{ id: 11, type: "ask.opened", kind: "question", project: "SAMPLE" }],
+      details: [{ id: 11, at: waited, item: first, state: "waiting" }],
+      waiting: [{ ok: true, count: 1, items: [first] }],
+    });
+    const outcome = await run.execute();
+    expect(outcome.work.map(({ item }) => item)).toEqual([first.item]);
+    expect(outcome.work[0]?.slot).toBe(0);
+    const found = run.records.findIndex((record) => record.type === "found");
+    const saved = run.records.findIndex((record) => record.type === "cursor" && record.cursor === 11);
+    expect(found).toBeGreaterThanOrEqual(fakeRecords.length);
+    expect(saved).toBeGreaterThan(found);
+    run.records.splice(saved, 1);
+    expect((await run.execute()).work.map(({ item, reason }) => [item, reason])).toEqual([[first.item, "new"]]);
+    expect(run.records.filter((record) => record.type === "found")).toHaveLength(1);
+  });
+
+  test("continues across a full event page after durably handling that page", async () => {
+    const run = fixture({
+      pageSize: 1,
+      events: [
+        { id: 11, type: "issue.updated" },
+        { id: 12, type: "ask.opened", kind: "question", project: "SAMPLE" },
+      ],
+      details: [{ id: 12, at: waited, item: first, state: "waiting" }],
+    });
+    const outcome = await run.execute();
+    expect(outcome.cursor).toBe(12);
+    expect(outcome.work.map(({ item }) => item)).toEqual([first.item]);
+    expect(run.calls).toEqual(["events:10", "events:11", "event:12", "events:12", "waiting"]);
+  });
+
+  test("rereads a gapped source in the wake and reports the item recovered by that read", async () => {
+    const run = fixture({
+      events: [{ id: 12, type: "ask.opened", kind: "approval", project: "OTHER" }],
+      waiting: [{ ok: true, count: 2, items: [first, second] }, { ok: true, count: 2, items: [first, second] }],
+    });
+    expect((await run.execute()).work.map(({ item }) => item)).toEqual([first.item, second.item]);
+    expect(run.calls).toEqual(["events:10", "waiting", "waiting"]);
+    expect(run.records.find((entry) => entry.type === "found" && entry.item === second.item)?.found_by).toBe("gap");
+    expect(run.notices.filter((type) => type === "missed_event")).toHaveLength(2);
+  });
+
+  test("records a closed item and its owner answer without issuing a verdict or starting it", async () => {
+    const run = fixture({
+      alwaysAsk: [first.item],
+      events: [
+        { id: 11, type: "ask.opened", kind: "question", project: "SAMPLE" },
+        { id: 12, type: "ask.answered", kind: "question", project: "SAMPLE" },
+      ],
+      details: [
+        { id: 11, at: waited, item: first, state: "waiting" },
+        { id: 12, at, item: first, state: "closed", ownerAnswer: { text: "Proceed" } },
+      ],
+    });
+    expect((await run.execute()).work).toEqual([]);
+    expect(run.records.find((record) => record.type === "owner_answer")?.owner_answer).toEqual({ text: "Proceed" });
+    expect(run.records.some((record) => record.type === "verdict")).toBe(false);
+  });
+
+  test("retains open work when a previously populated read now returns empty", async () => {
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        { type: "wake", id: "positive", kind: "proxy", at, sources: { questions: { ok: true, count: 1 } } },
+        { type: "found", id: "found", kind: "questions", at, ...first, found_by: "event" },
+      ],
+    });
+    const outcome = await run.execute();
+    expect(outcome.sources.questions?.ok).toBe(false);
+    expect(outcome.work.map(({ item }) => item)).toEqual([first.item]);
+    expect(run.notices).toContain("source_unreadable");
+  });
+
+  test("runs the full reconcile on startup and reports an item hidden from both faster paths", async () => {
+    const late = { ...first, arrived: "2026-12-29T07:00:00.000Z" };
+    const run = fixture({
+      records: [fakeRecords[0]!],
+      waiting: [{ ok: false, error: "503" }],
+      full: { ok: true, count: 1, items: [late] },
+    });
+    expect((await run.execute()).work.map(({ item }) => item)).toEqual([first.item]);
+    expect(run.calls).toEqual(["head", "events:10", "waiting", "full"]);
+    expect(run.notices).toEqual(["source_unreadable", "missed_event", "late_discovery"]);
+    expect(run.records.find((entry) => entry.type === "found")?.found_by).toBe("reconcile");
+  });
+
+  test("includes an interrupted judge and leaves a running one in flight", async () => {
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        { type: "found", kind: "questions", id: "first-found", at, ...first },
+        { type: "found", kind: "questions", id: "second-found", at, ...second },
+        { type: "judging", kind: "questions", id: "first-judging", at, ...first, judge_session: "interrupted", slot: 0 },
+        { type: "judging", kind: "questions", id: "second-judging", at, ...second, judge_session: "still-running", slot: 1 },
+      ],
+      judgeRunning: (session) => session === "still-running",
+    });
+    const result = await run.execute();
+    expect(result.running).toBe(1);
+    expect(result.work.map(({ item, reason, judge_session }) => [item, reason, judge_session])).toEqual([
+      [first.item, "resume", "interrupted"],
+    ]);
+  });
+
+  test("reports the verdict deadline of a still running judge", async () => {
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        { type: "found", kind: "questions", id: "found", at, ...first, free_at: waited },
+        { type: "judging", kind: "questions", id: "judging", at, ...first, judge_session: "still-running", slot: 0 },
+      ],
+      now: "2026-12-29T10:29:00.000Z",
+      judgeRunning: () => true,
+    });
+    expect((await run.execute()).running).toBe(1);
+    expect(run.notices).toContain("verdict_late");
+  });
+
+  test("finishes an exact hold when a restart left only its found entry", async () => {
+    const run = fixture({
+      records: [...fakeRecords, { type: "found", kind: "questions", id: "found", at, ...first }],
+      waiting: [{ ok: true, count: 1, items: [first] }],
+      alwaysAsk: [first.item],
+    });
+    expect((await run.execute()).work).toEqual([]);
+    expect(run.records.filter((entry) => entry.type === "verdict").map(({ item, verdict }) => [item, verdict])).toEqual([
+      [first.item, "hold"],
+    ]);
+  });
+});

@@ -1,0 +1,189 @@
+import { expect, test } from "bun:test";
+import {
+  createDispatchKindSources,
+  readDispatchEventHead,
+  readDispatchEventIndex,
+} from "../../../skills/owner-proxy/scripts/kinds/dispatch/source.ts";
+import type { SourceScope } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+
+const createdAt = "2026-12-29T09:58:00Z";
+const askId = "843b4aec-2804-42a5-9459-c60603000001";
+const plan = "843b4aec-2804-42a5-9459-c60603000002";
+const spec = "843b4aec-2804-42a5-9459-c60603000003";
+const scope: SourceScope = {
+  config: { owner: { email: "ada@example.org", github: "ada" } } as SourceScope["config"],
+  projects: ["LIVE", "OTHER"],
+  excludeProjects: ["OFF", "HIDDEN"],
+};
+
+const approval = {
+  id: askId,
+  kind: "approval",
+  project: "LIVE",
+  issue_key: "LIVE-3",
+  artifact_id: spec,
+  created_at: createdAt,
+  edited_at: null,
+  revision: 3,
+  approval: {
+    artifact_id: spec,
+    version: 4,
+    documents: [
+      { artifact_id: spec, slug: "spec", version: 4 },
+      { artifact_id: plan, slug: "plan-md", version: 2 },
+    ],
+  },
+};
+
+const keyedApproval = "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&view=keys";
+const fullApproval = "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN";
+
+test("the waiting and full approval reads scope the Inbox and agree on a sorted document revision", async () => {
+  const requests: string[] = [];
+  const [source] = createDispatchKindSources(async (_config, path) => {
+    requests.push(path);
+    if (path === keyedApproval) return [approval];
+    if (path === fullApproval) {
+      const { project, ...ask } = approval;
+      return [{
+        ...ask,
+        issue: { key: `${project}-3`, title: "Release the export", assignee: "ada@example.org" },
+        approval: {
+          artifact_id: spec,
+          name: "spec.md",
+          version: 4,
+          requested_version: 4,
+          documents: [
+            { artifact_id: plan, name: "plan.md", version: 2, requested_version: 2 },
+            { artifact_id: spec, name: "spec.md", version: 4, requested_version: 4 },
+          ],
+        },
+        waiting_on: "human",
+        question: "Approve the specification and the plan?",
+        thread: { replies: [], edits: [], answers: [], followers: [] },
+      }];
+    }
+    throw new Error(`Unscoped Inbox request ${path}`);
+  });
+  expect(source.kind).toBe("approvals");
+  const waiting = await source.readWaiting(scope);
+  const full = await source.readFull(scope);
+  for (const [result, documentKeys] of [
+    [waiting, ["spec", "plan-md"]],
+    [full, ["spec.md", "plan.md"]],
+  ] as const) {
+    expect(result).toMatchObject({
+      ok: true,
+      count: 1,
+      items: [{
+        item: `dispatch://LIVE-3/ask/${askId}`,
+        project: "LIVE",
+        arrived: createdAt,
+        keys: expect.arrayContaining(["LIVE", "LIVE-3", ...documentKeys]),
+        revision: [{ artifact_id: plan, version: 2 }, { artifact_id: spec, version: 4 }],
+      }],
+    });
+  }
+  expect(requests).toEqual([keyedApproval, fullApproval]);
+});
+
+const editedAt = "2026-12-29T09:59:00Z";
+const eventAt = "2026-12-29T10:00:00Z";
+const question = {
+  id: askId,
+  kind: "question",
+  project: "LIVE",
+  issue_key: null,
+  artifact_id: spec,
+  artifact_slug: "export-md",
+  created_at: createdAt,
+  edited_at: editedAt,
+  revision: 2,
+};
+const questionScope = "assignee=me&kind=ask&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&exclude_question_prefix=Owner+proxy+graph+item%3A+";
+const questionItem = {
+  item: `dispatch://LIVE/artifact/${spec}/ask/${askId}`,
+  project: "LIVE",
+  arrived: createdAt,
+  revision: editedAt,
+  keys: ["LIVE", spec, "export-md"],
+};
+
+test("questions exclude graph asks on the server and preserve the document reference in event replay", async () => {
+  const requests: string[] = [];
+  const answer = { user: "ada@example.org", selected: ["Yes"], text: null, at: eventAt };
+  const { project, ...payload } = question;
+  const [, source] = createDispatchKindSources(async (_config, path) => {
+    requests.push(path);
+    switch (path) {
+      case "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&exclude_question_prefix=Owner+proxy+graph+item%3A+&view=keys":
+        return [question];
+      case `/api/v2/events/42?${questionScope}`:
+        return {
+          id: 42, project, created_at: eventAt, type: "ask.answered",
+          payload: { ...payload, state: "answered", answer },
+          actor: { kind: "user", id: "ada@example.org", proven: true },
+        };
+      case `/api/v2/events/43?${questionScope}`:
+        return undefined;
+      case `/api/v2/events/45?${questionScope}`:
+        return null;
+      default:
+        throw new Error(`Unexpected source request ${path}`);
+    }
+  });
+  expect(await source.readWaiting(scope)).toEqual({ ok: true, count: 1, items: [questionItem] });
+  expect(await source.fromEvents?.({ id: 42, project: "LIVE", kind: "question", type: "ask.answered" }, scope)).toEqual({
+    id: 42, at: eventAt, item: questionItem, state: "closed", ownerAnswer: answer,
+  });
+  expect(await source.fromEvents?.({ id: 43, project: "LIVE", kind: "question", type: "ask.opened" }, scope)).toBeNull();
+  expect(await source.fromEvents?.({ id: 44, project: "OFF", kind: "question", type: "ask.opened" }, scope)).toBeNull();
+  await expect(source.fromEvents?.({ id: 45, project: "LIVE", kind: "question", type: "ask.opened" }, scope)).rejects.toThrow("invalid detail");
+  expect(requests).toHaveLength(4);
+});
+
+test("an answer with an agent act closes the item without teaching from it", async () => {
+  const [, source] = createDispatchKindSources(async () => ({
+    id: 42, project: "LIVE", created_at: eventAt, type: "ask.answered",
+    payload: {
+      ...question, state: "answered",
+      answer: { user: "ada@example.org", at: eventAt, act: { session: "session-1234", token_id: "token-1" } },
+    },
+    actor: { kind: "user", id: "ada@example.org", proven: true },
+  }));
+  const event = await source.fromEvents?.({ id: 42, project: "LIVE", kind: "question", type: "ask.answered" }, scope);
+  expect(event?.state).toBe("closed");
+  expect(event?.ownerAnswer).toBeUndefined();
+});
+
+test("a malformed approval is unreadable instead of disappearing from the Inbox", async () => {
+  const [source] = createDispatchKindSources(async () => [{
+    ...approval, approval: { ...approval.approval, documents: [{ artifact_id: spec, version: 0 }] },
+  }]);
+  expect(await source.readWaiting(scope)).toEqual({
+    ok: false,
+    error: "Dispatch approval has an invalid document version",
+  });
+});
+
+test("the cursor starts at the safe string head and reads one unfiltered metadata page", async () => {
+  const head = await readDispatchEventHead(scope.config, async (_config, path) => {
+    expect(path).toBe("/auth/whoami");
+    return { kind: "user", login: "ada@example.org", event_head: "40" };
+  });
+  expect(head).toBe(40);
+  const rows = await readDispatchEventIndex(scope.config, head, async (_config, path) => {
+    expect(path).toBe("/api/v1/events/log?view=ids&after=40&limit=1000");
+    return [
+      { id: 42, type: "issue.created" },
+      { id: 44, type: "ask.edited", kind: "question", project: "OFF" },
+    ];
+  });
+  expect(rows).toEqual([
+    { id: 42, type: "issue.created" },
+    { id: 44, type: "ask.edited", kind: "question", project: "OFF" },
+  ]);
+  await expect(readDispatchEventHead(scope.config, async () => ({
+    kind: "user", login: "ada@example.org", event_head: "9007199254740993",
+  }))).rejects.toThrow("invalid event head");
+});

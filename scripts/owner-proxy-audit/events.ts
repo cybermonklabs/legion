@@ -1,4 +1,4 @@
-import { graphAskPath } from "../owner-proxy/graph/ask-marker.ts";
+import { graphAskPath } from "../../skills/owner-proxy/scripts/lib/ask-marker.ts";
 import { asObject, field, stringField } from "../owner-proxy/graph/json.ts";
 import { RECORD_PREFIX } from "../owner-proxy/graph/record-doc.ts";
 import { type DispatchGet, getOk, Unreadable } from "../owner-proxy/graph/source.ts";
