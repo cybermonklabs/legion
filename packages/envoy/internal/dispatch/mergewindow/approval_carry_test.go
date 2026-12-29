@@ -76,17 +76,17 @@ func TestUnreadCarryOfStackLenderCannotFreeAConflictingHead(t *testing.T) {
 func TestANotJudgedCheckNamesNoDraftAsAPossibleHolder(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		draft bool
-		named bool
+		name   string
+		change func(*PullRequest)
+		named  bool
 	}{
-		{"an open pull request it conflicts with", false, true},
-		{"a draft the queue does not hold", true, false},
+		{"an open pull request it conflicts with", func(*PullRequest) {}, true},
+		{"a draft the queue does not hold", func(p *PullRequest) { p.Draft = true }, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := carryStack()
 			s.PullRequests[0].Approvals = []Approval{{Reviewer: "alice", Commit: "oldbottom"}}
-			s.PullRequests[0].Draft = row.draft
+			row.change(&s.PullRequests[0])
 			s.approvalCarry = map[conflicts.ForwardMergePair]rankEligibility{
 				{From: "older", To: "top"}:        rankEligible,
 				{From: "oldbottom", To: "bottom"}: rankCarryUnread,
@@ -116,6 +116,60 @@ func TestANotJudgedCheckNamesNoDraftAsAPossibleHolder(t *testing.T) {
 				return
 			}
 			t.Fatal("no verdict for the middle-ranked head")
+		})
+	}
+}
+
+// TestANotJudgedCheckNamesNoPullRequestAlreadyRuledOut: #2 and #3 are at one commit with one older
+// approval, so the read of whether that approval carries, which #3's readiness asks for, decides
+// #2's rank as well. While the read is owed, #1 cannot be judged. Where #2 is otherwise ready, the
+// check says the window cannot tell whether #2 holds #1, since the read can make it a holder.
+// Where a reviewer has already asked #2 for changes, no outcome of that read makes #2 ready, so it
+// can hold nothing: the fact stays unread and stays named, and #2 is not named as a possible
+// holder. A reviewer found the window naming it on 2026-12-29.
+func TestANotJudgedCheckNamesNoPullRequestAlreadyRuledOut(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func(*PullRequest)
+		named  bool
+	}{
+		{"ready but for the carry", func(*PullRequest) {}, true},
+		{"a reviewer has asked it for changes", func(p *PullRequest) { p.ChangesRequested = []string{"bob"} }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pull := func(number int, head, branch, rank, approved string) PullRequest {
+				place := deliveryrank.Base{Board: rank}
+				return PullRequest{
+					Number: number, Head: head, HeadRef: branch, BaseRef: "main", FactsHead: head, ChecksHead: head,
+					Rank:      DeliveryRank{Known: true, HasIssue: true, Ranked: deliveryrank.Ranked{Own: place, Effective: place}},
+					Approvals: []Approval{{Reviewer: "alice", Commit: approved}}, StackKnown: true,
+				}
+			}
+			s := Snapshot{Repo: "o/r", DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{
+				pull(1, "subject", "subject", "30", "subject"),
+				pull(2, "shared", "first", "10", "older"),
+				pull(3, "shared", "second", "50", "older"),
+			}}
+			row.change(&s.PullRequests[1])
+			s.approvalCarry = map[conflicts.ForwardMergePair]rankEligibility{{From: "older", To: "shared"}: rankCarryUnread}
+			for _, h := range Evaluate(s, nil).Heads {
+				if h.Head != "subject" {
+					continue
+				}
+				if h.PullRequests[0].Kind != NotJudged || !strings.Contains(h.Title, "the approval of #2 carries") {
+					t.Fatalf("#1 = kind %v, title %q; want Not judged on the unread carry of #2", h.PullRequests[0].Kind, h.Title)
+				}
+				if named := strings.Contains(h.Title, "whether #2 holds it"); named != row.named {
+					t.Fatalf("#1's title = %q, names #2 as a possible holder = %v, want %v", h.Title, named, row.named)
+				}
+				if named := strings.Contains(h.PullRequests[0].Line, "cannot tell whether #2 holds it"); named != row.named {
+					t.Fatalf("#1's line = %q, names #2 as a possible holder = %v, want %v", h.PullRequests[0].Line, named, row.named)
+				}
+				return
+			}
+			t.Fatal("no verdict for #1's head")
 		})
 	}
 }

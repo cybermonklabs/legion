@@ -582,6 +582,18 @@ func (w *window) queueEntry(q int) bool {
 	return w.queueHolder(q) || w.queueUnread(q)
 }
 
+// mayHold is whether a read this pass still owes could make q hold a pull request it is asked
+// about: the window would judge q at all (subject), or its queue place is unread and it may be in
+// the queue; and its own readiness reads ready, reads unread, or is the merge bot's to answer. A
+// pull request that is not ready for a reason no read clears, a change a reviewer asked for for
+// instance, holds nothing whatever the unread fact says, so the check never names it.
+func (w *window) mayHold(i int) bool {
+	if w.queueUnread(i) {
+		return true
+	}
+	return w.subject(i) && (w.readiness[i].Ready || w.readiness[i].Unread != "" || w.botUnread(i) != "")
+}
+
 func (w *window) holderUnread(q int) bool {
 	return w.unread(q) || w.queueUnread(q)
 }
@@ -1091,9 +1103,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	}
 	for _, q := range asked {
 		x, other := w.prs[q.x], w.prs[q.q]
-		// A pull request the window would never judge, and that no unread queue place could put in
-		// front of the subject, can hold nothing, so it is never named.
-		mayLand := w.subject(q.q) || w.queueUnread(q.q)
+		mayLand := w.mayHold(q.q)
 		if q.noHead {
 			fact := fmt.Sprintf("the state of #%d", other.Number)
 			unread.add(fact, "")
