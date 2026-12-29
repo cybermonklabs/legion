@@ -27,13 +27,13 @@ import { type DispatchCliIo, runDispatchCli, startTask } from "../dispatch-cli";
 import {
   isAgentCommand,
   isDeclareWaitCommand,
-  isFirstSendCommand,
+  isReportCommand,
   isResendCommand,
   isStartTaskCommand,
   launcherIdentity,
   runAgentCommand,
   runDeclareWaitCommand,
-  runFirstSendCommand,
+  runReportCommand,
   runResendCommand,
   runStartTaskCommand,
 } from "../dispatch-launcher-cli";
@@ -196,9 +196,9 @@ describe("command classification", () => {
     expect(isResendCommand(["resend"])).toBe(true);
   });
 
-  test("isFirstSendCommand", () => {
-    expect(isFirstSendCommand(["first-send"])).toBe(true);
-    expect(isFirstSendCommand(["resend"])).toBe(false);
+  test("isReportCommand", () => {
+    expect(isReportCommand(["report"])).toBe(true);
+    expect(isReportCommand(["resend"])).toBe(false);
   });
 });
 
@@ -1865,7 +1865,7 @@ describe("declare-wait creates wait atomically and declares", () => {
   });
 });
 
-describe("first-send saves report to store before sending", () => {
+describe("report saves report to store before sending", () => {
   test("store is inspected before send, file validates against contract schema", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
@@ -1883,7 +1883,7 @@ describe("first-send saves report to store before sending", () => {
       return new Response(JSON.stringify({ receipt: "r-1" }), { status: 200 });
     };
 
-    const code = await runFirstSendCommand(
+    const code = await runReportCommand(
       ["--body", JSON.stringify({ status: "DONE", text: "All passed." })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -1930,7 +1930,7 @@ describe("first-send saves report to store before sending", () => {
       return new Response(JSON.stringify({ receipt: "r-1" }), { status: 200 });
     };
 
-    await runFirstSendCommand(
+    await runReportCommand(
       ["--body", JSON.stringify({ status: "DONE" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -1984,7 +1984,7 @@ describe("first-send saves report to store before sending", () => {
     const { io } = collectIo();
     io.fetchImpl = async () => new Response(JSON.stringify({ receipt: "r-1" }), { status: 200 });
 
-    await runFirstSendCommand(
+    await runReportCommand(
       ["--body", JSON.stringify({ status: "DONE" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -2007,7 +2007,7 @@ describe("first-send saves report to store before sending", () => {
     expect(saved.path).toBe("/api/v2/issues/PROJ-42/runs/attempt-abc/reports");
   });
 
-  test("negative: agent without launch triple refuses first-send", async () => {
+  test("negative: agent without launch triple refuses report", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir, (kind) => {
       if (kind === "agent") {
@@ -2024,7 +2024,7 @@ describe("first-send saves report to store before sending", () => {
     });
 
     const { io, stderr } = collectIo();
-    const code = await runFirstSendCommand(
+    const code = await runReportCommand(
       ["--body", JSON.stringify({ status: "DONE" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -2056,7 +2056,7 @@ describe("first-send saves report to store before sending", () => {
       return new Response(JSON.stringify({ receipt: "r-1" }), { status: 200 });
     };
 
-    await runFirstSendCommand(
+    await runReportCommand(
       ["--body", reportBody],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -2100,7 +2100,7 @@ describe("first-send saves report to store before sending", () => {
 
   test("without launcher socket, returns REFUSED", async () => {
     const { io, stderr } = collectIo();
-    const code = await runFirstSendCommand(["--body", "{}"], {}, io);
+    const code = await runReportCommand(["--body", "{}"], {}, io);
     expect(code).toBe(1);
     expect(stderr.join("")).toContain("not in a managed session");
   });
@@ -2110,7 +2110,7 @@ describe("first-send saves report to store before sending", () => {
     const { socketPath } = mockLauncherSocket(dir);
 
     const { io, stdout, stderr } = collectIo();
-    const code = await runFirstSendCommand(
+    const code = await runReportCommand(
       ["--body", JSON.stringify({ status: "DONE" })],
       { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
       io
@@ -2125,15 +2125,15 @@ describe("first-send saves report to store before sending", () => {
 
   test("without --body, returns USAGE", async () => {
     const { io } = collectIo();
-    const code = await runFirstSendCommand([], {}, io);
+    const code = await runReportCommand([], {}, io);
     expect(code).toBe(2);
   });
 
   test("--help returns OK", async () => {
     const { io, stdout } = collectIo();
-    const code = await runFirstSendCommand(["--help"], {}, io);
+    const code = await runReportCommand(["--help"], {}, io);
     expect(code).toBe(0);
-    expect(stdout.join("")).toContain("first-send");
+    expect(stdout.join("")).toContain("dispatch report");
   });
 });
 
@@ -2534,12 +2534,12 @@ describe("launcherIdentity for managed session", () => {
 });
 
 describe("saved files validate against @legion/contracts/launcher schemas", () => {
-  test("saved report from first-send validates against LauncherSavedReportSchema", async () => {
+  test("saved report from report validates against LauncherSavedReportSchema", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
     const { io } = collectIo();
-    await runFirstSendCommand(
+    await runReportCommand(
       ["--body", JSON.stringify({ status: "DONE", findings: [] })],
       { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
       io
@@ -3124,7 +3124,7 @@ describe("spawned dispatch command integration", () => {
     expect(result.stdout).toBe("");
   });
 
-  test("first-send through spawned process: report saved with correct path and attribution", async () => {
+  test("report through spawned process: report saved with correct path and attribution", async () => {
     const dir = tempDir();
     const savedDir = join(dir, "saved");
     mkdirSync(savedDir, { recursive: true });
@@ -3160,7 +3160,7 @@ describe("spawned dispatch command integration", () => {
     });
 
     const result = await spawnDispatch(
-      ["first-send", "--body", JSON.stringify({ outcome: "completed", summary: "done" })],
+      ["report", "--body", JSON.stringify({ outcome: "completed", summary: "done" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
@@ -3414,7 +3414,7 @@ describe("spawned dispatch command integration", () => {
     const bodyPayload = { outcome: "completed", summary: "test report body" };
 
     const _firstResult = await spawnDispatch(
-      ["first-send", "--body", JSON.stringify(bodyPayload)],
+      ["report", "--body", JSON.stringify(bodyPayload)],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: `http://127.0.0.1:${dropAddr.port}`,
@@ -3971,7 +3971,7 @@ describe("spawned dispatch command integration", () => {
     const { socketPath } = mockLauncherSocket(savedDir);
 
     const result = await spawnDispatch(
-      ["first-send", "--body", JSON.stringify({ outcome: "completed" })],
+      ["report", "--body", JSON.stringify({ outcome: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         HOME: dir,
@@ -4014,7 +4014,7 @@ describe("spawned dispatch command integration", () => {
     expect(() => LauncherSavedReportSchema.parse(badLaunch)).toThrow();
   });
 
-  test("first-send refuses empty identity fields with zero transport", async () => {
+  test("report refuses empty identity fields with zero transport", async () => {
     const dir = tempDir();
 
     let serverHit = false;
@@ -4043,7 +4043,7 @@ describe("spawned dispatch command integration", () => {
     }));
 
     const result = await spawnDispatch(
-      ["first-send", "--body", JSON.stringify({ outcome: "completed" })],
+      ["report", "--body", JSON.stringify({ outcome: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
@@ -4201,12 +4201,12 @@ describe("spawned dispatch command integration", () => {
     expect(sentBody.session).toBeUndefined();
   });
 
-  test("independent first-send calls produce independent keys", async () => {
+  test("independent report calls produce independent keys", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
     const result1 = await spawnDispatch(
-      ["first-send", "--body", JSON.stringify({ outcome: "a" })],
+      ["report", "--body", JSON.stringify({ outcome: "a" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         HOME: dir,
@@ -4216,7 +4216,7 @@ describe("spawned dispatch command integration", () => {
     expect(result1.code).toBe(0);
 
     const result2 = await spawnDispatch(
-      ["first-send", "--body", JSON.stringify({ outcome: "b" })],
+      ["report", "--body", JSON.stringify({ outcome: "b" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         HOME: dir,
@@ -4729,7 +4729,7 @@ describe("broker credential loopback in startTask", () => {
     servers.push(server);
 
     const { io, stdout, stderr } = collectIo();
-    const code = await runFirstSendCommand(
+    const code = await runReportCommand(
       ["--body", JSON.stringify({ report: "data" })],
       { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
       io
@@ -5012,7 +5012,7 @@ describe("report command replaces first-send", () => {
     };
 
     const reportBody = JSON.stringify({ outcome: "completed", summary: "done" });
-    const code = await runFirstSendCommand(
+    const code = await runReportCommand(
       ["--body", reportBody],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -5054,7 +5054,7 @@ describe("report command replaces first-send", () => {
       binding_id: IDENTITY.binding_id,
       extra: 42,
     });
-    const code = await runFirstSendCommand(
+    const code = await runReportCommand(
       ["--body", reportBody],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -5089,7 +5089,7 @@ describe("report command replaces first-send", () => {
       return new Response("", { status: 200 });
     };
 
-    const code = await runFirstSendCommand(
+    const code = await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed", launch: 999 })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -5118,7 +5118,7 @@ describe("report command replaces first-send", () => {
       return new Response("", { status: 200 });
     };
 
-    const code = await runFirstSendCommand(
+    const code = await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed", binding_id: "wrong-bind" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -5147,7 +5147,7 @@ describe("report command replaces first-send", () => {
       return new Response("", { status: 200 });
     };
 
-    const code = await runFirstSendCommand(
+    const code = await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed", session: "injected-session" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -5176,7 +5176,7 @@ describe("report command replaces first-send", () => {
       return new Response("", { status: 200 });
     };
 
-    const code = await runFirstSendCommand(
+    const code = await runReportCommand(
       ["--body", JSON.stringify([1, 2, 3])],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -5205,7 +5205,7 @@ describe("report command replaces first-send", () => {
       return new Response("", { status: 200 });
     };
 
-    const code = await runFirstSendCommand(
+    const code = await runReportCommand(
       ["--body", "{not valid json"],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -5234,7 +5234,7 @@ describe("report command replaces first-send", () => {
       return new Response("", { status: 200 });
     };
 
-    const code = await runFirstSendCommand(
+    const code = await runReportCommand(
       [],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,

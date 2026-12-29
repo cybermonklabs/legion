@@ -18,6 +18,7 @@ import { parseResendArgv, RESEND_COMMAND, resendHelp, resendSavedRequest } from 
 import {
   isAllowedReportPath,
   newIdempotencyKey,
+  readSavedRequest,
   type SavedReportFields,
   type SavedWaitFields,
   saveRequest,
@@ -359,7 +360,7 @@ export async function startTask(
   }
 }
 
-export const FIRST_SEND_COMMAND = "first-send";
+export const REPORT_COMMAND = "report";
 export const DECLARE_WAIT_COMMAND = "declare-wait";
 
 export interface LauncherCliIo {
@@ -384,8 +385,8 @@ export function isDeclareWaitCommand(argv: readonly string[]): boolean {
   return argv[0] === DECLARE_WAIT_COMMAND;
 }
 
-export function isFirstSendCommand(argv: readonly string[]): boolean {
-  return argv[0] === FIRST_SEND_COMMAND;
+export function isReportCommand(argv: readonly string[]): boolean {
+  return argv[0] === REPORT_COMMAND;
 }
 
 function connectSocket(
@@ -424,8 +425,22 @@ export async function runResendCommand(
     io.stderr("dispatch resend: missing file path\n");
     return USAGE;
   }
+  let saved;
+  try {
+    saved = readSavedRequest(parsed.filePath);
+  } catch (error) {
+    io.stderr(
+      `dispatch resend: cannot read saved request: ${error instanceof Error ? error.message : String(error)}\n`
+    );
+    return REFUSED;
+  }
 
-  const resolved = await resolveWorkerCredential(env, env.DISPATCH_SESSION_ID, "resend");
+  if (saved.session === undefined || saved.session === "") {
+    io.stderr("dispatch resend: saved report has no session\n");
+    return REFUSED;
+  }
+
+  const resolved = await resolveWorkerCredential(env, saved.session, "resend");
   if ("reason" in resolved) {
     io.stderr(`dispatch resend: ${resolved.reason}\n`);
     return REFUSED;
@@ -656,7 +671,7 @@ export async function runDeclareWaitCommand(
         io.stdout(
           `${JSON.stringify({ key, state: "answered", status: result.status }, null, 2)}\n`
         );
-        return OK;
+        return result.status === 404 || result.status === 409 ? REFUSED : OK;
       case "saved":
         io.stdout(`${JSON.stringify({ key, state: "saved" })}\n`);
         return OK;
@@ -669,7 +684,7 @@ export async function runDeclareWaitCommand(
   }
 }
 
-export async function runFirstSendCommand(
+export async function runReportCommand(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>>,
   io: LauncherCliIo
@@ -677,7 +692,7 @@ export async function runFirstSendCommand(
   if (argv.length === 0 || argv[0] === "--help") {
     io.stdout(
       `${[
-        "dispatch first-send --body <json>",
+        "dispatch report --body <json>",
         "",
         "Save a report to the durable store, then send it.",
         "In a managed session, the identity comes from the launcher.",
@@ -687,21 +702,40 @@ export async function runFirstSendCommand(
     return argv[0] === "--help" ? OK : USAGE;
   }
 
-  let body: string | undefined;
+  let rawBody: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--body" && i + 1 < argv.length) {
-      body = argv[++i];
+      rawBody = argv[++i];
     }
   }
-  if (body === undefined) {
-    io.stderr("dispatch first-send: --body is required\n");
+  if (rawBody === undefined) {
+    io.stderr("dispatch report: --body is required\n");
     return USAGE;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    io.stderr("dispatch report: --body is not valid JSON\n");
+    return USAGE;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    io.stderr("dispatch report: --body must be a JSON object\n");
+    return USAGE;
+  }
+
+  const bodyObj = parsed as Record<string, unknown>;
+
+  if ("session" in bodyObj) {
+    io.stderr("dispatch report: body must not contain a session field\n");
+    return REFUSED;
   }
 
   const socket = connectSocket(env);
   if (socket === undefined) {
     io.stderr(
-      `dispatch first-send: not in a managed session (${LAUNCHER_SOCKET_VARIABLE} is not set)\n`
+      `dispatch report: not in a managed session (${LAUNCHER_SOCKET_VARIABLE} is not set)\n`
     );
     return REFUSED;
   }
@@ -713,13 +747,13 @@ export async function runFirstSendCommand(
       identity.launch === undefined ||
       identity.binding_id === undefined
     ) {
-      io.stderr("dispatch first-send: agent has no current task launch\n");
+      io.stderr("dispatch report: agent has no current task launch\n");
       return REFUSED;
     }
 
     const issueForRequest = identity.task_issue;
     if (issueForRequest === undefined) {
-      io.stderr("dispatch first-send: agent has no task issue\n");
+      io.stderr("dispatch report: agent has no task issue\n");
       return REFUSED;
     }
 
@@ -731,18 +765,38 @@ export async function runFirstSendCommand(
           binding_id: identity.binding_id,
           session: identity.session,
         },
-        "first-send",
+        "report",
         io
       )
     ) {
       return REFUSED;
     }
 
+    if ("launch" in bodyObj && bodyObj.launch !== identity.launch) {
+      io.stderr(
+        `dispatch report: body launch ${JSON.stringify(bodyObj.launch)} does not match identity launch ${identity.launch}\n`
+      );
+      return REFUSED;
+    }
+    if ("binding_id" in bodyObj && bodyObj.binding_id !== identity.binding_id) {
+      io.stderr(
+        `dispatch report: body binding_id ${JSON.stringify(bodyObj.binding_id)} does not match identity binding_id ${identity.binding_id}\n`
+      );
+      return REFUSED;
+    }
+
+    const completedBody: Record<string, unknown> = {
+      ...bodyObj,
+      launch: identity.launch,
+      binding_id: identity.binding_id,
+    };
+    const body = JSON.stringify(completedBody);
+
     const key = newIdempotencyKey();
     const path = reportPath(issueForRequest, identity.attempt);
 
     if (!isAllowedReportPath(path)) {
-      io.stderr(`dispatch first-send: generated path ${path} is not a valid report path\n`);
+      io.stderr(`dispatch report: generated path ${path} is not a valid report path\n`);
       return REFUSED;
     }
 
@@ -762,9 +816,9 @@ export async function runFirstSendCommand(
 
     saveRequest(identity.saved, fields);
 
-    const resolved = await resolveWorkerCredential(env, identity.session, "first-send");
+    const resolved = await resolveWorkerCredential(env, identity.session, "report");
     if ("reason" in resolved) {
-      io.stderr(`dispatch first-send: ${resolved.reason}; report saved but not sent\n`);
+      io.stderr(`dispatch report: ${resolved.reason}; report saved but not sent\n`);
       io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
       return OK;
     }
@@ -777,7 +831,7 @@ export async function runFirstSendCommand(
     });
 
     if (result.refusalReason !== undefined) {
-      io.stderr(`dispatch first-send: ${result.refusalReason}\n`);
+      io.stderr(`dispatch report: ${result.refusalReason}\n`);
       io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
       return REFUSED;
     }
@@ -787,11 +841,11 @@ export async function runFirstSendCommand(
       );
       return result.answer.status >= 200 && result.answer.status < 300 ? OK : REFUSED;
     }
-    io.stderr("dispatch first-send: send failed after save\n");
+    io.stderr("dispatch report: send failed after save\n");
     io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
     return REFUSED;
   } catch (error) {
-    io.stderr(`dispatch first-send: ${error instanceof Error ? error.message : String(error)}\n`);
+    io.stderr(`dispatch report: ${error instanceof Error ? error.message : String(error)}\n`);
     return REFUSED;
   } finally {
     socket.destroy();

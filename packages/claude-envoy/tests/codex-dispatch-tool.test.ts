@@ -263,6 +263,7 @@ describe("Codex dispatch tool subcommand classification", () => {
 
   const BEHAVIORAL_LAUNCHER_COVERAGE: Record<string, true> = {
     agent: true,
+    report: true,
     "start-task": true,
     "declare-wait": true,
   }
@@ -904,8 +905,8 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(result.text).toContain('"resend"')
   })
 
-  test("allows launcher-socket commands (agent, start-task, declare-wait) and spawns a child", async () => {
-    for (const subcommand of ["agent", "start-task", "declare-wait"]) {
+  test("allows launcher-socket commands (agent, report, start-task, declare-wait) and spawns a child", async () => {
+    for (const subcommand of ["agent", "report", "start-task", "declare-wait"]) {
       await rm(runsFile, { force: true })
       const result = await dispatchAnswer(server?.client, [subcommand])
       const runs = await readChildRuns(runsFile)

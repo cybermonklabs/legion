@@ -391,6 +391,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "reject-suggestion": SESSION_COMMAND,
   related: SESSION_COMMAND,
   "reopen-comment": SESSION_COMMAND,
+  report: SESSION_COMMAND,
   "request-approval": SESSION_COMMAND,
   resend: {
     hostFile: "writes a lock file and an answer file at the caller-named saved-request path",

@@ -53,14 +53,14 @@ import {
 import {
   isAgentCommand,
   isDeclareWaitCommand,
-  isFirstSendCommand,
   isLauncherManaged,
+  isReportCommand,
   isResendCommand,
   isStartTaskCommand,
   launcherIdentity,
   runAgentCommand,
   runDeclareWaitCommand,
-  runFirstSendCommand,
+  runReportCommand,
   runResendCommand,
   runStartTaskCommand,
   type StartTaskOptions,
@@ -439,8 +439,8 @@ export async function runDispatchCli(
     });
   }
 
-  if (isFirstSendCommand(argv)) {
-    return await runFirstSendCommand(argv.slice(1), rawEnv, {
+  if (isReportCommand(argv)) {
+    return await runReportCommand(argv.slice(1), rawEnv, {
       stdout: (text) => io.stdout(text),
       stderr: (text) => io.stderr(text),
       fetchImpl: io.fetchImpl,

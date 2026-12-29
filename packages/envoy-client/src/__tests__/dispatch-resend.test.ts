@@ -871,12 +871,12 @@ describe("credential rotation redaction on exception", () => {
     expect(threw).toBe(true);
   });
 
-  test("first-send catch receives redacted error from resend", async () => {
+  test("report catch receives redacted error from resend", async () => {
     const dir = tempDir();
     const { filePath } = sampleReport(dir);
     const secretA = "uuid-A-WKPLRTZXVNBQMYSDCFHJ";
     const secretB = "uuid-B-RTZGHJTMWXQKPYLVZNBF";
-    const marker = "first-send-network-failure";
+    const marker = "report-network-failure";
     const credential = rotatingCredential([secretA, secretB]);
 
     let caughtMessage = "";

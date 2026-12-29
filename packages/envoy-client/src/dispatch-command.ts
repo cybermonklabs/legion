@@ -23,6 +23,7 @@ import { NotUtf8Error } from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import { RESEND_COMMAND, resendHelp } from "./dispatch-resend";
+import { REPORT_COMMAND } from "./dispatch-launcher-cli";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 import { shellQuote } from "./shell-quote";
@@ -66,6 +67,12 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
     sentence: "Declare a saved wait to the launcher",
     help: () =>
       "dispatch declare-wait <key>\n\nDeclare a saved wait to the launcher by its key.\nThe launcher passes it to the daemon, which declares it in Dispatch.\nRequires ENVOY_LAUNCHER_SOCKET.",
+  },
+  {
+    name: REPORT_COMMAND,
+    sentence: "Save a report to the durable store, then send it",
+    help: () =>
+      "dispatch report --body <json>\n\nSave a report to the durable store, then send it.\nIn a managed session, the identity comes from the launcher.\nThe report is saved before sending; resend uses the same bytes and key.",
   },
 ];
 
