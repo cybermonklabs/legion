@@ -53,12 +53,15 @@ func (b *verdictReadBudget) observe(headers http.Header) {
 	b.hold(now.Add(max(reset.Sub(now), 0) + time.Second))
 }
 
-func (b *verdictReadBudget) retry(status int, headers http.Header, message string, secondary *time.Duration) bool {
+// retry holds the verdict reads for a refused answer and says whether to send the read again. The
+// hold is the shared hold rule's (githubrate.HoldOf), read from the answer's status, headers and
+// body (whole is whether body is all GitHub sent), as every other GitHub client of the module holds.
+func (b *verdictReadBudget) retry(status int, headers http.Header, body []byte, whole bool, secondary *time.Duration) bool {
 	if b == nil {
 		return false
 	}
 	now := cmp.Or(b.clock, clock.Real()).Now()
-	kind, delay := githubrate.ClassifyLimit(status, headers, []byte(message), now)
+	kind, delay := githubrate.HoldOf(status, headers, body, whole, now)
 	if kind == githubrate.NoLimit {
 		return false
 	}

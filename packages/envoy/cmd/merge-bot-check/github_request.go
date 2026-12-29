@@ -96,12 +96,13 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 			}
 			const errorBodyLimit = 1 << 16
 			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit+1))
-			if readErr != nil || len(raw) > errorBodyLimit {
+			whole := readErr == nil && len(raw) <= errorBodyLimit
+			if !whole {
 				raw = nil
 			}
 			_ = json.Unmarshal(raw, &answer)
 			_ = resp.Body.Close()
-			if c.verdictBudget.retry(resp.StatusCode, resp.Header, answer.Message, &secondary) {
+			if c.verdictBudget.retry(resp.StatusCode, resp.Header, raw, whole, &secondary) {
 				continue
 			}
 			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message, body: raw}

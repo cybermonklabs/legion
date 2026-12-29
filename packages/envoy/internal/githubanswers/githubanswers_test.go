@@ -40,8 +40,9 @@ const rulePredicate = "isRuleRefusalStatus"
 
 // ruleEntries are the shared rule's entry points that another package calls through its import of
 // githubrate: ReadAnswer and ReadTextAnswer for a body that streams, LogRefusal for a body
-// already read, and ReadBody for a body already read whole, where that function exists.
-var ruleEntries = []string{"ReadAnswer", "ReadTextAnswer", "LogRefusal", "ReadBody"}
+// already read, ReadBody for a body already read whole, where that function exists, and HoldOf,
+// the shared hold rule, which reads the answer by ReadBody and nothing else.
+var ruleEntries = []string{"ReadAnswer", "ReadTextAnswer", "LogRefusal", "ReadBody", "HoldOf"}
 
 // observerMethod is Dispatch's observer ((*githubrate.QuotaObserver).ObserveResponse), an entry
 // point wherever a method of that name is called.
@@ -60,6 +61,8 @@ const (
 	countingRT = "githubrate/githubrate.go: countingTransport.RoundTrip"
 	boundRT    = "internal/cipher/proxy/bound.go: boundStatusTransport.RoundTrip"
 	ownerCall  = "internal/cipher/proxy/github_owner.go: RoundTrip call in Server.askRepositoryOwner"
+	// mergeBotRespond is merge-bot-check's one place a GitHub answer is read.
+	mergeBotRespond = "cmd/merge-bot-check: apiClient.respond"
 )
 
 // row is the disposition of one item of the inventory: its key, how many of it the key names (1
@@ -77,6 +80,11 @@ var gitHubAnswerPaths = []row{
 	// process's rate counter, puts the counter's transport above its transport (buildREST).
 	{key: "cmd/dispatch/ci_backfill.go: http.Client literal in runCIBackfill", is: wrapsPre + countingRT},
 	{key: "cmd/dispatch/ci_backfill_pace.go: backfillWire.RoundTrip", is: wrapsPre + countingRT},
+	// merge-bot-check's GitHub client (#13971 made the package import githubrate): each read goes
+	// through apiClient.respond, and the write recorder of the stack check sits beneath it.
+	{key: "cmd/merge-bot-check/github_stack.go: writeRecorder.RoundTrip", is: wrapsPre + mergeBotRespond},
+	{key: "cmd/merge-bot-check/main.go: http.Client literal in run", is: wrapsPre + mergeBotRespond},
+	{key: "cmd/merge-bot-check/scratch_repository.go: http.Client literal in apiClient.refuseWriteRedirects", is: wrapsPre + mergeBotRespond},
 	// The counter: each answer it counts is observed by the rule (Counter.count,
 	// QuotaObserver.observeCounterRefusal).
 	{key: countingRT, is: observes},
@@ -115,6 +123,9 @@ var gitHubAnswerPaths = []row{
 // client listed above and hand each to the rule, each with why: a row that wraps a client names
 // one of them.
 var gitHubObservers = map[string]string{
+	// merge-bot-check: respond hands each answer outside 2xx to verdictReadBudget.retry, which holds
+	// by githubrate.HoldOf.
+	mergeBotRespond: "merge-bot-check's GitHub reads, each refused answer held by githubrate.HoldOf (verdictReadBudget.retry)",
 	// The broker's mints: watchedMintCall hands each answer it did not want to the refused
 	// callback, which gitHubCall gives githubrate.LogRefusal.
 	"internal/cipher/secrets: GitHubApp.gitHubCall": "the broker's mint calls to GitHub, through watchedMintCall's refused callback into githubrate.LogRefusal",
@@ -146,7 +157,7 @@ var gitHubObservers = map[string]string{
 // outside the census.
 //
 // Each item has a row in gitHubAnswerPaths: observes (its body reaches an entry point of the rule:
-// githubrate.ReadAnswer, ReadTextAnswer, LogRefusal or ReadBody, a method named ObserveResponse,
+// githubrate.ReadAnswer, ReadTextAnswer, LogRefusal, ReadBody or HoldOf, a method named ObserveResponse,
 // or, inside githubrate, the rule's own readers; through the functions of its package it calls,
 // matched by name, a match that can only make an item look observing; a call of RoundTrip, the
 // transport beneath, is not followed), wraps <item> (it hands the answers it handles on to, or
@@ -660,7 +671,7 @@ func (m *module) reaches(p *goPackage, start funcBody) (string, bool) {
 }
 
 // entryPoint is the entry point of the rule call is, if it is one: githubrate's ReadAnswer,
-// ReadTextAnswer, LogRefusal or ReadBody through f's import of githubrate, a method
+// ReadTextAnswer, LogRefusal, ReadBody or HoldOf through f's import of githubrate, a method
 // ObserveResponse, or, inside githubrate (inRule), one of ruleInternals.
 func entryPoint(call *ast.CallExpr, f *goFile, inRule bool) (string, bool) {
 	switch fun := call.Fun.(type) {
