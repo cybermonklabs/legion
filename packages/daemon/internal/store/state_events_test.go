@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -38,6 +38,7 @@ func controllerClaim(state supervise.ClaimState) supervise.Claim {
 }
 
 type stateWakes struct {
+	mu      sync.Mutex
 	visible []int
 }
 
@@ -50,7 +51,9 @@ func publishStates(t *testing.T, s *Store) *stateWakes {
 			string(record.OutboxKindStateChange)).Scan(&visible); err != nil {
 			t.Errorf("read the state rows when the store told their wake: %v", err)
 		}
+		wakes.mu.Lock()
 		wakes.visible = append(wakes.visible, visible)
+		wakes.mu.Unlock()
 	})
 	return wakes
 }
@@ -127,16 +130,6 @@ func moved(changes []record.StateFieldChange) []string {
 	return lines
 }
 
-func claimMoved(role claim.Role, from, to supervise.ClaimState) string {
-	served := func(state supervise.ClaimState) string {
-		if state == "" {
-			return "null"
-		}
-		return strconv.Quote(string(state))
-	}
-	return fmt.Sprintf("claim/%s %s -> %s", role, served(from), served(to))
-}
-
 const phaseUnrecorded = `phase null -> "unrecorded"`
 
 func queues(t *testing.T, s *Store, wakes *stateWakes, name string, write func() error, issue string, want ...string) {
@@ -180,50 +173,6 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 		return func() error { return claimWritten(s.RetireDelivery(ctx, c, stateTask.ID)) }
 	}
 
-	t.Run("a write that moves the claim's state queues one row from its old state to its new", func(t *testing.T) {
-		s := migratedStore(t)
-		wakes := publishStates(t, s)
-		recordIssue(t, s, issue, stateProject)
-		openTree(t, s, issue)
-		for _, step := range []struct {
-			name     string
-			write    func() error
-			from, to supervise.ClaimState
-		}{
-			{"AdmitClaim of a claim the store does not hold", admit(s, tester(t, supervise.StateLaunching)), "", supervise.StateLaunching},
-			{"PutClaim", put(s, tester(t, supervise.StateRegistered)), supervise.StateLaunching, supervise.StateRegistered},
-			{"PutClaimAndDelivery", confirm(s, tester(t, supervise.StateWorking)), supervise.StateRegistered, supervise.StateWorking},
-			{"RetireDelivery", retire(s, tester(t, supervise.StateIdle)), supervise.StateWorking, supervise.StateIdle},
-			{"AdmitClaim over the row the store holds", admit(s, tester(t, supervise.StateLaunching)), supervise.StateIdle, supervise.StateLaunching},
-			{"PutClaim of a retirement", put(s, tester(t, supervise.StateQueued)), supervise.StateLaunching, supervise.StateQueued},
-		} {
-			queues(t, s, wakes, step.name, step.write, issue, claimMoved(claim.RoleTester, step.from, step.to))
-		}
-	})
-
-	t.Run("a write of the state the row already holds queues none", func(t *testing.T) {
-		s := migratedStore(t)
-		s.PublishRoleHolders(nil)
-		wakes := publishStates(t, s)
-		recordIssue(t, s, issue, stateProject)
-		openTree(t, s, issue)
-		queues(t, s, wakes, "the admission", admit(s, tester(t, supervise.StateLaunching)), issue,
-			claimMoved(claim.RoleTester, "", supervise.StateLaunching))
-		queues(t, s, wakes, "AdmitClaim again", admit(s, tester(t, supervise.StateLaunching)), issue)
-		queues(t, s, wakes, "PutClaim again", put(s, tester(t, supervise.StateLaunching)), issue)
-		queues(t, s, wakes, "the registration", put(s, tester(t, supervise.StateRegistered)), issue,
-			claimMoved(claim.RoleTester, supervise.StateLaunching, supervise.StateRegistered))
-		queues(t, s, wakes, "PutClaimAndDelivery again", confirm(s, tester(t, supervise.StateRegistered)), issue)
-		queues(t, s, wakes, "RetireDelivery again", retire(s, tester(t, supervise.StateRegistered)), issue)
-		sentRoleHolders(t, s)
-		moving := tester(t, supervise.StateRegistered)
-		moving.Session = "ses-2"
-		queues(t, s, wakes, "a new session in the same state", put(s, moving), issue)
-		if got := queuedRoleHolders(t, s); !slices.Equal(got, []string{issue}) {
-			t.Fatalf("a new session in the same state queued the role-holder publications of %v, want %s's", got, issue)
-		}
-	})
-
 	t.Run("the controller's claim queues none", func(t *testing.T) {
 		s := migratedStore(t)
 		traced, begun := tracedStore(t, s, false)
@@ -246,16 +195,14 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 		if got := begun.begun.Load() - before; got != 1 {
 			t.Errorf("the controller's PutClaim began %d transactions, want one", got)
 		}
-		recordIssue(t, s, issue, stateProject)
 		before = begun.begun.Load()
-		queues(t, traced, wakes, "a tester's PutClaim on the same store", put(traced, tester(t, supervise.StateRegistered)), issue,
-			claimMoved(claim.RoleTester, "", supervise.StateRegistered))
+		queues(t, traced, wakes, "a tester's PutClaim on the same store", put(traced, tester(t, supervise.StateRegistered)), issue, phaseUnrecorded)
 		if got := begun.begun.Load() - before; got != 1 {
 			t.Errorf("a tester's PutClaim began %d transactions, want one with the row it queues", got)
 		}
 	})
 
-	t.Run("a claim on an issue with no record also names its phase, unrecorded", func(t *testing.T) {
+	t.Run("the first claim on an issue with no record names its phase, unrecorded", func(t *testing.T) {
 		s := migratedStore(t)
 		wakes := publishStates(t, s)
 		const unrecorded, otherProjects, recorded, fixture = "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"
@@ -265,32 +212,27 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 			openTree(t, s, key)
 		}
 		queues(t, s, wakes, "the first admission on an issue with no record",
-			admit(s, stateClaim(t, unrecorded, claim.RoleImplementer, supervise.StateLaunching)), unrecorded,
-			phaseUnrecorded, claimMoved(claim.RoleImplementer, "", supervise.StateLaunching))
+			admit(s, stateClaim(t, unrecorded, claim.RoleImplementer, supervise.StateLaunching)), unrecorded, phaseUnrecorded)
 		queues(t, s, wakes, "a later write of that claim",
-			put(s, stateClaim(t, unrecorded, claim.RoleImplementer, supervise.StateRegistered)), unrecorded,
-			claimMoved(claim.RoleImplementer, supervise.StateLaunching, supervise.StateRegistered))
+			put(s, stateClaim(t, unrecorded, claim.RoleImplementer, supervise.StateRegistered)), unrecorded)
 		queues(t, s, wakes, "the admission of another role of that issue",
-			admit(s, stateClaim(t, unrecorded, claim.RoleTester, supervise.StateLaunching)), unrecorded,
-			claimMoved(claim.RoleTester, "", supervise.StateLaunching))
+			admit(s, stateClaim(t, unrecorded, claim.RoleTester, supervise.StateLaunching)), unrecorded)
 		queues(t, s, wakes, "the first admission on an issue another project records",
-			admit(s, stateClaim(t, otherProjects, claim.RoleImplementer, supervise.StateLaunching)), otherProjects,
-			phaseUnrecorded, claimMoved(claim.RoleImplementer, "", supervise.StateLaunching))
+			admit(s, stateClaim(t, otherProjects, claim.RoleImplementer, supervise.StateLaunching)), otherProjects, phaseUnrecorded)
 		queues(t, s, wakes, "the first admission on an issue the project records",
-			admit(s, stateClaim(t, recorded, claim.RoleImplementer, supervise.StateLaunching)), recorded,
-			claimMoved(claim.RoleImplementer, "", supervise.StateLaunching))
+			admit(s, stateClaim(t, recorded, claim.RoleImplementer, supervise.StateLaunching)), recorded)
 		queues(t, s, wakes, "the first PutClaim on an issue with no record",
-			put(s, stateClaim(t, fixture, claim.RoleArchitect, supervise.StateIdle)), fixture,
-			phaseUnrecorded, claimMoved(claim.RoleArchitect, "", supervise.StateIdle))
+			put(s, stateClaim(t, fixture, claim.RoleArchitect, supervise.StateIdle)), fixture, phaseUnrecorded)
 	})
 
 	t.Run("a write that rolls back queues none", func(t *testing.T) {
 		s := migratedStore(t)
 		wakes := publishStates(t, s)
-		recordIssue(t, s, issue, stateProject)
+		const other = "LEGION-302"
+		openTree(t, s, other)
 		openTree(t, s, issue)
-		queues(t, s, wakes, "the admission", admit(s, tester(t, supervise.StateLaunching)), issue,
-			claimMoved(claim.RoleTester, "", supervise.StateLaunching))
+		queues(t, s, wakes, "the first admission on another issue",
+			admit(s, stateClaim(t, other, claim.RoleTester, supervise.StateLaunching)), other, phaseUnrecorded)
 		counter := func() int64 {
 			var last int64
 			if err := s.pool.QueryRow(ctx, `select last_seq from state_publication where project = $1`, stateProject).Scan(&last); err != nil {
@@ -310,18 +252,19 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 			if changes := sentStates(t, s); len(changes) != 0 || len(wakes.visible) != told {
 				t.Fatalf("%s rolled back and left the state changes %+v, with %d wakes told, want neither", name, changes, len(wakes.visible)-told)
 			}
-			if stored := onlyClaim(t, s); stored.State != supervise.StateLaunching {
-				t.Fatalf("after %s rolled back the claim reads %s, want the launching row it was", name, stored.State)
-			}
 		}
-		queuesNothing("a failure written with a delivery the store refuses", func() error {
-			return claimWritten(s.PutClaimAndDelivery(ctx, tester(t, supervise.StateFailed), refused))
-		}, func(error) bool { return true })
-		queuesNothing("a retirement of a delivery the claim does not hold", retire(s, tester(t, supervise.StateQueued)),
+		queuesNothing("a first claim written with a delivery the store refuses", func() error {
+			return claimWritten(s.PutClaimAndDelivery(ctx, tester(t, supervise.StateWorking), refused))
+		}, func(err error) bool {
+			var row *supervise.RowRefusedError
+			return errors.As(err, &row) && row.Rule == supervise.RuleBigintFit
+		})
+		queuesNothing("a first claim written with the retirement of a delivery it does not hold", retire(s, tester(t, supervise.StateIdle)),
 			func(err error) bool { return errors.Is(err, supervise.ErrNoSuchDelivery) })
 		if after := counter(); after != before {
 			t.Fatalf("the rolled-back writes stepped %s's sequence from %d to %d, want no step", stateProject, before, after)
 		}
+		queues(t, s, wakes, "the next write of that claim", put(s, tester(t, supervise.StateLaunching)), issue, phaseUnrecorded)
 	})
 
 	t.Run("a store that has not turned the events on queues none", func(t *testing.T) {

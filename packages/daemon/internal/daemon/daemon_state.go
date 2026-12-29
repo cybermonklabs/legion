@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run string, settings api.Settings, schemaVersion int64,
@@ -50,10 +51,31 @@ func publishRecordStates(workflow *workflowRuntime, run string) {
 	workflow.recordStore.PublishState(run, func(ctx context.Context) { lane.wakeOnCommit(ctx, lane.stateLane()) })
 }
 
-func publishClaimStates(st *store.Store, workflow *workflowRuntime, run string) {
+func publishClaimStates(ctx context.Context, st *store.Store, workflow *workflowRuntime, run string) error {
+	project, err := claim.ProjectToken(workflow.dispatchProject)
+	if err != nil {
+		return err
+	}
+	publication := &selectedClaimPublication{store: st, project: project, run: run, worker: workflow}
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := publication.order(ctx, tx); err != nil {
+			return err
+		}
+		ctx = treelock.AllowProjectRead(ctx, "seed selected claim publication without deciding tree state")
+		keys, err := publication.allIssues(ctx, tx, publication.now())
+		if err != nil {
+			return err
+		}
+		return publication.refresh(ctx, tx, keys, publication.now(), true)
+	}); err != nil {
+		return fmt.Errorf("seed selected claim publication: %w", err)
+	}
+	workflow.selectedClaims = publication
+	st.PG().SetBeforeCommit(publication.finalize)
 	st.PublishState(workflow.dispatchProject, run, workflow.recordStore.EnqueueStateChange, func() {
 		workflow.wakeOutbox(workflow.dispatchProject, record.OutboxKindStateChange)
 	})
+	return nil
 }
 
 func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project, dispatchProject string, now time.Time, pacing *catchUpPacing) ([]api.WakeWaiting, error) {

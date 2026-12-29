@@ -436,6 +436,10 @@ func fixtureRows() []planRow {
 			_, err := f.st.IssueClaimsTx(ctx, tx, "legion", planIssue)
 			return err
 		})),
+		one("internal/store Store.IssueClaimsTx 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
+			_, _, err := f.st.ShownIssueClaimsTx(ctx, tx, "legion", "LEGION", planIssue, at)
+			return err
+		})),
 		one("internal/store Store.IssuesClaimsTx 1", byIssue(7), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.IssuesClaims(ctx, "legion", []string{planIssue, "LEGION-41"})
 			return err

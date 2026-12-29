@@ -371,6 +371,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindCorePoint:                {{"a point of an obligation the workflow core keeps", record.CorePoint{}, false}},
 		record.OutboxKindGatewayClass:             {{"a gateway-class mark that starts no role", record.GatewayClass{}, false}},
 		record.OutboxKindGoalCheckDue:             {{"a goal check's time, whose notice the release holds", record.GoalCheckDue{}, false}},
+		record.OutboxKindSelectedClaimRefresh:     {{"the time to refresh a selected worker, which starts no role", record.SelectedClaimRefresh{}, false}},
 	}
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {

@@ -2,10 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"maps"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 
@@ -105,16 +104,12 @@ func TestAClaimATaskLaunchHoldsQueuesWhatEveryOtherClaimQueues(t *testing.T) {
 			s, told := releasingStore(t)
 			s.PublishRoleHolders(nil)
 			wakes, workers := publishStates(t, s), publishWorkers(s)
-			recordIssue(t, s, taskClaimIssue, stateProject)
 			openTree(t, s, taskClaimIssue)
 			const role = claim.RoleImplementer
 			last := stateClaim(t, taskClaimIssue, role, "")
 			step := func(name string, next supervise.Claim, write func(supervise.Claim) error, holders bool, left string, worker ...string) {
 				t.Helper()
-				wakes.visible, *told = nil, nil
-				if err := write(next); err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
+				*told = nil
 				wantHolders, wantLeft := []string{}, []leftRelease{}
 				if holders {
 					wantHolders = []string{taskClaimIssue}
@@ -122,14 +117,11 @@ func TestAClaimATaskLaunchHoldsQueuesWhatEveryOtherClaimQueues(t *testing.T) {
 				if left != "" {
 					wantLeft = []leftRelease{{issue: taskClaimIssue, session: left}}
 				}
-				changes := sentStates(t, s)
-				if len(changes) != 1 || changes[0].Issue != taskClaimIssue ||
-					!slices.Equal(moved(changes[0].Changes), []string{claimMoved(role, last.State, next.State)}) {
-					t.Errorf("%s queued the state changes %+v, want the one from %q to %q", name, changes, last.State, next.State)
+				var wantState []string
+				if last.State == "" {
+					wantState = []string{phaseUnrecorded}
 				}
-				if !slices.Equal(wakes.visible, []int{1}) {
-					t.Errorf("%s told the state wake with %v rows visible, want once, with its row", name, wakes.visible)
-				}
+				queues(t, s, wakes, name, func() error { return write(next) }, taskClaimIssue, wantState...)
 				if got := queuedRoleHolders(t, s); !slices.Equal(got, wantHolders) {
 					t.Errorf("%s queued the role holders of %v, want %v", name, got, wantHolders)
 				}
@@ -142,14 +134,12 @@ func TestAClaimATaskLaunchHoldsQueuesWhatEveryOtherClaimQueues(t *testing.T) {
 				sentRoleHolders(t, s)
 				sentLeftReleases(t, s)
 
-				wakes.visible, *told = nil, nil
-				if _, err := s.PutClaim(ctx, next); err != nil {
-					t.Fatalf("%s, written again: %v", name, err)
-				}
-				again, holdersAgain, workersAgain, leftAgain := sentStates(t, s), queuedRoleHolders(t, s), workers.sent(), queuedLeftReleases(t, s)
-				if len(again)+len(holdersAgain)+len(workersAgain)+len(leftAgain)+len(wakes.visible)+len(*told) != 0 {
-					t.Errorf("%s, written again, queued the state changes %+v, the role holders of %v, the worker events %q and the releases %+v, want nothing",
-						name, again, holdersAgain, workersAgain, leftAgain)
+				*told = nil
+				queues(t, s, wakes, name+", written again", func() error { return claimWritten(s.PutClaim(ctx, next)) }, taskClaimIssue)
+				holdersAgain, workersAgain, leftAgain := queuedRoleHolders(t, s), workers.sent(), queuedLeftReleases(t, s)
+				if len(holdersAgain)+len(workersAgain)+len(leftAgain)+len(*told) != 0 {
+					t.Errorf("%s, written again, queued the role holders of %v, the worker events %q and the releases %+v, want nothing",
+						name, holdersAgain, workersAgain, leftAgain)
 				}
 				last = next
 			}
@@ -175,30 +165,17 @@ func TestAClaimATaskLaunchHoldsQueuesWhatEveryOtherClaimQueues(t *testing.T) {
 	}
 }
 
-func shownStates(t *testing.T, s *Store) map[claim.Role]string {
-	t.Helper()
-	claims, err := s.IssueClaims(t.Context(), "legion", taskClaimIssue)
-	if err != nil {
-		t.Fatalf("read the claims of %s: %v", taskClaimIssue, err)
-	}
-	states := map[claim.Role]string{}
-	for _, c := range claims {
-		states[c.Role] = strconv.Quote(string(c.State))
-	}
-	return states
-}
-
-func TestTwoTaskClaimsOfOneIssueThatChangeTogetherAreBothStillShown(t *testing.T) {
+func TestTwoTaskClaimsOfOneIssueThatChangeTogetherEachQueueTheirEvents(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s := migratedStore(t)
 	s.PublishRoleHolders(nil)
 	workers := publishWorkers(s)
-	publishStates(t, s)
+	wakes := publishStates(t, s)
 	recordIssue(t, s, taskClaimIssue, stateProject)
 	openTree(t, s, taskClaimIssue)
 	both := []claim.Role{claim.RoleImplementer, claim.RoleTester}
-	claims, shown := map[claim.Role]supervise.Claim{}, map[claim.Role]string{}
+	claims := map[claim.Role]supervise.Claim{}
 	for _, role := range both {
 		claims[role] = stateClaim(t, taskClaimIssue, role, "")
 		launchTask(t, s, claims[role])
@@ -218,36 +195,25 @@ func TestTwoTaskClaimsOfOneIssueThatChangeTogetherAreBothStillShown(t *testing.T
 		{"the implementer's end", both[:1], func(c supervise.Claim) supervise.Claim { return ended(c, supervise.StateFailed) }, holders, "end %[1]s ses-%[1]s "},
 		{"the tester's end", both[1:], func(c supervise.Claim) supervise.Claim { return ended(c, supervise.StateFailed) }, holders, "end %[1]s ses-%[1]s "},
 	} {
-		wantStates, wantWorkers := []string{}, []string(nil)
-		written := make(chan error, len(step.roles))
+		var wantWorkers []string
 		for _, role := range step.roles {
-			next := step.next(claims[role])
-			wantStates = append(wantStates, claimMoved(role, claims[role].State, next.State))
+			claims[role] = step.next(claims[role])
 			if step.worker != "" {
 				wantWorkers = append(wantWorkers, fmt.Sprintf(step.worker, role))
 			}
-			go func() { written <- claimWritten(s.PutClaim(ctx, next)) }()
-			claims[role] = next
 		}
-		for range step.roles {
-			if err := <-written; err != nil {
-				t.Fatalf("%s: %v", step.name, err)
+		queues(t, s, wakes, step.name, func() error {
+			written := make(chan error, len(step.roles))
+			for _, role := range step.roles {
+				next := claims[role]
+				go func() { written <- claimWritten(s.PutClaim(ctx, next)) }()
 			}
-		}
-		states := []string{}
-		for _, change := range sentStates(t, s) {
-			states = append(states, moved(change.Changes)...)
-			for _, field := range change.Changes {
-				shown[field.Role] = string(field.New)
+			var failed error
+			for range step.roles {
+				failed = errors.Join(failed, <-written)
 			}
-		}
-		slices.Sort(states)
-		if !slices.Equal(states, wantStates) {
-			t.Errorf("%s queued the state changes %q, want %q", step.name, states, wantStates)
-		}
-		if read := shownStates(t, s); !maps.Equal(shown, read) || len(read) != len(both) {
-			t.Errorf("after %s a reader of the changes shows %v and a whole read %v, want both agents and the same states", step.name, shown, read)
-		}
+			return failed
+		}, taskClaimIssue)
 		if got := queuedRoleHolders(t, s); !slices.Equal(got, step.holders) {
 			t.Errorf("%s queued the role holders of %v, want %v", step.name, got, step.holders)
 		}

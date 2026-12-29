@@ -4,6 +4,10 @@ body: |-
   of state and end of an agent that a task launched, with the holder of its role and the session's
   launch and end, in the transaction that saves it, as it does for every other agent. It had
   reported none of them, so the board showed that agent only as of its last whole read.
+
+  Role state changes now follow the worker selected by a whole read, including changes of run,
+  claim visibility and linger expiry. Hidden agents no longer overwrite the displayed worker,
+  and removing the last visible worker clears its state and turn flag.
 time: 2026-12-29T06:25:00Z
 custom:
   Issue: INFRA-7332

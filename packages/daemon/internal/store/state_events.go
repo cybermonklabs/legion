@@ -45,9 +45,6 @@ func queueClaimState(ctx context.Context, tx pgx.Tx, state *statePublication, c 
 	if stored.unlisted {
 		changes = append(changes, stateevent.FieldChange{Field: stateevent.FieldPhase, Old: stateevent.Null, New: encodedString(string(stateevent.Unrecorded))})
 	}
-	if c.State != stored.state {
-		changes = append(changes, stateevent.FieldChange{Field: stateevent.FieldClaim, Role: c.Role, Old: claimStateValue(stored.state), New: claimStateValue(c.State)})
-	}
 	if len(changes) == 0 {
 		return false, nil
 	}
@@ -56,13 +53,6 @@ func queueClaimState(ctx context.Context, tx pgx.Tx, state *statePublication, c 
 		return false, fmt.Errorf("queue the state change of %s: %w", c.Issue, err)
 	}
 	return true, nil
-}
-
-func claimStateValue(state supervise.ClaimState) json.RawMessage {
-	if state == "" {
-		return stateevent.Null
-	}
-	return encodedString(string(state))
 }
 
 func encodedString(value string) json.RawMessage {

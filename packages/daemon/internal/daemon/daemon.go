@@ -361,7 +361,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
-		publishClaimStates(st, workflow, runID)
+		if err := publishClaimStates(boot, st, workflow, runID); err != nil {
+			abandonStart()
+			return err
+		}
 		st.PublishWorkerEvents(workflow.queueWorkerEvent)
 		plan.workerEvent = workflow.enqueueWorkerEvent
 		plan.workerEventsWith = workflow.writeWithWorkerEvents
