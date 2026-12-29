@@ -1069,10 +1069,12 @@ func (c sleepMovesClock) Sleep(ctx context.Context, d time.Duration) error {
 
 // The verify loop paces its reads of a backlog of read requests: 286 heads of one installation,
 // each overdue for a read, as a rollout of the listener's asks finds them, cost at most 300
-// requests to GitHub in any minute. The pace between requests (Reconciler.Pace, RequestPace in
-// production) moves a fake clock, which is the verify loop's own, so the minute is the pace's and
-// not the test's wall time. A count of fewer than two requests for each head fails, since it could
-// not show the pace.
+// requests to GitHub in any minute, and every request but the first comes at least the pace after
+// the one before, the first request of each read included. The pace between requests
+// (Reconciler.Pace, RequestPace in production) moves a fake clock, which is the verify loop's own,
+// so the minute is the pace's and not the test's wall time; the loop's passes are 5 seconds of that
+// clock apart. A count of fewer than two requests for each head fails, since it could not show the
+// pace.
 func TestABacklogOfReadRequestsIsReadAtTheRequestPace(t *testing.T) {
 	t.Parallel()
 	const backlog = 286
@@ -1118,6 +1120,11 @@ func TestABacklogOfReadRequestsIsReadAtTheRequestPace(t *testing.T) {
 		t.Fatalf("GitHub answered %d requests of the backlog's reads, want at least %d, two for each head: the test cannot judge the pace", len(times), 2*backlog)
 	}
 	slices.SortFunc(times, time.Time.Compare)
+	for i := 1; i < len(times); i++ {
+		if gap := times[i].Sub(times[i-1]); gap < RequestPace {
+			t.Fatalf("request %d of the backlog's reads came %s after the one before, want every request but the first to wait the pace, %s", i+1, gap, RequestPace)
+		}
+	}
 	busiest, from := 0, 0
 	for last := range times {
 		for times[last].Sub(times[from]) >= time.Minute {
