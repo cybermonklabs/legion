@@ -116,16 +116,14 @@ export function ProjectFinishedIssues({ page, setOffset }: FinishedIssuePage): R
       {page.total > page.limit || page.offset > 0 ? (
         <div className="flex flex-wrap justify-end gap-2">
           <StepButton
-            ariaDisabled={page.offset === 0}
             onClick={() => setOffset(Math.max(0, page.offset - page.limit))}
-            size="compact"
+            refused={page.offset === 0 ? "This is the first page." : undefined}
           >
             Previous page
           </StepButton>
           <StepButton
-            ariaDisabled={nextOffset >= page.total}
             onClick={() => setOffset(nextOffset)}
-            size="compact"
+            refused={nextOffset >= page.total ? "This is the last page." : undefined}
           >
             Next page
           </StepButton>
