@@ -393,8 +393,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "reopen-comment": SESSION_COMMAND,
   "request-approval": SESSION_COMMAND,
   resend: {
-    hostFile:
-      "writes a lock file and an answer file at the caller-named saved-request path",
+    hostFile: "writes a lock file and an answer file at the caller-named saved-request path",
     process: null,
     secret: null,
     signIn: null,

@@ -389,6 +389,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
       '"proxy"',
     )
     expect(dispatchToolRefusal(["login", "--device"])).toContain('"login"')
+    expect(dispatchToolRefusal(["resend", "/tmp/saved/key.json"])).toContain('"resend"')
     expect(dispatchToolRefusal(["logout"])).toContain('"logout"')
     expect(dispatchToolRefusal(["exec", "sh"])).toContain('"exec"')
     expect(dispatchToolRefusal(["constructor"])).toContain('"constructor"')
@@ -861,6 +862,21 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(await readChildRuns(runsFile)).toEqual([])
     expect(result.isError).toBe(true)
     expect(result.text).toContain('"login"')
+  })
+
+  test("refuses dispatch resend (host-file rule) and writes no lock or answer file", async () => {
+    const savedPath = join(workDir, "resend-refused.json")
+    const lockPath = `${savedPath}.lock`
+    const answerPath = join(workDir, "resend-refused.answer.json")
+
+    const result = await dispatchAnswer(server?.client, ["resend", savedPath])
+
+    expect(existsSync(lockPath)).toBe(false)
+    expect(existsSync(answerPath)).toBe(false)
+    expect(existsSync(savedPath)).toBe(false)
+    expect(await readChildRuns(runsFile)).toEqual([])
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain('"resend"')
   })
 
   test("refuses unknown subcommands by default and runs no child", async () => {

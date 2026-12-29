@@ -93,7 +93,10 @@ export function reportPathFields(
     /^\/api\/v2\/issues\/([A-Z][A-Z0-9]*-\d+)\/runs\/([A-Za-z0-9][A-Za-z0-9._-]*)\/reports?$/
   );
   if (match === null) return undefined;
-  return { issue: match[1]!, attempt: match[2]! };
+  const issue = match[1];
+  const attempt = match[2];
+  if (issue === undefined || attempt === undefined) return undefined;
+  return { issue, attempt };
 }
 
 export function reportReceiptPath(putPath: string): string {
