@@ -323,7 +323,10 @@ func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, s
 	if s.sightPassesUnread(route, step.path.PathValue("key"), caller.actor, caller.human, caller.viewer, true) {
 		return layerJudgement{marked: ctx}, nil
 	}
-	refusal, err := sightRowRefusal(ctx, q, route, step.path, caller.viewer)
+	refusal, err := sightRowRefusal(ctx, q, route, step.path, caller.actor, caller.viewer)
+	if errors.Is(refusal, errLaterPost) {
+		return layerJudgement{atCall: laterPostAtCall()}, err
+	}
 	return layerJudgement{marked: ctx, unreadable: refusal != nil}, err
 }
 

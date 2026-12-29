@@ -433,16 +433,12 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				next(w, r)
 				return
 			}
-			refusal, err := sightRowRefusal(r.Context(), s.deps.Store.Pool, route, r, viewer)
-			if refusal != nil && credentialProvesSession(caller) && slices.Contains(laterPostRoutes, name) {
-				s.refuseMissingMessage(w, r, s.deps.Store.Pool, refusal)
-				return
-			}
+			refusal, err := sightRowRefusal(r.Context(), s.deps.Store.Pool, route, r, caller, viewer)
 			if err == nil {
 				err = refusal
 			}
 			if err != nil {
-				s.writeHandlerError(w, r, err)
+				s.writeMissingMessage(w, r, err)
 				return
 			}
 			next(w, r)
@@ -466,13 +462,17 @@ func (s *server) sightPassesUnread(route apiRoute, key string, caller model.Acto
 		route.AccessAccountsReach && listsServiceAccount(caller, s.deps.AccessAccounts)
 }
 
-func sightRowRefusal(ctx context.Context, q queryer, route apiRoute, path pathValues, viewer model.Viewer) (refusal, err error) {
+func sightRowRefusal(ctx context.Context, q queryer, route apiRoute, path pathValues, caller model.Actor, viewer model.Viewer) (refusal, err error) {
 	found, sees, err := readSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, path, viewer)
 	if err != nil || found && sees {
 		return nil, err
 	}
 	code, message := sightNotFound(route.ProjectOf, route.IDs)
-	return errorf(code, "%s", message), nil
+	refusal = errorf(code, "%s", message)
+	if credentialProvesSession(caller) && slices.Contains(laterPostRoutes, route.Method+" "+route.Pattern) {
+		return missingMessageRefusal(ctx, q, path.PathValue("id"), refusal)
+	}
+	return refusal, nil
 }
 
 func (s *server) holdOpenViewer(message string, next http.HandlerFunc) http.HandlerFunc {

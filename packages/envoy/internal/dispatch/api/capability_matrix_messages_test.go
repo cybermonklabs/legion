@@ -48,6 +48,7 @@ const (
 	matrixStatedDirectMessage
 	matrixTargetedIssueMessage
 	matrixSessionConversationMessage
+	matrixLaterBuildsPost
 )
 
 func matrixMessageID(number int) string {
@@ -186,6 +187,13 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 			}
 		}
 	}
+	if err := fill.exec("the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`); err != nil {
+		return err
+	}
+	if err := fill.exec("a later build's post", `insert into comments (id, author, body) values ($1::uuid, '{"kind":"user","id":"alice"}', 'A post of a later build.')`,
+		matrixMessageID(matrixLaterBuildsPost)); err != nil {
+		return err
+	}
 	requireTaken(t, "delete the person's message", fill.asPerson(t, http.MethodDelete, "/api/v1/messages/"+matrixMessageID(matrixWithdrawnMessage), nil), http.StatusOK)
 	withdrawn := httptest.NewRecorder()
 	fill.handler.ServeHTTP(withdrawn, brokerRequest(t, http.MethodDelete, "/api/v1/messages/"+matrixMessageID(matrixSessionWithdrawnMessage),
@@ -284,6 +292,33 @@ var (
 	matrixEditBody = map[string]any{"body": "An edit the matrix makes."}
 )
 
+var matrixLaterPostAtCall = matrixWant{verdict: "at-call", reason: "RULE_AT_CALL", code: "RECOVERY_UNREADABLE",
+	status: http.StatusServiceUnavailable, callCode: "RECOVERY_UNREADABLE"}
+
+var matrixLaterPostReply = capabilityMatrixCase{tool: "dispatch_message", state: "delivery-reply-to-a-later-builds-post",
+	targets: map[string]string{"in_reply_to": matrixMessageID(matrixLaterBuildsPost)}, withheld: matrixPostBody,
+	added: map[string]any{"attempt": 1},
+	want: matrixMessagesWant(matrixIssuesGate, matrixLaterPostAtCall, map[string]matrixWant{
+		"browser": wantDenied("REPLY_FORBIDDEN"), "writing-personal": wantTargetHidden(),
+		"shared-agent": wantTargetHidden(), "service-token": wantTargetHidden(),
+	}),
+	delegated:  &matrixLaterPostAtCall,
+	restricted: &matrixLaterPostAtCall,
+}
+
+func TestAReplyToALaterBuildsPostIsDecidedAtTheCallWhileNoProjectIsPrivate(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "messages")
+	t.Parallel()
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["messages"], "browser")
+	leaveNoPrivateProject(t, rig.capabilityRig)
+	reply := matrixLaterPostReply
+	reply.want = matrixMessagesWant(matrixIssuesGate, matrixLaterPostAtCall, map[string]matrixWant{"browser": wantDenied("REPLY_FORBIDDEN")})
+	reply.delegated = new(wantDenied("DELEGATION_ONLY_TOKEN"))
+	for _, class := range rig.classes {
+		capabilityMatrixRig{capabilityRig: rig.capabilityRig, class: class}.run(t, reply)
+	}
+}
+
 var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_message", state: "post", traced: true,
 		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, withheld: matrixPostBody,
@@ -343,6 +378,7 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		targets: map[string]string{"in_reply_to": capabilityMissingID}, withheld: matrixPostBody,
 		want:      matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantDenied("REPLY_FORBIDDEN")}),
 		delegated: new(wantTargetNotReadable())},
+	matrixLaterPostReply,
 	{tool: "dispatch_message", state: "persons-reply-in-a-targeted-thread",
 		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, policy: map[string]any{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixIssuesGate, wantAllowed(), nil)},

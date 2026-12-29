@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -93,11 +94,25 @@ func (s *server) judgeMessageCreate(ctx context.Context, q queryer, caller ruleC
 	return nil, nil
 }
 
+func laterPostAtCall() *ruleAtCall {
+	return ruleAtCallOf(apicode.RecoveryUnreadable, "this server does not read the message: only the call says whether a server that reads it answers")
+}
+
 func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
+	input := step.decoded.body.(messageReplyInput)
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
+		if _, unnamed := sessionActorOf(caller.actor, input.Actor); caller.human || unnamed != nil || !errors.Is(err, errStepTargetUnreadable) {
+			return nil, err
+		}
+		refusal, err := missingMessageRefusal(ctx, q, step.path.PathValue("id"), err)
+		if errors.Is(refusal, errLaterPost) {
+			return laterPostAtCall(), nil
+		}
+		if err == nil {
+			err = refusal
+		}
 		return nil, err
 	}
-	input := step.decoded.body.(messageReplyInput)
 	writer, err := issueWriterOf(caller, input.Actor)
 	if err != nil {
 		return nil, err

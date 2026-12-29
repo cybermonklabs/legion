@@ -91,22 +91,33 @@ var laterPostRoutes = []string{
 	http.MethodPut + " /api/v2/messages/{id}/deliveries/{attempt}/state",
 }
 
-func (s *server) refuseMissingMessage(w http.ResponseWriter, r *http.Request, q queryer, missing error) {
-	later, err := namesLaterPost(r.Context(), q, r.PathValue("id"))
-	switch {
-	case err != nil:
-		s.writeHandlerError(w, r, err)
-	case later:
-		s.sendOnToTheLaterBuild(w, r)
-	default:
-		s.writeHandlerError(w, r, missing)
+var errLaterPost = errorf(apicode.RecoveryUnreadable,
+	"this server does not read this post: send the request again, and a server that reads it can answer")
+
+func missingMessageRefusal(ctx context.Context, q queryer, id string, missing error) (refusal, err error) {
+	later, err := namesLaterPost(ctx, q, id)
+	if err != nil {
+		return nil, err
 	}
+	if later {
+		return errLaterPost, nil
+	}
+	return missing, nil
 }
 
-func (s *server) sendOnToTheLaterBuild(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Connection", "close")
-	s.writeHandlerError(w, r, errorf(apicode.RecoveryUnreadable,
-		"this server does not read this post: send the request again, and a server that reads it can answer"))
+func (s *server) refuseMissingMessage(w http.ResponseWriter, r *http.Request, q queryer, missing error) {
+	refusal, err := missingMessageRefusal(r.Context(), q, r.PathValue("id"), missing)
+	if err == nil {
+		err = refusal
+	}
+	s.writeMissingMessage(w, r, err)
+}
+
+func (s *server) writeMissingMessage(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errLaterPost) {
+		w.Header().Set("Connection", "close")
+	}
+	s.writeHandlerError(w, r, err)
 }
 
 func namesLaterPost(ctx context.Context, q queryer, requested string) (bool, error) {
