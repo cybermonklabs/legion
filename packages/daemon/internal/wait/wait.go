@@ -3,6 +3,7 @@ package wait
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 )
@@ -87,6 +88,11 @@ func OnlyWaits(err error, also ...error) bool {
 	case interface{ Unwrap() error }:
 		return OnlyWaits(e.Unwrap(), also...)
 	default:
+		// == panics on two errors of one type that is not comparable, such as a slice.
+		// An error of such a type matches no name, as errors.Is matches no such target.
+		if !reflect.TypeOf(err).Comparable() {
+			return false
+		}
 		return err == ErrWaiting || slices.Contains(also, err)
 	}
 }

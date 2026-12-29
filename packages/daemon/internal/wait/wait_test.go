@@ -161,3 +161,20 @@ func TestOnlyWaitsIsEveryErrorInTheChainAWait(t *testing.T) {
 		t.Errorf("OnlyWaits(a wait joined to a named error that holds a failure) = true, want false: the failure is no wait")
 	}
 }
+
+// errorList is an error of a type that cannot be compared, as errors.Join's own is.
+type errorList []error
+
+func (l errorList) Error() string { return errors.Join([]error(l)...).Error() }
+
+func TestOnlyWaitsAnErrorNoTypeCanCompare(t *testing.T) {
+	t.Parallel()
+	uncomparable := errorList{errors.New("the store did not answer")}
+	if OnlyWaits(uncomparable, uncomparable) {
+		t.Errorf("OnlyWaits(an error of a type that cannot be compared) = true, want false")
+	}
+	plain := New("the launch waits for what its spec reads to catch up")
+	if !OnlyWaits(errors.Join(plain), uncomparable) {
+		t.Errorf("OnlyWaits(a wait, named beside an error that cannot be compared) = false, want true")
+	}
+}
