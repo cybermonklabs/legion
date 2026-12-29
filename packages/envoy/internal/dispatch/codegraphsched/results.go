@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -72,6 +73,25 @@ func updateFallback(kind JobKind, outcome string) bool {
 	return kind == KindUpdate && (outcome == "invariant" || outcome == "parent-missing")
 }
 
+func (s *Scheduler) recordVerifiedFallback(ctx context.Context, request JobRequest, result *Result, outcome string, ownsLease func() error) (bool, error) {
+	if err := ownsLease(); err != nil {
+		return false, err
+	}
+	var recorded bool
+	err := duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
+		if err := lockTenant(ctx, tx, request.Test); err != nil {
+			return err
+		}
+		updated, err := tx.Exec(ctx, `update codegraph_attempts a set outcome = $2, result = $3
+			from codegraph_runs r where a.run_id = r.run_id and r.test = $4 and r.state = 'open'
+			  and a.job_name = $1 and a.finished_at is null and a.request->>'JobUID' = $5`,
+			request.Name, outcome, result, request.Test, request.JobUID)
+		recorded = updated.RowsAffected() == 1
+		return err
+	})
+	return recorded, err
+}
+
 func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, result *Result, outcome string, now time.Time, generation int64, ownsLease func() error) error {
 	request := attempt.request
 	if outcome == "" {
@@ -80,12 +100,13 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 	var state [2]BucketState
 	var readErr error
 	var fallbackReadErr error
+	var sequenceFloor int64
 	if updateFallback(request.Kind, outcome) {
-		state, readErr = s.ports.ReadState(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine})
-		if missing := missingIndexRegions(state); len(missing) > 0 {
-			fallbackReadErr = fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", request.ChainID, missing)
-		} else if !state[0].Readable && !state[1].Readable {
-			fallbackReadErr = fmt.Errorf("chain %s: UNKNOWN: neither regional index is readable", request.ChainID)
+		indexes, err := s.ports.ReadState(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine})
+		sequenceFloor = regionalSequenceFloor(indexes)
+		fallbackReadErr = indexInventoryError(request.ChainID, indexes, err)
+		if missing := missingIndexRegions(indexes); len(missing) > 0 {
+			fallbackReadErr = errors.Join(fallbackReadErr, fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", request.ChainID, missing))
 		}
 	}
 	if result != nil && (request.Kind == KindWithdraw || request.Kind == KindBucketGC) {
@@ -123,6 +144,17 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		if err := lockTenant(ctx, tx, request.Test); err != nil {
 			return err
 		}
+		var chain chainState
+		if buildKind(request.Kind) {
+			var err error
+			chain, err = readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, request.Test, request.ChainID))
+			if err != nil {
+				return err
+			}
+		}
+		if fallbackReadErr != nil && chain.accepts(request) {
+			return fallbackReadErr
+		}
 		updated, err := tx.Exec(ctx, `
 			update codegraph_attempts set finished_at = $2, outcome = $3, result = $4
 			where job_name = $1 and finished_at is null`, request.Name, now, outcome, result)
@@ -133,14 +165,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		if !buildKind(request.Kind) {
 			return finishAuxiliary(ctx, tx, attempt, outcome, state, now)
 		}
-		chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, request.Test, request.ChainID))
-		if err != nil {
-			return err
-		}
-		if fallbackReadErr != nil && chain.accepts(request) {
-			return fallbackReadErr
-		}
-		failure, err := finishBuild(ctx, tx, chain, attempt, outcome, now)
+		failure, err := finishBuild(ctx, tx, chain, attempt, outcome, now, sequenceFloor)
 		if failure {
 			failed = &chain.Chain
 		}
@@ -157,7 +182,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 	return errors.Join(err, readErr)
 }
 
-func finishBuild(ctx context.Context, tx pgx.Tx, chain chainState, attempt attemptRow, outcome string, now time.Time) (bool, error) {
+func finishBuild(ctx context.Context, tx pgx.Tx, chain chainState, attempt attemptRow, outcome string, now time.Time, sequenceFloor int64) (bool, error) {
 	request := attempt.request
 	if !chain.accepts(request) || outcome == "disabled" {
 		return false, endRun(ctx, tx, attempt.runID, "superseded", outcome, now)
@@ -176,16 +201,20 @@ func finishBuild(ctx context.Context, tx pgx.Tx, chain chainState, attempt attem
 		return false, endRun(ctx, tx, attempt.runID, "done", outcome, now)
 	}
 	if updateFallback(request.Kind, outcome) {
+		sequence, err := nextRunSequence(chain.lastSequence, sequenceFloor)
+		if err != nil {
+			return false, err
+		}
 		if err := endRun(ctx, tx, attempt.runID, "fallback", outcome, now); err != nil {
 			return false, err
 		}
 		fallback := chain.request(KindFull)
 		fallback.Target, fallback.Predecessor = request.Target, request.Predecessor
-		fallback.RunSequence = chain.lastSequence + 1
+		fallback.RunSequence = sequence
 		if _, err := insertRun(ctx, tx, fallback, buildKey(request.ChainID), now); err != nil {
 			return false, err
 		}
-		_, err := tx.Exec(ctx, `update codegraph_chains set last_run_sequence = $3 where test = $1 and chain_id = $2`, request.Test, request.ChainID, fallback.RunSequence)
+		_, err = tx.Exec(ctx, `update codegraph_chains set last_run_sequence = $3 where test = $1 and chain_id = $2`, request.Test, request.ChainID, fallback.RunSequence)
 		return false, err
 	}
 	if outcome == "refused" || request.Attempt > len(retryWait) {
@@ -210,6 +239,17 @@ func deferRun(ctx context.Context, tx pgx.Tx, attempt attemptRow, outcome string
 
 func finishAuxiliary(ctx context.Context, tx pgx.Tx, attempt attemptRow, outcome string, state [2]BucketState, now time.Time) error {
 	request := attempt.request
+	if request.Kind == KindInitializeIndex {
+		chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, request.Test, request.ChainID))
+		if err != nil {
+			return err
+		}
+		if chain.Source.RepositoryID != request.Source.RepositoryID || chain.Source.Repo != request.Source.Repo ||
+			chain.Engine.Hash != request.Engine.Hash || chain.Engine.Release != request.Engine.Release ||
+			!maps.Equal(chain.Engine.Settings, request.Engine.Settings) {
+			return endRun(ctx, tx, attempt.runID, "superseded", "index storage identity changed", now)
+		}
+	}
 	if outcome != "ok" {
 		switch request.Kind {
 		case KindFetchProbe:
@@ -239,6 +279,10 @@ func finishAuxiliary(ctx context.Context, tx pgx.Tx, attempt attemptRow, outcome
 		return err
 	}
 	switch request.Kind {
+	case KindInitializeIndex:
+		_, err := tx.Exec(ctx, `update codegraph_chains set indexes_initialized_at = coalesce(indexes_initialized_at, $3)
+			where test = $1 and chain_id = $2`, request.Test, request.ChainID, now)
+		return err
 	case KindRetire:
 		_, err := tx.Exec(ctx, `update codegraph_chains set retired_at = $3, next_gc_at = $4 where test = $1 and chain_id = $2`, request.Test, request.ChainID, now, now.Add(gcInterval))
 		return err

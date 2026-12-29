@@ -2,6 +2,7 @@ package codegraphsched
 
 import (
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -159,6 +160,19 @@ func TestUpdateFallbackPreservesTargetAndPredecessor(t *testing.T) {
 				t.Fatalf("fallback advanced with a missing Central index: job=%s error=%v", got.Name, err)
 			}
 			f.ports.indexMissing[1] = false
+			f.ports.blind[1] = true
+			f.ports.indexReadErrors[1] = errors.New("Central index read denied")
+			err = f.scheduler().Tick(f.ctx)
+			var sequence int64
+			requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains`).Scan(&sequence))
+			if got := f.latest(); got.Name != update.Name || sequence != update.RunSequence || f.runState(update.Name) != "open" {
+				t.Fatalf("fallback allocated with Central unreadable: sequence=%d latest=%s error=%v", sequence, got.Name, err)
+			}
+			if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "us-central1") {
+				t.Fatalf("unreadable Central index did not block fallback with UNKNOWN: %v", err)
+			}
+			f.ports.blind[1] = false
+			f.ports.indexReadErrors[1] = nil
 			f.tick()
 			full := f.latest()
 			if full.Kind != KindFull || full.Target != commitB || full.Predecessor != update.Predecessor || full.RunSequence != 3 || full.Attempt != 1 {
@@ -168,6 +182,72 @@ func TestUpdateFallbackPreservesTargetAndPredecessor(t *testing.T) {
 			f.tick()
 			if got := f.latest(); got.Kind != KindUpdate || got.Target != commitC || got.RunSequence != 4 || got.Predecessor == update.Predecessor {
 				t.Fatalf("push did not continue from the full fallback: %+v", got)
+			}
+		})
+	}
+}
+
+func TestUpdateFallbackRetainsVerifiedTargetAndUsesRegionalSequenceFloor(t *testing.T) {
+	for _, name := range []string{"expired-job", "regional-floor"} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.add(false, engineA)
+			f.tick()
+			f.ports.publish(t, f.latest())
+			f.tick()
+			f.push(commitB)
+			f.tick()
+			update := f.latest()
+			f.push(commitC)
+			f.ports.finish(t, update, &Result{Outcome: "parent-missing"})
+			wantSequence := int64(3)
+			if name == "expired-job" {
+				f.ports.blind[1] = true
+				err := f.scheduler().Tick(f.ctx)
+				if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || f.runState(update.Name) != "open" {
+					t.Fatalf("fallback did not remain pending while Central was unreadable: %v", err)
+				}
+				delete(f.ports.jobs, update.Name)
+				delete(f.ports.results, update.Name)
+				f.now = f.now.Add(25 * time.Hour)
+				f.restart()
+				f.ports.blind[1] = false
+			} else {
+				f.ports.retired[1] = []Entry{{Generation: "central-retired", Commit: commitA, RunSequence: 7}}
+				wantSequence = 8
+			}
+			f.tick()
+			got := f.latest()
+			if got.Kind != KindFull || got.Target != commitB || got.Predecessor != update.Predecessor || got.RunSequence != wantSequence {
+				t.Fatalf("fallback did not keep target, predecessor and regional floor: kind=%s target=%s sequence=%d want=%d", got.Kind, got.Target, got.RunSequence, wantSequence)
+			}
+		})
+	}
+}
+
+func TestSequenceAllocationRefusesExhaustedRegionalFloor(t *testing.T) {
+	for _, name := range []string{"ordinary", "fallback"} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.add(false, engineA)
+			f.tick()
+			f.ports.publish(t, f.latest())
+			f.tick()
+			f.push(commitB)
+			wantSequence := int64(1)
+			if name == "fallback" {
+				f.tick()
+				f.ports.finish(t, f.latest(), &Result{Outcome: "parent-missing"})
+				wantSequence = 2
+			}
+			f.ports.retired[1] = []Entry{{Generation: "central-retired", Commit: commitA, RunSequence: math.MaxInt64}}
+			before := len(f.ports.builds())
+			err := f.scheduler().Tick(f.ctx)
+			var sequence int64
+			requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains`).Scan(&sequence))
+			if sequence != wantSequence || len(f.ports.builds()) != before || err == nil ||
+				!strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "sequence exhausted") {
+				t.Fatalf("unrepresentable next sequence was not refused: sequence=%d want=%d error=%v", sequence, wantSequence, err)
 			}
 		})
 	}

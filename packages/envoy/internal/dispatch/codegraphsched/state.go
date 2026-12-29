@@ -96,11 +96,12 @@ func insertRun(ctx context.Context, tx pgx.Tx, request JobRequest, key string, n
 }
 
 type attemptRow struct {
-	runID         string
-	request       JobRequest
-	created       time.Time
-	jobCreated    *time.Time
-	createStarted *time.Time
+	runID            string
+	request          JobRequest
+	created          time.Time
+	jobCreated       *time.Time
+	createStarted    *time.Time
+	verifiedFallback *Result
 }
 
 func insertAttempt(ctx context.Context, tx pgx.Tx, run runRow, number int, bucket string, now time.Time) (attemptRow, error) {
@@ -151,7 +152,8 @@ func sourceFault(ctx context.Context, tx pgx.Tx, repositoryID int64) (Fault, err
 
 func (s *Scheduler) openAttempts(ctx context.Context) ([]attemptRow, error) {
 	rows, err := s.db.Query(ctx, `
-		select a.run_id::text, a.request, a.created_at, a.job_created_at, a.job_create_started_at
+		select a.run_id::text, a.request, a.created_at, a.job_created_at, a.job_create_started_at,
+		       case when r.kind = 'update' and a.outcome in ('parent-missing', 'invariant') then a.result end
 		from codegraph_attempts a join codegraph_runs r using (run_id)
 		where a.finished_at is null and r.state = 'open' and (not $1 or r.test) order by a.created_at, a.job_name`, s.testOnly)
 	if err != nil {
@@ -159,7 +161,7 @@ func (s *Scheduler) openAttempts(ctx context.Context) ([]attemptRow, error) {
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (attemptRow, error) {
 		var a attemptRow
-		err := row.Scan(&a.runID, &a.request, &a.created, &a.jobCreated, &a.createStarted)
+		err := row.Scan(&a.runID, &a.request, &a.created, &a.jobCreated, &a.createStarted, &a.verifiedFallback)
 		return a, err
 	})
 }

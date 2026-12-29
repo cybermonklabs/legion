@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -199,16 +200,47 @@ func missingIndexRegions(state [2]BucketState) []string {
 	return missing
 }
 
+func indexInventoryError(chainID string, state [2]BucketState, readErr error) error {
+	for i, region := range indexRegions {
+		if !state[i].Readable {
+			readErr = errors.Join(readErr, fmt.Errorf("%s: index unreadable", region))
+		}
+	}
+	if readErr == nil {
+		return nil
+	}
+	return fmt.Errorf("chain %s: UNKNOWN: regional index inventory incomplete: %w", chainID, readErr)
+}
+
+func regionalSequenceFloor(state [2]BucketState) int64 {
+	var floor int64
+	for _, bucket := range state {
+		floor = max(floor, bucket.HighestRunSequence)
+		if bucket.Newest != nil {
+			floor = max(floor, bucket.Newest.RunSequence)
+		}
+	}
+	return floor
+}
+
+func nextRunSequence(lastSequence, sequenceFloor int64) (int64, error) {
+	current := max(lastSequence, sequenceFloor)
+	if current == math.MaxInt64 {
+		return 0, errors.New("UNKNOWN: CodeGraph run sequence exhausted")
+	}
+	return current + 1, nil
+}
+
 func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState, state [2]BucketState, readErr error, now time.Time) ([2]BucketState, bool, error) {
+	if err := indexInventoryError(snapshot.ID, state, readErr); err != nil {
+		return state, false, err
+	}
 	missing := missingIndexRegions(state)
 	if len(missing) > 0 && (snapshot.indexesInitializedAt != nil || snapshot.lastSequence > 0) {
 		return state, false, fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", snapshot.ID, missing)
 	}
 	if snapshot.indexesInitializedAt != nil && snapshot.lastSequence > 0 {
 		return state, true, nil
-	}
-	if readErr != nil || !state[0].Readable || !state[1].Readable {
-		return state, false, fmt.Errorf("initialize chain %s: UNKNOWN: regional index inventory incomplete", snapshot.ID)
 	}
 	receipts, err := s.ports.ReadSeedReceipts(ctx, snapshot.Chain)
 	if err != nil {
@@ -285,9 +317,6 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 			continue
 		}
 		state, readErr := s.ports.ReadState(ctx, snapshot.Chain)
-		if readErr != nil {
-			errs = append(errs, fmt.Errorf("read regional indexes for chain %s: %w", snapshot.ID, readErr))
-		}
 		state, initialized, err := s.prepareChainIndexes(ctx, snapshot, state, readErr, now)
 		if err != nil {
 			errs = append(errs, err)
@@ -295,22 +324,11 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 		if !initialized {
 			continue
 		}
-		if !state[0].Readable && !state[1].Readable {
-			continue
-		}
 		kind, predecessor := KindFull, ""
 		if entry := bestPredecessor(state); entry != nil {
 			kind, predecessor = KindUpdate, entry.Generation
 		}
-		var sequenceFloor int64
-		for _, bucket := range state {
-			if bucket.Readable {
-				sequenceFloor = max(sequenceFloor, bucket.HighestRunSequence)
-				if bucket.Newest != nil {
-					sequenceFloor = max(sequenceFloor, bucket.Newest.RunSequence)
-				}
-			}
-		}
+		sequenceFloor := regionalSequenceFloor(state)
 		err = duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
 			if err := lockTenant(ctx, tx, snapshot.Source.Test); err != nil {
 				return err
@@ -326,6 +344,10 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 			if held, err := jobHeld(ctx, tx, chain.Source.Test, chain.ID, kind, s.now()); err != nil || held {
 				return err
 			}
+			sequence, err := nextRunSequence(chain.lastSequence, sequenceFloor)
+			if err != nil {
+				return err
+			}
 			_, err = tx.Exec(ctx, `
 				update codegraph_runs set state = 'superseded', outcome = 'new push', finished_at = $3
 				where test = $1 and work_key = $2 and state = 'open'`, chain.Source.Test, buildKey(chain.ID), now)
@@ -334,7 +356,7 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 			}
 			request := chain.request(kind)
 			request.Target, request.Predecessor = head, predecessor
-			request.RunSequence = max(chain.lastSequence, sequenceFloor) + 1
+			request.RunSequence = sequence
 			if request.Test {
 				fault, err := sourceFault(ctx, tx, request.Source.RepositoryID)
 				if err != nil {
@@ -373,6 +395,9 @@ func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, listed bo
 	}
 	if attempt.request.HasUnboundSourceBundle() {
 		return s.settleBundleFailure(ctx, attempt, ErrSourceBundleInvalid, now, ownsLease)
+	}
+	if attempt.verifiedFallback != nil {
+		return s.settle(ctx, attempt, attempt.verifiedFallback, "", now, ownsLease)
 	}
 	job, observeErr := s.ports.AdoptJob(ctx, attempt.request, ownsLease)
 	var mismatch *JobSpecMismatch
@@ -429,7 +454,14 @@ func (s *Scheduler) settleReceipt(ctx context.Context, attempt attemptRow, now t
 		return err
 	}
 	if result != nil {
-		return s.settle(ctx, attempt, result, "", now, ownsLease)
+		outcome := attemptOutcome(attempt.request, result)
+		if updateFallback(attempt.request.Kind, outcome) {
+			recorded, err := s.recordVerifiedFallback(ctx, attempt.request, result, outcome, ownsLease)
+			if err != nil || !recorded {
+				return err
+			}
+		}
+		return s.settle(ctx, attempt, result, outcome, now, ownsLease)
 	}
 	return s.settle(ctx, attempt, nil, "no result", now, ownsLease)
 }

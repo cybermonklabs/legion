@@ -806,6 +806,39 @@ func TestSourceBundleCannotCloseAfterTheCheckedOwnerDies(t *testing.T) {
 	}
 }
 
+func TestVerifiedFallbackSurvivesBundleInspectionError(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.tick()
+	f.ports.publish(t, f.latest())
+	f.tick()
+	bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject)}
+	scheduler := f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(scheduler.StopBundleStage)
+	f.push(commitB)
+	f.tick()
+	awaitSourceBundleSignal(t, scheduler.BundleStageDone())
+	f.tick()
+	job := f.latest()
+	if job.Kind != KindUpdate || job.Bundle == nil {
+		t.Fatalf("want a bundled update, got %+v", job)
+	}
+	bundles.inspectErr = errors.New("source bundle inventory unavailable")
+	bundles.inspectErrFor = job.Name
+	f.ports.finish(t, job, &Result{Outcome: "parent-missing"})
+	if err := scheduler.Tick(f.ctx); !errors.Is(err, bundles.inspectErr) {
+		t.Fatalf("update did not encounter the inspection outage: %v", err)
+	}
+	var outcome string
+	var stored *Result
+	var finished *time.Time
+	requireOK(t, f.db.QueryRow(f.ctx, `select outcome, result, finished_at from codegraph_attempts
+		where job_name = $1`, job.Name).Scan(&outcome, &stored, &finished))
+	if outcome != "parent-missing" || stored == nil || stored.Outcome != outcome || finished != nil || len(f.ports.builds()) != 2 {
+		t.Fatalf("bundle outage lost the verified fallback: outcome=%q stored=%v finished=%v builds=%d", outcome, stored, finished, len(f.ports.builds()))
+	}
+}
+
 func TestSourceBundleInvalidObjectClosesOnlyUnderItsLease(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

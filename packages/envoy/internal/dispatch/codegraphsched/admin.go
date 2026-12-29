@@ -121,12 +121,14 @@ func (a *Admin) AddSource(ctx context.Context, source Source) error {
 		return fmt.Errorf("%w: expected a literal branch name", ErrInvalid)
 	}
 	return a.write(ctx, source.Test, func(tx pgx.Tx) error {
-		var conflict bool
+		var conflict, renamed bool
 		if err := tx.QueryRow(ctx, `select exists (
 			select 1 from codegraph_sources where test = $1
 			and ((enabled and repo = $2 and repository_id <> $3)
 			     or (repository_id = $3 and authorization_only <> $4))
-		)`, source.Test, repo, source.RepositoryID, source.AuthorizationOnly).Scan(&conflict); err != nil {
+			), exists (
+			select 1 from codegraph_sources where test = $1 and repository_id = $3 and repo <> $2
+			)`, source.Test, repo, source.RepositoryID, source.AuthorizationOnly).Scan(&conflict, &renamed); err != nil {
 			return err
 		}
 		if conflict {
@@ -146,7 +148,15 @@ func (a *Admin) AddSource(ctx context.Context, source Source) error {
 		if err != nil || changed.RowsAffected() == 0 || source.AuthorizationOnly {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `update codegraph_chains set due_version = due_version + 1 where test = $1 and repository_id = $2`, source.Test, source.RepositoryID); err != nil {
+		if _, err := tx.Exec(ctx, `update codegraph_chains c
+			set due_version = c.due_version + 1,
+			    indexes_initialized_at = case when $3 then (
+				select min(a.finished_at)
+				from codegraph_runs r join codegraph_attempts a using (run_id)
+				where r.test = c.test and r.chain_id = c.chain_id and r.kind = 'initialize-index'
+				  and r.request->'Source'->>'repo' = $4 and a.outcome = 'ok'
+			    ) else c.indexes_initialized_at end
+			where c.test = $1 and c.repository_id = $2`, source.Test, source.RepositoryID, renamed, repo); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `

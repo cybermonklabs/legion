@@ -48,6 +48,7 @@ type fakePorts struct {
 	created           []JobRequest
 	blockingResult    bool
 	blind             [2]bool
+	indexReadErrors   [2]error
 	indexMissing      [2]bool
 	failWrites        [2]bool
 	stop              string
@@ -92,10 +93,12 @@ func (f *fakePorts) ReadSeedReceipts(context.Context, Chain) (SeedReceipts, erro
 
 func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, error) {
 	var state [2]BucketState
+	var errs []error
 	entries := f.indexes[chain.ID]
 	marks := f.withdrawn[chain.ID]
 	for i := range state {
 		if f.blind[i] {
+			errs = append(errs, f.indexReadErrors[i])
 			continue
 		}
 		state[i].Readable = true
@@ -124,7 +127,7 @@ func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, e
 			}
 		}
 	}
-	return state, nil
+	return state, errors.Join(errs...)
 }
 
 func (f *fakePorts) ListJobs(context.Context) (map[string]struct{}, error) {
@@ -842,7 +845,19 @@ func TestC_R4ChainsPushRepairAndRegionalFailure(t *testing.T) {
 	f.ports.blind[1] = true
 	f.ports.failWrites[0] = false
 	f.push(commitF)
+	before := len(f.ports.builds())
+	err := f.scheduler().Tick(f.ctx)
+	var sequence int64
+	requireOK(t, f.db.QueryRow(f.ctx, `select max(last_run_sequence) from codegraph_chains`).Scan(&sequence))
+	if sequence != 5 || len(f.ports.builds()) != before {
+		t.Fatalf("established chains allocated with Central unreadable: sequence=%d newJobs=%d", sequence, len(f.ports.builds())-before)
+	}
+	if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "us-central1") {
+		t.Fatalf("unreadable Central index did not report UNKNOWN: %v", err)
+	}
+	f.ports.blind[1] = false
 	f.tick()
+	f.ports.blind[1] = true
 	for _, job := range f.latestPair(commitF, 6) {
 		if job.Predecessor == "" {
 			t.Fatal("scheduler lost the usable west predecessor")
@@ -1191,6 +1206,103 @@ func TestNewChainInitializesIndexesBeforeAllocating(t *testing.T) {
 	requireOK(t, f.db.QueryRow(f.ctx, `select coalesce(to_jsonb(c)->>'indexes_initialized_at', '') from codegraph_chains c where test`).Scan(&initialized))
 	if initialized == "" {
 		t.Fatal("first allocation left no durable index initialization fact")
+	}
+}
+
+func TestInitializerSettlementPreventsReinitializationBeforeFirstAllocation(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.ports.indexMissing[1] = true
+	f.tick()
+	initializers := jobsOf(f.ports, KindInitializeIndex, engineA)
+	if len(initializers) != 1 {
+		t.Fatalf("want one initializer, got %+v", initializers)
+	}
+	f.ports.indexMissing[1] = false
+	f.ports.finish(t, initializers[0], regionalSuccess())
+	f.ports.onHead = func() { f.ports.indexMissing[1] = true }
+	err := f.scheduler().Tick(f.ctx)
+	if got := f.runState(initializers[0].Name); got != "done" {
+		t.Fatalf("verified initializer did not settle: state=%s", got)
+	}
+	var sequence int64
+	var initialized *time.Time
+	requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence, indexes_initialized_at
+		from codegraph_chains where test`).Scan(&sequence, &initialized))
+	if got := len(jobsOf(f.ports, KindInitializeIndex, engineA)); initialized == nil || sequence != 0 || got != 1 || len(f.ports.builds()) != 0 {
+		t.Fatalf("successful settlement left chain eligible for reinitialization: initialized=%v sequence=%d initializerJobs=%d", initialized, sequence, got)
+	}
+	if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "us-central1") {
+		t.Fatalf("index loss after initializer settlement did not report UNKNOWN: %v", err)
+	}
+	f.ports.indexMissing[1] = false
+	f.restart()
+	f.now = f.now.Add(time.Minute)
+	f.tick()
+	if got := f.latest(); got.Kind != KindFull || got.RunSequence != 1 {
+		t.Fatalf("restoration did not release the first allocation: %+v", got)
+	}
+	var recorded time.Time
+	requireOK(t, f.db.QueryRow(f.ctx, `select indexes_initialized_at from codegraph_chains where test`).Scan(&recorded))
+	if !recorded.Equal(*initialized) {
+		t.Fatalf("first allocation replaced the settlement time %v with %v", initialized, recorded)
+	}
+}
+
+func TestInitializerProofStaysWithItsRepositoryPath(t *testing.T) {
+	for _, name := range []string{"rename-before-settlement", "rename-after-settlement", "rename-back"} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.add(true, engineA)
+			f.ports.indexMissing[1] = true
+			f.tick()
+			initializers := jobsOf(f.ports, KindInitializeIndex, engineA)
+			if len(initializers) != 1 {
+				t.Fatalf("want one initializer, got %+v", initializers)
+			}
+			f.ports.indexMissing[1] = false
+			f.ports.finish(t, initializers[0], regionalSuccess())
+			if name != "rename-before-settlement" {
+				f.ports.onHead = func() { f.ports.indexMissing[1] = true }
+				err := f.scheduler().Tick(f.ctx)
+				if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || f.runState(initializers[0].Name) != "done" {
+					t.Fatalf("settlement before rename did not leave a proven initializer with pending first allocation: %v", err)
+				}
+			}
+			const renamed = "github.com/example/renamed"
+			requireOK(t, f.admin.AddSource(f.ctx, Source{Repo: renamed, RepositoryID: testRepositoryID, DefaultBranch: "main", Test: true}))
+			f.ports.indexMissing[1] = true
+			if name == "rename-back" {
+				requireOK(t, f.admin.AddSource(f.ctx, Source{Repo: testRepo, RepositoryID: testRepositoryID, DefaultBranch: "main", Test: true}))
+				err := f.scheduler().Tick(f.ctx)
+				if got := len(jobsOf(f.ports, KindInitializeIndex, engineA)); got != 1 {
+					t.Fatalf("renaming back restarted initialized storage: initializerJobs=%d", got)
+				}
+				if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || len(f.ports.builds()) != 0 {
+					t.Fatalf("renaming back did not wait for Central restoration: %v", err)
+				}
+				f.ports.indexMissing[1] = false
+				f.tick()
+				if got := f.latest(); got.Source.Repo != testRepo || got.RunSequence != 1 {
+					t.Fatalf("restoring original storage did not release the first allocation: %+v", got)
+				}
+				return
+			}
+			err := f.scheduler().Tick(f.ctx)
+			var initialized bool
+			requireOK(t, f.db.QueryRow(f.ctx, `select indexes_initialized_at is not null from codegraph_chains where test`).Scan(&initialized))
+			initializers = jobsOf(f.ports, KindInitializeIndex, engineA)
+			if initialized || len(initializers) != 2 || initializers[1].Source.Repo != renamed || len(f.ports.builds()) != 0 {
+				t.Fatalf("initializer proof crossed a repository rename: initialized=%t initializerJobs=%d error=%v", initialized, len(initializers), err)
+			}
+			requireOK(t, err)
+			f.ports.indexMissing[1] = false
+			f.ports.finish(t, initializers[1], regionalSuccess())
+			f.tick()
+			if got := f.latest(); got.Source.Repo != renamed || got.RunSequence != 1 {
+				t.Fatalf("verified renamed indexes did not release the first allocation: %+v", got)
+			}
+		})
 	}
 }
 
