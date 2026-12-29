@@ -1826,8 +1826,6 @@ function startCodexThreadRuntime(
     const deliver = codexDelivery.deliver
     if (recordEnded) codexDelivery.sessionEnded()
 
-    // A pod serves every thread as one Envoy session, so a list of the thread that the live view
-    // does not follow yet would speak for the other one's words.
     const transcriptSources = (session: string): TranscriptSources => {
       const ofThread = record.session_id === session ? record.transcript_path : null
       const rollout = podSession === undefined ? ofThread : followedRollout

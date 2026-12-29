@@ -2343,6 +2343,42 @@ test("a watch sends the state again only once the sources of the transcript chan
   live.runner.stop()
 })
 
+test("a viewer who keeps watching learns that the sources changed before the next row of the transcript", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const row = (id: string, time: number) =>
+    journalLine(SESSION, id, time, {
+      attachment: { text: `the text of ${id}`, type: "model" },
+      parentUuid: null,
+      type: "attachment",
+    })
+  await writeFile(path, row("row-1", 1_000))
+  let sources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
+  const live = running(undefined, SESSION, {
+    transcript: { configDir, sessionId: SESSION },
+    transcriptSources: () => sources,
+  })
+  const drawn = (id: string) =>
+    live.frames(SESSION).findIndex((frame) => JSON.stringify(frame).includes(`the text of ${id}`))
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(async () => drawn("row-1") >= 0, "the first row in the live view")
+    const before = live.frames(SESSION).length
+    sources = { kind: "none" }
+    await appendFile(path, row("row-2", 2_000))
+    await waitFor(async () => drawn("row-2") >= 0, "the second row in the live view")
+    expect(
+      live
+        .frames(SESSION)
+        .slice(before, drawn("row-2"))
+        .flatMap((frame) => ("transcriptSources" in frame ? [frame.transcriptSources] : [])),
+    ).toContainEqual({ kind: "none" })
+  } finally {
+    live.runner.stop()
+  }
+})
+
 test("an answer to one viewer tells the others nothing, so the sources that it states are sent to all as well", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)

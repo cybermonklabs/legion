@@ -61,8 +61,24 @@ claude-envoy is the same design for Claude Code.
 
 - What a transcript comes from is `incomplete` until a proof makes it `none` or `sessions` (`src/transcript-sources.ts`).
   A wrong `none` shows somebody a conversation that is hidden from them, and nobody can take it back; an `incomplete` too many costs a reader one session.
-  The proof is the whole chain: in each session of it the header has the id that the child names, no entry says that the session was imported from another agent, and the last header names no `parentSession`.
-  What an extension writes into a new session without naming a parent counts as that session's own words, as text does that a person pastes.
+  The proof is the whole chain: in each session of it the header has the id that the child names, the file is named for that id, no entry shows words of a session that no header names, and the last header names no `parentSession`.
+  A header that does not fit, such as one whose `parentSession` is no text, proves nothing, and no statement keeps a session from being registered.
+
+- Words that the host itself carries over make a source, and words that somebody writes anew are a message.
+  A fork, a branch, an import, a resumed history and a plan that is approved into a new session are carried over: the text of the other session goes on there as it stood.
+  An Envoy message, text that a person pastes, a prompt that an agent writes for another session, and what an extension or a client puts into a session that it opens are written anew: they can reach any running session at any time, so no list of sources could be complete for them.
+  The host's memory is neither: it is a store that a session searches, as it reads a file or an issue, and what a store may give to whom belongs to the store.
+  `PLACES` in `src/transcript-sources.test.ts` lists each place in the host's source that opens a session or starts a thread, with the words that go along and their sign, and a new version of the host needs that list read again.
+
+- Four signs in the entries show words of a session that no header names: the import entry `foreign_session_import`, an entry id that begins as only the host's importers begin theirs, a `mode_change` with `approvedPlanFilePath` that no `plan` mode comes before, and `session_init`, which only a subagent's transcript has.
+  The ids show an import whose entry was damaged, since the host drops a damaged entry when it writes the file again.
+  A session that made its plan itself has the `plan` mode first, so the entries are read in their order from the start, and the host's list and each file of the chain go through the same function.
+  A subagent's transcript can get a new id whose header names the parent and not the subagent's former id.
+  The transcript of an advisor holds the words of the session it watches and shows none of the four: only its file, which is not named for its id, tells it from a session of its own.
+
+- A statement about a session that names no parent is looked at again at each message and before each answer.
+  The host announces the new session for an approved plan first and writes the approval and the plan into it after that, so the session says `none` while it is empty and then names the session that was left.
+  After a restart nothing names that session, so the statement is `incomplete`.
 
 - The session's own part of that chain comes from the host's manager (`getHeader`, `getEntries`), since a host that keeps its sessions in a database, as in a Legion pod, has no file of them.
   The host's list proves nothing where the host left out a record that it could not parse, has not yet read the entries before the newest compaction, or has closed the session and emptied the list.

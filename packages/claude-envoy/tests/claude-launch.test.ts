@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test"
-import { forkedConversation, opensNoConversation } from "../src/claude-launch"
+import { addsOnlyItsOwnWords, forkedConversation, opensNoConversation } from "../src/claude-launch"
 
 const ID = "af5e1839-1f85-4729-a9bb-0c9c30d83786"
 
-/** Each start as `argv` shows it, and what the same words prove as a line of `ps`. */
 test.each<[string, readonly string[], boolean, boolean]>([
   ["no option", [], true, true],
   ["a prompt", ["fix the build"], true, true],
@@ -62,5 +61,20 @@ test.each<[string, readonly string[], string | undefined]>([
   (_form, words, named) => {
     expect(forkedConversation({ argv: ["claude", ...words] })).toBe(named)
     expect(forkedConversation({ line: ["claude", ...words].join(" ") })).toBeUndefined()
+  },
+)
+
+test.each<[string, readonly string[], boolean]>([
+  ["a session's id", ["--resume", ID], true],
+  ["the last session", ["-c"], true],
+  ["a transcript file", ["--resume", "/work/copy.jsonl"], false],
+  ["a transcript file, joined", ["--resume=/work/copy.jsonl"], false],
+  ["a transcript file that it forks", ["--fork-session", "-r", "/work/copy.jsonl"], true],
+  ["an option that nobody knows", ["--resume", ID, "--carry-over"], false],
+])(
+  "a process that goes on with %s adds only its own words where that shows it",
+  (_what, words, own) => {
+    expect(addsOnlyItsOwnWords({ argv: ["claude", ...words] })).toBe(own)
+    expect(addsOnlyItsOwnWords({ line: ["claude", ...words].join(" ") })).toBe(own)
   },
 )

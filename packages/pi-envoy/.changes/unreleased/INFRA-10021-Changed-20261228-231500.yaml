@@ -7,9 +7,10 @@ body: |-
   `none`, `sessions` (all of them) or `incomplete` (the ones that are known) wherever these do not
   prove it: a parent cannot be read, as one that is only in a session database, one of the sessions
   was imported from another agent, the chain is longer than 100 sessions, or the session is in
-  memory alone and the plugin did not see it begin. Nothing uses it yet, and nothing changes on a
-  page. The first registration of a session that has a parent can wait up to one second for the
-  files to be read.
+  memory alone and the plugin did not see it begin. A session that Oh My Pi opens for an approved
+  plan names the session that made the plan, and is `incomplete` after a restart. Nothing uses it
+  yet, and nothing changes on a page. The first registration of a session that has a parent can wait
+  up to one second for the files to be read.
 time: 2026-12-28T23:15:00Z
 custom:
   Issue: INFRA-10021

@@ -1,10 +1,17 @@
 import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
-import { mkdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
+import { dirname, join, resolve } from "node:path"
 import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { addsOnlyItsOwnWords } from "../src/claude-launch"
 import { claudeSources, claudeTranscriptSources } from "../src/claude-transcript-sources"
+import {
+  readSessionHandoff,
+  type ServedBefore,
+  sessionHandoffFile,
+  writeSessionHandoff,
+} from "../src/session-identity"
 import {
   keepTranscriptSources,
   readKeptSourcesSync,
@@ -25,6 +32,7 @@ import {
 
 const releases = rowReleases()
 const temporary = temporaryDirectories("transcript-sources")
+const SESSION_HOOK = resolve(import.meta.dir, "..", "hooks", "session-hook.ts")
 
 interface ClaudeStart {
   readonly session_id: string
@@ -182,40 +190,306 @@ test.each([
   },
 )
 
-test.each<[string, string | undefined, readonly string[], number, TranscriptSources]>([
-  ["no option", "startup", [], 0, NONE],
-  ["options that open no conversation", "startup", ["-p", "--model", "opus", "Go on"], 0, NONE],
-  ["an option that nobody knows", "startup", ["--carry-over"], 0, UNKNOWN_TRANSCRIPT_SOURCES],
-  ["--resume", "startup", ["--resume", "a title"], 0, UNKNOWN_TRANSCRIPT_SOURCES],
-  [
-    "messages of its client",
-    "startup",
-    ["--input-format", "stream-json"],
-    0,
-    UNKNOWN_TRANSCRIPT_SOURCES,
-  ],
-  ["rows that stand there already", "startup", [], 1, UNKNOWN_TRANSCRIPT_SOURCES],
-  ["the source `resume`", "resume", [], 0, UNKNOWN_TRANSCRIPT_SOURCES],
-  ["the source `clear`", "clear", [], 0, UNKNOWN_TRANSCRIPT_SOURCES],
-  ["a source of a later release", "import", [], 0, UNKNOWN_TRANSCRIPT_SOURCES],
-  ["no source", undefined, [], 0, UNKNOWN_TRANSCRIPT_SOURCES],
-])(
-  "a Claude Code session that starts with %s says that it began there only where that proves it",
-  async (_start, source, argv, rows, sources) => {
-    const { config, starts, transcriptOf, transcripts } = await claudeHome(
-      "claude/forks-2.1.358.json",
-    )
-    const [{ session_id: session }] = starts
-    const transcript = transcriptOf(session)
-    if (rows > 0) await writeRows(transcript, (transcripts[session] ?? []).slice(0, rows))
-    const start = {
-      configDir: config,
-      launch: () => ({ argv: ["claude", ...argv] }),
-      previous: async () => undefined,
+const OTHER = "0c5b1d0e-52a5-4d7c-9d0a-7f0c2f4f5a11"
+const NEW = "5a1f0d0c-93a4-4f0e-8a55-2d1f0b7c6e22"
+const NAMED: TranscriptSources = { kind: "sessions", sessions: [OTHER] }
+const NAMED_AT_LEAST: TranscriptSources = { kind: "incomplete", sessions: [OTHER] }
+
+const OWN_ROW = { uuid: "own", sessionId: NEW }
+const BRANCHED_ROW = { uuid: "branched", sessionId: NEW, forkedFrom: { sessionId: OTHER } }
+const CLOUD_ROW = { uuid: "cloud", sessionId: NEW, remoteSourced: true }
+
+const HOOKS = "code.claude.com/docs/en/hooks.md, SessionStart"
+const SHIPPED = "the text of the shipped program"
+
+interface ClaudePlace {
+  readonly place: string
+  readonly read: string
+  readonly hook?: false
+  readonly source?: string
+  readonly options?: readonly string[]
+  readonly served?: string
+  readonly rows?: readonly object[]
+  readonly rowsOfTheOther?: readonly object[]
+  readonly rowsAfterTheHook?: readonly object[]
+  readonly later?: true
+  readonly says: TranscriptSources
+}
+
+const CLAUDE_PLACES: readonly ClaudePlace[] = [
+  { place: "claude", read: `2.1.311, 2.1.358: ${HOOKS}`, source: "startup", says: NONE },
+  {
+    place: "claude with options that open no conversation, and a first prompt",
+    read: "2.1.311, 2.1.358: --help",
+    source: "startup",
+    options: ["-p", "--model", "opus", "Go on"],
+    says: NONE,
+  },
+  {
+    place: "--session-id with an id that another process served before",
+    read: "2.1.311, 2.1.358: recorded",
+    source: "startup",
+    options: ["--session-id", NEW],
+    served: NEW,
+    says: NONE,
+  },
+  {
+    place: "an option that nobody has judged, such as those of an agent team's panes",
+    read: "2.1.358: code.claude.com/docs/en/agent-teams.md",
+    source: "startup",
+    options: ["--carry-over"],
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "--teleport and --from-pr",
+    read: "2.1.358: code.claude.com/docs/en/cli-reference.md",
+    source: "startup",
+    options: ["--teleport"],
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "--continue where no conversation is found",
+    read: `2.1.311: ${SHIPPED}, print mode`,
+    source: "startup",
+    options: ["--continue"],
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "the Agent SDK, VS Code, Claude Desktop, Remote Control and a cloud session",
+    read: "2.1.358: code.claude.com/docs/en/cli-reference.md, --input-format",
+    source: "startup",
+    options: ["-p", "--input-format", "stream-json"],
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "a start over rows that stand there already",
+    read: "no release does this",
+    source: "startup",
+    rows: [OWN_ROW],
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "a session that a running process opens as a new one",
+    read: "no release is known to do this",
+    source: "startup",
+    served: OTHER,
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "--resume, --continue, the session picker and /resume of a session not seen before",
+    read: `2.1.311, 2.1.358: ${HOOKS}`,
+    source: "resume",
+    options: ["--resume", NEW],
+    rows: [OWN_ROW],
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "a copy that VS Code or the Agent SDK makes without a hook, as it is resumed",
+    read: "2.1.358: code.claude.com/docs/en/checkpointing.md, and forkSession in sdk.d.ts 0.3.358",
+    source: "resume",
+    rows: [BRANCHED_ROW],
+    says: NAMED_AT_LEAST,
+  },
+  {
+    place: "--resume <id> --fork-session",
+    read: `2.1.311, 2.1.358: ${HOOKS}, recorded`,
+    source: "fork",
+    options: ["--resume", OTHER, "--fork-session"],
+    says: NAMED,
+  },
+  {
+    place: "--continue --fork-session, the picker with --fork-session, and --resume with --bg",
+    read: `2.1.311, 2.1.358: ${HOOKS}, and agent-view.md`,
+    source: "fork",
+    options: ["--continue", "--fork-session"],
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "/fork, /background and the left arrow, whose background process names no session",
+    read: "2.1.358: agent-view.md, recorded",
+    source: "fork",
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "/branch",
+    read: `2.1.311, 2.1.358: ${HOOKS}, recorded`,
+    source: "fork",
+    served: OTHER,
+    rows: [BRANCHED_ROW],
+    says: NAMED,
+  },
+  {
+    place: "a fork inside a running process that has written no row, whatever its launch names",
+    read: "2.1.358: session.load in mods/types/claude-code.d.ts, for /btw and a mod",
+    source: "fork",
+    options: ["--resume", NEW, "--fork-session"],
+    served: OTHER,
+    says: NAMED_AT_LEAST,
+  },
+  {
+    place: "/clear, /new, /reset, and a new conversation from the resume dialog",
+    read: `2.1.311: ${SHIPPED}, 2.1.358: ${HOOKS}`,
+    source: "clear",
+    served: OTHER,
+    says: NAMED,
+  },
+  {
+    place: "a plan accepted with a cleared context",
+    read: `2.1.336: ${SHIPPED}, clearConversation`,
+    source: "clear",
+    served: OTHER,
+    rowsAfterTheHook: [{ ...OWN_ROW, message: { content: "Implement the following plan" } }],
+    says: NAMED,
+  },
+  {
+    place: "a cleared session whose transcript has rows already",
+    read: "no release does this",
+    source: "clear",
+    served: OTHER,
+    rows: [OWN_ROW],
+    says: NAMED_AT_LEAST,
+  },
+  {
+    place: "/clear in a process whose session before it nothing names",
+    read: "every release, after a hook that did not run",
+    source: "clear",
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "/teleport over a conversation, which clears it first",
+    read: `2.1.329, 2.1.336: ${SHIPPED}, teleport_pull_new_session`,
+    source: "clear",
+    served: OTHER,
+    rowsAfterTheHook: [CLOUD_ROW],
+    says: NAMED_AT_LEAST,
+  },
+  {
+    place: "/teleport in a session without a message, which runs no hook",
+    read: `2.1.311, 2.1.336: ${SHIPPED}, teleport_resume_history`,
+    source: "startup",
+    rowsAfterTheHook: [CLOUD_ROW],
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "/teleport over an open conversation, which runs no hook",
+    read: `2.1.311: ${SHIPPED}, teleport_resume_history`,
+    source: "startup",
+    rowsAfterTheHook: [OWN_ROW, CLOUD_ROW],
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "--fork-session of a session that /teleport filled",
+    read: `2.1.311, 2.1.336: ${SHIPPED}, remoteSourced`,
+    source: "fork",
+    options: ["--resume", OTHER, "--fork-session"],
+    rowsOfTheOther: [CLOUD_ROW],
+    says: NAMED_AT_LEAST,
+  },
+  {
+    place: "/clear after /teleport",
+    read: `2.1.311, 2.1.336: ${SHIPPED}, remoteSourced`,
+    source: "clear",
+    served: OTHER,
+    rowsOfTheOther: [CLOUD_ROW],
+    says: NAMED_AT_LEAST,
+  },
+  {
+    place: "--resume, --continue, /resume, and /rewind past a /clear, of a whole session",
+    read: `2.1.311: ${SHIPPED}, 2.1.358: ${HOOKS}`,
+    source: "resume",
+    options: ["--continue"],
+    later: true,
+    says: NONE,
+  },
+  {
+    place: "a compaction",
+    read: `2.1.311, 2.1.358: ${HOOKS}`,
+    source: "compact",
+    options: ["--resume", OTHER, "--fork-session"],
+    later: true,
+    says: NONE,
+  },
+  {
+    place: "--resume <file.jsonl>, which goes on under the id that the file's rows name",
+    read: "2.1.311, 2.1.358: recorded",
+    source: "resume",
+    options: ["--resume", "/work/copy.jsonl"],
+    later: true,
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "a start of a later release",
+    read: "0.3.358: SessionStartHookInput in sdk.d.ts has no other source",
+    source: "import",
+    later: true,
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "no source",
+    read: "0.3.358: SessionStartHookInput in sdk.d.ts has no other source",
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "a subagent and an in-process teammate, for which no hook of this kind runs",
+    read: "2.1.358: hooks.md, SubagentStart, and agent-teams.md",
+    hook: false,
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "a message of another session, of Envoy or of a mod, which is written anew",
+    read: "2.1.358: code.claude.com/docs/en/cross-session-messaging.md",
+    source: "startup",
+    rowsAfterTheHook: [{ ...OWN_ROW, message: { content: "words for you" } }],
+    says: NONE,
+  },
+]
+
+const servedAs = (id: string | undefined): ServedBefore =>
+  id === undefined ? { kind: "nothing" } : { id, kind: "session" }
+
+async function claudePlace(place: ClaudePlace): Promise<TranscriptSources> {
+  const configDir = join(temporary(), "claude")
+  const transcriptOf = (session: string) => join(configDir, "projects", "-work", `${session}.jsonl`)
+  const transcript = transcriptOf(NEW)
+  const start = async (session: string, source: string | undefined, launch = claude()) => {
+    const at = transcriptOf(session)
+    await keepTranscriptSources({
+      bringsNothing: () => addsOnlyItsOwnWords(launch),
+      session,
       source,
-      transcript,
-    }
-    expect(await stated(transcript, session, () => claudeSources(start))).toEqual(sources)
+      sources: () =>
+        claudeSources({
+          configDir,
+          launch: () => launch,
+          previous: servedAs(session === NEW ? place.served : undefined),
+          readUntil: Number.POSITIVE_INFINITY,
+          source,
+          transcript: at,
+        }),
+      transcript: at,
+    })
+  }
+  const server = claudeTranscriptSources(configDir)
+  await start(OTHER, "startup")
+  await writeRows(transcriptOf(OTHER), [
+    { uuid: "other", sessionId: OTHER },
+    ...(place.rowsOfTheOther ?? []),
+  ])
+  if (place.later) await start(NEW, "startup")
+  const rows = place.later ? [OWN_ROW] : (place.rows ?? [])
+  if (rows.length > 0) await writeRows(transcript, rows)
+  if (place.hook !== false) await start(NEW, place.source, claude(...(place.options ?? [])))
+  server(NEW, NEW)
+  await writeRows(transcript, [...rows, ...(place.rowsAfterTheHook ?? [])])
+  return server(NEW, NEW)
+}
+
+const claude = (...options: readonly string[]) => ({ argv: ["claude", ...options] })
+
+test.each(CLAUDE_PLACES)(
+  "Claude Code, $place: the session says where its words come from as far as that is proven ($read)",
+  async (place) => {
+    expect(await claudePlace(place)).toEqual(place.says)
   },
 )
 
@@ -226,12 +500,15 @@ test("where only `ps` shows the arguments, a new Claude Code session is known an
     claudeSources({
       configDir: config,
       launch: () => ({ line }),
-      previous: async () => undefined,
+      previous: { kind: "nothing" },
+      readUntil: Number.POSITIVE_INFINITY,
       source,
       transcript: transcriptOf(fork.session_id),
     })
   await keepTranscriptSources({
+    bringsNothing: () => true,
     session: first.session_id,
+    source: "startup",
     sources: async () => ({ complete: true, sessions: [] }),
     transcript: transcriptOf(first.session_id),
   })
@@ -281,29 +558,179 @@ test("a session after /clear names the one that the process served before it, as
   const { begin, home, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
   const [first, second, third] = starts
   const cleared = async (start: ClaudeStart) => {
+    await rm(transcriptOf(start.session_id), { force: true })
     await rm(keptOf(transcriptOf(start.session_id)), { force: true })
     await begin({ ...start, rows: 0, source: "clear" })
     return statedSources(readKeptSourcesSync(transcriptOf(start.session_id)), start.session_id)
   }
   expect(await cleared(second)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
 
+  const handoff = sessionHandoffFile(join(home, "data"), process.pid)
   await begin(first, { argv: first.argv.slice(1) })
-  await begin({ ...first, source: "resume" })
+  await writeSessionHandoff(handoff, first.session_id)
   expect(await cleared(second)).toEqual({ kind: "sessions", sessions: [first.session_id] })
   expect(await cleared(third)).toEqual({
     kind: "sessions",
     sessions: [second.session_id, first.session_id],
   })
 
-  const handoff = join(home, "data", "sessions", String(process.pid), "session-id")
   const before = new Date(Date.now() - 24 * 60 * 60 * 1_000)
   await utimes(handoff, before, before)
   expect((await cleared(second)).kind).toBe("incomplete")
 
   await rm(keptOf(transcriptOf(first.session_id)))
-  await begin({ ...first, source: "resume" })
+  await begin({ ...first, source: "resume" }, { argv: ["--resume", first.session_id] })
+  await writeSessionHandoff(handoff, first.session_id)
   expect(await cleared(second)).toEqual({ kind: "incomplete", sessions: [first.session_id] })
 })
+
+test("a session after /clear names the one that a hook was reading as it was cut off", async () => {
+  const { begin, config, home, starts, transcriptOf } = await claudeHome(
+    "claude/forks-2.1.358.json",
+  )
+  const [first, second, third] = starts
+  const pluginData = join(home, "data")
+  await begin(first)
+  const transcript = transcriptOf(second.session_id)
+  await rm(transcript, { force: true })
+  expect(Bun.spawnSync(["mkfifo", transcript]).exitCode).toBe(0)
+  const hook = Bun.spawn([process.execPath, SESSION_HOOK, "open-asks"], {
+    env: { ...process.env, CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_DATA: pluginData, HOME: home },
+    stderr: "ignore",
+    stdin: new TextEncoder().encode(
+      JSON.stringify({
+        cwd: home,
+        session_id: second.session_id,
+        source: "resume",
+        transcript_path: transcript,
+      }),
+    ),
+    stdout: "ignore",
+  })
+  releases.push(async () => {
+    hook.kill("SIGKILL")
+    await hook.exited
+  })
+  await waitFor(
+    async () =>
+      (await readSessionHandoff(sessionHandoffFile(pluginData, process.pid))) === second.session_id,
+    "the hook to name the session that it starts to read",
+    () => "",
+  )
+  hook.kill("SIGKILL")
+  await hook.exited
+  await rm(transcript)
+
+  await rm(transcriptOf(third.session_id), { force: true })
+  await begin({ ...third, rows: 0, source: "clear" })
+  expect(claudeTranscriptSources(config)(third.session_id, third.session_id)).toEqual({
+    kind: "incomplete",
+    sessions: [second.session_id],
+  })
+})
+
+test("the hook touches the handoff once the list stands, so that the server registers again", async () => {
+  const { begin, home, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
+  const [first] = starts
+  await begin(first)
+  const list = await stat(keptOf(transcriptOf(first.session_id)))
+  const handoff = await stat(sessionHandoffFile(join(home, "data"), process.pid))
+  expect(handoff.mtimeMs).toBeGreaterThanOrEqual(Math.floor(list.mtimeMs))
+})
+
+test("a start that begins a transcript is judged anew, whatever list an earlier start with its id left", async () => {
+  const { begin, config, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
+  const [first, fork] = starts
+  const id = fork.session_id
+  const says = () => claudeTranscriptSources(config)(id, id)
+  await begin(first, { argv: first.argv.slice(1) })
+  await begin({ ...first, session_id: id }, { argv: ["--session-id", id] })
+  await rm(transcriptOf(id))
+  expect(says()).toEqual(NONE)
+
+  await begin(fork, { argv: [...fork.argv.slice(1), "--session-id", id] })
+  expect(says()).toEqual({ kind: "sessions", sessions: [first.session_id] })
+})
+
+test("the server searches for a list until the transcript stands beside it, and not after that", async () => {
+  const configDir = temporary()
+  const [one, two, three] = ["-one", "-two", "-three"].map((project) =>
+    join(configDir, "projects", project, `${NEW}.jsonl`),
+  )
+  if (one === undefined || two === undefined || three === undefined) throw new Error("no place")
+  const keep = (transcript: string, complete: boolean, sessions: readonly string[]) =>
+    stated(transcript, NEW, "startup", async () => ({ complete, sessions }))
+  await keep(one, true, [])
+  const server = claudeTranscriptSources(configDir)
+  expect(server(NEW, NEW)).toEqual(NONE)
+
+  await keep(two, false, [OTHER])
+  expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+  await writeRows(two, [OWN_ROW])
+  expect(server(NEW, NEW)).toEqual(NAMED_AT_LEAST)
+  await writeRows(three, [OWN_ROW])
+  expect(server(NEW, NEW)).toEqual(NAMED_AT_LEAST)
+  expect(claudeTranscriptSources(configDir)(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+})
+
+test("the server finds a row of a cloud session wherever its reads of the transcript end", async () => {
+  const configDir = temporary()
+  const transcript = join(configDir, "projects", "-work", `${NEW}.jsonl`)
+  await stated(transcript, NEW, "startup", async () => ({ complete: true, sessions: [] }))
+  const mark = '"remoteSourced":true'
+  const chunk = 1024 * 1024
+  const row = (before: number) =>
+    `{"uuid":"${"x".repeat(before - '{"uuid":"",'.length)}",${mark}}\n`
+  for (const cut of [1, mark.length - 1, mark.length]) {
+    const text = row(4_096)
+    await writeFile(transcript, text.slice(0, 4_096 + cut))
+    const server = claudeTranscriptSources(configDir)
+    server(NEW, NEW)
+    await writeFile(transcript, text)
+    expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+
+    await writeFile(transcript, row(chunk - cut))
+    expect(claudeTranscriptSources(configDir)(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+  }
+  await writeFile(transcript, `${JSON.stringify({ ...OWN_ROW, message: { content: mark } })}\n`)
+  expect(claudeTranscriptSources(configDir)(NEW, NEW)).toEqual(NONE)
+})
+
+test.each<[string, string, ServedBefore, readonly string[], readonly object[], readonly string[]]>([
+  ["the copy that /branch wrote", "fork", { kind: "nothing" }, [], [BRANCHED_ROW], []],
+  ["the session before a /clear", "clear", { id: OTHER, kind: "session" }, [], [], [OTHER]],
+  [
+    "the session that a fork copies",
+    "fork",
+    { kind: "nothing" },
+    ["--resume", OTHER, "--fork-session"],
+    [],
+    [OTHER],
+  ],
+])(
+  "a start proves nothing once the hook's time to read %s is over",
+  async (_transcript, source, previous, options, rows, named) => {
+    const configDir = temporary()
+    const transcriptOf = (id: string) => join(configDir, "projects", "-work", `${id}.jsonl`)
+    await stated(transcriptOf(OTHER), OTHER, "startup", async () => ({
+      complete: true,
+      sessions: [],
+    }))
+    await writeRows(transcriptOf(OTHER), [{ uuid: "other", sessionId: OTHER }])
+    if (rows.length > 0) await writeRows(transcriptOf(NEW), rows)
+    const judged = (readUntil: number) =>
+      claudeSources({
+        configDir,
+        launch: () => claude(...options),
+        previous,
+        readUntil,
+        source,
+        transcript: transcriptOf(NEW),
+      })
+    expect(await judged(Number.POSITIVE_INFINITY)).toEqual({ complete: true, sessions: [OTHER] })
+    expect(await judged(performance.now())).toEqual({ complete: false, sessions: named })
+  },
+)
 
 test("a transcript that moved to another folder is read beside its new place, and a copy of it nowhere", async () => {
   const { begin, config, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
@@ -336,27 +763,77 @@ test("a fork cannot tell where its parent's transcript stands in two folders", a
   ).toEqual({ kind: "incomplete", sessions: [first.session_id] })
 })
 
-test("two hooks on one transcript at one moment both keep their session", async () => {
-  const transcript = join(temporary(), "one.jsonl")
-  const keep = (session: string) =>
-    keepTranscriptSources({
-      session,
-      sources: async () => ({ complete: true, sessions: [] }),
-      transcript,
+test.each<[string, readonly string[], boolean]>([
+  ["--resume", ["--resume", "ID"], true],
+  ["--continue", ["-c", "--model", "opus"], true],
+  [
+    "the arguments of its fork, as a compaction shows them",
+    ["-r", "OTHER", "--fork-session"],
+    true,
+  ],
+  ["no option, as /resume shows it", [], true],
+  ["messages of its client", ["-p", "--resume", "ID", "--input-format", "stream-json"], false],
+  ["an option that nobody knows", ["--resume", "ID", "--new-thing"], false],
+])(
+  "a whole list stays whole at a later start with %s only where that can bring nothing",
+  async (_form, words, whole) => {
+    const { begin, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
+    const [first, other] = starts
+    const argv = words.map((word) =>
+      word === "ID" ? first.session_id : word === "OTHER" ? other.session_id : word,
+    )
+    const statedAs = (session: string) =>
+      statedSources(readKeptSourcesSync(transcriptOf(first.session_id)), session)
+    const later = { ...first, source: "resume" }
+
+    await begin(first, { argv: first.argv.slice(1) })
+    expect(statedAs(first.session_id)).toEqual(NONE)
+    await begin(later, { argv })
+    expect(statedAs(first.session_id)).toEqual(whole ? NONE : UNKNOWN_TRANSCRIPT_SOURCES)
+    await begin(later, { argv: ["--resume", first.session_id], pod: "pod-after" })
+    expect(statedAs("pod-after")).toEqual({
+      kind: whole ? "sessions" : "incomplete",
+      sessions: [first.session_id],
     })
-  await keep("pod-0")
-  for (let round = 1; round <= 50; round += 1) {
-    await Promise.all([keep(`pod-a${round}`), keep(`pod-b${round}`)])
-    const kept = readKeptSourcesSync(transcript)
-    expect(kept?.complete).toBe(true)
-    expect(kept?.sessions).toHaveLength(2 * round + 1)
-  }
+  },
+)
+
+test.each(["resume", "fork"])(
+  "two hooks with the source `%s` on one transcript at one moment both keep their session",
+  async (source) => {
+    const transcript = join(temporary(), "one.jsonl")
+    const keep = (session: string) =>
+      keepTranscriptSources({
+        bringsNothing: () => true,
+        session,
+        source,
+        sources: async () => ({ complete: true, sessions: [] }),
+        transcript,
+      })
+    await keep("pod-0")
+    for (let round = 1; round <= 50; round += 1) {
+      await Promise.all([keep(`pod-a${round}`), keep(`pod-b${round}`)])
+      const kept = readKeptSourcesSync(transcript)
+      expect(kept?.complete).toBe(true)
+      expect(kept?.sessions).toHaveLength(2 * round + 1)
+    }
+  },
+)
+
+test("a start whose sources cannot be read leaves no whole list behind", async () => {
+  const transcript = join(temporary(), "one.jsonl")
+  await stated(transcript, "one", "startup", async () => ({ complete: true, sessions: [] }))
+  const unread = stated(transcript, "one", "fork", async () => {
+    throw new Error("the parent cannot be read")
+  })
+  await expect(unread).rejects.toThrow("the parent cannot be read")
+  expect(statedSources(readKeptSourcesSync(transcript), "one")).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
 })
 
 test("a list that was not whole once stays so, whatever a later start proves", async () => {
   const transcript = join(temporary(), "one.jsonl")
   const start = (session: string, complete: boolean) =>
-    stated(transcript, session, async () => ({ complete, sessions: [] }))
+    stated(transcript, session, "startup", async () => ({ complete, sessions: [] }))
   expect(await start("before", false)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   expect(await start("after", true)).toEqual({ kind: "incomplete", sessions: ["before"] })
 })
@@ -365,7 +842,9 @@ test("a list whose last line was cut off names what it holds, and is not whole",
   const transcript = join(temporary(), "one.jsonl")
   for (const session of ["before", "after"]) {
     await keepTranscriptSources({
+      bringsNothing: () => true,
       session,
+      source: "resume",
       sources: async () => ({ complete: true, sessions: [] }),
       transcript,
     })
@@ -410,7 +889,8 @@ test("a Claude Code transcript that goes on under another Envoy session names th
   await begin(first, { argv: first.argv.slice(1), pod: "pod-before" })
   await expectStated(await serve(first.session_id, "pod-before"), "pod-before", { kind: "none" })
 
-  await begin({ ...first, source: "resume" }, { pod: "pod-after" })
+  const resumed = { argv: ["--resume", first.session_id], pod: "pod-after" }
+  await begin({ ...first, source: "resume" }, resumed)
   await expectStated(await serve(first.session_id, "pod-after"), "pod-after", {
     kind: "sessions",
     sessions: ["pod-before"],

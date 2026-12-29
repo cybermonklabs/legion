@@ -4,13 +4,17 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { AGENT_STREAM_HISTORY_PROBE, type TranscriptSources } from "@legion/contracts";
 import {
+  type Block,
   type Cleanup,
+  call,
   deleteRelayCapturingStreams,
   deliveryFor,
+  type Interactive,
   messageStream,
   ompNatsGuard,
   ompRoot,
   serveStandin,
+  spawnInteractive,
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
@@ -39,17 +43,24 @@ interface Host {
   end(): Promise<void>;
 }
 
-async function startHost() {
+interface Told {
+  readonly session: unknown;
+  readonly sources: unknown;
+}
+
+async function startHost(
+  config: readonly string[] = [],
+  reply: (turn: number) => Block = (turn) => ({ type: "text", text: `Answer ${turn}.` })
+) {
   const { binary, nats } = setup();
   const { home, sessions, workspace } = await ompRoot(binary, "transcript-sources-omp-", cleanup);
   let turns = 0;
   const { base, requests } = serveStandin(cleanup, (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       turns += 1;
-      return new Response(
-        messageStream([{ type: "text", text: `Answer ${turns}.` }], `msg_${turns}`),
-        { headers: { "content-type": "text/event-stream" } }
-      );
+      return new Response(messageStream([reply(turns)], `msg_${turns}`), {
+        headers: { "content-type": "text/event-stream" },
+      });
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
     return Response.json({
@@ -60,7 +71,7 @@ async function startHost() {
       ...deliveryFor(url.pathname, body, ""),
     });
   });
-  await writeStandinProfile(home, base);
+  await writeStandinProfile(home, base, config);
   const bus = await connect({ servers: nats });
   cleanup.push(() => bus.close());
   await deleteRelayCapturingStreams(bus);
@@ -72,15 +83,30 @@ async function startHost() {
     return answer?.json<Answer>();
   };
 
+  const env = { ENVOY_NATS_URL: nats, ENVOY_URL: base };
+  const envoy = path.join(import.meta.dir, "envoy.ts");
+  const told = (): Told[] =>
+    requests.flatMap(({ body, path: route }) =>
+      route === "/v1/interests/subscribe"
+        ? [{ session: body.session_id, sources: body.transcript_sources }]
+        : []
+    );
+  const openTerminal = (extension: string, ...args: string[]): Interactive =>
+    spawnInteractive(
+      binary,
+      { args, env, extensions: [envoy, extension], home, sessions, workspace },
+      cleanup
+    );
+
   const open = (...args: string[]): Host => {
     const responses = new Map<string, PromiseWithResolvers<Answer>>();
-    const seen = requests.length;
+    const seen = told().length;
     const rpc = spawnRpc(
       binary,
       {
         args,
-        env: { ENVOY_NATS_URL: nats, ENVOY_URL: base },
-        extensions: [path.join(import.meta.dir, "envoy.ts")],
+        env,
+        extensions: [envoy],
         home,
         onFrame: (frame) => {
           if ("type" in frame && frame.type === "response" && "id" in frame) {
@@ -120,15 +146,14 @@ async function startHost() {
       async says(statement) {
         const { id } = await session();
         const registered = () =>
-          requests.slice(seen).flatMap(({ body, path: route }) => {
-            const told = route === "/v1/interests/subscribe" && body.session_id === id;
-            return told ? [body.transcript_sources as Answer] : [];
-          });
+          told()
+            .slice(seen)
+            .flatMap(({ session, sources }) => (session === id ? [sources as Answer] : []));
         await until(`a registration of ${id} that says ${JSON.stringify(statement)}`, () =>
           Bun.deepEquals(registered().at(-1), statement)
         );
-        for (const told of registered()) {
-          if (told.kind !== "incomplete") expect(told).toEqual(statement);
+        for (const sources of registered()) {
+          if (sources.kind !== "incomplete") expect(sources).toEqual(statement);
         }
         const frames: Answer[] = [];
         const stream = bus.subscribe(`agentstream.${id}.frames`, {
@@ -154,7 +179,7 @@ async function startHost() {
       end: () => rpc.end(),
     };
   };
-  const save = async (header: { id: string; parentSession?: string }, ...entries: object[]) => {
+  const save = async (header: { id: string; parentSession?: unknown }, ...entries: object[]) => {
     const file = path.join(sessions, `2026-12-28T00-00-00-000Z_${header.id}.jsonl`);
     const rows = [
       { type: "session", version: 3, timestamp: AT, cwd: workspace, ...header },
@@ -164,7 +189,7 @@ async function startHost() {
     await writeFile(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
     return file;
   };
-  return { open, save };
+  return { open, openTerminal, save, sessions, told };
 }
 
 const AT = "2026-12-28T00:00:00.000Z";
@@ -269,6 +294,65 @@ test.skipIf(skip)(
     expect(branch.id).not.toBe(id);
     expect(await Bun.file(branch.file).text()).not.toContain("foreign_session_import");
     await host.says({ kind: "incomplete", sessions: [id, "claude-session"] });
+    await host.end();
+  }
+);
+
+test.skipIf(skip)(
+  "a session that Oh My Pi opens for an approved plan names the session that made the plan, and cannot tell after a restart",
+  async () => {
+    const plan = "The plan's own words.";
+    const { open, openTerminal, sessions, told } = await startHost(
+      ["plan:", "  defaultOnStartup: true"],
+      (turn) =>
+        turn === 1
+          ? call("write", { path: "local://case-plan.md", content: `# The case\n\n${plan}\n` })
+          : { type: "text", text: `Answer ${turn}.` }
+    );
+    const terminal = openTerminal(
+      path.join(import.meta.dir, "../test/plan-approver.ts"),
+      "Plan the case."
+    );
+    const opened = () => [...new Set(told().map(({ session }) => session))];
+    await until("the session that executes the plan", () => opened().length === 2).catch(
+      (error: unknown) => {
+        throw new Error(terminal.screen(), { cause: error });
+      }
+    );
+    const [planner, executor] = opened();
+    const last = () => told().findLast(({ session }) => session === executor)?.sources;
+    await until("the statement that names the session that made the plan", () =>
+      Bun.deepEquals(last(), { kind: "sessions", sessions: [planner] })
+    );
+    expect(told().find(({ session }) => session === planner)?.sources).toEqual({ kind: "none" });
+    const [file] = new Bun.Glob(`**/*_${executor}.jsonl`).scanSync({
+      absolute: true,
+      cwd: sessions,
+    });
+    if (file === undefined) throw new Error("the session that executes the plan has no file");
+    await until("the plan in the new session", async () =>
+      (await Bun.file(file).text()).includes(plan)
+    );
+    expect(await Bun.file(file).text()).not.toContain('"parentSession"');
+    await until("the end of the terminal session", () => {
+      terminal.write("\x04");
+      return Promise.race([terminal.exited.then(() => true), Bun.sleep(200).then(() => false)]);
+    });
+
+    const host = open("--resume", String(executor));
+    await host.says({ kind: "incomplete", sessions: [] });
+    await host.end();
+  }
+);
+
+test.skipIf(skip)(
+  "a session whose header names a parent that is no text is registered by Oh My Pi's plugin, and cannot tell",
+  async () => {
+    const { open, save } = await startHost();
+    const id = "01a2beba-0000-7000-8000-00000000dcba";
+    await save({ id, parentSession: 7 }, message("user", "aaaa0001", null, "The first case?"));
+    const host = open("--resume", id);
+    await host.says({ kind: "incomplete", sessions: [] });
     await host.end();
   }
 );

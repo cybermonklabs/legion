@@ -9,6 +9,8 @@ const HeaderSchema = z.object({
   payload: z.object({
     cli_version: z.string().optional().catch(undefined),
     forked_from_id: z.string().optional(),
+    history_base: z.object({ thread_id: z.string() }).optional(),
+    id: z.string(),
   }),
 })
 
@@ -17,13 +19,13 @@ const RowSchema = z.object({
   payload: z.object({ type: z.string().optional() }),
 })
 
-/** Before 0.155.0 a fork, and a thread resumed with a history of its client's own, start as `startup` too. */
-const STARTUP_IS_A_NEW_THREAD = ">=0.155.0"
+const TELLS_STARTS_APART = ">=0.155.0"
 
 interface RolloutStart {
+  readonly thread: string
   readonly release: string | undefined
   readonly parent: string | undefined
-  /** Whether nothing but settings stands before the first turn: a client can put items there. */
+  readonly goesOnFrom: string | undefined
   readonly turnIsFirst: boolean
 }
 
@@ -35,7 +37,13 @@ async function readStart(rollout: string): Promise<RolloutStart | undefined> {
     for await (const line of file.readLines()) {
       if (start === undefined) {
         const { payload } = HeaderSchema.parse(JSON.parse(line))
-        start = { parent: payload.forked_from_id, release: payload.cli_version, turnIsFirst: false }
+        start = {
+          goesOnFrom: payload.history_base?.thread_id,
+          parent: payload.forked_from_id,
+          release: payload.cli_version,
+          thread: payload.id,
+          turnIsFirst: false,
+        }
         continue
       }
       const { payload, type } = RowSchema.parse(JSON.parse(line))
@@ -53,21 +61,21 @@ export interface CodexTranscriptStart {
   readonly home: string
   readonly rollout: string
   readonly source: string | null | undefined
+  readonly thread: string
 }
 
-/**
- * What Codex shows of a rollout's sources as its SessionStart hook runs. The source of the start
- * proves nothing alone: `clear` also starts the thread that implements a plan, and that begins with
- * the plan that another thread wrote.
- */
 export async function codexSources(start: CodexTranscriptStart): Promise<KeptSources> {
-  const { home, rollout, source } = start
+  const { home, rollout, source, thread } = start
   const own = await readStart(rollout)
   if (own === undefined) return { complete: false, sessions: [] }
+  const proven =
+    own.thread === thread &&
+    own.release !== undefined &&
+    Bun.semver.satisfies(own.release, TELLS_STARTS_APART) &&
+    own.turnIsFirst &&
+    own.goesOnFrom === own.parent
   if (own.parent === undefined) {
-    const release =
-      own.release !== undefined && Bun.semver.satisfies(own.release, STARTUP_IS_A_NEW_THREAD)
-    return { complete: source === "startup" && release && own.turnIsFirst, sessions: [] }
+    return { complete: proven && source === "startup", sessions: [] }
   }
   const sessions: string[] = []
   let parent: string | undefined = own.parent
@@ -77,13 +85,15 @@ export async function codexSources(start: CodexTranscriptStart): Promise<KeptSou
     sessions.length <= TRANSCRIPT_SOURCES_LIMITS.sessions
   ) {
     const at = await findTranscript(home, parent)
-    const kept = at === null ? undefined : await readKeptSources(at)
+    const found = at === null ? undefined : await readStart(at)
+    const link: RolloutStart | undefined = found?.thread === parent ? found : undefined
+    const kept = at === null || link === undefined ? undefined : await readKeptSources(at)
     if (kept !== undefined) {
-      const seen = source === "fork" && own.turnIsFirst && sessions.length === 0
-      return { complete: seen && kept.complete, sessions: [...sessions, ...kept.sessions] }
+      const complete = proven && source === "fork" && sessions.length === 0 && kept.complete
+      return { complete, sessions: [...sessions, ...kept.sessions] }
     }
     sessions.push(parent)
-    parent = at === null ? undefined : (await readStart(at))?.parent
+    parent = link?.parent
   }
   return { complete: false, sessions }
 }

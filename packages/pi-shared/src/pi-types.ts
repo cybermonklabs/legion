@@ -30,7 +30,6 @@ export interface SessionContext {
     readonly getLeafId?: () => string | null;
     readonly getEntry?: (id: string) => unknown;
     readonly getEntries: () => readonly unknown[];
-    /** How many records of the stored session the host could not parse and left out of `getEntries`. */
     readonly loadedMalformedRecords?: number;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;

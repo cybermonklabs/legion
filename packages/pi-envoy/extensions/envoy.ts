@@ -5205,7 +5205,13 @@ function installAgentStreamPublishers(
   };
   const transcriptSources = createTranscriptSources({
     changed: (session) => {
-      agentStreams.get(session)?.publishState(agentStreamFramesSubject(session));
+      try {
+        agentStreams.get(session)?.publishState(agentStreamFramesSubject(session));
+      } catch (error) {
+        logger.warn("envoy: could not tell a viewer which sessions the transcript comes from", {
+          error: messageFor(error),
+        });
+      }
       if (vars.sessionID !== session) return;
       later.registerSession().catch((error: unknown) => {
         logger.warn("envoy: could not register again with the sessions the transcript comes from", {
@@ -5372,6 +5378,7 @@ function installAgentStream(
     agentStreamUserOrigins,
     agentStreamDispatchFirst,
     pruneAgentStreams,
+    transcriptSources,
     agentStreamOf,
     managedStreamSession,
   } = scope;
@@ -6452,6 +6459,7 @@ function installAgentStream(
     context?.sessionManager.getSessionId() ?? hostSessionID();
 
   pi.on("message_start", async (event, context) => {
+    transcriptSources.grew();
     const shown = typedPictures.started(event.message);
     if (shown !== undefined) markPicturesShown(shownPictures(vars.sessionID), shown);
     const session = eventSessionID(context);

@@ -3,14 +3,6 @@ import type { ProcessArguments } from "./codex/codex-session-record"
 type OptionKind = "flag" | "value" | "optional"
 type Options = Readonly<Record<string, OptionKind>>
 
-/**
- * The options in `claude --help` of 2.1.311 and 2.1.358 that bring no conversation. An option that
- * is missing here counts as one that does, so that an option of a later release proves nothing.
- *
- * Missing on purpose: `--continue`, `--resume`, `--fork-session`, `--from-pr` and `--teleport` open
- * a conversation; `--cloud`, `--environment`, `--desktop` and `--background` hand it to another
- * process; and with `--input-format stream-json` a client can write another agent's answers.
- */
 const HARMLESS_OPTIONS: Options = {
   "--add-dir": "value",
   "--agent": "value",
@@ -75,11 +67,20 @@ const HARMLESS_OPTIONS: Options = {
   "-w": "optional",
 }
 
+const FORK = "--fork-session"
+const TRANSCRIPT = ".jsonl"
+
 const FORK_OPTIONS: Options = {
   ...HARMLESS_OPTIONS,
-  "--fork-session": "flag",
+  [FORK]: "flag",
   "--resume": "optional",
   "-r": "optional",
+}
+
+const LATER_START_OPTIONS: Options = {
+  ...FORK_OPTIONS,
+  "--continue": "flag",
+  "-c": "flag",
 }
 
 interface ReadOption {
@@ -88,7 +89,6 @@ interface ReadOption {
   readonly last: OptionKind
 }
 
-/** One word as Claude Code's parser reads it: `--name`, `--name=value`, or joined short options such as `-pd`. */
 function readOption(word: string, options: Options): ReadOption | undefined {
   if (word.startsWith("--")) {
     const equals = word.indexOf("=")
@@ -108,7 +108,6 @@ function readOption(word: string, options: Options): ReadOption | undefined {
   return names.length === 0 ? undefined : { last: "flag", names, value: undefined }
 }
 
-/** The options of an argument list with their values, or nothing where one of them is not in `options`. */
 function readOptions(argv: readonly string[], options: Options): ReadOption[] | undefined {
   const found: ReadOption[] = []
   for (let at = 1; at < argv.length; at++) {
@@ -128,31 +127,46 @@ function readOptions(argv: readonly string[], options: Options): ReadOption[] | 
   return found
 }
 
-/** `ps` prints no more than this of a command line on a Linux kernel before 4.2, whatever its options. */
+function resumedBy(options: readonly ReadOption[]): ReadOption[] {
+  return options.filter(({ names }) => names.includes("--resume") || names.includes("-r"))
+}
+
 const PS_LINE_MAX_CHARS = 4_095
 
-/**
- * Whether these arguments open no conversation. A line of `ps` has lost its quotes, so a word of the
- * prompt looks like an option there: the line proves something only where each word that begins with
- * a dash is harmless, whoever wrote it.
- */
-export function opensNoConversation(args: ProcessArguments | undefined): boolean {
+function holdsOnly(args: ProcessArguments | undefined, options: Options): boolean {
   if (args === undefined) return false
   if ("argv" in args) {
-    return Boolean(args.argv[0]) && readOptions(args.argv, HARMLESS_OPTIONS) !== undefined
+    return Boolean(args.argv[0]) && readOptions(args.argv, options) !== undefined
   }
   const line = args.line.trim()
   if (line === "" || line.length >= PS_LINE_MAX_CHARS) return false
   return line
     .split(/\s+/)
-    .every((word) => !word.startsWith("-") || readOption(word, HARMLESS_OPTIONS) !== undefined)
+    .every((word) => !word.startsWith("-") || readOption(word, options) !== undefined)
 }
 
-/** What `--resume` names where these arguments fork one conversation. A line of `ps` never shows it. */
+export function opensNoConversation(args: ProcessArguments | undefined): boolean {
+  return holdsOnly(args, HARMLESS_OPTIONS)
+}
+
+function resumesFile(args: ProcessArguments): boolean {
+  if ("line" in args) {
+    const words = args.line.trim().split(/\s+/)
+    return !words.includes(FORK) && words.some((word) => word.endsWith(TRANSCRIPT))
+  }
+  const options = readOptions(args.argv, LATER_START_OPTIONS) ?? []
+  if (options.some(({ names }) => names.includes(FORK))) return false
+  return resumedBy(options).some(({ value }) => value?.endsWith(TRANSCRIPT))
+}
+
+export function addsOnlyItsOwnWords(args: ProcessArguments | undefined): boolean {
+  return args !== undefined && holdsOnly(args, LATER_START_OPTIONS) && !resumesFile(args)
+}
+
 export function forkedConversation(args: ProcessArguments | undefined): string | undefined {
   if (args === undefined || !("argv" in args)) return undefined
   const options = readOptions(args.argv, FORK_OPTIONS) ?? []
-  const forks = options.some(({ names }) => names.includes("--fork-session"))
-  const resumed = options.filter(({ names }) => names.includes("--resume") || names.includes("-r"))
+  const forks = options.some(({ names }) => names.includes(FORK))
+  const resumed = resumedBy(options)
   return forks && resumed.length === 1 ? resumed[0]?.value : undefined
 }

@@ -1,12 +1,13 @@
-import { existsSync, readdirSync } from "node:fs"
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync } from "node:fs"
 import { open } from "node:fs/promises"
-import { isAbsolute, join } from "node:path"
+import { basename, isAbsolute, join } from "node:path"
 import type { TranscriptSources } from "@legion/contracts"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import { forkedConversation, opensNoConversation } from "./claude-launch"
 import { isNativeClaudeSessionId } from "./claude-session"
 import type { ProcessArguments } from "./codex/codex-session-record"
+import type { ServedBefore } from "./session-identity"
 import {
   type KeptSources,
   keptFile,
@@ -32,26 +33,32 @@ function readRow(line: string): Row {
   }
 }
 
-/** Hands each line of a transcript to `take`, until that returns false. A transcript that is not there has none. */
-async function eachLine(transcript: string, take: (line: string) => boolean): Promise<void> {
+async function readToEnd(
+  transcript: string,
+  readUntil: number,
+  take: (line: string) => boolean,
+): Promise<boolean> {
   const file = await open(transcript).catch((error: unknown) => {
     if (hasErrnoCode(error, "ENOENT")) return undefined
     throw error
   })
-  if (file === undefined) return
+  if (file === undefined) return true
   try {
-    for await (const line of file.readLines()) if (!take(line)) return
+    for await (const line of file.readLines()) {
+      if (performance.now() >= readUntil) return false
+      if (!take(line)) return true
+    }
   } finally {
     await file.close()
   }
+  return true
 }
 
 const NAMES_A_SESSION = /"(?:requestSessionId|forkedFrom)"/
 
-/** The sessions that a transcript's rows name, the last one first. Claude Code 2.1.311 writes no `requestSessionId`. */
-async function namedSessions(transcript: string): Promise<string[]> {
+async function namedSessions(transcript: string, readUntil: number): Promise<string[]> {
   const named = new Set<string>()
-  await eachLine(transcript, (line) => {
+  await readToEnd(transcript, readUntil, (line) => {
     if (!NAMES_A_SESSION.test(line)) return true
     const row = readRow(line)
     for (const id of [row.requestSessionId, row.forkedFrom?.sessionId]) {
@@ -69,10 +76,9 @@ interface Copy {
   readonly from: string | undefined
 }
 
-/** `/branch` stamps each row of its copy with the session that it left. A row without that stamp came from elsewhere. */
-async function readCopy(transcript: string): Promise<Copy> {
+async function readCopy(transcript: string, readUntil: number): Promise<Copy> {
   let copy: Copy = { from: undefined, rows: false }
-  await eachLine(transcript, (line) => {
+  const read = await readToEnd(transcript, readUntil, (line) => {
     const { forkedFrom, uuid } = readRow(line)
     if (uuid === undefined) return true
     const from = forkedFrom?.sessionId
@@ -80,28 +86,26 @@ async function readCopy(transcript: string): Promise<Copy> {
     copy = { from: same ? from : undefined, rows: true }
     return same
   })
-  return copy
+  return read ? copy : { from: undefined, rows: true }
 }
 
 const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
-/** The session that `--resume` names in a fork: by its id, or by a copy of its transcript, as `/fork` hands one to its background session. */
-async function launchedFrom(args: ProcessArguments | undefined): Promise<string | undefined> {
+async function launchedFrom(
+  args: ProcessArguments | undefined,
+  readUntil: number,
+): Promise<string | undefined> {
   const resumed = forkedConversation(args)
   if (resumed === undefined || SESSION_ID.test(resumed)) return resumed
   if (!isAbsolute(resumed) || !resumed.endsWith(".jsonl")) return undefined
   let last: string | undefined
-  await eachLine(resumed, (line) => {
+  const read = await readToEnd(resumed, readUntil, (line) => {
     if (line.includes('"uuid":')) last = line
     return true
   })
-  return last === undefined ? undefined : readRow(last).sessionId
+  return last === undefined || !read ? undefined : readRow(last).sessionId
 }
 
-/**
- * Where Claude Code keeps the transcript of a session, or will: the hook writes the list before
- * there is a row. Two places prove nothing, since only one of them is served.
- */
 function placeOf(configDir: string, sessionId: string): string | undefined {
   if (!isNativeClaudeSessionId(sessionId)) return undefined
   const projects = join(configDir, "projects")
@@ -121,59 +125,126 @@ function placeOf(configDir: string, sessionId: string): string | undefined {
   return places.length === 1 ? places[0] : undefined
 }
 
+const CLOUD_ROW = Buffer.from('"remoteSourced":true')
+const SEARCH_CHUNK_BYTES = 1024 * 1024
+
+interface CloudSearch {
+  read: number
+  found: boolean
+}
+
+function holdsNoCloudRow(transcript: string, search: CloudSearch, readUntil: number): boolean {
+  try {
+    const file = openSync(transcript, "r")
+    try {
+      const { size } = fstatSync(file)
+      if (size < search.read) search.read = 0
+      while (!search.found && search.read < size) {
+        if (performance.now() >= readUntil) return false
+        const from = Math.max(0, search.read - CLOUD_ROW.length + 1)
+        const chunk = Buffer.allocUnsafe(Math.min(SEARCH_CHUNK_BYTES, size - from))
+        const end = from + readSync(file, chunk, 0, chunk.length, from)
+        if (end <= search.read) return false
+        search.found = chunk.subarray(0, end - from).includes(CLOUD_ROW)
+        search.read = end
+      }
+      return !search.found
+    } finally {
+      closeSync(file)
+    }
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT")
+  }
+}
+
 export interface ClaudeTranscriptStart {
   readonly configDir: string
   readonly transcript: string
   readonly source: string | undefined
   readonly launch: () => ProcessArguments | undefined
-  /** The session that this process served before this one. */
-  readonly previous: () => Promise<string | undefined>
+  readonly previous: ServedBefore
+  readonly readUntil: number
 }
 
-/**
- * The session whose words this one starts with. `/branch` has already written the copy as the hook
- * runs; a fork at launch has written no row, and only the arguments name its parent. The copy that
- * it writes later keeps an older branch's stamps, so there they name an earlier session. `clear` is
- * no new beginning: a plan that a person accepts with a cleared context starts so too, with what the
- * session before it wrote.
- */
-async function sessionLeft(start: ClaudeTranscriptStart, copy: Copy): Promise<string | undefined> {
-  if (start.source === "clear") return start.previous()
-  if (start.source !== "fork") return undefined
-  return copy.rows ? copy.from : launchedFrom(start.launch())
+interface Left {
+  readonly id: string | undefined
+  readonly proven: boolean
 }
 
-/** What Claude Code shows of a transcript's sources as its SessionStart hook runs. */
+async function sessionLeft(
+  start: ClaudeTranscriptStart,
+  copy: Copy,
+  firstOfProcess: boolean,
+): Promise<Left> {
+  const served = start.previous.kind === "session" ? start.previous.id : undefined
+  if (start.source === "clear") return { id: served, proven: !copy.rows }
+  if (start.source !== "fork") return { id: undefined, proven: false }
+  if (copy.rows) return { id: copy.from, proven: true }
+  return firstOfProcess
+    ? { id: await launchedFrom(start.launch(), start.readUntil), proven: true }
+    : { id: served, proven: false }
+}
+
 export async function claudeSources(start: ClaudeTranscriptStart): Promise<KeptSources> {
-  const copy = await readCopy(start.transcript)
-  if (start.source === "startup" && !copy.rows && opensNoConversation(start.launch())) {
+  const { previous, readUntil, transcript } = start
+  const copy = await readCopy(transcript, readUntil)
+  const firstOfProcess =
+    previous.kind === "nothing" ||
+    (previous.kind === "session" && previous.id === basename(transcript, ".jsonl"))
+  if (
+    start.source === "startup" &&
+    firstOfProcess &&
+    !copy.rows &&
+    opensNoConversation(start.launch())
+  ) {
     return { complete: true, sessions: [] }
   }
-  const left = await sessionLeft(start, copy)
-  if (left === undefined) {
-    return { complete: false, sessions: await namedSessions(start.transcript) }
+  const left = await sessionLeft(start, copy, firstOfProcess)
+  if (left.id === undefined) {
+    return { complete: false, sessions: await namedSessions(transcript, readUntil) }
   }
-  const from = placeOf(start.configDir, left)
-  const kept = from === undefined ? undefined : await readKeptSources(from)
-  if (kept !== undefined) return kept
-  const before = from === undefined ? [] : await namedSessions(from)
-  return { complete: false, sessions: [left, ...before] }
+  const from = placeOf(start.configDir, left.id)
+  if (from === undefined) return { complete: false, sessions: [left.id] }
+  const kept = await readKeptSources(from)
+  if (kept === undefined) {
+    return { complete: false, sessions: [left.id, ...(await namedSessions(from, readUntil))] }
+  }
+  const complete =
+    left.proven && kept.complete && holdsNoCloudRow(from, { found: false, read: 0 }, readUntil)
+  return { complete, sessions: kept.sessions }
 }
 
-/** Finds the transcript once for each session, since every frame of the live view asks, and again only where it is gone. */
+const SERVER_SEARCH_MS = 50
+
 export function claudeTranscriptSources(
   configDir: string,
 ): (transcriptId: string, session: string) => TranscriptSources {
-  let served: { readonly id: string; readonly transcript: string; written: boolean } | undefined
+  let served:
+    | {
+        readonly id: string
+        readonly transcript: string | undefined
+        readonly search: CloudSearch
+      }
+    | undefined
+  let searchedInThisTurn = false
+  const standsAt = (transcript: string | undefined): boolean =>
+    transcript !== undefined && existsSync(transcript)
   return (transcriptId, session) => {
-    const written = served !== undefined && existsSync(served.transcript)
-    if (served?.id !== transcriptId || (served.written && !written)) {
+    if (served?.id !== transcriptId || (!searchedInThisTurn && !standsAt(served.transcript))) {
       const transcript = placeOf(configDir, transcriptId)
-      served =
-        transcript === undefined
-          ? undefined
-          : { id: transcriptId, transcript, written: existsSync(transcript) }
-    } else served.written = written
-    return statedSources(served && readKeptSourcesSync(served.transcript), session)
+      served = { id: transcriptId, search: { found: false, read: 0 }, transcript }
+      searchedInThisTurn = true
+      setImmediate(() => {
+        searchedInThisTurn = false
+      })
+    }
+    const { search, transcript } = served
+    const kept = transcript === undefined ? undefined : readKeptSourcesSync(transcript)
+    if (transcript === undefined || !kept?.complete) return statedSources(kept, session)
+    const readUntil = performance.now() + SERVER_SEARCH_MS
+    return statedSources(
+      { ...kept, complete: holdsNoCloudRow(transcript, search, readUntil) },
+      session,
+    )
   }
 }

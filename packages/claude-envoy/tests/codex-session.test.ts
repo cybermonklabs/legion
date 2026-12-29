@@ -7,6 +7,7 @@ import {
   AGENT_STREAM_PROTOCOL,
   agentStreamControlSubject,
   IDEMPOTENCY_KEY_COMMITTED,
+  type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import {
@@ -30,6 +31,7 @@ import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { askSideQuestion, codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
+import { CodexRollout } from "../src/codex/codex-history"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
@@ -361,6 +363,42 @@ function fakeConnection() {
 }
 
 describe("the Codex live view", () => {
+  test.each(["gpt-x", "gpt-y"])(
+    "tells a viewer who keeps watching where the next thread comes from before its first row, also where it runs %s",
+    async (model) => {
+      const { connection, control, published } = fakeConnection()
+      let transcriptSources: TranscriptSources = { kind: "none" }
+      const stream = startCodexAgentStream({
+        connection,
+        sessionId: "pod",
+        transcriptSources: () => transcriptSources,
+      })
+      const rollout = new CodexRollout(
+        "rollout.jsonl",
+        "inbox",
+        () => {},
+        async () => undefined,
+      )
+      stream.attachRollout(rollout)
+      stream.event({ at: 10, effort: null, kind: "settings", model: "gpt-x" })
+      control("watch")
+      await until("the state of the first thread", () => published.length > 0)
+      stream.event({ at: 11, id: "u1", kind: "user", text: "thread one" })
+
+      const before = published.length
+      transcriptSources = { kind: "sessions", sessions: ["another"] }
+      stream.attachRollout(rollout)
+      stream.event({ at: 20, effort: null, kind: "settings", model })
+      stream.event({ at: 21, id: "u2", kind: "user", text: "thread two" })
+      stream.stop()
+      const frames = published
+        .slice(before)
+        .map(({ payload }) => payload as { kind: string; transcriptSources?: TranscriptSources })
+      expect(frames.map(({ kind }) => kind)).toContain("message")
+      expect(frames[0]?.transcriptSources).toEqual(transcriptSources)
+    },
+  )
+
   test("replays the transcript's conversation, tagged rows and settings once a viewer watches", async () => {
     const { connection, control, published } = fakeConnection()
     let clock = 1_000

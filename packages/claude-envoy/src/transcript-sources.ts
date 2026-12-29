@@ -2,16 +2,15 @@ import { existsSync, readFileSync } from "node:fs"
 import { appendFile, mkdir, readFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { type TranscriptSources, transcriptSources } from "@legion/contracts"
+import { messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import { pruneStateDirectory, writtenLongAgo } from "./session-state"
 
-/** The Envoy sessions whose words a transcript holds, the one that wrote it last first, and whether these are proven to be all. */
 export interface KeptSources {
   readonly complete: boolean
   readonly sessions: readonly string[]
 }
 
-/** One start of a transcript: the Envoy session that it was served as, and what the host proved of it. */
 const StartSchema = z.object({
   session: z.string(),
   complete: z.boolean(),
@@ -19,7 +18,7 @@ const StartSchema = z.object({
 })
 
 const TRANSCRIPT = ".jsonl"
-const SUFFIX = ".envoy-sources.json"
+const SUFFIX = ".envoy-sources.ndjson"
 
 export function keptFile(transcript: string): string {
   return `${transcript.slice(0, -TRANSCRIPT.length)}${SUFFIX}`
@@ -65,32 +64,46 @@ export function statedSources(kept: KeptSources | undefined, session: string): T
   )
 }
 
+const GOES_ON = new Set<string | null | undefined>(["resume", "compact"])
+
 export interface TranscriptStart {
   readonly transcript: string
   readonly session: string
-  /** What the host shows at this start of a transcript that has no whole list yet. */
+  readonly source: string | null | undefined
+  readonly bringsNothing: () => boolean
   readonly sources: () => Promise<KeptSources>
 }
 
-/**
- * Adds a line for this start, and never writes the list again: two hooks can run on one transcript
- * at one moment, and each would drop the session of the other. A start that proves less than the
- * whole keeps the list from being whole for good.
- */
 export async function keepTranscriptSources(start: TranscriptStart): Promise<void> {
-  const { transcript, session } = start
+  const { session, source, transcript } = start
   if (!transcript.endsWith(TRANSCRIPT)) return
   const kept = await readKeptSources(transcript)
-  const served = kept?.sessions[0] === session
-  if (kept?.complete && served) return
-  const { complete, sessions } = kept?.complete
-    ? { complete: true, sessions: [] }
-    : await start.sources()
+  let failure: unknown
+  const { complete, sessions } =
+    kept?.complete && GOES_ON.has(source)
+      ? { complete: start.bringsNothing(), sessions: [] }
+      : await start.sources().catch((error: unknown) => {
+          failure = error
+          return { complete: false, sessions: [] }
+        })
   const sources = sessions.filter((id) => id !== session && !kept?.sessions.includes(id))
-  if (kept !== undefined && served && sources.length === 0) return
-  const file = keptFile(transcript)
-  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-  await appendFile(file, `${JSON.stringify({ session, complete, sources })}\n`, { mode: 0o600 })
+  const told = kept?.sessions[0] === session && sources.length === 0
+  if (!told || (kept.complete && !complete)) {
+    const file = keptFile(transcript)
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+    await appendFile(file, `${JSON.stringify({ session, complete, sources })}\n`, { mode: 0o600 })
+  }
+  if (failure !== undefined) throw failure
+}
+
+export async function reportUnkeptSources(keep: () => Promise<void>): Promise<void> {
+  try {
+    await keep()
+  } catch (error) {
+    process.stderr.write(
+      `envoy: could not record from which sessions this transcript comes — ${messageFor(error)}\n`,
+    )
+  }
 }
 
 export async function pruneKeptSources(directory: string): Promise<void> {

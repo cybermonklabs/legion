@@ -32,7 +32,7 @@ import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-
 import { threadIdShape } from "../src/codex/codex-thread-id"
 import { codexSources } from "../src/codex/codex-transcript-sources"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { keepTranscriptSources } from "../src/transcript-sources"
+import { keepTranscriptSources, reportUnkeptSources } from "../src/transcript-sources"
 import {
   AFTER_READS_MS,
   HOOK_WRITES_MS,
@@ -109,17 +109,15 @@ async function keepSources(
   { session_id, source }: z.infer<typeof SessionStartInput>,
   home: string,
 ): Promise<void> {
-  try {
-    await keepTranscriptSources({
+  await reportUnkeptSources(() =>
+    keepTranscriptSources({
+      bringsNothing: () => true,
       session: registeredCodexSession(process.env) ?? session_id,
-      sources: () => codexSources({ home, rollout: transcript, source }),
+      source,
+      sources: () => codexSources({ home, rollout: transcript, source, thread: session_id }),
       transcript,
-    })
-  } catch (error) {
-    process.stderr.write(
-      `envoy: could not record from which sessions this transcript comes — ${messageFor(error)}\n`,
-    )
-  }
+    }),
+  )
 }
 
 async function sessionStart(raw: unknown): Promise<void> {

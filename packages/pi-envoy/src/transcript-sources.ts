@@ -9,6 +9,7 @@ import {
 } from "@legion/contracts";
 import { settledWithin } from "@legion/envoy-client/registration-lane";
 import { customData } from "@legion/pi-shared/custom-entry";
+import { grownFold } from "@legion/pi-shared/grown-fold";
 import type { HostSessionFiles, SessionContext } from "@legion/pi-shared/pi-types";
 import { z } from "zod";
 
@@ -17,10 +18,20 @@ const READS = 3;
 
 const SESSION_FILE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_([^./\\]+)\.jsonl$/;
 const FOREIGN_IMPORT_ENTRY = "foreign_session_import";
-const FOREIGN_IMPORT = Buffer.from(JSON.stringify(FOREIGN_IMPORT_ENTRY));
+const IMPORTED_ENTRY_ID = /^(?:claude|codex|agy)-/;
+const APPROVED_PLAN = "approvedPlanFilePath";
+const SUBAGENT_ENTRY = "session_init";
+const MARKS = [
+  `"${FOREIGN_IMPORT_ENTRY}"`,
+  `"${APPROVED_PLAN}"`,
+  `"type":"${SUBAGENT_ENTRY}"`,
+  '"id":"claude-',
+  '"id":"codex-',
+  '"id":"agy-',
+].map((text) => ({ bytes: Buffer.from(text), text }));
+const MARK_OVERLAP = Math.max(...MARKS.map(({ bytes }) => bytes.length)) - 1;
 const SCAN_BYTES = 1 << 20;
 
-/** The kinds of entry that hold no words. A new session with any other kind is not known to begin empty. */
 const WORDLESS_ENTRIES: ReadonlySet<unknown> = new Set([
   "credential_pin",
   "custom",
@@ -49,15 +60,13 @@ export interface TranscriptSourcesOptions {
 export interface TranscriptSourcesReader {
   current(sessionID: string): TranscriptSources;
   reading(): Promise<void> | undefined;
-  /** The host says that a new session has begun. */
   began(manager: Manager): void;
-  /** The host says that this session is a branch of the one before it. */
   branched(manager: Manager): void;
+  grew(): void;
 }
 
 type Manager = SessionContext["sessionManager"];
 
-/** `sessions` is whole only where a proof made it so: anything else that is known is `whole: false`. */
 interface Answer {
   readonly sessions: readonly string[];
   readonly whole: boolean;
@@ -67,15 +76,44 @@ interface Held {
   readonly id: string;
   readonly file: string | undefined;
   readonly manager: Manager;
-  /** What the host itself proves of this session, once it does. */
-  own: SessionLink | undefined;
   readonly left: (Answer & { readonly id: string }) | undefined;
+  own: SessionLink | undefined;
   answer: Answer;
+  final: boolean;
+  watched: boolean;
   unread: boolean;
   reading: Promise<void> | undefined;
-  waited: Promise<void> | undefined;
   stated: boolean;
   reads: number;
+}
+
+interface SessionLink {
+  readonly path: string;
+  readonly id: string;
+  readonly parent: string | undefined;
+  readonly carried: Carried;
+}
+
+interface Carried {
+  planned: boolean;
+  foreign: boolean;
+  readonly sessions: string[];
+}
+
+interface HostList {
+  readonly entries: readonly unknown[];
+  readonly carried: Carried;
+}
+
+interface Chain {
+  readonly sessions: string[];
+  whole: boolean;
+}
+
+interface ParentReference {
+  readonly id: string;
+  readonly reference: string;
+  readonly child: string;
 }
 
 function namesFile(reference: string): boolean {
@@ -86,14 +124,37 @@ function idIn(reference: string): string | undefined {
   return namesFile(reference) ? SESSION_FILE.exec(basename(reference))?.[1] : reference;
 }
 
-/** One session of a chain. */
-interface SessionLink {
-  readonly path: string;
-  readonly id: string;
-  readonly parent: string | undefined;
-  /** The other agents' sessions that it holds; empty where it holds one that it does not name. */
-  readonly imported: readonly string[] | undefined;
+function nothingCarried(): Carried {
+  return { foreign: false, planned: false, sessions: [] };
 }
+
+function noteCarried(carried: Carried, entry: unknown): void {
+  if (typeof entry !== "object" || entry === null || !("type" in entry)) return;
+  const importedID =
+    "id" in entry && typeof entry.id === "string" && IMPORTED_ENTRY_ID.test(entry.id);
+  if (importedID || entry.type === SUBAGENT_ENTRY) carried.foreign = true;
+  if ("customType" in entry && entry.customType === FOREIGN_IMPORT_ENTRY) {
+    carried.foreign = true;
+    carried.sessions.push(...foreignSession(entry));
+  }
+  if (entry.type !== "mode_change" || !("mode" in entry)) return;
+  if (entry.mode === "plan") carried.planned = true;
+  if (entry.mode === "none" && !carried.planned && approvesPlan(entry)) carried.foreign = true;
+}
+
+function foreignSession(entry: unknown): string[] {
+  const data = customData(entry, FOREIGN_IMPORT_ENTRY);
+  if (typeof data !== "object" || data === null || !("sourceId" in data)) return [];
+  return typeof data.sourceId === "string" ? [data.sourceId] : [];
+}
+
+function approvesPlan(entry: object): boolean {
+  if (!("data" in entry)) return false;
+  const { data } = entry;
+  return typeof data === "object" && data !== null && APPROVED_PLAN in data;
+}
+
+const carriedBy = grownFold(nothingCarried, noteCarried);
 
 async function eachLine(path: string, take: (line: string) => boolean): Promise<void> {
   const file = await open(path);
@@ -113,18 +174,18 @@ async function readHeader(path: string): Promise<z.infer<typeof HeaderSchema> | 
   return header?.type === "session" ? header : undefined;
 }
 
-async function holdsForeignImport(path: string): Promise<boolean> {
+async function holdsMark(path: string): Promise<boolean> {
   const file = await open(path);
   try {
-    const overlap = FOREIGN_IMPORT.length - 1;
-    const buffer = Buffer.allocUnsafe(SCAN_BYTES + overlap);
+    const buffer = Buffer.allocUnsafe(SCAN_BYTES + MARK_OVERLAP);
     let kept = 0;
     for (;;) {
       const { bytesRead } = await file.read(buffer, kept, SCAN_BYTES, null);
       if (bytesRead === 0) return false;
       const end = kept + bytesRead;
-      if (buffer.subarray(0, end).includes(FOREIGN_IMPORT)) return true;
-      kept = Math.min(overlap, end);
+      const read = buffer.subarray(0, end);
+      if (MARKS.some(({ bytes }) => read.includes(bytes))) return true;
+      kept = Math.min(MARK_OVERLAP, end);
       buffer.copyWithin(0, end - kept, end);
     }
   } finally {
@@ -132,45 +193,34 @@ async function holdsForeignImport(path: string): Promise<boolean> {
   }
 }
 
-function foreignSession(entry: unknown): string[] {
-  const data = customData(entry, FOREIGN_IMPORT_ENTRY);
-  if (typeof data !== "object" || data === null || !("sourceId" in data)) return [];
-  return typeof data.sourceId === "string" ? [data.sourceId] : [];
-}
-
-async function foreignSessions(path: string): Promise<string[]> {
-  const found: string[] = [];
+async function carriedIn(path: string): Promise<Carried> {
+  const carried = nothingCarried();
+  if (!(await holdsMark(path))) return carried;
   await eachLine(path, (line) => {
-    if (!line.includes(FOREIGN_IMPORT_ENTRY)) return true;
+    const marked = MARKS.some(({ text }) => line.includes(text));
+    if (!marked && !line.includes('"mode_change"')) return true;
     try {
-      found.push(...foreignSession(JSON.parse(line)));
-    } catch {}
+      noteCarried(carried, JSON.parse(line));
+    } catch {
+      if (marked) carried.foreign = true;
+    }
     return true;
   });
-  return found;
+  return carried;
 }
 
-/**
- * The plugin reads the file itself: the host's own reader stops after 4 KB, where a long header has
- * not named its parent yet. It reads all of it, since the host writes the import entry after the
- * imported messages, and a branch copies only what stands before the message that it leaves from:
- * the branch holds the other agent's words, and only its parent's file shows it.
- */
 async function readSessionFile(path: string): Promise<SessionLink | undefined> {
   try {
     const header = await readHeader(path);
     if (header === undefined) return undefined;
-    const imported = (await holdsForeignImport(path)) ? await foreignSessions(path) : undefined;
-    return { id: header.id, imported, parent: header.parentSession, path };
+    return { carried: await carriedIn(path), id: header.id, parent: header.parentSession, path };
   } catch {
     return undefined;
   }
 }
 
 async function readParent(
-  reference: string,
-  id: string,
-  child: string,
+  { child, id, reference }: ParentReference,
   files: TranscriptSourcesOptions["files"]
 ): Promise<SessionLink | undefined> {
   if (namesFile(reference)) {
@@ -190,57 +240,67 @@ async function readParent(
   return undefined;
 }
 
-/** Every entry of the session; nothing where the host left some out, or throws since it has not read the older ones yet. */
-function wholeList(manager: Manager): readonly unknown[] | undefined {
+function headerOf(manager: Manager): z.infer<typeof HeaderSchema> | undefined {
+  return HeaderSchema.safeParse(manager.getHeader?.()).data;
+}
+
+function wholeList(manager: Manager): HostList | undefined {
   if (manager.loadedMalformedRecords) return undefined;
   try {
-    return manager.getEntries();
+    const entries = manager.getEntries();
+    return { carried: carriedBy(entries), entries };
   } catch {
     return undefined;
   }
 }
 
-/**
- * The session as the host holds it, which is all there is where the host keeps its sessions in a
- * database. A host that does not count the records it left out proves nothing, and neither does an
- * empty list: closing a session empties it and keeps the header.
- */
 function ownLink({ file, id, manager }: Held): SessionLink | undefined {
   if (file === undefined || manager.loadedMalformedRecords === undefined) return undefined;
-  const header = HeaderSchema.safeParse(manager.getHeader?.()).data;
-  const entries = wholeList(manager);
-  if (header?.id !== id || entries === undefined || entries.length === 0) return undefined;
-  const imports = entries.filter(isForeignImport);
-  const imported = imports.length === 0 ? undefined : imports.flatMap(foreignSession);
-  return { id, imported, parent: header.parentSession, path: file };
+  const header = headerOf(manager);
+  const list = wholeList(manager);
+  if (header?.id !== id || list === undefined || list.entries.length === 0) return undefined;
+  return { carried: list.carried, id, parent: header.parentSession, path: file };
+}
+
+function newChain(): Chain {
+  return { sessions: [], whole: true };
+}
+
+function follow(
+  chain: Chain,
+  start: string,
+  { carried, id, parent, path }: SessionLink
+): ParentReference | undefined {
+  if (carried.foreign || idIn(path) !== id) chain.whole = false;
+  chain.sessions.push(...carried.sessions);
+  if (parent === undefined) return undefined;
+  const next = idIn(parent);
+  if (next === undefined || next === start || chain.sessions.includes(next)) {
+    chain.whole = false;
+    return undefined;
+  }
+  chain.sessions.push(next);
+  if (chain.sessions.length <= TRANSCRIPT_SOURCES_LIMITS.sessions) {
+    return { child: path, id: next, reference: parent };
+  }
+  chain.whole = false;
+  return undefined;
 }
 
 async function readChain(
   { answer, file, id, own }: Held,
   files: TranscriptSourcesOptions["files"]
 ): Promise<Answer & { readonly unread: boolean }> {
-  let at = own ?? (file === undefined ? undefined : await readSessionFile(file));
-  if (at?.id !== id) return { ...answer, unread: true };
-  const sessions: string[] = [];
-  let foreign = false;
-  while (at !== undefined) {
-    if (at.imported !== undefined) {
-      foreign = true;
-      sessions.push(...at.imported);
-    }
-    const { parent, path }: SessionLink = at;
-    if (parent === undefined) return { sessions, unread: false, whole: !foreign };
-    const next = idIn(parent);
-    if (next === undefined || next === id || sessions.includes(next)) {
-      return { sessions, unread: false, whole: false };
-    }
-    sessions.push(next);
-    if (sessions.length > TRANSCRIPT_SOURCES_LIMITS.sessions) {
-      return { sessions, unread: false, whole: false };
-    }
-    at = await readParent(parent, next, path, files).catch(() => undefined);
+  const first = own ?? (file === undefined ? undefined : await readSessionFile(file));
+  if (first?.id !== id) return { ...answer, unread: true };
+  const chain = newChain();
+  let next = follow(chain, id, first);
+  while (next !== undefined) {
+    const parent = await readParent(next, files).catch(() => undefined);
+    if (parent === undefined) return { sessions: chain.sessions, unread: true, whole: false };
+    next = follow(chain, id, parent);
   }
-  return { sessions, unread: true, whole: false };
+  return { ...chain, unread: false };
 }
 
 export function createTranscriptSources(
@@ -249,18 +309,23 @@ export function createTranscriptSources(
   let held: Held | undefined;
   const waitedFor = new Set<string>();
 
-  const settle = (of: Held, answer: Answer): void => {
-    if (of.answer.whole) return;
-    if (!answer.whole && answer.sessions.length <= of.answer.sessions.length) return;
+  const say = (of: Held, answer: Answer): void => {
     of.answer = answer;
     if (held === of && of.stated) options.changed(of.id);
+  };
+
+  const settle = (of: Held, answer: Answer): void => {
+    if (of.final) return;
+    of.final = answer.whole;
+    if (answer.whole || answer.sessions.length > of.answer.sessions.length) say(of, answer);
   };
 
   const read = (of: Held): void => {
     of.reads += 1;
     of.own ??= ownLink(of);
-    if (of.own !== undefined && of.own.parent === undefined && of.own.imported === undefined) {
-      settle(of, { sessions: [], whole: true });
+    const chain = newChain();
+    if (of.own !== undefined && follow(chain, of.id, of.own) === undefined) {
+      settle(of, chain);
       return;
     }
     of.reading = readChain(of, options.files).then(({ sessions, unread, whole }) => {
@@ -270,18 +335,33 @@ export function createTranscriptSources(
     });
   };
 
+  const lookAgain = (of: Held): void => {
+    if (!of.watched || !wholeList(of.manager)?.carried.foreign) return;
+    of.watched = false;
+    of.final = true;
+    say(of, of.left === undefined ? { ...of.answer, whole: false } : continued(of.left));
+  };
+
   const hold = (manager = options.session()): Held | undefined => {
     if (manager === undefined) return undefined;
     const id = manager.getSessionId();
     const file = manager.getSessionFile();
-    if (held?.id === id && held.file === file) return held;
+    if (held?.id === id && held.file === file) {
+      lookAgain(held);
+      return held;
+    }
     const left = held && { ...held.answer, id: held.id };
-    const reference = manager.getHeader?.()?.parentSession;
+    const reference = headerOf(manager)?.parentSession;
     const parent = reference === undefined ? undefined : idIn(reference);
-    const known: Answer = { sessions: parent === undefined ? [] : [parent], whole: false };
-    const now: Held = {
-      answer: known,
+    let answer: Answer = { sessions: parent === undefined ? [] : [parent], whole: false };
+    if (left !== undefined && parent === left.id) answer = continued(left);
+    else if (reference === undefined && file === undefined && left !== undefined) {
+      answer = { ...continued(left), whole: false };
+    }
+    held = {
+      answer,
       file,
+      final: answer.whole,
       id,
       left,
       manager,
@@ -290,21 +370,10 @@ export function createTranscriptSources(
       reads: 0,
       stated: false,
       unread: false,
-      waited: undefined,
+      watched: false,
     };
-    if (left !== undefined && parent === left.id) now.answer = continued(left);
-    else if (reference === undefined && file === undefined && left !== undefined) {
-      now.answer = { ...continued(left), whole: false };
-    }
-    held = now;
-    if (file !== undefined && !now.answer.whole) {
-      read(now);
-      if (now.reading !== undefined && !waitedFor.has(id)) {
-        now.waited = settledWithin(now.reading, TRANSCRIPT_SOURCES_WAIT_MS);
-      }
-      waitedFor.add(id);
-    }
-    return now;
+    if (file !== undefined && !held.final) read(held);
+    return held;
   };
 
   return {
@@ -316,24 +385,33 @@ export function createTranscriptSources(
     },
     reading() {
       const now = hold();
-      if (now === undefined || now.answer.whole) return undefined;
-      const { waited } = now;
-      now.waited = undefined;
-      if (waited !== undefined) return waited;
-      if (now.reading === undefined && now.unread && now.reads < READS) read(now);
+      if (now === undefined || now.final) return undefined;
+      const waits = !waitedFor.has(now.id);
+      waitedFor.add(now.id);
+      if (now.reading !== undefined) {
+        return waits ? settledWithin(now.reading, TRANSCRIPT_SOURCES_WAIT_MS) : undefined;
+      }
+      if (now.unread && now.reads < READS) read(now);
       return undefined;
     },
     began(manager) {
       const now = hold(manager);
-      const header = manager.getHeader?.();
-      if (now === undefined || !header || header.parentSession !== undefined) return;
+      const header = headerOf(manager);
+      const list = wholeList(manager);
+      if (now === undefined || header === undefined || header.parentSession !== undefined) return;
+      if (list?.carried.foreign) return;
+      now.watched = true;
+      if (!list?.entries.every(holdsNoWords)) return;
       if (now.file !== undefined && existsSync(now.file)) return;
-      if (wholeList(manager)?.every(holdsNoWords)) settle(now, { sessions: [], whole: true });
+      settle(now, { sessions: [], whole: true });
     },
     branched(manager) {
       const now = hold(manager);
       if (now?.left === undefined || now.file !== undefined) return;
       settle(now, continued(now.left));
+    },
+    grew() {
+      hold();
     },
   };
 }
@@ -342,12 +420,7 @@ function continued(left: Answer & { readonly id: string }): Answer {
   return { sessions: [left.id, ...left.sessions], whole: left.whole };
 }
 
-function isForeignImport(entry: unknown): boolean {
-  if (typeof entry !== "object" || entry === null) return false;
-  return "customType" in entry && entry.customType === FOREIGN_IMPORT_ENTRY;
-}
-
 function holdsNoWords(entry: unknown): boolean {
   if (typeof entry !== "object" || entry === null || !("type" in entry)) return false;
-  return WORDLESS_ENTRIES.has(entry.type) && !isForeignImport(entry);
+  return WORDLESS_ENTRIES.has(entry.type);
 }

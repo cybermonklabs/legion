@@ -9,7 +9,7 @@ import {
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { codexSources } from "../src/codex/codex-transcript-sources"
-import { readKeptSourcesSync } from "../src/transcript-sources"
+import { readKeptSourcesSync, statedSources } from "../src/transcript-sources"
 import { waitFor } from "./channel-session-harness"
 import { type ReopenServer, startReopenServer } from "./reopen-server"
 import { rowReleases } from "./row-release"
@@ -136,9 +136,17 @@ const CLIENT_WORDS: CodexRow = {
 const PARENT = "01a2beba-523f-7280-8ed9-cc00fd0a33a8"
 const PARENT_ALONE: TranscriptSources = { kind: "incomplete", sessions: [PARENT] }
 
+const NAMED: TranscriptSources = { kind: "sessions", sessions: [PARENT] }
+
+interface StartOptions {
+  readonly hook?: boolean | undefined
+  readonly prepare?: (home: string, header: CodexRow) => Promise<unknown>
+}
+
 async function statedAtStart(
   source: string | null | undefined,
   write: (rollout: string, header: CodexRow) => Promise<unknown>,
+  { hook = true, prepare }: StartOptions = {},
 ): Promise<TranscriptSources> {
   const { home, rolloutOf, rollouts, starts } = await codexHome("0.180.0")
   const [first] = starts
@@ -146,36 +154,234 @@ async function statedAtStart(
   if (!first || !header) throw new Error("the recording lacks a start")
   const rollout = rolloutOf(first)
   await mkdir(dirname(rollout), { recursive: true })
+  await prepare?.(home, header)
   await write(rollout, header)
-  return stated(rollout, first.session_id, () => codexSources({ home, rollout, source }))
+  const thread = first.session_id
+  return hook
+    ? stated(rollout, thread, source, () => codexSources({ home, rollout, source, thread }))
+    : statedSources(readKeptSourcesSync(rollout), thread)
 }
 
+const changed = (header: CodexRow, change: object): CodexRow => ({
+  ...header,
+  payload: { ...header.payload, ...change },
+})
+
+async function beginParent(home: string, header: CodexRow, change: object = {}): Promise<void> {
+  const rollout = join(home, "sessions", `rollout-2026-12-28T00-00-00-${PARENT}.jsonl`)
+  await writeRows(rollout, [changed(header, { id: PARENT, ...change }), TURN])
+  await stated(rollout, PARENT, "startup", async () => ({ complete: true, sessions: [] }))
+}
+
+const FORKED = { forked_from_id: PARENT, history_base: { thread_id: PARENT } }
+
+interface CodexPlace {
+  readonly place: string
+  readonly read: string
+  readonly hook?: false
+  readonly source?: string
+  readonly header?: object
+  readonly before?: readonly CodexRow[]
+  readonly says: TranscriptSources
+}
+
+const CODEX_PLACES: readonly CodexPlace[] = [
+  {
+    place: "codex, /new, a new worktree, and a new conversation on another backend",
+    read: "thread_start_task in app-server/src/request_processors/thread_processor.rs",
+    source: "startup",
+    says: NONE,
+  },
+  {
+    place: "codex exec",
+    read: "start_thread in exec/src/lib.rs, and in exec/src/remote.rs run (0.171.0) and run_turn (0.180.0)",
+    source: "startup",
+    before: [SETTINGS],
+    says: NONE,
+  },
+  {
+    place: "the tool create_thread, whose first prompt the other thread's agent writes anew",
+    read: "execute_inner in tui/src/dynamic_tools.rs",
+    source: "startup",
+    says: NONE,
+  },
+  {
+    place: "the way on from a locked chat, whose prompt asks the agent to read the saved one",
+    read: "ContinueProviderChat in tui/src/app/event_dispatch.rs",
+    source: "startup",
+    says: NONE,
+  },
+  {
+    place: "/clear",
+    read: "ClearUi in tui/src/app/event_dispatch.rs",
+    source: "clear",
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "a plan that a new thread implements",
+    read: "implement_plan_in_fresh_session in tui/src/app/session_lifecycle.rs",
+    source: "clear",
+    before: [CLIENT_WORDS],
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "thread/inject_items before the first turn, which can hold another thread's history",
+    read: "thread_inject_items_response_inner in app-server/src/request_processors/turn_processor.rs",
+    source: "startup",
+    before: [CLIENT_WORDS],
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "/fork, an edited prompt, codex fork, codex exec fork, /cd, fork_thread, a safety retry",
+    read: "thread_fork_inner in app-server/src/request_processors/thread_processor.rs",
+    source: "fork",
+    header: FORKED,
+    before: [SETTINGS],
+    says: NAMED,
+  },
+  {
+    place: "a fork of a thread in the old form, which copies the rows",
+    read: "fork_thread_from_history in core/src/thread_manager.rs",
+    source: "fork",
+    header: { forked_from_id: PARENT },
+    says: PARENT_ALONE,
+  },
+  {
+    place: "a fork of a thread after thread/revert, or at a turn that its parent inherited",
+    read: "revert in thread-store/src/local/revert_thread.rs",
+    source: "fork",
+    header: { forked_from_id: PARENT, history_base: { thread_id: "another" } },
+    says: PARENT_ALONE,
+  },
+  {
+    place: "a side chat that its parent keeps",
+    read: "sidebar_fork in tui/src/app_server_session.rs",
+    source: "fork",
+    header: { ...FORKED, attached_thread: true },
+    before: [SETTINGS, CLIENT_WORDS],
+    says: PARENT_ALONE,
+  },
+  {
+    place: "a fork before the first prompt",
+    read: "fork_history_from_snapshot in core/src/thread_manager.rs",
+    source: "startup",
+    header: { forked_from_id: PARENT },
+    says: PARENT_ALONE,
+  },
+  {
+    place: "codex resume, codex exec resume and a restart, of a thread not seen before",
+    read: "thread_resume_inner in app-server/src/request_processors/thread_processor.rs",
+    source: "resume",
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "thread/resume with a history of its client's own",
+    read: "resume_thread_from_history in app-server/src/request_processors/thread_processor.rs",
+    source: "resume",
+    before: [CLIENT_WORDS],
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "an import from another agent, and rows that a later import adds",
+    read: "persist_session in app-server/src/external_agent_migration/session_importer.rs, append_existing_session in external-agent-migration/src/sessions/append.rs",
+    source: "resume",
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "thread/revert, which goes on in a new rollout",
+    read: "reload_paginated_thread in app-server/src/request_processors/thread_processor.rs",
+    source: "resume",
+    header: { history_base: { thread_id: PARENT } },
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "a compaction of a thread not seen before",
+    read: "replace_compacted_history in core/src/session/mod.rs",
+    source: "compact",
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "a spawned agent, a review and a guardian, for which no hook of this kind runs",
+    read: "run_pending_session_start_hooks in core/src/hook_runtime.rs, run_codex_thread_interactive in core/src/codex_delegate.rs",
+    hook: false,
+    header: FORKED,
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "a thread without a rollout: /side, /btw, a sample, a structured request, memories",
+    read: "start_temporary_thread in tui/src/temporary_structured_request.rs, run in app-server/src/thread_sample.rs, spawn_consolidation_agent in memories/write/src/runtime.rs",
+    hook: false,
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "a start of a later release",
+    read: "SessionStartSource in hooks/src/events/session_start.rs has no other source",
+    source: "import",
+    says: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+]
+
+test.each(CODEX_PLACES)(
+  "Codex 0.171.0 and 0.180.0, $place: the thread says where its words come from as far as that is proven ($read)",
+  async ({ before = [], header: change = {}, hook, says, source }) => {
+    const stated = await statedAtStart(
+      source,
+      (rollout, header) => writeRows(rollout, [changed(header, change), ...before, TURN]),
+      { hook, prepare: beginParent },
+    )
+    expect(stated).toEqual(says)
+  },
+)
+
+test("a thread that is compacted or resumed goes on with a whole list", async () => {
+  const { home, rolloutOf, rollouts, starts } = await codexHome("0.180.0")
+  const [first] = starts
+  if (!first) throw new Error("the recording lacks a start")
+  const rollout = rolloutOf(first)
+  await writeRows(rollout, rollouts[first.rollout] ?? [])
+  const thread = first.session_id
+  for (const source of ["startup", "startup", "compact", "resume"]) {
+    expect(
+      await stated(rollout, thread, source, () => codexSources({ home, rollout, source, thread })),
+    ).toEqual(NONE)
+  }
+})
+
+test.each<[string, object]>([
+  ["no release", { cli_version: undefined }],
+  ["a release that is no text", { cli_version: 180 }],
+  ["a release that is a word", { cli_version: "latest" }],
+  ["a release that starts a fork as a new thread", { cli_version: "0.154.0" }],
+  ["a pre-release", { cli_version: "0.171.0-alpha.1" }],
+  ["another thread's id", { id: "01a2beba-523f-7280-8ed9-000000000000" }],
+])(
+  "a Codex rollout whose header has %s proves neither a beginning nor a fork",
+  async (_header, change) => {
+    const begun = (source: string, own: object) =>
+      statedAtStart(
+        source,
+        (rollout, header) => writeRows(rollout, [changed(header, { ...own, ...change }), TURN]),
+        { prepare: beginParent },
+      )
+    expect(await begun("startup", {})).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+    expect(await begun("fork", FORKED)).toEqual(PARENT_ALONE)
+  },
+)
+
+test("a Codex fork cannot tell where the file of its parent holds another thread", async () => {
+  const stated = await statedAtStart(
+    "fork",
+    (rollout, header) => writeRows(rollout, [changed(header, FORKED), TURN]),
+    {
+      prepare: (home, header) =>
+        beginParent(home, header, { id: "01a2beba-523f-7280-8ed9-000000000000" }),
+    },
+  )
+  expect(stated).toEqual(PARENT_ALONE)
+})
+
 test.each<[string, string | null | undefined, object, TranscriptSources]>([
-  ["startup", "startup", {}, NONE],
-  ["clear", "clear", {}, UNKNOWN_TRANSCRIPT_SOURCES],
   ["startup in 0.155.0", "startup", { cli_version: "0.155.0" }, NONE],
-  ["startup in 0.154.0", "startup", { cli_version: "0.154.0" }, UNKNOWN_TRANSCRIPT_SOURCES],
-  [
-    "startup in a pre-release",
-    "startup",
-    { cli_version: "0.155.0-alpha.1" },
-    UNKNOWN_TRANSCRIPT_SOURCES,
-  ],
-  ["startup in no version", "startup", { cli_version: undefined }, UNKNOWN_TRANSCRIPT_SOURCES],
-  [
-    "startup in a version that is no text",
-    "startup",
-    { cli_version: 180 },
-    UNKNOWN_TRANSCRIPT_SOURCES,
-  ],
-  [
-    "startup in a version that is a word",
-    "startup",
-    { cli_version: "latest" },
-    UNKNOWN_TRANSCRIPT_SOURCES,
-  ],
-  ["startup and a parent", "startup", { forked_from_id: PARENT }, PARENT_ALONE],
-  ["clear and a parent", "clear", { forked_from_id: PARENT }, PARENT_ALONE],
   [
     "startup and a parent that is no id",
     "startup",
@@ -183,16 +389,13 @@ test.each<[string, string | null | undefined, object, TranscriptSources]>([
     UNKNOWN_TRANSCRIPT_SOURCES,
   ],
   ["fork and no parent", "fork", {}, UNKNOWN_TRANSCRIPT_SOURCES],
-  ["resume", "resume", {}, UNKNOWN_TRANSCRIPT_SOURCES],
-  ["compact", "compact", {}, UNKNOWN_TRANSCRIPT_SOURCES],
-  ["a source of a later release", "import", {}, UNKNOWN_TRANSCRIPT_SOURCES],
   ["a null source", null, {}, UNKNOWN_TRANSCRIPT_SOURCES],
   ["no source", undefined, {}, UNKNOWN_TRANSCRIPT_SOURCES],
 ])(
   "a Codex thread that starts with %s says that it began there only where that proves it",
   async (_start, source, change, sources) => {
     const stated = await statedAtStart(source, (rollout, header) =>
-      writeRows(rollout, [{ ...header, payload: { ...header.payload, ...change } }, TURN]),
+      writeRows(rollout, [changed(header, change), TURN]),
     )
     expect(stated).toEqual(sources)
   },
@@ -232,7 +435,9 @@ test("a Codex fork whose parent cannot tell, or to which its client gave words b
     const rollout = rolloutOf(start)
     await writeRows(rollout, rows)
     const { session_id, source } = start
-    return stated(rollout, session_id, () => codexSources({ home, rollout, source }))
+    return stated(rollout, session_id, source, () =>
+      codexSources({ home, rollout, source, thread: session_id }),
+    )
   }
   expect(await begun(first, rollouts[first.rollout] ?? [])).toEqual(NONE)
   const [head, ...rows] = rollouts[fork.rollout] ?? []
@@ -257,7 +462,7 @@ test("a Codex pod speaks for the rollout that its live view follows, also where 
   const id = `${first.session_id.slice(0, -4)}ffff`
   const next = { ...first, rollout: first.rollout.replace(first.session_id, id), session_id: id }
   await writeRows(rolloutOf(first), [header, TURN])
-  await writeRows(rolloutOf(next), [header, TURN])
+  await writeRows(rolloutOf(next), [changed(header, { id }), TURN])
   const control = agentStreamControlSubject(pod)
   const answers: TranscriptSources[] = []
   let asked = false

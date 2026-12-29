@@ -91,6 +91,7 @@ _OMP_PARTS = {
     },
     "extensions/transcript-sources-omp.test.ts": {
         "imported": "a session that Oh My Pi imported",
+        "planned": "a session that Oh My Pi opens for an approved plan",
         "resumed": "a session that Oh My Pi resumes",
     },
 }

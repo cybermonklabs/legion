@@ -310,12 +310,21 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         current() ? placement.place(uuid, time, takesPlace, ownEvent) : undefined,
       ready: reader.readIdentities(),
       record: (row) => {
-        if (current()) placement.record(row)
+        if (!current()) return
+        if (publisher.watched) stateChangedSources(framesSubject())
+        placement.record(row)
       },
       sessionId: runtimeSession,
       warn,
     })
     transcript = owner
+  }
+
+  function stateChangedSources(subject: string): void {
+    const sources = options.transcriptSources(session)
+    if (isDeepStrictEqual(statedSources, sources)) return
+    statedSources = sources
+    publisher.publishState(subject)
   }
 
   const readThrough = (): void => {
@@ -522,11 +531,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     viewerAttached = true
     const reader = nativeTranscript
     const attempt = restoreTranscript()
-    const sources = options.transcriptSources(session)
-    if (arming || reannounce || !isDeepStrictEqual(statedSources, sources)) {
-      statedSources = sources
-      publisher.publishState(agentStreamFramesSubject(forSession))
-    }
+    if (arming || reannounce) statedSources = undefined
+    stateChangedSources(agentStreamFramesSubject(forSession))
     if (reannounce) {
       reannounce = false
       publisher.publishReplacement(agentStreamFramesSubject(forSession))

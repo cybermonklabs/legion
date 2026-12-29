@@ -380,6 +380,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       publisher.resetConversation()
       rollout = next
       publisher.attachHistory(session, next)
+      publisher.publishState(framesSubject())
     },
     rebind(next) {
       if (control.stopped || next === session) return

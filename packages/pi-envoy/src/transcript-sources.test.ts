@@ -57,6 +57,19 @@ const imported = {
   data: { source: "claude", sourceId: "claude-session", sourcePath: "/x/claude-session.jsonl" },
 };
 
+const mode = (name: string, data?: object): object => ({ type: "mode_change", mode: name, data });
+const PLANNING = mode("plan", { planFilePath: "local://case-plan.md" });
+const APPROVED = mode("none", { approvedPlanFilePath: "local://case-plan.md" });
+const withoutRecord = [
+  { ...said("Its question"), id: "claude-0001-user-1" },
+  { ...said("Another question"), id: "codex-1" },
+  { ...said("A third question"), id: "agy-1" },
+];
+const speaksOfModels = {
+  type: "message",
+  message: { role: "toolResult", content: [], details: { model: { id: "claude-sonnet-4-5" } } },
+};
+
 const files: HostSessionFiles = {
   findSessionFiles: async (id, sessionsRoot) =>
     sessionsRoot === undefined
@@ -69,7 +82,6 @@ type Manager = SessionContext["sessionManager"];
 interface Kept {
   readonly file?: string;
   readonly entries?: readonly unknown[];
-  /** How many records the host says that it left out as it read the session. */
   readonly skipped?: number;
 }
 
@@ -212,7 +224,6 @@ const IMPORTED: TranscriptSources = {
 };
 const MIB = 1 << 20;
 
-/** Fills a file so that the import entry's name lies across a border of the reads of 1 MiB. */
 function acrossTheBorder(file: string): void {
   const begin = Bun.file(file).size + lines(said("")).length;
   const name = lines(imported).indexOf("foreign_session_import");
@@ -251,6 +262,41 @@ test.each<[string, TranscriptSources, (parent: string, root: string, fork: strin
     "holds an import entry that cannot be parsed",
     NAMED,
     (_, last) => appendFileSync(last, JSON.stringify(imported).slice(0, -20)),
+  ],
+  [
+    "began with a plan that was approved in another session",
+    NAMED,
+    (_, last) => appendFileSync(last, lines(APPROVED, said("Plan approved."))),
+  ],
+  [
+    "began with such a plan and later made one of its own",
+    NAMED,
+    (_, last) => appendFileSync(last, lines(APPROVED, said("Go."), PLANNING, APPROVED)),
+  ],
+  [
+    "made and approved its own plan",
+    CHAIN,
+    (_, last) => appendFileSync(last, lines(PLANNING, said("Plan it."), mode("none"), APPROVED)),
+  ],
+  [
+    "holds an approval that cannot be parsed",
+    NAMED,
+    (_, last) => appendFileSync(last, JSON.stringify(APPROVED).slice(0, -2)),
+  ],
+  [
+    "was a subagent of another session",
+    NAMED,
+    (_, last) => appendFileSync(last, lines({ type: "session_init", task: "Look at it." })),
+  ],
+  ...withoutRecord.map((entry): [string, TranscriptSources, (_: string, last: string) => void] => [
+    `holds the imported entry ${entry.id} and no import record`,
+    NAMED,
+    (_, last) => appendFileSync(last, lines(entry)),
+  ]),
+  [
+    "only names a model whose id begins as an imported entry's",
+    CHAIN,
+    (parent) => appendFileSync(parent, lines(speaksOfModels)),
   ],
   [
     "holds another session at the parent's path",
@@ -330,6 +376,18 @@ test.each<[string, TranscriptSources, Header | null, readonly object[]]>([
     CONTROLS,
   ],
   ["shows no header", UNKNOWN_TRANSCRIPT_SOURCES, null, []],
+  ...[7, null, {}].map((parentSession): [string, TranscriptSources, Header, readonly object[]] => [
+    `names the parent ${JSON.stringify(parentSession)}, which is no text`,
+    UNKNOWN_TRANSCRIPT_SOURCES,
+    { id: "new", parentSession },
+    CONTROLS,
+  ]),
+  [
+    "holds the model of an imported session and no import record",
+    UNKNOWN_TRANSCRIPT_SOURCES,
+    { id: "new" },
+    [{ type: "model_change", id: "claude-0001-model" }],
+  ],
 ])(
   "a session that is not on disk and %s when the plugin sees it begin",
   async (_state, sources, header, entries) => {
@@ -369,6 +427,34 @@ test.each<[string, TranscriptSources, Header, Kept]>([
     UNKNOWN_TRANSCRIPT_SOURCES,
     { id: "kept" },
     { entries: [...WORDS, { type: "custom", customType: "foreign_session_import" }], skipped: 0 },
+  ],
+  ...withoutRecord.map((entry): [string, TranscriptSources, Header, Kept] => [
+    `holds the imported entry ${entry.id} and no import record`,
+    UNKNOWN_TRANSCRIPT_SOURCES,
+    { id: "kept" },
+    { entries: [...WORDS, entry], skipped: 0 },
+  ]),
+  [
+    "began with a plan that was approved in another session",
+    UNKNOWN_TRANSCRIPT_SOURCES,
+    { id: "kept" },
+    { entries: [...CONTROLS, APPROVED, said("Plan approved.")], skipped: 0 },
+  ],
+  [
+    "made and approved its own plan",
+    { kind: "none" },
+    { id: "kept" },
+    { entries: [PLANNING, said("Plan it."), mode("none"), APPROVED], skipped: 0 },
+  ],
+  [
+    "is not named for itself by its file, as the transcript of an advisor",
+    UNKNOWN_TRANSCRIPT_SOURCES,
+    { id: "kept" },
+    {
+      entries: WORDS,
+      file: "/sessions/project/2026-12-28T00-00-00-000Z_watched/__advisor.jsonl",
+      skipped: 0,
+    },
   ],
   [
     "has a parent that is on no disk either",
@@ -479,6 +565,90 @@ test("a list that the host has not read whole is asked for again at the next reg
   expect(changes).toEqual([{ kind: "none" }]);
 });
 
+test("a session whose older entries the host has not read yet is read from its file, from the start", async () => {
+  for (const [entries, sources] of [
+    [[APPROVED, said("Plan approved.")], UNKNOWN_TRANSCRIPT_SOURCES],
+    [[PLANNING, said("Plan it."), APPROVED], { kind: "none" }],
+  ] as const) {
+    const file = saved({ id: "long" }, "project", ...entries);
+    const session: Manager = {
+      ...manager({ id: "long" }, { file, skipped: 0 }),
+      getEntries: () => {
+        throw new Error("the entries before the newest compaction are not loaded");
+      },
+    };
+    const reader = createTranscriptSources({
+      changed: () => undefined,
+      files: () => files,
+      session: () => session,
+    });
+    reader.began(session);
+    await reader.reading();
+    expect(reader.current("long")).toEqual(sources);
+  }
+});
+
+test.each<[string, (id: string) => Kept]>([
+  ["in memory", () => ({})],
+  ["in a database", (id) => ({ file: fileOf(id), skipped: 0 })],
+  ["on disk", (id) => ({ file: saved({ id }), skipped: 0 })],
+  ["on disk, in a host that does not count the records it lost", (id) => ({ file: saved({ id }) })],
+])(
+  "a new session that the host keeps %s names the session that was left once the host writes that one's plan into it",
+  async (_place, kept) => {
+    for (const before of [[], [said("A card that came first.")]]) {
+      let session = manager({ id: "planner" }, { entries: [PLANNING], ...kept("planner") });
+      const changes: TranscriptSources[] = [];
+      const reader = createTranscriptSources({
+        changed: (id) => changes.push(reader.current(id)),
+        files: () => files,
+        session: () => session,
+      });
+      reader.began(session);
+      await reader.reading();
+      expect(reader.current("planner")).toEqual({ kind: "none" });
+
+      const entries: object[] = [...CONTROLS];
+      session = manager({ id: "executor" }, { entries, ...kept("executor") });
+      reader.began(session);
+      await reader.reading();
+      expect(reader.current("executor")).toEqual({ kind: "none" });
+
+      changes.length = 0;
+      entries.push(...before);
+      reader.grew();
+      expect(changes).toEqual([]);
+      entries.push(APPROVED, said("Plan approved."));
+      reader.grew();
+      const sources: TranscriptSources = { kind: "sessions", sessions: ["planner"] };
+      expect(changes).toEqual([sources]);
+      reader.grew();
+      expect(changes).toEqual([sources]);
+      expect(reader.current("executor")).toEqual(sources);
+    }
+  }
+);
+
+test("a read that began before the host wrote the plan does not undo what the plan says", async () => {
+  let session = manager({ id: "planner" });
+  const reader = createTranscriptSources({
+    changed: () => undefined,
+    files: () => files,
+    session: () => session,
+  });
+  reader.began(session);
+  reader.current("planner");
+  const entries: object[] = [...CONTROLS];
+  session = manager({ id: "executor" }, { entries, file: saved({ id: "executor" }) });
+  reader.began(session);
+  const reading = reader.reading();
+  entries.push(APPROVED, said("Plan approved."));
+  reader.grew();
+  await reading;
+  await Bun.sleep(20);
+  expect(reader.current("executor")).toEqual({ kind: "sessions", sessions: ["planner"] });
+});
+
 test("a session that is on disk is read, also where the plugin sees it begin", async () => {
   const file = saved({ id: "loaded" }, "project", said("before"), imported);
   const session = manager({ id: "loaded" }, { file });
@@ -507,7 +677,6 @@ test("another file under the same id is read for itself", async () => {
   expect(sources.current("twice")).toEqual(UNKNOWN_TRANSCRIPT_SOURCES);
 });
 
-/** What a branch of the session `from` states, where the host keeps both in memory. */
 function branchInMemory(from: "began" | "unseen" | undefined): TranscriptSources {
   let session = manager({ id: "unsaved" });
   const sources = createTranscriptSources({
@@ -703,3 +872,407 @@ test("a session that an import made is read once, since no later look can prove 
   });
   expect(searches).toBe(1);
 });
+
+interface Place {
+  readonly place: string;
+  readonly hosts: { readonly "18.18.6"?: string; readonly "19.8.2"?: string };
+  readonly along: string;
+  readonly sign: string;
+  readonly told: "start" | "new" | "branch" | "switch" | "subagent";
+  readonly header: Header;
+  readonly entries: readonly object[];
+  readonly file?: string;
+  readonly seen?: TranscriptSources;
+  readonly resumed: TranscriptSources;
+}
+
+const NONE: TranscriptSources = { kind: "none" };
+const LEFT: TranscriptSources = { kind: "sessions", sessions: ["left"] };
+const LEFT_AND_MORE: TranscriptSources = { kind: "incomplete", sessions: ["left"] };
+const LEFT_PATH = "/sessions/project/2026-12-28T00-00-00-000Z_left";
+const NEXT = { id: "next" };
+const FORK = { header: { id: "next", parentSession: "left" }, entries: [said("of left")] };
+const BRANCH = {
+  header: { id: "next", parentSession: `${LEFT_PATH}.jsonl` },
+  entries: [said("of left")],
+};
+const NEW = { along: "nothing", sign: "none is needed", told: "new", header: NEXT } as const;
+
+const PLACES: readonly Place[] = [
+  {
+    place: "a start that names no session",
+    hosts: {
+      "18.18.6": "sdk.ts createAgentSession, main.ts createSessionManager, createAcpSessionFactory",
+      "19.8.2": "sdk.ts createAgentSession, main.ts createSessionManager, createAcpSessionFactory",
+    },
+    along: "nothing",
+    sign: "none is needed",
+    told: "start",
+    header: NEXT,
+    entries: [said("mine")],
+    seen: NONE,
+    resumed: NONE,
+  },
+  {
+    place: "a resume, a switch, a move or an exchange with a stored session",
+    hosts: {
+      "18.18.6":
+        "main.ts openResumeTarget, session/session-manager.ts continueRecent, openRelocated, session/agent-session.ts switchSession",
+      "19.8.2":
+        "main.ts openResumeTarget, session/session-manager.ts continueRecent, openRelocated, session/agent-session.ts switchSession",
+    },
+    along: "the session's own transcript",
+    sign: "its own header and entries",
+    told: "switch",
+    header: NEXT,
+    entries: [said("mine")],
+    seen: NONE,
+    resumed: NONE,
+  },
+  {
+    ...NEW,
+    place: "/new",
+    hosts: {
+      "18.18.6": "modes/interactive-mode.ts handleNewCommand",
+      "19.8.2": "modes/interactive-mode.ts handleNewCommand",
+    },
+    entries: [said("mine")],
+    seen: NONE,
+    resumed: NONE,
+  },
+  {
+    ...NEW,
+    place: "a loop that resets the session before each turn",
+    hosts: {
+      "18.18.6": "modes/interactive-mode.ts #loopIteration",
+      "19.8.2": "modes/interactive-mode.ts #loopIteration",
+    },
+    along: "the person's own order, sent to each session; no words of the session before it",
+    entries: [said("the loop's prompt")],
+    seen: NONE,
+    resumed: NONE,
+  },
+  {
+    ...NEW,
+    place: "a plan that is saved instead of executed",
+    hosts: { "18.18.6": "modes/interactive-mode.ts #savePlanAndQuit" },
+    entries: [said("mine")],
+    seen: NONE,
+    resumed: NONE,
+  },
+  {
+    ...NEW,
+    place: "the deletion of the open session",
+    hosts: {
+      "18.18.6":
+        "modes/controllers/command-controller.ts handleDeleteCommand, modes/controllers/selector-controller.ts #detachActiveSessionBeforeDeletion",
+      "19.8.2":
+        "modes/controllers/command-controller.ts handleDeleteCommand, modes/controllers/selector-controller.ts #detachActiveSessionBeforeDeletion, slash-commands/builtin-session.ts",
+    },
+    entries: [said("mine")],
+    seen: NONE,
+    resumed: NONE,
+  },
+  {
+    ...NEW,
+    place: "a guest who leaves a shared session and had none of their own",
+    hosts: {
+      "18.18.6": "collab/guest.ts #resumeLocalSession",
+      "19.8.2": "collab/guest.ts #resumeLocalSession",
+    },
+    entries: [said("mine")],
+    seen: NONE,
+    resumed: NONE,
+  },
+  {
+    ...NEW,
+    place: "a session that an extension or a client opens",
+    hosts: {
+      "18.18.6":
+        "modes/runtime-init.ts initializeExtensions, modes/controllers/extension-ui-controller.ts initHooksAndCustomTools, initializeHookRunner, modes/acp/acp-agent.ts #configureExtensions, session/agent-session.ts #createCommandContext, modes/rpc/rpc-mode.ts handleRpcSessionChange, openRpcSession",
+      "19.8.2":
+        "modes/runtime-init.ts initializeExtensions, modes/controllers/extension-ui-controller.ts initHooksAndCustomTools, modes/acp/acp-agent.ts #configureExtensions, session/agent-session.ts #createCommandContext, modes/rpc/rpc-mode.ts handleRpcSessionChange, openRpcSession",
+    },
+    along: "what the extension or the client writes anew, which is a message and no source",
+    entries: [said("of whoever opened it")],
+    seen: NONE,
+    resumed: NONE,
+  },
+  {
+    ...NEW,
+    place: "a session that an extension or a client opens under a parent",
+    hosts: {
+      "18.18.6": "session/session-manager.ts newSession",
+      "19.8.2": "session/session-manager.ts newSession",
+    },
+    along: "what the extension or the client writes anew",
+    sign: "parentSession, as the caller gives it",
+    header: FORK.header,
+    entries: [said("of whoever opened it")],
+    seen: LEFT,
+    resumed: LEFT,
+  },
+  {
+    ...NEW,
+    place: "a plan that is approved and executed in a new session",
+    hosts: {
+      "18.18.6": "modes/interactive-mode.ts #approvePlan",
+      "19.8.2": "modes/interactive-mode.ts #approvePlan",
+    },
+    along: "the whole plan, as the first prompt",
+    sign: "a mode_change to none with approvedPlanFilePath, and no plan mode before it",
+    entries: [APPROVED, said("Plan approved.")],
+    seen: LEFT,
+    resumed: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place:
+      "a plan that an ACP client approves, which stays in its session without a mark of plan mode",
+    hosts: { "18.18.6": "modes/acp/acp-agent.ts #handleAcpPlanProposal" },
+    along: "nothing",
+    sign: "none that tells it from a plan of another session, so it says too little",
+    told: "start",
+    header: NEXT,
+    entries: [said("Plan it."), APPROVED],
+    seen: UNKNOWN_TRANSCRIPT_SOURCES,
+    resumed: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+  {
+    place: "a plan that an ACP client approves",
+    hosts: { "19.8.2": "modes/acp/acp-agent.ts #applyModeChange" },
+    along: "nothing",
+    sign: "a mode_change to plan before the approval",
+    told: "start",
+    header: NEXT,
+    entries: [PLANNING, said("Plan it."), APPROVED],
+    seen: NONE,
+    resumed: NONE,
+  },
+  {
+    ...FORK,
+    place: "a fork of the whole session",
+    hosts: {
+      "18.18.6":
+        "session/session-manager.ts fork, from modes/controllers/command-controller.ts handleForkCommand, modes/rpc/rpc-mode.ts handleRpcSessionChange, modes/acp/acp-agent.ts #forkManagedSession",
+      "19.8.2":
+        "session/session-manager.ts fork, from modes/controllers/command-controller.ts handleForkCommand, modes/rpc/rpc-mode.ts handleRpcSessionChange, modes/acp/acp-agent.ts #forkManagedSession",
+    },
+    along: "the whole transcript",
+    sign: "parentSession with the id",
+    told: "switch",
+    seen: LEFT,
+    resumed: LEFT,
+  },
+  {
+    ...FORK,
+    place:
+      "a start with --fork, also from /fork into a pane, and the resume of a session that moved away",
+    hosts: {
+      "18.18.6":
+        "session/session-manager.ts forkFrom, from main.ts createSessionManager, session/session-transfer.ts forkIfMovedAway",
+      "19.8.2":
+        "session/session-manager.ts forkFrom, from main.ts createSessionManager, session/session-transfer.ts forkIfMovedAway",
+    },
+    along: "the whole transcript",
+    sign: "parentSession with the id",
+    told: "start",
+    seen: LEFT,
+    resumed: LEFT,
+  },
+  {
+    ...BRANCH,
+    place: "a branch, a rewind, a fork from one message, and a /btw answer that is taken over",
+    hosts: {
+      "18.18.6":
+        "session/session-manager.ts createBranchedSession, from session/agent-session.ts #branchIntoNewSession, branchFromBtw",
+      "19.8.2":
+        "session/session-manager.ts createBranchedSession, from session/agent-session.ts #branchIntoNewSession, branchFromBtw",
+    },
+    along: "the transcript up to one entry",
+    sign: "parentSession with the path",
+    told: "branch",
+    seen: LEFT,
+    resumed: LEFT,
+  },
+  {
+    ...BRANCH,
+    place: "a branch at the first message",
+    hosts: {
+      "18.18.6": "session/agent-session.ts #branchIntoNewSession",
+      "19.8.2": "session/agent-session.ts #branchIntoNewSession",
+    },
+    along: "nothing, so it names one session too many",
+    sign: "parentSession with the path",
+    told: "branch",
+    entries: [said("mine")],
+    seen: LEFT,
+    resumed: LEFT,
+  },
+  {
+    ...FORK,
+    place: "the move to a new file, since another process owns or replaced the old one",
+    hosts: {
+      "18.18.6": "session/session-manager.ts #moveOffSessionFile",
+      "19.8.2": "session/session-manager.ts #moveOffSessionFile",
+    },
+    along: "the whole transcript",
+    sign: "parentSession with the id; continuationOf besides it in 19.8.2 alone",
+    told: "switch",
+    seen: LEFT,
+    resumed: LEFT,
+  },
+  {
+    place: "an import from another agent",
+    hosts: {
+      "18.18.6":
+        "session/foreign-session-import.ts persistForeignSession, from Claude Code and Codex",
+      "19.8.2":
+        "session/foreign-session-import.ts persistForeignSession, from Claude Code, Codex and Antigravity; session/claude-session-store.ts importTranscript",
+    },
+    along: "the whole transcript of the other agent",
+    sign: "the entry foreign_session_import, and ids that begin with claude-, codex- or agy-",
+    told: "start",
+    header: NEXT,
+    entries: [...withoutRecord, imported],
+    seen: { kind: "incomplete", sessions: ["claude-session"] },
+    resumed: { kind: "incomplete", sessions: ["claude-session"] },
+  },
+  {
+    place: "the copy that a guest of a shared session holds",
+    hosts: {
+      "18.18.6": "collab/guest.ts #finalizeSnapshot",
+      "19.8.2": "collab/guest.ts #finalizeSnapshot",
+    },
+    along: "the whole transcript of the session that is shared",
+    sign: "parentSession with that session's id, whose file is mostly on another machine",
+    told: "switch",
+    header: { id: "next", parentSession: "shared" },
+    entries: [said("of shared")],
+    file: "/config/collab/room-next.jsonl",
+    seen: { kind: "incomplete", sessions: ["shared"] },
+    resumed: { kind: "incomplete", sessions: ["shared"] },
+  },
+  {
+    ...FORK,
+    place: "an unpacked archive of a session that went on here too",
+    hosts: {
+      "18.18.6": "session/session-transfer.ts unpackSession",
+      "19.8.2": "session/session-transfer.ts unpackSession",
+    },
+    along: "the whole transcript",
+    sign: "parentSession with the id that the archive holds",
+    told: "start",
+    seen: LEFT,
+    resumed: LEFT,
+  },
+  {
+    place: "an unpacked archive of a session that is not here",
+    hosts: {
+      "18.18.6": "session/session-transfer.ts unpackSession",
+      "19.8.2": "session/session-transfer.ts unpackSession",
+    },
+    along: "the session's own transcript",
+    sign: "its old header, whose parent can be on the other machine",
+    told: "start",
+    header: { id: "next", parentSession: "elsewhere" },
+    entries: [said("of elsewhere")],
+    seen: { kind: "incomplete", sessions: ["elsewhere"] },
+    resumed: { kind: "incomplete", sessions: ["elsewhere"] },
+  },
+  {
+    ...FORK,
+    place: "/tan and a consulted session, which run as subagents",
+    hosts: {
+      "18.18.6":
+        "modes/controllers/tan-command-controller.ts start, task/executor.ts runSubprocessOnThisThread",
+      "19.8.2": "modes/controllers/tan-command-controller.ts start",
+    },
+    along: "the whole transcript",
+    sign: "parentSession with the id, and a file that is not named for its session",
+    told: "subagent",
+    file: `${LEFT_PATH}/Tan-1.jsonl`,
+    resumed: LEFT_AND_MORE,
+  },
+  {
+    ...BRANCH,
+    place: "a task's subagent, and an agent that an extension runs",
+    hosts: {
+      "18.18.6": "task/executor.ts runSubprocessOnThisThread",
+      "19.8.2":
+        "task/executor.ts runSubprocessOnThisThread, extensibility/extensions/agent-run.ts startExtensionAgent",
+    },
+    along: "the task, which the agent that started it writes anew",
+    sign: "parentSession with the path, and a file that is not named for its session",
+    told: "subagent",
+    file: `${LEFT_PATH}/Worker.jsonl`,
+    resumed: LEFT_AND_MORE,
+  },
+  {
+    ...FORK,
+    place:
+      "a subagent's transcript that gets a file of its own, since another process owns its parent",
+    hosts: { "18.18.6": "session/session-manager.ts #runParentMoveFollow" },
+    along: "the whole transcript that the subagent had under another id",
+    sign: "the entry session_init, since parentSession names the parent and not the former id",
+    told: "subagent",
+    entries: [{ type: "session_init", task: "Look at it." }, said("of the subagent")],
+    resumed: LEFT_AND_MORE,
+  },
+  {
+    place: "the transcript of an advisor, which watches a session",
+    hosts: {
+      "18.18.6": "advisor/transcript-recorder.ts record",
+      "19.8.2": "advisor/transcript-recorder.ts record",
+    },
+    along: "what the watched session says, turn by turn",
+    sign: "only a file that is not named for its session",
+    told: "subagent",
+    header: NEXT,
+    entries: [said("of left")],
+    file: `${LEFT_PATH}/__advisor.jsonl`,
+    resumed: UNKNOWN_TRANSCRIPT_SOURCES,
+  },
+];
+
+test.each(PLACES)(
+  "$place: a session says what the host shows of $along",
+  async ({ entries, file: named, header, resumed, seen, told }) => {
+    saved({ id: "left" });
+    const file = named ?? fileOf("next");
+    const written: object[] = told === "new" ? [...CONTROLS] : [...CONTROLS, ...entries];
+    let session = manager({ id: "left" }, { entries: WORDS, file: fileOf("left"), skipped: 0 });
+    const next = manager(header, { entries: written, file, skipped: 0 });
+    const everywhere: HostSessionFiles = {
+      findSessionFiles: (id) => files.findSessionFiles(id, root),
+    };
+    const reader = () =>
+      createTranscriptSources({
+        changed: () => undefined,
+        files: () => everywhere,
+        session: () => session,
+      });
+    if (seen !== undefined) {
+      const there = reader();
+      if (told === "start") {
+        session = next;
+        there.began(session);
+      } else {
+        there.began(session);
+        there.current("left");
+        session = next;
+        if (told === "new") there.began(session);
+        if (told === "branch") there.branched(session);
+      }
+      there.current("next");
+      if (told === "new") written.push(...entries);
+      there.grew();
+      await there.reading();
+      expect(there.current("next")).toEqual(seen);
+    }
+    session = next;
+    const later = reader();
+    later.began(session);
+    await later.reading();
+    expect(later.current("next")).toEqual(resumed);
+  }
+);

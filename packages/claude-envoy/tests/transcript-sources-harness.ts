@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import {
   AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_PROTOCOL,
@@ -68,6 +69,17 @@ export async function expectStated(
     "the live view's control subject",
     state,
   )
+  await waitFor(
+    async () =>
+      isDeepStrictEqual(
+        run.registrations.findLast((body) => body["session_id"] === session)?.[
+          "transcript_sources"
+        ],
+        sources,
+      ),
+    `a registration of ${session} that states ${JSON.stringify(sources)}`,
+    state,
+  )
   const frames = () =>
     broker.published
       .filter(({ subject }) => subject === agentStreamFramesSubject(session))
@@ -92,9 +104,6 @@ export async function expectStated(
   )
   await waitFor(async () => frames().length > 0, "a frame of the session's state", state)
 
-  const registered = run.registrations.filter((body) => body["session_id"] === session)
-  expect(registered.length).toBeGreaterThan(0)
-  for (const body of registered) expect(body["transcript_sources"]).toEqual(sources)
   expect(replay.transcriptSources).toEqual(sources)
   expect(history.transcriptSources).toEqual(sources)
   for (const frame of frames()) expect(frame.transcriptSources).toEqual(sources)
@@ -103,13 +112,14 @@ export async function expectStated(
 export async function stated(
   transcript: string,
   session: string,
+  source: string | null | undefined,
   sources: () => Promise<KeptSources>,
 ): Promise<TranscriptSources> {
-  await keepTranscriptSources({ session, sources, transcript })
+  await keepTranscriptSources({ bringsNothing: () => true, session, source, sources, transcript })
   return statedSources(readKeptSourcesSync(transcript), session)
 }
 
 export const NONE: TranscriptSources = { kind: "none" }
 
 export const keptOf = (transcript: string): string =>
-  transcript.replace(/\.jsonl$/, ".envoy-sources.json")
+  transcript.replace(/\.jsonl$/, ".envoy-sources.ndjson")

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs"
-import { readFile, stat } from "node:fs/promises"
+import { readFile, rm, stat } from "node:fs/promises"
 import { uptime } from "node:os"
 import { basename, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
@@ -92,23 +92,41 @@ export async function readSessionHandoff(file: string): Promise<string | undefin
 }
 
 const TICKS_PER_SECOND = 100
-/** `uptime()` can count in whole seconds, which puts a start after what the process did right then. */
 const CLOCK_SLACK_MS = 2_000
 
-/** The session that the running process `claudePid` served last. A file of an earlier process with that pid names another one. */
-export async function servedBefore(
-  stateDirectory: string,
-  claudePid: number,
-): Promise<string | undefined> {
+export type ServedBefore =
+  | { readonly kind: "nothing" }
+  | { readonly kind: "unknown" }
+  | { readonly kind: "session"; readonly id: string }
+
+async function servedBefore(file: string, claudePid: number): Promise<ServedBefore> {
+  let written: number
+  let id: string | undefined
+  try {
+    written = (await stat(file)).mtimeMs
+    id = await readSessionHandoff(file)
+  } catch (error) {
+    return { kind: hasErrnoCode(error, "ENOENT") ? "nothing" : "unknown" }
+  }
   const ticks = procStarted(claudePid)
-  if (ticks === undefined) return undefined
+  if (ticks === undefined || id === undefined) return { kind: "unknown" }
   const started = Date.now() - uptime() * 1_000 + (Number(ticks) / TICKS_PER_SECOND) * 1_000
-  const file = sessionHandoffFile(stateDirectory, claudePid)
-  const written = await stat(file).then(
-    ({ mtimeMs }) => mtimeMs,
-    () => 0,
-  )
-  return written + CLOCK_SLACK_MS < started ? undefined : readSessionHandoff(file)
+  return written + CLOCK_SLACK_MS < started ? { kind: "nothing" } : { id, kind: "session" }
+}
+
+export async function takeSessionHandoff(
+  file: string,
+  claudePid: number,
+  sessionId: string,
+): Promise<ServedBefore> {
+  const before = await servedBefore(file, claudePid)
+  try {
+    await writeSessionHandoff(file, sessionId)
+  } catch (error) {
+    await rm(file, { force: true })
+    throw error
+  }
+  return before
 }
 
 export function processExists(pid: number): boolean {
