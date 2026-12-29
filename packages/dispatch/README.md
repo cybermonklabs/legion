@@ -510,7 +510,7 @@ comparisons and any newly captured baselines under its test outputs.
 wide widths, and that resizing an open Inbox approval raises no browser error. The machine
 sign-in spec checks its real page for columns that exceed the available room.
 
-Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
+Point 5 of the [layout rule](ARCHITECTURE.md#layout) sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a
 property that seems to serve no reader in place until that page's owner decides otherwise and the
 decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the
@@ -628,6 +628,8 @@ in the request path. A file-only read has no ask lists, so it counts answer requ
 unassigned and gives no issue-attributed answer timings.
 An old live Send without a message ID can time its endpoint but cannot time delivery.
 Leave the stored historical records unchanged.
+
+`bazel test --config=ci //packages/dispatch:expert_path_access_test` checks the request projection from structured JSON and legacy text, with and without a Cloud Logging envelope.
 
 The merge can happen before the RUM seed.
 To enable browser Real User Monitoring (RUM), set `DISPATCH_RUM_APPLICATION_ID`, `DISPATCH_RUM_CLIENT_TOKEN`,

@@ -1006,7 +1006,6 @@
       "name": "a catch-up frame of the pending inherited-read request naming the context mailbox of a predecessor it covered",
       "context": {
         "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
         "pending": {
           "kind": "inherited_read",
           "request": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
@@ -1044,7 +1043,6 @@
       "name": "the same frame, its request id, frame kind and every other header unchanged, naming the mailbox of a session the request did not cover",
       "context": {
         "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
         "pending": {
           "kind": "inherited_read",
           "request": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
@@ -1082,7 +1080,6 @@
       "name": "the same frame under another request id",
       "context": {
         "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
         "pending": {
           "kind": "inherited_read",
           "request": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
@@ -1120,7 +1117,6 @@
       "name": "a catch-up frame of a pending merged-view request naming that mailbox",
       "context": {
         "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
         "pending": {
           "kind": "merged_view",
           "request": "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
@@ -1157,7 +1153,6 @@
       "name": "a catch-up frame of a pending merged-view request whose context lists that mailbox's session as covered",
       "context": {
         "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
         "pending": {
           "kind": "merged_view",
           "request": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
@@ -1195,7 +1190,6 @@
       "name": "the frame of the inherited read when no request is pending",
       "context": {
         "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
         "pending": null
       },
       "headers": [
@@ -1229,7 +1223,6 @@
       "name": "a republished frame naming that mailbox",
       "context": {
         "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
         "pending": {
           "kind": "inherited_read",
           "request": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
@@ -1269,51 +1262,9 @@
       "accepted": false
     },
     {
-      "name": "a role frame naming that mailbox, which the frame decoder refuses",
-      "context": {
-        "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
-        "pending": {
-          "kind": "inherited_read",
-          "request": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
-          "covered": ["ses_p1", "ses_p2"]
-        }
-      },
-      "headers": [
-        ["Nats-Stream", "ENVOY_MAILBOXES"],
-        [
-          "Nats-Subject",
-          "notifications.envoy.mailbox.session.ses_p1.a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
-        ],
-        ["Nats-Sequence", "17"],
-        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
-        ["Nats-Last-Sequence", "0"],
-        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
-        ["Envoy-Frame", "role"],
-        ["Envoy-Frame-Request", "ses_n.3.7"],
-        [
-          "Envoy-Publication-Digest",
-          "f7259d4121a0b6cdd1bd6317f41de139d0f03f620aadf6a4f3804134e2b95f76"
-        ],
-        ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_p1"],
-        ["Envoy-Origin-Project", "INFRA"],
-        ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "77"],
-        [
-          "Envoy-Session-Contexts",
-          "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
-        ]
-      ],
-      "refused": {
-        "reason": "invalid_header",
-        "header": "Nats-Subject"
-      }
-    },
-    {
       "name": "a catch-up frame of the pending inherited-read request naming another context mailbox of a predecessor it covered",
       "context": {
         "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
         "pending": {
           "kind": "inherited_read",
           "request": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
@@ -1351,7 +1302,6 @@
       "name": "a catch-up frame of a pending merged-view request naming the context's own mailbox",
       "context": {
         "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
         "pending": {
           "kind": "merged_view",
           "request": "1a2b3c4d5e6f708192a3b4c5d6e7f809"
@@ -1388,7 +1338,6 @@
       "name": "a republished frame naming another context mailbox of the context's own session, which a replacement context reads",
       "context": {
         "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
         "pending": null
       },
       "headers": [
@@ -1422,58 +1371,6 @@
         ["Nats-Last-Sequence", "50"]
       ],
       "accepted": true
-    },
-    {
-      "name": "a live role frame of a role the context holds",
-      "context": {
-        "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
-        "pending": null
-      },
-      "headers": [
-        ["Nats-Stream", "ENVOY_MAILBOXES"],
-        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
-        ["Nats-Sequence", "31"],
-        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
-        ["Nats-Last-Sequence", "28"],
-        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
-        ["Envoy-Frame", "role"],
-        ["Envoy-Frame-Request", "ses_n.3.7"],
-        [
-          "Envoy-Publication-Digest",
-          "3640477ac01b36ffa9dca89f94894a1197c35d8bebfe6399a98b356beb19e98d"
-        ],
-        ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
-        ["Envoy-Origin-Project", "INFRA"],
-        ["Envoy-Role-Predecessor", "28"]
-      ],
-      "accepted": true
-    },
-    {
-      "name": "a live role frame of a role the context does not hold",
-      "context": {
-        "session": "ses_n",
-        "role_mailboxes": ["notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
-        "pending": null
-      },
-      "headers": [
-        ["Nats-Stream", "ENVOY_MAILBOXES"],
-        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-merger"],
-        ["Nats-Sequence", "31"],
-        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
-        ["Nats-Last-Sequence", "28"],
-        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
-        ["Envoy-Frame", "role"],
-        ["Envoy-Frame-Request", "ses_n.3.7"],
-        [
-          "Envoy-Publication-Digest",
-          "3640477ac01b36ffa9dca89f94894a1197c35d8bebfe6399a98b356beb19e98d"
-        ],
-        ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
-        ["Envoy-Origin-Project", "INFRA"],
-        ["Envoy-Role-Predecessor", "28"]
-      ],
-      "accepted": false
     }
   ]
 }
