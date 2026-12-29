@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0075_oauth_actor_bindings_holder.up.sql
+-- packages/envoy/internal/cipher/store/migrations/0076_oauth_actor_bindings_holder.up.sql
 -- The principal the registration took the session name for (oauthstore.Store.RegisterActorBinding's
 -- holder). A reservation pass gives the hold of a name a live actor binding holds no expiry again
 -- only where that principal still holds it, so a hold another principal took while this one had an

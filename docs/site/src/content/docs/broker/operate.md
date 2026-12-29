@@ -2184,12 +2184,12 @@ sweep deleted, and that account's own token exchange under the name is refused t
 it finds, whatever that hold's expiry says, a hold that has lapsed and a name whose hold the sweep
 deleted among them: only the account the hold already names keeps it. Both rules read the holder
 the registration recorded on the binding, which every registration from this release writes. A
-binding an earlier release registered names no holder (migration 0075), so it says the name is
+binding an earlier release registered names no holder (migration 0076), so it says the name is
 nobody's: the pass leaves such a name alone, and no trade takes it either, which leaves the name
 to the account that holds it until the binding ends. A hold written before this release, or while
-the gap this release closes was open, may name an account the registration did not, and the
-settings make no such hold permanent: a trade under a name they fix gives it no expiry only where
-the live binding names that same account, and otherwise leaves the hold its own expiry. Its
+the gap this release closes was open, may name an account the registration did not, and that
+account keeps the name, and holds it with no expiry where the settings fix it for that account:
+the broker cannot tell such a hold from the registration's own while the binding names no holder. Its
 registrar's own registration of the same generation and key again is the repair, and the one claim
 that proves the name is that account's:
 it names the holder, holds the name with no expiry, and brings both rules back into force. The

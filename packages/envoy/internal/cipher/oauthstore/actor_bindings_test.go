@@ -147,7 +147,7 @@ func TestAnEndTurnsOffTheTokenOfAMintItWaitedOn(t *testing.T) {
 
 // TestARegistrationNamesTheHolderItTookTheNameFor records, on the binding, the principal the
 // registration held the session name for, so a reservation pass can tell that hold from one
-// another principal took later (migration 0075 and ReserveSessions).
+// another principal took later (migration 0076 and ReserveSessions).
 func TestARegistrationNamesTheHolderItTookTheNameFor(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -167,7 +167,7 @@ func TestARegistrationNamesTheHolderItTookTheNameFor(t *testing.T) {
 		t.Errorf("after the registration the binding names holder %q; want google:pilot@example.com", holder)
 	}
 	if _, err := pool.Exec(ctx, `update oauth_actor_bindings set holder = null where id = $1`, b.ID); err != nil {
-		t.Fatalf("take the holder off the binding, as a build before migration 0075 wrote it: %v", err)
+		t.Fatalf("take the holder off the binding, as a build before migration 0076 wrote it: %v", err)
 	}
 	if again := registeredActorBinding(t, s); again.ID != b.ID {
 		t.Fatalf("the registration of the same grant again stored %s; want the same row %s", again.ID, b.ID)
@@ -177,7 +177,7 @@ func TestARegistrationNamesTheHolderItTookTheNameFor(t *testing.T) {
 	}
 }
 
-// TestTheHolderMigrationNamesNoHolderForARowAnEarlierReleaseWrote applies migration 0075 to
+// TestTheHolderMigrationNamesNoHolderForARowAnEarlierReleaseWrote applies migration 0076 to
 // bindings an earlier release registered, each with a hold of its name. None names a holder
 // afterwards, a hold with no expiry among them: such a hold does not say that this binding's
 // registration took the name, since a pass of a broker from before the rule can give the
@@ -214,12 +214,12 @@ func TestTheHolderMigrationNamesNoHolderForARowAnEarlierReleaseWrote(t *testing.
 			}
 		}
 	}
-	migration, err := os.ReadFile("../store/migrations/0075_oauth_actor_bindings_holder.up.sql")
+	migration, err := os.ReadFile("../store/migrations/0076_oauth_actor_bindings_holder.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, string(migration)); err != nil {
-		t.Fatalf("apply 0075: %v", err)
+		t.Fatalf("apply 0076: %v", err)
 	}
 	rows, err := pool.Query(ctx, `select session, coalesce(holder, '') from oauth_actor_bindings where holder is not null`)
 	if err != nil {
@@ -552,20 +552,22 @@ func TestTheRegistrarsOwnRegistrationRepairsABindingThatNamesNoHolder(t *testing
 	}
 }
 
-// TestAFixedClaimIsPermanentOnlyWhereTheBindingNamesItsAccount holds the narrowing of the keep
-// branch. An account that already holds a name keeps it under any live binding, since keeping
-// moves the name to nobody, but a claim the settings fix makes that hold permanent only where the
-// live binding names that same account: a hold written before this release, or through the gap
-// this release closes, may name an account the registration did not, and settings do not make
-// such a hold permanent while the binding names another account or none.
-func TestAFixedClaimIsPermanentOnlyWhereTheBindingNamesItsAccount(t *testing.T) {
+// TestAFixedClaimOfTheHoldingAccountKeepsItsNameUnderAnyLiveBinding records what the guard leaves.
+// An account that already holds a name keeps it under any live binding, since keeping moves the
+// name to nobody, and a claim the settings fix makes that hold permanent, whether the binding
+// names that account or names none. Narrowing the permanence to a binding that names the account
+// was tried at 69de07bc and refused the legacy pilot's own bootstrap its hold with no expiry
+// (oauth/actor_binding_test.go:1124, run 20261229T135831Z-69de07bc5fc0-3773), which is a release
+// day outage, so the hold a row written before this release names stays the account's until its
+// registrar registers again.
+func TestAFixedClaimOfTheHoldingAccountKeepsItsNameUnderAnyLiveBinding(t *testing.T) {
 	ctx := context.Background()
 	const claiming = "account:system:serviceaccount:example-ns:example-claiming"
 	for _, row := range []struct {
 		name, session, holder string
 		permanent             bool
 	}{
-		{name: "the live binding names no holder", session: "keep-under-legacy-binding", holder: ""},
+		{name: "the live binding names no holder", session: "keep-under-legacy-binding", holder: "", permanent: true},
 		{name: "the live binding names the claiming account", session: "keep-under-own-binding", holder: claiming, permanent: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

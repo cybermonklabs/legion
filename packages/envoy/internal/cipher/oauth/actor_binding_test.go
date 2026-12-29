@@ -714,7 +714,7 @@ func tradeThePilotsNameThrough(t *testing.T, f *signInFixture, machine, fleet st
 // binding is live and names the pilot, so the hold it took is written here as a release before
 // this one left it. The pilot's binding is still live, so a pass must not read the binding as
 // that hold's registration and make the machine's hold permanent: the hold the registration took
-// is the one it names (migration 0075).
+// is the one it names (migration 0076).
 func TestAPassLeavesTheHoldAnotherPrincipalTookFromTheBindingsName(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)
@@ -744,7 +744,7 @@ func TestAPassLeavesTheHoldAnotherPrincipalTookFromTheBindingsName(t *testing.T)
 }
 
 // TestARegistrationNamesTheHolderOfAHoldAnEarlierBuildTook takes the holder off the pilot's
-// binding and gives its hold an expiry, as a build from before migration 0075 registered it and
+// binding and gives its hold an expiry, as a build from before migration 0076 registered it and
 // an older pass left it. No pass gives that hold back its lack of an expiry, since the row names
 // no holder. The pilot's own broker registers the same generation and key again, an exact retry,
 // which names the holder and holds the name with no expiry; the pass of a replica that starts
@@ -757,7 +757,7 @@ func TestARegistrationNamesTheHolderOfAHoldAnEarlierBuildTook(t *testing.T) {
 	pilot := google.Principal(signInMachine)
 	earlier, err := f.pool.Exec(t.Context(), `update oauth_actor_bindings set holder = null where session = $1`, pilotSession)
 	if err != nil || earlier.RowsAffected() != 1 {
-		t.Fatalf("take the holder off the binding, as a build before migration 0075 wrote it: %d rows, %v", earlier.RowsAffected(), err)
+		t.Fatalf("take the holder off the binding, as a build before migration 0076 wrote it: %d rows, %v", earlier.RowsAffected(), err)
 	}
 	aged, err := f.pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() + interval '90 days' where session = $1`, pilotSession)
 	if err != nil || aged.RowsAffected() != 1 {
@@ -1100,7 +1100,7 @@ func TestAnotherAccountsFixedTradeTakesNoNameALiveBindingHolds(t *testing.T) {
 }
 
 // TestThePilotTakesItsOwnLegacyNameAfterItsPassLeavesTheHold takes the holder off the pilot's
-// binding, as a release before migration 0075 wrote it, and lapses its hold. The pilot's own
+// binding, as a release before migration 0076 wrote it, and lapses its hold. The pilot's own
 // broker leaves the hold in its pass, since the binding names no holder, and its trade with the
 // registered key still takes the name with no expiry: the hold names the pilot's own account, and
 // a claim of the account a hold already names keeps it, where no other identity may take it.
