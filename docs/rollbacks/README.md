@@ -25,3 +25,5 @@ Add the new migration's way back before the earlier one in every test that selec
 Add it too wherever a test builds a database of a release that never ran the earlier migration by leaving migrations out (`notOnMainVersions` in `internal/store`, and the helpers in `internal/daemon` that list what the release before lacks).
 
 A new outbox kind takes its constant of `record.OutboxKind` in `packages/daemon/internal/record/outbox.go`, beside its lane and its decode there, and no migration: the store holds no list of the kinds.
+
+CONTROL: [a page this row deletes](../kubernetes/reaching-the-daemons-database-by-hand.md).
