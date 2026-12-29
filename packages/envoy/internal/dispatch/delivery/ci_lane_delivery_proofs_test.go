@@ -11,8 +11,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // POLL's seven cases (design r8 4.5): the copy lane, which has fetched and delivered the copies
@@ -195,11 +197,13 @@ func TestAnAgeAlarmIsReleasedOnlyByACoveredDeliveryProofOfItsAnchor(t *testing.T
 				l.reading.proveLoss, l.reading.deliveries = true, nil
 				switch row.kind {
 				case "proof":
-					// The durable delivers copy first-1, then copy last+1 at the next consumer sequence.
-					l.reading.deliveries = []ciDelivery{
-						{seq: row.first - 1, consumerSeq: row.first - 1, published: base},
-						{seq: row.last + 1, consumerSeq: row.first, published: at},
+					// The durable delivers the copies from the fetched 5 to first-1, then copy last+1 at
+					// the next consumer sequence: the first delivery is the fetched copy, so it starts
+					// the chain and jumps nothing.
+					for seq := uint64(5); seq < row.first; seq++ {
+						l.reading.deliveries = append(l.reading.deliveries, ciDelivery{seq: seq, consumerSeq: seq, published: base})
 					}
+					l.reading.deliveries = append(l.reading.deliveries, ciDelivery{seq: row.last + 1, consumerSeq: row.first, published: at})
 				case "operator":
 					l.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured, operator_purge, reason)
 						values (1, $1, $2, $3, $4, $4, false, true, 'operator_purge')`, int64(row.first), int64(row.last), base, at)
@@ -727,33 +731,233 @@ func TestARollForwardAfterAnOlderWriterRanRecordsTheFirstDeliverysJumpUnproved(t
 	}
 }
 
+// After a bind, and after a stream re-creation, the copy lane holds no saved pair, so its first
+// delivery would be judged against nothing. The copy it fetched stands in as an unchained start
+// (findDeliveredLoss): a first delivery past the copy after it jumps an unattributable span,
+// recorded as a gap the durable did not prove, from the epoch's creation (no apply of the epoch
+// wrote the publish time), with a work row that starts unknown, so the copies lost before that
+// delivery are recorded. That delivery starts the chain: the next one, at the next consumer
+// sequence, proves its own jump. The controls' first delivery is the copy after the start: no row,
+// and the next delivery proves.
+// Red on the first green: the first delivery is judged against nothing (no jump row; fails).
+// Mutants: no start seeded (no jump row; fails); the start chained (the jump is proved; fails).
+func TestTheFirstDeliveryWithNoSavedPairIsJudgedFromTheFetchedCopy(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	jump, proof := cievents.CIGapUnattributedJump, cievents.CIGapRetentionPrefix
+	for _, tc := range []struct {
+		name      string
+		recreated bool
+		first, cs uint64
+		want      string
+	}{
+		{"a bind at the acknowledged copy 5, then copy 8", false, 8, 6, "6..7 " + jump + ", 9..9 " + proof + " proved"},
+		{"control: a bind at 5, then copy 6", false, 6, 6, "7..7 " + proof + " proved"},
+		{"a stream re-creation, then copy 2 at consumer sequence 1", true, 2, 1, "1..1 " + jump + ", 3..3 " + proof + " proved"},
+		{"control: a stream re-creation, then copy 1", true, 1, 1, "2..2 " + proof + " proved"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			created := base.Add(-100 * time.Hour)
+			l := newLaneObservations(t, bus.DispatchCICopiesPosition, ciStreamReading{epoch: created.UnixMicro(), consumerCreated: 7,
+				metadataOnly: true, proveLoss: true, filterCovers: true, quiet: true, firstSeq: 1, lastSeq: 5, ackFloor: 5})
+			l.watch(base, time.Time{})
+			if tc.recreated {
+				created = base.Add(-time.Hour)
+				l.reading.epoch, l.reading.consumerCreated, l.reading.lastSeq, l.reading.ackFloor = created.UnixMicro(), 8, 0, 0
+				l.watch(base.Add(time.Minute), time.Time{})
+			}
+			epoch := created.UnixMicro()
+			l.reading.quiet = false
+			for k, d := range []ciDelivery{{seq: tc.first, consumerSeq: tc.cs}, {seq: tc.first + 2, consumerSeq: tc.cs + 1}} {
+				d.published = base.Add(time.Duration(k+1) * 10 * time.Minute)
+				l.reading.lastSeq, l.reading.deliveries = d.seq, []ciDelivery{d}
+				l.watch(d.published, time.Time{})
+			}
+			var rows []string
+			for _, g := range l.gaps(epoch) {
+				row := g.kind()
+				if g.proved {
+					row += " proved"
+				}
+				rows = append(rows, row)
+				if !g.proved && !g.from.Equal(created) {
+					t.Errorf("the unproved row %s starts at %s, want the epoch's creation %s", row, g.from, created)
+				}
+			}
+			if got := strings.Join(rows, ", "); got != tc.want {
+				t.Errorf("the deliveries wrote %q, want %q", got, tc.want)
+			}
+			// The jump's work row ends at the copy before the first delivery; no proof's row does.
+			jumped := 0
+			for _, w := range l.work(epoch) {
+				if w.last != int64(tc.first-1) {
+					continue
+				}
+				jumped++
+				if w.phase != "unknown" || w.unknown != cievents.CIPublishBoundUnknown {
+					t.Errorf("the jump's work row is %+v, want unknown with %s", w, cievents.CIPublishBoundUnknown)
+				}
+			}
+			if wantJump := strings.Contains(tc.want, jump); (jumped == 1) != wantJump {
+				t.Errorf("%d work rows end at copy %d, want a jump's work row %t", jumped, tc.first-1, wantJump)
+			}
+		})
+	}
+}
+
+// The quiet tail's upper bound is the stream read that found the stream's first sequence
+// (reading.now, design r8 2.8), not the clock of the process that started the watch, which here is
+// an hour ahead of that read.
+// Red on the first green: the tail ends at the caller's clock (gap_to reads it; fails).
+// Mutant: gap_to from the caller's clock (fails).
+func TestAQuietTailEndsAtTheStreamReadThatFoundTheStreamsFirstSequence(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	l := newLaneObservations(t, bus.DispatchCICopiesPosition, ciStreamReading{epoch: 1, consumerCreated: 7, metadataOnly: true,
+		proveLoss: true, filterCovers: true, quiet: true, firstSeq: 1, lastSeq: 8, ackFloor: 5})
+	l.watch(base, time.Time{})
+	read := base.Add(10 * time.Minute)
+	l.reading.firstSeq, l.reading.now = 9, read
+	reading := l.reading
+	if _, _, err := watchCIPosition(t.Context(), l.pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+		return reading, nil
+	}, read.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if gaps := l.gaps(1); len(gaps) != 1 || gaps[0].kind() != "6..8 "+cievents.CIGapRetentionTail || !gaps[0].to.Equal(read) {
+		t.Errorf("the watch wrote %+v, want one tail 6..8 %s to the stream read's %s", gaps, cievents.CIGapRetentionTail, read)
+	}
+}
+
+// BND-2's handback (design r8 2.8) survives a watch that records another span: copy 11 was handed
+// back for a retry and copy 12 applied, and a watch records a row 20..21. The copy lane forgets only
+// the handed-back copies a recorded measured row of the epoch names, so copy 11 still starts the
+// next tail, with its publish time; a recorded tail 11..12 then names it and it is forgotten. The
+// other lanes keep their rule: every handed-back copy is forgotten once a row is recorded while the
+// broker holds nothing for any reader, and none while it holds one.
+// Red on the first green: any recorded row on a quiet durable forgets every handed-back copy (copy
+// 11 no longer starts the tail; fails).
+// Mutants: the copy lane forgets on any row (fails); the other lanes forget only named copies (the
+// alarm names none; fails).
+func TestACopyLaneForgetsOnlyTheHandedBackCopiesARecordedRowNames(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	handedBack := func(stream string) *CIIntake {
+		c := &CIIntake{stream: stream}
+		c.open.fetched(map[uint64]time.Time{11: at, 12: at.Add(time.Minute)})
+		c.open.settled(11, settledHandedBack)
+		c.open.settled(12, settledAcknowledged)
+		return c
+	}
+	row := func(first, last uint64, reason string) []ciGap {
+		return []ciGap{{epoch: 1, firstSeq: first, lastSeq: last, reason: reason, stored: reason}}
+	}
+	position := ciPosition{stored: true, epoch: 1}
+	c := handedBack(cievidence.CopiesStream)
+	c.forgetSettledHandbacks(ciGapFinding{position: position, gaps: row(20, 21, cievents.CIGapUnattributedJump)}, bus.CIConsumerState{})
+	if quiet, lostFrom, published := c.open.quietButHandedBack(); !quiet || lostFrom != 11 || !published.Equal(at) {
+		t.Errorf("after a row 20..21 the lane reads quiet %t with a tail from %d bounded at %s, want quiet with a tail from 11 at %s",
+			quiet, lostFrom, published, at)
+	}
+	c.forgetSettledHandbacks(ciGapFinding{position: position, gaps: row(11, 12, cievents.CIGapRetentionTail)}, bus.CIConsumerState{})
+	if _, lostFrom, _ := c.open.quietButHandedBack(); lostFrom != 0 {
+		t.Errorf("after the tail 11..12 the lane still starts a tail at %d, want none", lostFrom)
+	}
+	alarm := row(5, 5, ciGapOldestUncommitted)
+	other := handedBack(bus.Stream)
+	other.forgetSettledHandbacks(ciGapFinding{position: position, gaps: alarm}, bus.CIConsumerState{NumAckPending: 1})
+	if other.open.quiet() {
+		t.Error("control: another lane forgot its handed-back copy while the broker holds a delivery")
+	}
+	other.forgetSettledHandbacks(ciGapFinding{position: position, gaps: alarm}, bus.CIConsumerState{})
+	if !other.open.quiet() {
+		t.Error("control: another lane kept its handed-back copy after a row while the broker holds nothing")
+	}
+}
+
+// A span held for another reader's deliveries is filled across a handoff: the holder that found the
+// jump 7..9 counted copy 7 redelivered and stopped while others were pending; the next holder, with
+// nothing in memory, sees copies 8 and 9 redelivered. The row keeps the copies each holder counted
+// (held_jumps), so the span is filled and nothing is recorded. The control's next holder sees only
+// copy 8: the span is recorded as a gap the durable did not prove.
+// Red on the first green: held_jumps keeps no delivered copies (the next holder counts 8 and 9 only
+// and records 7..9; fails).
+// Mutant: the stored delivered copies left out when the row is read (fails).
+func TestASpanTwoHoldersEachFillPartOfRecordsNothing(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		next []ciDelivery
+		want string
+	}{
+		{"the next holder sees copies 8 and 9", []ciDelivery{{seq: 8, consumerSeq: 10, redelivered: true}, {seq: 9, consumerSeq: 11, redelivered: true}}, ""},
+		{"control: the next holder sees copy 8 only", []ciDelivery{{seq: 8, consumerSeq: 10, redelivered: true}}, "7..9 " + cievents.CIGapUnattributedJump},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := newLaneObservations(t, bus.DispatchCICopiesPosition, ciStreamReading{epoch: 1, consumerCreated: 7, metadataOnly: true,
+				proveLoss: true, filterCovers: true, quiet: true, firstSeq: 1, lastSeq: 5, ackFloor: 5})
+			l.watch(base, time.Time{})
+			l.reading.quiet, l.reading.lastSeq = false, 10
+			l.reading.deliveries = []ciDelivery{{seq: 6, consumerSeq: 6, published: base}}
+			l.watch(base.Add(time.Minute), time.Time{})
+			l.reading.othersPending = true
+			l.reading.deliveries = []ciDelivery{{seq: 10, consumerSeq: 8, published: base.Add(2 * time.Minute)},
+				{seq: 7, consumerSeq: 9, published: base, redelivered: true}}
+			l.watch(base.Add(2*time.Minute), time.Time{})
+			if gaps := l.gaps(1); len(gaps) != 0 {
+				t.Fatalf("control: with others pending the first holder wrote %+v, want the jump 7..9 held", gaps)
+			}
+			l.reading.othersPending, l.reading.deliveries = false, tc.next
+			l.watch(base.Add(3*time.Minute), time.Time{})
+			var rows []string
+			for _, g := range l.gaps(1) {
+				rows = append(rows, g.kind())
+			}
+			if got := strings.Join(rows, ", "); got != tc.want {
+				t.Errorf("the next holder wrote %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The intake's watch locks its duty hold after the hub read, and the wait is bounded by the role's
-// default statement_timeout (200 ms in storetest). While another transaction holds the hold's row
-// past that, the watch fails with SQLSTATE 57014 after it read the stream and writes nothing; once
-// the row is free, the next watch writes the metadata prefix and its work row.
+// default statement_timeout (storetest.LockWaitRoleDefault, 200 ms, set on the test's database).
+// While another transaction holds the hold's row past that, the watch fails with SQLSTATE 57014
+// after it read the stream and writes nothing; once the row is free, the next watch writes the
+// metadata prefix and its work row.
 // Red on PR-α: PR-α's watch makes no duty check, so it writes while the row is held (fails).
 // Mutants: the duty check without the row lock (the held watch writes; fails); the check through
 // ExecLockWait's lifted bound (the watch waits until its context ends, not 57014; fails); the check
 // before the hub read (the held watch never read the stream; fails).
+//
+//nolint:paralleltest // it runs the watch under the 200 ms role default storetest.SetRoleDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheIntakesDutyCheckFailsAtTheRolesDefaultAndWritesNothing(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
+	database := storetest.Open(t)
+	pool, ctx := database.Pool, t.Context()
 	base := time.Now().UTC().Truncate(time.Second)
 	laneWriterBound(t, ctx, pool, base)
 	key := bus.DispatchCICopiesPosition
 	intake := cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration, Holder: uuid.New(),
 		HoldName: intakeHoldName(key)}
 	laneWriterHold(t, ctx, pool, intake.HoldName, intake.Holder)
+	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	slow := storetest.SingleConnection(t, database)
+	if d := storetest.StatementTimeoutIn(t, slow.Pool, "on the watch's connection"); d != storetest.LockWaitRoleDefault {
+		t.Fatalf("the watch's connection starts at statement_timeout %s, want the role's default %s, or this test reads nothing", d, storetest.LockWaitRoleDefault)
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(ctx, `select holder from duty_holds where name = $1 for update`, intake.HoldName); err != nil {
 		t.Fatal(err)
 	}
 	watchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	read, err := laneWriterWatch(watchCtx, pool, intake, laneWriterPrefix(base.Add(time.Minute)))
+	read, err := laneWriterWatch(watchCtx, slow.Pool, intake, laneWriterPrefix(base.Add(time.Minute)))
 	cancel()
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
@@ -768,7 +972,7 @@ func TestTheIntakesDutyCheckFailsAtTheRolesDefaultAndWritesNothing(t *testing.T)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := laneWriterWatch(ctx, pool, intake, laneWriterPrefix(base.Add(2*time.Minute))); err != nil {
+	if _, err := laneWriterWatch(ctx, slow.Pool, intake, laneWriterPrefix(base.Add(2*time.Minute))); err != nil {
 		t.Fatalf("control: the watch after the row is free: %v", err)
 	}
 	if gaps, work := laneWriterRows(t, ctx, pool); gaps != 1 || work != 1 {

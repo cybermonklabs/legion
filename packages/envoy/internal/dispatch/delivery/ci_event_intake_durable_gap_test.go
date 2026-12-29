@@ -518,8 +518,9 @@ func TestTheCopyLaneJudgesLossFromWhatItsDurableDelivers(t *testing.T) {
 		t.Errorf("a narrowed filter's jump lost %v with %d unproved (%s), want nothing, one unproved, and %s", got, unproved, reason, ciGapFilterNarrowed)
 	}
 	// A frontier from a replacement consumer incarnation does not carry this holder's run: that
-	// consumer counts its sequences from its own start. The control is the same frontier with
-	// the incarnation the reading names, which does prove the jump.
+	// consumer counts its sequences from its own start. With no saved pair either, the fetched copy
+	// stands in as an unchained start, so the jump is unattributable. The control is the same
+	// frontier with the incarnation the reading names, which does prove the jump.
 	anchorless := stored
 	anchorless.deliveredKnown = false
 	replacement := func(created int64) ciGapFinding {
@@ -528,8 +529,8 @@ func TestTheCopyLaneJudgesLossFromWhatItsDurableDelivers(t *testing.T) {
 			firstSeq: 1, lastSeq: 20, now: at.Add(time.Minute), deliveries: []ciDelivery{first(6, 41)}}
 		return findCIGapsFrom(anchorless, reading, ciDeliveryFrontier{epoch: 7, created: created, seq: 4, consumerSeq: 40, chain: true, known: true}, at)
 	}
-	if finding := replacement(6); len(finding.gaps) != 0 || finding.unattributed != 0 {
-		t.Errorf("a jump judged against another consumer incarnation's frontier lost %v with %d unproved, want nothing and none unproved",
+	if finding := replacement(6); len(finding.gaps) != 0 || finding.unattributed != 1 {
+		t.Errorf("a jump judged against another consumer incarnation's frontier lost %v with %d unproved, want nothing and one unproved",
 			finding.gaps, finding.unattributed)
 	}
 	if finding := replacement(7); len(finding.gaps) != 1 || finding.gaps[0].firstSeq != 5 || finding.gaps[0].lastSeq != 5 {
@@ -1011,13 +1012,18 @@ func TestAWatchThatFailsAfterItReadsTheConsumerKeepsThatConsumer(t *testing.T) {
 // replacement created to start at a later sequence passes over copies the stream still holds, so
 // its first delivery after the saved position proves nothing about them: only a consumer that
 // delivers from the stream's first message makes that proof. The copies stay in the stream, on all
-// three replicas, while the replacement delivers past them. Mutant: the anchor for any delivery
-// policy (the two stored copies proved lost; fails).
+// three replicas, while the replacement delivers past them. The lane records the replacement as one
+// opaque row at the copy after the fetched one (consumer_recreated_unguarded, no work row), and the
+// replacement's first delivery, judged from the fetched copy as an unchained start, jumps the copies
+// it passes: an unattributed jump the durable did not prove, with its work row, so the repair reads
+// their receipts. Mutants: the anchor for any delivery policy (the two stored copies proved lost;
+// fails); no start for a delivery with no saved pair (no jump row; fails).
 func TestALateStartReplacementProvesNothingForTheCopiesItPasses(t *testing.T) {
 	t.Parallel()
 	r := newDurableGapRig(t, time.Minute)
 	stop := r.run()
-	r.awaitFloor(r.copy(91111))
+	fetched := r.copy(91111)
+	r.awaitFloor(fetched)
 	stop()
 	stored := []uint64{r.copy(91112), r.copy(91113)}
 	start := r.copy(91114)
@@ -1029,10 +1035,17 @@ func TestALateStartReplacementProvesNothingForTheCopiesItPasses(t *testing.T) {
 	r.run()
 	r.awaitFloor(start)
 	r.requireRecorded(91114)
-	testwait.Until(t, "the lane to record the replacement", func() (string, bool) {
-		ranges := r.ranges("ci_loss_recovery")
-		return fmt.Sprint(ranges), len(ranges) != 0
+	want := fmt.Sprintf("%d..%d %s, %d..%d %s", fetched+1, fetched+1, cievents.CIGapConsumerRecreatedUnguarded,
+		stored[0], stored[1], cievents.CIGapUnattributedJump)
+	testwait.Until(t, "the lane to record the replacement and the copies it passes", func() (string, bool) {
+		var got string
+		err := r.pool.QueryRow(t.Context(), `select coalesce(string_agg(first_seq || '..' || last_seq || ' ' || coalesce(reason, 'null'),
+			', ' order by first_seq, last_seq, id), '') from ci_event_gaps`).Scan(&got)
+		return fmt.Sprintf("%q (%v), want %q", got, err, want), err == nil && got == want
 	})
+	if work := r.ranges("ci_loss_recovery"); !slices.Equal(work, []durableGapRange{{int64(stored[0]), int64(stored[1])}}) {
+		t.Errorf("the work rows are %v, want only the jump's %d..%d: the opaque replacement row has none", work, stored[0], stored[1])
+	}
 	for _, seq := range stored {
 		if _, err := r.js.GetMsg(cievidence.CopiesStream, seq); err != nil {
 			t.Fatalf("copy %d left the stream: %v", seq, err)

@@ -7,7 +7,8 @@
 -- A holder that takes the lane judges its first delivery against that pair. A pair with no publish
 -- time and consumer sequence 0 is a replacement's start whose bound was unknown when a watch saved
 -- it. The position also keeps the spans an unattributable delivery jumped over that the lane still
--- waits on (held_jumps), so a holder that stops leaves them to the next.
+-- waits on, each with the copies of it seen delivered so far (held_jumps), so a holder that stops
+-- leaves them to the next.
 --
 -- A work range that the durable's proofs contain but whose applied gate fails is read from its own
 -- copies' receipts (stage 1). Its position in those receipts (proved_after_raw,

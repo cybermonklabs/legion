@@ -329,9 +329,14 @@ func judgeCIJumps(held []ciJump, finding *ciGapFinding, reading ciStreamReading)
 // handed-back copy starts the span, that copy may precede the last applied one, so the bound also
 // takes the earliest publish time of the copies handed back, which alone is sound for the span;
 // with no such time it is the stream epoch's creation time, which no copy of the epoch precedes.
+// Its upper bound is the stream read that found the stream's first sequence (reading.now, design
+// r8 2.8), not the caller's clock.
 func ciTailGap(stored ciPosition, finding ciGapFinding, reading ciStreamReading, now time.Time) (ciGap, bool) {
 	if !reading.proveLoss || !reading.quiet || finding.recreated || finding.consumerChanged || reading.epoch != stored.epoch {
 		return ciGap{}, false
+	}
+	if !reading.now.IsZero() {
+		now = reading.now
 	}
 	through := max(stored.fetchedSeq, stored.lastAppliedSeq)
 	if finding.frontier.known && finding.frontier.epoch == stored.epoch {
@@ -472,6 +477,13 @@ func findCIGapsFrom(stored ciPosition, reading ciStreamReading, frontier ciDeliv
 //
 // A proof's lower publish bound is the publish time of the delivery before it, unknown while that
 // delivery is a replacement's start seeded with no known bound.
+//
+// With no saved pair of the delivering consumer and no frontier this holder reached (after a bind, a
+// stream re-creation, a chain no holder saved, or a replacement that does not deliver from the
+// stream's first copy), the copy the lane last fetched or applied stands in as an unchained start,
+// as the fence start does (cievents.TakeCILane): a first delivery past the copy after it jumps an
+// unattributable span, which the lane holds and then records unproved, so a copy lost before that
+// delivery is never passed unjudged. A first delivery of that copy itself starts the chain.
 func findDeliveredLoss(stored ciPosition, reading ciStreamReading, held ciDeliveryFrontier) (ciDeliveryFrontier, []ciGap, []ciGap) {
 	f := ciDeliveryFrontier{epoch: stored.epoch, created: reading.consumerCreated}
 	if stored.deliveredKnown && reading.consumerCreated != 0 &&
@@ -481,6 +493,11 @@ func findDeliveredLoss(stored ciPosition, reading ciStreamReading, held ciDelive
 	}
 	if held.known && held.epoch == stored.epoch && held.created == reading.consumerCreated {
 		f = held
+	}
+	seeded := false
+	if !f.known {
+		from, unknown := stored.replacedFrom()
+		f.seq, f.at, f.atUnknown, f.known, seeded = max(stored.fetchedSeq, stored.lastAppliedSeq), from, unknown, true, true
 	}
 	deliveries := slices.SortedFunc(slices.Values(reading.deliveries), func(a, b ciDelivery) int {
 		return cmp.Compare(a.consumerSeq, b.consumerSeq)
@@ -503,9 +520,16 @@ func findDeliveredLoss(stored ciPosition, reading ciStreamReading, held ciDelive
 		if d.seq > f.seq {
 			f.seq, f.at, f.atUnknown = d.seq, d.published, false
 			f.chain = !d.redelivered
+		} else if d.seq == f.seq && !f.chain && !d.redelivered {
+			// The first delivery of the start's own copy names the consumer sequence it was
+			// delivered at, so the chain starts there.
+			f.at, f.atUnknown, f.chain = d.published, false, true
 		} else if !followed {
 			f.chain = false
 		}
+	}
+	if seeded && len(deliveries) == 0 {
+		return ciDeliveryFrontier{epoch: stored.epoch, created: reading.consumerCreated}, nil, nil
 	}
 	if !reading.filterCovers {
 		f.chain = false
@@ -853,7 +877,8 @@ func ciSavedPair(f ciDeliveryFrontier) ciSaved {
 	return saved
 }
 
-// storedCIJump is a held span as the copy lane's position row keeps it (held_jumps).
+// storedCIJump is a held span as the copy lane's position row keeps it (held_jumps), with the copies
+// of it the lane's holders saw delivered so far.
 type storedCIJump struct {
 	Epoch        int64     `json:"epoch"`
 	First        uint64    `json:"first_seq"`
@@ -862,12 +887,13 @@ type storedCIJump struct {
 	To           time.Time `json:"to"`
 	Reason       string    `json:"reason"`
 	BoundUnknown bool      `json:"bound_unknown,omitempty"`
+	Delivered    []uint64  `json:"delivered,omitempty"`
 }
 
-// heldCIJumps returns the spans the position row holds, each with the deliveries of it this process
-// has counted: a holder that takes the lane from one that stopped judges the spans that one held.
-// The row is locked for this watch, and a span this process holds that the row does not was
-// settled by another holder.
+// heldCIJumps returns the spans the position row holds, each with the deliveries of it the row
+// keeps and those this process has counted: a holder that takes the lane from one that stopped
+// judges the spans that one held, and counts the copies of them it saw delivered. The row is locked
+// for this watch, and a span this process holds that the row does not was settled by another holder.
 func heldCIJumps(ctx context.Context, tx pgx.Tx, positionKey string, local []ciJump) ([]ciJump, error) {
 	var raw string
 	if err := tx.QueryRow(ctx, `select held_jumps::text from ci_event_positions where durable = $1 and worker = 0`, positionKey).Scan(&raw); err != nil {
@@ -881,9 +907,14 @@ func heldCIJumps(ctx context.Context, tx pgx.Tx, positionKey string, local []ciJ
 	for _, s := range stored {
 		jump := ciJump{gap: ciGap{epoch: s.Epoch, firstSeq: s.First, lastSeq: s.Last, from: s.From, to: s.To,
 			reason: s.Reason, stored: s.Reason, boundUnknown: s.BoundUnknown}, delivered: map[uint64]bool{}}
+		for _, seq := range s.Delivered {
+			jump.delivered[seq] = true
+		}
 		for _, l := range local {
 			if l.gap.epoch == s.Epoch && l.gap.firstSeq == s.First && l.gap.lastSeq == s.Last {
-				jump.delivered = l.delivered
+				for seq := range l.delivered {
+					jump.delivered[seq] = true
+				}
 				break
 			}
 		}
@@ -896,8 +927,13 @@ func heldCIJumps(ctx context.Context, tx pgx.Tx, positionKey string, local []ciJ
 func storeHeldCIJumps(ctx context.Context, tx pgx.Tx, positionKey string, held []ciJump) error {
 	stored := make([]storedCIJump, 0, len(held))
 	for _, j := range held {
+		delivered := make([]uint64, 0, len(j.delivered))
+		for seq := range j.delivered {
+			delivered = append(delivered, seq)
+		}
+		slices.Sort(delivered)
 		stored = append(stored, storedCIJump{Epoch: j.gap.epoch, First: j.gap.firstSeq, Last: j.gap.lastSeq,
-			From: j.gap.from, To: j.gap.to, Reason: j.gap.reason, BoundUnknown: j.gap.boundUnknown})
+			From: j.gap.from, To: j.gap.to, Reason: j.gap.reason, BoundUnknown: j.gap.boundUnknown, Delivered: delivered})
 	}
 	raw, err := json.Marshal(stored)
 	if err != nil {

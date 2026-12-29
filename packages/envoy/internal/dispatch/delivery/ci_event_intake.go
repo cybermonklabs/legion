@@ -918,9 +918,7 @@ func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...b
 		c.tuning.log.Error(ciJumpUnproved, "durable", c.durable, "stream_epoch", checked.epoch, "reason", finding.unattributedReason,
 			"jumps", finding.unattributed, "delivered_seq", finding.frontier.seq, "delivered_consumer_seq", finding.frontier.consumerSeq)
 	}
-	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
-		c.open.forgetLostHandbacks()
-	}
+	c.forgetSettledHandbacks(finding, consumer)
 	for _, gap := range recorded {
 		// copies counts the copies of possible loss this row named first; a row whose copies are
 		// unknown counts once on the unknown-extent metric instead, and never proves loss.
@@ -943,6 +941,28 @@ func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...b
 	}
 	c.metrics.oldestPending.Set(oldest)
 	return nil
+}
+
+// forgetSettledHandbacks forgets the copies this lane handed back that a committed watch settled.
+// On the copy lane, a copy still listed as handed back starts the next quiet tail, so the lane
+// forgets only the copies a measured row of the epoch it read names: a row of another span, a held
+// jump that came due or a proof elsewhere, leaves the copy to start the tail once the stream passes
+// it. The other lanes forget every one once a row is recorded while the broker holds nothing for
+// any reader, as before.
+func (c *CIIntake) forgetSettledHandbacks(finding ciGapFinding, consumer bus.CIConsumerState) {
+	if c.stream != cievidence.CopiesStream {
+		if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
+			c.open.forgetLostHandbacks()
+		}
+		return
+	}
+	var spans [][2]uint64
+	for _, gap := range finding.gaps {
+		if gap.epoch == finding.position.epoch && gap.measured() && gap.firstSeq <= gap.lastSeq {
+			spans = append(spans, [2]uint64{gap.firstSeq, gap.lastSeq})
+		}
+	}
+	c.open.forgetHandbacksNamed(spans)
 }
 
 // readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only

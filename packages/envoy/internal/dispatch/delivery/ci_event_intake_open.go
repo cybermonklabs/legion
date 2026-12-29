@@ -123,6 +123,22 @@ func (o *ciOpenMessages) forgetLostHandbacks() {
 	clear(o.handedBack)
 }
 
+// forgetHandbacksNamed forgets each copy this lane handed back that one of spans names. A span is a
+// recorded row's first..last, so the copy is held by a row and a tail need not start at it again; a
+// copy no span names stays, and the next tail still starts at it.
+func (o *ciOpenMessages) forgetHandbacksNamed(spans [][2]uint64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for seq := range o.handedBack {
+		for _, span := range spans {
+			if span[0] <= seq && seq <= span[1] {
+				delete(o.handedBack, seq)
+				break
+			}
+		}
+	}
+}
+
 func (o *ciOpenMessages) clear() {
 	o.mu.Lock()
 	defer o.mu.Unlock()

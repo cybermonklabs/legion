@@ -25,22 +25,25 @@ A watch that fails after it judged keeps the losses it proved for the next watch
 It also keeps the deliveries it could not judge for the next watch of the same consumer, since the broker delivers them again under new consumer sequences, which prove nothing.
 A writer that takes the lane after a writer of an earlier generation puts a fence start in place of the saved delivery: the fetched copy at consumer sequence -1, with no publish time ([CI lane](/legion/dispatch/server/ci-lane/), "Writers of the copy lane").
 No delivery follows a fence start, so the first delivery after it proves nothing.
+Where no saved delivery of the delivering consumer exists, after a bind, a stream re-creation, or a replacement that does not deliver from the stream's first copy, the intake judges the first delivery against the copy it last fetched or applied, as a fence start.
+A first delivery past the copy after it is then an unattributable jump, so a copy lost before that delivery is recorded, and a first delivery of that copy itself starts the chain.
 
 A replaced `dispatch-ci` that delivers from the stream's first copy delivers every copy the stream still holds after the fetched one.
 So the intake judges the replacement's first delivery against the replacement's start, the fetched copy at consumer sequence 0, and that delivery proves every copy between the fetched copy and itself lost.
 That start takes the replacement's lower publish bound, and where that bound is unknown ([CI intake](/legion/dispatch/server/ci-intake/)), the start's bound stays unknown until a real delivery of the same stream and consumer replaces it.
 
 A jump that this process cannot attribute proves nothing: one after deliveries this process did not see in an unbroken chain, as the first delivery after a fence start (`unattributed_delivery_jump`), and one of a durable whose filters or delivery policy pass over copies the stream holds (`consumer_filter_not_the_whole_stream`).
-The intake counts each such jump and logs it ([CI intake](/legion/dispatch/server/ci-intake/)), and holds the span it passed over on the copy position (`held_jumps`), so a holder that stops leaves the span to the next.
+The intake counts each such jump and logs it ([CI intake](/legion/dispatch/server/ci-intake/)), and holds the span it passed over on the copy position (`held_jumps`) with the copies of it seen delivered so far, so a holder that stops leaves the span and those copies to the next.
 Another reader may still be handed copies of the span, so the lane holds it until the durable holds no unacknowledged delivery but this lane's own, or until the copies' age limit has passed since the delivery that jumped, after which no reader can be handed one of them.
-A span whose every copy this process has seen delivered by then is dropped.
+A span whose every copy a holder of the lane has seen delivered by then is dropped.
 Any other is recorded as a gap row and a loss range that the durable did not prove, under the jump's reason, from the publish time of the delivery before the span to that of the delivery that jumped.
 Where the delivery before the span has no publish time, as a fence start, the row's `gap_from` is the stream epoch's creation time and its loss range starts unknown (`publish_bound_unknown`).
 
 When the durable has nothing left to deliver and the stream's first sequence has passed copies after the last one the lane holds, no later delivery proves those copies lost.
-The intake records them once, as a gap row and a loss range that the durable did not prove (`retention_tail_unproved`), and judges the next tail from its end.
+The intake records them once, as a gap row and a loss range that the durable did not prove (`retention_tail_unproved`), ending at the stream read that found the stream's first sequence, and judges the next tail from its end.
 A copy this lane handed back for a retry does not keep the durable from being quiet once the broker holds nothing for any reader: the tail then starts at the first such copy.
 That copy may precede the last applied one, so the tail's lower publish bound is then the earlier of the position's bound and the earliest publish time of the copies handed back, that time alone where the position's bound is unknown, and the stream's creation time where one of those copies has no known time.
+The lane forgets a copy it handed back only once a recorded row of the epoch names that copy, so a row of another span leaves the next tail starting at it.
 
 On this stream the first retained sequence proves nothing by itself, since a replica reports its own retention, and neither does elapsed time, since a lane that was behind longer than the copies' age limit lost nothing while its durable delivered every copy.
 So the copy lane records no lost prefix from the stream's first sequence and no age finding: the rows of those reasons (`metadata_prefix`, `oldest_uncommitted`) come from an earlier release.
