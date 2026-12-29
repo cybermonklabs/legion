@@ -321,6 +321,26 @@ Before the multiply, after migrations and the scrub, this mode saves `search_sou
 A resumed copy keeps that baseline instead of counting already-multiplied rows.
 A stopped multiply accepts disabled triggers only from its own unfinished pause record, with the same copy ID and multiple.
 The multiply restores them before it ends; completion, copy ranking, `copy-fills` and `-mark-ready` still require every required trigger enabled.
+
+Keep Dispatch stopped after the multiply, then run `loadgen copy-fills -dsn-file FILE -target cloudsql|incluster -copy-id ID -out DIR -image-migrated -after-copy-fill search_items` with the same target guard flags as `copy`.
+The command runs the harness's compiled search fill in bounded transactions, with its cursor in `loadtest_fills`, and prints each committed batch.
+Each batch commits its rows, cursor and removal of those items from `search_items_queue` together.
+It leaves other queued work and entries for items it did not write for the server's workers.
+The target's insert triggers maintain word counts and long-text BM25 terms.
+The command compares all five counts from live source tables with the recorded source times the multiple and with `search_items`.
+Only equal counts produce the `search-fill` success step and remove the cursor schema.
+`copy-fills.json` records these counts, start and end times, and measured rows per second overall and by kind.
+Before any server starts on the database, run the same guarded command with `-mark-serving` instead of `-copy-id ID -out DIR`; the cluster scripts do this for each start path.
+The mark follows the database's newest image-copy census, requires that copy's successful fill, and survives cloning. Before a census exists, it does nothing.
+The serving mark checks the target guard, the newest image-copy census and its matching success record, but does not recheck the older build's migration ledger.
+Until that mark, a repeat checks counts without rewriting rows. A mismatch removes success, records the refusal, and requires a fresh copy; repeats return the same refusal.
+After the mark, repeats accept the recorded success without recounting rows that a running server can change. A served copy without that success is refused by copy ID.
+Start Dispatch only after both commands exit successfully, then let `seed-finish` wait for its remaining queues and boot work.
+
+The fixtures under `testdata/fillcompat` contain the target's migrated schema and rows from its own compiled queue worker.
+On a heavy-run machine, `FILL_COMPAT_OUT=DIR bash packages/envoy/loadtest/testdata/fillcompat/regenerate.sh FULL_SERVER_COMMIT` regenerates them and checks that the compressed database reproduces byte for byte.
+The manual `loadtest_fill_fixture_generate` target is a fixture generator, not a test; its 1,800-second bound does not change the 60-second check deadlines.
+
 The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since production has no private project and Dispatch answers by other paths while one exists.
 `cluster.sh probe-visibility --namespace <ns> private` makes both private for a replay with `--probe`, and `public` sets them back.
 `replay-mix --probe` is refused while either is public; `replay-mix` without it, and `prepare`'s freeze, are refused while the copy holds a private project or a limited member.

@@ -34,7 +34,8 @@ func readCopySteps(ctx context.Context, pool *store.Pool, copyID string) (copySt
 	out := copyStepsRecord{CopyID: copyID, Steps: []copyStepDone{}}
 	rows, err := pool.Query(ctx, `select step, table_name, r, max(done_at) from public.loadtest_copy_progress
 		cross join lateral (values (case when step = any($2) then 0 else replica end)) shards (r)
-		where copy_id = $1 and step not like '% shard' group by 1, 2, 3 order by 4, 1, 2, 3`, copyID, []string{copyStepTexts, copyStepSearch})
+		where copy_id = $1 and step not like '% shard' and not (step = any($3))
+		group by 1, 2, 3 order by 4, 1, 2, 3`, copyID, []string{copyStepTexts, copyStepSearch}, copyStateSteps)
 	if err != nil {
 		return out, fmt.Errorf("read public.loadtest_copy_progress: %w", err)
 	}
