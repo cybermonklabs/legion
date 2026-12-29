@@ -106,7 +106,7 @@ var commentWriters = `
 // It is the one reading of who a comment names, read by two: the census's person row side
 // (commentPeople) and the sizing's people (sizingWritesWith), so the sizing counts the people
 // the census holds to a node for a comment. It reads no table of the store, so the sizing can
-// read it on a database the store does not exist in yet.
+// read it where the census reads no kind (storeAbsence).
 var commentWriterPeople = `
 	select user_threads_login(author.login) as login, written.at
 	from (` + commentWriters + `) written
