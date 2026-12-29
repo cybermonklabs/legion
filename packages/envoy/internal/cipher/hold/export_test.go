@@ -13,10 +13,7 @@ var (
 
 func Reason(err error) string { return kindWords(decode(err)) }
 
-const (
-	AskTimeout  = askTimeout
-	ReadReserve = readReserve
-)
+const AskTimeout = askTimeout
 
 func (g *Gate) Check(ctx context.Context, person string) error {
 	_, err := g.checkUntil(ctx, person, waitingCheck, nil)
