@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -477,6 +478,8 @@ var lateRefusedRepeatCodes = []string{"HANDOFF_ALREADY_RECORDED", "HANDOFF_NOT_C
 
 const lateNoCompletionPhase = "names no completionPhase for this claim"
 
+const lateQuietWatch = 3 * time.Second
+
 func (r *lateCompletionLive) implementation() map[string]any {
 	return map[string]any{"op": "handoff_complete", "summary": lateImplementSummary, "report": r.report("implement")}
 }
@@ -501,7 +504,11 @@ func (r *lateCompletionLive) unimportedClaimIsRefused() {
 	r.testerCall.release()
 	result := r.testerCall.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.testerCall), result.isError, result.text)
-	lines := r.answersAfterTurn(mark, tester)
+	if !testwait.Holds(lateQuietWatch, 100*time.Millisecond, func() bool { return len(r.answersSince(mark, tester)) == 0 }) {
+		t.Fatalf("the daemon answered %v for the tester's claim, which serves no imported launch; want no request of it answered",
+			answeredLine(r.answersSince(mark, tester)[0]))
+	}
+	lines := r.answersSince(time.Time{}, tester)
 	for _, line := range lines {
 		r.note("daemon: %s", answeredLine(line))
 	}
@@ -510,14 +517,22 @@ func (r *lateCompletionLive) unimportedClaimIsRefused() {
 			result.text, lateNoCompletionPhase)
 	}
 	if len(lines) != 0 {
-		t.Fatalf("the completion of a claim that serves no imported launch reached the daemon %d times, first %v; want a refusal the daemon never answered",
+		t.Fatalf("the daemon answered %d completions of the tester's claim, first %v; want a refusal no request of the daemon carried",
 			len(lines), answeredLine(lines[0]))
 	}
 	if kept := r.keptReports(); kept != 1 {
 		t.Fatalf("the refused completion of %s left %d staged reports, want only the implementer's", r.key, kept)
 	}
+	binding := handoffTaskReport(t, r.testerCall)
+	if binding == nil {
+		t.Fatalf("the task the engine gave the tester of %s carried no report identity: %q", r.key, r.testerCall.task)
+	}
+	if held := r.reportOfAttempt(binding.Run); held != nil {
+		t.Fatalf("Dispatch holds %+v for the tester's step of %s, want no report of a completion the daemon refused", *held, r.key)
+	}
 	r.testerRefusal = lateAnswer{result: result, lines: lines}
-	r.note("read back: the refusal wrote no report of %s, which still stands in %s", r.key, r.issue(r.key).Phase)
+	r.note("read back: the refusal wrote no report of %s: no staged report beside the implementer's, and Dispatch holds none for the tester's step %s, which still stands in %s",
+		r.key, binding.Run, r.issue(r.key).Phase)
 }
 
 func (r *lateCompletionLive) implementerCompletes() {
