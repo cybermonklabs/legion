@@ -129,7 +129,7 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 		return StoredLoad{}, err
 	}
 	if sink, asked := ctx.Value(guardedLoadKey{}).(*guardedLoad); asked {
-		sink.stored = stored.bytes
+		sink.stored = stored.charge()
 	}
 	return StoredLoad{Update: update, Version: persistence.Version(stored.stamp.Version), Generation: stored.generation}, nil
 }
@@ -785,7 +785,12 @@ const clearPruneCheckpointStatement = `delete from doc_checkpoints where artifac
 const clearPruneCheckpointWhat = "clear recovered document checkpoint"
 
 const finishPruneStatement = `
-	with markers as (delete from doc_guarded_ranges where artifact_id = $1 and version > $2)
+	with owed as (
+		update doc_guarded_ranges set version = original, owed = true
+		where artifact_id = $1 and version > $2 and original <= $2
+	), markers as (
+		delete from doc_guarded_ranges where artifact_id = $1 and version > $2 and coalesce(original, version) > $2
+	)
 	delete from doc_updates where artifact_id = $1 and version > $2`
 
 const finishPruneWhat = "recover pruned document updates"

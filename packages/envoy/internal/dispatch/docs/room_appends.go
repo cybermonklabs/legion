@@ -38,7 +38,16 @@ type BrowserUpdate struct {
 	refused        []guardedRange
 	message        *messageRecord
 	partial        []waitingMessage
-	refusedCut     *[][2]uint64
+	// continues is whether message is one whose first part an earlier update stores.
+	continues  bool
+	refusedCut *[][2]uint64
+}
+
+func (u BrowserUpdate) waits() []guardedRange {
+	if u.message == nil || u.continues {
+		return u.guarded
+	}
+	return slices.Concat(u.guarded, u.message.atAppend().owes())
 }
 
 var errSocketProjectAccess = fmt.Errorf("%w: the document socket no longer has project access", ErrServiceUnavailable)
@@ -255,7 +264,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, err
 	}
 	first = persistence.Version(head + 1)
-	plan, err := p.appendWrites(ctx, nil, conn, room, head, updates, owes, read.waiting)
+	plan, err := p.appendWrites(ctx, nil, conn, room, head, flush, updates, owes, read.waiting)
 	if err != nil {
 		return 0, err
 	}
@@ -274,8 +283,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if flush != nil {
 		state = flush.state
 		state.mu.Lock()
-	}
-	if message := updates[0].message; message != nil {
+	} else if message := updates[0].message; message != nil {
 		message.marks.Lock()
 		defer message.marks.Unlock()
 	}
@@ -336,7 +344,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		for index, update := range updates {
 			version := first + persistence.Version(index)
 			update.Credit.held(version)
-			if update.message != nil {
+			if update.message != nil && !update.continues {
 				update.message.version.Store(int64(version))
 			}
 		}
@@ -409,11 +417,11 @@ func batchRunLocked(queue []*queuedClass, at int) (end int, full bool) {
 		if index > at && (class.stored.Load() || class.handed || !class.durable || class.cursor != cursor) {
 			return index, false
 		}
-		if count == roomAppendBatchUpdates || (count > 0 && size+len(class.update) > roomAppendBatchBytes) {
+		if count == roomAppendBatchUpdates || (count > 0 && size+len(class.content()) > roomAppendBatchBytes) {
 			return index, true
 		}
 		count++
-		size += len(class.update)
+		size += len(class.content())
 	}
 	return len(queue), count == roomAppendBatchUpdates || size >= roomAppendBatchBytes
 }

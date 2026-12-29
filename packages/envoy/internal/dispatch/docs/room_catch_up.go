@@ -254,7 +254,10 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch []byte, gu
 	}
 	if err == nil {
 		if rendering := s.renderingOf(live); rendering != nil && !origin.refreshed {
-			live.View(func(*crdt.ApplyView) { rendering.refreshMessages(origin) })
+			live.View(func(*crdt.ApplyView) {
+				rendering.refreshMessages(origin)
+				rendering.reportProgress()
+			})
 		}
 		if origin.behind {
 			return applied, true, fmt.Errorf("%w: room %s and another process each landed a part of one message that the other lacks", ErrRoomBehindHead, room)

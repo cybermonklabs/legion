@@ -185,8 +185,12 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 		if err != nil {
 			return fmt.Errorf("keep the waiting parts of compacted document updates: %w", err)
 		}
-		if folded.misread == nil && len(waiting.update) > 0 {
-			if folded.state, err = mergeUpdates(append([][]byte{folded.state, waiting.update}, waiting.heldDeletions()...)); err != nil {
+		if folded.misread == nil && waiting.restores() {
+			parts := append([][]byte{folded.state}, waiting.heldDeletions()...)
+			if len(waiting.update) > 0 {
+				parts = append(parts, waiting.update)
+			}
+			if folded.state, err = mergeUpdates(parts); err != nil {
 				return fmt.Errorf("keep the waiting parts of compacted document updates: %w", err)
 			}
 		}

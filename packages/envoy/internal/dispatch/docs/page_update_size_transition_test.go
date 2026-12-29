@@ -108,9 +108,8 @@ func TestAPartThatLandsBesideAnotherMessageKeepsItsOwnGrowth(t *testing.T) {
 				t.Fatalf("after the first part and the other message the text is %d bytes, want 996008", got)
 			}
 			serverWriter := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 1125)
-			grown := docspeer.Transact(serverWriter, func(tx *crdt.Transaction) {
-				xmlTextWithPrefix(t, serverWriter.GetXmlFragment(fragmentName), "aaaa").Insert(tx, 0, strings.Repeat("g", 60_000), nil)
-			})
+			serverRun := xmlTextWithPrefix(t, serverWriter.GetXmlFragment(fragmentName), "aaaa")
+			grown := docspeer.Transact(serverWriter, func(tx *crdt.Transaction) { serverRun.Insert(tx, 0, strings.Repeat("g", 60_000), nil) })
 			for _, update := range [][]byte{grown, second} {
 				if err := crdt.ApplyUpdateV1(live, update, "server"); err != nil {
 					t.Fatal(err)
@@ -505,6 +504,66 @@ func TestARefusedDrainKeepsItsDeletionOwnerUntilTheDeletionCommits(t *testing.T)
 	}
 }
 
+func TestACommitWhoseDeletionCouldNotBeMeasuredIsNotStored(t *testing.T) {
+	t.Parallel()
+	r := openSizeRoom(t, "Earlier.\n", nil)
+	page := r.dial(t, currentPageCapabilities)
+	supplyWriter := r.writer(t, 1195)
+	fragment := supplyWriter.GetXmlFragment(fragmentName)
+	supply := docspeer.Transact(supplyWriter, func(tx *crdt.Transaction) {
+		paragraph := crdt.NewYXmlElement("paragraph")
+		fragment.InsertElement(tx, fragment.Len(), paragraph)
+		run := crdt.NewYXmlText()
+		paragraph.InsertText(tx, 0, run)
+		run.Insert(tx, 0, "*", nil)
+	})
+	dependencyWriter := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(supplyWriter, nil), 1196)
+	dependency := docspeer.Transact(dependencyWriter, typeParagraph(dependencyWriter, "later"))
+	writer := copyPageDocument(t, mergedEdits(t, crdt.EncodeStateAsUpdateV1(supplyWriter, nil), dependency), 1197)
+	fragment = writer.GetXmlFragment(fragmentName)
+	later := xmlTextWithPrefix(t, fragment, "later")
+	message := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		fragment.Delete(tx, 2, 1)
+		later.Insert(tx, 0, "x", nil)
+	})
+	answered := len(page.statuses)
+	page.sendOwnEdit(message)
+	page.awaitAnsweredZero(answered, "the waiting message")
+	awaitStoredMessage(t, r)
+	waitForLandedAppends(t, r.service, r.room)
+	requireFirstMessageFacts(t, r, "before its deletion was ready", messageSize{})
+	before := len(storedRows(t, r.service.store, r.room))
+
+	live := r.service.srv.GetDoc(r.room)
+	rendering := r.service.renderingOf(live)
+	const fault = "the text before a deletion could not be measured"
+	live.SetDeleteOwners(rendering.deleteOwners, func(*crdt.ApplyView, crdt.DeleteStep) any { panic(fault) }, rendering.afterDeletion)
+	raised := func() (raised any) {
+		defer func() { raised = recover() }()
+		_ = crdt.ApplyUpdateV1(live, supply, "trusted supply")
+		return nil
+	}()
+	if raised != fault {
+		t.Fatalf("the deletion's commit raised %v, want %q", raised, fault)
+	}
+	awaitRecovered(t, r.service, r.room)
+	if got := len(storedRows(t, r.service.store, r.room)); got != before {
+		t.Fatalf("the store holds %d rows after a commit whose deletion nothing measured, want %d", got, before)
+	}
+	if r.service.srv.GetDoc(r.room) == live {
+		t.Fatal("the room still serves a commit that no store holds")
+	}
+	requireFirstMessageFacts(t, r, "after the commit that was not stored", messageSize{})
+
+	elsewhere, reloaded := openInAnotherProcess(t, r)
+	applyPredecessor(t, reloaded, supply)
+	waitForLandedAppends(t, elsewhere, r.room)
+	if got := markdownOf(reloaded); got != "Earlier.\n" {
+		t.Fatalf("the reloaded room left %q, want the deletion applied", got)
+	}
+	requireFirstMessageFacts(t, r, "after its deletion was measured", messageSize{growth: -4})
+}
+
 func TestARefusedWaitingMessageCannotReturnBeforeItsRefusalIsStored(t *testing.T) {
 	t.Parallel()
 	blocked, release := make(chan struct{}), make(chan struct{})
@@ -536,6 +595,51 @@ func TestARefusedWaitingMessageCannotReturnBeforeItsRefusalIsStored(t *testing.T
 		t.Fatalf("the refused message returned before its marker was stored: %q", got)
 	}
 	unblock()
+}
+
+func TestAMessageRefusedForAnEarlierSizeRefusalKeepsThatReasonForItsOtherClients(t *testing.T) {
+	t.Parallel()
+	const refusedForSize, refusedForContent, other = crdt.ClientID(1191), crdt.ClientID(1192), crdt.ClientID(1193)
+	for _, row := range []struct {
+		name     string
+		tooLarge []crdt.ClientID
+		want     map[crdt.ClientID]bool
+	}{
+		{"one earlier refusal was for size", []crdt.ClientID{refusedForSize}, map[crdt.ClientID]bool{refusedForSize: true, refusedForContent: false, other: true}},
+		{"no earlier refusal was for size", nil, map[crdt.ClientID]bool{refusedForSize: false, refusedForContent: false, other: false}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			state := stateOfText(t, "Earlier.\n")
+			predecessorWriter := copyPageDocument(t, state, 1190)
+			predecessor := docspeer.Transact(predecessorWriter, typeParagraph(predecessorWriter, "before"))
+			after := crdt.EncodeStateAsUpdateV1(predecessorWriter, nil)
+			var edits [][]byte
+			for _, client := range []crdt.ClientID{refusedForSize, refusedForContent, other} {
+				edits = append(edits, insertedText(t, copyPageDocument(t, after, client), "s", nil))
+			}
+			live, judge := liveSizeJudge(t, state)
+			live.SetGuardedParking(true)
+			live.SetApplyCheck(refusedSuffixCheck(judge, pageUpdateCheck(func(any, *crdt.ApplyView) error { return nil }, judge)))
+			live.SetGuardedRefusalNote(func(_ *crdt.ApplyView, items []crdt.ID, cause error) { judge.knowRefused(items, cause) })
+			arriveWaiting(t, live, judge, mergedEdits(t, edits...))
+			judge.instance.knowRefused(refusedForSize, 0)
+			judge.instance.knowRefused(refusedForContent, 0)
+			judge.noteRefusedForSize(row.tooLarge)
+
+			if err := crdt.ApplyUpdateV1(live, predecessor, "server"); err != nil {
+				t.Fatal(err)
+			}
+			if got := markdownOf(live); got != "before\n\nEarlier.\n" {
+				t.Fatalf("the message of two refused clients left %q, want nothing of it", got)
+			}
+			for client, want := range row.want {
+				if got := judge.refusedForSize([][2]uint64{{uint64(client), 0}}); got != want {
+					t.Errorf("client %d is refused for size %t, want %t", client, got, want)
+				}
+			}
+		})
+	}
 }
 
 func TestAFrameThatCarriesAWaitingMessageAgainIsJudgedForItsOwnContent(t *testing.T) {

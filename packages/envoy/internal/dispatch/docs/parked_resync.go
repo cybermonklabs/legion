@@ -56,12 +56,20 @@ type parkedResyncs struct {
 	resync func(origin any) bool
 	frames map[any]*resyncFrame
 	owed   map[any]*owedResync
+	// blocked is the senders of the frames that had no space.
+	blocked map[any]*blockedFrame
+	retried map[any]retriedFrame
 }
 
 type resyncFrame struct {
 	admission                          *schemaAdmission
 	reach                              resyncReach
 	decided, past, sawLanding, refused bool
+	// message is the frame's own message, once a part of it is saved and a part waits.
+	message *waitingMessage
+	// shrank and freed are what other commits freed since the frame began: space in the queue of
+	// waiting parts, and in what the document stores of parts that senders keep.
+	shrank, freed, overBudget bool
 }
 
 type owedResync struct {
@@ -202,6 +210,12 @@ func (instance *roomInstance) refusedSuffix(client crdt.ClientID, from uint64) {
 			refused = append(refused, origin)
 		}
 	}
+	for origin, blocked := range r.blocked {
+		if blocked.reach.refusedPart(client, from) {
+			delete(r.blocked, origin)
+			refused = append(refused, origin)
+		}
+	}
 	for _, frame := range r.frames {
 		if frame.reach.refusedPart(client, from) {
 			frame.refused = true
@@ -231,11 +245,21 @@ func (instance *roomInstance) forgetSocket(admission *schemaAdmission) {
 			delete(r.frames, origin)
 		}
 	}
+	for origin, blocked := range r.blocked {
+		if blocked.admission == admission {
+			delete(r.blocked, origin)
+		}
+	}
+	for origin, retried := range r.retried {
+		if retried.admission == admission {
+			delete(r.retried, origin)
+		}
+	}
 	r.updateActiveLocked()
 }
 
 func (r *parkedResyncs) updateActiveLocked() {
-	r.active.Store(len(r.frames)+len(r.owed) > 0)
+	r.active.Store(len(r.frames)+len(r.owed)+len(r.blocked)+len(r.retried) > 0)
 }
 
 func (r *parkedResyncs) resyncPeer(origin any) {

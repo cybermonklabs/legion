@@ -248,6 +248,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	if err != nil {
 		return false, a.service.appendFailed(room, class.instance, started, err)
 	}
+	a.service.refuseCutSenders(flush)
 	if flush.storedContentChange() {
 		a.service.scheduleSettleAfterAppend(room)
 	}
@@ -584,6 +585,9 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	err := apply()
 	stood = err == nil || errors.Is(err, crdt.ErrApplyCheckDrain)
 	applied = stood
+	if frameBlocked(err) {
+		instance.awaitProgress(info.Origin)
+	}
 	s.handOffParked(info.Room)
 	return s.refusePageUpdate(info, err)
 }
@@ -630,7 +634,10 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 	}
 }
 
-var errUnobservedCommit = errors.New("the document's room holds a commit no observer saw, which no store will hold")
+var (
+	errUnobservedCommit   = errors.New("the document's room holds a commit no observer saw, which no store will hold")
+	errUnmeasuredDeletion = errors.New("the document's room holds a deletion whose size nothing measured, which no store will hold")
+)
 
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
 	if logged.Unobserved {
@@ -642,41 +649,78 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	_, remote := logged.Origin.(*remoteUpdateOrigin)
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
 	note, _ := logged.Note.(*commitNote)
+	if note != nil && note.unmeasured {
+		instance.cursor.dropRefused()
+		s.failRoom(room, errUnmeasuredDeletion)
+		return false, false, false
+	}
 	_, landing := logged.Origin.(*crdt.GuardedLanding)
-	var message *messageRecord
-	if rendering := instance.rendering.Value(); rendering != nil && !landing {
-		var waiting, deletes []guardedRange
-		var err error
-		if len(logged.Guarded) > 0 {
-			if waiting, err = insertedRanges(logged.Guarded); err == nil && len(logged.Parked) > 0 {
-				deletes, err = deletedRanges(logged.Parked)
+	repair, identityRepair := logged.Origin.(*identityClosureOrigin)
+	var waiting, deletes []guardedRange
+	var err error
+	if len(logged.Guarded) > 0 {
+		if waiting, err = insertedRanges(logged.Guarded); err == nil && len(logged.Parked) > 0 {
+			deletes, err = deletedRanges(logged.Parked)
+		}
+	}
+	guarded := logged.Guarded
+	if err == nil && note != nil && note.staged {
+		// The rest of the queued struct is another message's, whose own row holds it.
+		if joined := withoutRanges(waiting, note.guarded); len(joined) > 0 {
+			guarded, _, err = cutRanges(guarded, rangesForIDs(idsForRanges(joined)))
+			if waiting = withoutRanges(waiting, joined); len(waiting) == 0 {
+				guarded = nil
 			}
 		}
-		if err != nil {
-			instance.cursor.dropRefused()
-			s.failRoom(room, fmt.Errorf("read the clocks of a page message's waiting part: %w", err))
-			return false, false, false
+	}
+	changes := !bytes.Equal(logged.Update, emptyUpdateV1)
+	owing := note != nil && note.owing
+	var parts [][]byte
+	if changes {
+		parts = append(parts, logged.Update)
+	}
+	for _, part := range [][]byte{guarded, logged.Parked} {
+		if len(part) > 0 {
+			parts = append(parts, part)
 		}
+	}
+	var row []byte
+	sharesRow := (owing || len(guarded) > 0 && changes) && len(parts) > 0 && !published && !remote && !identityRepair
+	switch {
+	case err != nil || !sharesRow:
+	case len(parts) == 1:
+		row = parts[0]
+	default:
+		row, err = mergeUpdates(parts)
+	}
+	if err != nil {
+		instance.cursor.dropRefused()
+		s.failRoom(room, fmt.Errorf("read a page message's waiting part: %w", err))
+		return false, false, false
+	}
+	var message *messageRecord
+	if rendering := instance.rendering.Value(); rendering != nil && !landing {
 		message = rendering.settleArrival(note, waiting, deletes)
 	}
-	if !published && !remote && held {
+	if !published && !remote && held && !sharesRow {
 		var entries []parkedBytes
 		if len(logged.Parked) > 0 {
 			seq, admission := instance.queueParked(logged.Origin)
 			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: seq, admission: admission})
 		}
-		if len(logged.Guarded) > 0 {
+		if len(guarded) > 0 {
 			seq, admission := instance.queueParked(logged.Origin)
-			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq, message: message})
+			entries = append(entries, parkedBytes{update: guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq, message: message})
 		}
 		state := s.lockState(room)
 		if message != nil {
 			message.marks = &state.mu
 		}
 		state.parked = append(state.parked, entries...)
+		s.countTakenBytes(instance.resident, int64(len(logged.Parked)+len(guarded)))
 		s.unlockState(room, state)
 	}
-	if held && bytes.Equal(logged.Update, emptyUpdateV1) {
+	if !changes && !sharesRow && (held || note != nil && note.staged) {
 		return false, false, false
 	}
 	class := documentUpdateClass{
@@ -685,6 +729,13 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		cursor:         &instance.cursor,
 		observed:       time.Now(),
 		admission:      instance.senderAdmission(logged.Origin),
+	}
+	if sharesRow {
+		class.row, class.guarded, class.message, class.origin = row, waiting, message, logged.Origin
+		class.continues = note != nil && note.continued != nil
+		if owing && message != nil && !class.continues {
+			class.owed = message.facts.Load().owedCost().charge()
+		}
 	}
 	// A catch-up counts the rows it reads. The one update that applies them all is smaller.
 	if !remote {
@@ -698,7 +749,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 			return false, false, false
 		}
 	}
-	if repair, identityRepair := logged.Origin.(*identityClosureOrigin); identityRepair {
+	if identityRepair {
 		s.queueUpdateClass(room, logged.Update, class, true)
 		s.listRepair(instance, seq, repair.slot)
 		return false, false, false
@@ -716,9 +767,24 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	if !published && !remote {
 		class.instance = instance
 	}
-	queued := s.queueUpdateClass(room, logged.Update, class, published || remote)
+	update := logged.Update
+	if sharesRow && !changes {
+		// The store finds a class by the address of its update.
+		update = bytes.Clone(emptyUpdateV1)
+	}
+	queued := s.queueUpdateClass(room, update, class, published || remote)
 	if class.instance != nil {
 		instance.listUnstored(queued)
+	}
+	if sharesRow && !changes {
+		// The document publishes no update for such a commit, so nothing else asks the store for
+		// it. It keeps its place among the updates, since the store must see a part before the
+		// commit that lands it.
+		seq, admission := instance.queueParked(logged.Origin)
+		state := s.lockState(room)
+		state.parked = append(state.parked, parkedBytes{class: queued, instance: instance, origin: logged.Origin, admission: admission, seq: seq})
+		s.unlockState(room, state)
+		return false, false, false
 	}
 	if published && origin.shadow != nil {
 		s.reachShadow(room, origin.shadow, &instance.cursor, seq)

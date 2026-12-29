@@ -178,7 +178,14 @@ func (r sizeRoom) requireRefused(t *testing.T, page, other *statusFramePage, wha
 	waitForLandedAppends(t, r.service, r.room)
 	before, rows := r.state(), storedRows(t, r.service.store, r.room)
 	text, textErr := r.service.Text(ctx, r.room)
-	answered := len(page.statuses)
+	readDocument := func() {
+		step2s := other.step2s
+		other.sendSync(ygsync.EncodeSyncStep1(other.doc))
+		other.readUntil("the other page's read of the document", func() bool { return other.step2s > step2s })
+	}
+	// The other page still has to read the edits that the room accepted before this one.
+	readDocument()
+	updates, answered := other.updates, len(page.statuses)
 	page.sendSync(ygsync.EncodeUpdate(update))
 	page.readUntil("the answer to "+what, func() bool { return page.ended != nil || len(page.statuses) > answered })
 	if len(page.statuses) > answered && page.statuses[answered] == 1 {
@@ -197,9 +204,7 @@ func (r sizeRoom) requireRefused(t *testing.T, page, other *statusFramePage, wha
 	if after, err := r.service.Text(ctx, r.room); after != text || (err == nil) != (textErr == nil) {
 		t.Fatalf("%s was refused and changed the text from %d bytes (%v) to %d (%v)", what, len(text), textErr, len(after), err)
 	}
-	updates, step2s := other.updates, other.step2s
-	other.sendSync(ygsync.EncodeSyncStep1(other.doc))
-	other.readUntil("the other page's read of the document", func() bool { return other.step2s > step2s })
+	readDocument()
 	if other.updates != updates {
 		t.Fatalf("%s was refused and reached the other page", what)
 	}
@@ -1324,8 +1329,9 @@ func TestHiddenContentOfSeveralClientsCountsTogether(t *testing.T) {
 	t.Run("in one message", func(t *testing.T) {
 		t.Parallel()
 		r := openSizeRoom(t, textOfBytes("", 10_000), nil)
+		page, other := r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities)
 		state := r.state()
-		r.requireRefused(t, r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities), "two clients' marks", "DOC_TOO_LARGE",
+		r.requireRefused(t, page, other, "two clients' marks", "DOC_TOO_LARGE",
 			mergedEdits(t, marked(t, state, 995, "a"), marked(t, state, 996, "b")), [][2]uint64{{995, 0}, {996, 0}})
 	})
 	t.Run("in one landing", func(t *testing.T) {

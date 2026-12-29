@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -363,7 +364,7 @@ func TestContradictoryFactsMakeADocumentUnloadable(t *testing.T) {
 		{"a deletion before the first clock", `waiting_deletes = '[[74, -1, 5, 0]]' where artifact_id = $1`},
 		{"a deletion of no clocks", `waiting_deletes = '[[74, 2, 0, 0]]' where artifact_id = $1`},
 		{"a deletion past the last clock", `waiting_deletes = '[[74, 9007199254740991, 2, 0]]' where artifact_id = $1`},
-		{"a deletion that is neither held nor not", `waiting_deletes = '[[74, 2, 5, 2]]' where artifact_id = $1`},
+		{"a deletion in no known state", `waiting_deletes = '[[74, 2, 5, 3]]' where artifact_id = $1`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -642,10 +643,32 @@ const (
 
 func openWaitingRoom(t *testing.T) (sizeRoom, *statusFramePage) {
 	t.Helper()
-	r := openSizeRoom(t, textOfBytes(strings.Repeat("a", waitingDeletion+10)+"\n\n", waitingStart), nil)
+	r := storeSizeRoom(t, textOfBytes(strings.Repeat("a", waitingDeletion+10)+"\n\n", waitingStart), nil)
+	r.service.hooks = newTestHooks()
+	r.url = newTestServer(t, r.service).URL
 	page := r.dial(t, currentPageCapabilities)
 	r.requireTextBytes(t, "before the waiting message", waitingStart)
 	return r, page
+}
+
+func (r sizeRoom) holdAppends(t *testing.T) (release func()) {
+	t.Helper()
+	if err := r.service.HoldRoomPersistenceUntilFlush(r.room, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(func() { r.service.hooks.releaseFlushHold(r.room) })
+	testcleanup.Add(t, release)
+	return release
+}
+
+func (r sizeRoom) awaitWaitingPart(t *testing.T) *crdt.Doc {
+	t.Helper()
+	live := r.service.srv.GetDoc(r.room)
+	testwait.Until(t, "the message's waiting part in the room", func() (int, bool) {
+		guarded := live.PendingStats().Guarded
+		return guarded, guarded > 0
+	})
+	return live
 }
 
 func typedPredecessor(t *testing.T, r sizeRoom, client crdt.ClientID, text string) []byte {
@@ -822,23 +845,17 @@ func TestAPartlyLandedMessageKeepsItsFactsAcrossAReload(t *testing.T) {
 	t.Parallel()
 	const firstText, secondText, landed = "First.", "Second.", 4500
 	const start = waitingStart - waitingDeletion + len(firstText+"\n\n") + len(secondText+"\n\n") + landed
-	for _, landingFirst := range []bool{false, true} {
+	for _, together := range []bool{false, true} {
 		for _, row := range []struct {
 			size  int
 			lands bool
 		}{{5000, true}, {6500, false}} {
-			t.Run(fmt.Sprintf("%d more characters, the landing stored first %t", row.size, landingFirst), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%d more characters, stored in one batch with the landing %t", row.size, together), func(t *testing.T) {
 				t.Parallel()
 				r, page := openWaitingRoom(t)
-				held, release := make(chan struct{}), make(chan struct{})
-				let := sync.OnceFunc(func() { close(release) })
-				testcleanup.Add(t, let)
-				if landingFirst {
-					hold := sync.OnceFunc(func() {
-						close(held)
-						<-release
-					})
-					r.service.beforeParkedAppend = func(string) { hold() }
+				let := func() {}
+				if together {
+					let = r.holdAppends(t)
 				}
 				first, second := typedPredecessor(t, r, 1001, firstText), typedPredecessor(t, r, 1002, secondText)
 				writer := waitingWriter(t, r, first, second)
@@ -852,21 +869,26 @@ func TestAPartlyLandedMessageKeepsItsFactsAcrossAReload(t *testing.T) {
 				})
 				answered := len(page.statuses)
 				page.sendOwnEdit(message)
-				if landingFirst {
-					testwait.Receive(t, "the message's own append to start", held)
+				if together {
+					r.awaitWaitingPart(t)
 				} else {
 					page.awaitAnsweredZero(answered, "the waiting message")
 					awaitStoredMessage(t, r)
 				}
 				applyPredecessor(t, r.service.srv.GetDoc(r.room), first)
-				waitForLandedAppends(t, r.service, r.room)
-				if landingFirst {
+				if together {
 					if count := guardedMarkerCount(t, r.service.store, r.room); count != 0 {
 						t.Fatalf("the message stored %d ranges before its landing was stored", count)
 					}
+					batches := r.service.appendFigures.batches.Load()
 					let()
+					waitForLandedAppends(t, r.service, r.room)
+					if stored := r.service.appendFigures.batches.Load() - batches; stored != 1 {
+						t.Fatalf("the message and its landing were stored in %d batches, want one", stored)
+					}
 					awaitStoredMessage(t, r)
 				}
+				waitForLandedAppends(t, r.service, r.room)
 				loaded, err := loadRoomHistory(context.Background(), NewPgVersioned(r.service.store), r.room)
 				if err != nil {
 					t.Fatal(err)
@@ -889,6 +911,301 @@ func TestAPartlyLandedMessageKeepsItsFactsAcrossAReload(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAMessageThatOnlyWaitsKeepsItsFactsWhenItsLandingIsStoredFirst(t *testing.T) {
+	t.Parallel()
+	r := openSizeRoom(t, "Earlier.\n", nil)
+	page := r.dial(t, currentPageCapabilities)
+	held, release := make(chan struct{}), make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, let)
+	hold := sync.OnceFunc(func() {
+		close(held)
+		<-release
+	})
+	r.service.beforeParkedAppend = func(string) { hold() }
+	first, second := typedPredecessor(t, r, 1001, "First."), typedPredecessor(t, r, 1002, "Second.")
+	writer := waitingWriter(t, r, first, second)
+	fragment := writer.GetXmlFragment(fragmentName)
+	inFirst, inSecond := xmlTextWithPrefix(t, fragment, "First."), xmlTextWithPrefix(t, fragment, "Second.")
+	page.sendOwnEdit(docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		inFirst.Insert(tx, 0, "fff", nil)
+		inSecond.Insert(tx, 0, "ss", nil)
+	}))
+	testwait.Receive(t, "the message's own append to start", held)
+	applyPredecessor(t, r.service.srv.GetDoc(r.room), first)
+	waitForLandedAppends(t, r.service, r.room)
+	if count := guardedMarkerCount(t, r.service.store, r.room); count != 0 {
+		t.Fatalf("the message stored %d ranges before its landing was stored", count)
+	}
+	let()
+	awaitStoredMessage(t, r)
+	requireFirstMessageFacts(t, r, "after its landing was stored first,", messageSize{growth: 3, visible: 3})
+	closeWaitingRoom(t, r)
+
+	_, live := openInAnotherProcess(t, r)
+	if got := live.StateVector()[waitingClient]; got != 3 {
+		t.Fatalf("the message is loaded through clock %d, want 3", got)
+	}
+	applyPredecessor(t, live, second)
+	if text := markdownOf(live); live.StateVector()[waitingClient] != 5 || !strings.Contains(text, "fffFirst.") || !strings.Contains(text, "ssSecond.") {
+		t.Fatalf("the rest of the message left %q, want both its pieces", text)
+	}
+}
+
+func replaceBehind(t *testing.T, r sizeRoom, predecessor []byte, predecessorText string, deletes, inserts int) []byte {
+	t.Helper()
+	writer := waitingWriter(t, r, predecessor)
+	fragment := writer.GetXmlFragment(fragmentName)
+	opening, behind := xmlTextWithPrefix(t, fragment, "aaaa"), xmlTextWithPrefix(t, fragment, predecessorText)
+	return docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		if deletes > 0 {
+			opening.Delete(tx, 0, deletes)
+		}
+		behind.Insert(tx, 0, strings.Repeat("f", inserts), nil)
+	})
+}
+
+func TestTheSavedStartOfAMessageIsNeverStoredWithoutItsWaitingPart(t *testing.T) {
+	t.Parallel()
+	const predecessorText = "First."
+	const start = waitingStart + len(predecessorText+"\n\n")
+	for _, row := range []struct {
+		inserts int
+		clock   uint64
+		text    int
+	}{{9000, 9000, start - 1000}, {11000, 0, start - waitingDeletion}} {
+		t.Run(fmt.Sprintf("%d characters in place of 10,000", row.inserts), func(t *testing.T) {
+			t.Parallel()
+			r, page := openWaitingRoom(t)
+			release := make(chan struct{})
+			testcleanup.Add(t, sync.OnceFunc(func() { close(release) }))
+			r.service.beforeParkedAppend = func(string) { <-release }
+			predecessor := typedPredecessor(t, r, 1001, predecessorText)
+			rows := len(storedRows(t, r.service.store, r.room))
+			page.sendOwnEdit(replaceBehind(t, r, predecessor, predecessorText, waitingDeletion, row.inserts))
+			r.awaitWaitingPart(t)
+			waitForLandedAppends(t, r.service, r.room)
+			requireFirstMessageFacts(t, r, "once the start of its message was stored,", messageSize{growth: -waitingDeletion})
+			if stored := len(storedRows(t, r.service.store, r.room)); stored != rows+1 {
+				t.Fatalf("the message was stored in %d rows, want one", stored-rows)
+			}
+
+			_, live := openInAnotherProcess(t, r)
+			requireLandedThrough(t, live, 0, waitingStart-waitingDeletion)
+			applyPredecessor(t, live, predecessor)
+			requireLandedThrough(t, live, row.clock, row.text)
+		})
+	}
+}
+
+func TestAMessageAndItsLandingFlushedInOneTransactionLeaveOnlyTheRestWaiting(t *testing.T) {
+	t.Parallel()
+	const firstText, secondText = "First.", "Second."
+	const start = waitingStart - waitingDeletion + len(firstText+"\n\n") + len(secondText+"\n\n") + landedPieceBytes
+	for _, atOnce := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the transaction sends each write at once %t", atOnce), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			r, page := openWaitingRoom(t)
+			let := r.holdAppends(t)
+			first, second := typedPredecessor(t, r, 1001, firstText), typedPredecessor(t, r, 1002, secondText)
+			writer := waitingWriter(t, r, first, second)
+			fragment := writer.GetXmlFragment(fragmentName)
+			opening := xmlTextWithPrefix(t, fragment, "aaaa")
+			inFirst, inSecond := xmlTextWithPrefix(t, fragment, firstText), xmlTextWithPrefix(t, fragment, secondText)
+			page.sendOwnEdit(docspeer.Transact(writer, func(tx *crdt.Transaction) {
+				opening.Delete(tx, 0, waitingDeletion)
+				inFirst.Insert(tx, 0, strings.Repeat("f", landedPieceBytes), nil)
+				inSecond.Insert(tx, 0, strings.Repeat("s", 5000), nil)
+			}))
+			live := r.awaitWaitingPart(t)
+			flushTwice := func(ctx context.Context, tx pgx.Tx, flush func(roomPoint) error) error {
+				if err := lockDocumentRoom(ctx, tx, r.room); err != nil {
+					return err
+				}
+				_, point, _, err := r.service.readPoint(r.room, live)
+				if err != nil {
+					return err
+				}
+				if err := flush(point); err != nil {
+					return err
+				}
+				applyPredecessor(t, live, first)
+				if _, point, _, err = r.service.readPoint(r.room, live); err != nil {
+					return err
+				}
+				return flush(point)
+			}
+			if atOnce {
+				tx, err := r.service.store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				flush := &RoomFlush{service: r.service, room: r.room, cursor: r.service.cursorOf(live)}
+				if err := flushTwice(ctx, tx, func(point roomPoint) error { return r.service.flushThrough(ctx, tx, flush, point.seq) }); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.service.commitConsuming(ctx, tx.Commit, []roomCapture{flushCapture(flush)}, nil); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := joinedWrite(r.service, func(ctx context.Context) error {
+				tx, _ := txFromContext(ctx)
+				return flushTwice(ctx, tx, func(point roomPoint) error { return ledgerFrom(ctx).flushThrough(ctx, tx, r.room, point) })
+			}); err != nil {
+				t.Fatal(err)
+			}
+			requireFirstMessageFacts(t, r, "after a transaction that stored it and its landing,", onePieceFacts)
+			if count := guardedMarkerCount(t, r.service.store, r.room); count != 1 {
+				t.Fatalf("the message has %d markers after a part of it landed, want one for the rest", count)
+			}
+			let()
+			waitForLandedAppends(t, r.service, r.room)
+
+			_, reloaded := openInAnotherProcess(t, r)
+			requireLandedThrough(t, reloaded, landedPieceBytes, start-len(secondText+"\n\n"))
+			applyPredecessor(t, reloaded, second)
+			requireLandedThrough(t, reloaded, landedPieceBytes+5000, start+5000)
+		})
+	}
+}
+
+func TestAMessageStoredInOneBatchWithItsLandingKeepsNoLandedTextInItsRow(t *testing.T) {
+	t.Parallel()
+	for _, length := range []uint64{3, uint64(len(" landed"))} {
+		t.Run(fmt.Sprintf("%d of its characters land", length), func(t *testing.T) {
+			t.Parallel()
+			db, p, room, f := storeWaitingBase(t)
+			start := insertedText(t, copyPageDocument(t, f.base, 75), "n", nil)
+			ranges, err := insertedRanges(f.update)
+			if err != nil {
+				t.Fatal(err)
+			}
+			landed := []guardedRange{{client: f.client, clock: f.clock, length: length}}
+			_, piece, err := cutRanges(f.update, rangesForIDs(idsForRanges(landed)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			message := arrivedMessage(ranges, nil, &messageSize{})
+			left := *message
+			left.before = &waitingMessage{ranges: message.ranges, size: message.size}
+			left.ranges = withoutRanges(message.ranges, landed)
+			left.size = &messageSize{growth: int64(length), visible: int64(length)}
+			version, err := p.AppendUpdatesWithCredit(context.Background(), room, []BrowserUpdate{
+				{Update: mergedEdits(t, start, f.update), ContentChanged: true, guarded: ranges, message: message.record},
+				{Update: f.predecessor, ContentChanged: true},
+				{Update: piece, ContentChanged: true, partial: []waitingMessage{left}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []waitingMessage
+			if len(left.ranges) > 0 {
+				want = []waitingMessage{{version: int64(version), ranges: left.ranges, size: left.size}}
+			}
+			requireStoredMessages(t, p, room, "after the batch,", want...)
+			for _, stored := range storedRows(t, db, room) {
+				if stored.version != int64(version) {
+					continue
+				}
+				held, err := insertedRanges(stored.update)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rangesMeet(held, landed) {
+					t.Fatalf("the message's row still holds the clocks that landed: %v", held)
+				}
+			}
+			loaded, err := p.LoadDocument(context.Background(), room)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, loaded.Doc.Destroy)
+			if text := markdownOf(loaded.Doc); !strings.Contains(text, "nEarlier.") || !strings.Contains(text, "before"+" landed"[:length]) {
+				t.Fatalf("the batch loads as %q, want the message's start and its landed text", text)
+			}
+		})
+	}
+}
+
+func TestAWaitingPartThatAnotherProcessRefusedLeavesItsMessagesSavedStart(t *testing.T) {
+	t.Parallel()
+	const predecessorText = "First."
+	for _, joined := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stored in another write's transaction %t", joined), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			r, page := openWaitingRoom(t)
+			predecessor := typedPredecessor(t, r, 1001, predecessorText)
+			let := func() {}
+			if joined {
+				let = r.holdAppends(t)
+			}
+			elsewhere := NewPgVersioned(storetest.SecondProcess(t, r.service.store))
+			if _, _, err := elsewhere.RefuseGuarded(ctx, r.room, []crdt.ID{{Client: waitingClient, Clock: 0}}, errors.New("membership")); err != nil {
+				t.Fatal(err)
+			}
+			answered := len(page.statuses)
+			page.sendOwnEdit(replaceBehind(t, r, predecessor, predecessorText, waitingDeletion, 9000))
+			if joined {
+				live := r.awaitWaitingPart(t)
+				if err := joinedWrite(r.service, func(ctx context.Context) error {
+					tx, _ := txFromContext(ctx)
+					if err := lockDocumentRoom(ctx, tx, r.room); err != nil {
+						return err
+					}
+					_, point, _, err := r.service.readPoint(r.room, live)
+					if err != nil {
+						return err
+					}
+					return ledgerFrom(ctx).flushThrough(ctx, tx, r.room, point)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				let()
+			}
+			ended := page.readUntilEndWithin(20 * time.Second)
+			requireNoOneFor(t, page, answered, ended, "the message whose waiting part another process refused")
+			waitForLandedAppends(t, r.service, r.room)
+			if count := guardedMarkerCount(t, r.service.store, r.room); count != 0 {
+				t.Fatalf("the refused part still has %d markers", count)
+			}
+			_, live := openInAnotherProcess(t, r)
+			requireLandedThrough(t, live, 0, waitingStart-waitingDeletion)
+			applyPredecessor(t, live, predecessor)
+			requireLandedThrough(t, live, 0, waitingStart-waitingDeletion+len(predecessorText+"\n\n"))
+		})
+	}
+}
+
+func TestARoomIsChargedForAWaitingPartWhenItArrives(t *testing.T) {
+	t.Parallel()
+	for _, deletes := range []int{0, waitingDeletion} {
+		t.Run(fmt.Sprintf("the message deletes %d characters at once", deletes), func(t *testing.T) {
+			t.Parallel()
+			r, page := openWaitingRoom(t)
+			waitForLandedAppends(t, r.service, r.room)
+			storedBytes := func() (size int64) {
+				for _, row := range storedRows(t, r.service.store, r.room) {
+					size += int64(len(row.update))
+				}
+				return size
+			}
+			charged, stored := chargeOf(r.service, r.room), storedBytes()
+			predecessor := typedPredecessor(t, r, 1001, "First.")
+			answered := len(page.statuses)
+			page.sendOwnEdit(replaceBehind(t, r, predecessor, "First.", deletes, 9000))
+			page.awaitAnsweredZero(answered, "the waiting message")
+			awaitStoredMessage(t, r)
+			waitForLandedAppends(t, r.service, r.room)
+			took := storedBytes() - stored
+			if got := chargeOf(r.service, r.room) - charged; took < 9000 || got != took*roomHeapPerStoredByte {
+				t.Fatalf("the room is charged %d more for the %d bytes the message stored, want %d, as after a reload", got, took, took*roomHeapPerStoredByte)
+			}
+		})
 	}
 }
 
@@ -1061,14 +1378,7 @@ func TestAMessageLeavesTheFactsOfAStoredMessageItRepeats(t *testing.T) {
 		t.Run(fmt.Sprintf("the rest lands after a reload %t", reloaded), func(t *testing.T) {
 			t.Parallel()
 			r, page := openWaitingRoom(t)
-			held, release := make(chan struct{}), make(chan struct{})
-			let := sync.OnceFunc(func() { close(release) })
-			testcleanup.Add(t, let)
-			hold := sync.OnceFunc(func() {
-				close(held)
-				<-release
-			})
-			r.service.beforeParkedAppend = func(string) { hold() }
+			let := r.holdAppends(t)
 			first, second := typedPredecessor(t, r, 1001, firstText), typedPredecessor(t, r, 1002, secondText)
 			writer := waitingWriter(t, r, first, second)
 			fragment := writer.GetXmlFragment(fragmentName)
@@ -1086,10 +1396,8 @@ func TestAMessageLeavesTheFactsOfAStoredMessageItRepeats(t *testing.T) {
 			appendWaitingMessage(t, NewPgVersioned(storetest.SecondProcess(t, r.service.store)), r.room, later, facts)
 
 			page.sendOwnEdit(mergedEdits(t, earlier, later))
-			testwait.Receive(t, "the message's own append to start", held)
-			live := r.service.srv.GetDoc(r.room)
+			live := r.awaitWaitingPart(t)
 			applyPredecessor(t, live, first)
-			waitForLandedAppends(t, r.service, r.room)
 			if got := live.StateVector()[waitingClient]; got != firstInsert {
 				t.Fatalf("the message landed through clock %d, want %d", got, firstInsert)
 			}
@@ -1097,6 +1405,7 @@ func TestAMessageLeavesTheFactsOfAStoredMessageItRepeats(t *testing.T) {
 
 			rows := len(storedRows(t, r.service.store, r.room))
 			let()
+			waitForLandedAppends(t, r.service, r.room)
 			testwait.Until(t, "the message's own append", func() (int, bool) {
 				count := len(storedRows(t, r.service.store, r.room))
 				return count, count > rows
@@ -1178,7 +1487,11 @@ func TestACompactionIsDroppedWhenAWaitingMessageChangesUnderIt(t *testing.T) {
 			message := appendWaitingMessage(t, p, room, f.update, messageSize{growth: -4})
 			appendUpdates(t, p, room, f.predecessor)
 			ageUpdatesThrough(t, db, room, everyVersion, time.Hour)
-			folded, _, err := p.readCompaction(ctx, db.Pool, room, tailRule)
+			pool, err := db.Pool.Compaction()
+			if err != nil {
+				t.Fatal(err)
+			}
+			folded, _, err := p.readCompaction(ctx, pool, room, tailRule)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1191,7 +1504,7 @@ func TestACompactionIsDroppedWhenAWaitingMessageChangesUnderIt(t *testing.T) {
 			} else if _, _, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
 				t.Fatal(err)
 			}
-			result, err := p.writeCompaction(ctx, db.Pool, room, true, folded)
+			result, err := p.writeCompaction(ctx, pool, room, true, folded)
 			if err != nil || result.outcome != compactDropped {
 				t.Fatalf("the compaction ended as %+v, %v, want it dropped", result, err)
 			}
@@ -1208,10 +1521,11 @@ func TestAMessageKeepsTheCreditForWaitingTextThroughACompaction(t *testing.T) {
 	const firstText, secondText = "First.", "Second."
 	const end = waitingStart - waitingDeletion + len(firstText+"\n\n") + len(secondText+"\n\n")
 	for _, row := range []struct {
-		size  int
-		lands bool
-	}{{9000, true}, {11000, false}} {
-		t.Run(fmt.Sprintf("%d characters in place of 10,000 that wait", row.size), func(t *testing.T) {
+		size    int
+		lands   bool
+		deletes int
+	}{{9000, true, 0}, {11000, false, 0}, {9000, true, 4}, {11000, false, 4}} {
+		t.Run(fmt.Sprintf("%d characters in place of 10,000 that wait, and %d deleted at once", row.size, row.deletes), func(t *testing.T) {
 			t.Parallel()
 			r, page := openWaitingRoom(t)
 			first, second := typedPredecessor(t, r, 1001, firstText), typedPredecessor(t, r, 1002, secondText)
@@ -1228,7 +1542,11 @@ func TestAMessageKeepsTheCreditForWaitingTextThroughACompaction(t *testing.T) {
 			writer := waitingWriter(t, r, first, second, replaced)
 			fragment = writer.GetXmlFragment(fragmentName)
 			waiting, inSecond := xmlTextWithPrefix(t, fragment, "xxxx"), xmlTextWithPrefix(t, fragment, secondText)
+			opening = xmlTextWithPrefix(t, fragment, "aaaa")
 			message := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+				if row.deletes > 0 {
+					opening.Delete(tx, 0, row.deletes)
+				}
 				waiting.Delete(tx, 0, waitingDeletion)
 				inSecond.Insert(tx, 0, strings.Repeat("s", row.size), nil)
 			})
@@ -1254,9 +1572,9 @@ func TestAMessageKeepsTheCreditForWaitingTextThroughACompaction(t *testing.T) {
 			}
 			applyPredecessor(t, live, second)
 			if row.lands {
-				requireLandedThrough(t, live, uint64(row.size), end+row.size)
+				requireLandedThrough(t, live, uint64(row.size), end-row.deletes+row.size)
 			} else {
-				requireLandedThrough(t, live, 0, end)
+				requireLandedThrough(t, live, 0, end-row.deletes)
 			}
 		})
 	}

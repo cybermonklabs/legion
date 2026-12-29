@@ -218,12 +218,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.reserveConnection() {
-		s.refuseBusy(w, r, room, stored.bytes)
+		s.refuseBusy(w, r, room, stored.charge())
 		return
 	}
-	if !s.reserveRoom(room, stored.bytes) {
+	if !s.reserveRoom(room, stored.charge()) {
 		s.releaseConnection()
-		s.refuseBusy(w, r, room, stored.bytes)
+		s.refuseBusy(w, r, room, stored.charge())
 		return
 	}
 	admission.earlierPage, admission.deletes = earlier, deletes
@@ -398,7 +398,7 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 	if loaded == nil {
 		return func() {}, documentSince, nil
 	}
-	if len(loaded.guarded.update) > 0 {
+	if loaded.guarded.restores() {
 		rendered = admissionRendering{}
 	}
 	return s.offerPreload(room, loaded, rendered), documentSince, nil

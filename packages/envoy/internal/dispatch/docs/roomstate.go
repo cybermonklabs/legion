@@ -38,6 +38,7 @@ type roomState struct {
 	appendWaiters     int
 	idle              wakeSignal
 	parked            []parkedBytes
+	storingParked     []parkedBytes
 	appendingParked   bool
 	shadow            *roomShadow
 	settle            clock.Timer
@@ -81,10 +82,26 @@ type documentUpdateClass struct {
 	instance       *roomInstance
 	admission      *schemaAdmission
 	partial        []waitingMessage
+	row            []byte
+	guarded        []guardedRange
+	message        *messageRecord
+	origin         any
+	continues      bool
+	owed           int64
+}
+
+func (c *documentUpdateClass) charged() int { return len(c.content()) + int(c.owed) }
+
+func (c *documentUpdateClass) content() []byte {
+	if c.row != nil {
+		return c.row
+	}
+	return c.update
 }
 
 type queuedClass struct {
 	documentUpdateClass
+	refusedCut    [][2]uint64
 	handed        bool
 	stored        atomic.Bool
 	shadowed      bool
@@ -186,7 +203,7 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 			continue
 		}
 		carried = append(carried, class)
-		carriedBytes += len(class.update)
+		carriedBytes += class.charged()
 		if class.durable {
 			durable++
 		}
@@ -228,6 +245,7 @@ type parkedBytes struct {
 	origin    any
 	admission *schemaAdmission
 	message   *messageRecord
+	class     *queuedClass
 }
 
 func (s *Service) queueUpdateClass(room string, update []byte, class documentUpdateClass, stored bool) *queuedClass {
@@ -246,8 +264,8 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 	} else {
 		state.recordRepairLocked(class)
 	}
-	state.queuedBytes += len(class.update)
-	s.countTakenBytes(class.resident, int64(len(class.update)))
+	state.queuedBytes += class.charged()
+	s.countTakenBytes(class.resident, int64(class.charged()))
 	if len(state.updateClasses) >= roomAppendBatchUpdates || state.queuedBytes >= roomAppendBatchBytes {
 		state.appendLinger.wake()
 	}
@@ -297,7 +315,7 @@ func unrecordedClass() *queuedClass {
 func (s *Service) finishUpdateClass(room string, state *roomState, class *queuedClass) {
 	state.mu.Lock()
 	state.updateClasses = slices.DeleteFunc(state.updateClasses, func(queued *queuedClass) bool { return queued == class })
-	state.queuedBytes -= len(class.update)
+	state.queuedBytes -= class.charged()
 	if class.durable {
 		state.durableAppends.Add(-1)
 	}

@@ -131,21 +131,25 @@ type storedLog struct {
 	rows       int
 	bytes      int64
 	marked     bool
+	owed       owedCost
 }
+
+func (l storedLog) charge() int64 { return l.bytes + l.owed.charge() }
 
 func readStoredLog(ctx context.Context, q store.Queryer, room string) (storedLog, error) {
 	var stored storedLog
 	if err := q.QueryRow(ctx, `
 		select s.version, s.row_xmin, r.updates, r.bytes,
 			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= s.version),
-			`+historyGenerationSQL+`
+			`+historyGenerationSQL+`, owed.cells, owed.bytes
 		from (`+documentStampSQL+`
 		) s
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
 			from doc_updates d where d.artifact_id = $1 and d.version <= s.version
 		) r
-	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked, &stored.generation); err != nil {
+		cross join (`+owedCostSQL("")+`) owed
+	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked, &stored.generation, &stored.owed.cells, &stored.owed.bytes); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 	}
 	return stored, nil

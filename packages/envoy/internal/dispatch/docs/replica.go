@@ -179,6 +179,14 @@ type commitNote struct {
 	partial        []waitingMessage
 	size           messageSize
 	arrival        *waitingMessage
+	unmeasured     bool
+	// staged is whether the commit is of one part of a page's frame, and guarded what of that part
+	// waits from this commit on.
+	staged    bool
+	guarded   []guardedRange
+	continued *waitingMessage
+	// owing is whether the sender kept a part of the commit's message before or after it.
+	owing bool
 }
 
 type touchedBlock struct {
@@ -337,7 +345,9 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		}
 		note.size.growth = r.messages.growth
 		note.partial = r.takePartial()
+		note.unmeasured, r.messages.unmeasured = r.messages.unmeasured, false
 		r.registerArrival(txn.Origin, note, view)
+		r.reportProgress()
 		r.messages.pending = nil
 		r.scratch.clear()
 		r.noted(note)

@@ -43,10 +43,21 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 	}
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
-	doc.SetApplyCheck(refusedSuffixCheck(judge, pageUpdateCheck(insertedMembershipCheck(fragment, holds, s.pageCheckJudged), judge)))
+	doc.SetApplyCheck(s.refuseWholeMessage(room, judge, refusedSuffixCheck(judge, pageUpdateCheck(insertedMembershipCheck(fragment, holds, s.pageCheckJudged), judge))))
+	if judge.recordsFacts && judge.instance != nil {
+		s.replayInStages(doc, judge)
+	}
 	doc.SetGuardedRefusalNote(func(_ *crdt.ApplyView, items []crdt.ID, cause error) {
+		rest := judge.restOfRefused(items)
 		judge.knowRefused(items, cause)
 		judge.dropRefused(items)
+		if len(rest) > 0 {
+			judge.knowRefused(rest, cause)
+			judge.dropRefused(rest)
+			s.refuseGuardedLater(room, rest, cause)
+		}
+		judge.messages.shrank = true
+		judge.reportProgress()
 	})
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) {
 		s.refuseGuardedLater(room, items, cause)
@@ -111,8 +122,16 @@ func (r *roomRendering) refusedAgain(view *crdt.ApplyView) error {
 
 func (r *roomRendering) knowRefused(items []crdt.ID, cause error) {
 	clocks := refusedClocks(items)
-	if textLimitRefusalIn(cause) != nil {
+	var again *refusedSuffixError
+	switch {
+	case textLimitRefusalIn(cause) != nil:
 		r.noteRefusedForSize(slices.Collect(maps.Keys(clocks)))
+	case errors.As(cause, &again) && again.tooLarge:
+		others := maps.Clone(clocks)
+		for _, pair := range again.pairs {
+			delete(others, crdt.ClientID(pair[0]))
+		}
+		r.noteRefusedForSize(slices.Collect(maps.Keys(others)))
 	}
 	if r.instance == nil {
 		return
@@ -216,26 +235,35 @@ func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 }
 
 func (s *Service) applyStoredGuarded(live *crdt.Doc, guarded guardedPart) error {
-	if len(guarded.update) == 0 {
+	if len(guarded.update) == 0 && len(guarded.messages) == 0 {
 		return nil
 	}
 	if rendering := s.renderingOf(live); rendering != nil {
 		rendering.awaitMessages(guarded.messages)
+		// A server that stores no such part itself still judges the rest of one that is stored.
+		if slices.ContainsFunc(guarded.messages, waitingMessage.unfinished) {
+			s.replayInStages(live, rendering)
+		}
 	}
-	if err := restoreHeldDeletions(live, guarded.messages); err != nil {
+	if err := restoreHeldDeletions(live, guarded.messages); err != nil || len(guarded.update) == 0 {
 		return err
 	}
 	return live.ApplyGuardedUpdateV1(guarded.update)
 }
 
-func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, err error) error {
+func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) error {
+	var partial *crdt.PartialApplyError
+	if errors.As(answer, &partial) && partial.Panic != nil {
+		s.log().Error("dispatch: a part of a page's document update is saved and the check of the rest failed", "room", info.Room, "panic", partial.Panic)
+	}
+	err := frameRefusal(answer)
 	var again *refusedSuffixError
 	if errors.As(err, &again) {
 		return s.refusedSuffixClose(info, again.pairs)
 	}
 	var refused *crdt.RefusedItemsError
 	if !errors.As(err, &refused) || len(refused.Items) == 0 {
-		return err
+		return answer
 	}
 	pairs := refusedClientClocks(refused.Items)
 	payload, _ := json.Marshal(pairs)
@@ -682,7 +710,7 @@ type scratchJudge struct {
 }
 
 func restoreGuardedScratch(doc *crdt.Doc, guarded guardedPart) error {
-	if len(guarded.update) == 0 {
+	if !guarded.restores() {
 		return nil
 	}
 	fragment := doc.GetXmlFragment(fragmentName)
@@ -703,7 +731,7 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded guardedPart) error {
 	doc.SetJudgedOrigins(isGuardedLanding)
 	doc.SetApplyCheck(pageUpdateCheck(insertedMembershipCheck(fragment, holds, nil), text))
 	text.awaitMessages(guarded.messages)
-	if err := restoreHeldDeletions(doc, guarded.messages); err != nil {
+	if err := restoreHeldDeletions(doc, guarded.messages); err != nil || len(guarded.update) == 0 {
 		return err
 	}
 	return doc.ApplyGuardedUpdateV1(guarded.update)

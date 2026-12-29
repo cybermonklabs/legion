@@ -204,7 +204,7 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 		}
 		return
 	}
-	charge := foldedRoomCharge(stored.bytes+unstored, live.StructCount())
+	charge := foldedRoomCharge(stored.charge()+unstored, live.StructCount())
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	load := instance.resident
@@ -220,8 +220,10 @@ func (s *Service) takenByRoom(room string, load *residentLoad) (taken, unstored 
 	if state := s.lockExistingState(room); state != nil {
 		defer s.unlockState(room, state)
 		unstored = int64(state.queuedBytes)
-		for _, parked := range state.parked {
-			unstored += int64(len(parked.update))
+		for _, queue := range [][]parkedBytes{state.storingParked, state.parked} {
+			for _, parked := range queue {
+				unstored += int64(len(parked.update))
+			}
 		}
 	}
 	s.roomSlots.mu.Lock()

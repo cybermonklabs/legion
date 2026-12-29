@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
@@ -650,33 +651,40 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		rig := newStoreHoldRig(t)
 		writer := rig.writerSocket(t)
 		answers := watchAnswers(writer)
-		rig.switches.Set(safedeletehooks.Settings{ParkedAppendPause: rig.artifactID})
+		rig.holdTheStore(t)
 		sendUpdate(t, writer, rig.artifactID, rig.integratedAndParkedEdit(t, receiptParagraph, receiptParked))
-		waitForPersistedProofTextHolding(t, rig.database, rig.artifactID, receiptParagraph)
-		rig.awaitParkedTaken(t, 1)
-		answers.pingAnsweredFirst(t, writer, rig.artifactID, "the writer's Ping is answered while the frame's parked append is held",
-			"no SyncStatus before both parts are stored: the frame was answered 1 once its paragraph was stored and while its parked append was held")
+		rig.roomHoldsUnstored(t, receiptParagraph)
+		rig.requireParked(t)
+		answers.pingAnsweredFirst(t, writer, rig.artifactID, "the writer's Ping is answered while the append of the frame's two parts is held",
+			"no SyncStatus before both parts are stored: the frame was answered while the append of its two parts was held")
+		rig.requireNotStored(t, receiptParagraph, "while its append is held")
 		rig.requireNotStored(t, receiptParked, "while their append is held")
-		rig.switches.Set(safedeletehooks.Settings{})
+		rig.releaseTheStore(t)
 		if status := answers.awaitStatus(t, 1, "the frame's answer"); status != 0 {
 			t.Fatalf("the frame was answered %d once both parts were stored, want 0: its parked bytes wait unjudged, and the page deletes its row on a 1", status)
 		}
+		rig.requireStored(t, receiptParagraph, "no SyncStatus before both parts are stored: the frame was answered")
 		rig.requireStored(t, receiptParked, "no SyncStatus before both parts are stored: the frame was answered")
 	})
 
-	t.Run("a frame that integrates and parks, whose parked append fails, gets no 1 and its socket is closed with 4412", func(t *testing.T) {
+	t.Run("a frame that integrates and parks, whose append fails, gets no 1, stores neither part and its socket is closed with 4412", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.TestHooks = true })
 		writer := rig.writerSocket(t)
 		answers := watchAnswers(writer)
-		rig.switches.Set(safedeletehooks.Settings{ParkedAppendPause: rig.artifactID})
+		if err := rig.service.HoldRoomPersistenceUntilFlush(rig.artifactID, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		testcleanup.Add(t, func() { rig.service.hooks.releaseFlushHold(rig.artifactID) })
 		sendUpdate(t, writer, rig.artifactID, rig.integratedAndParkedEdit(t, receiptParagraph, receiptParked))
-		waitForPersistedProofTextHolding(t, rig.database, rig.artifactID, receiptParagraph)
-		rig.awaitParkedTaken(t, 1)
+		rig.roomHoldsUnstored(t, receiptParagraph)
+		rig.requireParked(t)
 		rig.awaitHeldVerdict(t)
 		rig.switches.Set(safedeletehooks.Settings{FailNextAppend: rig.artifactID})
+		rig.service.hooks.releaseFlushHold(rig.artifactID)
 		answers.requireClosedWithNoAnswer(t, "the writing socket", contracts.DocumentAdmissionRevokedCloseCode)
 		rig.requireDroppedByClose(t)
+		rig.requireNotStored(t, receiptParagraph, "after its append failed")
 		rig.requireNotStored(t, receiptParked, "after their append failed")
 	})
 

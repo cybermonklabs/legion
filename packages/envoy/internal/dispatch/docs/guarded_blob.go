@@ -28,19 +28,17 @@ func markedCuts(markers []byte) (*guardedCuts, error) {
 		return nil, fmt.Errorf("decode a document blob's guarded markers: %w", err)
 	}
 	for _, row := range rows {
-		var client, clock, length, version, growth, visible, hidden *int64
+		var marker storedMarker
 		var column json.RawMessage
-		if err := json.Unmarshal(row, &[]any{&client, &clock, &length, &version, &growth, &visible, &hidden, &column}); err != nil {
+		if err := json.Unmarshal(row, &[]any{&marker.client, &marker.clock, &marker.length, &marker.version, &marker.growth, &marker.visible,
+			&marker.hidden, &column, &marker.original, &marker.owed}); err != nil {
 			return nil, fmt.Errorf("decode a document blob's guarded marker: %w", err)
 		}
-		if client == nil || clock == nil || length == nil || version == nil {
+		if marker.client == nil || marker.clock == nil || marker.length == nil || marker.version == nil {
 			return nil, fmt.Errorf("a document blob's guarded marker has no identity")
 		}
-		facts, err := readStoredFacts(*version, growth, visible, hidden, column)
-		if err != nil {
-			return nil, err
-		}
-		if err := cuts.add(0, *version, *client, *clock, *length, facts); err != nil {
+		marker.deletes = column
+		if err := cuts.add(0, marker); err != nil {
 			return nil, err
 		}
 	}
@@ -48,7 +46,7 @@ func markedCuts(markers []byte) (*guardedCuts, error) {
 }
 
 func incrementalWithGuarded(kept []byte, guarded guardedPart, maxPending int) ([]byte, error) {
-	if len(guarded.update) == 0 {
+	if !guarded.restores() {
 		return kept, nil
 	}
 	doc := newCappedDocumentCopy(maxPending)

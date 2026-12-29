@@ -36,6 +36,8 @@ type waitingMessage struct {
 	size    *messageSize
 	record  *messageRecord
 	before  *waitingMessage
+	// owed and owedDeletes can name more than is left. Read them through owes and owesDeletes.
+	owed, owedDeletes []guardedRange
 }
 
 type guardedPart struct {
@@ -59,6 +61,9 @@ type messageAccounting struct {
 	growth      int64
 	landing     *landingAccounting
 	pending     *crdt.IDSet
+	unmeasured  bool
+	shrank      bool
+	freed       bool
 }
 
 type landingAccounting struct {
@@ -93,16 +98,22 @@ func (r *roomRendering) settleArrival(note *commitNote, ranges, deletes []guarde
 	var arrival *waitingMessage
 	var size messageSize
 	if note != nil {
+		if note.continued != nil {
+			return note.continued.record
+		}
 		arrival, size = note.arrival, note.size
 	}
 	if len(ranges) == 0 {
+		if note != nil && note.owing {
+			return arrival.record
+		}
 		if arrival != nil {
 			r.messages.waiting = slices.DeleteFunc(r.messages.waiting, func(message *waitingMessage) bool { return message == arrival })
 		}
 		return nil
 	}
 	if arrival == nil {
-		arrival = r.arrivedMessage(ranges, deletes, &size)
+		arrival = r.arrivedMessage(ranges, deletes, crdt.OwedPart{}, &size)
 		r.messages.waiting = append(r.messages.waiting, arrival)
 		if note != nil {
 			note.arrival = arrival
@@ -129,10 +140,13 @@ func (r *roomRendering) registerArrival(origin any, note *commitNote, view *crdt
 	if r.messages.pageApplies == nil || r.instance == nil || isGuardedLanding(origin) {
 		return
 	}
-	raw, listed := r.messages.pageApplies.Load(origin)
-	update, bytes := raw.([]byte)
-	if !listed || !bytes {
-		return
+	part, continued, staged := r.framePart(origin, view)
+	if staged {
+		note.staged, note.guarded = true, rangesOf(part.Guarded)
+		if continued != nil {
+			note.continued, note.owing = continued, true
+			return
+		}
 	}
 	resyncs := &r.instance.resyncs
 	resyncs.mu.Lock()
@@ -142,18 +156,17 @@ func (r *roomRendering) registerArrival(origin any, note *commitNote, view *crdt
 	if !waiting {
 		return
 	}
-	content, err := crdt.ContentIDsFromUpdateV1(update)
-	if err != nil {
+	content, listed, err := r.frameContent(origin)
+	if err != nil || !listed {
 		return
 	}
 	ranges := waitingRanges(view, guardedRangesOf(content.Inserts))
-	deletes := idsForRanges(waitingRanges(view, guardedRangesOf(content.Deletes)))
-	if r.messages.pending != nil {
-		remaining := crdt.ExcludeIDSet(r.messages.pending, committedDeletionIDs(view))
-		for _, span := range guardedRangesOf(crdt.IntersectIDSets(content.Deletes, remaining)) {
-			deletes.Add(span.client, span.clock, span.length)
-		}
+	var rest crdt.OwedPart
+	if staged {
+		rest = view.FrameRest()
+		ranges = slices.Concat(note.guarded, rangesOf(rest.Ranges))
 	}
+	deletes := r.arrivingDeletes(view, content, rest, committedDeletionIDs(view))
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
 	for _, known := range r.messages.waiting {
@@ -163,8 +176,14 @@ func (r *roomRendering) registerArrival(origin any, note *commitNote, view *crdt
 	if len(ranges) == 0 {
 		return
 	}
-	note.arrival = r.arrivedMessage(ranges, guardedRangesOf(deletes), &note.size)
+	note.arrival = r.arrivedMessage(ranges, guardedRangesOf(deletes), rest, &note.size)
+	note.owing = note.arrival.unfinished()
 	r.messages.waiting = append(r.messages.waiting, note.arrival)
+	if staged {
+		resyncs.mu.Lock()
+		frame.message = note.arrival
+		resyncs.mu.Unlock()
+	}
 }
 
 func waitingRanges(view *crdt.ApplyView, ranges []guardedRange) []guardedRange {
@@ -286,6 +305,23 @@ func (r *roomRendering) judgeText(view *crdt.ApplyView, landing bool) error {
 			return true
 		})
 	}
+	part, message, staged := r.framePart(r.messages.origin, view)
+	var err error
+	if message != nil {
+		err = r.judgePart(view, message)
+	} else {
+		err = r.judgeArrival(view)
+	}
+	if err == nil && staged {
+		err = r.fitsOwed(r.messages.origin, view, part, message)
+	}
+	if err != nil {
+		r.messages.checked = false
+	}
+	return err
+}
+
+func (r *roomRendering) judgeArrival(view *crdt.ApplyView) error {
 	before := r.textBytes()
 	inserted, measured := r.countInserted(view)
 	facts := &messageSize{visible: int64(inserted.shown), hidden: int64(inserted.hidden)}
@@ -447,7 +483,9 @@ func (r *roomRendering) judgeMessages(view *crdt.ApplyView) error {
 func holdMessages(waiting []*waitingMessage) error {
 	groups := make([]crdt.GuardedMessage, 0, len(waiting))
 	for _, message := range waiting {
-		groups = append(groups, crdt.GuardedMessage{ID: message, Ranges: rangesForIDs(idsForRanges(message.ranges))})
+		if queued := withoutRanges(message.ranges, message.owes()); len(queued) > 0 {
+			groups = append(groups, crdt.GuardedMessage{ID: message, Ranges: rangesForIDs(idsForRanges(queued))})
+		}
 	}
 	return &crdt.HeldMessagesError{Messages: groups}
 }
@@ -765,7 +803,11 @@ func (r *roomRendering) noteMessages(view *crdt.ApplyView) {
 				deleted.Add(client, span.Clock, span.Len)
 			}
 		}
-		measurement := step.Facts.(deletionMeasurement)
+		measurement, measured := step.Facts.(deletionMeasurement)
+		if !measured {
+			r.messages.unmeasured = true
+			return false
+		}
 		if owner, owned := step.Owner.(*waitingMessage); owned {
 			credits[owner] += measurement.growth
 		} else if step.Owner == nil {
@@ -773,6 +815,9 @@ func (r *roomRendering) noteMessages(view *crdt.ApplyView) {
 		}
 		return true
 	})
+	if r.messages.unmeasured {
+		return
+	}
 	view.EachCommittedDelete(func(item crdt.DeletedItem) bool {
 		deleted.Add(item.ID.Client, item.ID.Clock, item.Len)
 		return true
@@ -783,13 +828,24 @@ func (r *roomRendering) noteMessages(view *crdt.ApplyView) {
 		}
 	}
 	r.messages.growth -= unowned
+	_, continued, _ := r.framePart(r.messages.origin, view)
+	var rest crdt.OwedPart
+	if continued != nil {
+		rest = view.FrameRest()
+	}
 	for _, message := range r.messages.waiting {
 		ranges := waitingRanges(view, message.ranges)
 		deletes := guardedRangesOf(crdt.ExcludeIDSet(idsForRanges(message.deletes), deleted))
 		targetArrived := len(withoutRanges(message.deletes, waitingRanges(view, message.deletes))) > 0
-		if len(withoutRanges(message.ranges, ranges)) == 0 && len(withoutRanges(message.deletes, deletes)) == 0 && !targetArrived {
+		after := *message
+		after.ranges, after.deletes = ranges, deletes
+		if message == continued {
+			after.owed, after.owedDeletes = rangesOf(rest.Ranges), rangesOf(rest.Deletes)
+		}
+		if message.reached(after) && !targetArrived {
 			continue
 		}
+		r.messages.noteFreed(*message, after)
 		before := *message
 		if message.size != nil {
 			size := *message.size
@@ -803,6 +859,7 @@ func (r *roomRendering) noteMessages(view *crdt.ApplyView) {
 			message.size = &size
 		}
 		message.ranges, message.deletes = ranges, deletes
+		message.owed, message.owedDeletes = after.owed, after.owedDeletes
 		entry := *message
 		entry.before = &before
 		r.messages.applied = append(r.messages.applied, entry)
