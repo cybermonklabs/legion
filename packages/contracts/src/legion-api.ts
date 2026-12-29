@@ -1557,6 +1557,16 @@ export const LegionActivityRequest = /* @__PURE__ */ lazySchema("LegionActivityR
     sessionId: nonEmptyString,
     secret: nonEmptyString,
     activity: LegionSessionActivity,
+    stallRecovery: z
+      .strictObject({
+        generation: z.number().int().positive(),
+        toolCallId: z.string().regex(/^[A-Za-z0-9_.:|-]{1,128}$/),
+        tool: z.literal("bash"),
+        deadlineMs: z.number().int().positive().max(3_600_000),
+        graceMs: z.number().int().nonnegative(),
+        openMs: z.number().int().positive(),
+      })
+      .optional(),
   })
 );
 

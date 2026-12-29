@@ -413,6 +413,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 					return m.refuseBehindPending(ctx)
 				}
 				switch drop {
+				case dropControllerStartup:
+					m.log.Info("supervise: the controller's retired startup task gives way to a new task", "delivery", pending.ID)
 				case dropLookEnded:
 					m.log.Info("supervise: the pending production check look no longer holds; the newer task takes its place",
 						"replaced", pending.ID, "look", pending.CheckLook.Look, "delivery", id)
@@ -665,6 +667,8 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	}
 	if drop != keepsTask || !says {
 		switch drop {
+		case dropControllerStartup:
+			m.log.Info("supervise: the controller's retired startup task is dropped without delivery", "delivery", p.ID)
 		case dropWaitReplaced:
 			m.log.Info("supervise: the wait-time task's declaration, session or run changed; dropped without delivery", "delivery", p.ID, "wait", p.WaitID)
 		case dropUpdateAsk:
@@ -774,6 +778,7 @@ const (
 	dropRetroWakeTaken
 	dropRetroTaskLeft
 	dropWaitReplaced
+	dropControllerStartup
 )
 
 func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
@@ -816,7 +821,12 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 	return keepsTask, nil
 }
 
+const retiredControllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
+
 func (m *Machine) deadPendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
+	if m.claim.Role == claim.RoleController && p.Reason == "" && p.Task == retiredControllerStart {
+		return dropControllerStartup, nil
+	}
 	holds, err := m.stepStands(ctx, p)
 	if err != nil {
 		return keepsTask, err

@@ -173,7 +173,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		drift.reading = podUnread
 	}
 	if drift.reading != podRead {
-		if open != "" && ctx.Err() == nil && lateRoundUntold(group, open, clock) {
+		if open != "" && ctx.Err() == nil && clock.pastBound(group, open) {
 			told := s.noticeGroup(group)
 			s.tellUnreadPod(ctx, issue, told, open, pod, s.roundTerms(group, open), clock)
 		}
@@ -238,7 +238,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			func(waiters []podWaiter) string {
 				return podWaitLead(issue, pod, waiters) +
 					" The daemon cannot read the repository the replacement will use: " + readError(step.repositoryUnread) + "."
-			}, "supervise: an unread repository holds back the round a role waits for; the controller is told")
+			}, "supervise: queued an architect notice because an unread repository holds back the round")
 	case step.cacheWait != nil:
 		s.log.Info("supervise: the pod update round waits for the replacement repository cache before opening",
 			"issue", issue, "pod", pod, "reason", step.cacheWait)
@@ -251,7 +251,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 				return podWaitLead(issue, pod, waiters) +
 					" The daemon waits for the replacement repository cache before it opens the update round. " +
 					"The cache check returned: " + readError(step.cacheWait) + "."
-			}, "supervise: a repository cache holds back the round a role waits for; the controller is told")
+			}, "supervise: queued an architect notice because a repository cache holds back the round")
 	case step.held != "":
 		s.tellLimitHeldWait(ctx, issue, pod, group, waiting, drift.plans, holds, step.held, step.heldSet, clock.now)
 	case step.opened:
@@ -1425,7 +1425,7 @@ func masked(read []supervise.Claim, deciding []int) []supervise.Claim {
 }
 
 func (s *supervision) tellLateRound(ctx context.Context, issue string, group []supervise.Claim, round, pod, reasons string, why stallReason, clock roundClock) {
-	if !lateRoundUntold(group, round, clock) {
+	if !clock.pastBound(group, round) {
 		return
 	}
 	told := s.noticeGroup(group)
@@ -1434,14 +1434,10 @@ func (s *supervision) tellLateRound(ctx context.Context, issue string, group []s
 		return
 	}
 	s.tellUpdateStalled(ctx, updateStall{
-		issue: issue, round: round, pod: pod, reasons: reasons, group: told,
+		issue: issue, round: round, pod: pod, reasons: reasons,
 		waiting: waiting,
 		reason:  why,
 	})
-}
-
-func lateRoundUntold(group []supervise.Claim, round string, clock roundClock) bool {
-	return clock.pastBound(group, round) && !roundTold(group, round)
 }
 
 func (s *supervision) podlessRound(ctx context.Context, issue string, group []supervise.Claim, round string, waiting []record.WaitingStart, clock roundClock) *podReplacement {
@@ -1492,7 +1488,7 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 		}
 		s.log.Error("supervise: read by the issue whether the pod of this update round, open at the daemon's boot, has drifted; nothing is decided of the round until a sweep reads it",
 			"issue", issue, "round", round, "error", err)
-		if lateRoundUntold(group, round, clock) {
+		if clock.pastBound(group, round) {
 			told := s.noticeGroup(group)
 			s.tellUnreadPod(ctx, issue, told, round, pod, s.roundTerms(group, round), clock)
 		}
@@ -1509,7 +1505,7 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 }
 
 func (s *supervision) tellPodlessRound(ctx context.Context, issue string, group []supervise.Claim, round string, clock roundClock) {
-	if !lateRoundUntold(group, round, clock) {
+	if !clock.pastBound(group, round) {
 		return
 	}
 	told := s.noticeGroup(group)
@@ -1783,7 +1779,6 @@ type updateStall struct {
 	reasons string
 	waiting []record.UpdateWaiting
 	reason  stallReason
-	group   []supervise.Claim
 }
 
 type stallReason func() string
@@ -1793,49 +1788,27 @@ func fixedReason(why string) stallReason {
 }
 
 func (s *supervision) tellUpdateStalled(ctx context.Context, stall updateStall) {
-	if roundTold(stall.group, stall.round) {
-		return
-	}
 	reason := stall.reason()
 	if s.plan.enqueue == nil {
-		s.log.Warn("supervise: an update round is held past its bound, and this deployment has no workflow to tell the controller through",
+		s.log.Warn("supervise: an update round is held past its bound and there is no workflow to queue its notice",
 			"issue", stall.issue, "round", stall.round, "reason", reason)
 		return
 	}
-	written, err := s.plan.enqueue(ctx, stall.issue, record.ControllerNotice{
+	written, err := s.plan.enqueue(ctx, stall.issue, record.Notice{
 		Kind:   record.UpdateStalledNotice,
 		Reason: reason,
 		Update: &record.UpdateStalled{Round: stall.round, Pod: stall.pod, Reasons: stall.reasons, Waiting: stall.waiting},
 	})
 	if err != nil {
 		if ctx.Err() == nil {
-			s.log.Error("supervise: tell the controller that an update round is held past its bound; telling again at the next sweep",
+			s.log.Error("supervise: queue an architect notice for an update round held past its bound",
 				"issue", stall.issue, "round", stall.round, "error", err)
 		}
 		return
 	}
 	if written {
-		s.log.Warn("supervise: an update round is held past its bound; the controller is told",
+		s.log.Warn("supervise: queued an architect notice for an update round held past its bound",
 			"issue", stall.issue, "round", stall.round, "pod", stall.pod, "reason", reason, "waiting", stall.waiting)
-	} else {
-		s.log.Warn("supervise: an update round is held past its bound; its issue is another project's, whose rows this daemon writes none of, so the controller is told nothing and this line is the whole of the telling",
-			"issue", stall.issue, "round", stall.round, "pod", stall.pod, "reason", reason, "waiting", stall.waiting)
-	}
-	s.markUpdateTold(ctx, stall.group, stall.round)
-}
-
-func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Claim, round string) {
-	for _, c := range group {
-		if c.UpdateRound != round {
-			continue
-		}
-		m, ok := s.supervisor.Machine(c.Token)
-		if !ok {
-			continue
-		}
-		if _, err := m.PodUpdateTold(ctx, round); err != nil && ctx.Err() == nil {
-			s.log.Error("supervise: record that this claim's update round was told", "claim", c.Token, "round", round, "error", err)
-		}
 	}
 }
 
@@ -2391,15 +2364,6 @@ func answeredClaims(group []supervise.Claim, round string, clock roundClock) []s
 		}
 	}
 	return of
-}
-
-func roundTold(group []supervise.Claim, round string) bool {
-	for _, c := range group {
-		if c.UpdateRound == round && c.UpdateToldAt != nil {
-			return true
-		}
-	}
-	return false
 }
 
 func postedClaims(group []supervise.Claim, round string) []supervise.Claim {

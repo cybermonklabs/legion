@@ -148,6 +148,61 @@ func TestFailedIntakeSettlesByEventOwner(t *testing.T) {
 	}
 }
 
+func TestUndecodableIssueEventSettlesByOwnership(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		owned bool
+		want  int
+	}{
+		{name: "unowned"},
+		{name: "owned", owned: true, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool := migratedPool(t)
+			registerCaptureController(t, pool)
+			if tc.owned {
+				seedGiveUpIssue(t, pool)
+			}
+			js, stream := testJetStream(t)
+			spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
+			consumer := dispatchConsumerName(spec.Project)
+			defer startConsume(t, js, spec, pool, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+				t.Error("the invalid event reached the fact handler")
+				return Result{}, errAlwaysFails
+			}))()
+			settlements, err := js.Conn().SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.*." + notificationStream + "." + consumer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := js.Conn().FlushWithContext(ctx); err != nil {
+				t.Fatal(err)
+			}
+			sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{"event_id":`))
+			requireGiveUpSettlement(t, settlements, sent.Sequence, "MSG_TERMINATED", 1)
+			assertAcknowledgedThrough(t, stream, consumer, sent)
+			failures := intakeRecords(t, pool)
+			if len(failures) != tc.want {
+				t.Errorf("undecodable event left %d failure records, want %d", len(failures), tc.want)
+			}
+			if tc.owned && (len(failures) != 1 || failures[0].StreamSeq != sent.Sequence || !failures[0].GivenUp()) {
+				t.Errorf("failure records %+v, want the owned stream sequence %d given up", failures, sent.Sequence)
+			}
+			var notices, addressed int
+			if err := pool.QueryRow(ctx, `select count(*), count(*) filter (
+				where kind = 'notice' and issue = 'CAPTURE-3' and payload->>'kind' = 'event-given-up'
+				and payload->>'role' = 'architect') from outbox where kind in ('notice', 'controller_notice')`).Scan(&notices, &addressed); err != nil {
+				t.Fatal(err)
+			}
+			if notices != tc.want || addressed != tc.want {
+				t.Errorf("undecodable event queued %d notices, %d to the architect, want %d of each", notices, addressed, tc.want)
+			}
+		})
+	}
+}
+
 func seedGiveUpIssue(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := testwait.Context(t)

@@ -308,8 +308,13 @@ func seedKeyedPlanRole(t *testing.T, runner *outbox, issue record.Issue) {
 
 func queuedControllerNoticeKinds(t *testing.T, runner *outbox, issue string) []string {
 	t.Helper()
+	return queuedNoticeKinds(t, runner, issue, record.OutboxKindControllerNotice)
+}
+
+func queuedNoticeKinds(t *testing.T, runner *outbox, issue string, kind record.OutboxKind) []string {
+	t.Helper()
 	rows, err := runner.pool.Query(context.Background(), `select payload->>'kind' from outbox
-		where issue = $1 and kind = $2 order by id`, issue, string(record.OutboxKindControllerNotice))
+		where issue = $1 and kind = $2 order by id`, issue, string(kind))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +516,7 @@ func TestAStartWaitsWhileItsRoundNoticeRetriesARefusedWrite(t *testing.T) {
 			return new;
 		end $$;
 		create trigger refuse_first_pod_wait_notice before insert on outbox for each row
-			when (new.kind = '`+string(record.OutboxKindControllerNotice)+`' and new.payload->>'kind' = '`+string(record.PodWaitHeldNotice)+`')
+			when (new.kind = '`+string(record.OutboxKindNotice)+`' and new.payload->>'kind' = '`+string(record.PodWaitHeldNotice)+`')
 			execute function refuse_first_pod_wait_notice();
 	`); err != nil {
 		t.Fatal(err)
@@ -526,8 +531,8 @@ func TestAStartWaitsWhileItsRoundNoticeRetriesARefusedWrite(t *testing.T) {
 	}
 	tell(now)
 	attempts(1)
-	if notices := queuedControllerNoticeKinds(t, runner, issue.Key); len(notices) != 0 {
-		t.Fatalf("refused insert left controller notices %q, want none", notices)
+	if notices := queuedNoticeKinds(t, runner, issue.Key, record.OutboxKindNotice); len(notices) != 0 {
+		t.Fatalf("refused insert left architect notices %q, want none", notices)
 	}
 	tryStart(now.Add(time.Second))
 	if row.AwaitsPodSince == nil || !row.AwaitsPodSince.Equal(now) {
@@ -536,12 +541,12 @@ func TestAStartWaitsWhileItsRoundNoticeRetriesARefusedWrite(t *testing.T) {
 	tell(now.Add(time.Second))
 	tell(now.Add(2 * time.Second))
 	attempts(2)
-	if notices := queuedControllerNoticeKinds(t, runner, issue.Key); len(notices) != 1 || notices[0] != string(record.PodWaitHeldNotice) {
-		t.Fatalf("the sweeps queued controller notices %q, want exactly one pod wait notice", notices)
+	if notices := queuedNoticeKinds(t, runner, issue.Key, record.OutboxKindNotice); len(notices) != 1 || notices[0] != string(record.PodWaitHeldNotice) {
+		t.Fatalf("the sweeps queued architect notices %q, want exactly one pod wait notice", notices)
 	}
 	var gotRole, reason string
 	if err := runner.pool.QueryRow(ctx, `select payload->>'role', payload->>'reason' from outbox
-		where issue = $1 and kind = $2`, issue.Key, string(record.OutboxKindControllerNotice)).Scan(&gotRole, &reason); err != nil || gotRole != string(role) {
+		where issue = $1 and kind = $2`, issue.Key, string(record.OutboxKindNotice)).Scan(&gotRole, &reason); err != nil || gotRole != string(role) {
 		t.Fatalf("the held notice is for %q, err=%v, want %s", gotRole, err, role)
 	}
 	assertNoticeFacts(t, reason, string(role), issue.Key, pod, string(limitPodUpdateOpenRounds), "save its own work")

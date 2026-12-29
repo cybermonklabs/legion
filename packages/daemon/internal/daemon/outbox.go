@@ -500,11 +500,15 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, follow ...rec
 			}
 			return err
 		}
-		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+		finish := r.records.FinishOutbox
+		if len(follow) != 0 {
+			finish = r.records.FinishLeasedOutbox
+		}
+		if err := finish(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
 		for _, next := range follow {
-			if err := r.records.Enqueue(ctx, tx, next); err != nil {
+			if _, err := enqueueOutboxRow(ctx, tx, r.records, next); err != nil {
 				return err
 			}
 		}
@@ -2575,6 +2579,21 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow) err
 	}
 	if queued.Kind == "" {
 		return fmt.Errorf("controller notice row %d has no kind", row.ID)
+	}
+	switch queued.Kind {
+	case record.CoreObligationControllerNotice, record.ProductionCheckHeldNotice, record.PodWaitHeldNotice, record.UpdateStalledNotice:
+		decoded, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			return err
+		}
+		notice := record.Notice(decoded.(record.ControllerNotice))
+		next, err := record.NewOutboxRow(row.Issue, notice, r.now())
+		if err != nil {
+			return err
+		}
+		// The architect needs a new publish identity. An older daemon may have
+		// already reserved this row's original controller envelope.
+		return &finishedWith{follow: []record.OutboxRow{next}}
 	}
 	class, _ := record.ControllerNoticeClass(queued.Kind)
 	if class != record.ClassAlert {

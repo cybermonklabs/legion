@@ -387,3 +387,119 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParent(t *testing.T) {
 		t.Fatalf("the controller received a copy of the closed child's failure: %+v", sent)
 	}
 }
+
+func TestLateFailureOnAClosedRootReachesItsAccountablePerson(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	board := startRoutedCheckDispatch(t)
+	root := createScratchDispatchIssue(t, board.base, "legion")
+	setDispatchStatus(t, board.base, root, "in_progress")
+	dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"assignee": nil, "repo": "acme/widgets"}, nil, asPerson)
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+	rig := &personHandoverRig{t: t, baseURL: board.base}
+	const check = "closed-root-check"
+	verification := rig.writeDocument(root, "verification.md", ":::check{#"+check+" when=\"after_merge\"}\nVerify the deployment.\n:::\n")
+	rig.approve(verification)
+	recordScratchProtectedMerge(t, board.database, root)
+	merge, _ := readRoutedCheckMerge(t, board, root)
+	result := func(verdict, observed string) {
+		t.Helper()
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues/"+root+"/results", map[string]any{
+			"check": check, "commit": merge, "verdict": verdict, "observed": observed, "negative_control": "Compare with the old deployed format.",
+		}, nil, asPerson)
+	}
+	result("pass", "The deployment used the approved format.")
+	closed, err := client.RequestClose(ctx, root, dispatch.CloseRequest{RequestID: uuid.NewString(),
+		ExpectedRevision: scratchIssueOf(t, board.base, root).LastSeq})
+	if err != nil || closed.Outcome != "closed" {
+		t.Fatalf("Dispatch could not verify the root close: %+v (%v)", closed, err)
+	}
+	var closedIssue struct {
+		ClosedAt *time.Time `json:"closed_at"`
+		Assignee *string    `json:"assignee"`
+	}
+	dispatchCallAs(t, board.base, http.MethodGet, "/api/v1/issues/"+root, nil, &closedIssue, asPerson)
+	if closedIssue.ClosedAt == nil || closedIssue.Assignee != nil {
+		t.Fatalf("the root should be closed and use the project default: %+v", closedIssue)
+	}
+	ask := withSessionActor(t, map[string]any{"question": "Who can repair this closed root's check?"})
+	if status, body := dispatchAnswerAs(t, board.base, http.MethodPost, "/api/v1/issues/"+root+"/asks", ask, asSession); status != http.StatusConflict ||
+		!strings.Contains(string(body), `"code":"ISSUE_CLOSED"`) {
+		t.Fatalf("a new ask on the closed root answered HTTP %d: %s", status, body)
+	}
+	result("fail", "The later read found the old format.")
+	var hint intake.IssueHint
+	var failureID string
+	for _, event := range scratchEventsOf(t, board.base, root) {
+		if event.Type != "result.recorded" || event.Seq <= closed.Revision {
+			continue
+		}
+		var payload struct {
+			ID      string `json:"result_id"`
+			Verdict string `json:"verdict"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Verdict == "fail" {
+			hint = intake.IssueHint{Issue: root, Revision: event.Seq, Event: event.ID, Kind: event.Type}
+			failureID = payload.ID
+		}
+	}
+	if failureID == "" || hint.Event == 0 {
+		t.Fatalf("no failure was written after the verified close: %+v", hint)
+	}
+	var logs bytes.Buffer
+	runner, listener := routedOutbox(t, &logs, time.Now)
+	runner.dispatch = client
+	putOutboxIssue(t, runner.pool, runner.records, record.Issue{
+		Key: root, Tree: root, Project: "LEGION", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+		Title: root, Status: "done", DispatchStatus: "done", Phase: phase.Done, Generation: 1, Rank: "U",
+		ClosedOnChecksAt: closedIssue.ClosedAt, LastDispatchSeq: closed.Revision,
+	})
+	work := &workflowRuntime{pool: runner.pool, records: runner.records, dispatch: client, dispatchProject: "LEGION", log: quietLogger(), now: time.Now,
+		engine: workflow.New(runner.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)}
+	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := queue.reconcile(ctx, hint); err != nil {
+			t.Fatal(err)
+		}
+		routedCheckControllerPending(t, runner, 0)
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var defects int
+	if err := runner.pool.QueryRow(ctx, `select count(*) from defects where issue = $1`, root).Scan(&defects); err != nil || defects != 1 {
+		t.Fatalf("failure settlement kept %d defects for %s, want one: %v", defects, root, err)
+	}
+	after, err := client.ReadCloseState(ctx, root)
+	if err != nil || after.State != "closed" || after.Disposition != "verified" || after.Request == nil || after.Request.RequestID != closed.RequestID {
+		t.Fatalf("the root's verified close changed after the failure: %+v (%v)", after, err)
+	}
+	if topics := listener.attemptedTopics(); len(topics) != 0 {
+		t.Fatalf("the late failure woke roles %v, want the accountable person's Inbox only", topics)
+	}
+	var inbox struct {
+		Items []struct {
+			Kind   string `json:"kind"`
+			Unread bool   `json:"unread"`
+			Issue  struct {
+				Key string `json:"key"`
+			} `json:"issue"`
+		} `json:"items"`
+	}
+	dispatchCallAs(t, board.base, http.MethodGet, "/api/v2/me/threads?state=unread", nil, &inbox, asPerson)
+	received := 0
+	for _, row := range inbox.Items {
+		if row.Kind == "message" && row.Unread && row.Issue.Key == root {
+			received++
+		}
+	}
+	if received != 1 {
+		t.Fatalf("the project default's Inbox holds %d unread messages about the late failure %s of the closed root, want one", received, failureID)
+	}
+}

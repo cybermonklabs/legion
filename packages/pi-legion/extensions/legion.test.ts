@@ -927,6 +927,62 @@ async function claimPane(options: {
   };
 }
 
+test("the root watchdog reports a call that outlives native recovery exactly once", async () => {
+  useRowGuard(8_000);
+  const route = "/legion/v1/claims/activity";
+  const pane = await claimPane({
+    role: "architect",
+    tree: "REPO-42",
+    issue: "REPO-42",
+    idle: () => false,
+    extraRoutes: (url) => (url.pathname === route ? new Response(null, { status: 204 }) : undefined),
+  });
+  process.env.LEGION_STALL_CALL_BOUND_MS = "120000";
+  process.env.LEGION_STALL_CALL_GRACE_MS = "100";
+  await pane.start();
+  const reports = () =>
+    pane.requests.filter(({ path, body }) => path === route && typeof body === "object" && body !== null && "stallRecovery" in body);
+  const tick = () => Promise.all(pane.intervals.map((run) => run()));
+  const start = async (toolCallId: string) => {
+    await hook(pane.handlers, "tool_call")({ toolCallId, toolName: "bash", input: { timeout: 1 } }, pane.context);
+    await hook(pane.handlers, "tool_execution_start")({ toolCallId, toolName: "bash", args: { timeout: 1 } }, pane.context);
+  };
+  const now = Date.now();
+  try {
+    await start("native-recovery-returns");
+    setSystemTime(now + 1_050);
+    await tick();
+    await hook(pane.handlers, "tool_execution_end")({ toolCallId: "native-recovery-returns" }, pane.context);
+    setSystemTime(now + 2_000);
+    await tick();
+    expect(reports()).toEqual([]);
+
+    await start("native-recovery-stuck");
+    setSystemTime(now + 4_000);
+    await tick();
+    expect(reports()).toEqual([{
+      path: route,
+      body: expect.objectContaining({
+        claimToken: pane.claimToken,
+        sessionId: "ses_architect",
+        stallRecovery: expect.objectContaining({
+          generation: pane.registration.generation,
+          toolCallId: "native-recovery-stuck",
+          tool: "bash",
+          deadlineMs: 1_000,
+          graceMs: 100,
+        }),
+      }),
+    }]);
+    setSystemTime(now + 8_000);
+    await tick();
+    expect(reports()).toHaveLength(1);
+    expect(pane.requests.filter(({ path }) => path === "/v1/messages/publish")).toEqual([]);
+  } finally {
+    setSystemTime();
+  }
+});
+
 async function bootPane(options: Parameters<typeof claimPane>[0]): Promise<ClaimPane> {
   const pane = await claimPane(options);
   await pane.start();

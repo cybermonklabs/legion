@@ -70,6 +70,34 @@ func (h *harness) wantEnds(want int) {
 	}
 }
 
+func TestControllerRestartDropsOnlyTheOldAutomaticStartupTask(t *testing.T) {
+	t.Parallel()
+	const startup = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
+	for _, tc := range []struct {
+		name   string
+		reason string
+		want   int
+	}{
+		{name: "legacy automatic startup"},
+		{name: "operator intentionally submits the same text", reason: "operator task", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := controllerClaim()
+			c.Pending = &Delivery{ID: "delivery-1", Task: startup, Reason: tc.reason, QueuedAt: epoch}
+			h := newHarnessOf(t, c)
+			h.reach(StateReady)
+			prompts := h.wantPrompts(tc.want)
+			if tc.want == 0 {
+				if pending := h.store.load(h.token).Pending; pending != nil {
+					t.Fatalf("the retired startup task remains in the store: %+v", pending)
+				}
+			} else if prompts[0].Message != startup {
+				t.Fatalf("the operator's task was delivered as %q", prompts[0].Message)
+			}
+		})
+	}
+}
+
 func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *testing.T) {
 	t.Parallel()
 	t.Run("a: a resumed session dies before ready twice", func(t *testing.T) {

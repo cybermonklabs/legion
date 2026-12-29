@@ -133,11 +133,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				"parked-decision notice relaying a design approval or changes request does",
 				value.Kind)
 		}
-		if (value.Kind == UpdateStalledNotice) != (value.Update != nil) {
-			return fmt.Errorf("a %s notice carries an update round only when it is one", value.Kind)
-		}
-		if update := value.Update; update != nil && (update.Round == "" || len(update.Waiting) == 0) {
-			return fmt.Errorf("an update-stalled notice requires its round and the claims it waits on")
+		if err := validateUpdateStalled(value.Kind, value.Update); err != nil {
+			return err
 		}
 		if value.Kind != TickNotice && len(value.Held) > 0 {
 			return fmt.Errorf("a %s notice carries held issues only when it is a tick", value.Kind)
@@ -522,6 +519,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	return nil
 }
 
+func validateUpdateStalled(kind NoticeKind, update *UpdateStalled) error {
+	if (kind == UpdateStalledNotice) != (update != nil) {
+		return fmt.Errorf("a %s notice carries an update round only when it is one", kind)
+	}
+	if update != nil && (update.Round == "" || len(update.Waiting) == 0) {
+		return fmt.Errorf("an update-stalled notice requires its round and the claims it waits on")
+	}
+	return nil
+}
+
 func validateNotice(issue string, value Notice) error {
 	if err := value.validateObligation(); err != nil {
 		return err
@@ -573,8 +580,8 @@ func validateNotice(issue string, value Notice) error {
 			return err
 		}
 	}
-	if value.Update != nil {
-		return fmt.Errorf("a %s notice carries an update round; only the controller's update-stalled notice does", value.Kind)
+	if err := validateUpdateStalled(value.Kind, value.Update); err != nil {
+		return err
 	}
 	if value.Pause != nil {
 		return fmt.Errorf("a %s notice carries a project pause; only the controller's project-paused and project-resumed notices do", value.Kind)

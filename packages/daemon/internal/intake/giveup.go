@@ -201,9 +201,12 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 	now := r.spec.Clock.Now()
 	failing := r.intakeMessage(message, metadata, "", "")
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		owner, _, err := ownerOfFailedEvent(ctx, tx, failing, decodedMessage{})
+		owner, unowned, err := ownerOfFailedEvent(ctx, tx, failing, decodedMessage{})
 		if err != nil {
 			return err
+		}
+		if unowned {
+			return r.dropFailedEvent(ctx, tx, message, metadata, failing, decodeErr.Error(), attributes...)
 		}
 		given, recorded, err := record.NewStore().RecordUndecodable(ctx, tx, failing, int(metadata.NumDelivered), decodeErr.Error(), now)
 		if err != nil || !recorded {

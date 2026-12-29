@@ -500,12 +500,13 @@ export default function legionExtension(pi: PiApi): void {
     }
     registerLegionTool();
     await activateLegionTool();
-    if (session.kind === "phase-worker") {
+    if (session.kind === "phase-worker" || session.kind === "root-architect") {
       const callLimits = stallCallLimits(process.env, logger, process.env.LEGION_ROLE);
       if (callLimits.callBoundMs !== 0) {
         const observer = createStallNoticeObserver({
           now: Date.now,
           limits: callLimits,
+          nativeDeadlineOnly: session.kind === "root-architect",
           isIdle: () => paneClaim() === undefined || paneContext?.isIdle?.() === true,
           tree: async () => stallProcessTree(await readStallProcesses()),
           teller: createStallTeller({
@@ -515,15 +516,26 @@ export default function legionExtension(pi: PiApi): void {
             project: process.env.LEGION_PROJECT,
             readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
             publisher,
+            reportStallRecovery: async (claim, stallRecovery) => {
+              const request = sessionActivityRequest({
+                claim,
+                report: sessionActivity(
+                  asyncJobKinds(paneContext?.getAsyncJobSnapshot?.() ?? null),
+                  phaseReminder.phaseWake()
+                ),
+              });
+              await reportActivityWithin((body, signal) => roleDaemon().activity(body, { signal }), {
+                ...request,
+                stallRecovery,
+              });
+            },
             appendEntry: (customType, data) => pi.appendEntry(customType, data),
             log: logger,
           }),
           log: logger,
         });
         stallNotice = observer;
-        context.setInterval(() => {
-          void observer.sweep();
-        }, STALL_NOTICE_SWEEP_MS);
+        context.setInterval(observer.sweep, STALL_NOTICE_SWEEP_MS);
       }
     }
     if (session.kind === "controller") {

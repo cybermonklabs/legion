@@ -3,12 +3,14 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,8 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
@@ -86,6 +90,55 @@ func TestQueuedControllerCopiesLeaveExplicitRoleMessagesDeliverable(t *testing.T
 	}
 }
 
+func TestFourQueuedIssueFactsReachTheirArchitect(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	worker := mustClaimToken(t, issue, claim.RoleImplementer)
+	for _, input := range []record.ControllerNotice{
+		{Kind: record.CoreObligationControllerNotice, Reason: "The owner can change the refused step's role.",
+			Obligation: &record.ObligationRef{Kind: "step", Subject: issue, Episode: 2}},
+		{Kind: record.ProductionCheckHeldNotice, Role: claim.RoleTester, Reason: "The production check could not start."},
+		{Kind: record.PodWaitHeldNotice, Role: claim.RoleImplementer, Reason: "The implementer is waiting for the pod."},
+		{Kind: record.UpdateStalledNotice, Reason: "The pod replacement did not finish.",
+			Update: &record.UpdateStalled{Round: "pod:old", Pod: "old", Waiting: []record.UpdateWaiting{
+				{Claim: string(worker), Role: claim.RoleImplementer, State: "working"},
+			}}},
+	} {
+		t.Run(string(input.Kind), func(t *testing.T) {
+			publisher := &holderPublisher{}
+			publisher.holdBy(func() string { return "ses_architect" })
+			runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", publisher, quietLogger())
+			architectClaimOn(t, sup, issue, supervise.StateWorking, "ses_architect")
+			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+			enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, issue, input, time.Now()))
+			if tag, err := pool.Exec(t.Context(), `update outbox set first_publish = jsonb_build_object(
+				'message', 'old controller copy', 'payload', '{"kind":"old-controller-copy"}',
+				'dedupe_key', 'old-controller-key', 'topic', $1::text) where issue = $2 and kind = 'controller_notice'`, controllerRoleTopic, issue); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("seed one old controller publication: %v (%v)", tag, err)
+			}
+			// A cutover can settle the original row before the architect's row runs.
+			if err := runner.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			attempts, delivered := publisher.snapshot()
+			if attempts != 1 || len(delivered) != 1 || delivered[0].topic != architectTopic(t, issue) {
+				t.Fatalf("%s made %d attempts and delivered %+v, want one notice at %s", input.Kind, attempts, delivered, architectTopic(t, issue))
+			}
+			got, ok := delivered[0].payload.(record.Notice)
+			if !ok || got.Kind != input.Kind || got.Reason != input.Reason || got.Role != input.Role ||
+				!reflect.DeepEqual(got.Obligation, input.Obligation) || !reflect.DeepEqual(got.Update, input.Update) {
+				t.Fatalf("the architect received %+v, want %+v", delivered[0].payload, input)
+			}
+			if rows := outboxRows(t, pool); rows != 0 {
+				t.Fatalf("outbox has %d rows after receipt, want zero", rows)
+			}
+		})
+	}
+}
+
 func TestAQueuedControllerNoticeWithNoKindIsRejected(t *testing.T) {
 	t.Parallel()
 	row := record.OutboxRow{Kind: "controller_notice", Payload: json.RawMessage(`{"reason":"missing discriminator"}`)}
@@ -129,6 +182,70 @@ func TestQueuedStoreFaultsAreLoggedWithoutSendingAnAlert(t *testing.T) {
 				t.Fatalf("outbox holds %d rows after recording the fault, want none", rows)
 			}
 		})
+	}
+}
+
+func TestRootStallRecoveryFailureReachesTheConfiguredOperatorAlert(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var logged bytes.Buffer
+	runner, listener := routedOutbox(t, &logged, time.Now)
+	topic := &pubsubStandin{}
+	runner.alerts = alertRouteTo(t, &logged, topic)
+	root := retroRunningTree()
+	putOutboxIssue(t, runner.pool, runner.records, root)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, root.Key, claim.RoleArchitect)
+	const session, secret = "ses_stuck_root", "stall-report-fixture-secret"
+	capability := sha256.Sum256([]byte(secret))
+	c := supervise.Claim{Token: token, Project: "legion", Issue: root.Key, Tree: root.Key, Role: claim.RoleArchitect,
+		State: supervise.StateWorking, Generation: 3, Session: session, SessionFile: sessionFileOf(session), CapabilityHash: capability[:]}
+	if _, _, err := createPinnedForTest(t, sup, ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	handler := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
+		Pool: runner.pool, Record: runner.records, Log: quietLogger()}).Handler
+	const route = "/legion/v1/claims/activity"
+	report := func(generation int) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{
+			"claimToken": token, "sessionId": session, "secret": secret,
+			"activity": map[string]any{"at": time.Now().UTC(), "backgroundWork": map[string]any{"running": false, "kinds": []string{}}, "phase": map[string]any{"nextReminderAt": nil}},
+			"stallRecovery": map[string]any{"generation": generation, "toolCallId": "native-recovery-stuck", "tool": "bash", "deadlineMs": 1000, "graceMs": 100, "openMs": 2000},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body)))
+		return response
+	}
+	for range 2 {
+		if response := report(3); response.Code != http.StatusNoContent {
+			t.Fatalf("the watchdog report answered HTTP %d, want 204: %s", response.Code, response.Body)
+		}
+	}
+	if response := report(2); response.Code != http.StatusConflict {
+		t.Fatalf("an earlier launch's report answered HTTP %d, want 409: %s", response.Code, response.Body)
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tries, messages := topic.state()
+	if tries != 1 || len(messages) != 1 || !strings.Contains(messages[0]["summary"], string(record.StallStoppedNotice)) {
+		t.Fatalf("the operational alert topic saw %d attempts and %v, want one stall-stopped alert", tries, messages)
+	}
+	lines := alertLines(t, &logged)
+	if len(lines) != 1 || lines[0]["issue"] != root.Key {
+		t.Fatalf("the alert lines are %+v, want one for %s", lines, root.Key)
+	}
+	for _, evidence := range []string{"native-recovery-stuck", "bash", session, string(token)} {
+		if !strings.Contains(fmt.Sprint(lines[0]["text"]), evidence) {
+			t.Errorf("the operator's alert %q omits %q", lines[0]["text"], evidence)
+		}
+	}
+	if got := listener.attemptedTopics(); len(got) != 0 {
+		t.Fatalf("attempted to tell %v, want only the operational alert topic", got)
 	}
 }
 
