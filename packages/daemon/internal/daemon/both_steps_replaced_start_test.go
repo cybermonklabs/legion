@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -10,28 +11,33 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func (r *owingStart) owedApprovals() []string {
-	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select step || ' ' || approved_version || '/' || latest_version
-		|| case when held_by_delivery is null then '' else ' held' end from readmitted_approvals where issue = $1 order by step`, r.key)
+func approvalsOwed(t *testing.T, pool *store.Pool, root string) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select step || ' ' || approved_version || '/' || latest_version
+		|| case when held_by_delivery is null then '' else ' held' end from readmitted_approvals where issue = $1 order by step`, root)
 	if err != nil {
-		r.t.Fatalf("read the approvals owed: %v", err)
+		t.Fatalf("read the approvals owed: %v", err)
 	}
 	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		r.t.Fatalf("read the approvals owed: %v", err)
+		t.Fatalf("read the approvals owed: %v", err)
 	}
 	return owed
 }
 
 func (r *owingStart) wantOwed(when string, want ...string) {
 	r.t.Helper()
-	if owed := r.owedApprovals(); !slices.Equal(owed, want) {
+	if owed := approvalsOwed(r.t, r.pool, r.key); !slices.Equal(owed, want) {
 		r.t.Fatalf("the approvals owed %s are %q, want %q", when, owed, want)
 	}
 }
@@ -91,6 +97,42 @@ func (r *owingStart) sentCatchUps() []string {
 	return sent
 }
 
+func (r *owingStart) aLaterAdmissionDecides() {
+	r.t.Helper()
+	r.write("decide on the criteria in the next run", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set generation = generation + 1, tree_generation = tree_generation + 1 where key = $1`, r.key); err != nil {
+			return err
+		}
+		root, err := r.records.Issue(ctx, tx, r.key)
+		if err != nil {
+			return err
+		}
+		return record.MarkApprovalDecided(ctx, tx, r.records, *root, record.DesignStepCriteria)
+	})
+}
+
+func aLaterAdmissionEndsWhatATakenBackStartTells(t *testing.T) {
+	t.Parallel()
+	r := newOwingStart(t)
+	r.turnOfTheStartEndsInAProviderError(r.turnOfTheStartBegins())
+	tells := func(when string) bool {
+		t.Helper()
+		held := r.machine().Claim()
+		task, _, _, err := r.sup.deps.RootTask(r.ctx, held, *held.Pending)
+		if err != nil {
+			t.Fatalf("read what the start's task says %s: %v", when, err)
+		}
+		return strings.Contains(task, toldCriteria)
+	}
+	if !tells("after the provider error") {
+		t.Fatal("the start's task no longer tells the criteria's approval after the provider error, want it to")
+	}
+	r.aLaterAdmissionDecides()
+	if tells("once a later admission decided on the step") {
+		t.Error("the start's task tells the criteria's approval once a later admission decided on the step, want it not to")
+	}
+}
+
 func aReplacedStartLosesNoApproval(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -144,6 +186,47 @@ func aReplacedStartLosesNoApproval(t *testing.T) {
 	}
 }
 
+func aReplacedStartQueuesNothingToTell(t *testing.T) {
+	spent := approvedOlder(mainPathRoot, criteriaApproval)
+	spent.ApprovedVersion = new(spent.LatestVersion)
+	for _, tc := range []struct {
+		name string
+		gate record.DesignGate
+		want []string
+	}{
+		{"it is withheld", unclassifiedGate(mainPathRoot, criteriaApproval), []string{"criteria 7/8"}},
+		{"a person approved the latest version", spent, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOwingStart(t)
+			r.turnOfTheStartEndsInAProviderError(r.turnOfTheStartBegins())
+			r.sendsTheCatchUps()
+			r.write("change the gate of the criteria", func(ctx context.Context, tx pgx.Tx) error { return r.records.PutGate(ctx, tx, tc.gate) })
+			r.hears(supervise.RequestDeliver{Claim: r.token, Task: "Read the log of the last run."})
+			if queued := catchUpRows(t, r.pool, r.key); len(queued) != 0 {
+				t.Errorf("%d catch-ups are queued once the start was replaced, and the first says %q, want none", len(queued), noticeText(t, queued[0]))
+			}
+			r.wantOwed("once the start was replaced", tc.want...)
+			if len(tc.want) == 0 {
+				return
+			}
+			r.takeTheTask()
+			r.write("let the gate of the criteria tell its approval", func(ctx context.Context, tx pgx.Tx) error {
+				if err := r.records.PutGate(ctx, tx, approvedOlder(r.key, criteriaApproval)); err != nil {
+					return err
+				}
+				return r.engine.CatchUpOnWhatTheTreeIsOwed(ctx, tx, r.key)
+			})
+			r.sendsTheCatchUps()
+			if heard := r.sentCatchUps(); strings.Count(strings.Join(heard, "\n"), toldCriteria) != 1 {
+				t.Errorf("the architect heard %q once the approval could be told, want %q told once", heard, toldCriteria)
+			}
+			r.wantOwed("once the approval was told")
+		})
+	}
+}
+
 func aTakenBackStartRestoresNoOldApproval(t *testing.T) {
 	newer := criteriaApproval
 	newer.Approved, newer.Latest = 8, 9
@@ -165,18 +248,7 @@ func aTakenBackStartRestoresNoOldApproval(t *testing.T) {
 			gate.ArtifactID, gate.LatestVersion, gate.ApprovedVersion, gate.ApprovedMark = "artifact-other", 1, nil, record.EventMark{}
 		}), []string{"spec 7/8"}},
 		{"the step was registered on the approved version", gate(func(gate *record.DesignGate) { gate.LatestVersion = 7 }), []string{"spec 7/8"}},
-		{"a later admission decided on the step", func(r *owingStart) {
-			r.write("decide on the criteria in the next run", func(ctx context.Context, tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, `update issues set generation = generation + 1, tree_generation = tree_generation + 1 where key = $1`, r.key); err != nil {
-					return err
-				}
-				root, err := r.records.Issue(ctx, tx, r.key)
-				if err != nil {
-					return err
-				}
-				return record.MarkApprovalDecided(ctx, tx, r.records, *root, record.DesignStepCriteria)
-			})
-		}, []string{"spec 7/8"}},
+		{"a later admission decided on the step", (*owingStart).aLaterAdmissionDecides, []string{"spec 7/8"}},
 		{"a newer approval was kept", func(r *owingStart) {
 			r.write("keep the newer approval", func(ctx context.Context, tx pgx.Tx) error {
 				return r.records.KeepReadmittedApproval(ctx, tx, r.key, newer)
@@ -219,5 +291,54 @@ func eachWriteThatTakesATaskBackRestoresItsApproval(t *testing.T) {
 			}
 			r.wantOwed("once the task was taken back", "criteria 7/8 held", "spec 7/8")
 		})
+	}
+}
+
+func theStoreTheDaemonOpensRestoresAnApproval(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	cfg := workflowConfig(t, workflowNATS(t))
+	cfg.PostgresDSN, cfg.Gates.Design = pool.Config().ConnString(), config.DesignGateRootIssues.Steps()
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := cfg.Project + "-1"
+	token, err := claim.NewToken(project, root, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := json.Marshal(record.KeptDecisions{KeptApproval: criteriaApproval})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	task := supervise.Delivery{ID: "outbox:900", Task: "Own " + root + ".", Generation: 1, QueuedAt: now, ConfirmedAt: now, Kept: kept}
+	seedWorkflowTree(t, cfg.PostgresDSN, project, record.Issue{Key: root, Tree: root, Project: cfg.Project, Repo: "acme/widgets",
+		GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1,
+		HandedOver: true, Rank: "U"},
+		supervise.Claim{Token: token, Project: project, Tree: root, Issue: root, Role: claim.RoleArchitect, Generation: 1,
+			State: supervise.StateWorking, Session: "ses_architect", Locator: pluginTestLocator(token), LastTurnStart: now, Pending: &task})
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutGate(ctx, tx, approvedOlder(root, criteriaApproval))
+	}); err != nil {
+		t.Fatalf("register the gate of the criteria: %v", err)
+	}
+	boot, stop := context.WithCancel(testwait.Context(t))
+	defer stop()
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens, o.githubAPI = &workflowTokenRecorder{}, repositoriesGitHub(t)
+	var owed []string
+	o.supervising = func(s *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		defer stop()
+		task.ConfirmedAt = time.Time{}
+		if err := s.deps.Store.PutDelivery(boot, token, task); err != nil {
+			t.Errorf("write the start's task back unconfirmed: %v", err)
+		}
+		owed = approvalsOwed(t, pool, root)
+	}
+	ended := run(boot, cfg, quietLogger(), bootEnviron(cfg, o))
+	if want := []string{"criteria 7/8 held"}; !slices.Equal(owed, want) {
+		t.Fatalf("the approvals owed once the booted daemon took the task back are %q, want %q; the boot ended with %v", owed, want, ended)
 	}
 }
