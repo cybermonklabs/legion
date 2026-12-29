@@ -14,10 +14,10 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // under board rank alone. A waiting line reason names a priority band only when the current
 // decision uses priority first.
 // `admission.slots.belowFirstWaiting`, which the slots-reading entry added, is absent while the
-// count waits for Dispatch's decision, that is while no current decision orders the line; where
-// one does, it carries `count`, and `first` where an issue waits for a slot. The controller's
-// tick notice carries the same reading. A caller below this entry is served
-// `belowFirstWaiting: {"count": 0}` where the key is absent, the shape the slots-reading entry
+// count waits for Dispatch's decision: no current decision supplies a comparison with the first
+// issue the state shows waiting for a slot. Otherwise it carries `count`, and `first` where an
+// issue waits for a slot. The controller's tick notice carries the same reading. A caller below
+// this entry is served `belowFirstWaiting: {"count": 0}` where the key is absent, the shape the slots-reading entry
 // defined (withBelowFirstWaitingCount).
 //
 // deliveryRankContract is this entry's id.
