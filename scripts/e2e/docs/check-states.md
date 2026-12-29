@@ -31,7 +31,11 @@ The project's default repository is the first selected case's.
 Each `pull_request`, `check_run`, `check_suite` and `workflow_run` delivery is posted to the listener's `/webhook/github`, signed as GitHub signs one, and what GitHub holds of each head is told to the stand-in.
 A case reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<key>.…`, Dispatch's `check_states`, and what the daemon holds; its case document names what else it reads.
 
-Dispatch runs with `DISPATCH_TEST_HOOKS=1`. The delivery reconcile and its CI repair step run at startup and every five seconds in the test (`DISPATCH_TEST_RECONCILE_AT_START`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s`). A deployment runs them every five minutes. The test sets the repair's quiet period and graces to two seconds (`DISPATCH_TEST_CI_OVERDUE_AFTER=2s`). A deployment uses ten minutes and two graces.
+Dispatch runs with `DISPATCH_TEST_HOOKS=1`.
+The delivery reconcile and its CI repair step run at startup and every five seconds in the test (`DISPATCH_TEST_RECONCILE_AT_START`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s`).
+A deployment runs them every five minutes.
+The test sets the repair's quiet period and graces to two seconds (`DISPATCH_TEST_CI_OVERDUE_AFTER=2s`).
+A deployment uses ten minutes and two graces.
 A selected case's stack parts add settings of their own; no setting touches the settler or the intakes.
 
 Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <case>: <why>`; each row prints `== <row>`, what it drove and read, and `ok <row> (<n>s)` or `FAIL <row> at <assertion>: …`, and every row runs whatever an earlier one did.

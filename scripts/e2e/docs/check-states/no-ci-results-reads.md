@@ -13,7 +13,14 @@ The scenario starts the real Dispatch server and listener over JetStream and rec
 Plant each fault in the Dispatch server separately and use the same driver and listener for every run.
 Pass the faulted server as `CHECK_STATES_DISPATCH_BIN` and use a fresh `CHECK_STATES_EVIDENCE_DIR`.
 
-1. List runs of `.github/workflows/ci-results.yaml` in the delivery reconcile pass. The `reconcile` row reports the request.
-2. Fetch a completed `.github/workflows/ci-results-push.yaml` run from the delivery intake. The `event` row reports the request.
-3. Disable the legacy reconcile pass. The `legacy-ci-reconcile` row reports the missing record.
-4. Disable receipt repair in delivery reconcile. The event-mode `ci-reconcile` row reports the missing repair.
+1. List runs of `.github/workflows/ci-results.yaml` in the delivery reconcile pass.
+   The `reconcile` row reports the request.
+
+2. Fetch a completed `.github/workflows/ci-results-push.yaml` run from the delivery intake.
+   The `event` row reports the request.
+
+3. Disable the legacy reconcile pass.
+   The `legacy-ci-reconcile` row reports the missing record.
+
+4. Disable receipt repair in delivery reconcile.
+   The event-mode `ci-reconcile` row reports the missing repair.
