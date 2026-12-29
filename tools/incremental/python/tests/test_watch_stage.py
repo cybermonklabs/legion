@@ -249,12 +249,79 @@ def test_a_file_that_it_put_in_place_by_another_name_is_its_own(
 
 def test_what_it_makes_in_a_new_directory_is_its_own(root: pathlib.Path, stage: Finish) -> None:
     def work() -> None:
-        (root / "work").mkdir()
+        (root / "work/deep").mkdir(parents=True)
         (root / "work/one.txt").write_text("x")
-        os.listdir("work")
-        assert not (root / "work/two.txt").exists()
+        assert (root / "work/one.txt").exists() and (root / "work/deep").is_dir()
 
     assert used(stage(work)) == {}
+
+
+def test_what_others_put_into_a_directory_that_it_makes_and_lists_counts(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    """It makes the directory only where nothing is there. Once somebody else has put a file there,
+    it lists that one too."""
+
+    def work() -> None:
+        os.makedirs("work/deep", exist_ok=True)
+        (root / "work/one.txt").write_text("x")
+        os.listdir("work")
+        os.listdir("work/deep")
+
+    record = stage(work)
+    assert used(record) == {"others_in": {"work": ["deep", "one.txt"], "work/deep": []}}
+    assert record["as_of"].keys() == {"work", "work/deep"}
+    # And now it is there
+    assert used(stage(work)) == {"dirs": ["work", "work/deep"], "made_in": {"work": ["one.txt"]}}
+
+
+def test_what_somebody_else_puts_there_meanwhile_is_not_as_it_saw_it(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    def work() -> None:
+        os.mkdir("work")
+        os.listdir("work")
+        subprocess.run([sys.executable, "-c", "open('work/other', 'w')"], check=True)
+
+    record = stage(work)
+    assert record["others_in"] == {"work": []}
+    assert record["as_of"] == {}
+
+
+def test_what_it_does_not_find_in_a_directory_that_it_makes_counts(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    def work() -> None:
+        os.makedirs("work", exist_ok=True)
+        for name in ("one.txt", "two.txt"):
+            os.path.exists(f"work/{name}")
+        (root / "work/one.txt").write_text("x")
+
+    record = stage(work)
+    assert used(record) == {"links": ["work/two.txt"], "left": ["work/one.txt"]}
+    assert record["got"] == {"work/one.txt": None, "work/two.txt": None}
+
+
+def test_a_directory_that_it_makes_and_lists_and_that_nobody_else_can_know_does_not_count(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One that is gone at its end, one with a name that is another one each time, and what it
+    declared."""
+    (root.parent / "temporary").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root.parent / "temporary"))
+
+    def work() -> None:
+        os.mkdir("work")
+        os.listdir("work")
+        os.rmdir("work")
+        os.mkdir("out")
+        os.listdir("out")
+        os.path.exists("out/no")
+        made = tempfile.mkdtemp()
+        os.listdir(made)
+        os.path.exists(f"{made}/no")
+
+    assert used(stage(work, outs=("out",))) == {}
 
 
 def test_a_directory_that_was_there_does_not_become_its_own(
@@ -2366,6 +2433,7 @@ def test_the_words_of_a_record() -> None:
         "dirs": ["config"],
         "before_python": [],
         "made_in": {},
+        "others_in": {"plots": ["a.png"]},
         "variables": ["LEVEL", "MODE", "MPLBACKEND", "TZ"],
         "left": ["held.txt"],
         "searched": ["git"],
@@ -2389,6 +2457,7 @@ def test_the_words_of_a_record() -> None:
         "pipeline.input('kept.txt') declares it",
         "held.txt: it read and changed this file; another change of it runs the stage",
         "config: it listed; pipeline.input('config') declares it",
+        "plots: it made and listed this directory; another name in it runs the stage",
         "maybe.txt: it looked whether this is there",
         "the variable LEVEL: it asked for its value; make it a parameter",
         "the variables MODE: a command or script that ran names them",
