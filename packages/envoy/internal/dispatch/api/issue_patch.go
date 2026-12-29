@@ -125,6 +125,7 @@ type issueWriteCallStep struct {
 	claim       *requestKeyClaim
 	leaves      func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error)
 	moved       func(before model.Issue) statusChangeMove
+	readClose   func(ctx context.Context) (*closeCheckRead, error)
 	sweepsLater bool
 }
 
@@ -335,7 +336,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			read, err := s.readCloseChecks(ctx, key, edit, false)
+			var read *closeCheckRead
+			if call.step != nil && call.step.readClose != nil {
+				read, err = call.step.readClose(ctx)
+			} else {
+				read, err = s.readCloseChecks(ctx, key, edit, false)
+			}
 			if err != nil {
 				return issueWriteResult{}, err
 			}

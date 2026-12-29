@@ -450,11 +450,10 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 	}
 	for index, step := range steps {
 		call := run.call(step, fence, claim)
-		var readAgain func(context.Context) (*closeCheckRead, error)
 		if len(ran) == 0 && len(run.closing) > 1 && call.closeRead != nil {
-			readAgain = run.readAgainInGroup(step.key)
+			call.step.readClose = run.readAgainInGroup(step.key)
 		}
-		written, err := s.writeIssueReadAgain(ctx, call, readAgain)
+		written, err := s.writeIssue(ctx, call)
 		if err != nil {
 			return ran, err
 		}

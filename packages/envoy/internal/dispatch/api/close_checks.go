@@ -708,16 +708,9 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 
 func (run *statusChangeRun) readAgainInGroup(key string) func(ctx context.Context) (*closeCheckRead, error) {
 	return func(ctx context.Context) (*closeCheckRead, error) {
-		s := run.server
-		read, err := s.readCloseChecks(ctx, key, run.closeEdit(key), false)
-		if err != nil || read == nil {
+		read, err := run.server.readCloseChecks(ctx, key, run.closeEdit(key), false)
+		if err != nil || read == nil || !read.storedShared {
 			return read, err
-		}
-		if read.refusal == nil {
-			s.settleIssueBeforeClose(run.outliving, key)
-		}
-		if !read.storedShared {
-			return read, nil
 		}
 		run.closeReads[key] = read
 		if err := run.confirmClosingChecks(ctx, run.closing); err != nil {
