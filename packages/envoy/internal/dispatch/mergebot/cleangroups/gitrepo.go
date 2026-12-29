@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 type Repository struct {
@@ -137,7 +139,7 @@ func (r *Repository) Resolve(ctx context.Context, rev string) (string, error) {
 func (r *Repository) Missing(ctx context.Context, ids []string) ([]string, error) {
 	var asked []string
 	for _, id := range ids {
-		if objectID(id) {
+		if commitid.Valid(id) {
 			asked = append(asked, id)
 		}
 	}
@@ -187,7 +189,7 @@ func (r *Repository) mergeTree(ctx context.Context, base, ours, theirs string) (
 
 func parseMergeTree(out []byte, conflicted bool) (Merge, error) {
 	fields := strings.Split(string(out), "\x00")
-	if !objectID(fields[0]) {
+	if !commitid.Valid(fields[0]) {
 		return Merge{}, fmt.Errorf("git merge-tree printed no tree: %q", out)
 	}
 	if !conflicted {
@@ -334,7 +336,7 @@ func (r *Repository) Commit(ctx context.Context, parent, tree string, number int
 		return "", err
 	}
 	commit := strings.TrimSpace(string(out))
-	if !objectID(commit) {
+	if !commitid.Valid(commit) {
 		return "", fmt.Errorf("git commit-tree printed no commit: %q", out)
 	}
 	return commit, nil
@@ -368,7 +370,7 @@ func (r *Repository) Bridge(ctx context.Context, base, main string) (string, err
 		return "", err
 	}
 	commit := strings.TrimSpace(string(out))
-	if !objectID(commit) {
+	if !commitid.Valid(commit) {
 		return "", fmt.Errorf("git commit-tree printed no commit: %q", out)
 	}
 	return commit, nil
@@ -420,11 +422,4 @@ func (e *gitError) Unwrap() error { return e.cause }
 func exitOne(err error) bool {
 	var exit *exec.ExitError
 	return errors.As(err, &exit) && exit.ExitCode() == 1
-}
-
-func objectID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	return strings.Trim(s, "0123456789abcdef") == ""
 }

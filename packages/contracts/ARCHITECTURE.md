@@ -115,4 +115,4 @@ In CI, `bun run check:go` and `go run ./cmd/dispatch openapi --check` refuse a s
 
 ## Component notes
 
-- `.dispatch/architecture/contracts.md` at the repository root: this package and its Go package, `packages/envoy/internal/contracts`.
+- `.dispatch/architecture/contracts.md` at the repository root: this package and the Go packages that its `paths` list.
