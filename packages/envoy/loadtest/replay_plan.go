@@ -152,14 +152,14 @@ func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
 	return &replayFlags{
 		cmd:      fs.Name(),
 		inputs:   fs.String("replay-inputs", "", "replay bundle directory (required by replay-plan, and by run with -source replay)"),
-		rate:     fs.Float64("replay-rate", 0.05, "rate factor F: the share of issues replayed, whole (0 < F <= 1)"),
+		rate:     fs.Float64("replay-rate", 0.05, "configured probability F of selecting each whole issue (0 < F <= 1); -replay-keys-file further restricts the selected issues, and CPU divided by F extrapolates only that restricted workload"),
 		reads:    fs.Float64("replay-reads", 1, "read actions before each write (a fraction is a Bernoulli draw)"),
 		mix:      fs.String("replay-read-mix", defaultReplayReadMix, "read action mix kind=weight,... over "+strings.Join(replayReadKinds, ", ")),
-		uploads:  fs.Float64("replay-uploads", 0.25, "share of named versions with a diff re-sent as a whole-document upload"),
+		uploads:  fs.Float64("replay-uploads", 0.25, "configured probability U of sending each named version event with a diff as a whole-document upload"),
 		from:     fs.Duration("replay-from", 0, "sub-window start, from the bundle's instant"),
 		to:       fs.Duration("replay-to", 39*time.Minute, "sub-window end, from the bundle's instant"),
 		roster:   fs.Int("replay-roster", 762, "sessions registered with the listener (the bundle's roster first)"),
-		keysFile: fs.String("replay-keys-file", "", "replay only the issues this file lists"),
+		keysFile: fs.String("replay-keys-file", "", "replay only listed issues that -replay-rate selects; F stays the configured probability, and CPU divided by F extrapolates this restricted workload"),
 	}
 }
 

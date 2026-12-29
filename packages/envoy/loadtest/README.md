@@ -3,7 +3,7 @@
 This package measures Dispatch and the Envoy listener under a known load on a stack of their own, and writes tables of what happened.
 It changes no Dispatch, listener or outbox code: a change is measured by running the same step on the build before it and on the build after it, and comparing the two rows.
 
-Never point a command of this package at production or at a pod's live listener: a step writes comments and document versions at the rate it is given, and [the guard](#the-guard) refuses a target that is not the stack's own.
+Never point a load-generating command at production or at a pod's live listener: a step writes comments and document versions at the rate it is given.
 
 | Part | What it does | Start with |
 | --- | --- | --- |
@@ -167,10 +167,11 @@ So interleave at least five runs of each build on one quiet machine in one sessi
 
 ### The guard
 
-`loadgen run`, `seed` and the reference commands read every endpoint and token from `stack.json`, and refuse an endpoint flag that differs unless `-allow-foreign` is given; then every endpoint and token comes from its own flag.
-On any other stack, a command that uses people's tokens needs `-tokens` or `-tokens-out`.
-Before its first write, `loadgen` checks that NATS names the stack, that Dispatch accepts the stack's token, and that the listener accepts its token and refuses another.
-No credential is taken on a command line, which every user of the machine can read: each comes from a file of mode 600.
+`loadgen run`, `seed`, `seed-refs`, `refs-shape` and `refs-fetch` resolve endpoints and tokens from `stack.json` and refuse differing endpoint flags unless `-allow-foreign` is given; with it, endpoints and tokens come from their own flags.
+`refs-census` instead sends the token in `--token-file` to the explicit HTTP(S) `--dispatch` endpoint without comparing it with the stack.
+On another stack, a command using people's tokens needs `-tokens` or `-tokens-out`.
+Before writing, `run` and `seed` check the NATS name and both services' tokens.
+Credentials come from mode-600 files, never command-line values.
 
 ### Differences from production
 

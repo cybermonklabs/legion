@@ -1006,16 +1006,16 @@ it, so loadgen cgroup-merge fills it in from the dispatch role's cgroup samples 
 cgroup). A CPU cell is "-" when there was no such reading.
 
   step: The step name. [name; config.step]
-  F: The rate factor: the share of the bundle's issues that the run replays. [factor;
-      replay.inputs.rate_factor]
+  F: The configured probability of selecting each whole issue, not the observed share replayed.
+      A -replay-keys-file further restricts the selection. [probability; replay.inputs.rate_factor]
   rho: The read actions per write. [count; replay.inputs.reads_per_write]
-  U: The share of the named versions with a diff that the run sends again as whole-document uploads.
-      [share; replay.inputs.upload_share]
+  U: The configured probability of sending each named version event with a diff as a whole-document
+      upload, not the observed share uploaded. [probability; replay.inputs.upload_share]
   window s: The seconds between the two reads of Dispatch's CPU on the local stack; the measured
       window when loadgen cgroup-merge filled the CPU in or nothing read it. [s; replay.window_s]
   Dispatch CPU s: Dispatch's CPU over the window. [CPU-seconds; replay.dispatch_cpu_s]
-  cores at full rate: Dispatch's CPU-seconds divided by the window and by F. [cores;
-      replay.cores_full_rate]
+  cores at full rate: Dispatch's CPU-seconds divided by the window and by F. With a key filter this
+      extrapolates only the restricted workload. [cores; replay.cores_full_rate]
   idle-corrected: The same, with Dispatch's cores over the 30 s before the window taken off first.
       On the local stack a warm-up shorter than 30 s is read whole instead. [cores;
       replay.cores_full_rate_idle_corrected]

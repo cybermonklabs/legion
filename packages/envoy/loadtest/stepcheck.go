@@ -242,7 +242,7 @@ func (sc *stepCheck) rateClauses() []stepClause {
 	for _, p := range s.Populations {
 		out = append(out,
 			rateClause("R5 writes offered ("+p.Name+")", "/s", p.EventsPerS*mean, p.Events.OfferedPerS, ""),
-			rateClause("R5 reads sent ("+p.Name+")", "/s", p.RequestsPerS*mean, p.Requests.SentPerS, ""))
+			rateClause("R5 reads sent ("+p.Name+")", "/s", p.Requests.TargetPerS, p.Requests.SentPerS, ""))
 	}
 	return append(out, sc.unitStartClause(), sc.concurrentClause())
 }

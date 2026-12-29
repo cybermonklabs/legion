@@ -121,9 +121,9 @@ func runLoad(args []string) error {
 	fs := newCommandFlagSet("run", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
-	events := fs.Float64("events", -1, "events per second, the step's total over both populations (required; 0 starts no event generator)")
+	events := fs.Float64("events", -1, "events per second, the step's total over both populations (required, and must be 0 with -source replay; 0 starts no event generator)")
 	sessions := fs.Int("sessions", -1, "sessions (required, but refused with -source replay, where -replay-roster sets them)")
-	requests := fs.Float64("requests", -1, "requests per second, the step's total over both populations (required; 0 starts no request generator)")
+	requests := fs.Float64("requests", -1, "requests per second, the step's total over both populations (required, and must be 0 with -source replay; 0 starts no request generator)")
 	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window")
 	groupWarmup := fs.Duration("group-warmup", 0, "each group's warm-up, for a -route-mix whose rows run in groups (a row's group=<n>): the groups run one after another, each for its warm-up and then its judged minutes, group 1's warm-up the last of -warmup and the window running from group 1's judged start to the last group's judged end, so each group's judged minutes are -duration less the later groups' warm-ups, over the groups; a row of a group runs in its group's span alone, a row with no group throughout, and a request in a warm-up is sent and not recorded")
 	duration := fs.Duration("duration", 180*time.Second, "measured window; -source replay measures from -replay-from to -replay-to instead, but -restart-at must still be less than this")
@@ -173,7 +173,7 @@ func runLoad(args []string) error {
 	editorRate := fs.Float64("editor-rate", 2, "updates per second per editor")
 	editorDocs := fs.Int("editor-docs", 10, "documents the editors share: the first N seeded specs in key order, at most one for each editor")
 	copyMetaPath := fs.String("copy-meta", "", "JSON object file that describes the copy a foreign run measures, recorded verbatim in meta.json under copy")
-	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix) or "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go)")
+	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix) or "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go; requires -events 0 and -requests 0)")
 	rf := registerReplayFlags(fs)
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -1263,32 +1263,35 @@ func (st *step) requestGroup(at time.Time) (group int, judged bool) {
 	return 0, false
 }
 
-func (st *step) judgedShare(p *population) float64 {
-	if len(st.groups) == 0 {
-		return 1
+func (st *step) populationRequestTarget(p *population) float64 {
+	judged := st.groups
+	if len(judged) == 0 {
+		judged = []groupSpan{{From: st.winStart, To: st.winEnd}}
 	}
+	plan := st.requestPlan(p)
 	window := st.winEnd.Sub(st.winStart).Seconds()
-	if p.routes.groupCount() == 0 {
-		judged := 0.0
-		for _, s := range st.groups {
-			judged += s.To.Sub(s.From).Seconds()
+	target := 0.0
+	for _, s := range judged {
+		for i, seg := range plan {
+			from, to := seg.from, s.To
+			if from.Before(s.From) {
+				from = s.From
+			}
+			if i+1 < len(plan) && plan[i+1].from.Before(to) {
+				to = plan[i+1].from
+			}
+			if from.Before(to) {
+				target += seg.rate * (to.Sub(from).Seconds() / window)
+			}
 		}
-		return judged / window
 	}
-	judged := 0.0
-	for _, s := range st.groups {
-		judged += p.routes.running(s.Group) * s.To.Sub(s.From).Seconds()
-	}
-	return judged / (p.routes.total * window)
+	return target
 }
 
 func (st *step) requestTarget() float64 {
-	if len(st.groups) == 0 {
-		return st.cfg.requests * st.cfg.schedule.meanFactor()
-	}
 	target := 0.0
 	for _, p := range st.pops {
-		target += p.requests * st.judgedShare(p) * st.cfg.schedule.meanFactor()
+		target += st.populationRequestTarget(p)
 	}
 	return target
 }
@@ -1884,7 +1887,7 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, p.requests*st.judgedShare(p)*st.cfg.schedule.meanFactor(), durS),
+			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, st.populationRequestTarget(p), durS),
 		})
 	}
 	return out

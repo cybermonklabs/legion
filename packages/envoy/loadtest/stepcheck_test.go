@@ -270,6 +270,41 @@ func TestStepCheckRatesMatchSchedule(t *testing.T) {
 	}
 }
 
+func TestStepCheckHoldsEachPopulationToItsRecordedReadTarget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		share   float64
+		verdict string
+	}{
+		{"on-target", 1, "ok"},
+		{"ninety-percent", 0.9, "FAIL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStepFixture()
+			s := &f.sum
+			s.Config.Schedule = schedule{{Factor: 1, DurationS: 1440}, {Factor: 0.1, DurationS: 720}, {Factor: 1, DurationS: 1440}}
+			s.Config.RequestsPerS = 150
+			s.Requests.TargetPerS, s.Requests.SentPerS = 100, 100*tc.share
+			s.Events.OfferedPerS *= 0.82
+			for i, reads := range []struct{ rate, target float64 }{{100, 80}, {50, 20}} {
+				p := &s.Populations[i]
+				p.RequestsPerS = reads.rate
+				p.Requests.TargetPerS, p.Requests.SentPerS = reads.target, reads.target*tc.share
+				p.Events.OfferedPerS *= 0.82
+			}
+
+			out, _ := f.check(t, tc.name)
+			wantClause(t, out, "R5 reads sent", tc.verdict, "target 100.00/s")
+			wantClause(t, out, "R5 reads sent (baseline)", tc.verdict, "target 80.00/s")
+			wantClause(t, out, "R5 reads sent (loop)", tc.verdict, "target 20.00/s")
+			for _, name := range []string{"R5 writes offered", "R5 writes offered (baseline)", "R5 writes offered (loop)"} {
+				wantClause(t, out, name, "ok")
+			}
+		})
+	}
+}
+
 func TestStepCheckFlagsAHalfReadRate(t *testing.T) {
 	f := newStepFixture()
 	half := fixLoopRead / 2

@@ -310,12 +310,14 @@ restart-report.json. "The start" is the start of the listener that stayed up.
   backlog_published, backlog_publish_errors
                                      published and publish_errors of backlog.json
   backlog_envelopes_received_once, _received_more_than_once, _missing, _missing_ids
-                                     the envelopes of backlog.json's id range, by how many sessions
-                                     received them (missing: no session), and the first 20 missing ids;
-                                     a second copy of the same stream sequence to the same session is
-                                     skipped before this count and appears only in duplicate_counts
-  duplicate_counts, duplicates       the frames whose stream sequence their session already had: how
-                                     many, and the frames, cut to 500 but never by a shown_twice one
+                                     the event-id occurrences retained in backlog.json's id range
+                                     after deduplicating by (session, stream sequence): one, more
+                                     than one, none, and the first 20 missing ids; these are not
+                                     distinct-session counts for arbitrary input files
+  frames                             every input frame, including duplicate copies
+  duplicate_counts, duplicates       repeated (session, stream sequence) copies: their counts and
+                                     listed frames, capped at 500 except that all shown_twice copies
+                                     stay; copies are excluded from the backlog counts
 A session's backlog is each frame it received that was stored from the kill to the first answer, or
 stored before the kill and received after it (in flight at the kill). A duplicate is not counted in
 it. The verdict of a duplicate says what the plugin does with it:
