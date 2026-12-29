@@ -145,7 +145,7 @@ pub enum Question {
     /// record of each run that it watched, except where the client accepts the word of the plug-in.
     Arguments(()),
     /// `{"host": "cpus"}`: a fact of the machine that no path names. It has the same answer each time on one machine: `uname`
-    /// (the kernel), `cpus` (how many the process may use), `memory` (how much it is given), `identity` (its user, its groups
+    /// (the kernel), `cpus` (how many the process may use), `processors` (which the machine has), `memory` (how much it is given), `identity` (its user, its groups
     /// and its umask), `limits` (its 16 limits), `nice` (its priority, where it asked for its own), and `interfaces` (of the
     /// network). The engine answers it.
     Host(String),

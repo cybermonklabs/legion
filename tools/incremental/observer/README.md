@@ -63,12 +63,18 @@ None of it is about a language (`Settings`):
 - `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
   (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
   incomplete, and every record that has one names it. A path that changed during the run and is accepted by its name
-  (`moved: /proc/stat`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
+  (`moved: /var/run/state`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
   `file: <path>`, `link: <path>` and `dir: <path>` take that question out in the same way, also for all below the path. It
   is written as in the record.
   Each Go program reads `/proc/self/cgroup`, `/proc/self/mountinfo` and the group's `cpu.max` as it starts. They hold the
   numbers of the container, so without that no record of a Go program holds in another container. For `uname` and
   `hostname` the same is true of another machine. `plug-in` is for a program that only hands out the work (above).
+
+A file in which the kernel tells how the machine is at this moment has other numbers at each read, so it is no question.
+Where it also tells what the machine is, that is asked in its place: `/proc/meminfo` is `{"host":"memory"}`, how much the
+work is given and not how much is free, and `/proc/cpuinfo` and `/proc/stat` are `{"host":"processors"}`. Nothing is asked for
+`/proc/uptime`, `loadavg`, `vmstat`, `diskstats`, `interrupts` and their like, or for what a group uses now (`memory.current`,
+`cpu.stat`, `*.pressure`). They are as the time of day: work that rests on them can give another result each time.
 
 A file that a unit looked for, did not find and then made stays a question (`nothing` was there), unless the client calls it
 a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second

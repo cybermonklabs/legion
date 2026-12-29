@@ -427,19 +427,23 @@ fn what_is_shared_and_read_again_after_a_change_has_both_answers() {
 #[test]
 fn what_moved_and_is_accepted_by_its_name_is_no_question() {
     for (accepted, is_question, is_whole) in
-        [("moved: /proc/uptime", false, true), ("moved", true, true), ("host", true, false)]
+        [("moved: /proc/sys/kernel/random/uuid", false, true), ("moved", true, true), ("host", true, false)]
     {
         let (scratch, mut settings) = ready(&format!("accepted-{}", accepted.len()));
         settings.accepted = vec![accepted.to_owned()];
         let mut worker = start(&settings, &scratch.at);
-        for order in ["begin one", "read /proc/uptime", "wait", "end one"] {
+        for order in ["begin one", "read /proc/sys/kernel/random/uuid", "wait", "end one"] {
             worker.ask(order);
         }
         let one = worker.watched.seen("one", &[], &[]);
-        let ask = Ask::File("/proc/uptime".to_owned());
+        let ask = Ask::File("/proc/sys/kernel/random/uuid".to_owned());
         assert_eq!(asked(&one.asked, &ask).is_some(), is_question, "{accepted}: {:?}", one.asked);
         assert_eq!(one.gaps.is_empty(), is_whole, "{accepted}: {:?}", one.gaps);
-        assert_eq!(one.accepted.iter().any(|what| what.starts_with("moved: /proc/uptime")), is_whole, "{accepted}");
+        assert_eq!(
+            one.accepted.iter().any(|what| what.starts_with("moved: /proc/sys/kernel/random/uuid")),
+            is_whole,
+            "{accepted}"
+        );
         worker.end();
     }
 }

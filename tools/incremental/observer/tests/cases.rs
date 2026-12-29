@@ -430,8 +430,8 @@ fn cases() -> Vec<Case> {
             .during(once_ready(new())),
         odd(
             "what the kernel makes up changes during the run",
-            &["slow-read", "/proc/uptime"],
-            gap("moved: /proc/uptime"),
+            &["slow-read", "/proc/sys/kernel/random/uuid"],
+            gap("moved: /proc/sys/kernel/random/uuid"),
         ),
         odd("a TCP server outside", &["tcp", &tcp], gap(&format!("network: {tcp}"))),
         odd("a UDP server outside", &["udp", &udp], gap(&format!("network: {udp}"))),
@@ -626,6 +626,12 @@ fn cases() -> Vec<Case> {
     );
     // The Go runtime asks for each process that it starts, and for its own, by number.
     all.push(odd("its own process and its own child by number", &["pidfd-own"], Want::Same));
+    // Each of them asks at its start how much memory is free.
+    for (name, runtime) in [("node", "/usr/local/bin/node"), ("bun", "/usr/local/bin/bun")] {
+        if Path::new(runtime).exists() {
+            all.push(case(name, &[runtime, "-e", "1"], Want::Same));
+        }
+    }
     if Path::new("/usr/bin/strace").exists() {
         let line = ["/usr/bin/strace", "-f", "-o", "/dev/null", ODD, "read", "{d}/a"];
         let mut strace = case("a read under strace", &line, changed("file a")).setup(old()).change(new());
