@@ -229,3 +229,17 @@ def test_a_lock_on_what_the_stage_has_open_stays(root: pathlib.Path, stage: Fini
         assert not is_locked(root / "script"), (
             "the kernel keeps it now, and this test shows nothing"
         )
+
+
+@pytest.mark.parametrize("words", [("-m", "tool"), ("-V", "level.py"), ("-h", "level.py")])
+def test_a_word_that_python_does_not_run_is_no_file(words: tuple[str, ...], stage: Finish) -> None:
+    assert stage(runs(PYTHON, *words))["files"] == []
+
+
+@pytest.mark.parametrize("first", ["/usr/bin/env python3", "/usr/bin/env -S python3 -u", PYTHON])
+def test_a_script_is_read_as_one_of_the_program_in_its_first_line(
+    first: str, root: pathlib.Path, stage: Finish
+) -> None:
+    """A variable that is not set is known only from how the language asks for it."""
+    (root / "tool").write_text(f"#!{first}\nimport os\nos.environ.get('ABSENT')\n")
+    assert stage(runs("./tool"))["named"] == ["ABSENT"]

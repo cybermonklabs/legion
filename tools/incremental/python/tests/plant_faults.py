@@ -48,7 +48,7 @@ FAULTS = {
         "of_the_project",
     ),
     "the stage process leaves out nothing that Python announced": (
-        "    if (had & what) announced = had & ~what;\n    return dir == AT_FDCWD && (had & what);",
+        "    announced = had & ~what;\n    return !!(had & what);",
         "    return 0;",
         "what_python_announces",
     ),
@@ -205,8 +205,8 @@ FAULTS = {
         "says_how",
     ),
     "an open that failed to make a file is a write": (
-        "(unnamed || looks || KIND(flags) == 'w')) failed_at",
-        "(unnamed || looks)) failed_at",
+        "(unnamed || looks || KIND(flags) == 'w' || KIND(flags) == 'a'))",
+        "(unnamed || looks))",
         "failed_to_make",
     ),
     "an open that asks for a directory reads the file that is there": (
@@ -255,7 +255,7 @@ FAULTS = {
         "where_none_is_new",
     ),
     "the names from before what Python announces are noted too": (
-        "(in_stage && dir == AT_FDCWD && interpreters > 0 && from_interpreter(from))) return;",
+        "(in_stage && interpreters > 0 && from_interpreter(from))) return;",
         "(0 && from)) return;",
         "what_python_announces_are_not",
     ),
@@ -270,13 +270,13 @@ FAULTS = {
         "counts_beside_an_import or started_python",
     ),
     "a rename leaves its old name there": (
-        "note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);",
-        "(void)old, (void)flags;",
+        "note_at(swapped ? 'w' : 'g', 0, od, old, from);",
+        "(void)old;",
         "new_name_is_noted or syscall_with",
     ),
     "two names that were swapped take each other away": (
-        "note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);",
-        "(void)flags, note_at('g', 0, od, old, from);",
+        "note_at(swapped ? 'w' : 'g', 0, od, old, from);",
+        "note_at('g', 0, od, old, from);",
         "swapped",
     ),
     "a removal that Python announced is noted again": (
@@ -398,6 +398,101 @@ FAULTS = {
         "else if (listening() && file && strchr(file, '/')) say_whole('U'",
         "else if (0 && file && strchr(file, '/')) say_whole('U'",
         "cell_of_the_table and dlmopen",
+    ),
+    "a started Python's look for a module notes nothing": (
+        "if (!answer && S_ISDIR(mode)) asked_for_module(dir, path, from), errno = error;",
+        "(void)mode;",
+        "looks_for_a_module",
+    ),
+    "the module is not the one that find_spec looks for": (
+        'void *module = local_of(back, "fullname");',
+        'void *module = python.attribute(code, "co_name");',
+        "looks_for_a_module",
+    ),
+    "a path through a link of the process's own is noted as named": (
+        "long got = at ? led_to(link, to) : -1;",
+        "long got = -1;",
+        "through_a_link_of_the_process",
+    ),
+    "a link of the process's own that leads to no path is followed": (
+        "if (got <= 0 || into[0] != '/' || (got >= 10 && !memcmp(into + got - 10, \" (deleted)\", 10))) return -1;",
+        "if (got <= 0) return -1;",
+        "link_of_the_process_that_leads_to_no_path",
+    ),
+    "an open does not look whether its path is a symbolic link": (
+        "return opened_as(answer, answer, flags, dir, path, from);",
+        "return opened_as(answer, -1, flags, dir, path, from);",
+        "write_through_a_symbolic_link",
+    ),
+    "a write through a symbolic link is noted for the link": (
+        "note_at(KIND(flags), 0, size > 0 ? AT_FDCWD : dir, size > 0 ? room : path, from);",
+        "note_at(KIND(flags), 0, dir, path, from);",
+        "write_through_a_symbolic_link",
+    ),
+    "fopen tells no descriptor of its own": (
+        "answer ? fileno(answer) : -1",
+        "answer ? 0 : -1",
+        "write_through_a_symbolic_link and fopen",
+    ),
+    "a hard link reads nothing of its old name": (
+        "if (answer == 0) note_at('r', 0, od, old, from), note_at('w', 0, nd, new, from);",
+        "if (answer == 0) note_at('w', 0, nd, new, from);",
+        "hard_link_reads",
+    ),
+    "a rename reads nothing of its old name": (
+        "        note_at('r', 0, od, old, from);\n        if (swapped)",
+        "        if (swapped)",
+        "rename_reads_the_old_name",
+    ),
+    "a cut that keeps some of the file is noted as a cut to nothing": (
+        "note_at(length ? 'b' : 'w', CUTS, AT_FDCWD, path, from);",
+        "note_at('w', CUTS, AT_FDCWD, path, from);",
+        "truncate-keep or cut_that_python_announces",
+    ),
+    "os.truncate is not announced": (
+        'else if (!strcmp(rest, "truncate")) now = CUTS;',
+        "else if (0) now = CUTS;",
+        "cut_that_python_announces",
+    ),
+    "syscall() with the number of truncate notes nothing": (
+        "case SYS_truncate: cut(answer, first, (long long)a[1], from); break;",
+        "case SYS_truncate: break;",
+        "syscall-truncate",
+    ),
+    "a look of a row notes nothing where it worked": (
+        "    case LOOK:\n        if (answer >= 0)",
+        "    case LOOK:\n        if (0)",
+        "cell_of_the_table and chmod",
+    ),
+    "syscall() finds no row by its number": (
+        "if (numbered[i].number == number) return &numbered[i];",
+        "if (0) return &numbered[i];",
+        "cell_of_the_table and syscall-chmod",
+    ),
+    "a temporary file that was made notes nothing": (
+        "if (as == TEMP ? answer >= 0 : answer != 0) note_at(",
+        "if (0) note_at(",
+        "cell_of_the_table and (mkstemp or mkdtemp)",
+    ),
+    "the name that mktemp gave is not noted": (
+        "case NAME: if (answer && path && *path) failed_at(ENOENT, 0, 0, dir, path, from); break;",
+        "case NAME: break;",
+        "cell_of_the_table and mktemp",
+    ),
+    "a program that uses io_uring is not named": (
+        "case RING: if (answer >= 0) name_ring(); break;",
+        "case RING: break;",
+        "cell_of_the_table and io_uring",
+    ),
+    "__secure_getenv of an old program notes no variable": (
+        "REAL_OF(__secure_getenv, \"GLIBC_2.2.5\", NULL);\n    note_at('v', 0, AT_FDCWD, n, FROM);",
+        'REAL_OF(__secure_getenv, "GLIBC_2.2.5", NULL);',
+        "cell_of_the_table and __secure_getenv",
+    ),
+    "an append is a read": (
+        "     : ((flags) & O_ACCMODE) == O_WRONLY ? 'a' \\",
+        "     : ((flags) & O_ACCMODE) == O_WRONLY ? 'b' \\",
+        "write_at_the_end or open_says_how or (cell_of_the_table and (open-append or fopen-a))",
     ),
 }
 
