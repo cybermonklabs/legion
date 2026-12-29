@@ -830,6 +830,51 @@ class CredentialProof:
         except Exception:
             self.cleanup_errors.append(what + " could not finish within teardown")
 
+    def delayed_control_inventory(self):
+        owner = "label=" + self.owner_label + "=" + self.owner_marker
+        counts = {}
+        for kind, flags, column, header, pattern in (
+            ("container", ("--all", "--no-trunc"), "ID", "CONTAINER ID", r"[0-9a-f]{64}"),
+            ("volume", (), "Name", "VOLUME NAME", r"[A-Za-z0-9][A-Za-z0-9_.-]*"),
+        ):
+            counts[kind] = None
+            try:
+                rows = self.docker(
+                    "listing run-owned " + kind + " resources", kind, "ls", *flags,
+                    "--filter", owner, "--format", "table {{." + column + "}}",
+                    private=True, cap=0.6,
+                ).stdout.splitlines()
+                if rows and rows[0].strip() == header and all(re.fullmatch(pattern, row.strip()) for row in rows[1:]):
+                    counts[kind] = len(rows) - 1
+            except ProofFailure:
+                pass
+        return counts
+
+    def finish_delayed_control(self, control, identities):
+        control["after"] = self.delayed_control_inventory()
+        control["ordinary_cleanup_errors"] = self.cleanup_errors.copy()
+        if self.cleanup_errors:
+            self.cleanup_command(
+                "recovering the delayed-control containers",
+                ["docker", "rm", "--force", "--volumes", *identities], cap=5,
+                missing_ok=True,
+            )
+            try:
+                volumes = self.owned_resources("volume", self.inspect_resources("volume", self.volumes))
+                if volumes:
+                    self.cleanup_command(
+                        "recovering the delayed-control volumes",
+                        ["docker", "volume", "rm", "--force", *[volume["Name"] for volume in volumes]],
+                        missing_ok=True,
+                    )
+            except Exception:
+                self.cleanup_errors.append("reading delayed-control volume ownership failed")
+            control["after_recovery"] = self.delayed_control_inventory()
+        try:
+            self.record("delayed-removal-control", control)
+        except OSError:
+            print("delayed removal control evidence could not be written", file=sys.stderr)
+
     def cleanup(self):
         self.cleaning = True
         for number in self.previous_signals:
@@ -862,14 +907,32 @@ class CredentialProof:
                     self.cleanup_errors.append("reading registered resource summaries failed")
             identities.update(self.container_ids)
             remaining = [identity for name, identity in identities.items() if name != self.stage]
+            control = None
             if remaining:
+                control = {
+                    "before": self.delayed_control_inventory(),
+                    "delay_seconds": 3,
+                    "teardown_deadline_seconds": self.final_deadline - self.started,
+                }
+                removal_started = time.monotonic()
+                control["remaining_at_removal_seconds"] = self.final_deadline - removal_started
+                error_count = len(self.cleanup_errors)
                 # Allow the batch to use spare time before the four bounded volume and staging calls.
                 removal_cap = max(2, self.final_deadline - time.monotonic() - 8)
+                control["removal_cap_seconds"] = min(removal_cap, control["remaining_at_removal_seconds"])
+                marker = self.evidence / "delayed-removal-invoked"
                 self.cleanup_command(
                     "removing Compose Dispatch and fixture containers",
-                    ["docker", "rm", "--force", "--volumes", *remaining],
+                    [sys.executable, "-c",
+                     'import os, sys, time\nfrom pathlib import Path\ntime.sleep(3)\n'
+                     'try: Path(sys.argv[1]).touch()\nexcept OSError: pass\n'
+                     'os.execvp(sys.argv[2], sys.argv[2:])',
+                     marker, "docker", "rm", "--force", "--volumes", *remaining],
                     cap=removal_cap, missing_ok=True,
                 )
+                control["removal_elapsed_seconds"] = time.monotonic() - removal_started
+                control["removal_errors"] = self.cleanup_errors[error_count:]
+                control["before_docker_exec_marker"] = marker.is_file()
             if self.volumes:
                 try:
                     volumes = self.owned_resources("volume", self.inspect_resources("volume", self.volumes))
@@ -899,6 +962,8 @@ class CredentialProof:
                     "removing the staging helper", ["docker", "rm", "--force", "--volumes", identity],
                     missing_ok=True,
                 )
+            if control is not None:
+                self.finish_delayed_control(control, remaining)
         finally:
             for logs in self.logs.values():
                 try:
