@@ -1,0 +1,76 @@
+legion-remote-test: no .github/ci-images.yaml at 302d4701f427bc72df9578e13c391c0aea567306: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 302d4701f427bc72df9578e13c391c0aea567306, each held to its sha256
+legion-remote-test: job builds/legion-rt-4gwt6: bazel at 302d4701f427 on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T050944Z-302d4701f427-376c
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/302d4701/logs/v3.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-4gwt6-w6zfh on node gk3-dispatch-nap-6g5strjd-ae040b90-pvcs runs the test
+legion-remote-test: could not read the Job's end on the manager theorem-multikueue (Unable to connect to the server: net/http: TLS handshake timeout); trying again
+legion-remote-test: job ended: FailureTarget:PodFailurePolicy Failed:PodFailurePolicy 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/302d4701/logs/v3.log ----
+# Configuration: 3d5f76ec0909512d390061d4f5be99a8e9df4ff9cf52a711942de37fcfff2561
+# Execution platform: @@platforms//host:host
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+nogo: nogo: error running analyzers: 28 analyzers skipped due to type-checking error: packages/daemon/internal/daemon/podupdate_test.go:975:13: r.wantGoneRoundLog undefined (type *podUpdateRig has no field or method wantGoneRoundLog)
+ERROR: /work/src/packages/daemon/internal/daemon/BUILD.bazel:181:8: Running nogo on //packages/daemon/internal/daemon:daemon_test_vet failed: (Exit 1): builder failed: error executing RunNogo command (from target //packages/daemon/internal/daemon:daemon_test_vet) 
+  (cd /mnt/legion-bazel-sandbox/bazel-sandbox.e4b238e63f5095f7318fbf639c8727ded4d5698d281174e6dd0fdc973101f5aa/processwrapper-sandbox/10394/execroot/_main && \
+  exec env - \
+    CGO_ENABLED=1 \
+    GOARCH=amd64 \
+    GODEBUG='winsymlink=0' \
+    GOEXPERIMENT='' \
+    GOOS=linux \
+    GOPATH='' \
+    GOROOT_FINAL=GOROOT \
+    GOTOOLCHAIN=local \
+    PATH=external/hermetic_cc_toolchain++toolchains+zig_config/tools/x86_64-linux-gnu.2.28:external/hermetic_cc_toolchain++toolchains+zig_config/tools:/bin:/usr/bin \
+  bazel-out/k8-opt-exec-ST-61eeb9f5a3a7/bin/external/rules_go++go_sdk+main___download_0_linux_amd64/builder_reset/builder nogo '-param=bazel-out/k8-fastbuild-ST-3668ab9c008b/bin/packages/daemon/internal/daemon/daemon_test_vet.internal_nogo-0.params' '-param=bazel-out/k8-fastbuild-ST-3668ab9c008b/bin/packages/daemon/internal/daemon/daemon_test_vet.internal_nogo-1.params')
+# Configuration: 5e13dbcbfad83e206836215c01c30afbbe2ce7374902b6dfc3296fb60509915c
+# Execution platform: @@platforms//host:host
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+nogo: nogo: error running analyzers: 28 analyzers skipped due to type-checking error: packages/daemon/internal/daemon/podupdate_test.go:975:13: r.wantGoneRoundLog undefined (type *podUpdateRig has no field or method wantGoneRoundLog)
+[10,526 / 10,528] 15 / 17 tests, 2 failed; Testing //packages/envoy:go_vet_darwin_tag_sets; 6s processwrapper-sandbox ... (2 actions running)
+[10,526 / 10,528] 15 / 17 tests, 2 failed; Testing //packages/envoy:go_vet_darwin_tag_sets; 8s processwrapper-sandbox ... (2 actions running)
+[10,527 / 10,528] 16 / 17 tests, 2 failed; Testing //packages/envoy:go_vet_darwin_tag_sets; 9s processwrapper-sandbox
+INFO: Build succeeded for only 15 of 17 top-level targets
+INFO: Found 17 test targets...
+INFO: Elapsed time: 11.941s, Critical Path: 10.37s
+INFO: 19 processes: 10467 action cache hit, 30 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully
+FAILED: 
+//packages/daemon:go_vet_darwin                                 FAILED TO BUILD
+//packages/daemon:go_vet_e2e                                    FAILED TO BUILD
+//:gazelle_test                                                          PASSED in 2.1s
+//bazel/go:vet_suite_test                                                PASSED in 0.2s
+//bazel/go:vet_tag_matrix_test                                           PASSED in 3.4s
+//packages/daemon:go_vet_darwin_tag_sets                                 PASSED in 5.4s
+//packages/envoy:code_rules_vet_tag_sets                                 PASSED in 7.7s
+//packages/envoy:go_vet_cipher_no_github                                 PASSED in 0.1s
+//packages/envoy:go_vet_cipher_no_google                                 PASSED in 0.2s
+//packages/envoy:go_vet_cipher_no_kubernetes                             PASSED in 0.2s
+//packages/envoy:go_vet_darwin_tag_sets                                  PASSED in 9.6s
+//packages/envoy:go_vet_moto_cipher                                      PASSED in 0.1s
+//packages/envoy/infra:go_vet_darwin                                     PASSED in 0.1s
+//packages/envoy/infra:go_vet_darwin_tag_sets                            PASSED in 0.7s
+//packages/envoy/infra:go_vet_live                                       PASSED in 0.1s
+//packages/envoy/internal/dispatch/graphcensus:envoy_gofmt_test          PASSED in 0.5s
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shards_test PASSED in 0.4s
+
+Executed 15 out of 17 tests: 15 tests pass and 2 fail to build.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 05:18:43Z +417s the test command exited 1
+legion-remote-test: 05:18:43Z +417s --bazel: the leg of ["//:gazelle_test","//bazel/go:vet_suite_test","//bazel/go:vet_tag_matrix_test","//packages/daemon:go_vet_darwin","//packages/daemon:go_vet_darwin_tag_sets","//packages/daemon:go_vet_e2e","//packages/envoy/infra:go_vet_darwin","//packages/envoy/infra:go_vet_darwin_tag_sets","//packages/envoy/infra:go_vet_live","//packages/envoy/internal/dispatch/graphcensus:envoy_gofmt_test","//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shards_test","//packages/envoy:code_rules_vet_tag_sets","//packages/envoy:go_vet_cipher_no_github","//packages/envoy:go_vet_cipher_no_google","//packages/envoy:go_vet_cipher_no_kubernetes","//packages/envoy:go_vet_darwin_tag_sets","//packages/envoy:go_vet_moto_cipher"] could not be made (the build event file holds no result of //packages/daemon:go_vet_darwin): the leg is not stored
+legion-remote-test: usage: 373 s, mean 3.41 cores, busiest minute 6.14 cores, memory peak 10.51 GiB (the test container cgroup), anon 4.76 GiB, file 13.52 GiB at the memory peak, test disk peak 0.49 GiB of its 12Gi claim, sandboxes peak 0.27 GiB of their 8Gi of memory
+legion-remote-test: 05:18:45Z +419s disk: /work/src 2.5G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 9.7G, 
+legion-remote-test: 05:18:45Z +419s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 05:18:52Z +426s Bazel downloads: stored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-134c984ef1254864.tar.gz (174939625 bytes)
+legion-remote-test: 05:18:52Z +426s pod legion-rt-4gwt6-w6zfh ends with LEGION_REMOTE_TEST_EXIT=1
+LEGION_REMOTE_TEST_EXIT=1
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/302d4701/logs/v3.log (copied from gs://theorem-build-io/out/legion/20261229T050944Z-302d4701f427-376c/pod.log)
+legion-remote-test: exit 1: the test command's own exit code, from the status of pod legion-rt-4gwt6-w6zfh, which the Job's Failed condition names
+legion-remote-test: --bazel: the pod's log names no store of gs://theorem-build-io/out/legion/20261229T050944Z-302d4701f427-376c/artifacts.tar.gz (--bazel: the leg of ["//:gazelle_test","//bazel/go:vet_suite_test","//bazel/go:vet_tag_matrix_test","//packages/daemon:go_vet_darwin","//packages/daemon:go_vet_darwin_tag_sets","//packages/daemon:go_vet_e2e","//packages/envoy/infra:go_vet_darwin","//packages/envoy/infra:go_vet_darwin_tag_sets","//packages/envoy/infra:go_vet_live","//packages/envoy/internal/dispatch/graphcensus:envoy_gofmt_test","//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shards_test","//packages/envoy:code_rules_vet_tag_sets","//packages/envoy:go_vet_cipher_no_github","//packages/envoy:go_vet_cipher_no_google","//packages/envoy:go_vet_cipher_no_kubernetes","//packages/envoy:go_vet_darwin_tag_sets","//packages/envoy:go_vet_moto_cipher"] could not be made (the build event file holds no result of //packages/daemon:go_vet_darwin): the leg is not stored), so no run record binds this run
+legion-remote-test: could not delete job builds/legion-rt-4gwt6: delete it with bash -c $'sign_in_roots () \n{ \n    local auth_root saved;\n    IFS= read -r -d \'\' auth_root < <(realpath -ez -- /dev/shm) || return 1;\n    for saved in "$@";\n    do\n        [[ -n $saved ]] || continue;\n        IFS= read -r -d \'\' saved < <(realpath -mz -- "$saved") || return 1;\n        saved=${saved%/};\n        case "$auth_root/" in \n            "$saved/"*)\n                printf \'legion-remote-test: private sign-in root %s lies in saved folder %s; choose another TMPDIR, work tree or output directory\\n\' "$auth_root" "${saved:-/}" 1>&2;\n                return 1\n            ;;\n        esac;\n    done\n}\nsign_in_outputs () \n{ \n    local saved dir private="";\n    if [[ -n ${sign_in:-} ]]; then\n        IFS= read -r -d \'\' private < <(realpath -mz -- "$sign_in") || return 1;\n    fi;\n    for saved in "$@";\n    do\n        IFS= read -r -d \'\' saved < <(realpath -mz -- "$saved") || return 1;\n        if [[ -n $private ]]; then\n            case "$saved/" in \n                "$private/"*)\n                    printf \'legion-remote-test: saved output accesses private sign-in state: %s\\n\' "$saved" 1>&2;\n                    return 1\n                ;;\n            esac;\n        fi;\n        dir=${saved%/*};\n        sign_in_roots "${dir:-/}" || return 1;\n    done\n}\nsign_in_folders () \n{ \n    local physical tree output=${1-};\n    local -a folders=("${TMPDIR:-/tmp}") leaves=("${@:2}");\n    physical=$PWD;\n    IFS= read -r -d \'\' physical < <(realpath -ez -- "$physical") || return 1;\n    [[ $physical == / ]] || folders+=("$physical");\n    [[ -z $output ]] || leaves+=("$output");\n    tree=$physical;\n    while [[ $tree != / && ! -e $tree/.git ]]; do\n        tree=${tree%/*};\n        [[ -n $tree ]] || tree=/;\n    done;\n    [[ ! -e $tree/.git ]] || folders+=("$tree");\n    sign_in_roots "${folders[@]}" && sign_in_outputs "${leaves[@]}"\n}\nsign_in_remove () \n{ \n    ( trap \'\' HUP INT TERM;\n    local original=$1 retired;\n    retired=$(mktemp -d "$original.retired.XXXXXX") || { \n        printf \'legion-remote-test: cannot reserve a retirement name; private sign-in directory remains at %s\\n\' "$original" 1>&2;\n        return 1\n    };\n    if ! mv -T -- "$original" "$retired/private"; then\n        [[ ! -e $original && ! -L $original ]] || printf \'legion-remote-test: private sign-in directory remains at %s\\n\' "$original" 1>&2;\n        [[ ! -e $retired && ! -L $retired ]] || printf \'legion-remote-test: retirement directory remains at %s\\n\' "$retired" 1>&2;\n        return 1;\n    fi;\n    if ! rm -rf -- "$retired"; then\n        [[ ! -e $retired/private && ! -L $retired/private ]] || printf \'legion-remote-test: retired private sign-in directory remains at %s\\n\' "$retired/private" 1>&2;\n        [[ ! -e $retired && ! -L $retired ]] || printf \'legion-remote-test: retirement directory remains at %s\\n\' "$retired" 1>&2;\n        return 1;\n    fi;\n    if [[ -e $retired || -L $retired ]]; then\n        printf \'legion-remote-test: retirement directory remains at %s\\n\' "$retired" 1>&2;\n        return 1;\n    fi )\n}\nsign_in=; sign_in_folders /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/302d4701/logs/v3.log || exit 1; d=$(mktemp -d /dev/shm/legion-remote-test-signin.XXXXXX) || exit; trap \'exit 129\' HUP; trap \'exit 130\' INT; trap \'exit 143\' TERM; trap \'rc=$?; trap "" HUP INT TERM; sign_in_remove "$d" || { ((rc != 0)) || rc=1; }; exit "$rc"\' EXIT; KUBECONFIG="$d/multikueue-kubeconfig" gcloud container clusters get-credentials theorem-multikueue --region us-central1 --project theorem-agent-infra --dns-endpoint && KUBECONFIG="$d/multikueue-kubeconfig" kubectl --context gke_theorem-agent-infra_us-central1_theorem-multikueue -n builds "$@"' kubectl delete job legion-rt-4gwt6
+exit 70 at 05:24:18

@@ -1,0 +1,78 @@
+legion-remote-test: no .github/ci-images.yaml at 541e17046c8f5dae107cbbe1f27dfabc4a6cbc43: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 541e17046c8f5dae107cbbe1f27dfabc4a6cbc43, each held to its sha256
+legion-remote-test: the dry run of the Job on the manager theorem-multikueue gave no answer in 60 s (timeout); trying it once more
+legion-remote-test: job builds/legion-rt-kpkts: bazel at 541e17046c8f on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T052449Z-541e17046c8f-8b24
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/541e1704/logs/m1.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-kpkts-wxshv on node gk3-dispatch-nap-ct8l68ka-cd8d471e-d7st runs the test
+legion-remote-test: waiting: pod legion-rt-kpkts-wxshv on dispatch Running terminated Error
+legion-remote-test: job ended: FailureTarget:PodFailurePolicy Failed:PodFailurePolicy 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/541e1704/logs/m1.log ----
+ github.com/dgryski/go-farm v0.0.0-20200201041132-a6ae2369ad13/go.mod h1:SqUrOPUnsFjfmXRMNPybcSiG0BgUW2AuFH8PAnS2iTw=
++github.com/dgryski/go-rendezvous v0.0.0-20200823014737-9f7001d12a5f h1:lO4WD4F/rVNCu3HqELle0jiPLLBs70cWOduZpkS1E78=
++github.com/dgryski/go-rendezvous v0.0.0-20200823014737-9f7001d12a5f/go.mod h1:cuUVRXasLTGF7a8hSLbxyZXjz+1KgoB3wDUb6vlszIc=
+ github.com/distribution/reference v0.6.0 h1:0IXCQ5g4/QMHHkarYzh5l+u8T3t73zM5QvfrDyIgxBk=
+ github.com/distribution/reference v0.6.0/go.mod h1:BbU0aIcezP1/5jX/8MP0YiH4SdvB5Y4f/wlDRiLyi3E=
+ github.com/djherbis/times v1.5.0 h1:79myA211VwPhFTqUk8xehWrsEO+zcIZj0zT8mXPVARU=
+@@ -509,6 +513,8 @@
+ github.com/pulumi/pulumi/pkg/v3 v3.265.0/go.mod h1:8fy15Mix7X+To9HGCs/PbM5ao92y59+Yra9m5ne0SsY=
+ github.com/pulumi/pulumi/sdk/v3 v3.268.0 h1:j9XuukM7q4Y3cqAxVXr9LCx82Nn7OxqsNrB8y7Y+jUg=
+ github.com/pulumi/pulumi/sdk/v3 v3.268.0/go.mod h1:dRCRPrTZKXAp5XwcX+rKzrSBvDqmoCcrPVB1zwzIpao=
++github.com/redis/go-redis/v9 v9.18.0 h1:pMkxYPkEbMPwRdenAzUNyFNrDgHx9U+DrBabWNfSRQs=
++github.com/redis/go-redis/v9 v9.18.0/go.mod h1:k3ufPphLU5YXwNTUcCRXGxUoF1fqxnhFQmscfkCoDA0=
+ github.com/rivo/uniseg v0.4.7 h1:WUdvkW8uEhrYfLC4ZzdpI2ztxP1I582+49Oc5Mq64VQ=
+ github.com/rivo/uniseg v0.4.7/go.mod h1:FN3SvrM+Zdj16jyLfmOkMNblXMcoc8DfTHruCPUcx88=
+ github.com/rogpeppe/go-internal v1.16.0 h1:O9DK+vNMDVGLr2BeZqmpLeMjiMNkuXfcqntWbZV6S5g=
+@@ -553,6 +559,12 @@
+ github.com/stretchr/testify v1.7.0/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
+ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
+ github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
++github.com/swaggest/jsonschema-go v0.3.78 h1:5+YFQrLxOR8z6CHvgtZc42WRy/Q9zRQQ4HoAxlinlHw=
++github.com/swaggest/jsonschema-go v0.3.78/go.mod h1:4nniXBuE+FIGkOGuidjOINMH7OEqZK3HCSbfDuLRI0g=
++github.com/swaggest/openapi-go v0.2.61 h1:psc+LE7pWhEjmJpmkti9tUmBPkkobdUNflBf5Ps6JSc=
++github.com/swaggest/openapi-go v0.2.61/go.mod h1:786CwSwleh1IorB0nfwYGESWf83JgQh6fBc1PeJe4Iw=
++github.com/swaggest/refl v1.4.0 h1:CftOSdTqRqs100xpFOT/Rifss5xBV/CT0S/FN60Xe9k=
++github.com/swaggest/refl v1.4.0/go.mod h1:4uUVFVfPJ0NSX9FPwMPspeHos9wPFlCMGoPRllUbpvA=
+ github.com/tailscale/hujson v0.0.0-20221223112325-20486734a56a h1:SJy1Pu0eH1C29XwJucQo73FrleVK6t4kYz4NVhp34Yw=
+ github.com/tailscale/hujson v0.0.0-20221223112325-20486734a56a/go.mod h1:DFSS3NAGHthKo1gTlmEcSBiZrRJXi28rLNd/1udP1c8=
+ github.com/testcontainers/testcontainers-go v0.41.0 h1:mfpsD0D36YgkxGj2LrIyxuwQ9i2wCKAD+ESsYM1wais=
+@@ -593,6 +605,8 @@
+ github.com/yuin/goldmark v1.2.1/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=
+ github.com/yuin/goldmark v1.8.6 h1:d0VcaP1sx9GkFVkoW+KtggpGi2KZ965i14b0+bDQST4=
+ github.com/yuin/goldmark v1.8.6/go.mod h1:ip/1k0VRfGynBgxOz0yCqHrbZXhcjxyuS66Brc7iBKg=
++github.com/yuin/gopher-lua v1.1.1 h1:kYKnWBjvbNP4XLT3+bPEwAXJx262OhaHDWDVOPjL46M=
++github.com/yuin/gopher-lua v1.1.1/go.mod h1:GBR0iDaNXjAgGg9zfCvksxSRnQx76gclCIb7kdAd1Pw=
+ github.com/yusufpapurcu/wmi v1.2.4 h1:zFUKzehAFReQwLys1b/iSMl+JQGSCSjtVqQn9bBrPo0=
+ github.com/yusufpapurcu/wmi v1.2.4/go.mod h1:SBZ9tNy3G9/m5Oi98Zks0QjeHVDvuK0qfxQmPyzfmi0=
+ github.com/zalando/go-keyring v0.2.8 h1:6sD/Ucpl7jNq10rM2pgqTs0sZ9V3qMrqfIIy5YPccHs=
+
+./packages/envoy/infra: GOWORK=off go mod tidy -diff failed; see Go output above
+================================================================================
+INFO: Found 2 test targets...
+INFO: Elapsed time: 33.226s, Critical Path: 32.16s
+INFO: 3 processes: 13 action cache hit, 4 processwrapper-sandbox.
+INFO: Build completed, 2 tests FAILED, 3 total actions
+INFO: 
+//bazel/go:check_go_work_sum                                             FAILED in 30.5s
+  /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/bazel/go/check_go_work_sum/test.log
+//packages/contracts:check_go                                            FAILED in 1.3s
+  /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/contracts/check_go/test.log
+
+Executed 2 out of 2 tests: 2 fail locally.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 05:34:25Z +305s the test command exited 3
+legion-remote-test: 05:34:27Z +307s --bazel: stored gs://theorem-build-io/out/legion/20261229T052449Z-541e17046c8f-8b24/artifacts.tar.gz, 18935 bytes, sha256 a71570fbbe6cb10ee80a6f47378bd8c69ba50efb4ebefc749f4c6ecebc1c04f5
+legion-remote-test: usage: 249 s, mean 1.42 cores, busiest minute 2.09 cores, memory peak 8.88 GiB (the test container cgroup), anon 2.51 GiB, file 14.21 GiB at the memory peak, test disk peak 3.67 GiB of its 12Gi claim, sandboxes peak 0.11 GiB of their 8Gi of memory
+legion-remote-test: 05:34:30Z +310s disk: /work/src 2.4G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 7.5G, 
+legion-remote-test: 05:34:31Z +311s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 05:34:46Z +326s Bazel downloads: another upload changed generation 0
+legion-remote-test: 05:34:46Z +326s pod legion-rt-kpkts-wxshv ends with LEGION_REMOTE_TEST_EXIT=3
+LEGION_REMOTE_TEST_EXIT=3
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/541e1704/logs/m1.log (copied from gs://theorem-build-io/out/legion/20261229T052449Z-541e17046c8f-8b24/pod.log)
+legion-remote-test: exit 3: the test command's own exit code, from the status of pod legion-rt-kpkts-wxshv, which the Job's Failed condition names
+legion-remote-test: run record {"runner":{"script_sha256":"10fee0f64cda69b89984f00a02f1f3b2ff66467882d08dd6b0f327713d105688","agent_infra_commit":"unknown"},"test_run":{"commit":"541e17046c8f5dae107cbbe1f27dfabc4a6cbc43","base_sha":"778a55f7524c0bae9b25a2ae50c98260bdcf159b","base_rule":"first-parent","labels":["//packages/contracts:check_go","//bazel/go:check_go_work_sum"],"flags":["--config=ci","--nocache_test_results","--build_metadata=COMMIT_SHA=541e17046c8f5dae107cbbe1f27dfabc4a6cbc43","--build_event_json_file=/work/out/ordinary/bep.json","--nobuild_event_json_file_path_conversion"],"exit":3,"evidence":{"object":"gs://theorem-build-io/out/legion/20261229T052449Z-541e17046c8f-8b24/artifacts.tar.gz","sha256":"a71570fbbe6cb10ee80a6f47378bd8c69ba50efb4ebefc749f4c6ecebc1c04f5"},"job":{"name":"legion-rt-kpkts","namespace":"builds"}}}
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20261229T052449Z-541e17046c8f-8b24/run-record.json generation 1798522525700324 size 813 sha256 2e9757a474bb6ed495ef87c98637c3e9fc3a7998f1f78610f8fad9decd9c1408
+legion-remote-test: deleted job builds/legion-rt-kpkts on the manager theorem-multikueue
+exit 3 at 05:35:27

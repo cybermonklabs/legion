@@ -1,0 +1,4 @@
+For the head 302d4701f427bc72df9578e13c391c0aea567306 of cybermonklabs/legion#15475 (tree 40dcb642), against Verification v52 and spec v39, 2026-12-29. It is 80c201f9 merged with main 542802a6, with one list of dependencies in internal/dispatch/graphcensus/BUILD.bazel joined by hand (read with git show --remerge-diff). main changed the bus's kept_expiry.go and kv_copied.go and the listener (api.go, brokerauth.go, role_keep.go and others), so everything here ran again at this head and nothing is carried.
+
+AT THIS HEAD: bazel test --config=ci of //packages/envoy/internal/orbitimports:orbitimports_test in a full checkout, unedited: PASSED (TestOnlyTheBusImportsOrbit, uncached).
+gs://theorem-build-io/out/legion/20261229T051255Z-302d4701f427-6a13/artifacts.tar.gz, sha256 8f6cd7e61c1f2d2c6efd12e15527323b243c9510215270e8b9a2461c9a7e5459.

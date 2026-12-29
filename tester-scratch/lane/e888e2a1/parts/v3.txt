@@ -1,0 +1,12 @@
+//bazel/go:vet_suite_test
+//bazel/go:vet_tag_matrix_test
+//packages/envoy:code_rules_vet_tag_sets
+//packages/envoy:go_vet_cipher_no_github
+//packages/envoy:go_vet_cipher_no_google
+//packages/envoy:go_vet_cipher_no_kubernetes
+//packages/envoy:go_vet_darwin_tag_sets
+//packages/envoy:go_vet_moto_cipher
+//:gazelle_test
+//packages/envoy/internal/orbitimports:orbitimports_test
+//packages/envoy/internal/textcheck:textcheck_block_texts_test
+//:check_private_names_dispatch_server

@@ -1,0 +1,76 @@
+legion-remote-test: no .github/ci-images.yaml at 541e17046c8f5dae107cbbe1f27dfabc4a6cbc43: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 541e17046c8f5dae107cbbe1f27dfabc4a6cbc43, each held to its sha256
+legion-remote-test: the dry run of the Job on the manager theorem-multikueue gave no answer in 60 s (timeout); trying it once more
+legion-remote-test: job builds/legion-rt-h9qgb: bazel at 541e17046c8f on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T052449Z-541e17046c8f-9c8b
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/541e1704/logs/m2.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-h9qgb-hkvk4 on node gk3-dispatch-nap-ajwyx7xq-096c498d-jvrp runs the test
+legion-remote-test: job ended: FailureTarget:PodFailurePolicy Failed:PodFailurePolicy 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/541e1704/logs/m2.log ----
+    GOTOOLCHAIN=local \
+    PATH=external/hermetic_cc_toolchain++toolchains+zig_config/tools/x86_64-linux-gnu.2.28:external/hermetic_cc_toolchain++toolchains+zig_config/tools:/bin:/usr/bin \
+  bazel-out/k8-opt-exec-ST-61eeb9f5a3a7/bin/external/rules_go++go_sdk+main___download_0_linux_amd64/builder_reset/builder nogo '-param=bazel-out/k8-fastbuild-ST-3668ab9c008b/bin/packages/daemon/internal/daemon/daemon_test_vet.internal_nogo-0.params' '-param=bazel-out/k8-fastbuild-ST-3668ab9c008b/bin/packages/daemon/internal/daemon/daemon_test_vet.internal_nogo-1.params')
+# Configuration: 5e13dbcbfad83e206836215c01c30afbbe2ce7374902b6dfc3296fb60509915c
+# Execution platform: @@platforms//host:host
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+nogo: nogo: error running analyzers: 28 analyzers skipped due to type-checking error: packages/daemon/internal/daemon/podupdate_test.go:975:13: r.wantGoneRoundLog undefined (type *podUpdateRig has no field or method wantGoneRoundLog)
+[5,546 / 5,552] 1 / 2 tests, 1 failed; Running nogo on //packages/daemon/internal/daemon:daemon_test_vet; 4s remote-cache, processwrapper-sandbox ... (2 actions running)
+ERROR: /work/src/packages/daemon/internal/daemon/BUILD.bazel:181:8: Running nogo on //packages/daemon/internal/daemon:daemon_test_vet failed: (Exit 1): builder failed: error executing RunNogo command (from target //packages/daemon/internal/daemon:daemon_test_vet) 
+  (cd /mnt/legion-bazel-sandbox/bazel-sandbox.e4b238e63f5095f7318fbf639c8727ded4d5698d281174e6dd0fdc973101f5aa/processwrapper-sandbox/5520/execroot/_main && \
+  exec env - \
+    CGO_ENABLED=0 \
+    GOARCH=arm64 \
+    GODEBUG='winsymlink=0' \
+    GOEXPERIMENT='' \
+    GOOS=darwin \
+    GOPATH='' \
+    GOROOT_FINAL=GOROOT \
+    GOTOOLCHAIN=local \
+  bazel-out/k8-opt-exec-ST-90ab9d3019ef/bin/external/rules_go++go_sdk+main___download_0_linux_amd64/builder_reset/builder nogo '-param=bazel-out/k8-fastbuild-ST-08bd033167cf/bin/packages/daemon/internal/daemon/daemon_test_vet.internal_nogo-0.params' '-param=bazel-out/k8-fastbuild-ST-08bd033167cf/bin/packages/daemon/internal/daemon/daemon_test_vet.internal_nogo-1.params')
+# Configuration: 3d5f76ec0909512d390061d4f5be99a8e9df4ff9cf52a711942de37fcfff2561
+# Execution platform: @@platforms//host:host
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+nogo: nogo: error running analyzers: 28 analyzers skipped due to type-checking error: packages/daemon/internal/daemon/podupdate_test.go:975:13: r.wantGoneRoundLog undefined (type *podUpdateRig has no field or method wantGoneRoundLog)
+ERROR: /work/src/packages/daemon/internal/daemon/BUILD.bazel:181:8: Running nogo on //packages/daemon/internal/daemon:daemon_test_vet failed: (Exit 1): builder failed: error executing RunNogo command (from target //packages/daemon/internal/daemon:daemon_test_vet) 
+  (cd /mnt/legion-bazel-sandbox/bazel-sandbox.e4b238e63f5095f7318fbf639c8727ded4d5698d281174e6dd0fdc973101f5aa/processwrapper-sandbox/5519/execroot/_main && \
+  exec env - \
+    CGO_ENABLED=0 \
+    GOARCH=arm64 \
+    GODEBUG='winsymlink=0' \
+    GOEXPERIMENT='' \
+    GOOS=darwin \
+    GOPATH='' \
+    GOROOT_FINAL=GOROOT \
+    GOTOOLCHAIN=local \
+  bazel-out/k8-opt-exec-ST-8501e26ff6dd/bin/external/rules_go++go_sdk+main___download_0_linux_amd64/builder_reset/builder nogo '-param=bazel-out/k8-fastbuild-ST-b037db2da76a/bin/packages/daemon/internal/daemon/daemon_test_vet.internal_nogo-0.params' '-param=bazel-out/k8-fastbuild-ST-b037db2da76a/bin/packages/daemon/internal/daemon/daemon_test_vet.internal_nogo-1.params')
+# Configuration: 3ded548a30b3ffc175fba14997f33ca446c81c0bdd97bd35a6ff0923f44d162d
+# Execution platform: @@platforms//host:host
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+nogo: nogo: error running analyzers: 28 analyzers skipped due to type-checking error: packages/daemon/internal/daemon/podupdate_test.go:975:13: r.wantGoneRoundLog undefined (type *podUpdateRig has no field or method wantGoneRoundLog)
+INFO: Found 2 test targets...
+INFO: Elapsed time: 6.478s, Critical Path: 5.22s
+INFO: 4 processes: 5532 action cache hit, 4 internal.
+ERROR: Build did NOT complete successfully
+FAILED: 
+//packages/daemon:go_vet_darwin                                 FAILED TO BUILD
+//packages/daemon:go_vet_e2e                                    FAILED TO BUILD
+
+Executed 0 out of 2 tests: 2 fail to build.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 05:32:29Z +185s the test command exited 1
+legion-remote-test: 05:32:29Z +185s --bazel: the leg of ["//packages/daemon:go_vet_darwin","//packages/daemon:go_vet_e2e"] could not be made (the build event file holds no result of //packages/daemon:go_vet_darwin): the leg is not stored
+legion-remote-test: usage: 138 s, mean 4.28 cores, busiest minute 7.34 cores, memory peak 7.49 GiB (the test container cgroup), anon 4.97 GiB, file 8.62 GiB at the memory peak, test disk peak 0.00 GiB of its 12Gi claim, sandboxes peak 0.02 GiB of their 8Gi of memory
+legion-remote-test: 05:32:30Z +186s disk: /work/src 2.4G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 5.2G, 
+legion-remote-test: 05:32:30Z +186s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 05:32:30Z +186s pod legion-rt-h9qgb-hkvk4 ends with LEGION_REMOTE_TEST_EXIT=1
+LEGION_REMOTE_TEST_EXIT=1
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/541e1704/logs/m2.log (copied from gs://theorem-build-io/out/legion/20261229T052449Z-541e17046c8f-9c8b/pod.log)
+legion-remote-test: exit 1: the test command's own exit code, from the status of pod legion-rt-h9qgb-hkvk4, which the Job's Failed condition names
+legion-remote-test: --bazel: the pod's log names no store of gs://theorem-build-io/out/legion/20261229T052449Z-541e17046c8f-9c8b/artifacts.tar.gz (--bazel: the leg of ["//packages/daemon:go_vet_darwin","//packages/daemon:go_vet_e2e"] could not be made (the build event file holds no result of //packages/daemon:go_vet_darwin): the leg is not stored), so no run record binds this run
+legion-remote-test: deleted job builds/legion-rt-h9qgb on the manager theorem-multikueue
+exit 70 at 05:33:33

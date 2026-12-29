@@ -1,0 +1,4 @@
+# for the next head of #12926 (implementer, 05:39Z 29 Dec)
+new ours: TestATaskWakeGoesAloneAsItsOwnEnvelope, TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked (outbox); TestDispatchIsBackAtOnceAfterItsLoginEnds/outbox (cmd/dispatch)
+variant: all Go tests of envoy build with -tags testhooks since #15753
+stand_in.go: routedEnvelope and replaceRefused read send.envelope(), not send.event.item

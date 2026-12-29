@@ -1,0 +1,3 @@
+//packages/daemon:go_vet_darwin
+//packages/daemon:go_vet_e2e
+//packages/daemon/cmd/legiond:legiond_test

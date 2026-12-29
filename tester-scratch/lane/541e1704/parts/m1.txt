@@ -1,0 +1,2 @@
+//packages/contracts:check_go
+//bazel/go:check_go_work_sum

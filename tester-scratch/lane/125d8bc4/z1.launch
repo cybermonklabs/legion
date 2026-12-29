@@ -1,0 +1,76 @@
+legion-remote-test: no .github/ci-images.yaml at 125d8bc4272eaab292d9e707aeec2a39b337c67a: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 125d8bc4272eaab292d9e707aeec2a39b337c67a, each held to its sha256
+legion-remote-test: job builds/legion-rt-jm82z: bazel at 125d8bc4272e on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T054141Z-125d8bc4272e-5c0d
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/125d8bc4/logs/z1.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-jm82z-nvr6f on node gk3-dispatch-nap-ct8l68ka-cd8d471e-c4bs runs the test
+legion-remote-test: job ended: SuccessCriteriaMet:CompletionsReached Complete:CompletionsReached 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/125d8bc4/logs/z1.log ----
+
+Analyzing: 2 targets (1116 packages loaded, 22159 targets configured)
+
+Analyzing: 2 targets (1116 packages loaded, 22159 targets configured)
+
+Analyzing: 2 targets (1116 packages loaded, 22159 targets configured)
+
+Analyzing: 2 targets (1116 packages loaded, 22159 targets configured)
+
+Analyzing: 2 targets (1119 packages loaded, 22174 targets configured)
+
+Analyzing: 2 targets (1119 packages loaded, 22174 targets configured)
+
+Analyzing: 2 targets (1178 packages loaded, 56930 targets configured)
+
+Analyzing: 2 targets (1179 packages loaded, 63071 targets configured)
+
+Analyzing: 2 targets (1179 packages loaded, 63071 targets configured)
+
+INFO: Analyzed 2 targets (1265 packages loaded, 63461 targets configured).
+[15 / 113] Creating source manifest for //packages/envoy/internal/orbitimports:orbitimports_test; 0s local ... (2 actions running)
+[38 / 192] Creating runfiles tree bazel-out/k8-fastbuild/bin/packages/envoy/internal/orbitimports/orbitimports_test.runfiles; 1s local ... (8 actions, 2 running)
+[47 / 192] Creating runfiles tree bazel-out/k8-fastbuild/bin/packages/envoy/internal/orbitimports/orbitimports_test.runfiles; 2s local ... (4 actions, 2 running)
+[83 / 192] Creating runfiles tree bazel-out/k8-fastbuild/bin/gazelle_test.sh.runfiles; 3s local ... (15 actions, 1 running)
+[147 / 192] GoLink packages/envoy/internal/orbitimports/orbitimports_test_inner_/orbitimports_test_inner; 0s remote-cache ... (7 actions, 0 running)
+[178 / 192] Running nogo on @org_golang_x_sync//errgroup:errgroup; 0s remote-cache ... (2 actions, 0 running)
+[191 / 192] GoLink external/gazelle+/cmd/gazelle/gazelle_/gazelle; Downloading external/gazelle+/cmd/gazelle/gazelle_/gazelle; 0s remote-cache
+INFO: Found 2 targets...
+INFO: Elapsed time: 51.449s, Critical Path: 6.82s
+INFO: 192 processes: 148 remote cache hit, 44 internal.
+INFO: Build completed successfully, 192 total actions
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+INFO: Invocation ID: 89f3d88e-f630-4968-9e6d-10483d1a9480
+Computing main repo mapping: 
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+Loading: 
+Loading: 0 packages loaded
+Analyzing: 2 targets (0 packages loaded, 0 targets configured)
+Analyzing: 2 targets (0 packages loaded, 0 targets configured)
+
+INFO: Analyzed 2 targets (0 packages loaded, 7 targets configured).
+[188 / 189] 1 / 2 tests; Testing //:gazelle_test; 1s processwrapper-sandbox
+INFO: Found 2 test targets...
+INFO: Elapsed time: 2.808s, Critical Path: 2.14s
+INFO: 3 processes: 26 action cache hit, 3 processwrapper-sandbox.
+INFO: Build completed successfully, 3 total actions
+INFO: 
+//:gazelle_test                                                          PASSED in 1.7s
+//packages/envoy/internal/orbitimports:orbitimports_test                 PASSED in 0.3s
+
+Executed 2 out of 2 tests: 2 tests pass.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 05:44:44Z +129s the test command exited 0
+legion-remote-test: 05:44:44Z +129s --bazel: stored gs://theorem-build-io/out/legion/20261229T054141Z-125d8bc4272e-5c0d/artifacts.tar.gz, 11168 bytes, sha256 3f85f111948b1771393cb50a197e5592cca1e04273e5f50f852844b035e99b05
+legion-remote-test: usage: 85 s, mean 2.66 cores, busiest minute 3.45 cores, memory peak 2.87 GiB (the test container cgroup), anon 1.94 GiB, file 4.13 GiB at the memory peak, test disk peak 0.00 GiB of its 12Gi claim, sandboxes peak 0.00 GiB of their 8Gi of memory
+legion-remote-test: 05:44:45Z +130s disk: /work/src 2.5G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 1.7G, 
+legion-remote-test: 05:44:45Z +130s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 05:44:51Z +136s Bazel downloads: stored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-839c53610c0ea0e5.tar.gz (172554618 bytes)
+legion-remote-test: 05:44:51Z +136s pod legion-rt-jm82z-nvr6f ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/125d8bc4/logs/z1.log (copied from gs://theorem-build-io/out/legion/20261229T054141Z-125d8bc4272e-5c0d/pod.log)
+legion-remote-test: exit 0: the Job ended Complete on the manager theorem-multikueue, so the test command passed
+legion-remote-test: run record {"runner":{"script_sha256":"10fee0f64cda69b89984f00a02f1f3b2ff66467882d08dd6b0f327713d105688","agent_infra_commit":"unknown"},"test_run":{"commit":"125d8bc4272eaab292d9e707aeec2a39b337c67a","base_sha":"5c4d6f36edd4ea924cb6d80747008ee770f95db8","base_rule":"merge-base","labels":["//:gazelle_test","//packages/envoy/internal/orbitimports:orbitimports_test"],"flags":["--config=ci","--nocache_test_results","--build_metadata=COMMIT_SHA=125d8bc4272eaab292d9e707aeec2a39b337c67a","--build_event_json_file=/work/out/ordinary/bep.json","--nobuild_event_json_file_path_conversion"],"exit":0,"evidence":{"object":"gs://theorem-build-io/out/legion/20261229T054141Z-125d8bc4272e-5c0d/artifacts.tar.gz","sha256":"3f85f111948b1771393cb50a197e5592cca1e04273e5f50f852844b035e99b05"},"job":{"name":"legion-rt-jm82z","namespace":"builds"}}}
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20261229T054141Z-125d8bc4272e-5c0d/run-record.json generation 1798523139086726 size 825 sha256 b1a03bf026a284762e58be5e6868ca8ffe997c909acda09179585f0d82a8b446
+legion-remote-test: deleted job builds/legion-rt-jm82z on the manager theorem-multikueue
+exit 0 at 05:45:41

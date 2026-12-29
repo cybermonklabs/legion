@@ -1,0 +1,79 @@
+legion-remote-test: no .github/ci-images.yaml at 302d4701f427bc72df9578e13c391c0aea567306: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 302d4701f427bc72df9578e13c391c0aea567306, each held to its sha256
+legion-remote-test: job builds/legion-rt-b5xmd: bazel at 302d4701f427 on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T051717Z-302d4701f427-5329
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/302d4701/logs/a1.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-b5xmd-dltkm on node gk3-dispatch-nap-6g5strjd-ae040b90-pvcs runs the test
+legion-remote-test: could not read the Job's end on the manager theorem-multikueue (Unable to connect to the server: net/http: TLS handshake timeout); trying again
+legion-remote-test: could not read the Job's end on the manager theorem-multikueue (Unable to connect to the server: net/http: TLS handshake timeout); trying again
+legion-remote-test: could not read the Job's end on the manager theorem-multikueue (Unable to connect to the server: net/http: TLS handshake timeout); trying again
+legion-remote-test: waiting: pod legion-rt-b5xmd-dltkm on dispatch Failed terminated Error
+legion-remote-test: job ended: FailureTarget:PodFailurePolicy Failed:PodFailurePolicy 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/302d4701/logs/a1.log ----
+    GOARCH=amd64 \
+    GODEBUG='winsymlink=0' \
+    GOEXPERIMENT='' \
+    GOOS=linux \
+    GOPATH='' \
+    GOROOT_FINAL=GOROOT \
+    GOTOOLCHAIN=local \
+    PATH=external/hermetic_cc_toolchain++toolchains+zig_config/tools/x86_64-linux-gnu.2.28:external/hermetic_cc_toolchain++toolchains+zig_config/tools:/bin:/usr/bin \
+  bazel-out/k8-opt-exec-ST-850eab0fe1cb/bin/external/rules_go++go_sdk+main___download_0_linux_amd64/builder_reset/builder nogo '-param=bazel-out/k8-fastbuild-ST-c6b6a44a05d9/bin/packages/envoy/internal/dispatch/api/api_issue_list_filters_test_inner.internal.recompileinternal_nogo-0.params' '-param=bazel-out/k8-fastbuild-ST-c6b6a44a05d9/bin/packages/envoy/internal/dispatch/api/api_issue_list_filters_test_inner.internal.recompileinternal_nogo-1.params')
+# Configuration: c038aec1a266fa009a12ca4fa2dedf535f2e1be6e2eda714b88b92786a3a3332
+# Execution platform: @@platforms//host:host
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+nogo: nogo: error running analyzers: 28 analyzers skipped due to type-checking error: packages/envoy/internal/dispatch/api/issue_list_equality_test.go:342:11: s.queryListing undefined (type *server has no field or method queryListing)
+[6,182 / 6,190] 16 / 27 tests, 16 failed; GoCompilePkg packages/envoy/internal/dispatch/api/api_test_inner.internal.recompileinternal.a; 3s remote-cache, processwrapper-sandbox
+ERROR: /work/src/packages/envoy/internal/dispatch/api/BUILD.bazel:261:8: GoCompilePkg packages/envoy/internal/dispatch/api/api_test_inner.internal.recompileinternal.a failed: (Exit 1): builder failed: error executing GoCompilePkg command (from target //packages/envoy/internal/dispatch/api:api_test_inner) 
+  (cd /mnt/legion-bazel-sandbox/bazel-sandbox.e4b238e63f5095f7318fbf639c8727ded4d5698d281174e6dd0fdc973101f5aa/processwrapper-sandbox/5929/execroot/_main && \
+  exec env - \
+    CGO_ENABLED=1 \
+    GOARCH=amd64 \
+    GODEBUG='winsymlink=0' \
+    GOEXPERIMENT='' \
+    GOOS=linux \
+    GOPATH='' \
+    GOROOT_FINAL=GOROOT \
+    GOTOOLCHAIN=local \
+    PATH=external/hermetic_cc_toolchain++toolchains+zig_config/tools/x86_64-linux-gnu.2.28:external/hermetic_cc_toolchain++toolchains+zig_config/tools:/bin:/usr/bin \
+  bazel-out/k8-opt-exec-ST-a4fbd412af1f/bin/external/rules_go++go_sdk+main___download_0_linux_amd64/builder_reset/builder compilepkg '-param=bazel-out/k8-fastbuild-ST-5094b7b39048/bin/packages/envoy/internal/dispatch/api/api_test_inner.internal.recompileinternal.a-0.params' -pack bazel-out/k8-opt-exec-ST-a4fbd412af1f/bin/external/rules_go++go_sdk+main___download_0_linux_amd64/pack_reset/pack.exe -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-main-8d354c25-paged.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-main-8d354c25-pinned-paged.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-main-8d354c25-pinned.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-main-8d354c25-unpaged.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/priorities-read-corpus.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/priority-list-main-ef59383e.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/expert_press_baseline.json -embedsrc packages/envoy/internal/dispatch/api/testdata/broker-append-main-20f7ea15.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-v2-574fc92a-ancestor-paged.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-v2-574fc92a-changed-after-examined.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-v2-574fc92a-changed-after-paged.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-v2-574fc92a-changed-after-project-examined.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-v2-574fc92a-changed-after-project-paged.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-v2-574fc92a-key-paged.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-v2-574fc92a-plain-paged.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-v2-574fc92a-plain-pinned-paged.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-v2-574fc92a-plain-pinned-unpaged.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-v2-574fc92a-plain-unpaged.sql -embedsrc packages/envoy/internal/dispatch/api/testdata/listing-v2-main-20f7ea15-paged.sql -embedroot '' -embedroot bazel-out/k8-fastbuild-ST-5094b7b39048/bin -embedlookupdir packages/envoy/internal/dispatch/api -lo bazel-out/k8-fastbuild-ST-5094b7b39048/bin/packages/envoy/internal/dispatch/api/api_test_inner.internal.recompileinternal.a -o bazel-out/k8-fastbuild-ST-5094b7b39048/bin/packages/envoy/internal/dispatch/api/api_test_inner.internal.recompileinternal.x -imports bazel-out/k8-fastbuild-ST-5094b7b39048/bin/packages/envoy/internal/dispatch/api/api_test_inner.internal.recompileinternal.imports -gcflags -race)
+# Configuration: a94dbf6e9d0d92b9a7a96844f30db1058a828f2989a43984fbf88a9dabbbe417
+# Execution platform: @@platforms//host:host
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+packages/envoy/internal/dispatch/api/issue_list_equality_test.go:342:11: s.queryListing undefined (type *server has no field or method queryListing)
+compilepkg: error running subcommand external/rules_go++go_sdk+main___download_0_linux_amd64/pkg/tool/linux_amd64/compile: exit status 2
+[6,190 / 6,190] 17 / 27 tests, 17 failed; no actions running
+INFO: Build succeeded for only 1 of 27 top-level targets
+INFO: Found 27 test targets...
+INFO: Elapsed time: 11.807s, Critical Path: 10.66s
+INFO: 8 processes: 6121 action cache hit, 6 internal, 2 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully
+FAILED: 
+//packages/envoy/internal/dispatch/api:api_architecture_notes_test FAILED TO BUILD
+//packages/envoy/internal/dispatch/api:api_bm25_ranker_test     FAILED TO BUILD
+//packages/envoy/internal/dispatch/api:api_bm25_snapshot_grants_test FAILED TO BUILD
+//packages/envoy/internal/dispatch/api:api_builtin_hidden_rows_test FAILED TO BUILD
+//packages/envoy/internal/dispatch/api:api_builtin_ranker_test  FAILED TO BUILD
+(Skipping other failed to build tests)
+//packages/envoy/internal/dispatch/api:envoy_gofmt_test                  FAILED in 1.5s
+  /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/internal/dispatch/api/envoy_gofmt_test/test.log
+
+Executed 1 out of 27 tests: 26 fail to build and 1 fails locally.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 05:24:54Z +315s the test command exited 1
+legion-remote-test: 05:24:54Z +315s --bazel: the leg of ["//packages/envoy/internal/dispatch/api:api_architecture_notes_test","//packages/envoy/internal/dispatch/api:api_bm25_ranker_test","//packages/envoy/internal/dispatch/api:api_bm25_snapshot_grants_test","//packages/envoy/internal/dispatch/api:api_builtin_hidden_rows_test","//packages/envoy/internal/dispatch/api:api_builtin_ranker_test","//packages/envoy/internal/dispatch/api:api_builtin_snapshot_grants_test","//packages/envoy/internal/dispatch/api:api_contracts_test","//packages/envoy/internal/dispatch/api:api_dispatch_cli_test","//packages/envoy/internal/dispatch/api:api_issue_list_filters_test","//packages/envoy/internal/dispatch/api:api_issue_list_in_one_project_test","//packages/envoy/internal/dispatch/api:api_issue_list_key_sets_test","//packages/envoy/internal/dispatch/api:api_issue_list_reads_test","//packages/envoy/internal/dispatch/api:api_issue_list_statements_test","//packages/envoy/internal/dispatch/api:api_issue_list_test","//packages/envoy/internal/dispatch/api:api_issue_list_totals_test","//packages/envoy/internal/dispatch/api:api_listing_blocks_test","//packages/envoy/internal/dispatch/api:api_reads_rest_on_test","//packages/envoy/internal/dispatch/api:api_references_access_backlinks_test","//packages/envoy/internal/dispatch/api:api_references_access_hidden_nodes_test","//packages/envoy/internal/dispatch/api:api_references_access_reserved_test","//packages/envoy/internal/dispatch/api:api_references_access_test","//packages/envoy/internal/dispatch/api:api_source_guards_test","//packages/envoy/internal/dispatch/api:api_term_list_walks_test","//packages/envoy/internal/dispatch/api:api_test_shards_test","//packages/envoy/internal/dispatch/api:api_unreadable_rows_test","//packages/envoy/internal/dispatch/api:api_xid_window_test","//packages/envoy/internal/dispatch/api:envoy_gofmt_test"] could not be made (the build event file holds no result of //packages/envoy/internal/dispatch/api:api_architecture_notes_test): the leg is not stored
+legion-remote-test: usage: 258 s, mean 3.07 cores, busiest minute 5.88 cores, memory peak 11.77 GiB (the test container cgroup), anon 6.55 GiB, file 12.80 GiB at the memory peak, test disk peak 0.15 GiB of its 12Gi claim, sandboxes peak 0.06 GiB of their 8Gi of memory
+legion-remote-test: 05:24:57Z +318s disk: /work/src 2.5G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 9.9G, 
+legion-remote-test: 05:24:57Z +318s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 05:25:09Z +330s Bazel downloads: stored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-be7a650986189a2c.tar.gz (335760786 bytes)
+legion-remote-test: 05:25:09Z +330s pod legion-rt-b5xmd-dltkm ends with LEGION_REMOTE_TEST_EXIT=1
+LEGION_REMOTE_TEST_EXIT=1
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/302d4701/logs/a1.log (copied from gs://theorem-build-io/out/legion/20261229T051717Z-302d4701f427-5329/pod.log)
+legion-remote-test: exit 1: the test command's own exit code, from the status of pod legion-rt-b5xmd-dltkm, which the Job's Failed condition names
+legion-remote-test: --bazel: the pod's log names no store of gs://theorem-build-io/out/legion/20261229T051717Z-302d4701f427-5329/artifacts.tar.gz (--bazel: the leg of ["//packages/envoy/internal/dispatch/api:api_architecture_notes_test","//packages/envoy/internal/dispatch/api:api_bm25_ranker_test","//packages/envoy/internal/dispatch/api:api_bm25_snapshot_grants_test","//packages/envoy/internal/dispatch/api:api_builtin_hidden_rows_test","//packages/envoy/internal/dispatch/api:api_builtin_ranker_test","//packages/envoy/internal/dispatch/api:api_builtin_snapshot_grants_test","//packages/envoy/internal/dispatch/api:api_contracts_test","//packages/envoy/internal/dispatch/api:api_dispatch_cli_test","//packages/envoy/internal/dispatch/api:api_issue_list_filters_test","//packages/envoy/internal/dispatch/api:api_issue_list_in_one_project_test","//packages/envoy/internal/dispatch/api:api_issue_list_key_sets_test","//packages/envoy/internal/dispatch/api:api_issue_list_reads_test","//packages/envoy/internal/dispatch/api:api_issue_list_statements_test","//packages/envoy/internal/dispatch/api:api_issue_list_test","//packages/envoy/internal/dispatch/api:api_issue_list_totals_test","//packages/envoy/internal/dispatch/api:api_listing_blocks_test","//packages/envoy/internal/dispatch/api:api_reads_rest_on_test","//packages/envoy/internal/dispatch/api:api_references_access_backlinks_test","//packages/envoy/internal/dispatch/api:api_references_access_hidden_nodes_test","//packages/envoy/internal/dispatch/api:api_references_access_reserved_test","//packages/envoy/internal/dispatch/api:api_references_access_test","//packages/envoy/internal/dispatch/api:api_source_guards_test","//packages/envoy/internal/dispatch/api:api_term_list_walks_test","//packages/envoy/internal/dispatch/api:api_test_shards_test","//packages/envoy/internal/dispatch/api:api_unreadable_rows_test","//packages/envoy/internal/dispatch/api:api_xid_window_test","//packages/envoy/internal/dispatch/api:envoy_gofmt_test"] could not be made (the build event file holds no result of //packages/envoy/internal/dispatch/api:api_architecture_notes_test): the leg is not stored), so no run record binds this run
+legion-remote-test: deleted job builds/legion-rt-b5xmd on the manager theorem-multikueue
+exit 70 at 05:28:39

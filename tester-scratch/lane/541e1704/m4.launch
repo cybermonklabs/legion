@@ -1,0 +1,76 @@
+legion-remote-test: no .github/ci-images.yaml at 541e17046c8f5dae107cbbe1f27dfabc4a6cbc43: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 541e17046c8f5dae107cbbe1f27dfabc4a6cbc43, each held to its sha256
+legion-remote-test: job builds/legion-rt-h76bx: bazel at 541e17046c8f on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T053126Z-541e17046c8f-1a65
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/541e1704/logs/m4.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-h76bx-xptst on node gk3-dispatch-nap-ct8l68ka-cd8d471e-nqkl runs the test
+legion-remote-test: job ended: FailureTarget:PodFailurePolicy Failed:PodFailurePolicy 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/541e1704/logs/m4.log ----
+    github.com/sjawhar/envoy/internal/dispatch/store/storetest.RunProcesses(...)
+    	packages/envoy/internal/dispatch/store/storetest/storetest.go:1529
+    github.com/sjawhar/envoy/cmd/dispatch.TestMain.func1.1()
+    	packages/envoy/cmd/dispatch/main_test.go:1786 +0x69
+    github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest.Run(0x28ba4a57fba0)
+    	packages/envoy/internal/dispatch/mergewindow/mergewindowtest/template.go:85 +0x57
+    github.com/sjawhar/envoy/cmd/dispatch.TestMain.func1()
+    	packages/envoy/cmd/dispatch/main_test.go:1785 +0xba
+    github.com/sjawhar/envoy/internal/cmdtest.Run(0x28ba4a57fcc8)
+    	packages/envoy/internal/cmdtest/cmdtest.go:43 +0xbe
+    github.com/sjawhar/envoy/cmd/dispatch.TestMain(0x28ba49b2da40)
+    	packages/envoy/cmd/dispatch/main_test.go:1783 +0x305
+    main.main()
+    	bazel-out/k8-fastbuild-ST-c6b6a44a05d9/bin/packages/envoy/cmd/dispatch/deploys_test_inner_/testmain.go:1442 +0x367
+    
+    goroutine 22 [syscall]:
+    os/signal.signal_recv()
+    	GOROOT/src/runtime/sigqueue.go:152 +0x98
+    os/signal.loop()
+    	GOROOT/src/os/signal/signal_unix.go:23 +0x13
+    created by os/signal.Notify.func2.1 in goroutine 1
+    	GOROOT/src/os/signal/signal.go:164 +0x1f
+    
+    testwait: TestResultsRulesCountOnlyTheCIAppsRun: end of the goroutine stacks: 25 stacks of 123 goroutines printed, 15871 bytes after the waiting one's; 0 stacks of 0 goroutines not printed, past the 64 KiB bound
+    testwait: TestResultsRulesCountOnlyTheCIAppsRun: the watch's cleanup reported the failed test at 05:38:17.277Z, 4ms after those stacks were read
+    nats.go:1031: the NATS server nats://127.167.239.131:44539 (store /mnt/legion-test-data/tests/_tmp/e848e0e02c378309a333b989c24097a0/testnats2911501803/store) had not begun its stop at the test binary's deadline less 1s
+    storetest.go:683: storetest: every connection of the test's database pool had not come back at the hang guard, 8.5s past the connect end, so a connection was never given back and the pool did not close
+--- FAIL: TestResultsRulesCountOnlyTheCIAppsRun (53.75s)
+FAIL
+storetest clones: n=1 wait_s=0.004 wait_max_s=0.004 create_s=0.033 create_max_s=0.033 open_s=0.007 in_progress_s=0.043 tests_s=53.753
+storetest: shared templates on 127.0.0.1:42229 after this binary's tests: dispatch_shared_v1_4dfcedb18aa3e63a_a942b37ccfaf
+05:38:17.312373 Test duration: 53.970069045s
+05:38:17.312396 Encountered error during test run: exit status 1
+05:38:17.312504 Stopping @@//bazel/postgres:server_dispatch
+05:38:17.312525 Sent SIGTERM to @@//bazel/postgres:server_dispatch
+05:38:17.312528 Sent SIGTERM to @@//bazel/postgres:server_dispatch, waiting for 10s to stop gracefully
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+================================================================================
+INFO: Found 2 test targets...
+INFO: Elapsed time: 56.037s, Critical Path: 55.14s
+INFO: 3 processes: 3439 action cache hit, 1 internal, 2 processwrapper-sandbox.
+INFO: Build completed, 2 tests FAILED, 3 total actions
+INFO: 
+//packages/envoy/cmd/dispatch:results_ci_test                            FAILED in 54.0s
+  /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/cmd/dispatch/results_ci_test/test.log
+//packages/envoy/cmd/dispatch:results_rules_ci_app_test                  FAILED in 54.4s
+  /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/cmd/dispatch/results_rules_ci_app_test/test.log
+
+Executed 2 out of 2 tests: 2 fail locally.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 05:38:18Z +273s the test command exited 3
+legion-remote-test: 05:38:18Z +273s --bazel: stored gs://theorem-build-io/out/legion/20261229T053126Z-541e17046c8f-1a65/artifacts.tar.gz, 194627 bytes, sha256 22b61ca2c832f020f10e6b324fe0e12214103177e448072b0dbe4679bec42ca9
+legion-remote-test: usage: 227 s, mean 1.76 cores, busiest minute 3.84 cores, memory peak 9.83 GiB (the test container cgroup), anon 3.46 GiB, file 14.01 GiB at the memory peak, test disk peak 0.05 GiB of its 12Gi claim, sandboxes peak 0.02 GiB of their 8Gi of memory
+legion-remote-test: 05:38:19Z +274s disk: /work/src 2.4G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 10G, 
+legion-remote-test: 05:38:19Z +274s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 05:38:32Z +287s Bazel downloads: stored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-63eac02951510f3f.tar.gz (334314199 bytes)
+legion-remote-test: 05:38:32Z +287s pod legion-rt-h76bx-xptst ends with LEGION_REMOTE_TEST_EXIT=3
+LEGION_REMOTE_TEST_EXIT=3
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/541e1704/logs/m4.log (copied from gs://theorem-build-io/out/legion/20261229T053126Z-541e17046c8f-1a65/pod.log)
+legion-remote-test: exit 3: the test command's own exit code, from the status of pod legion-rt-h76bx-xptst, which the Job's Failed condition names
+legion-remote-test: run record {"runner":{"script_sha256":"10fee0f64cda69b89984f00a02f1f3b2ff66467882d08dd6b0f327713d105688","agent_infra_commit":"unknown"},"test_run":{"commit":"541e17046c8f5dae107cbbe1f27dfabc4a6cbc43","base_sha":"778a55f7524c0bae9b25a2ae50c98260bdcf159b","base_rule":"first-parent","labels":["//packages/envoy/cmd/dispatch:results_ci_test","//packages/envoy/cmd/dispatch:results_rules_ci_app_test"],"flags":["--config=ci","--nocache_test_results","--build_metadata=COMMIT_SHA=541e17046c8f5dae107cbbe1f27dfabc4a6cbc43","--build_event_json_file=/work/out/ordinary/bep.json","--nobuild_event_json_file_path_conversion"],"exit":3,"evidence":{"object":"gs://theorem-build-io/out/legion/20261229T053126Z-541e17046c8f-1a65/artifacts.tar.gz","sha256":"22b61ca2c832f020f10e6b324fe0e12214103177e448072b0dbe4679bec42ca9"},"job":{"name":"legion-rt-h76bx","namespace":"builds"}}}
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20261229T053126Z-541e17046c8f-1a65/run-record.json generation 1798522808371261 size 856 sha256 e0679c5207bf2d49bef4df776d4a4cf5fb0397221434fa3d80579ee0c30bcccb
+legion-remote-test: deleted job builds/legion-rt-h76bx on the manager theorem-multikueue
+exit 3 at 05:40:14

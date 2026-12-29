@@ -1,0 +1,76 @@
+legion-remote-test: no .github/ci-images.yaml at 125d8bc4272eaab292d9e707aeec2a39b337c67a: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 125d8bc4272eaab292d9e707aeec2a39b337c67a, each held to its sha256
+legion-remote-test: job builds/legion-rt-5lb6t: bazel at 125d8bc4272e on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T054143Z-125d8bc4272e-6b89
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/125d8bc4/logs/d1.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-5lb6t-k4rld on node gk3-dispatch-nap-1gutvdzq-5b12ecc1-vfrf runs the test
+legion-remote-test: job ended: SuccessCriteriaMet:CompletionsReached Complete:CompletionsReached 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/125d8bc4/logs/d1.log ----
+go: downloading github.com/emicklei/go-restful/v3 v3.13.0
+go: downloading cel.dev/expr v0.25.3
+go: downloading github.com/go-openapi/swag/pools v0.29.2
+go_module_cache: 12575 files, 162 MB, of 1121 package directories and embedded files
+[1,496 / 7,678] Keeping the Go modules the listings of @legion_release_modules//:modcache read; 13s remote-cache ... (63 actions, 0 running)
+[1,939 / 7,678] Running nogo on //packages/daemon/internal/testgolden:testgolden; 0s remote-cache ... (63 actions, 0 running)
+[2,389 / 7,678] Running nogo on @@gazelle++go_deps+com_github_go_openapi_jsonpointer//:jsonpointer; 0s remote-cache ... (64 actions, 0 running)
+[2,875 / 7,678] GoCompilePkg packages/daemon/internal/corerun/workflowcore/workflowcore.a; 0s remote-cache ... (64 actions, 0 running)
+[3,306 / 7,678] GoCompilePkg external/gazelle++go_deps+org_golang_google_grpc/balancer/rls/internal/keys/keys.a; 0s remote-cache ... (64 actions, 0 running)
+[3,753 / 7,678] Running nogo on @org_golang_google_grpc//balancer/grpclb/state:state; 0s remote-cache ... (63 actions, 0 running)
+[4,196 / 7,678] Running nogo on @com_github_testcontainers_testcontainers_go//internal:internal; 0s remote-cache ... (64 actions, 0 running)
+[4,663 / 7,678] Running nogo on @org_golang_x_net//internal/timeseries:timeseries; 0s remote-cache ... (64 actions, 0 running)
+[5,139 / 7,678] Running nogo on //packages/envoy/testgo:testgo; 0s remote-cache ... (64 actions, 0 running)
+[5,615 / 7,678] Validating nogo output for //packages/envoy/poolguard:poolguard; 0s remote-cache ... (64 actions, 0 running)
+[6,084 / 7,678] GoLink packages/daemon/cmd/legion/legion_/legion; Downloading packages/daemon/cmd/legion/legion_/legion; 0s remote-cache ... (63 actions, 0 running)
+[6,529 / 7,678] GoLink packages/daemon/cmd/legiond/legiond_release_fixture_/legiond_release_fixture; Downloading packages/daemon/cmd/legiond/legiond_release_fixture_/legiond_release_fixture, 64.0 KiB / 111.7 MiB; 0s remote-cache ... (63 actions, 0 running)
+[6,896 / 7,678] GoLink packages/daemon/cmd/legiond/legiond_/legiond; Downloading packages/daemon/cmd/legiond/legiond_/legiond; 1s remote-cache ... (64 actions, 0 running)
+[7,260 / 7,678] GoLink packages/daemon/cmd/legiond/legiond_/legiond; Downloading packages/daemon/cmd/legiond/legiond_/legiond; 2s remote-cache ... (60 actions, 0 running)
+[7,506 / 7,678] GoLink packages/daemon/cmd/legiond/legiond_/legiond; 3s remote-cache ... (29 actions, 0 running)
+[7,510 / 7,678] [Sched] Running nogo on //packages/daemon/internal/daemon:daemon_test_vet; Downloading external/rules_go+/stdlib_/pkg/tool/linux_amd64/compile ... (29 actions, 0 running)
+[7,550 / 7,678] Running nogo on //packages/daemon/internal/app:app; 0s remote-cache ... (21 actions, 1 running)
+[7,631 / 7,678] Running nogo on //packages/daemon/internal/daemon:daemon_test_vet; 1s remote-cache, processwrapper-sandbox ... (10 actions, 1 running)
+[7,675 / 7,678] Running nogo on //packages/daemon/internal/daemon:daemon_test_vet; 3s remote-cache, processwrapper-sandbox
+[7,676 / 7,678] [Prepa] Running nogo on //packages/daemon/internal/daemon:daemon_test_vet
+INFO: Found 3 targets...
+INFO: Elapsed time: 110.616s, Critical Path: 26.97s
+INFO: 7678 processes: 7422 remote cache hit, 254 internal, 2 processwrapper-sandbox.
+INFO: Build completed successfully, 7678 total actions
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+INFO: Invocation ID: c8dc125f-6630-4285-a234-f39fbdec4bc5
+Computing main repo mapping: 
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+Loading: 
+Loading: 0 packages loaded
+Analyzing: 3 targets (0 packages loaded, 0 targets configured)
+Analyzing: 3 targets (0 packages loaded, 0 targets configured)
+
+INFO: Analyzed 3 targets (0 packages loaded, 1107 targets configured).
+[7,470 / 7,473] 1 / 3 tests; Testing //packages/daemon:go_vet_e2e; 0s remote-cache, processwrapper-sandbox ... (3 actions running)
+[7,472 / 7,473] 2 / 3 tests; Testing //packages/daemon/cmd/legiond:legiond_test; 1s processwrapper-sandbox
+[7,472 / 7,473] 3 / 3 tests; Testing //packages/daemon/cmd/legiond:legiond_test; 8s processwrapper-sandbox
+INFO: Found 3 test targets...
+INFO: Elapsed time: 9.998s, Critical Path: 8.74s
+INFO: 4 processes: 7448 action cache hit, 5 processwrapper-sandbox.
+INFO: Build completed successfully, 4 total actions
+INFO: 
+//packages/daemon:go_vet_darwin                                          PASSED in 0.1s
+//packages/daemon:go_vet_e2e                                             PASSED in 0.1s
+//packages/daemon/cmd/legiond:legiond_test                               PASSED in 8.2s
+
+Executed 3 out of 3 tests: 3 tests pass.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 05:46:29Z +236s the test command exited 0
+legion-remote-test: 05:46:29Z +236s --bazel: stored gs://theorem-build-io/out/legion/20261229T054143Z-125d8bc4272e-6b89/artifacts.tar.gz, 15472 bytes, sha256 9d17ce30ffb9f0861249b4334f4b97df3ba5c49fe2462a12a7142271d7865ec8
+legion-remote-test: usage: 192 s, mean 2.81 cores, busiest minute 5.45 cores, memory peak 5.73 GiB (the test container cgroup), anon 2.93 GiB, file 9.65 GiB at the memory peak, test disk peak 0.44 GiB of its 12Gi claim, sandboxes peak 0.09 GiB of their 8Gi of memory
+legion-remote-test: 05:46:31Z +238s disk: /work/src 2.5G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 5.8G, 
+legion-remote-test: 05:46:31Z +238s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 05:46:37Z +244s Bazel downloads: stored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-9ef7b3e49824bb3e.tar.gz (227200897 bytes)
+legion-remote-test: 05:46:37Z +244s pod legion-rt-5lb6t-k4rld ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/125d8bc4/logs/d1.log (copied from gs://theorem-build-io/out/legion/20261229T054143Z-125d8bc4272e-6b89/pod.log)
+legion-remote-test: exit 0: the Job ended Complete on the manager theorem-multikueue, so the test command passed
+legion-remote-test: run record {"runner":{"script_sha256":"10fee0f64cda69b89984f00a02f1f3b2ff66467882d08dd6b0f327713d105688","agent_infra_commit":"unknown"},"test_run":{"commit":"125d8bc4272eaab292d9e707aeec2a39b337c67a","base_sha":"5c4d6f36edd4ea924cb6d80747008ee770f95db8","base_rule":"merge-base","labels":["//packages/daemon:go_vet_darwin","//packages/daemon:go_vet_e2e","//packages/daemon/cmd/legiond:legiond_test"],"flags":["--config=ci","--nocache_test_results","--build_metadata=COMMIT_SHA=125d8bc4272eaab292d9e707aeec2a39b337c67a","--build_event_json_file=/work/out/ordinary/bep.json","--nobuild_event_json_file_path_conversion"],"exit":0,"evidence":{"object":"gs://theorem-build-io/out/legion/20261229T054143Z-125d8bc4272e-6b89/artifacts.tar.gz","sha256":"9d17ce30ffb9f0861249b4334f4b97df3ba5c49fe2462a12a7142271d7865ec8"},"job":{"name":"legion-rt-5lb6t","namespace":"builds"}}}
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20261229T054143Z-125d8bc4272e-6b89/run-record.json generation 1798523240667845 size 858 sha256 6255e686b1446f6df299277703f931e3093de20e76d2d59c0d3ce8eaceb46d6e
+legion-remote-test: deleted job builds/legion-rt-5lb6t on the manager theorem-multikueue
+exit 0 at 05:47:25

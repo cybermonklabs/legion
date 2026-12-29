@@ -1,0 +1,10 @@
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_2
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_3
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_4
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_5
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_6
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_7
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_8
+//packages/contracts:check_go
+//bazel/go:check_go_work_sum

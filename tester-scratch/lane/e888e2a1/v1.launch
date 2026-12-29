@@ -1,0 +1,76 @@
+legion-remote-test: no .github/ci-images.yaml at e888e2a1ca46dcdd5917dc54d2cde07401227135: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at e888e2a1ca46dcdd5917dc54d2cde07401227135, each held to its sha256
+legion-remote-test: the dry run of the Job on the manager theorem-multikueue gave no answer in 60 s (timeout); trying it once more
+legion-remote-test: job builds/legion-rt-68bc2: bazel at e888e2a1ca46 on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T052256Z-e888e2a1ca46-2a9e
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/e888e2a1/logs/v1.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-68bc2-vf9gq on node gk3-dispatch-nap-ct8l68ka-cd8d471e-w9dc runs the test
+legion-remote-test: job ended: FailureTarget:PodFailurePolicy Failed:PodFailurePolicy 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/e888e2a1/logs/v1.log ----
+    GOTOOLCHAIN=local \
+  bazel-out/k8-opt-exec-ST-83952e0d35e3/bin/external/rules_go++go_sdk+main___download_0_linux_amd64/builder_reset/builder nogo '-param=bazel-out/k8-fastbuild-ST-bfef2e3d480f/bin/packages/envoy/internal/dispatch/api/api_test_vet.internal_nogo-0.params' '-param=bazel-out/k8-fastbuild-ST-bfef2e3d480f/bin/packages/envoy/internal/dispatch/api/api_test_vet.internal_nogo-1.params')
+# Configuration: c745193c662b20d184964984cfbccc7d6b5d3eafe6f2532480bf73157a385ca8
+# Execution platform: @@platforms//host:host
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+nogo: nogo: error running analyzers: 28 analyzers skipped due to type-checking error: packages/envoy/internal/dispatch/api/issue_list_equality_test.go:342:11: s.queryListing undefined (type *server has no field or method queryListing)
+ERROR: /work/src/packages/envoy/internal/dispatch/api/BUILD.bazel:261:8: Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet failed: (Exit 1): builder failed: error executing RunNogo command (from target //packages/envoy/internal/dispatch/api:api_test_vet) 
+  (cd /mnt/legion-bazel-sandbox/bazel-sandbox.e4b238e63f5095f7318fbf639c8727ded4d5698d281174e6dd0fdc973101f5aa/processwrapper-sandbox/10703/execroot/_main && \
+  exec env - \
+    CGO_ENABLED=0 \
+    GOARCH=arm64 \
+    GODEBUG='winsymlink=0' \
+    GOEXPERIMENT='' \
+    GOOS=darwin \
+    GOPATH='' \
+    GOROOT_FINAL=GOROOT \
+    GOTOOLCHAIN=local \
+  bazel-out/k8-opt-exec-ST-83952e0d35e3/bin/external/rules_go++go_sdk+main___download_0_linux_amd64/builder_reset/builder nogo '-param=bazel-out/k8-fastbuild-ST-bfef2e3d480f/bin/packages/envoy/internal/dispatch/api/api_test_vet.internal.recompileinternal_nogo-0.params' '-param=bazel-out/k8-fastbuild-ST-bfef2e3d480f/bin/packages/envoy/internal/dispatch/api/api_test_vet.internal.recompileinternal_nogo-1.params')
+# Configuration: c745193c662b20d184964984cfbccc7d6b5d3eafe6f2532480bf73157a385ca8
+# Execution platform: @@platforms//host:host
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+nogo: nogo: error running analyzers: 28 analyzers skipped due to type-checking error: packages/envoy/internal/dispatch/api/issue_list_equality_test.go:342:11: s.queryListing undefined (type *server has no field or method queryListing)
+ERROR: /work/src/packages/envoy/internal/dispatch/api/BUILD.bazel:261:8: Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet failed: (Exit 1): builder failed: error executing RunNogo command (from target //packages/envoy/internal/dispatch/api:api_test_vet) 
+  (cd /mnt/legion-bazel-sandbox/bazel-sandbox.e4b238e63f5095f7318fbf639c8727ded4d5698d281174e6dd0fdc973101f5aa/processwrapper-sandbox/10705/execroot/_main && \
+  exec env - \
+    CGO_ENABLED=1 \
+    GOARCH=amd64 \
+    GODEBUG='winsymlink=0' \
+    GOEXPERIMENT='' \
+    GOOS=linux \
+    GOPATH='' \
+    GOROOT_FINAL=GOROOT \
+    GOTOOLCHAIN=local \
+    PATH=external/hermetic_cc_toolchain++toolchains+zig_config/tools/x86_64-linux-gnu.2.28:external/hermetic_cc_toolchain++toolchains+zig_config/tools:/bin:/usr/bin \
+  bazel-out/k8-opt-exec-ST-5ed43c41b207/bin/external/rules_go++go_sdk+main___download_0_linux_amd64/builder_reset/builder nogo '-param=bazel-out/k8-fastbuild-ST-730194a87442/bin/packages/envoy/internal/dispatch/api/api_test_vet.internal_nogo-0.params' '-param=bazel-out/k8-fastbuild-ST-730194a87442/bin/packages/envoy/internal/dispatch/api/api_test_vet.internal_nogo-1.params')
+# Configuration: 38e94e35d56366d906cf834620f8c648d984dcb84dcc51957fb5eea05dcceb0a
+# Execution platform: @@platforms//host:host
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+nogo: nogo: error running analyzers: 28 analyzers skipped due to type-checking error: packages/envoy/internal/dispatch/api/issue_list_equality_test.go:342:11: s.queryListing undefined (type *server has no field or method queryListing)
+INFO: Found 3 test targets...
+INFO: Elapsed time: 17.227s, Critical Path: 13.61s
+INFO: 11 processes: 10708 action cache hit, 11 internal.
+ERROR: Build did NOT complete successfully
+FAILED: 
+//packages/envoy:code_rules_vet                                 FAILED TO BUILD
+//packages/envoy:go_vet_darwin                                  FAILED TO BUILD
+//packages/envoy:go_vet_linux                                   FAILED TO BUILD
+
+Executed 0 out of 3 tests: 3 fail to build.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 05:33:55Z +340s the test command exited 1
+legion-remote-test: 05:33:55Z +340s --bazel: the leg of ["//packages/envoy:go_vet_linux","//packages/envoy:go_vet_darwin","//packages/envoy:code_rules_vet"] could not be made (the build event file holds no result of //packages/envoy:go_vet_linux): the leg is not stored
+legion-remote-test: usage: 294 s, mean 5.08 cores, busiest minute 8.60 cores, memory peak 14.09 GiB (the test container cgroup), anon 10.92 GiB, file 8.71 GiB at the memory peak, test disk peak 0.00 GiB of its 12Gi claim, sandboxes peak 0.07 GiB of their 8Gi of memory
+legion-remote-test: 05:33:56Z +341s disk: /work/src 2.5G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 5.1G, 
+legion-remote-test: 05:33:56Z +341s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 05:33:56Z +341s pod legion-rt-68bc2-vf9gq ends with LEGION_REMOTE_TEST_EXIT=1
+LEGION_REMOTE_TEST_EXIT=1
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/e888e2a1/logs/v1.log (copied from gs://theorem-build-io/out/legion/20261229T052256Z-e888e2a1ca46-2a9e/pod.log)
+legion-remote-test: exit 1: the test command's own exit code, from the status of pod legion-rt-68bc2-vf9gq, which the Job's Failed condition names
+legion-remote-test: --bazel: the pod's log names no store of gs://theorem-build-io/out/legion/20261229T052256Z-e888e2a1ca46-2a9e/artifacts.tar.gz (--bazel: the leg of ["//packages/envoy:go_vet_linux","//packages/envoy:go_vet_darwin","//packages/envoy:code_rules_vet"] could not be made (the build event file holds no result of //packages/envoy:go_vet_linux): the leg is not stored), so no run record binds this run
+legion-remote-test: deleted job builds/legion-rt-68bc2 on the manager theorem-multikueue
+exit 70 at 05:34:13

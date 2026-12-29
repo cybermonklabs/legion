@@ -1,0 +1,6 @@
+05:20:54 start v1, 6 words: disks 36350 at 2026-12-29T05:20:40Z | legion-rt Pods 375 of 460 | a Job may start
+05:20:58 start o1, 10 words: disks 36264 at 2026-12-29T05:20:46Z | legion-rt Pods 372 of 460 | a Job may start
+05:21:07 start v3, 24 words: disks 36268 at 2026-12-29T05:20:56Z | legion-rt Pods 372 of 460 | a Job may start
+05:21:11 start o2, 2 words: disks 36168 at 2026-12-29T05:21:02Z | legion-rt Pods 370 of 460 | a Job may start
+05:28:39 v3: the manager did not take it, try 2
+05:28:50 start v3, 24 words: disks 35728 at 2026-12-29T05:28:41Z | legion-rt Pods 378 of 460 | a Job may start

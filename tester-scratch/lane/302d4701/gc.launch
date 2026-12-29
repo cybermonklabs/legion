@@ -1,0 +1,78 @@
+legion-remote-test: no .github/ci-images.yaml at 302d4701f427bc72df9578e13c391c0aea567306: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 302d4701f427bc72df9578e13c391c0aea567306, each held to its sha256
+legion-remote-test: job builds/legion-rt-nhjjc: bazel at 302d4701f427 on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T050958Z-302d4701f427-1392
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/302d4701/logs/gc.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-nhjjc-4vtld on node gk3-dispatch-nap-ct8l68ka-a24997cf-jtfx runs the test
+legion-remote-test: could not read the Job's end on the manager theorem-multikueue (Unable to connect to the server: net/http: TLS handshake timeout); trying again
+legion-remote-test: waiting: pod legion-rt-nhjjc-4vtld on dispatch Running terminated Error
+legion-remote-test: job ended: FailureTarget:PodFailurePolicy Failed:PodFailurePolicy 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/302d4701/logs/gc.log ----
+ github.com/rogpeppe/go-internal v1.16.0 h1:O9DK+vNMDVGLr2BeZqmpLeMjiMNkuXfcqntWbZV6S5g=
+@@ -553,6 +559,12 @@
+ github.com/stretchr/testify v1.7.0/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
+ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
+ github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
++github.com/swaggest/jsonschema-go v0.3.78 h1:5+YFQrLxOR8z6CHvgtZc42WRy/Q9zRQQ4HoAxlinlHw=
++github.com/swaggest/jsonschema-go v0.3.78/go.mod h1:4nniXBuE+FIGkOGuidjOINMH7OEqZK3HCSbfDuLRI0g=
++github.com/swaggest/openapi-go v0.2.61 h1:psc+LE7pWhEjmJpmkti9tUmBPkkobdUNflBf5Ps6JSc=
++github.com/swaggest/openapi-go v0.2.61/go.mod h1:786CwSwleh1IorB0nfwYGESWf83JgQh6fBc1PeJe4Iw=
++github.com/swaggest/refl v1.4.0 h1:CftOSdTqRqs100xpFOT/Rifss5xBV/CT0S/FN60Xe9k=
++github.com/swaggest/refl v1.4.0/go.mod h1:4uUVFVfPJ0NSX9FPwMPspeHos9wPFlCMGoPRllUbpvA=
+ github.com/synadia-io/orbit.go/jetstreamext v0.4.0 h1:1CvOGACLC0z/uJTtTZEFR/JMQXTI6EFRmjKKwZRPmk0=
+ github.com/synadia-io/orbit.go/jetstreamext v0.4.0/go.mod h1:8C3UG8tqqhx/8Bgtt6lE1Z5/vdZferpuYX1kmzwyDU0=
+ github.com/synadia-io/orbit.go/natsext v0.1.3 h1:wOPYq/ntGXP/qxV4AyTd1ZS01KEM6ArSq0oDLBQUlFE=
+@@ -597,6 +609,8 @@
+ github.com/yuin/goldmark v1.2.1/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=
+ github.com/yuin/goldmark v1.8.6 h1:d0VcaP1sx9GkFVkoW+KtggpGi2KZ965i14b0+bDQST4=
+ github.com/yuin/goldmark v1.8.6/go.mod h1:ip/1k0VRfGynBgxOz0yCqHrbZXhcjxyuS66Brc7iBKg=
++github.com/yuin/gopher-lua v1.1.1 h1:kYKnWBjvbNP4XLT3+bPEwAXJx262OhaHDWDVOPjL46M=
++github.com/yuin/gopher-lua v1.1.1/go.mod h1:GBR0iDaNXjAgGg9zfCvksxSRnQx76gclCIb7kdAd1Pw=
+ github.com/yusufpapurcu/wmi v1.2.4 h1:zFUKzehAFReQwLys1b/iSMl+JQGSCSjtVqQn9bBrPo0=
+ github.com/yusufpapurcu/wmi v1.2.4/go.mod h1:SBZ9tNy3G9/m5Oi98Zks0QjeHVDvuK0qfxQmPyzfmi0=
+ github.com/zalando/go-keyring v0.2.8 h1:6sD/Ucpl7jNq10rM2pgqTs0sZ9V3qMrqfIIy5YPccHs=
+
+./packages/envoy/infra: GOWORK=off go mod tidy -diff failed; see Go output above
+================================================================================
+[3,148 / 3,150] 8 / 10 tests, 2 failed; Testing //packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_4; 47s processwrapper-sandbox ... (2 actions running)
+[3,148 / 3,150] 9 / 10 tests, 2 failed; Testing //packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_4; 49s processwrapper-sandbox ... (2 actions running)
+[3,149 / 3,150] 9 / 10 tests, 2 failed; Testing //packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_4; 50s processwrapper-sandbox
+[3,149 / 3,150] 9 / 10 tests, 2 failed; Testing //packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_4; 60s processwrapper-sandbox
+[3,149 / 3,150] 10 / 10 tests, 2 failed; Testing //packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_4; 66s processwrapper-sandbox
+INFO: Found 10 test targets...
+INFO: Elapsed time: 72.302s, Critical Path: 68.55s
+INFO: 11 processes: 3121 action cache hit, 12 processwrapper-sandbox.
+INFO: Build completed, 2 tests FAILED, 11 total actions
+INFO: 
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test          PASSED in 41.2s
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_2  PASSED in 25.4s
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_3  PASSED in 49.4s
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_4  PASSED in 67.0s
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_5  PASSED in 23.3s
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_6  PASSED in 29.8s
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_7  PASSED in 34.5s
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_8  PASSED in 22.2s
+//bazel/go:check_go_work_sum                                             FAILED in 45.4s
+  /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/bazel/go/check_go_work_sum/test.log
+//packages/contracts:check_go                                            FAILED in 3.0s
+  /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/contracts/check_go/test.log
+
+Executed 10 out of 10 tests: 8 tests pass and 2 fail locally.
+There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 05:18:02Z +345s the test command exited 3
+legion-remote-test: 05:18:03Z +346s --bazel: stored gs://theorem-build-io/out/legion/20261229T050958Z-302d4701f427-1392/artifacts.tar.gz, 151794 bytes, sha256 17ab9828bc9b7bc389063186d21a8ec45ff8604a90114efefc4f623be832db6f
+legion-remote-test: usage: 301 s, mean 3.22 cores, busiest minute 8.01 cores, memory peak 14.46 GiB (the test container cgroup), anon 5.19 GiB, file 18.69 GiB at the memory peak, test disk peak 4.31 GiB of its 12Gi claim, sandboxes peak 0.49 GiB of their 8Gi of memory
+legion-remote-test: 05:18:05Z +348s disk: /work/src 2.5G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 13G, 
+legion-remote-test: 05:18:05Z +348s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 05:18:24Z +367s Bazel downloads: stored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-eb9e2cbdd66fd5c1.tar.gz (338166908 bytes)
+legion-remote-test: 05:18:24Z +367s pod legion-rt-nhjjc-4vtld ends with LEGION_REMOTE_TEST_EXIT=3
+LEGION_REMOTE_TEST_EXIT=3
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/302d4701/logs/gc.log (copied from gs://theorem-build-io/out/legion/20261229T050958Z-302d4701f427-1392/pod.log)
+legion-remote-test: exit 3: the test command's own exit code, from the status of pod legion-rt-nhjjc-4vtld, which the Job's Failed condition names
+legion-remote-test: run record {"runner":{"script_sha256":"10fee0f64cda69b89984f00a02f1f3b2ff66467882d08dd6b0f327713d105688","agent_infra_commit":"unknown"},"test_run":{"commit":"302d4701f427bc72df9578e13c391c0aea567306","base_sha":"542802a62f07cfb655bb9eb41ba4c24bcd68087c","base_rule":"merge-base","labels":["//packages/envoy/internal/dispatch/graphcensus:graphcensus_test","//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_2","//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_3","//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_4","//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_5","//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_6","//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_7","//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_8","//packages/contracts:check_go","//bazel/go:check_go_work_sum"],"flags":["--config=ci","--nocache_test_results","--build_metadata=COMMIT_SHA=302d4701f427bc72df9578e13c391c0aea567306","--build_event_json_file=/work/out/ordinary/bep.json","--nobuild_event_json_file_path_conversion"],"exit":3,"evidence":{"object":"gs://theorem-build-io/out/legion/20261229T050958Z-302d4701f427-1392/artifacts.tar.gz","sha256":"17ab9828bc9b7bc389063186d21a8ec45ff8604a90114efefc4f623be832db6f"},"job":{"name":"legion-rt-nhjjc","namespace":"builds"}}}
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20261229T050958Z-302d4701f427-1392/run-record.json generation 1798521993638295 size 1395 sha256 c99eebfdbb8fcb8b6afe3d5a5dbc51bc5adb4861c8357a87ba518febf2469cf8
+legion-remote-test: deleted job builds/legion-rt-nhjjc on the manager theorem-multikueue
+exit 3 at 05:26:47

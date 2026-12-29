@@ -1,0 +1,3 @@
+legion-remote-test: no .github/ci-images.yaml at 302d4701f427bc72df9578e13c391c0aea567306: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 302d4701f427bc72df9578e13c391c0aea567306, each held to its sha256
+exit 143 at 05:27:42

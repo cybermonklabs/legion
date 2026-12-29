@@ -1,0 +1,15 @@
+05:09:20 start v1, 6 words: disks 39808 at 2026-12-29T05:09:10Z | legion-rt Pods 451 of 460 | a Job may start
+05:09:23 start v3, 34 words: disks 39808 at 2026-12-29T05:09:10Z | legion-rt Pods 448 of 460 | a Job may start
+05:09:28 start b1, 108 words: disks 39772 at 2026-12-29T05:09:19Z | legion-rt Pods 448 of 460 | a Job may start
+05:09:39 start gc, 20 words: disks 39682 at 2026-12-29T05:09:31Z | legion-rt Pods 436 of 460 | a Job may start
+05:11:41 wave placed 3 of 3
+05:11:49 start c-stream's cases
+05:11:54 start drive
+05:12:00 start labels
+05:15:55 wave placed 0 of 3
+05:16:11 start c1, 96 words: disks 35452 at 2026-12-29T05:15:57Z | legion-rt Pods 388 of 460 | a Job may start
+05:16:12 start a1, 54 words: disks 35452 at 2026-12-29T05:15:57Z | legion-rt Pods 392 of 460 | a Job may start
+05:16:22 start w1, 120 words: disks 35612 at 2026-12-29T05:16:13Z | legion-rt Pods 390 of 460 | a Job may start
+05:20:07 wave placed 2 of 4
+05:21:05 w1: the manager did not take it, try 2
+05:21:23 start w1, 120 words: disks 36294 at 2026-12-29T05:21:13Z | legion-rt Pods 373 of 460 | a Job may start

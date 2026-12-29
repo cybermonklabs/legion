@@ -1,0 +1,2 @@
+//packages/envoy/cmd/dispatch:results_ci_test
+//packages/envoy/cmd/dispatch:results_rules_ci_app_test
