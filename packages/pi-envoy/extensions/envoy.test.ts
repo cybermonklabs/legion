@@ -27859,6 +27859,7 @@ describe("a direct post's write receipt", () => {
       readonly receipt?: (count: number) => Response;
       readonly sendUserInput?: (text: string, options: unknown) => Promise<UserInputResult>;
       readonly sessionFile?: string | null;
+      readonly storeConfirms?: false;
     } = {}
   ) {
     const takes: unknown[] = [];
@@ -27904,9 +27905,11 @@ describe("a direct post's write receipt", () => {
       ensureOnDisk: async () => {
         disk.writes += 1;
       },
-      flush: async () => {
-        disk.stored += 1;
-      },
+      ...(options.storeConfirms !== false && {
+        flush: async () => {
+          disk.stored += 1;
+        },
+      }),
       ...(options.sessionFile !== null && {
         sessionFile: options.sessionFile ?? "/tmp/envoy-omp-test/ses_delivery.jsonl",
       }),
@@ -28034,22 +28037,27 @@ describe("a direct post's write receipt", () => {
     await until("the written receipt", () => receipts.length === 1);
   });
 
-  test("a session with no file asks for no receipt and sends none", async () => {
-    const saved: unknown[] = [];
-    const { context, delivered, fixture, post, receipts, takes } = await bootReceipts(
-      "comment-receipt-no-file",
-      { saved, sessionFile: null, writeReceipt: "pending" }
-    );
-    post("comment-receipt-no-file");
-    await settled("the post to be handed to the host", delivered(1));
-    expect(takes).toEqual([expect.not.objectContaining({ write_receipt: expect.anything() })]);
-    await fixture.handlers.get("message_start")?.({ message: textRow }, context);
-    saved.push({ type: "message", id: "row-1", message: textRow });
-    await fixture.handlers.get("message_end")?.({ message: textRow }, context);
-    await runEnds(fixture, context);
-    expect(receipts).toEqual([]);
-    expect(marks(fixture.entries)).toEqual([]);
-  });
+  for (const [what, host] of [
+    ["a session with no file", { sessionFile: null }],
+    ["a host that cannot confirm what its store holds", { storeConfirms: false }],
+  ] as const) {
+    test(`${what} asks for no receipt and sends none`, async () => {
+      const saved: unknown[] = [];
+      const { context, delivered, fixture, post, receipts, takes } = await bootReceipts(
+        "comment-receipt-unable",
+        { saved, writeReceipt: "pending", ...host }
+      );
+      post("comment-receipt-unable");
+      await settled("the post to be handed to the host", delivered(1));
+      expect(takes).toEqual([expect.not.objectContaining({ write_receipt: expect.anything() })]);
+      await fixture.handlers.get("message_start")?.({ message: textRow }, context);
+      saved.push({ type: "message", id: "row-1", message: textRow });
+      await fixture.handlers.get("message_end")?.({ message: textRow }, context);
+      await runEnds(fixture, context);
+      expect(receipts).toEqual([]);
+      expect(marks(fixture.entries)).toEqual([]);
+    });
+  }
 
   for (const [handled, sent] of [
     ["prompt", 1],

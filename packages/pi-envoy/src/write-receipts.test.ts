@@ -275,15 +275,17 @@ describe("a direct post's write receipt", () => {
     expect(sent).toHaveLength(1);
   });
 
-  test("one untagged row credits one post, however many takes share its key", () => {
-    const held = heldPostRows(
-      [promise("post-a"), promise("post-b"), take("post-a", 9), take("post-b", 9), textRow(9)],
-      [open("post-a"), open("post-b")]
+  test("two takes of one key and one row credit no post, and two rows credit both", () => {
+    const entries = [promise("post-a"), promise("post-b"), take("post-a", 9), take("post-b", 9)];
+    expect(heldPostRows([...entries, textRow(9)], [open("post-a"), open("post-b")])).toEqual(
+      new Set()
     );
-    expect(held.size).toBe(1);
+    expect(
+      heldPostRows([...entries, textRow(9), textRow(9)], [open("post-a"), open("post-b")])
+    ).toEqual(new Set(["post-a", "post-b"]));
   });
 
-  test("a row one take used up credits no later take of its key, on a later check either", async () => {
+  test("a row that cannot be told apart credits neither take, on a later check either", async () => {
     const { receipts, record, sent } = rig({
       entries: [take("post-a", 9), take("post-b", 9), textRow(9)],
     });
@@ -291,7 +293,23 @@ describe("a direct post's write receipt", () => {
     receipts.promised(SESSION, "post-b", 1);
     await receipts.flush(SESSION, record);
     await receipts.flush(SESSION, record);
+    expect(sent).toEqual([]);
+  });
+
+  test("a row written while the store writes waits for the next check", async () => {
+    const entries: unknown[] = [taggedRow("post-a")];
+    const { receipts, record, sent } = rig({
+      entries,
+      flush: async () => {
+        entries.push(taggedRow("post-b"));
+      },
+    });
+    receipts.promised(SESSION, "post-a", 1);
+    receipts.promised(SESSION, "post-b", 1);
+    await receipts.flush(SESSION, record);
     expect(sent.map((mark) => mark.comment_id)).toEqual(["post-a"]);
+    await receipts.flush(SESSION, record);
+    expect(sent.map((mark) => mark.comment_id)).toEqual(["post-a", "post-b"]);
   });
 
   test("a take whose own row is tagged, or a take repeated, uses up no other take's row", () => {

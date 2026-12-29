@@ -2711,7 +2711,8 @@ function installPersonTurns(
               if (
                 delivery.resource === "comment" &&
                 commandKind(turn.body) === "slash" &&
-                manager?.getSessionFile() !== undefined
+                manager?.getSessionFile() !== undefined &&
+                manager.flush !== undefined
               ) {
                 writeReceipts.unasked(replySessionID, turn.messageId, delivery.attempt);
                 void writeReceipts.flush(replySessionID, manager);
@@ -2807,7 +2808,8 @@ function installPersonTurns(
       handled: (key) => vars.handledDispatchAttempts.has(key),
       rendered,
       ...(commandKind(rendered.delivery.body) === undefined &&
-        vars.activeSessionContext?.sessionManager.getSessionFile() !== undefined && {
+        vars.activeSessionContext?.sessionManager.getSessionFile() !== undefined &&
+        vars.activeSessionContext.sessionManager.flush !== undefined && {
           writeReceipt: "required" as const,
         }),
       warn: (refusal) => {

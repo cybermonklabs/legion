@@ -105,14 +105,18 @@ export function heldPostRows(
       untaggedRows.set(key, (untaggedRows.get(key) ?? 0) + 1);
     }
   }
-  const credited = new Set<string>();
+  const needing = new Map<string, Set<string>>();
   for (const take of takes) {
-    if (tagged.has(take.postId) || credited.has(take.postId)) continue;
-    const rows = untaggedRows.get(take.key) ?? 0;
-    if (rows === 0) continue;
-    untaggedRows.set(take.key, rows - 1);
-    credited.add(take.postId);
-    if (wanted.has(take.postId)) held.add(take.postId);
+    if (tagged.has(take.postId)) continue;
+    const posts = needing.get(take.key) ?? new Set<string>();
+    posts.add(take.postId);
+    needing.set(take.key, posts);
+  }
+  for (const [key, posts] of needing) {
+    if ((untaggedRows.get(key) ?? 0) < posts.size) continue;
+    for (const postId of posts) {
+      if (wanted.has(postId)) held.add(postId);
+    }
   }
   return held;
 }
@@ -207,15 +211,18 @@ export class WriteReceipts {
     if (due.length === 0) return;
     if (record.getSessionFile() === undefined || record.flush === undefined) return;
     const marks = due.map(([, mark]) => mark);
-    if (heldPostRows(record.getEntries(), marks).size === 0) return;
+    const before = heldPostRows(record.getEntries(), marks);
+    if (before.size === 0) return;
     for (const [key] of due) this.#sending.add(key);
     try {
       await record.ensureOnDisk();
       await record.flush();
       if (record.getSessionId() !== session) return;
-      const held = heldPostRows(record.getEntries(), marks);
+      const after = heldPostRows(record.getEntries(), marks);
       for (const [key, mark] of due) {
-        if (held.has(mark.comment_id)) await this.#send(session, record, key, mark);
+        if (before.has(mark.comment_id) && after.has(mark.comment_id)) {
+          await this.#send(session, record, key, mark);
+        }
       }
     } finally {
       for (const [key] of due) this.#sending.delete(key);
