@@ -10,10 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const issueRunPart = 4000
@@ -29,6 +27,7 @@ const (
 	issueFactAdvance
 	issueFactAdvanceRevision
 	issueFactRankRevision
+	issueFactCancelledClose
 	issueFactOwner
 	issueFactOwnerComponent
 	issueFactProjectRepo
@@ -53,10 +52,7 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 	issueFactBlocker: {
 		places: `k.place`, first: `l.target_key`, order: ` order by k.place, l.target_key`,
-		holds: `t.key is not null and ` + seenBlockerHolds("k.key"),
-		also:  `case when t.key is null then k.key in (` + issuesUnseenBlockersHold + `) else false end`,
-		from: `listed k join page_links l on l.issue_key = k.key
-			left join page_targets t on t.key = l.target_key`,
+		from: `listed k join issue_links l on l.kind = 'blocked_by' and l.issue_key = k.key`,
 	},
 	issueFactOpenAsk: {
 		places: `k.place`,
@@ -79,6 +75,13 @@ var issueFactReads = [issueFactCount]issueFactRead{
 		places: `k.place`, number: `r.revision`,
 		from: `listed k join delivery_rank_issue_revisions r on r.issue_key = k.key`,
 	},
+	issueFactCancelledClose: {
+		places: `k.place`, number: `c.seq`,
+		from: `listed k join events c on c.issue_key = k.key and c.type = 'issue.closed' and c.payload #>> '{close,disposition}' = 'cancelled'
+			where not exists (
+				select from events later where later.issue_key = c.issue_key and later.type = 'issue.closed' and later.seq > c.seq
+			)`,
+	},
 	issueFactOwner: {
 		first: `ic.issue_key`, second: `ic.mode`, optional: `ic.reason`,
 		from: `issue_components ic where ic.issue_key in (select component_owner from listed)`,
@@ -94,28 +97,12 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 }
 
-func seenBlockerHolds(dependent string) string {
-	return `cardinality(issue_unmet_blockers(jsonb_build_object(l.target_key, ` + store.IssueBlockerFact("t", "t", dependent) + `))) > 0`
-}
-
-// issuesUnseenBlockersHold selects the issues of a block that a blocker their reader does not see holds and none that
-// the reader sees does, and asks once for an issue. PostgreSQL runs it at the first missing blocker, so it costs a
-// reader of every blocker nothing. offset 0 keeps the planner from asking for an issue before it knows that a blocker
-// of it is missing.
-var issuesUnseenBlockersHold = `select unseen.issue_key
-			from (
-				select distinct l.issue_key from page_links l left join page_targets t on t.key = l.target_key where t.key is null offset 0
-			) unseen
-			where case when unseen.issue_key in (
-				select l.issue_key from page_links l join page_targets t on t.key = l.target_key where ` + seenBlockerHolds("l.issue_key") + `
-			) then false else public.dispatch_issue_has_unmet_blocker(unseen.issue_key, ` + asof.CutArgument + `) is not false end`
-
 var issueFactsQuery = func() string {
 	query := `with listed as materialized (
 		select r.issue_key as key, k.place::integer as place, r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner
 		from unnest($1::text[]) with ordinality as k(key, place)
 		join issue_resolved r on r.issue_key = k.key
-	), ` + pageBlockerTerms(`l.issue_key = any($1::text[])`)
+	)`
 	for fact, read := range issueFactReads {
 		if fact > 0 {
 			query += `
@@ -302,11 +289,6 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 	blockers := &facts[issueFactBlocker]
 	for _, at := range blockers.at(place) {
 		row.issue.BlockedBy = append(row.issue.BlockedBy, blockers.first[at])
-		if blockers.holds[at] {
-			row.unmet = append(row.unmet, &blockers.first[at])
-		} else if blockers.also[at] && len(row.unmet) == 0 {
-			row.unmet = append(row.unmet, nil)
-		}
 	}
 	if row.issue.ClosedAt == nil {
 		row.issue.OpenAsks = len(facts[issueFactOpenAsk].at(place))
@@ -337,12 +319,18 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 		rankRevision = ranks.number[at]
 	}
 	row.issue.RankRevision = &rankRevision
+	if row.issue.Status == "done" {
+		closes := &facts[issueFactCancelledClose]
+		for _, at := range closes.at(place) {
+			row.issue.CancelledCloseSeq = closes.number[at]
+		}
+	}
 }
 
 var issueRowsQuery = `select i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 	       ` + issueMovedColumns + `,
 	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at, ` + issueClaimColumns + `,
-	       i.tasks_done, i.tasks_total, i.repo, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at, ` + cancelledCloseSequence + `
+	       i.tasks_done, i.tasks_total, i.repo, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
 	from (select $1::text[] as keys offset 0) block
 	cross join lateral (
 		select ` + issueListRowColumns + `
@@ -368,7 +356,7 @@ func newIssueBlock(moved bool) *issueBlock {
 		&row.issue.Key, &block.project, &row.issue.Title, &row.issue.Status, &row.issue.Priority, &row.issue.Rank, &row.issue.Labels, &row.issue.Parent,
 		&row.issue.MovedAt, &row.movedBy,
 		&row.issue.Assignee, &row.issue.Route, &row.issue.UpdatedAt, &row.issue.LastSeq, &row.createdBy, &row.issue.CreatedAt, &row.claim.actor, &row.claim.at,
-		&row.progress.tasksDone, &row.progress.tasksTotal, &row.repo.own, &row.issue.DueDate, &row.issue.ClosedAt, &row.issue.CancelledCloseSeq,
+		&row.progress.tasksDone, &row.progress.tasksTotal, &row.repo.own, &row.issue.DueDate, &row.issue.ClosedAt,
 	}
 	return block
 }

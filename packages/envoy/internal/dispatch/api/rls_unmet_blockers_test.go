@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -92,44 +91,29 @@ func eligibilityOfTheAdmission(t *testing.T, response *httptest.ResponseRecorder
 	return model.IssueEligibility{Eligible: &admission.Eligible, UnmetBlockers: admission.BlockedBy}
 }
 
-func eligibilityListedIn(member string) func(*testing.T, *httptest.ResponseRecorder, string) model.IssueEligibility {
-	return func(t *testing.T, response *httptest.ResponseRecorder, key string) model.IssueEligibility {
-		t.Helper()
-		rows := json.RawMessage(response.Body.Bytes())
-		if member != "" {
-			rows = decodeBody[map[string]json.RawMessage](t, response)[member]
+func eligibilityListed(t *testing.T, response *httptest.ResponseRecorder, key string) model.IssueEligibility {
+	t.Helper()
+	for _, item := range decodeV2IssueListPage(t, response).Items {
+		if item.Key == key {
+			return item.IssueEligibility
 		}
-		var issues []struct {
-			Key string `json:"key"`
-			model.IssueEligibility
-		}
-		if err := json.Unmarshal(rows, &issues); err != nil {
-			t.Fatalf("read the listed issues: %v: %s", err, response.Body)
-		}
-		for _, issue := range issues {
-			if issue.Key == key {
-				return issue.IssueEligibility
-			}
-		}
-		t.Fatalf("the list holds no %s: %s", key, response.Body)
-		return model.IssueEligibility{}
 	}
+	t.Fatalf("the list holds no %s: %s", key, response.Body)
+	return model.IssueEligibility{}
 }
 
 func eligibilityReadsAtACut(key string) []eligibilityRead {
 	return []eligibilityRead{
-		{method: http.MethodGet, target: "/api/v1/issues/" + key, eligibility: eligibilityOfTheIssue},
-		{method: http.MethodGet, target: "/api/v1/issues?project=" + sightSeen, eligibility: eligibilityListedIn("")},
-		{method: http.MethodGet, target: "/api/v1/issues?limit=50&project=" + sightSeen, eligibility: eligibilityListedIn("issues")},
+		{method: http.MethodGet, target: "/api/v2/issues?limit=50&project=" + sightSeen, eligibility: eligibilityListed},
+		{method: http.MethodGet, target: "/api/v2/projects/" + sightSeen + "/issues?limit=50", eligibility: eligibilityListed},
 	}
 }
 
 func eligibilityReads(key string) []eligibilityRead {
 	return append(eligibilityReadsAtACut(key),
 		eligibilityRead{method: http.MethodGet, target: "/api/v2/issues/" + key, eligibility: eligibilityOfTheIssue},
-		eligibilityRead{method: http.MethodGet, target: "/api/v2/projects/" + sightSeen + "/issues?limit=50", eligibility: eligibilityListedIn("items")},
 		eligibilityRead{method: http.MethodGet, target: "/api/v2/issues/" + key + "/workflow", eligibility: eligibilityOfTheAdmission},
-		eligibilityRead{method: http.MethodPatch, target: "/api/v1/issues/" + key, body: map[string]any{"title": "Waits still"}, eligibility: eligibilityOfTheIssue})
+		eligibilityRead{method: http.MethodPatch, target: "/api/v2/issues/" + key, body: map[string]any{"title": "Waits still"}, eligibility: eligibilityOfTheIssue})
 }
 
 func (held hiddenBlockers) send(t *testing.T, read eligibilityRead, login string) *httptest.ResponseRecorder {
@@ -250,8 +234,8 @@ func TestOnlyAReaderWhoMissesABlockerAsksForItsFact(t *testing.T) {
 		if len(waiting.seen) > 0 {
 			asked = http.StatusOK
 		}
-		issue := "/api/v1/issues/" + waiting.key
-		for _, target := range []string{issue, withAsOf(t, issue, cut)} {
+		listed := "/api/v2/projects/" + sightSeen + "/issues?limit=50&key=" + waiting.key
+		for _, target := range []string{"/api/v2/issues/" + waiting.key, listed, withAsOf(t, listed, cut)} {
 			wantStatus(t, "GET "+target+" as "+sightControl, dispatchRequest(t, held.rig.handler, http.MethodGet, target, nil, sightControl), http.StatusOK)
 			wantStatus(t, "GET "+target+" as "+sightOutsider+", with "+waiting.holds, dispatchRequest(t, held.rig.handler, http.MethodGet, target, nil, sightOutsider), asked)
 		}

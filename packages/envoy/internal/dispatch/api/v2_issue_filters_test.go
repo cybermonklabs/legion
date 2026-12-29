@@ -45,6 +45,7 @@ var baseListIssuesV2PageSQL string
 
 type v2IssueListTestItem struct {
 	displaymodel.IssueSummary
+	model.IssueEligibility
 	LastEventID *int64 `json:"last_event_id"`
 }
 

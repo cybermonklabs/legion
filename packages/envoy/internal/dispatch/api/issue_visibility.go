@@ -86,11 +86,11 @@ func (p issueKeyProjection) withhold(withheld func(key string) bool) {
 }
 
 func issueSummaryKeys(issues []displaymodel.IssueSummary) issueKeyProjection {
-	projection := issueKeyProjection{fields: make([]**string, 0, 3*len(issues)), lists: make([]*[]string, 0, 3*len(issues))}
+	projection := issueKeyProjection{fields: make([]**string, 0, 3*len(issues)), lists: make([]*[]string, 0, 2*len(issues))}
 	for i := range issues {
 		issue := &issues[i]
 		projection.fields = append(projection.fields, &issue.Parent, &issue.PriorityFrom, &issue.Components.InheritedFrom)
-		projection.lists = append(projection.lists, &issue.BlockedBy, &issue.Needs, &issue.UnmetBlockers)
+		projection.lists = append(projection.lists, &issue.BlockedBy, &issue.Needs)
 	}
 	return projection
 }
