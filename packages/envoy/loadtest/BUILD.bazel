@@ -1012,6 +1012,7 @@ go_test(
         "copy_checkpoint_test.go",
         "copy_dump_test.go",
         "copy_kept_test.go",
+        "copy_newer_schema_test.go",
         "copy_owned_test.go",
         "copy_private_text_test.go",
         "copy_repositories_test.go",
@@ -1022,7 +1023,7 @@ go_test(
         "testmain_test.go",
         "version_delta_test.go",
     ],
-    data = ["//packages/envoy:go_tree"],
+    data = glob(["testdata/newer-schema/*"]) + ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [

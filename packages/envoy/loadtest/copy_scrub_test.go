@@ -46,10 +46,10 @@ var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
 // copies at multiple 3; then verifies a data-only dump of every table (with every hex bytea literal decoded)
 // and direct SQL reads (including convert_from(..., 'UTF8') on every bytea column) hold zero
 // occurrences of the marker, while public non-author text survives and length/line/link counts
-// are preserved.
+// are preserved. It copies the newer schema, which holds each table and column that a rule names.
 func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openNewerSchema(t)
 	ctx := context.Background()
 	handler := newCopyTestServer(t, database)
 
