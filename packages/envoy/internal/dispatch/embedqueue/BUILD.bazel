@@ -159,7 +159,6 @@ go_test_part(
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 60,
     gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
-    package_test_files = False,
 )
 
 # keep
