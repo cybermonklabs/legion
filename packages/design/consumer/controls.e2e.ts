@@ -252,6 +252,46 @@ test.describe("with a touch screen", () => {
       expect(target.hits, `${name} receives input at the top of its target`).toBe(true);
     }
   });
+
+  for (const width of [390, 1440]) {
+    test(`a touch on a checkbox, switch or radio at ${width} px lands on it, and its label takes one in 44 px`, async ({
+      page,
+    }) => {
+      await open(page, width);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      for (const [role, name] of [
+        ["checkbox", "Notify"],
+        ["switch", "Live"],
+        ["radio", "High"],
+      ] as const) {
+        const control = page.getByRole(role, { name });
+        const hits = await control.evaluate((button) => {
+          button.scrollIntoView({ block: "center" });
+          const label = button.closest("label") as HTMLLabelElement;
+          const face = button.getBoundingClientRect();
+          const line = label.getBoundingClientRect();
+          const x = face.left + face.width / 2;
+          const middle = line.top + line.height / 2;
+          const at = (y: number) => {
+            const hit = document.elementFromPoint(x, y);
+            if (hit === null) return "nothing";
+            if (button.contains(hit)) return "the control";
+            return hit === label ? "its label" : hit.tagName;
+          };
+          return [at(middle - 21), at(face.top + face.height / 2), at(middle + 21)];
+        });
+        expect(hits, `${role} at ${width} px: 21 px above, on and 21 px below its middle`).toEqual([
+          "its label",
+          "the control",
+          "its label",
+        ]);
+        await expect(control).toHaveAttribute("aria-checked", "false");
+        await control.tap();
+        await expect(control).toHaveAttribute("aria-checked", "true");
+      }
+    });
+  }
 });
 
 test("a checkbox, radio and switch change by keyboard and pointer", async ({ page }) => {
