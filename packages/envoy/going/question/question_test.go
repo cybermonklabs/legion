@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -30,11 +31,20 @@ type fakeRun struct {
 	step     int
 	drawn    []going.RunBlock
 	nouls    map[string]float64
+	picks    map[string]string
+	denied   string
+	asked    map[string]agentloop.Question
+	faults   []error
+	steps    map[int]string
 }
 
 func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 	r.step++
 	r.frames = append(r.frames, shownFrame{FrameStep, label})
+	if r.steps == nil {
+		r.steps = map[int]string{}
+	}
+	r.steps[r.step] = path
 	body, held := r.reads[path]
 	if !held {
 		return Read{Step: r.step, Status: 404, Body: []byte(`{"code":"NOT_FOUND"}`)}, nil
@@ -42,11 +52,32 @@ func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 	return Read{Step: r.step, Status: cmp.Or(r.statuses[path], 200), Body: []byte(body)}, nil
 }
 
-func (r *fakeRun) Decide(_ context.Context, _ json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+func (r *fakeRun) denies(state json.RawMessage, id string) bool {
+	var held struct {
+		Claims []struct {
+			Number int      `json:"number"`
+			Says   string   `json:"says"`
+			Held   []string `json:"held"`
+		} `json:"claims"`
+	}
+	_ = json.Unmarshal(state, &held)
+	for _, claim := range held.Claims {
+		if fmt.Sprint("claim:", claim.Number) == id {
+			return len(claim.Held) == 0 || r.denied != "" && strings.Contains(claim.Says, r.denied)
+		}
+	}
+	return true
+}
+
+func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
 	answers := map[string]agentloop.Decision{}
+	if r.asked == nil {
+		r.asked = map[string]agentloop.Question{}
+	}
+	maps.Copy(r.asked, questions)
 	for id, question := range questions {
 		answer := agentloop.Decision{Type: question.Type}
-		if question.Type == "noul" && r.yes[id] {
+		if question.Type == "noul" && (r.yes[id] || strings.HasPrefix(id, "claim:") && !r.denies(state, id)) {
 			answer.Noul = 1
 		}
 		if noul, held := r.nouls[id]; held && question.Type == "noul" {
@@ -55,6 +86,9 @@ func (r *fakeRun) Decide(_ context.Context, _ json.RawMessage, questions map[str
 		if question.Type == "choice" {
 			var options map[string]string
 			_ = json.Unmarshal(question.Criteria, &options)
+			if _, offered := options[r.picks[id]]; offered {
+				answer.Choice = r.picks[id]
+			}
 			for _, usual := range []string{"none", "all", "any"} {
 				if _, offered := options[usual]; offered && answer.Choice == "" {
 					answer.Choice = usual
@@ -79,6 +113,9 @@ func (r *fakeRun) Write(_ context.Context, _, input string, onText func(string) 
 		if err := onText(written[at:min(at+size, len(written))]); err != nil {
 			return "", err
 		}
+	}
+	if len(r.inputs) <= len(r.faults) && r.faults[len(r.inputs)-1] != nil {
+		return "", r.faults[len(r.inputs)-1]
 	}
 	return written, nil
 }
@@ -497,7 +534,7 @@ func TestAListingThatAsksWhichIssuesShowsThemAndOneThatAsksHowManyCountsThem(t *
 			found[pickItems] = agentloop.Decision{Noul: 1}
 		}
 		l := a.shapeListing(found, false, "", "")
-		l.rows, l.steps = rows[:c.rows], []int{1}
+		l.rows, l.steps, l.source = rows[:c.rows], []int{1}, listed{whole: true}
 		if err := a.show(t.Context(), l); err != nil {
 			t.Fatal(err)
 		}

@@ -4,6 +4,7 @@ go_library(
     name = "question",
     srcs = [
         "answer.go",
+        "claims.go",
         "days.go",
         "items.go",
         "judge.go",
@@ -33,6 +34,7 @@ go_test(
     name = "question_test",
     size = "small",
     srcs = [
+        "claims_test.go",
         "counts_test.go",
         "files_test.go",
         "kept_test.go",

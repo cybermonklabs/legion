@@ -1,0 +1,118 @@
+package question
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
+)
+
+var noon = time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+
+func berthRun(written ...string) *fakeRun {
+	run := ferryRun(written...)
+	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"The ferry has 3 sailings a day. The dock opens at berth 5.","created_at":"2026-11-02T09:00:00Z"}],"total":1}`
+	return run
+}
+
+func TestANumberThatAnItemGivesForSomethingElseIsRefused(t *testing.T) {
+	run := berthRun("[FERRY-7](1) has 5 sailings a day.", "[FERRY-7](1) has 3 sailings a day.")
+	run.denied = "5 sailings"
+	outcome := ask(t, run, "how many sailings does FERRY-7 have")
+	if outcome.Answer != "[FERRY-7](dispatch://FERRY-7) has 3 sailings a day." {
+		t.Fatalf("the answer is %q, want the draft whose number the comment gives for the sailings", outcome.Answer)
+	}
+	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], `it says "FERRY-7 has 5 sailings a day."`) {
+		t.Fatalf("the writer was asked %d times, and its last input does not name the claim", len(run.inputs))
+	}
+	if run.streamed() != outcome.Answer || run.named(FrameReplace) != 1 {
+		t.Fatalf("the stream shows %q after %d replace frames", run.streamed(), run.named(FrameReplace))
+	}
+}
+
+func TestAClaimWhoseNumberNothingSupportsNeverReachesTheReply(t *testing.T) {
+	run := berthRun("[FERRY-7](1) has 5 sailings a day.")
+	run.denied = "5 sailings"
+	if outcome := ask(t, run, "how many sailings does FERRY-7 have"); strings.Contains(outcome.Answer, "5 sailings") {
+		t.Fatalf("two drafts gave a number for the wrong thing, and the reply is %q", outcome.Answer)
+	}
+}
+
+func TestAClaimIsJudgedByTheSentencesThatHoldItsNumberTheLinkedItemFirst(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
+	for n := range 40 {
+		a.cite(Item{Kind: "comment", ID: fmt.Sprint("n", n), Href: fmt.Sprint("dispatch://DEMO-1/comment/n", n)}, fmt.Sprintf("comment on DEMO-1 by ben@example.com: Worker %d ran 3 jobs.", n+100))
+	}
+	a.cite(Item{Kind: "comment", ID: "c1", Href: "dispatch://FERRY-7/comment/c1"},
+		"comment on FERRY-7 by ana@example.com: "+strings.Repeat("The pier is long. ", 60)+"The ferry has 3 sailings a day. The dock opens at berth 5.")
+	claims := a.claims("The ferry has [3 sailings](dispatch://FERRY-7/comment/c1) a day. It is winter.\n\n1. It leaves on 17 November.")
+	if len(claims) != 1 || claims[0].Says != "The ferry has 3 sailings a day." {
+		t.Fatalf("the claims are %+v, want the one sentence that holds a number", claims)
+	}
+	held := claims[0].Held
+	if len(held) != passagesHeld || !strings.HasPrefix(held[0], "comment on FERRY-7 by ana@example.com:") || !strings.Contains(held[0], "The ferry has 3 sailings a day. The dock opens at berth 5.") {
+		t.Fatalf("the claim is judged by %d passages, the first %q, want the linked comment first and %d in all", len(held), held[0], passagesHeld)
+	}
+	if len(held[0]) > passageChars {
+		t.Errorf("a passage holds %d characters, want at most %d", len(held[0]), passageChars)
+	}
+}
+
+func TestARowOfABlockIsToldApartFromTheRowsBesideIt(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "issues by status", Now: noon})
+	a.blocks = []going.BlockData{{Kind: going.BlockTable, Title: "Issues by status", Rows: []map[string]any{{"status": "todo", "issues": 8}, {"status": "done", "issues": 22}, {"status": "testing", "issues": 5}}}}
+	const want = `A table titled "Issues by status": issues 8, status todo; issues 22, status done; issues 5, status testing`
+	if claims := a.claims("22 issues are done."); len(claims) != 1 || len(claims[0].Held) != 1 || claims[0].Held[0] != want {
+		t.Fatalf("the claim is judged by %+v, want %q", claims, want)
+	}
+}
+
+func TestEachClaimIsJudgedInBatchesAndTheRefusalNamesTheFirstUnsupportedOne(t *testing.T) {
+	a := newAnswer(&fakeRun{denied: "11 jobs"}, Request{Words: "how did the workers do", Now: noon})
+	var text []string
+	for n := range 12 {
+		a.facts = append(a.facts, fmt.Sprintf("Worker ran %d jobs.", n+1))
+		text = append(text, fmt.Sprintf("- it ran %d jobs", n+1))
+	}
+	refusal, err := a.unsupported(t.Context(), strings.Join(text, "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(refusal, `"- it ran 11 jobs"`) && !strings.Contains(refusal, `"it ran 11 jobs"`) {
+		t.Fatalf("the refusal is %q, want the eleventh claim named", refusal)
+	}
+	a.run = &fakeRun{}
+	if refusal, err := a.unsupported(t.Context(), strings.Join(text, "\n")); err != nil || refusal != "" {
+		t.Fatalf("supported claims are refused: %q, %v", refusal, err)
+	}
+}
+
+func TestAnAnswerCutOffBeforeItsEndIsNeverTheReply(t *testing.T) {
+	cut := going.ProseFault{Fault: agentloop.FaultLength, Status: 200}
+	run := ferryRun("The deployment is safe", "[FERRY-7](1) is about winter.")
+	run.pieces, run.faults = 4, []error{cut}
+	outcome := ask(t, run, "what does FERRY-7 say")
+	if outcome.Answer != "[FERRY-7](dispatch://FERRY-7) is about winter." || run.streamed() != outcome.Answer {
+		t.Fatalf("the answer is %q and the stream shows %q, want the second draft alone", outcome.Answer, run.streamed())
+	}
+	if !strings.Contains(run.inputs[1], "cut off before its end") {
+		t.Errorf("the second draft is not asked to be shorter")
+	}
+	run = ferryRun("The deployment is safe")
+	run.pieces, run.faults = 4, []error{cut, cut}
+	if outcome := ask(t, run, "what does FERRY-7 say"); strings.Contains(outcome.Answer, "deployment") || strings.Contains(run.streamed(), "deployment") {
+		t.Fatalf("two drafts were cut off, and the answer is %q", outcome.Answer)
+	}
+	run = ferryRun("The deployment is safe")
+	run.faults = []error{going.ProseFault{Fault: agentloop.FaultProviderError, Status: 429}}
+	if _, err := Answer(t.Context(), run, Request{Words: "what does FERRY-7 say", Now: noon}); err == nil {
+		t.Fatal("a writer that failed gave an answer")
+	}
+	if slices.ContainsFunc(run.frames, func(f shownFrame) bool { return f.name == FrameReply }) {
+		t.Fatal("a writer that failed gave a reply")
+	}
+}

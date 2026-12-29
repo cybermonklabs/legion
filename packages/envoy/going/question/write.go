@@ -127,16 +127,26 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 		return Outcome{}, err
 	}
 	refusal := ""
+	var cutOff going.ProseFault
 	link := a.linker()
 	for range 2 {
 		stream := &streamer{ctx: ctx, run: a.run, link: link}
 		written, err := a.run.Write(ctx, rules, a.input(refusal), stream.add)
-		if err != nil {
+		if err != nil && (!errors.As(err, &cutOff) || cutOff.Fault != agentloop.FaultLength) {
 			return Outcome{}, err
 		}
 		final, safe := link.all(strings.TrimSpace(written))
-		if refusal = unsafeRefusal; safe {
-			refusal = a.check(final)
+		switch {
+		case err != nil:
+			refusal = "it was cut off before its end, because it was too long: write a much shorter one."
+		case !safe:
+			refusal = unsafeRefusal
+		default:
+			if refusal = a.check(final); refusal == "" {
+				if refusal, err = a.unsupported(ctx, final); err != nil {
+					return Outcome{}, err
+				}
+			}
 		}
 		if refusal == "" {
 			stream.written.Reset()
@@ -444,8 +454,9 @@ type linker struct {
 }
 
 type sessionName struct {
-	title, href, hint string
-	written           *regexp.Regexp
+	title, hint string
+	hrefs       []string
+	written     *regexp.Regexp
 }
 
 var titleKey = regexp.MustCompile(text.IssueKeyShape)
@@ -460,19 +471,22 @@ func (a *answer) linker() *linker {
 		l.refs[cited.ref] = cited.Href
 		l.hrefs[cited.Href] = true
 		sources = append(sources, cited.text)
+		if at := slices.IndexFunc(l.sessions, func(s sessionName) bool { return s.title == cited.Title }); cited.Kind == "session" && at >= 0 {
+			l.sessions[at].hrefs = append(l.sessions[at].hrefs, cited.Href)
+			continue
+		}
 		if cited.Kind == "session" && cited.Title != "" && !strings.ContainsAny(cited.Title, "\r\n") {
 			hint := cited.Title
 			if keys := titleKey.FindAllString(cited.Title, -1); len(keys) > 0 {
 				hint = keys[len(keys)-1]
 			}
-			l.sessions = append(l.sessions, sessionName{title: cited.Title, href: cited.Href, hint: hint, written: titleWritten(cited.Title)})
+			l.sessions = append(l.sessions, sessionName{title: cited.Title, hrefs: []string{cited.Href}, hint: hint, written: titleWritten(cited.Title)})
 			l.titles = append(l.titles, cited.Title)
 			l.longest = max(l.longest, len(cited.Title))
 		}
 	}
 	slices.SortStableFunc(l.sessions, func(a, b sessionName) int { return len(b.title) - len(a.title) })
 	slices.Sort(l.titles)
-	l.titles = slices.Compact(l.titles)
 	l.seen = seenAddresses(sources)
 	return l
 }
@@ -515,12 +529,30 @@ func (l *linker) lineNames(line string) string {
 			}) {
 				continue
 			}
-			b.WriteString(line[at:found[0]] + "[" + session.title + "](" + session.href + ")")
+			href, one := l.sessionOf(session, line[found[0]:found[1]])
+			if !one {
+				continue
+			}
+			b.WriteString(line[at:found[0]] + "[" + session.title + "](" + href + ")")
 			at = found[1]
 		}
 		line = b.String() + line[at:]
 	}
 	return line
+}
+
+// sessionOf is the page of the session that written names. Where several sessions have the title,
+// only a link to one of them says which.
+func (l *linker) sessionOf(session sessionName, written string) (string, bool) {
+	if len(session.hrefs) == 1 {
+		return session.hrefs[0], true
+	}
+	link := markdownLink.FindStringSubmatch(written)
+	if link == nil || link[2] != session.title {
+		return "", false
+	}
+	href, known := l.target(link[3])
+	return href, known && slices.Contains(session.hrefs, href)
 }
 
 var markdownLink = regexp.MustCompile(`(!?)\[([^\[\]\n]*)\]\(([^()\s]*)\)`)
