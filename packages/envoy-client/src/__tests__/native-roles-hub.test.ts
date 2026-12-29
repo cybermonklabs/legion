@@ -249,10 +249,12 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
       process: PRESENCE.client_instance_id,
       wire: {
         send: (request, answer) => {
-          if (isReported && request.verb === "catchup") isReadAgain = true;
           isInsideSend = true;
           try {
-            return links.send(request, answer);
+            return links.send(request, (one) => {
+              isReadAgain ||= isReported && request.verb === "catchup" && one.result === "page";
+              answer(one);
+            });
           } finally {
             isInsideSend = false;
           }
@@ -280,7 +282,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
       push: (role, epoch) => running.push(role, epoch),
     });
     running.want(REVIEWER);
-    await until("the read after the break", () => isReadAgain);
+    await until("the page after the break", () => isReadAgain);
     for (const item of open.splice(0)) item.answer("handled");
     await until("each copy to have its receipt", () => service.waiting() === 0);
     expect(reportedInsideSend).not.toContain(true);
