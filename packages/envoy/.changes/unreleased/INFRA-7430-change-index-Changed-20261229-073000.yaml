@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A document version written by an edit compares stored block rows with the rendered offsets and
+  keeps changed rows instead of materializing a second whole index; an owed index and the
+  block-index reconciliation still read the whole index. Queued indexes preserve restored blocks
+  and position-only moves. Mention indexing reuses one candidate scan and whole-document code
+  context, resolves bare issue keys together, and revisits untouched blocks whose references can
+  resolve at a later version. A sparse version takes its typed nodes and block pointers from the
+  rendering's complete source facts, without decoding or parsing again its untouched blocks.
+time: 2026-12-29T07:30:00Z
+custom:
+  Issue: INFRA-7430
