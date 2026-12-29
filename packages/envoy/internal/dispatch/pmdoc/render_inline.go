@@ -204,9 +204,7 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	r.escapedOpeners = escaped
 	r.markRuns = r.markRuns[:0]
 	r.segments.reset(from)
-	if r.addresses != nil {
-		r.addresses = &typedAddresses{bareUnderscore: r.addresses.bareUnderscore}
-	}
+	r.addresses.reset()
 	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
 	r.escapedOpeners = nil
 	return fused
