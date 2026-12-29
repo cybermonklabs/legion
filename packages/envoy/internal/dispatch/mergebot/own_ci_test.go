@@ -243,10 +243,22 @@ func withLines(stream []byte, lines ...string) []byte {
 
 const ownCIBuildSucceeded = `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}`
 
+const ownCIStartedTest = `{"id":{"started":{}},"started":{"uuid":"test","command":"test","startTimeMillis":"1798158000000"}}`
+
+const ownCIStreamOptions = `{"id":{"optionsParsed":{}},"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` +
+	ownCIBase + `","--repo_env=LEGION_BASE_KIND=pull-request"]}}`
+
+// The events Bazel writes for what it had not finished when something stopped it.
+const ownCIStreamInterrupted = `{"id":{"targetCompleted":{"label":"//packages/envoy:envoy"}},"aborted":{"reason":"USER_INTERRUPTED"}}`
+
+func ownCIStartedBuild(millis string) string {
+	return `{"id":{"started":{}},"started":{"uuid":"build","command":"build","startTimeMillis":"` + millis + `"}}`
+}
+
 const cutLine = `{"id":{"progress":{"opaqueCount":99999}},"progress":{"stderr":"[2,800 / 9,144] Compiling`
 
 func ownCITestStream(lines ...string) []byte {
-	stream := withLines(nil, `{"id":{"started":{}},"started":{"uuid":"test","command":"test"}}`,
+	stream := withLines(nil, `{"id":{"started":{}},"started":{"uuid":"test","command":"test","startTimeMillis":"1798158000000"}}`,
 		`{"id":{"targetCompleted":{"label":"//packages/envoy/checknames:checknames_test"}},"completed":{"success":true}}`)
 	return append(withLines(stream, lines...), cutLine...)
 }
@@ -685,6 +697,43 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "test_stream_without_build_stream", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": ownCITestStream(
 				`{"id":{"optionsParsed":{}},"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + ownCIBase + `","--repo_env=LEGION_BASE_KIND=pull-request"]}}`)})
+		}},
+		// The two shapes a real stop of ci.yaml's job leaves. Its pull-request phases run in the
+		// order test-build, test, build, and each writes its own stream, so the invocation the limit
+		// stopped is the one that started last. Before this read, the first shape was unread
+		// (test_stream_without_build_stream) and the second was not passed (bazel_failure).
+		{name: "stopped_in_the_test_phase", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"test-build.json": withLines(nil, ownCIStartedBuild("1798157900000"), ownCIStreamOptions, ownCIBuildSucceeded),
+				"bep.json":        ownCITestStream()})
+		}},
+		{name: "stopped_in_the_build_phase", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json":   withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
+				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
+		}},
+		{name: "stopped_stream_ends_interrupted", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json": withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
+				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted,
+					`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"INTERRUPTED","code":8}}}`)})
+		}},
+		{name: "stopped_stream_ends_with_another_code", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json": withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
+				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted,
+					`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`)})
+		}},
+		{name: "interrupted_before_the_stopped_stream", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json":   withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIStreamInterrupted, ownCIBuildSucceeded),
+				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
+		}},
+		{name: "stream_without_a_start_time", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json": withLines(nil, `{"id":{"started":{}},"started":{"uuid":"test","command":"test"}}`,
+					ownCIStreamOptions, ownCIBuildSucceeded),
+				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
 		}},
 		{name: "artifact_of_other_attempt", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, timeoutFiles(t))

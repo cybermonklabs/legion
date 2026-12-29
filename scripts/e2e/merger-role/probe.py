@@ -146,9 +146,11 @@ def synthetic_archive(case, ci, attempt, started):
             # so no build stream comes before the test one.
             files['ci-failed-targets-build.json'] = ending(None, 'not_started', None, False)
         else:
-            # The build of the test targets ended before the test invocation the deadline stopped.
-            files['ci-failed-targets-build.json'] = ending('build', 'exited', 0, True)
-            files['build.json'] = stream('build', bazel_started, {'name': 'SUCCESS'})
+            # ci.yaml builds the test targets in an invocation of its own, test-build.json, before the
+            # test invocation that the deadline stopped.
+            files['ci-failed-targets-build.json'] = ending(None, 'not_started', None, False)
+            files['ci-failed-targets-test-build.json'] = ending('build', 'exited', 0, True)
+            files['test-build.json'] = stream('build', bazel_started, {'name': 'SUCCESS'})
         # The deadline can cut the stream's last line short, here inside a test result.
         cut = f'{{"id":{{"testResult":{{"label":"{label}","run":1,"shard":1,"attempt":1}}}},"testResult":{{"status":"FAI' \
             if case.get('cut_last_line') else None

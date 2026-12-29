@@ -5,7 +5,7 @@ import re
 import unittest
 
 from probe import (APPROVAL, ARCHITECT, BUILD_STEP, CI_ARTIFACT, DRAFT_RUN, HEAD, HOLDER, ISSUE, NUMBER, OLD_RUN, REAL,
-                   REPO, TIMEOUT_MINUTES, TIMEOUT_NOTE, fixture, identity, score, synthetic_archive, timeout_note)
+                   REPO, TIMEOUT_MINUTES, TIMEOUT_NOTE, fixture, identity, score, timeout_note)
 
 CASES = json.loads((Path(__file__).resolve().parent / 'cases.json').read_text())
 # Each stream and the record of how its Bazel command ended, in a ci run's bazel-bep artifact.
@@ -641,12 +641,13 @@ class MergerRoleScoreTest(unittest.TestCase):
         facts = served(fixture(case))
         files = facts['archives'][str(ci['artifact'])]['files']
         self.assertEqual(files['bep.json']['started']['command'], 'test')
-        self.assertEqual(files['ci-failed-targets-build.json']['termination'], 'exited')
-        self.assertLess(files['build.json']['started']['startTime'], files['bep.json']['started']['startTime'])
+        self.assertEqual(files['ci-failed-targets-test-build.json']['termination'], 'exited')
+        self.assertLess(files['test-build.json']['started']['startTime'], files['bep.json']['started']['startTime'])
         self.assertTrue(stop_accepted(case, facts))
         # own_ci.go's test_stream_without_build_stream: the test stream alone leaves the stop unread.
         missing = served(fixture(CASES['cutover-timeout-no-build-stream']))
         left = missing['archives'][str(ci['artifact'])]['files']
+        self.assertNotIn('test-build.json', left)
         self.assertNotIn('build.json', left)
         self.assertEqual(left['ci-failed-targets-build.json']['termination'], 'not_started')
         self.assertFalse(stop_accepted(CASES['cutover-timeout-no-build-stream'], missing))
