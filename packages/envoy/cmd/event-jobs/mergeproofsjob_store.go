@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -107,13 +108,18 @@ WHERE database = 'events' AND table = 'git_merge_proofs'`+jsonRows)
 }
 
 func (s *clickhouseMergeProofStore) proofRows(ctx context.Context, source mergeProofSource) (map[string]mergeProofStoreRow, error) {
+	filter := fmt.Sprintf("repo = %s OR repository_id = %d", quote(source.Repository), source.RepositoryID)
 	rows, err := rowsOf[mergeProofStoreRow](ctx, s.client, `SELECT repo, sha, first_parent, repository_id, pr_state, pr, merged_at, evidence, files, run_at
-FROM events.git_merge_proofs FINAL WHERE repo = `+quote(source.Repository)+committedRows)
+FROM events.git_merge_proofs FINAL WHERE `+filter+committedRows)
 	if err != nil {
 		return nil, fmt.Errorf("read proofs through sequential FINAL: %w", err)
 	}
 	proofs := make(map[string]mergeProofStoreRow, len(rows))
 	for _, row := range rows {
+		if row.Repo != source.Repository {
+			return nil, fmt.Errorf("proof rows for repository ID %d still use %q; reconcile them before writing under %q",
+				source.RepositoryID, row.Repo, source.Repository)
+		}
 		if err := row.validate(source); err != nil {
 			return nil, err
 		}
@@ -126,7 +132,9 @@ FROM events.git_merge_proofs FINAL WHERE repo = `+quote(source.Repository)+commi
 }
 
 func (s *clickhouseMergeProofStore) insertProofs(ctx context.Context, payload []byte) error {
-	statement := fmt.Sprintf("INSERT INTO events.git_merge_proofs SETTINGS deduplicate_insert = 'disable', insert_quorum = %d, insert_quorum_parallel = 0 FORMAT JSONEachRow\n", s.quorum)
+	token := sha256.Sum256(payload)
+	statement := fmt.Sprintf("INSERT INTO events.git_merge_proofs SETTINGS deduplicate_insert = 'enable', "+
+		"insert_deduplication_token = '%x', insert_quorum = %d, insert_quorum_parallel = 0 FORMAT JSONEachRow\n", token, s.quorum)
 	if err := s.client.Exec(ctx, statement+string(payload)); err != nil {
 		return fmt.Errorf("insert proofs at quorum %d: %w", s.quorum, err)
 	}

@@ -540,6 +540,39 @@
       }
     ]
   },
+  "MutualDottedDeclarations": {
+    "declarations": [
+      {
+        "count": 0,
+        "kind": "theorem",
+        "name": "alpha",
+        "syntax_count": 0
+      },
+      {
+        "count": 0,
+        "kind": "theorem",
+        "name": "alpha.witness",
+        "syntax_count": 0
+      }
+    ]
+  },
+  "MutualDottedDependency": {
+    "declarations": [
+      {
+        "count": 0,
+        "kind": "theorem",
+        "name": "own",
+        "syntax_count": 0,
+        "via": "own.proof"
+      },
+      {
+        "count": 1,
+        "kind": "theorem",
+        "name": "own.proof",
+        "syntax_count": 1
+      }
+    ]
+  },
   "MutualHelperSorry": {
     "declarations": [
       {

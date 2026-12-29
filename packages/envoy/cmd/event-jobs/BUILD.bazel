@@ -116,6 +116,7 @@ LEAN_TEST_PARTS = {
         "TestRetainedLaneSyncsNewDirectoryEntries",
         "TestWriterRetainsRestoredLakeTreeAcrossRuns",
     ],
+    "mergeproofs_cli_side_failures_test": ["TestLeanReadDependencyFailureSides"],
     "mergeproofs_cli_syntax_test": [
         "TestLeanReadCustomCommandTheorem",
         "TestLeanReadRefusedShapes",

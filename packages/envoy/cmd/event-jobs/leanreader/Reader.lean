@@ -49,8 +49,8 @@ def placeholderCount (before after : Environment) (fresh mains : Std.HashSet Nam
     for e in info.type :: (info.value? (allowOpaque := true)).toList do
       found := collectPlaceholders e found
       for used in e.getUsedConstants do
-        let olderEquation := !(root.isPrefixOf used) && before.contains (privateToUserName used).getPrefix
-        if fresh.contains used && !mains.contains used && !olderEquation then
+        -- Lean reserves lazy equation and related lemmas when their origin is introduced.
+        if fresh.contains used && !mains.contains used && !isReservedName before used then
           pending := used :: pending
   return if found.terms.isEmpty && found.partialTerm then 1 else found.terms.size
 
@@ -78,15 +78,15 @@ def declarationKeyword (body : Syntax) : Option String :=
   | ``Lean.Parser.Command.structure => some (if body[0].isOfKind ``classTk then "class" else "structure")
   | _ => none
 
-partial def coveringDeclaration (position : String.Pos.Raw) (stx : Syntax) : Option (String × Syntax) := do
+partial def coveringDeclaration (position : String.Pos.Raw) (stx : Syntax) : Option (Option String × Syntax) := do
   let range ← stx.getRange? (canonicalOnly := true)
   if position < range.start || range.stop < position then none
   else if stx.isOfKind ``Lean.Parser.Command.declaration then
-    (declarationKeyword stx[1]).map (·, stx[1])
+    some (declarationKeyword stx[1], stx[1])
   else if stx.isOfKind `Batteries.Tactic.Lemma.lemmaCmd then
-    some ("lemma", stx[1])
+    some (some "lemma", stx[1])
   else if stx.isOfKind ``Lean.Parser.Command.deriving then
-    some ("deriving", stx)
+    some (some "deriving", stx)
   else if stx.isOfKind ``Lean.Parser.Command.in then
     coveringDeclaration position stx[2]
   else if stx.isOfKind ``Lean.Parser.Command.mutual then
@@ -109,25 +109,37 @@ def collectDeclarations (fileMap : FileMap) (before after : Environment) (comman
     (answer : Answer) : Answer := Id.run do
   let fresh := after.constants.map₂.foldl (fun names name _ =>
     if before.constants.map₂.contains name then names else names.insert name) ({} : Std.HashSet Name)
-  let userNames := fresh.fold (fun names name => names.insert (privateToUserName name)) ({} : Std.HashSet Name)
-  let mains := fresh.fold (fun names name =>
-    let userName := privateToUserName name
-    if userName.isInternal || userNames.contains userName.getPrefix ||
-        !(declRangeExt.contains (asyncMode := .local) after name) then names
-    else names.insert name) ({} : Std.HashSet Name)
+  let mut declarations := #[]
   let mut answer := answer
-  for name in mains.toArray.qsort (fun a b => a.toString < b.toString) do
+  for name in fresh.toArray.qsort (fun a b => a.toString < b.toString) do
     let some info := after.find? name | continue
     let some ranges := declRangeExt.find? (asyncMode := .local) after name | continue
+    let selection := ranges.selectionRange
+    let start := fileMap.ofPosition selection.pos
+    let site := coveringDeclaration start command
+    let mut source := none
+    if let some (keyword, decl) := site then
+      let some kind := keyword | continue
+      -- A synthetic constructor can share the identifier's selection. The recorded
+      -- declaration must also cover the written command body.
+      if kind != "deriving" then
+        let some selected := (getDeclarationSelectionRef decl).getRange? (canonicalOnly := true) | continue
+        let some body := decl.getRange? (canonicalOnly := true) | continue
+        unless selected.start == start && selected.stop == fileMap.ofPosition selection.endPos &&
+          fileMap.ofPosition ranges.range.pos <= body.start && body.stop <= fileMap.ofPosition ranges.range.endPos do
+          continue
+      source := some (kind, decl)
     let userName := (privateToUserName name).toString
-    let position := fileMap.ofPosition ranges.selectionRange.pos
-    let mut source := coveringDeclaration position command
     if let .thmInfo _ := info then
       unless #["theorem", "lemma", "instance", "deriving"].contains (source.map Prod.fst |>.getD "") do
         answer := { answer with customTheorems := answer.customTheorems.push userName }
         source := some ("", command)
     -- Syntax commands can add named parser and macro implementations, even with a range.
     let some (kind, declSyntax) := source | continue
+    declarations := declarations.push (name, info, kind, declSyntax)
+  let mains := declarations.foldl (fun names (name, _, _, _) => names.insert name) ({} : Std.HashSet Name)
+  for (name, info, kind, declSyntax) in declarations do
+    let userName := (privateToUserName name).toString
     answer := { answer with declarations := answer.declarations.push (Json.mkObj [
       ("kind", toJson kind), ("name", toJson userName), ("const", toJson (constantKind info)),
       ("count", toJson (placeholderCount before after fresh mains name)),

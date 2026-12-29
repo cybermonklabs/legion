@@ -17,10 +17,11 @@ import (
 const task3R24 = "theorem-labs/lean4:v4.36-r24-2a14131aee"
 
 const (
-	task3Complete   = "declarations_complete"
-	task3Incomplete = "declarations_incomplete"
-	task3Witness    = "Quartz/Witness.lean"
-	task3Clean      = "theorem witness : True := True.intro\n"
+	task3Complete    = "declarations_complete"
+	task3Incomplete  = "declarations_incomplete"
+	task3Witness     = "Quartz/Witness.lean"
+	task3Independent = "Quartz/Independent.lean"
+	task3Clean       = "theorem witness : True := True.intro\n"
 )
 
 type task3Pair struct{ parent, sha string }
@@ -188,10 +189,7 @@ func TestLeanReadStaleImportIsUncertain(t *testing.T) {
 	}
 	bad := task3FindFile(t, rows[1], task3Witness)
 	task3RequireUncertain(t, rows[1], bad, "after", "lean_build_failed")
-	good := task3FindFile(t, rows[1], "Quartz/Independent.lean")
-	if good.Complete != 1 || good.Reason != "" || good.After == nil || *good.After != 0 || task3DeclCount(t, good, "after", "theorem", "independent") != 0 {
-		t.Errorf("the unrelated target must survive a failed import build: %s", rows[1].Files)
-	}
+	task3RequireCompleteIndependent(t, rows[1])
 }
 
 func TestLeanReadColdBuildIsolatesBrokenImport(t *testing.T) {
@@ -213,6 +211,49 @@ func TestLeanReadColdBuildIsolatesBrokenImport(t *testing.T) {
 	task3RequireUncertain(t, row, task3FindFile(t, row, task3Witness), "after", "lean_build_failed")
 }
 
+func TestLeanReadDependencyFailureSides(t *testing.T) {
+	const dependency = "Quartz/Dependency.lean"
+	const witness = "import Quartz.Dependency\ntheorem witness : True := dependency\n"
+	const independent = "theorem independent : True := True.intro\n"
+	h := task3History(t, map[string]string{
+		dependency:       "theorem dependency : True := missingName\n",
+		task3Witness:     witness,
+		task3Independent: independent,
+	})
+	stillBroken := h.remote.commitOn(h.base, factsAt(1), "Edit both targets with the dependency still broken", map[string]string{
+		task3Witness:     witness + "-- Edit the dependent target.\n",
+		task3Independent: independent + "-- Edit the independent target.\n",
+	})
+	fixed := h.remote.commitOn(stillBroken, factsAt(2), "Repair the dependency and edit both targets", map[string]string{
+		dependency:       "theorem dependency : True := True.intro\n",
+		task3Witness:     witness + "-- Read with the repaired dependency.\n",
+		task3Independent: independent + "-- Edit the independent target again.\n",
+	})
+	rows := task3ReadRows(t, h, task3CLIConfig{}, task3Pair{h.base, stillBroken}, task3Pair{stillBroken, fixed})
+	for _, tc := range []struct {
+		name       string
+		row        task3Row
+		mergeFails bool
+	}{
+		{"both_sides", rows[0], true},
+		{"first_parent_only", rows[1], false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := task3FindFile(t, tc.row, task3Witness)
+			if got.OldPath != task3Witness || got.Status != "modified" {
+				t.Fatalf("want a modified witness with both file sides present: %s", tc.row.Files)
+			}
+			task3RequireUncertain(t, tc.row, got, "before", "lean_build_failed")
+			if tc.mergeFails {
+				task3RequireUncertain(t, tc.row, got, "after", "lean_build_failed")
+			} else if got.After == nil || *got.After != 0 || task3DeclCount(t, got, "after", "theorem", "witness") != 0 {
+				t.Fatalf("the repaired merge side must have a certain zero count and declaration: %s", tc.row.Files)
+			}
+			task3RequireCompleteIndependent(t, tc.row)
+		})
+	}
+}
+
 func TestUncertainSideIsNullNotZero(t *testing.T) {
 	row := task3StaleImportRows(t)[1]
 	got := task3FindFile(t, row, task3Witness)
@@ -228,7 +269,7 @@ func TestUncertainSideIsNullNotZero(t *testing.T) {
 func task3StaleImportRows(t *testing.T) []task3Row {
 	t.Helper()
 	const broken = "Quartz/Dependency.lean"
-	const other = "Quartz/Independent.lean"
+	const other = task3Independent
 	const witness = "import Quartz.Dependency\ntheorem witness : True := dependency\n"
 	h := task3History(t, map[string]string{
 		broken:       "theorem dependency : True := True.intro\n",
@@ -452,6 +493,17 @@ func task3RequireComplete(t *testing.T, row task3Row, got task3File) {
 	t.Helper()
 	if row.Evidence != task3Complete || got.Complete != 1 || got.Reason != "" {
 		t.Fatalf("want complete declarations with empty reason, got %s %s", row.Evidence, row.Files)
+	}
+}
+
+func task3RequireCompleteIndependent(t *testing.T, row task3Row) {
+	t.Helper()
+	got := task3FindFile(t, row, task3Independent)
+	if got.OldPath != task3Independent || got.Status != "modified" || got.Complete != 1 || got.Reason != "" ||
+		got.Before == nil || *got.Before != 0 || got.After == nil || *got.After != 0 ||
+		task3DeclCount(t, got, "before", "theorem", "independent") != 0 ||
+		task3DeclCount(t, got, "after", "theorem", "independent") != 0 {
+		t.Fatalf("the independent target must be complete with a certain zero on both sides: %s", row.Files)
 	}
 }
 

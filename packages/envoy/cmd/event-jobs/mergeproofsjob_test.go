@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -292,6 +293,12 @@ func TestMergeProofsJobReplaysSavedPayloadAfterUncertainInsert(t *testing.T) {
 	if replay := h.store.sent[1].payload; replay != first {
 		t.Fatalf("replayed payload = %q, want the first request %q", replay, first)
 	}
+	if original, replay := h.store.sent[0].token, h.store.sent[1].token; replay != original {
+		t.Fatalf("replayed insert used token %q, want the original token %q", replay, original)
+	}
+	if h.store.sent[2].token == h.store.sent[0].token {
+		t.Fatal("the next batch reused the pending batch's token")
+	}
 	h.wantAttempts(a, 1)
 	h.wantPending(a, "")
 	h.wantReads([]string{a, b}, []string{h.anchor, a})
@@ -318,6 +325,56 @@ func TestMergeProofsJobRefusedInsertDoesNotAdvance(t *testing.T) {
 	h.runOK()
 	h.wantInserted(a, a)
 	h.wantAttempts(a, 1)
+}
+
+func TestMergeProofsJobDiskFullKeepsPendingMerge(t *testing.T) {
+	t.Parallel()
+	h := newProofJobFixture(t)
+	h.newLimit = 1
+	checkpoint := h.commit(h.anchor, 1)
+	h.publish(checkpoint)
+	h.runOK()
+	h.wantInserted(checkpoint)
+	h.wantAttempts(checkpoint, 1)
+
+	journal, err := openMergeProofJournal(h.workDir, proofJobRepoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readJournal := func() string {
+		t.Helper()
+		data, err := os.ReadFile(journal.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	saved := readJournal()
+
+	merge := h.proofCommit(checkpoint, 2)
+	later := h.commit(merge, 3)
+	h.answer[merge] = proofJobDiskFull
+	h.publish(later)
+	if err := h.run(); !errors.Is(err, syscall.ENOSPC) {
+		t.Errorf("writer returned %v, want ENOSPC", err)
+	}
+	h.wantReads([]string{checkpoint, merge}, []string{h.anchor, checkpoint})
+	h.wantInserted(checkpoint)
+	if rows := h.finalRows(); len(rows) != 1 || rows[0].SHA != checkpoint {
+		t.Fatalf("visible proof rows advanced past %s after ENOSPC: %+v", checkpoint, rows)
+	}
+	if got := readJournal(); got != saved {
+		t.Fatalf("ENOSPC changed the persisted proof journal from %s to %s", saved, got)
+	}
+
+	h.answer[merge] = proofJobComplete
+	h.runOK()
+	h.wantReads([]string{checkpoint, merge, merge}, []string{h.anchor, checkpoint, checkpoint})
+	h.wantInserted(checkpoint, merge)
+	h.wantEvidence(h.final(merge), "declarations_complete", proofJobKnownFiles)
+	h.wantAttempts(merge, 1)
+	h.wantAttempts(later, 0)
+	h.wantPending(merge, "")
 }
 
 func TestMergeProofsJobHoldsOnCompetingPendingVersion(t *testing.T) {
@@ -347,9 +404,12 @@ func TestMergeProofsJobHoldsOnCompetingPendingVersion(t *testing.T) {
 			h.store.reply = proofJobAccept
 			h.store.sequentialUnavailable = false
 
-			h.runDeferred()
+			if err := h.run(); err == nil || !strings.Contains(err.Error(), "single-writer invariant violated") {
+				t.Fatalf("writer returned %v, want a competing proof version refusal", err)
+			}
 			h.wantInserted(a)
 			h.wantAttempts(a, 0)
+			h.wantPending(a, h.store.sent[0].payload)
 			h.wantReads([]string{a}, []string{h.anchor})
 		})
 	}
@@ -459,7 +519,7 @@ type proofJobFixture struct {
 func newProofJobFixture(t *testing.T) *proofJobFixture {
 	t.Helper()
 	remote := newSurvivalRemote(t, proofJobRepo)
-	store := &proofJobHTTPStore{t: t, visible: map[string]proofJobWireRow{}, defaultBranch: "main"}
+	store := &proofJobHTTPStore{t: t, repository: proofJobRepo, visible: map[string]proofJobWireRow{}, defaultBranch: "main"}
 	store.server = httptest.NewServer(store)
 	t.Cleanup(store.server.Close)
 	github := httptest.NewServer(http.HandlerFunc(store.serveGitHub))
@@ -467,7 +527,7 @@ func newProofJobFixture(t *testing.T) *proofJobFixture {
 	h := &proofJobFixture{t: t, store: store, remote: remote, github: github, workDir: t.TempDir(), now: factsAt(10), newLimit: 8,
 		answer: map[string]proofJobReadAnswer{}, parents: map[string]string{}}
 	store.readJournal = func(repo, sha string) (proofJobJournalState, error) {
-		if repo != proofJobRepo {
+		if repo != store.repository {
 			return proofJobJournalState{}, fmt.Errorf("read the test journal for unexpected repository %q", repo)
 		}
 		journal, err := openMergeProofJournal(h.workDir, proofJobRepoID)
@@ -505,7 +565,7 @@ func (h *proofJobFixture) publish(sha string) {
 }
 
 func (h *proofJobFixture) markRun(sha string, ok uint8) {
-	h.store.runs = append(h.store.runs, gitRunRow{Repo: proofJobRepo, Tip: sha, OK: ok, BackfillFrom: factsStamp(-15),
+	h.store.runs = append(h.store.runs, gitRunRow{Repo: h.store.repository, Tip: sha, OK: ok, BackfillFrom: factsStamp(-15),
 		RunAt: h.now.Add(time.Duration(len(h.store.runs)) * time.Millisecond).Format(millisLayout)})
 }
 
@@ -524,7 +584,7 @@ func (h *proofJobFixture) runWriter() error {
 	h.t.Helper()
 	sourceFile := filepath.Join(h.workDir, "fixture-sources.json")
 	source := fmt.Sprintf(`[{"repository":%q,"repository_id":%d,"default_ref":%q,"walk_from_exclusive":%q}]`,
-		proofJobRepo, proofJobRepoID, proofJobRef, h.anchor)
+		h.store.repository, proofJobRepoID, proofJobRef, h.anchor)
 	if err := os.WriteFile(sourceFile, []byte(source), 0o600); err != nil {
 		return err
 	}
@@ -577,10 +637,11 @@ const (
 	proofJobTimeout
 	proofJobCompileFailure
 	proofJobNoDiff
+	proofJobDiskFull
 )
 
 func (h *proofJobFixture) readMergeProofRows(ctx context.Context, read *repoRead, pairs []mergePair) ([]mergeProofRow, error) {
-	if read.repo.name != proofJobRepo || read.dir == "" {
+	if read.repo.name != h.store.repository || read.dir == "" {
 		return nil, fmt.Errorf("reader got repository %q in %q", read.repo.name, read.dir)
 	}
 	h.reads = append(h.reads, pairs...)
@@ -605,6 +666,8 @@ func (h *proofJobFixture) readMergeProofRows(ctx context.Context, read *repoRead
 			row.Evidence, files = "declarations_incomplete", proofJobFailedFiles
 		case proofJobNoDiff:
 			row.Evidence = "declarations_incomplete"
+		case proofJobDiskFull:
+			return nil, &os.PathError{Op: "write", Path: ".lake/build", Err: syscall.ENOSPC}
 		}
 		if files != "" {
 			if err := json.Unmarshal([]byte(files), &row.Files); err != nil {
@@ -619,7 +682,7 @@ func (h *proofJobFixture) readMergeProofRows(ctx context.Context, read *repoRead
 
 func (h *proofJobFixture) knownRow(parent, sha string, now time.Time) proofJobWireRow {
 	id := uint64(proofJobRepoID)
-	return proofJobWireRow{Repo: proofJobRepo, SHA: sha, FirstParent: parent, RepositoryID: &id, PRState: "none",
+	return proofJobWireRow{Repo: h.store.repository, SHA: sha, FirstParent: parent, RepositoryID: &id, PRState: "none",
 		Evidence: "declarations_complete", Files: json.RawMessage(proofJobKnownFiles), RunAt: now.Format(millisLayout)}
 }
 
@@ -653,7 +716,7 @@ func (h *proofJobFixture) wantReads(shas, parents []string) {
 
 func (h *proofJobFixture) wantAttempts(sha string, want int) {
 	h.t.Helper()
-	got, err := h.store.readJournal(proofJobRepo, sha)
+	got, err := h.store.readJournal(h.store.repository, sha)
 	if err != nil || got.attempts != want {
 		h.t.Fatalf("journal's committed attempts for %s = %d, %v, want %d", sha, got.attempts, err, want)
 	}
@@ -661,7 +724,7 @@ func (h *proofJobFixture) wantAttempts(sha string, want int) {
 
 func (h *proofJobFixture) wantPending(sha, want string) {
 	h.t.Helper()
-	got, err := h.store.readJournal(proofJobRepo, sha)
+	got, err := h.store.readJournal(h.store.repository, sha)
 	if err != nil || got.pendingPayload != want {
 		h.t.Fatalf("journal's pending payload for %s = %q, %v, want %q", sha, got.pendingPayload, err, want)
 	}
@@ -669,8 +732,13 @@ func (h *proofJobFixture) wantPending(sha, want string) {
 
 func (h *proofJobFixture) finalRows() []proofJobWireRow {
 	h.t.Helper()
+	return h.finalRowsFor(h.store.repository)
+}
+
+func (h *proofJobFixture) finalRowsFor(repository string) []proofJobWireRow {
+	h.t.Helper()
 	store := telemetry.NewClient(h.store.server.URL, telemetry.Login{User: "events_git", Password: proofJobPassword})
-	rows, err := rowsOf[proofJobWireRow](h.t.Context(), store, "SELECT * FROM events.git_merge_proofs FINAL WHERE repo = '"+proofJobRepo+"' SETTINGS select_sequential_consistency = 1 FORMAT JSONEachRow")
+	rows, err := rowsOf[proofJobWireRow](h.t.Context(), store, "SELECT * FROM events.git_merge_proofs FINAL WHERE repo = "+quote(repository)+" SETTINGS select_sequential_consistency = 1 FORMAT JSONEachRow")
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -741,7 +809,7 @@ func proofJobObject(data []byte, fields ...string) (map[string]json.RawMessage, 
 	return obj, nil
 }
 
-func proofJobDecode(line string) (proofJobWireRow, error) {
+func proofJobDecode(line, repository string) (proofJobWireRow, error) {
 	var row proofJobWireRow
 	if _, err := proofJobObject([]byte(line), proofJobRowFields...); err != nil {
 		return row, err
@@ -752,7 +820,7 @@ func proofJobDecode(line string) (proofJobWireRow, error) {
 	if _, err := time.Parse(millisLayout, row.RunAt); err != nil {
 		return row, err
 	}
-	if row.Repo != proofJobRepo || row.RepositoryID == nil || *row.RepositoryID != proofJobRepoID || !proofObjectID(row.SHA) || !proofObjectID(row.FirstParent) {
+	if row.Repo != repository || row.RepositoryID == nil || *row.RepositoryID != proofJobRepoID || !proofObjectID(row.SHA) || !proofObjectID(row.FirstParent) {
 		return row, fmt.Errorf("insert omitted the bound repository and exact comparison: %s", line)
 	}
 	if !slices.Contains([]string{"declarations_complete", "declarations_incomplete", "no_lean_or_rocq_file"}, row.Evidence) {
@@ -791,6 +859,7 @@ const (
 
 type proofJobInsert struct {
 	payload string
+	token   string
 	rows    []proofJobWireRow
 }
 
@@ -803,6 +872,7 @@ type proofJobHTTPStore struct {
 	t                     *testing.T
 	server                *httptest.Server
 	mu                    sync.Mutex
+	repository            string
 	defaultBranch         string
 	runs                  []gitRunRow
 	closes                []mergedClose
@@ -813,6 +883,7 @@ type proofJobHTTPStore struct {
 	writerFinalReads      int
 	readJournal           func(repo, sha string) (proofJobJournalState, error)
 	visible               map[string]proofJobWireRow
+	formerRows            []proofJobWireRow
 	sent                  []proofJobInsert
 	reply                 proofJobReply
 	sequentialUnavailable bool
@@ -821,12 +892,12 @@ type proofJobHTTPStore struct {
 func (s *proofJobHTTPStore) serveGitHub(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r.Method != http.MethodGet || r.URL.Path != "/repos/"+proofJobRepo || r.Header.Get("Authorization") != "Bearer fixture-token" {
+	if r.Method != http.MethodGet || r.URL.Path != "/repos/"+s.repository || r.Header.Get("Authorization") != "Bearer fixture-token" {
 		s.bad(w, "unexpected GitHub request: %s %s", r.Method, r.URL)
 		return
 	}
 	s.githubReads++
-	fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, proofJobRepoID, proofJobRepo, s.defaultBranch)
+	fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, proofJobRepoID, s.repository, s.defaultBranch)
 }
 
 func (s *proofJobHTTPStore) bad(w http.ResponseWriter, format string, args ...any) {
@@ -870,16 +941,16 @@ func (s *proofJobHTTPStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.send(w, map[string]string{"name": name, "type": typ})
 		}
 	case strings.Contains(sql, " FROM events.code_repository_list "):
-		s.send(w, map[string]any{"project": "EXAMPLE", "repository": proofJobRepo, "former_names": []string{}, "start_ms": factsAt(-10).UnixMilli()})
+		s.send(w, map[string]any{"project": "EXAMPLE", "repository": s.repository, "former_names": []string{}, "start_ms": factsAt(-10).UnixMilli()})
 	case strings.Contains(sql, " FROM events.git_runs FINAL "):
-		if !strings.Contains(sql, "repo = '"+proofJobRepo+"' AND ok = 1 ORDER BY run_at DESC LIMIT 1") {
+		if !strings.Contains(sql, "repo = "+quote(s.repository)+" AND ok = 1 ORDER BY run_at DESC LIMIT 1") {
 			s.bad(w, "last-run read must select the latest successful run for the repository: %s", sql)
 			return
 		}
 		s.lastRunReads++
 		var latest gitRunRow
 		for _, run := range s.runs {
-			if run.OK == 1 && run.RunAt > latest.RunAt {
+			if run.Repo == s.repository && run.OK == 1 && run.RunAt > latest.RunAt {
 				latest = run
 			}
 		}
@@ -892,7 +963,7 @@ func (s *proofJobHTTPStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.send(w, row)
 		}
 	case strings.Contains(sql, " FROM events.github_pull_items "):
-		if !strings.Contains(sql, "repository = '"+proofJobRepo+"' AND kind = 'pr' AND action = 'closed' AND merged") {
+		if !strings.Contains(sql, "repository = "+quote(s.repository)+" AND kind = 'pr' AND action = 'closed' AND merged") {
 			s.bad(w, "merge attribution did not ask for exact merged closes: %s", sql)
 			return
 		}
@@ -919,12 +990,29 @@ func (s *proofJobHTTPStore) send(w http.ResponseWriter, row any) {
 }
 
 func (s *proofJobHTTPStore) selectFinal(w http.ResponseWriter, login, sql string) {
-	if !strings.Contains(sql, " FROM events.git_merge_proofs FINAL ") || !strings.Contains(sql, "repo = '"+proofJobRepo+"'") ||
-		!strings.HasSuffix(sql, " SETTINGS select_sequential_consistency = 1 FORMAT JSONEachRow") {
+	projection, filter, final := strings.Cut(sql, " FROM events.git_merge_proofs FINAL WHERE ")
+	filter, sequential := strings.CutSuffix(filter, " SETTINGS select_sequential_consistency = 1 FORMAT JSONEachRow")
+	if !final || !sequential {
 		s.bad(w, "version read must use sequential FINAL on the bound repository: %s", sql)
 		return
 	}
-	projection, _, _ := strings.Cut(sql, " FROM ")
+	if strings.HasPrefix(filter, "(") && strings.HasSuffix(filter, ")") {
+		filter = filter[1 : len(filter)-1]
+	}
+	repository := s.repository
+	nameScope := "repo = " + quote(repository)
+	idScope := fmt.Sprintf("repository_id = %d", proofJobRepoID)
+	byID := false
+	switch {
+	case filter == nameScope:
+	case filter == nameScope+" OR "+idScope, filter == idScope+" OR "+nameScope:
+		byID = true
+	case login == "events_git" && filter == "repo = "+quote(proofJobRepo):
+		repository = proofJobRepo
+	default:
+		s.bad(w, "unexpected version read scope: %s", sql)
+		return
+	}
 	if projection != "SELECT *" {
 		columns := strings.FieldsFunc(projection, func(r rune) bool { return r == ' ' || r == ',' || r == '(' || r == ')' })
 		for _, field := range proofJobRowFields {
@@ -942,8 +1030,16 @@ func (s *proofJobHTTPStore) selectFinal(w http.ResponseWriter, login, sql string
 		http.Error(w, "Code: 285. Cannot serve a sequential read while a quorum write is pending", http.StatusInternalServerError)
 		return
 	}
+	send := func(row proofJobWireRow) {
+		if row.Repo == repository || (byID && row.RepositoryID != nil && *row.RepositoryID == proofJobRepoID) {
+			s.send(w, row)
+		}
+	}
 	for _, row := range s.visible {
-		s.send(w, row)
+		send(row)
+	}
+	for _, row := range s.formerRows {
+		send(row)
 	}
 }
 
@@ -951,15 +1047,24 @@ func (s *proofJobHTTPStore) insert(w http.ResponseWriter, login, statement, payl
 	settings, formatted := strings.CutSuffix(statement, " FORMAT JSONEachRow")
 	_, settings, hasSettings := strings.Cut(settings, " SETTINGS ")
 	values := strings.Split(settings, ", ")
+	insert := proofJobInsert{payload: payload}
+	for _, setting := range values {
+		if value, ok := strings.CutPrefix(setting, "insert_deduplication_token = '"); ok {
+			insert.token, _ = strings.CutSuffix(value, "'")
+		}
+	}
+	if insert.token == "" {
+		s.bad(w, "proof INSERT has no deduplication token")
+		return
+	}
 	if login != "merge_proofs" || !formatted || !hasSettings || !slices.Contains(values, "insert_quorum = 2") ||
-		!slices.Contains(values, "insert_quorum_parallel = 0") || !slices.Contains(values, "deduplicate_insert = 'disable'") {
+		!slices.Contains(values, "insert_quorum_parallel = 0") || !slices.Contains(values, "deduplicate_insert = 'enable'") {
 		s.bad(w, "wrong proof INSERT login or settings as %q: %s", login, statement)
 		return
 	}
-	insert := proofJobInsert{payload: payload}
 	shas := map[string]bool{}
 	for line := range strings.Lines(payload) {
-		row, err := proofJobDecode(line)
+		row, err := proofJobDecode(line, s.repository)
 		if err != nil || shas[row.SHA] {
 			s.bad(w, "invalid proof INSERT row %q: %v (already sent SHA: %v)", line, err, shas[row.SHA])
 			return
@@ -971,7 +1076,7 @@ func (s *proofJobHTTPStore) insert(w http.ResponseWriter, login, statement, payl
 		s.bad(w, "proof INSERT contains %d rows, want 1–200", len(insert.rows))
 		return
 	}
-	journal, err := s.readJournal(proofJobRepo, insert.rows[0].SHA)
+	journal, err := s.readJournal(s.repository, insert.rows[0].SHA)
 	if err != nil || journal.pendingPayload != payload {
 		s.bad(w, "proof INSERT arrived before its exact payload was readable in the pending journal: %v", err)
 		return

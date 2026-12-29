@@ -37,12 +37,30 @@ The three share one module, which pins their dependency versions, and one image;
   Start from the recorded branch tip immediately before the repository's earliest active registry start.
   Use `walk_from_exclusive` for one repository or `walk_from_exclusive_by_repository_id` for a selection with several repository IDs.
   Before confirming or resending saved rows, the writer refuses an anchor that skips a known merge in the registered period or skips a merge whose time is unknown.
+  For each first-parent comparison, the journal walk confirms one proof row and then advances, or stops at that comparison.
+  A disk-full failure stops the run before the comparison advances the journal.
+  See `TestMergeProofsJobWritesInFrontierOrder` and `TestMergeProofsJobDiskFullKeepsPendingMerge` in [writer tests](cmd/event-jobs/mergeproofsjob_test.go).
+  The numeric GitHub repository ID identifies the clone and the journal across project registrations.
+  If a rename leaves proof rows under the previous name for that ID, the writer stops until the stored name and binding agree.
+  See `TestMergeProofsJobRefusesRenamedRepositoryWithExistingProofRows` in [writer precondition tests](cmd/event-jobs/mergeproofsjob_precondition_test.go).
   The writer pairs renames before selecting changes with a `.lean` or `.v` path on either side, reads Lean declarations after elaboration in the pinned environment, and records Rocq sides as unread.
-  A missing side or an unread count is null. A readable side retains its count and declarations when the other side is unread.
-  The row's evidence is `declarations_complete`, `declarations_incomplete` or `no_lean_or_rocq_file`. An incomplete comparison can have an empty file array when Git cannot read the diff.
-  Attribution matches merged closes by repository ID and merge commit. Only `matched` attribution carries a pull request number. An attribution change preserves the proof content and writes a newer `run_at`.
-  The writer keeps retry attempts on its work volume and reconciles saved writes through sequential ClickHouse `FINAL` reads.
-  Resolve pending comparisons under their original pins. When a result from earlier pins is already visible, the writer records completion and schedules a fresh comparison. An attribution-only write can replay unchanged across a pin change.
+  A missing side or an unread count is null.
+  A readable side retains its count and declarations when the other side is unread.
+  The row's evidence is `declarations_complete`, `declarations_incomplete` or `no_lean_or_rocq_file`.
+  An incomplete comparison can have an empty file array when Git cannot read the diff.
+  Attribution matches merged closes by repository ID and merge commit.
+  Only `matched` attribution carries a pull request number.
+  ClickHouse selects the newest `run_at` for each merge.
+  The writer assigns a strictly later version to changed proof content or attribution.
+  Keep retry attempts on the work volume.
+  Reconcile saved writes through sequential ClickHouse `FINAL` reads and use the same commit token for a byte-identical replay.
+  If the visible row at a pending version has different content, the writer stops.
+  The publisher withholds an affected comparison when it detects a tie.
+  Storage can collapse a tie before either check sees it, so the writer prevents ties between different payloads.
+  See `TestMergeProofsRunAtStrictlyGreater`, `TestMergeProofsJobReplaysSavedPayloadAfterUncertainInsert` and `TestMergeProofsJobHoldsOnCompetingPendingVersion` in the writer tests.
+  Resolve pending comparisons under their original pins.
+  When a result from earlier pins is already visible, the writer records completion and schedules a fresh comparison.
+  An attribution-only write can replay unchanged across a pin change.
 
 - The audit reader (`cmd/audit-reader`, `internal/auditreader`) runs apart from the servers and stores nothing: it subscribes to the hub's JetStream audit events under a callout kind of its own and writes a line for each answer to a stream's create, update, delete or restore, with who asked and whether that client is one of the makers its deployment lists.
   It also writes one for each other request that the hub answers with "stream not found", with the store and who asked for it, since a server that asks once for a store that nobody made says nothing more; a `STREAM.MSG.GET` and an answer with no subject give none.

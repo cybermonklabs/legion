@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +60,44 @@ func TestMergeProofsJobRefusesNonIncreasingVersionBeforeInsert(t *testing.T) {
 			h.wantAttribution(h.final(sha), "matched", pr, "")
 		})
 	}
+}
+
+func TestMergeProofsJobRefusesRenamedRepositoryWithExistingProofRows(t *testing.T) {
+	t.Parallel()
+	const renamed = "example-org/linux-exp-renamed"
+	h := newProofJobFixture(t)
+	sha := h.proofCommit(h.anchor, 1)
+	h.answer[sha] = proofJobComplete
+	historical := h.knownRow(h.anchor, sha, h.now.Add(-time.Minute))
+	h.store.formerRows = []proofJobWireRow{historical}
+
+	bare := filepath.Join(filepath.Dir(h.remote.bare), filepath.Base(renamed)+".git")
+	if err := os.Rename(h.remote.bare, bare); err != nil {
+		t.Fatal(err)
+	}
+	h.remote.bare = bare
+	h.store.repository = renamed
+	h.publish(sha)
+
+	err := h.run()
+	if err == nil || !strings.Contains(err.Error(), proofJobRepo) || !strings.Contains(err.Error(), renamed) {
+		t.Errorf("writer returned %v, want a refusal identifying both %s and %s", err, proofJobRepo, renamed)
+	}
+	if h.store.githubReads != 1 || h.store.writerFinalReads == 0 {
+		t.Errorf("writer did not verify the new binding and look up existing proof rows (GitHub reads %d, sequential FINAL reads %d)",
+			h.store.githubReads, h.store.writerFinalReads)
+	}
+	if len(h.reads) != 0 || len(h.store.sent) != 0 {
+		t.Errorf("writer reached proof comparison or insertion after a rename: comparisons %v, INSERTs %d", h.reads, len(h.store.sent))
+	}
+	if rows := h.finalRows(); len(rows) != 0 {
+		t.Errorf("writer created proof rows under the new name: %+v", rows)
+	}
+	if rows := h.finalRowsFor(proofJobRepo); !reflect.DeepEqual(rows, []proofJobWireRow{historical}) {
+		t.Errorf("historical proof rows changed: %+v, want %+v", rows, historical)
+	}
+	h.wantAttempts(sha, 0)
+	h.wantPending(sha, "")
 }
 
 func TestMergeProofsJobDoesNotReuseResultAfterPinnedInputsChange(t *testing.T) {
