@@ -9,6 +9,7 @@ go_library(
         "judge.go",
         "play.go",
         "service.go",
+        "words.go",
         "world.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/rolemailruns",
@@ -22,6 +23,7 @@ go_test(
     srcs = [
         "runs_test.go",
         "sample_client_test.go",
+        "words_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep

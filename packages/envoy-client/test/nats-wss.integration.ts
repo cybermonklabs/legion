@@ -19,6 +19,8 @@ const dnsCert = join(work, "dns-server.pem");
 const dnsKey = join(work, "dns-server.key");
 const log = join(work, "nats.log");
 const config = join(work, "nats.conf");
+const tlsLog = join(work, "tls.log");
+const tlsConfig = join(work, "tls.conf");
 const client = join(import.meta.dir, "nats-wss-client.ts");
 const user = nkeys.createUser();
 const seed = new TextDecoder().decode(user.getSeed());
@@ -26,6 +28,9 @@ const natsBin = process.env.NATS_SERVER_BIN ?? process.env.TESTNATS_SERVER_2_15_
 let server: Subprocess | undefined;
 let tcpUrl = "";
 let wssUrl = "";
+let tlsServer: Subprocess | undefined;
+let tlsUrl = "";
+let tlsMonitor = "";
 
 interface ProbeSettings {
   readonly trusted?: boolean;
@@ -367,10 +372,48 @@ describe("session NATS transports against nats-server", () => {
       wssUrl = websocket;
       return true;
     });
+    writeFileSync(
+      tlsConfig,
+      `
+      authorization { users = [{ nkey: ${JSON.stringify(user.getPublicKey())} }] }
+      http: "127.0.0.1:-1"
+      allow_non_tls: true
+      tls {
+        cert_file: ${JSON.stringify(cert)}
+        key_file: ${JSON.stringify(key)}
+      }
+    `
+    );
+    const tlsFd = openSync(tlsLog, "w");
+    try {
+      tlsServer = Bun.spawn([natsBin, "-c", tlsConfig, "-a", "127.0.0.1", "-p", "-1"], {
+        stdout: tlsFd,
+        stderr: tlsFd,
+      });
+    } finally {
+      closeSync(tlsFd);
+    }
+    await awaitReady(
+      "nats-server that offers TLS",
+      tlsServer,
+      tlsLog,
+      { timeoutMs: 10_000, tailLines: 20 },
+      async () => {
+        const text = readFileSync(tlsLog, "utf8");
+        const client = text.match(/Listening for client connections on (127\.0\.0\.1:\d+)/)?.[1];
+        const monitor = text.match(/Starting http monitor on (127\.0\.0\.1:\d+)/)?.[1];
+        if (client === undefined || monitor === undefined || !text.includes("Server is ready"))
+          return false;
+        tlsUrl = `tls://${client}`;
+        tlsMonitor = `http://${monitor}`;
+        return true;
+      }
+    );
   }, 30_000);
 
   afterAll(async () => {
     if (server !== undefined) await stopProcess(server, "SIGTERM");
+    if (tlsServer !== undefined) await stopProcess(tlsServer, "SIGTERM");
   }, 30_000);
 
   test("a trusted WSS client authenticates and receives a message", async () => {
@@ -382,6 +425,16 @@ describe("session NATS transports against nats-server", () => {
     const result = await probe(tcpUrl);
     expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
   }, 15_000);
+
+  test("a tls:// server that offers TLS without requiring it admits the client over TLS, again after a reconnect", async () => {
+    const result = await probe(tlsUrl, { reconnect: true });
+    expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
+    const listed = await fetch(`${tlsMonitor}/connz?state=closed`);
+    const { connections } = (await listed.json()) as {
+      connections: { readonly tls_version?: string }[];
+    };
+    expect(connections.map((one) => one.tls_version)).toEqual(["1.3", "1.3"]);
+  });
 
   test("a Pi session registers over WSS and TCP", async () => {
     await probeHost("pi", wssUrl);

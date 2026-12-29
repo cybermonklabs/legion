@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func waitForQueuedLock(t *testing.T, store *Store, relation, mode string) uint32 {
+func waitForQueuedLock(t *testing.T, store *Store, key int64, relation, mode string) uint32 {
 	t.Helper()
 	ctx := context.Background()
 	return testwait.Until(t, fmt.Sprintf("the runner's backend to queue for %s's %s", relation, mode), func() (uint32, bool) {
@@ -21,7 +21,7 @@ func waitForQueuedLock(t *testing.T, store *Store, relation, mode string) uint32
 			select coalesce((select pid from pg_locks where relation = $2::regclass and mode = $3 and not granted
 				and database = (select oid from pg_database where datname = current_database())
 				and pid in (`+runnerBackend+`) limit 1), 0)
-		`, migrationLockKey, relation, mode).Scan(&pid); err != nil {
+		`, key, relation, mode).Scan(&pid); err != nil {
 			t.Fatalf("read pg_locks: %v", err)
 		}
 		return uint32(pid), pid != 0
@@ -188,7 +188,7 @@ func TestMigrate0066GivesUpBeforeACommentWriteThatWritesAsksDeadlocks(t *testing
 	through0066 := migrationsThrough(t, 66)
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, through0066) }()
-	waitForQueuedLock(t, store, "comments", "ShareRowExclusiveLock")
+	waitForQueuedLock(t, store, migrationLockKey, "comments", "ShareRowExclusiveLock")
 	if _, err := writer.Exec(ctx, `update asks set urgency = 'high' where id = $1`, askID); err != nil {
 		t.Fatalf("the comment write's ask update failed while 0066 waited for comments: %v", err)
 	}

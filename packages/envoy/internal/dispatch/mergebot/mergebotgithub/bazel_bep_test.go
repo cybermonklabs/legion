@@ -1,6 +1,8 @@
 package mergebotgithub_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -856,6 +858,664 @@ func TestBazelOrderWithTwoBoundSummaries(t *testing.T) {
 			strings.Join(diagnostics, ", ") != "//pkg:x_test FAILED, //pkg:x_test TIMEOUT, //:required FAILED_TO_BUILD" {
 			t.Fatalf("want both messages and all three diagnostics in command order: %+v", cause)
 		}
+	})
+}
+
+func TestBazelWorkspaceGuardFailure(t *testing.T) {
+	const guardLabel = "//bazel/go:check_go_work_sum"
+	const guardFailure = `{"label":"` + guardLabel + `","configuration":"k8","kind":"test_failure","status":"FAILED","phase":"guard"}`
+	const guardError = `{"phase":"guard","text":"workspace sum is out of date"}`
+	const guardInvocation = "b5279818-5d59-4f3d-ba59-9778ca30e959"
+	const guardBEP = `{"id":{"started":{}},"started":{"command":"test","startTimeMillis":"2000","uuid":"` + guardInvocation + `"}}
+{"id":{"testSummary":{"label":"` + guardLabel + `","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"FAILED"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}`
+	const passedTest = `{"id":{"started":{}},"started":{"command":"test","startTimeMillis":"1000"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}},"lastMessage":true}`
+	const testFailure = `{"label":"//pkg:x_test","kind":"test_failure","status":"FAILED","phase":"test"}`
+	const interruptedBuild = `{"id":{"started":{}},"started":{"command":"build","startTimeMillis":"3000"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"INTERRUPTED","code":8}},"lastMessage":true}`
+	const passedBuild = `{"id":{"started":{}},"started":{"command":"build","startTimeMillis":"3000"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}},"lastMessage":true}`
+	const splitLabels = "//pkg:x_test," + guardLabel + ",//:required"
+	const peerLabels = "//pkg:x_test,//:required"
+	for _, tc := range []struct {
+		name, labels, mismatch string
+		mixed, stopped, staged bool
+		rejectArchive          bool
+	}{
+		{name: "only the guard fails", labels: guardLabel},
+		{name: "an empty build record is not execution", labels: guardLabel, mismatch: "not started"},
+		{name: "test guard and build all fail", labels: splitLabels, mixed: true},
+		{name: "a copied preparation error does not hide the ordinary test error", labels: "//:prepare," + splitLabels, mixed: true, mismatch: "prepared"},
+		{name: "a later stop retains the test and guard", labels: "//pkg:x_test," + guardLabel, mixed: true, stopped: true},
+		{name: "a different attempt cannot contribute its guard", labels: peerLabels, mixed: true, mismatch: "attempt"},
+		{name: "a consistently wrong guard base cannot contribute", labels: peerLabels, mixed: true, mismatch: "base"},
+		{name: "another invocation at the same checkout cannot contribute", labels: peerLabels, mixed: true, mismatch: "invocation"},
+		{name: "a legacy guard summary has no independent invocation binding", labels: peerLabels, mixed: true, mismatch: "legacy"},
+		{name: "an absent guard outcome list is not a match", labels: peerLabels, mixed: true, mismatch: "missing outcomes"},
+		{name: "a stopped guard cannot supply unverified prefix failures", labels: peerLabels, mixed: true, mismatch: "stopped guard"},
+		{name: "a foreign guard checkout cannot contribute", labels: peerLabels, mixed: true, mismatch: "head"},
+		{name: "a missing guard record cannot contribute", labels: peerLabels, mixed: true, mismatch: "missing"},
+		{name: "a contradictory configured guard outcome cannot contribute", labels: peerLabels, mixed: true, mismatch: "outcome"},
+		{name: "a false canonical guard copy stays unknown", labels: splitLabels, mixed: true, mismatch: "canonical"},
+		{name: "stage keeps the diagnostic without a guard route", labels: guardLabel, staged: true, stopped: true},
+		{name: "stage does not trust a wrong base from both guard files", mismatch: "base", staged: true, stopped: true, rejectArchive: true},
+		{name: "stage needs its own saved head", mismatch: "missing stage head", staged: true, rejectArchive: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event, sha := "pull_request", other
+			files := []stagingZipMember{{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)}}
+			if tc.staged {
+				event, sha = "push", head
+			} else {
+				files = append(files, stagingZipMember{"event.json", []byte(mergeEvent)})
+			}
+			stream := func(raw string) string {
+				return `{"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + mergeBase + `"]}}` + "\n" + stampedBEP(raw, sha)
+			}
+			record := func(command string, exit int, failures, first string) string {
+				return fmt.Sprintf(`{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":%q,"base_sha":%q,"command":%q,"termination":"exited","event_file":"complete","events_read":true,"exit_code":%d,"failed_targets":[%s],"first_error":%s}`,
+					sha, mergeBase, command, exit, failures, first)
+			}
+			tests, testRecord := passedTest, record("test", 0, guardFailure, guardError)
+			if tc.mixed {
+				tests = startedBEP(oneJobTestBEP, "1000")
+				testRecord = record("test", 3, testFailure+","+guardFailure, `{"phase":"test","text":"ordinary test failed first"}`)
+			}
+			if tc.mismatch == "prepared" {
+				const prepError = `{"phase":"test-build","text":"preparation failed first"}`
+				const prepFailure = `{"label":"//:prepare","kind":"build_failure","status":"FAILED_TO_BUILD","phase":"test-build"}`
+				prep := strings.ReplaceAll(startedBEP(failedBuildBEP, "500"), "//:required", "//:prepare")
+				files = append(files, stagingZipMember{"test-build.json", []byte(stream(prep))},
+					stagingZipMember{"ci-failed-targets-test-build.json", []byte(record("build", 1, prepFailure, prepError))})
+				testRecord = record("test", 3, prepFailure+","+testFailure+","+guardFailure, prepError)
+				testRecord = strings.TrimSuffix(testRecord, "}") + `,"own_first_error":{"phase":"test","text":"ordinary test failed first"}}`
+			}
+			switch {
+			case tc.mismatch == "not started":
+				files = append(files, stagingZipMember{"ci-failed-targets-build.json", []byte(`{"termination":"not_started","failed_targets":[]}`)})
+			case tc.stopped:
+				files = append(files, stagingZipMember{"build.json", []byte(stream(interruptedBuild))})
+			case tc.mixed:
+				files = append(files, stagingZipMember{"build.json", []byte(stream(startedBEP(failedBuildBEP, "3000")))})
+			default:
+				files = append(files, stagingZipMember{"build.json", []byte(stream(passedBuild))})
+			}
+			guard := stream(guardBEP)
+			guardRecord := record("test", 3, guardFailure, guardError)
+			guardRecord = strings.TrimSuffix(guardRecord, "}") + `,"invocation_id":"` + guardInvocation +
+				`","test_summaries":[{"label":"` + guardLabel + `","configuration":"k8","status":"FAILED"}]}`
+			switch tc.mismatch {
+			case "attempt":
+				guardRecord = strings.Replace(guardRecord, "/100/1/ci", "/100/2/ci", 1)
+			case "invocation":
+				guard = strings.Replace(guard, guardInvocation, "131213c7-862c-4df5-bb96-f3f33d3a3ad5", 1)
+			case "legacy":
+				guardRecord = strings.Replace(guardRecord, `,"invocation_id":"`+guardInvocation+`"`, "", 1)
+			case "missing outcomes":
+				guardRecord = strings.Replace(guardRecord, `,"test_summaries":[{"label":"`+guardLabel+`","configuration":"k8","status":"FAILED"}]`, "", 1)
+			case "stopped guard":
+				guardRecord = strings.Replace(guardRecord, `"termination":"exited","event_file":"complete"`, `"termination":"interrupted","event_file":"incomplete"`, 1)
+				guard = strings.Replace(guard, `"overallStatus":"FAILED"`, `"overallStatus":"PASSED"`, 1)
+				guard = strings.Replace(guard, `"name":"TESTS_FAILED","code":3`, `"name":"SUCCESS"`, 1)
+			case "base":
+				guard = strings.Replace(guard, mergeBase, group, 1)
+				guardRecord = strings.Replace(guardRecord, mergeBase, group, 1)
+			case "head":
+				guard = strings.Replace(guard, sha, group, 1)
+				guardRecord = strings.Replace(guardRecord, sha, group, 1)
+			case "outcome":
+				guardRecord = strings.Replace(guardRecord, `"k8"`, `"arm64"`, 1)
+			case "canonical":
+				testRecord = strings.Replace(testRecord, guardLabel, "//:foreign", 1)
+			}
+			if tc.mismatch != "missing" {
+				files = append(files, stagingZipMember{"ci-failed-targets-guard.json", []byte(guardRecord)})
+			}
+			files = append(files,
+				stagingZipMember{"go-work-sum-bep.json", []byte(guard)},
+				stagingZipMember{"ci-failed-targets.json", []byte(testRecord)})
+			archive := stagingZip(t, "bep.json", []byte(stream(tests)), files...)
+			var failures mergebot.RunFailures
+			if tc.mismatch == "missing stage head" {
+				step := `{"name":"Build and test","status":"completed","conclusion":"failure"}`
+				reads := oneJobBEPReader(t, archive, []string{step}, nil)
+				var err error
+				failures, err = reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, BaseSHA: mergeBase})
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				failures = oneJobBEPFailuresForEvent(t, archive, event)
+			}
+			cause := failures.StagingCause([]mergebot.MemberChange{{Number: 22}}, nil)
+			if tc.rejectArchive {
+				if len(failures.Jobs) != 1 || failures.Jobs[0].Evidence.Present() {
+					t.Fatalf("unbound stage kept failed-target evidence: %+v", failures)
+				}
+				if verdict, named := cause.Verdict(); cause.Unknown == "" || verdict != mergebot.CauseSplits || len(named) != 0 || len(cause.Targets) != 0 {
+					t.Fatalf("unbound stage attributed a failure: verdict %s, named %v, cause %+v", verdict, named, cause)
+				}
+				return
+			}
+			var labels []string
+			for _, target := range cause.Targets {
+				labels = append(labels, target.Label)
+				if target.Label == "//:required" && target.Log != "compile failed" {
+					t.Fatalf("lost the later build diagnostic: %+v", target)
+				}
+			}
+			gotGuard := strings.Contains(cause.Unknown, "workspace sum is out of date")
+			wantGuard := tc.mismatch == "" || tc.mismatch == "not started" || tc.mismatch == "canonical" || tc.mismatch == "prepared"
+			if strings.Join(labels, ",") != tc.labels || gotGuard != wantGuard ||
+				cause.Unknown == "" || cause.Complete {
+				t.Fatalf("want labels %q and a guard error only if its evidence binds: %+v", tc.labels, cause)
+			}
+			if tc.mixed && gotGuard &&
+				(strings.Index(cause.Unknown, "ordinary test failed first") < 0 ||
+					strings.Index(cause.Unknown, "ordinary test failed first") >= strings.Index(cause.Unknown, "workspace sum is out of date")) {
+				t.Fatalf("lost the first error before the later guard: %+v", cause)
+			}
+			if tc.mismatch == "prepared" {
+				prep := strings.Index(cause.Unknown, "preparation failed first")
+				if prep < 0 || prep >= strings.Index(cause.Unknown, "ordinary test failed first") {
+					t.Fatalf("lost the preparation error before the ordinary test error: %+v", cause)
+				}
+			}
+			if tc.mismatch == "canonical" && !strings.Contains(cause.Unknown, "unverified workspace guard failure") {
+				t.Fatalf("accepted the false copied failure: %+v", cause)
+			}
+		})
+	}
+}
+
+func TestBazelGuardEvidenceDecision(t *testing.T) {
+	const (
+		guardLabel  = "//bazel/go:check_go_work_sum"
+		testLabel   = "//pkg:x_test"
+		buildLabel  = "//:required"
+		prepLabel   = "//:prepare"
+		guardID     = "b5279818-5d59-4f3d-ba59-9778ca30e959"
+		testID      = "131213c7-862c-4df5-bb96-f3f33d3a3ad5"
+		testFile    = "bep.json"
+		guardFile   = "go-work-sum-bep.json"
+		guardReport = "ci-failed-targets-guard.json"
+		prepReport  = "ci-failed-targets-test-build.json"
+		testRow     = `{"label":"` + testLabel + `","kind":"test_failure","status":"FAILED","phase":"test"}`
+		prepRow     = `{"label":"` + prepLabel + `","kind":"build_failure","status":"FAILED_TO_BUILD","phase":"test-build"}`
+		guardError  = `{"phase":"guard","text":"bound guard error"}`
+		testError   = `{"phase":"test","text":"ordinary test detail"}`
+		prepError   = `{"phase":"test-build","text":"preparation detail"}`
+	)
+	record := func(command string, exit int, targets, first string) string {
+		return fmt.Sprintf(`"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":%q,"base_sha":%q,"command":%q,"termination":"exited","event_file":"complete","events_read":true,"exit_code":%d,"failed_targets":[%s],"first_error":%s`,
+			other, mergeBase, command, exit, targets, first)
+	}
+	stamp := func(stream string) string {
+		return `{"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + mergeBase + `"]}}` + "\n" + stampedBEP(stream, other)
+	}
+	guardStream := func(outcome, finish string) string {
+		return `{"id":{"started":{}},"started":{"command":"test","startTimeMillis":"2000","uuid":"` + guardID + `"}}
+` + outcome + "\n" + finish
+	}
+	summary := func(status string) string {
+		return `{"id":{"testSummary":{"label":"` + guardLabel + `","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"` + status + `"}}`
+	}
+	guardResult := func(exit int, targets, first, tested string) string {
+		return "{" + record("test", exit, targets, first) + `,"invocation_id":"` + guardID + `","test_summaries":[` + tested + `]}`
+	}
+	for _, pair := range []string{"passing_guard", "missing_preparation", "reused_invocation", "conflicting_completion", "unfinished_guard", "unknown_order", "conflicting_order", "foreign_timestamp", "foreign_collision", "legacy_preparation", "guardless_timestamp"} {
+		for _, matched := range []bool{true, false} {
+			name := "counterexample"
+			if matched {
+				name = "matched"
+			}
+			t.Run(pair+"/"+name, func(t *testing.T) {
+				const failedTest = `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}`
+				const passed = `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}},"lastMessage":true}`
+				const failedBuild = `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}`
+				test := strings.Replace(oneJobTestBEP, `"started":{"command":"test"`, `"started":{"command":"test","uuid":"`+testID+`"`, 1)
+				guard := guardStream(summary("FAILED"), failedTest)
+				guardRow := `{"label":"` + guardLabel + `","configuration":"k8","kind":"test_failure","status":"FAILED","phase":"guard"}`
+				guardRecord := guardResult(3, guardRow, guardError, `{"label":"`+guardLabel+`","configuration":"k8","status":"FAILED"}`)
+				records := []stagingZipMember{{"event.json", []byte(mergeEvent)}, {"build.json", []byte(stamp(startedBEP(failedBuildBEP, "3000")))}}
+				testRecord := "{" + record("test", 3, testRow, testError) + "}"
+				start := "1000"
+				wantLabels, wantGuard, wantOwn := testLabel+","+guardLabel+","+buildLabel, true, true
+				var why, forbidden string
+				switch pair {
+				case "passing_guard", "unknown_order":
+					guard = guardStream(summary("PASSED"), passed)
+					guardRecord = guardResult(0, "", "null", "")
+					wantLabels, wantGuard = testLabel+","+buildLabel, false
+					if pair == "unknown_order" {
+						guardRecord = ""
+					}
+					if !matched {
+						start = ""
+						if pair == "unknown_order" {
+							why = "the Bazel command order is unknown"
+						}
+					}
+				case "missing_preparation", "legacy_preparation":
+					prep := strings.ReplaceAll(startedBEP(failedBuildBEP, "500"), buildLabel, prepLabel)
+					records = append(records, stagingZipMember{"test-build.json", []byte(stamp(prep))})
+					if matched {
+						records = append(records, stagingZipMember{prepReport, []byte("{" + record("build", 1, prepRow, prepError) + "}")})
+					} else {
+						why = "the Bazel summary names an unverified command phase"
+					}
+					testRecord = "{" + record("test", 3, prepRow+","+testRow, prepError) + `,"own_first_error":` + testError + "}"
+					if pair == "legacy_preparation" {
+						testRecord = "{" + record("test", 3, prepRow+","+testRow, testError) + "}"
+					}
+					wantLabels = prepLabel + "," + wantLabels
+				case "reused_invocation":
+					if !matched {
+						test = strings.Replace(test, testID, guardID, 1)
+						wantLabels, wantGuard, wantOwn = buildLabel, false, false
+						why = "more than one Bazel command claims the same invocation"
+					}
+				case "conflicting_completion":
+					configuration := "other-configuration"
+					if !matched {
+						configuration = "k8"
+						wantLabels, wantGuard = testLabel+","+buildLabel, false
+						why = "a Bazel command has conflicting completions for a configured target"
+					}
+					const target = `{"id":{"targetCompleted":{"label":"` + guardLabel + `","configuration":{"id":`
+					guard = guardStream(target+`"k8"}}},"completed":{"success":false}}`+"\n"+
+						target+`"`+configuration+`"}}},"completed":{"success":true}}`, failedBuild)
+					failure := `{"label":"` + guardLabel + `","configuration":"k8","kind":"build_failure","status":"FAILED_TO_BUILD","phase":"guard"}`
+					guardRecord = guardResult(1, failure, guardError, "")
+				case "unfinished_guard":
+					if !matched {
+						records = append(records, stagingZipMember{"ci-failed-targets-guard.part", []byte("{")})
+						wantLabels, wantGuard = testLabel+","+buildLabel, false
+						why = "the Bazel recorder left an unfinished workspace guard summary"
+					}
+				case "conflicting_order":
+					if !matched {
+						start = "2500"
+						wantLabels, wantGuard = testLabel+","+buildLabel, false
+						why = "the workspace guard is out of command order"
+					}
+				case "guardless_timestamp":
+					start, guardRecord = "2500", ""
+					wantLabels, wantGuard = testLabel+","+buildLabel, false
+					if matched {
+						forbidden = "the Bazel command order is unknown"
+					} else {
+						wantOwn = false
+						why = "the Bazel command order is unknown"
+					}
+				case "foreign_timestamp":
+					start = "2500"
+					if matched {
+						wantLabels, wantGuard = testLabel+","+buildLabel, false
+						why = "the workspace guard is out of command order"
+					} else {
+						wantOwn = false
+						why = "the Bazel commands name different comparison bases"
+						forbidden = "the workspace guard is out of command order"
+					}
+				case "foreign_collision":
+					test = strings.Replace(test, testID, guardID, 1)
+					if matched {
+						wantLabels, wantGuard, wantOwn = buildLabel, false, false
+						why = "more than one Bazel command claims the same invocation"
+					} else {
+						wantLabels, wantGuard = testLabel+","+buildLabel, false
+						why = "the workspace guard does not match the verified checkout"
+						forbidden = "more than one Bazel command claims the same invocation"
+					}
+				}
+				if guardRecord != "" {
+					records = append(records, stagingZipMember{guardReport, []byte(guardRecord)})
+				}
+				guardEvents, testEvents := stamp(guard), stamp(startedBEP(test, start))
+				switch {
+				case pair == "foreign_timestamp" && !matched, pair == "guardless_timestamp" && !matched:
+					testEvents = strings.Replace(testEvents, mergeBase, group, 1)
+				case pair == "foreign_collision" && !matched:
+					guardEvents = strings.Replace(guardEvents, other, group, 1)
+				}
+				if pair != "guardless_timestamp" {
+					records = append(records, stagingZipMember{guardFile, []byte(guardEvents)})
+				}
+				records = append(records, stagingZipMember{"ci-failed-targets.json", []byte(testRecord)})
+				archive := stagingZip(t, testFile, []byte(testEvents), records...)
+				cause := oneJobBEPFailuresForEvent(t, archive, "pull_request").StagingCause([]mergebot.MemberChange{{Number: 22}}, nil)
+				var labels []string
+				for _, target := range cause.Targets {
+					labels = append(labels, target.Label)
+				}
+				if why == "the Bazel command order is unknown" && strings.Join(labels, ",") == buildLabel+","+testLabel {
+					labels[0], labels[1] = labels[1], labels[0]
+				}
+				if verdict, named := cause.Verdict(); strings.Join(labels, ",") != wantLabels ||
+					strings.Contains(cause.Unknown, "bound guard error") != wantGuard ||
+					strings.Contains(cause.Unknown, "ordinary test detail") != wantOwn ||
+					!strings.Contains(cause.Unknown, why) || cause.Unknown == "" || cause.Complete ||
+					forbidden != "" && strings.Contains(cause.Unknown, forbidden) ||
+					verdict != mergebot.CauseSplits || len(named) != 0 {
+					t.Fatalf("want labels %q, guard %t, ordinary error %t, reason %q, and no attribution: %+v", wantLabels, wantGuard, wantOwn, why, cause)
+				}
+			})
+		}
+	}
+	for _, pair := range []string{"stopped_saved_base", "stopped_stream_base"} {
+		for _, matched := range []bool{true, false} {
+			name := "counterexample"
+			if matched {
+				name = "matched"
+			}
+			t.Run(pair+"/"+name, func(t *testing.T) {
+				const stopped = `{"id":{"started":{}},"started":{"command":"build"}}` + "\n"
+				const label = "//:required"
+				const diagnostic = "stopped build kept its first error"
+				const record = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"` + head +
+					`","base_sha":"` + mergeBase + `","command":"build","termination":"interrupted","exit_code":137,"event_file":"incomplete","events_read":true,` +
+					`"first_error":{"phase":"build","text":"` + diagnostic + `"},"failed_targets":[{"label":"` + label + `","phase":"build","kind":"build_failure","status":"FAILED_TO_BUILD"}]}`
+				savedBase, events := mergeBase, stagedBEP(stopped)
+				switch {
+				case !matched && pair == "stopped_saved_base":
+					savedBase = ""
+				case !matched && pair == "stopped_stream_base":
+					events = stampedBEP(stopped, head)
+				}
+				archive := stagingZip(t, "bep.json", []byte(events), stagingZipMember{"ci-failed-targets.json", []byte(record)})
+				step := `{"name":"Build and test","status":"completed","conclusion":"failure"}`
+				failures, err := oneJobBEPReader(t, archive, []string{step}, nil).FailedTargets(t.Context(), repo,
+					mergebot.GroupRun{ID: 100, Attempt: 1, HeadSHA: head, BaseSHA: savedBase})
+				if err != nil || len(failures.Jobs) != 1 {
+					t.Fatalf("stopped read: %+v, %v", failures, err)
+				}
+				cause := failures.StagingCause(nil, nil)
+				verdict, named := cause.Verdict()
+				if failures.Jobs[0].Evidence.Present() != matched || strings.Contains(cause.Unknown, diagnostic) != matched ||
+					cause.Unknown == "" || verdict != mergebot.CauseSplits || len(named) != 0 ||
+					matched && (len(cause.Targets) != 1 || cause.Targets[0].Label != label) || !matched && len(cause.Targets) != 0 {
+					t.Fatalf("want stopped diagnostics %t and no attribution: %+v", matched, cause)
+				}
+			})
+		}
+	}
+	for _, pair := range []string{"stopped_invocation", "legacy_fetch_context", "main_cache_fetch_context", "legacy_fetch_route", "main_cache_fetch_route", "main_cache_fetch_peer_base"} {
+		for _, matched := range []bool{true, false} {
+			name := "counterexample"
+			if matched {
+				name = "matched"
+			}
+			t.Run(pair+"/"+name, func(t *testing.T) {
+				if pair == "stopped_invocation" {
+					const diagnostic = "recorded error before shutdown"
+					const prefixLabel = "//:recorded_prefix"
+					events := stagedBEP(strings.Replace(failedBuildBEP, `"command":"build"`, `"command":"build","uuid":"`+testID+`"`, 1))
+					invocation, label := testID, prefixLabel
+					if !matched {
+						invocation, label = guardID, buildLabel
+					}
+					report := `{"producer":"github-actions","version":1,"run_id":"acme/widgets/100/1/ci","head_sha":"` + head +
+						`","base_sha":"` + mergeBase + `","command":"build","invocation_id":"` + invocation +
+						`","termination":"interrupted","exit_code":137,"event_file":"incomplete","events_read":true,` +
+						`"first_error":{"phase":"build","text":"` + diagnostic + `"},"failed_targets":[{"label":"` + prefixLabel + `","phase":"build","kind":"build_failure","status":"FAILED_TO_BUILD"}]}`
+					archive := stagingZip(t, "bep.json", []byte(events), stagingZipMember{"ci-failed-targets.json", []byte(report)})
+					cause := oneJobBEPFailures(t, archive).StagingCause([]mergebot.MemberChange{{Number: 22}}, nil)
+					verdict, named := cause.Verdict()
+					if len(cause.Targets) != 1 || cause.Targets[0].Label != label || !matched && cause.Targets[0].Log != "compile failed" ||
+						strings.Contains(cause.Unknown, diagnostic) != matched || strings.Contains(cause.Unknown, "the Bazel summary names a different invocation") == matched ||
+						cause.Unknown == "" || cause.Complete || verdict != mergebot.CauseSplits || len(named) != 0 {
+						t.Fatalf("want invocation-matched stopped diagnostics %t and no attribution: %+v", matched, cause)
+					}
+					return
+				}
+
+				const diagnostic = "recorded fetch error with a completed exit"
+				const finished = `{"id":{"started":{}},"started":{"command":"build"}}` + "\n" +
+					`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}`
+				run := mergebotgithub.BazelArchiveRun{ID: "acme/widgets/100/1/ci", Event: "pull_request", HeadSHA: head}
+				if strings.HasPrefix(pair, "main_cache") {
+					run.ID, run.Event, run.MainCache = "acme/widgets/100/1/main-cache", "push", true
+				}
+				base := mergeBase
+				if !matched && strings.HasSuffix(pair, "_context") {
+					base = group
+				}
+				report := `{"producer":"github-actions","version":1,"run_id":"` + run.ID + `","head_sha":"` + head +
+					`","base_sha":"` + base + `","command":"build","termination":"exited","exit_code":1,"event_file":"complete","events_read":true,` +
+					`"first_error":{"phase":"build","text":"` + diagnostic + `"},"failed_targets":[]}`
+				events := stagedBEP(finished)
+				switch pair {
+				case "legacy_fetch_route":
+					kind := "pull-request"
+					if !matched {
+						kind = "merged-range"
+					}
+					events = strings.Replace(events, `"cmdLine":[`, `"cmdLine":["--repo_env=LEGION_BASE_KIND=`+kind+`",`, 1)
+				case "main_cache_fetch_route":
+					mode := "merged-range"
+					if !matched {
+						mode = "head"
+					}
+					events = strings.Replace(events, `"cmdLine":[`, `"cmdLine":["--repo_env=REGISTRY_MODE=`+mode+`",`, 1)
+				}
+				archive := stagingZip(t, "bep.json", []byte(events), stagingZipMember{"ci-failed-targets.json", []byte(report)})
+				if pair == "main_cache_fetch_peer_base" {
+					peer := stagedBEP(startedBEP(oneJobTestBEP, "2000"))
+					if !matched {
+						peer = strings.Replace(peer, mergeBase, group, 1)
+					}
+					archive = stagingZip(t, "bep.json", []byte(peer),
+						stagingZipMember{"build.json", []byte(stagedBEP(startedBEP(finished, "1000")))},
+						stagingZipMember{"ci-failed-targets-build.json", []byte(report)})
+				}
+				reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				file, err := run.FailedTargets(reader, nil, nil)
+				if pair == "main_cache_fetch_peer_base" {
+					if err != nil || file == nil || !file.TargetsOnly || len(file.Targets) != 1 || file.Targets[0].Label != testLabel ||
+						strings.Contains(file.Infrastructure, diagnostic) != matched ||
+						strings.Contains(file.Infrastructure, "the Bazel commands name different comparison bases") == matched {
+						t.Fatalf("want raw peer diagnostic and fetch context only with agreeing bases: file %+v, error %v", file, err)
+					}
+					return
+				}
+				if matched {
+					if err != nil || file == nil || file.Complete || !file.TargetsOnly || len(file.Targets) != 0 ||
+						!strings.Contains(file.Infrastructure, diagnostic) || !strings.Contains(file.Infrastructure, "the Bazel comparison base is not independently verified") {
+						t.Fatalf("want completed fetch context without coverage: file %+v, error %v", file, err)
+					}
+				} else if file != nil || err == nil || strings.Contains(err.Error(), diagnostic) {
+					t.Fatalf("foreign comparison metadata supplied fetch context: file %+v, error %v", file, err)
+				}
+			})
+		}
+	}
+}
+
+func TestBazelLegacyArchiveDiagnostics(t *testing.T) {
+	const diagnostic = "command-local fetch error"
+	const finished = `{"id":{"started":{}},"started":{"command":"build"}}` + "\n" +
+		`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}`
+	record := func(id, sha, base string) string {
+		baseField := ""
+		if base != "" {
+			baseField = `,"base_sha":"` + base + `"`
+		}
+		return `{"version":1,"producer":"github-actions","run_id":"` + id + `","head_sha":"` + sha + `"` + baseField +
+			`,"command":"build","termination":"exited","event_file":"complete","events_read":true,"exit_code":1,` +
+			`"failed_targets":[],"first_error":{"phase":"build","text":"` + diagnostic + `"}}`
+	}
+	const ci = "acme/widgets/100/1/ci"
+	for _, tc := range []struct {
+		name, event, rawBase, reportBase, reportID string
+		cache, want                                bool
+	}{
+		{"legacy_omitted_base", "pull_request", "", "", ci, false, true},
+		{"legacy_one_sided_base", "pull_request", mergeBase, "", ci, false, false},
+		{"cache_omitted_base", "push", "", "", "acme/widgets/100/1/main-cache", true, true},
+		{"cache_foreign_attempt_without_base", "push", "", "", "acme/widgets/100/2/main-cache", true, false},
+		{"staging_omitted_base", "push", "", "", ci, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := mergebotgithub.BazelArchiveRun{ID: ci, Event: tc.event, HeadSHA: head, MainCache: tc.cache}
+			if tc.cache {
+				run.ID = "acme/widgets/100/1/main-cache"
+			}
+			stream := stampedBEP(finished, head)
+			if tc.rawBase != "" {
+				stream = stagedBEP(finished)
+			}
+			zipped := stagingZip(t, "bep.json", []byte(stream), stagingZipMember{"ci-failed-targets.json", []byte(record(tc.reportID, head, tc.reportBase))})
+			archive, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			file, err := run.FailedTargets(archive, nil, nil)
+			if tc.want {
+				if err != nil || file == nil || file.Complete || !file.TargetsOnly || len(file.Targets) != 0 ||
+					!strings.Contains(file.Infrastructure, diagnostic) || !strings.Contains(file.Infrastructure, "not independently verified") {
+					t.Fatalf("want legacy fetch text without coverage: file %+v, error %v", file, err)
+				}
+			} else if file != nil || err == nil || strings.Contains(err.Error(), diagnostic) {
+				t.Fatalf("conflicting or staging provenance restored fetch text: file %+v, error %v", file, err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, canonicalAttempt string
+		want                   bool
+	}{
+		{"foreign_canonical", "acme/widgets/100/2/ci", true},
+		{"duplicate_bound_build", ci, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const canonicalText = "canonical text must not replace the split build"
+			canonical := strings.Replace(record(tc.canonicalAttempt, head, mergeBase), diagnostic, canonicalText, 1)
+			zipped := stagingZip(t, "bep.json", []byte(stagedBEP(startedBEP(oneJobTestBEP, "2000"))),
+				stagingZipMember{"build.json", []byte(stagedBEP(startedBEP(finished, "1000")))},
+				stagingZipMember{"ci-failed-targets.json", []byte(canonical)},
+				stagingZipMember{"ci-failed-targets-build.json", []byte(record(ci, head, mergeBase))})
+			cause := oneJobBEPFailures(t, zipped).StagingCause([]mergebot.MemberChange{{Number: 22}}, nil)
+			verdict, named := cause.Verdict()
+			if len(cause.Targets) != 1 || cause.Targets[0].Label != "//pkg:x_test" || cause.Complete ||
+				strings.Contains(cause.Unknown, diagnostic) != tc.want || strings.Contains(cause.Unknown, canonicalText) ||
+				cause.Unknown == "" || verdict != mergebot.CauseSplits || len(named) != 0 {
+				t.Fatalf("want split fetch text %t with a raw test label and no attribution: %+v", tc.want, cause)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, firstParent string
+		want, wantText    bool
+	}{
+		{"pre_event_build_parent", mergeBase, true, true},
+		{"pre_event_test_parent", group, true, false},
+		{"pre_event_foreign_parent", strings.Repeat("f", 40), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := mergebotgithub.BazelArchiveRun{ID: ci, Event: "pull_request", HeadSHA: head}
+			mergeBEP := func(stream, base string) string {
+				return `{"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + base + `"]}}` + "\n" + stampedBEP(stream, other)
+			}
+			build := mergeBEP(startedBEP(finished, "3000"), mergeBase)
+			test := mergeBEP(startedBEP(oneJobTestBEP, "1000"), group)
+			zipped := stagingZip(t, "bep.json", []byte(test),
+				stagingZipMember{"build.json", []byte(build)},
+				stagingZipMember{"ci-failed-targets-build.json", []byte(record(ci, other, mergeBase))})
+			archive, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			file, err := run.FailedTargets(archive, nil, func(sha string) ([]string, error) {
+				if sha != other {
+					t.Errorf("looked up %s instead of the common merge head %s", sha, other)
+				}
+				return []string{tc.firstParent, head}, nil
+			})
+			if tc.want {
+				if err != nil || file == nil || len(file.Targets) != 1 || file.Targets[0].Label != "//pkg:x_test" ||
+					!strings.Contains(file.Infrastructure, "different comparison bases") ||
+					strings.Contains(file.Infrastructure, diagnostic) != tc.wantText {
+					t.Fatalf("want GitHub-matched pre-event diagnostics, fetch text %t: file %+v, error %v", tc.wantText, file, err)
+				}
+			} else if file != nil || err == nil {
+				t.Fatalf("pre-event bases disagree with GitHub: file %+v, error %v", file, err)
+			}
+		})
+	}
+}
+
+func TestBazelSplitBuildSummaryBinding(t *testing.T) {
+	const invocation = "9509e732-225f-468e-8262-826113092287"
+	const rawBuild = `{"id":{"started":{}},"started":{"command":"build","startTimeMillis":"1000","uuid":"` + invocation + `"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}`
+	const canonicalText = "canonical build fetch error"
+	const splitText = "split build fetch error"
+	report := func(text string) string {
+		return `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"` + head +
+			`","base_sha":"` + mergeBase + `","command":"build","invocation_id":"` + invocation +
+			`","termination":"exited","event_file":"complete","events_read":true,"exit_code":1,"failed_targets":[],` +
+			`"first_error":{"phase":"build","text":"` + text + `"}}`
+	}
+	canonical, split := report(canonicalText), report(splitText)
+	check := func(t *testing.T, canonical, split, want string, hasBuild bool) {
+		t.Helper()
+		members := []stagingZipMember{
+			{"ci-failed-targets.json", []byte(canonical)},
+			{"ci-failed-targets-build.json", []byte(split)},
+		}
+		if hasBuild {
+			members = append(members, stagingZipMember{"build.json", []byte(stagedBEP(rawBuild))})
+		}
+		zipped := stagingZip(t, "bep.json", []byte(stagedBEP(startedBEP(oneJobTestBEP, "2000"))), members...)
+		cause := oneJobBEPFailures(t, zipped).StagingCause([]mergebot.MemberChange{{Number: 22}}, nil)
+		verdict, named := cause.Verdict()
+		if len(cause.Targets) != 1 || cause.Targets[0].Label != "//pkg:x_test" || cause.Complete ||
+			strings.Contains(cause.Unknown, canonicalText) != (want == canonicalText) ||
+			strings.Contains(cause.Unknown, splitText) != (want == splitText) ||
+			cause.Unknown == "" || verdict != mergebot.CauseSplits || len(named) != 0 {
+			t.Fatalf("want matching build diagnostic %q and raw test evidence without attribution: %+v", want, cause)
+		}
+	}
+	for _, tc := range []struct{ name, known, foreign string }{
+		{"wrong_head", head, other},
+		{"wrong_base", mergeBase, group},
+		{"wrong_invocation", invocation, "a2650255-044b-4cc5-a9a8-11e719455b18"},
+	} {
+		t.Run("canonical_"+tc.name, func(t *testing.T) {
+			check(t, strings.Replace(canonical, tc.known, tc.foreign, 1), split, splitText, true)
+		})
+		t.Run("split_"+tc.name, func(t *testing.T) {
+			check(t, canonical, strings.Replace(split, tc.known, tc.foreign, 1), canonicalText, true)
+		})
+	}
+	t.Run("split_foreign_attempt", func(t *testing.T) {
+		check(t, canonical, strings.Replace(split, "/100/1/ci", "/100/2/ci", 1), canonicalText, true)
+	})
+	unstamped := func(summary string) string {
+		return strings.Replace(summary, `"invocation_id":"`+invocation+`",`, "", 1)
+	}
+	t.Run("exact_canonical_with_unstamped_split", func(t *testing.T) {
+		check(t, canonical, unstamped(split), canonicalText, true)
+	})
+	t.Run("exact_split_with_unstamped_canonical", func(t *testing.T) {
+		check(t, unstamped(canonical), split, splitText, true)
+	})
+	t.Run("competing_unstamped_summaries", func(t *testing.T) {
+		check(t, unstamped(canonical), unstamped(split), "", true)
+	})
+	t.Run("single_unstamped_summary", func(t *testing.T) {
+		check(t, "", unstamped(split), splitText, true)
+	})
+	t.Run("competing_bound_summaries", func(t *testing.T) {
+		check(t, canonical, split, "", true)
+	})
+	t.Run("split_missing_build", func(t *testing.T) {
+		check(t, canonical, split, "", false)
 	})
 }
 

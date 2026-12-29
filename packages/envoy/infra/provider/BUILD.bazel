@@ -1,10 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags censusautomation
-# gazelle:build_tags hubruletest
 # gazelle:exclude automation_test.go
-# gazelle:exclude census_gate_hubruletest_test.go
-# gazelle:exclude census_identity_hubruletest_test.go
 
 go_library(
     name = "provider",
@@ -38,7 +35,9 @@ go_test(
     srcs = [
         "automation_fixtures_test.go",
         "automation_rpc_fixtures_test.go",
+        "census_gate_run_test.go",
         "census_gate_test.go",
+        "census_identity_test.go",
         "digest_function_test.go",
         "integers_test.go",
         "provider_test.go",
@@ -48,49 +47,13 @@ go_test(
     embed = [":provider"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/natslayout",
         "@com_github_blang_semver//:semver",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//infer",
-        "@com_github_pulumi_pulumi_go_provider//integration",
-        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
-        "@com_github_pulumi_pulumi_sdk_v3//go/property",
-        "@com_github_stretchr_testify//require",
-    ],
-)
-
-# keep
-go_tagged_test(
-    name = "provider_hubruletest_test",
-    size = "small",
-    srcs = [
-        "automation_fixtures_test.go",
-        "automation_rpc_fixtures_test.go",
-        "census_gate_hubruletest_test.go",
-        "census_identity_hubruletest_test.go",
-    ],
-    of = "provider_test",
-    deadline = 60,
-    env = {"ENVOY_TEST_HUB_RULE": json.encode({
-        "Marks": [{
-            "Build": {
-                "GitCommit": "abc1234",
-                "Version": "2.15.4",
-            },
-            "Members": ["fix-closed-client-teardown"],
-        }],
-        "Patched": [{
-            "GitCommit": "abc1234",
-            "Version": "2.15.4",
-        }],
-    })},
-    tag = "hubruletest",
-    deps = [
-        "//packages/envoy/infra/internal/censusfixturetest",
-        "@com_github_blang_semver//:semver",
-        "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//integration",
         "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
@@ -117,14 +80,12 @@ go_tagged_test(
         anchored(_AUTOMATION_PARTS.values()),
     ],
     data = [
-        "//packages/envoy/infra/census/integration:hubruletest_binaries",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live",
         "@pulumi_docker_linux_amd64//:plugin",
     ],
     deadline = 60,
     env = {
-        "ENVOY_CENSUS_TAGGED_PLUGIN": "$(rootpath //packages/envoy/infra/census/integration:hubruletest_binaries)/pulumi-resource-envoy-infra",
-        "ENVOY_CENSUS_UNTAGGED_PLUGIN": "$(rootpath //packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live)",
+        "ENVOY_CENSUS_PLUGIN": "$(rootpath //packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live)",
         "ENVOY_INFRA_DOCKER_PLUGIN": "$(rlocationpath @pulumi_docker_linux_amd64//:plugin)",
         "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true",
         "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",

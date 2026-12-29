@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -142,6 +143,37 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 					}
 				}
 			}
+		})
+	}
+	for _, one := range []struct{ kind, table, id string }{
+		{"comment", "comments", accessPublicComment},
+		{"message", "messages", accessPublicMessage},
+	} {
+		t.Run("deleted "+one.kind, func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			run, _ := seedShortCardReplayRun(t, ctx, tx, accessOutsider)
+			for _, source := range []string{input, post} {
+				if _, err := tx.Exec(ctx, source, run, one.kind, one.id); err != nil {
+					t.Fatalf("record the %s as given to the model: %v", one.kind, err)
+				}
+			}
+			requireReadable := func(when string, want bool) {
+				t.Helper()
+				for _, who := range []model.Actor{accessOutsider, everyOutsider} {
+					if got, err := ShortCardSourcesReadable(ctx, tx, *who.Viewer, run); err != nil || got != want {
+						t.Errorf("%s the delete of the %s its model was given, the run is readable %t to the viewer %+v, error %v, want %t",
+							when, one.kind, got, *who.Viewer, err, want)
+					}
+				}
+			}
+			requireReadable("before", true)
+			deleted := time.Now()
+			markPrefixPost(t, tx, one.table, one.id, nil, &deleted)
+			requireReadable("after", false)
 		})
 	}
 	t.Run("no sources", func(t *testing.T) {

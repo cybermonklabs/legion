@@ -123,6 +123,13 @@ type scopeToken struct {
 	quietUntil time.Time
 }
 
+func (t *scopeToken) installation() int64 {
+	if len(t.minted.Installations) != 1 {
+		return 0
+	}
+	return t.minted.Installations[0].ID
+}
+
 // ConfirmAgainAfter is how long a confirm that did not drop a scope's token stands: GitHub
 // honoured the token, or answered nothing that says it ended (a 403 or 429 of a spent budget, a
 // 5xx, no answer). A refusal of the token within it asks GitHub nothing. GitHub answers 401 to a
@@ -293,7 +300,7 @@ func withNames(held, names []string) []string {
 // token it does not hold, one within the token's quiet period (MintedGrace after its mint,
 // ConfirmAgainAfter after a confirm that did not drop it), and one whose confirm answered 200 or
 // nothing that says the token ended.
-func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string) (bool, error)) []string {
+func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string, int64) (bool, error)) []string {
 	c.mu.Lock()
 	var key scopeKey
 	var held *scopeToken
@@ -315,7 +322,7 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 		c.mu.Unlock()
 	}()
 
-	alive, err := confirm(ctx, token)
+	alive, err := confirm(ctx, token, held.installation())
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -341,8 +348,8 @@ func (m *Machine) ScopeTokenRefused(ctx context.Context, token string) []string 
 	if m.ScopeTokenCheck == nil {
 		return nil
 	}
-	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string) (bool, error) {
-		alive, err := m.ScopeTokenCheck(ctx, token)
+	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string, installationID int64) (bool, error) {
+		alive, err := m.ScopeTokenCheck(ctx, token, installationID)
 		result := "ended"
 		switch {
 		case err != nil:

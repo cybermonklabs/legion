@@ -3,6 +3,7 @@ package mergebot
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"io"
 	"slices"
 	"strconv"
@@ -76,19 +77,22 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 // BazelFailureStream describes one invocation. A complete event stream can
 // still report an interrupted command or a failure without target labels.
 type BazelFailureStream struct {
-	Command        string
-	HeadSHA        string
-	BaseSHA        string
-	BaseKind       string
-	RegistryMode   string
-	BuildTestsOnly bool
-	Started        time.Time
-	ExitCode       int
-	Complete       bool
-	BuildFailed    bool
-	File           *FailedTargetsFile
-	tests          map[configuredBazelTarget]bazelTestEvidence
-	buildFailures  map[configuredBazelTarget]struct{}
+	Command                     string
+	InvocationID                string
+	HeadSHA                     string
+	BaseSHA                     string
+	BaseKind                    string
+	RegistryMode                string
+	BuildTestsOnly              bool
+	Started                     time.Time
+	ExitCode                    int
+	Complete                    bool
+	BuildFailed                 bool
+	ConflictingBuildCompletions bool
+	ConflictingTestSummaries    bool
+	File                        *FailedTargetsFile
+	tests                       map[configuredBazelTarget]bazelTestEvidence
+	buildFailures               map[configuredBazelTarget]struct{}
 }
 
 // MatchesTestSummary checks the event outcome before configurations are folded into labels.
@@ -105,7 +109,7 @@ func (s BazelFailureStream) MatchesBuildFailure(label, configuration string) boo
 	var id configuredBazelTarget
 	id.Label, id.Configuration.ID = label, configuration
 	_, found := s.buildFailures[id.recorderKey()]
-	return found
+	return found && !s.ConflictingBuildCompletions
 }
 
 type BazelFailureOutcome struct {
@@ -199,12 +203,14 @@ func (s *BazelFailureStream) readOptions(event *bazelFailedTargetEvent) {
 func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 	var stream BazelFailureStream
 	tests := map[configuredBazelTarget]bazelTestEvidence{}
+	completions := map[configuredBazelTarget]bool{}
 	var failedBuilds map[string]FailedTarget
-	var buildFailure, conflictingSummaries bool
+	var buildFailure bool
 	run, err := runner.ScanBazelBEP[bazelFailedTargetEvent](r, func(event *bazelFailedTargetEvent) error {
 		stream.readOptions(event)
 		if start := event.Started; start != nil {
 			stream.Command = start.Command
+			stream.InvocationID = start.UUID
 			if json.Unmarshal(start.StartTime, &stream.Started) != nil || stream.Started.IsZero() {
 				millis, err := strconv.ParseInt(strings.Trim(string(start.StartTimeMillis), `"`), 10, 64)
 				if err == nil && millis > 0 {
@@ -233,7 +239,7 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 					test.summary = status
 				} else if test.summary != status && !slices.Contains(test.otherSummaries, status) {
 					test.otherSummaries = append(test.otherSummaries, status)
-					conflictingSummaries = true
+					stream.ConflictingTestSummaries = true
 				}
 				tests[key] = test
 			}
@@ -250,7 +256,16 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 		}
 		// Bazel omits success when false. Require the actual completion payload,
 		// not an aspect, a failed action, or the ID of an unfinished target.
-		if id := event.ID.Completed; id != nil && id.Aspect == "" && event.Aborted == nil && event.Completed != nil && !event.Completed.Success {
+		if id := event.ID.Completed; id != nil && id.Aspect == "" && event.Aborted == nil && event.Completed != nil {
+			key := id.recorderKey()
+			success := event.Completed.Success
+			if prior, seen := completions[key]; seen && prior != success {
+				stream.ConflictingBuildCompletions = true
+			}
+			completions[key] = success
+			if success {
+				return nil
+			}
 			stream.recordBuildFailure(*id)
 			label := strings.TrimPrefix(id.Label, "@@")
 			if runner.ValidBazelLabel(label) {
@@ -271,11 +286,14 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 	}
 	stream.Command, stream.ExitCode, stream.Complete = run.Command, run.ExitCode, run.Complete
 	stream.BuildFailed = run.ExitCode == 1 && buildFailure
+	if stream.ConflictingBuildCompletions {
+		return stream, fmt.Errorf("%w: conflicting completions for a configured target", runner.ErrIncompleteBazelBEP)
+	}
 	if !run.Complete {
 		err = runner.ErrIncompleteBazelBEP
 	}
 	file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true}
-	if conflictingSummaries && run.Command == "test" && (run.Complete || run.ExitCode == 3 || stream.BuildFailed) {
+	if stream.ConflictingTestSummaries && run.Command == "test" && (run.Complete || run.ExitCode == 3 || stream.BuildFailed) {
 		file.Infrastructure = "the Bazel stream has conflicting summaries for a configured test"
 	}
 	stream.tests = tests

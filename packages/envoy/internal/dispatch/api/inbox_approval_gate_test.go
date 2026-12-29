@@ -2,13 +2,17 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -371,6 +375,26 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 		trips, batched := counter.takeBatched()
 		return decodeBody[displaymodel.MyRepliesResponse](t, response), trips, batched
 	}
+	details := func(trips, batched, want []string) []string {
+		t.Helper()
+		if len(batched) < len(want)+1 || !slices.Equal(batched[len(batched)-len(want)-1:len(batched)-1], want) ||
+			!strings.Contains(batched[len(batched)-1], titleQuery) {
+			t.Fatalf("want the page's details batch to end with %q and the title statement; got %q", want, batched)
+		}
+		var batches []string
+		for _, trip := range trips {
+			if strings.Contains(trip, titleQuery) {
+				t.Fatalf("the title lookup ran on its own: %q", trips)
+			}
+			if strings.HasPrefix(trip, "batch of ") {
+				batches = append(batches, trip)
+			}
+		}
+		if len(batches) != 2 || batches[1] != "batch of "+strconv.Itoa(len(want)+1)+" statements" {
+			t.Fatalf("want the page's batch and one details batch of %d statements, got %q", len(want)+1, trips)
+		}
+		return slices.DeleteFunc(trips, func(sql string) bool { return strings.HasPrefix(sql, "batch of ") })
+	}
 	mixed := func(name string) []string {
 		t.Helper()
 		page, trips, batched := read(target)
@@ -380,26 +404,7 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 			issue < 0 || len(page.Rows[issue].ApprovalGate) == 0 {
 			t.Fatalf("want the titled Agent row %q and an issue row with its gate: %+v", name, page.Rows)
 		}
-		if len(batched) != 4 || !slices.Equal(batched[:3], []string{inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateVersions}) ||
-			!strings.Contains(batched[3], titleQuery) {
-			t.Fatalf("want one batch with the three gate statements followed by the title statement; got %q", batched)
-		}
-		batches := 0
-		for _, trip := range trips {
-			if strings.Contains(trip, titleQuery) {
-				t.Fatalf("the title lookup ran on its own: %q", trips)
-			}
-			if strings.HasPrefix(trip, "batch of ") {
-				batches++
-				if trip != "batch of 4 statements" {
-					t.Fatalf("want one batch of four statements: %q", trips)
-				}
-			}
-		}
-		if batches != 1 {
-			t.Fatalf("want one enrichment round trip, got %d: %q", batches, trips)
-		}
-		return slices.DeleteFunc(trips, func(sql string) bool { return strings.HasPrefix(sql, "batch of ") })
+		return details(trips, batched, []string{inboxsql.MyReplyAnswers, inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateVersions})
 	}
 	mixed("s1")
 	const title = "The canary checker"
@@ -408,9 +413,12 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 	withoutBatch := mixed(title)
 
 	empty, trips, batched := read(target + "&offset=10")
-	if len(empty.Rows) != 0 || empty.Total == 0 || len(batched) != 0 || !slices.Equal(trips, withoutBatch) {
-		t.Fatalf("the empty cut of a mixed list must skip all four enrichment statements: rows=%d total=%d trips=%q batched=%q; want trips=%q",
-			len(empty.Rows), empty.Total, trips, batched, withoutBatch)
+	if len(empty.Rows) != 0 || empty.Total == 0 {
+		t.Fatalf("want an empty cut of a mixed list: rows=%d total=%d", len(empty.Rows), empty.Total)
+	}
+	if unbatched := details(trips, batched, []string{inboxsql.MyReplyAnswers}); !slices.Equal(unbatched, withoutBatch) {
+		t.Fatalf("the empty cut of a mixed list must read no gate and send what the full page sends besides: trips=%q, want %q",
+			unbatched, withoutBatch)
 	}
 }
 
@@ -509,7 +517,7 @@ func TestMyRepliesApprovalGatesUseThePageSnapshot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	commits := storetest.NewCommitBetweenReads("from user_threads u")
-	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, commits)})
+	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, batchedCommitBetweenReads{commits})})
 	const project = "SNAP"
 	createReferenceAPIProject(t, handler, project)
 	seeded := seedGateIssue(t, handler, gateSeed{project: project, spec: "draft"}, "A gate that moves between reads")
@@ -537,6 +545,19 @@ func TestMyRepliesApprovalGatesUseThePageSnapshot(t *testing.T) {
 	seeded.lines = []gateSeededLine{{step: model.GatedStepCriteria}}
 	requireSeededGate(t, "next read", seeded, read())
 }
+
+type batchedCommitBetweenReads struct{ *storetest.CommitBetweenReads }
+
+func (batchedCommitBetweenReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (c batchedCommitBetweenReads) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	ctx = c.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL, Args: data.Args})
+	c.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{CommandTag: data.CommandTag, Err: data.Err})
+}
+
+func (batchedCommitBetweenReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // A stored list that holds the retired `decisions` step reads without it in the gate, as every
 // read of a stored list does (gatedStepsWithout): the issue read and the Inbox draw no line of
@@ -567,5 +588,68 @@ func TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep(t *testing.T) {
 			t.Fatalf("the Inbox holds no row of %s: %+v", seeded.issue.Key, rows)
 		}
 		requireSeededGate(t, "Inbox", seeded, rows[row].Gate)
+	}
+}
+
+func TestWorkflowSnapshotShowsTheCurrentRequiredApprovalGate(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	const project = "WFGATE"
+	createReferenceAPIProject(t, handler, project)
+	root := seedGateIssue(t, handler, gateSeed{project: project, spec: "draft"}, "Workflow gate root").issue
+	child := seedGateIssue(t, handler, gateSeed{project: project, parent: root.Key, spec: "draft"}, "Workflow gate child").issue
+
+	type citation struct {
+		ArtifactID string `json:"artifact_id"`
+		Name       string `json:"name"`
+		Version    int    `json:"version"`
+		Approved   bool   `json:"approved"`
+	}
+	type approval struct {
+		Required bool       `json:"required"`
+		Approved bool       `json:"approved"`
+		Revision int64      `json:"revision"`
+		Cited    []citation `json:"cited"`
+	}
+	readApproval := func(key string) approval {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil, "alice")
+		requireGateStatus(t, response, http.StatusOK)
+		answer := decodeBody[struct {
+			Approval *approval `json:"approval"`
+		}](t, response)
+		if answer.Approval == nil {
+			t.Fatalf("the workflow snapshot for %s omitted approval: %s", key, response.Body.String())
+		}
+		return *answer.Approval
+	}
+
+	before := readApproval(root.Key)
+	if before.Required || !before.Approved || before.Cited == nil || len(before.Cited) != 0 {
+		t.Fatalf("the informational spec became a gate: %+v", before)
+	}
+
+	publishGatedSteps(t, handler, project, []string{model.GatedStepCriteria})
+	missing := readApproval(root.Key)
+	if !missing.Required || missing.Approved || len(missing.Cited) != 0 || missing.Revision <= before.Revision {
+		t.Fatalf("the new gate without a Verification document = %+v, before %+v", missing, before)
+	}
+	if got := readApproval(child.Key); got.Required || !got.Approved || len(got.Cited) != 0 {
+		t.Fatalf("the same-project child took its root's approval gate: %+v", got)
+	}
+
+	doc := uploadIssueDocument(t, handler, root.Key, "verification.md", "# Verification\n\nExercise the changed route.\n")
+	reviewDocument(t, handler, doc.ID, "alice", "approved", "")
+	standing := readApproval(root.Key)
+	if !standing.Required || !standing.Approved || standing.Revision <= missing.Revision ||
+		!slices.Equal(standing.Cited, []citation{{ArtifactID: doc.ID, Name: doc.Name, Version: 1, Approved: true}}) {
+		t.Fatalf("the standing approval = %+v, previous %+v", standing, missing)
+	}
+
+	reviseDocument(t, handler, doc.ID, "Exercise the changed route.", "Exercise the changed route and its refusal.", 2)
+	stale := readApproval(root.Key)
+	if !stale.Required || stale.Approved || stale.Revision <= standing.Revision ||
+		!slices.Equal(stale.Cited, []citation{{ArtifactID: doc.ID, Name: doc.Name, Version: 2}}) {
+		t.Fatalf("after editing the approved document, got %+v, previous %+v", stale, standing)
 	}
 }

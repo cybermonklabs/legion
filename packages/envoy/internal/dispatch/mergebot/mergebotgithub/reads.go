@@ -190,9 +190,11 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	if err != nil {
 		return mergebot.RunFailures{}, err
 	}
-	var extraFailure string
-	if onlyCIJob(jobs) {
-		extraFailure = failureAfterBuild(jobs[0])
+	_, ciIndex := runJobLayout(jobs, r.staging)
+	var ciHead, extraFailure string
+	if ciIndex >= 0 {
+		ci := jobs[ciIndex]
+		ciHead, extraFailure = ci.HeadSHA, failureAfterBuild(ci)
 	}
 	var byName map[string]delivery.FetchedArtifact
 	failures, err := RunFailuresOf(jobs, r.staging, func() (map[string]bool, error) {
@@ -218,7 +220,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		return names, nil
 	}, func(artifact string) (mergebot.FailedTargetEvidence, error) {
 		if artifact == runner.BazelBEPArtifact {
-			file, err := r.readBEPFailure(ctx, owner, name, run, jobs[0].HeadSHA, byName[artifact])
+			file, err := r.readBEPFailure(ctx, owner, name, run, ciHead, byName[artifact])
 			if unusableArtifact(err) {
 				return mergebot.FailedTargetEvidence{}, nil
 			}
@@ -237,7 +239,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	if !ok {
 		return failures, ctx.Err()
 	}
-	file, err := r.readBEPFailure(ctx, owner, name, run, jobs[0].HeadSHA, artifact)
+	file, err := r.readBEPFailure(ctx, owner, name, run, ciHead, artifact)
 	if err != nil {
 		// This job already has an unknown cause. Losing an optional diagnostic
 		// must not prevent recording it. Respect cancellation of the caller.
@@ -255,7 +257,8 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) (mergebot.FailedTargetEvidence, error)) (mergebot.RunFailures, error) {
 	var failed []delivery.FetchedJob
 	cancelled := 0
-	oneJob := onlyCIJob(jobs)
+	_, ciIndex := runJobLayout(jobs, staging)
+	oneJob := ciIndex >= 0
 	verdictName := mergebot.CIOKCheck
 	for _, job := range jobs {
 		if job.Conclusion != nil {

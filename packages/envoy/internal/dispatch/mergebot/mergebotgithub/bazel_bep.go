@@ -19,6 +19,8 @@ import (
 
 const bepZipLimit = 128 << 20
 
+const bazelGuardBEP = "go-work-sum-bep.json"
+
 type bazelPhase struct {
 	Phase         string
 	Text          string
@@ -46,18 +48,20 @@ func (p bazelPhase) outcome() mergebot.BazelFailureOutcome {
 }
 
 type bazelSummary struct {
-	Version     int
-	Producer    string
-	RunID       string `json:"run_id"`
-	HeadSHA     string `json:"head_sha"`
-	BaseSHA     string `json:"base_sha"`
-	Command     string
-	Termination string
-	ExitCode    *int   `json:"exit_code"`
-	EventFile   string `json:"event_file"`
+	Version      int
+	Producer     string
+	RunID        string `json:"run_id"`
+	InvocationID string `json:"invocation_id"`
+	HeadSHA      string `json:"head_sha"`
+	BaseSHA      string `json:"base_sha"`
+	Command      string
+	Termination  string
+	ExitCode     *int   `json:"exit_code"`
+	EventFile    string `json:"event_file"`
 
 	EventsRead    *bool            `json:"events_read"`
 	FirstError    *bazelPhase      `json:"first_error"`
+	OwnFirstError *bazelPhase      `json:"own_first_error"`
 	FailedTargets bazelOutcomeList `json:"failed_targets"`
 	TestSummaries bazelOutcomeList `json:"test_summaries"`
 
@@ -69,17 +73,49 @@ type bazelSummary struct {
 // A test record can cite an earlier preparation failure, even when the test itself passed.
 func (s bazelSummary) phasesMatch(phase string, prepared bool) bool {
 	matches := func(p bazelPhase) bool {
+		if phase == "guard" {
+			return p.Phase == phase
+		}
 		return p.Phase == "" || p.Phase == phase || phase == "test" && p.Phase == "test-build" && prepared
 	}
 	if s.FirstError != nil && !matches(*s.FirstError) {
 		return false
 	}
+	if s.OwnFirstError != nil && s.OwnFirstError.Phase != phase {
+		return false
+	}
 	for _, target := range s.FailedTargets {
-		if !matches(target) || target.Kind == "test_failure" && (phase != "test" || target.Phase == "test-build") {
+		if !matches(target) || target.Kind == "test_failure" &&
+			(phase != "test" && phase != "guard" || target.Phase == "test-build") {
 			return false
 		}
 	}
 	return true
+}
+
+func (s bazelSummary) firstErrorFor(phase string) *bazelPhase {
+	if s.OwnFirstError != nil && s.OwnFirstError.Phase == phase {
+		return s.OwnFirstError
+	}
+	if s.FirstError != nil && s.FirstError.Phase == phase {
+		return s.FirstError
+	}
+	return nil
+}
+
+func (s bazelSummary) matchesInvocation(stream *mergebot.BazelFailureStream) bool {
+	return s.InvocationID == "" || s.InvocationID == stream.InvocationID
+}
+
+func (s bazelSummary) ownTestReport() bazelSummary {
+	if s.FirstError != nil && s.FirstError.Phase == "test-build" {
+		s.FirstError = nil
+	}
+	isPreparation := func(row bazelPhase) bool { return row.Phase == "test-build" }
+	if slices.ContainsFunc(s.FailedTargets, isPreparation) {
+		s.FailedTargets = slices.DeleteFunc(slices.Clone(s.FailedTargets), isPreparation)
+	}
+	return s
 }
 
 func (s bazelSummary) completed() bool {
@@ -154,8 +190,8 @@ func (s bazelSummary) stoppedFile(phase string) *mergebot.FailedTargetsFile {
 		return nil
 	}
 	file := &mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, TargetsOnly: true}
-	if s.FirstError != nil && s.FirstError.Phase == phase {
-		file.Infrastructure = s.FirstError.Text
+	if first := s.firstErrorFor(phase); first != nil {
+		file.Infrastructure = first.Text
 	}
 	for _, target := range s.FailedTargets {
 		if target.Phase != phase || !runner.ValidBazelLabel(target.Label) {
@@ -174,17 +210,20 @@ func (s bazelSummary) stoppedFile(phase string) *mergebot.FailedTargetsFile {
 }
 
 type bazelArchive struct {
-	zip             *zip.Reader
-	canonical       bazelSummary
-	buildSummary    bazelSummary
-	prepSummary     bazelSummary
-	preparation     mergebot.BazelFailureStream
-	build           mergebot.BazelFailureStream
-	tests           mergebot.BazelFailureStream
-	streamErr       error
-	verifiedBase    string
-	checkoutUnbound bool
-	baseUnbound     bool
+	zip               *zip.Reader
+	canonical         bazelSummary
+	buildSummary      bazelSummary
+	prepSummary       bazelSummary
+	guardSummary      bazelSummary
+	preparation       mergebot.BazelFailureStream
+	build             mergebot.BazelFailureStream
+	tests             mergebot.BazelFailureStream
+	guard             mergebot.BazelFailureStream
+	streamErr         error
+	verifiedBase      string
+	checkoutUnbound   bool
+	baseUnbound       bool
+	guardStageUnbound bool
 }
 
 func (a bazelArchive) has(name string) bool {
@@ -216,6 +255,10 @@ func readBazelArchive(archive *zip.Reader, runID string) bazelArchive {
 	a.canonical = read("ci-failed-targets.json")
 	a.buildSummary = read("ci-failed-targets-build.json")
 	a.prepSummary = read("ci-failed-targets-test-build.json")
+	a.guardSummary = read("ci-failed-targets-guard.json")
+	if a.has(bazelGuardBEP) {
+		a.guard = a.readStream(bazelGuardBEP, "test")
+	}
 	if a.has("test-build.json") {
 		a.preparation = a.readStream("test-build.json", "build")
 	}
@@ -277,7 +320,8 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 	if a.streamErr != nil {
 		return "a Bazel event stream is missing or unusable"
 	}
-	if a.has("ci-failed-targets.part") || a.has("ci-failed-targets-build.part") || a.has("ci-failed-targets-test-build.part") {
+	if a.has("ci-failed-targets.part") || a.has("ci-failed-targets-build.part") ||
+		a.has("ci-failed-targets-test-build.part") || a.has("ci-failed-targets-guard.part") {
 		return "the Bazel recorder left an unfinished summary"
 	}
 	// A successful preparation deletes its event file. An older trusted
@@ -290,13 +334,9 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 	if staging && a.has(ownCIEventFile) {
 		return "a push contains a pull request event"
 	}
-	kind, mode := "pull-request", "head"
-	if staging {
-		kind, mode = "merged-range", "merged-range"
-	}
 	base := a.verifiedBase
 	for _, stream := range []mergebot.BazelFailureStream{a.preparation, tests, build} {
-		if stream.BaseKind != "" && stream.BaseKind != kind || stream.RegistryMode != "" && stream.RegistryMode != mode {
+		if !bazelCommandMatchesRoute(&stream, staging) {
 			return "the Bazel command does not match the workflow trigger"
 		}
 		if staging && a.verifiedBase != "" && stream.Command != "" && (stream.HeadSHA == "" || stream.BaseSHA == "") {
@@ -313,6 +353,10 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 		if !s.present {
 			continue
 		}
+		stream, phase := a.phase(s)
+		if !s.matchesInvocation(stream) {
+			return "the Bazel summary names a different invocation"
+		}
 		if !s.completed() {
 			return "the Bazel summary is incomplete or invalid"
 		}
@@ -327,7 +371,6 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 		} else if s.BaseSHA != "" && s.BaseSHA != base {
 			return "the Bazel summary names a different comparison base"
 		}
-		stream, phase := a.phase(s)
 		if !s.phasesMatch(phase, a.prepSummary.present) {
 			return "the Bazel summary names an unverified command phase"
 		}
@@ -385,11 +428,13 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 }
 
 // BazelArchiveRun identifies a workflow run independently of its downloaded archive.
+// A staging push supplies StagingHeadSHA and BaseSHA from the saved stage.
 type BazelArchiveRun struct {
-	ID, Event   string
-	HeadSHA     string
-	BaseSHA     string
-	PullRequest int
+	ID, Event      string
+	HeadSHA        string
+	BaseSHA        string
+	StagingHeadSHA string
+	PullRequest    int
 	// MainCache marks a main-cache push whose diagnostics provide context.
 	MainCache bool
 }
@@ -411,68 +456,276 @@ func (run BazelArchiveRun) FailedTargets(archive *zip.Reader, pullBase func(int)
 	case mergebot.StagingRunEvent:
 		a.verifiedBase = run.BaseSHA
 		a.baseUnbound = !run.MainCache && !commitid.Valid(run.BaseSHA)
+		a.guardStageUnbound = run.StagingHeadSHA != run.HeadSHA
 		return a.failedTargets(run.HeadSHA, true)
 	default:
 		return nil, fmt.Errorf("%w: unrecognized workflow event %q", delivery.ErrArtifactShape, run.Event)
 	}
 }
 
-func (a bazelArchive) failedTargets(testedSHA string, staging bool) (*mergebot.FailedTargetsFile, error) {
-	// A foreign stream cannot contribute a label. Preserve its peer and
-	// remember the contradiction even when the foreign command succeeded.
-	for _, stream := range []*mergebot.BazelFailureStream{&a.preparation, &a.build, &a.tests} {
-		if stream.HeadSHA != "" && stream.HeadSHA != testedSHA || stream == &a.preparation && stream.Command != "" && stream.HeadSHA == "" {
-			a.streamErr = errors.Join(a.streamErr, fmt.Errorf("%s: %w: different tested commit", stream.Command, runner.ErrIncompleteBazelBEP))
-			stream.File = nil
+func (a *bazelArchive) removeGuardCopies(bound bool) bool {
+	valid := true
+	if first := a.canonical.FirstError; first != nil && first.Phase == "guard" {
+		valid = bound && a.guardSummary.FirstError != nil && *first == *a.guardSummary.FirstError
+		a.canonical.FirstError = nil
+	}
+	isGuard := func(row bazelPhase) bool { return row.Phase == "guard" }
+	if slices.ContainsFunc(a.canonical.FailedTargets, isGuard) {
+		a.canonical.FailedTargets = slices.DeleteFunc(slices.Clone(a.canonical.FailedTargets), func(row bazelPhase) bool {
+			if !isGuard(row) {
+				return false
+			}
+			valid = valid && bound && slices.Contains(a.guardSummary.FailedTargets, row)
+			return true
+		})
+	}
+	return valid
+}
+
+func bazelCommandMatchesRoute(stream *mergebot.BazelFailureStream, staging bool) bool {
+	kind, mode := "pull-request", "head"
+	if staging {
+		kind, mode = "merged-range", "merged-range"
+	}
+	return (stream.BaseKind == "" || stream.BaseKind == kind) && (stream.RegistryMode == "" || stream.RegistryMode == mode)
+}
+
+func (a *bazelArchive) commandMatchesCheckout(stream *mergebot.BazelFailureStream, head string, staging bool) bool {
+	return stream.Command != "" && stream.HeadSHA == head && commitid.Valid(a.verifiedBase) && stream.BaseSHA == a.verifiedBase &&
+		bazelCommandMatchesRoute(stream, staging)
+}
+
+func (a *bazelArchive) guardEvidence(head string, staging bool) (bool, string) {
+	if a.has("ci-failed-targets-guard.part") {
+		return false, "the Bazel recorder left an unfinished workspace guard summary"
+	}
+	if !a.guardSummary.present && !a.has(bazelGuardBEP) {
+		return false, ""
+	}
+	s, stream := a.guardSummary, &a.guard
+	if stream.ConflictingTestSummaries {
+		return false, "the workspace guard has conflicting configured test summaries"
+	}
+	if a.guardStageUnbound || !s.bound || s.Command != "test" || stream.Command != "test" ||
+		!a.commandMatchesCheckout(stream, head, staging) || s.HeadSHA != head || s.BaseSHA != a.verifiedBase ||
+		s.InvocationID == "" || !s.matchesInvocation(stream) || !s.phasesMatch("guard", false) {
+		return false, "the workspace guard does not match the verified checkout, base, attempt and invocation"
+	}
+	if !stream.Complete || !s.completed() || s.EventsRead == nil ||
+		s.TestSummaries == nil || s.FailedTargets == nil || *s.ExitCode != stream.ExitCode ||
+		!s.matchesOutcomes(stream, &a.preparation) {
+		return false, "the workspace guard result is incomplete or disagrees with its event stream"
+	}
+	if stream.File == nil && stream.ExitCode != 0 && (s.FirstError == nil || s.FirstError.Text == "") {
+		return true, "the workspace guard has no usable failure"
+	}
+	if staging {
+		return true, "the workspace guard does not run on the staging workflow"
+	}
+	return true, ""
+}
+
+type bazelCommandOrder int
+
+const (
+	bazelOrderUnknown bazelCommandOrder = iota
+	bazelBuildFirst
+	bazelTestFirst
+)
+
+type bazelArchiveDecision struct {
+	rejected        map[*mergebot.BazelFailureStream]bool
+	order           bazelCommandOrder
+	guardBound      bool
+	contextBase     string
+	contextEligible bool
+	reasons         []string
+}
+
+func (a *bazelArchive) decideCommands(head string, staging bool) bazelArchiveDecision {
+	decision := bazelArchiveDecision{rejected: make(map[*mergebot.BazelFailureStream]bool)}
+	phases := []*mergebot.BazelFailureStream{&a.preparation, &a.tests, &a.guard, &a.build}
+	for _, phase := range phases {
+		if phase.ConflictingBuildCompletions {
+			decision.rejected[phase] = true
+			decision.reasons = append(decision.reasons, "a Bazel command has conflicting completions for a configured target")
 		}
-		if !stream.Complete && stream.File != nil &&
-			(stream.HeadSHA != testedSHA || !commitid.Valid(a.verifiedBase) || stream.BaseSHA != a.verifiedBase) {
+		if phase == &a.guard {
+			continue
+		}
+		if phase.HeadSHA != "" && phase.HeadSHA != head || phase == &a.preparation && phase.Command != "" && phase.HeadSHA == "" {
+			a.streamErr = errors.Join(a.streamErr, fmt.Errorf("%s: %w: different tested commit", phase.Command, runner.ErrIncompleteBazelBEP))
+			decision.rejected[phase] = true
+		}
+		if !phase.Complete && phase.File != nil &&
+			(phase.HeadSHA != head || !commitid.Valid(a.verifiedBase) || phase.BaseSHA != a.verifiedBase) {
+			decision.rejected[phase] = true
+		}
+	}
+	var guardWhy string
+	if !decision.rejected[&a.guard] {
+		decision.guardBound, guardWhy = a.guardEvidence(head, staging)
+	}
+	bound := func(phase *mergebot.BazelFailureStream) bool {
+		return !decision.rejected[phase] && (phase != &a.guard || decision.guardBound) &&
+			a.commandMatchesCheckout(phase, head, staging)
+	}
+	invocations := make(map[string]*mergebot.BazelFailureStream)
+	var repeated bool
+	for _, phase := range phases {
+		if phase.InvocationID == "" || !bound(phase) {
+			continue
+		}
+		if prior := invocations[phase.InvocationID]; prior != nil {
+			decision.rejected[prior], decision.rejected[phase] = true, true
+			repeated = true
+		}
+		invocations[phase.InvocationID] = phase
+	}
+	if repeated {
+		decision.reasons = append(decision.reasons, "more than one Bazel command claims the same invocation")
+	}
+	decision.guardBound = decision.guardBound && !decision.rejected[&a.guard]
+	if !staging && decision.guardBound {
+		var previous *mergebot.BazelFailureStream
+		for _, phase := range phases {
+			if !bound(phase) || phase.Started.IsZero() {
+				continue
+			}
+			if previous != nil && !previous.Started.Before(phase.Started) {
+				decision.guardBound, guardWhy = false, "the workspace guard is out of command order"
+				break
+			}
+			previous = phase
+		}
+	}
+	if guardWhy != "" {
+		decision.reasons = append(decision.reasons, guardWhy)
+	}
+	decision.rejected[&a.guard] = !decision.guardBound
+	if a.verifiedBase == "" && !a.baseUnbound {
+		decision.contextEligible = true
+		for _, phase := range phases {
+			if decision.rejected[phase] || phase.HeadSHA != head || phase.BaseSHA == "" ||
+				!bazelCommandMatchesRoute(phase, staging) {
+				continue
+			}
+			if !commitid.Valid(phase.BaseSHA) || decision.contextBase != "" && decision.contextBase != phase.BaseSHA {
+				decision.contextEligible = false
+				break
+			}
+			decision.contextBase = phase.BaseSHA
+		}
+	}
+	canOrder := func(phase *mergebot.BazelFailureStream) bool {
+		return !decision.rejected[phase] && !phase.Started.IsZero() &&
+			(a.verifiedBase == "" || phase.BaseSHA == "" || phase.BaseSHA == a.verifiedBase) &&
+			bazelCommandMatchesRoute(phase, staging)
+	}
+	switch {
+	case !staging && decision.guardBound:
+		decision.order = bazelTestFirst
+	case canOrder(&a.tests) && canOrder(&a.build) &&
+		(a.tests.BaseSHA == "" || a.build.BaseSHA == "" || a.tests.BaseSHA == a.build.BaseSHA):
+		if a.tests.Started.Before(a.build.Started) {
+			decision.order = bazelTestFirst
+		} else if a.build.Started.Before(a.tests.Started) {
+			decision.order = bazelBuildFirst
+		}
+	}
+	if decision.order == bazelOrderUnknown && a.tests.Command != "" && a.build.Command != "" {
+		decision.reasons = append(decision.reasons, "the Bazel command order is unknown")
+	}
+	return decision
+}
+
+func appendBazelFirstError(stream *mergebot.BazelFailureStream, first *bazelPhase) {
+	if first == nil || first.Text == "" {
+		return
+	}
+	if stream.File == nil {
+		stream.File = &mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, TargetsOnly: true}
+	}
+	if stream.File.Infrastructure != "" {
+		stream.File.Infrastructure += ": "
+	}
+	stream.File.Infrastructure += first.Text
+}
+
+func (a bazelArchive) failedTargets(testedSHA string, staging bool) (*mergebot.FailedTargetsFile, error) {
+	decision := a.decideCommands(testedSHA, staging)
+	if !a.removeGuardCopies(decision.guardBound) {
+		decision.reasons = append(decision.reasons, "the test record names an unverified workspace guard failure")
+	}
+	for stream, rejected := range decision.rejected {
+		if rejected {
 			stream.File = nil
 		}
 	}
+	if decision.guardBound && a.guard.ExitCode != 0 {
+		appendBazelFirstError(&a.guard, a.guardSummary.FirstError)
+	}
+	matchesCommand := func(report bazelSummary, stream *mergebot.BazelFailureStream, phase string) bool {
+		return report.bound && report.HeadSHA == testedSHA && stream.HeadSHA == testedSHA &&
+			report.BaseSHA == stream.BaseSHA && report.Command == stream.Command &&
+			report.matchesInvocation(stream) && report.phasesMatch(phase, a.prepSummary.present)
+	}
+	competingBuilds := matchesCommand(a.canonical, &a.build, "build") && matchesCommand(a.buildSummary, &a.build, "build")
+	sameBuildStamp := a.canonical.InvocationID == a.buildSummary.InvocationID
 	for _, summary := range []*bazelSummary{&a.prepSummary, &a.canonical, &a.buildSummary} {
-		if !summary.bound {
-			continue
-		}
 		stream, phase := a.phase(summary)
-		if phase == "build" && a.canonical.Command == "build" && a.buildSummary.present {
-			// A split archive already has a record for this command. Keep
-			// the event diagnostics while uncertainty reports the conflict.
+		if decision.rejected[stream] ||
+			phase == "build" && competingBuilds && (sameBuildStamp || summary.InvocationID == "") {
 			continue
 		}
-		if summary.HeadSHA != testedSHA || stream.HeadSHA != testedSHA || summary.Command != stream.Command ||
-			!summary.phasesMatch(phase, a.prepSummary.present) ||
-			a.verifiedBase != "" && summary.BaseSHA != a.verifiedBase ||
-			stream.BaseSHA != "" && stream.BaseSHA != summary.BaseSHA {
+		report := *summary
+		ownTestError := phase == "test" && report.firstErrorFor(phase) != nil
+		if ownTestError {
+			report = report.ownTestReport()
+		}
+		if !matchesCommand(report, stream, phase) {
 			continue
 		}
-		switch summary.Termination {
+		baseBound := a.commandMatchesCheckout(stream, testedSHA, staging)
+		switch report.Termination {
 		case "interrupted", "timed_out":
-			stream.File = summary.stoppedFile(phase)
+			if baseBound {
+				stream.File = report.stoppedFile(phase)
+			}
 		case "exited":
-			if (stream.File == nil || !stream.Complete) && stream.BuildFailed && !a.baseUnbound && stream.BaseSHA != "" &&
-				summary.matchesDiagnosticExit(stream) &&
-				summary.FirstError != nil && summary.FirstError.Phase == phase && summary.FirstError.Text != "" {
-				if stream.File == nil {
-					stream.File = &mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, TargetsOnly: true}
+			savedBuildFailure := (stream.File == nil || !stream.Complete) && stream.BuildFailed
+			savedCommandFailure := (ownTestError || a.guardSummary.present || a.has(bazelGuardBEP)) &&
+				stream.ExitCode != 0 && report.matchesOutcomes(stream, &a.preparation)
+			unverifiedContext := savedBuildFailure && stream.Complete && decision.contextEligible &&
+				bazelCommandMatchesRoute(stream, staging) && stream.BaseSHA == decision.contextBase &&
+				report.matchesOutcomes(stream, &a.preparation)
+			if (baseBound && (savedBuildFailure || savedCommandFailure) || unverifiedContext) && report.matchesDiagnosticExit(stream) {
+				first := report.firstErrorFor(phase)
+				appendBazelFirstError(stream, first)
+				if unverifiedContext && first != nil && first.Text != "" {
+					decision.reasons = append(decision.reasons, "the Bazel comparison base is not independently verified")
 				}
-				if stream.File.Infrastructure != "" {
-					stream.File.Infrastructure += ": "
-				}
-				stream.File.Infrastructure += summary.FirstError.Text
 			}
 		}
 	}
-	// Tied or missing timestamps retain the historical build-first order.
-	first, second := a.build.File, a.tests.File
-	if !a.tests.Started.IsZero() && !a.build.Started.IsZero() && a.tests.Started.Before(a.build.Started) {
-		first, second = second, first
+	var file *mergebot.FailedTargetsFile
+	if decision.order == bazelTestFirst {
+		if staging {
+			file = combineBazelFailures(combineBazelFailures(a.tests.File, a.build.File), a.guard.File)
+		} else {
+			file = combineBazelFailures(combineBazelFailures(a.tests.File, a.guard.File), a.build.File)
+		}
+	} else {
+		file = combineBazelFailures(combineBazelFailures(a.build.File, a.tests.File), a.guard.File)
 	}
-	file := combineBazelFailures(first, second)
 	if !staging {
 		file = combineBazelFailures(a.preparation.File, file)
 	}
-	why := a.uncertainty(testedSHA, staging)
+	reasons := decision.reasons
+	if uncertainty := a.uncertainty(testedSHA, staging); uncertainty != "" {
+		reasons = append([]string{uncertainty}, reasons...)
+	}
+	why := strings.Join(reasons, ": ")
 	if file == nil && why != "" {
 		return nil, errors.Join(a.streamErr, fmt.Errorf("%w: %s", delivery.ErrArtifactShape, why))
 	}
@@ -523,30 +776,31 @@ func (run BazelArchiveRun) pullRequestTestedSHA(a *bazelArchive, pullBase func(i
 	if !a.has(ownCIEventFile) {
 		// The pre-event workflow passed the checkout's first parent to
 		// Bazel even when the optional recorder could not write a summary.
-		var merge, base string
+		var merge string
+		var bases []string
 		for _, stream := range []mergebot.BazelFailureStream{a.build, a.tests} {
 			if stream.HeadSHA == "" || stream.HeadSHA == branch {
 				continue
 			}
-			if merge != "" && stream.HeadSHA != merge || base != "" && stream.BaseSHA != "" && stream.BaseSHA != base {
+			if merge != "" && stream.HeadSHA != merge {
 				return "", fmt.Errorf("%w: inconsistent pull request checkout", delivery.ErrArtifactShape)
 			}
 			merge = stream.HeadSHA
 			if stream.BaseSHA != "" {
-				base = stream.BaseSHA
+				bases = append(bases, stream.BaseSHA)
 			}
 		}
 		if merge == "" {
 			a.checkoutUnbound = a.has(ownCIBuildFile) || a.tests.BuildTestsOnly || a.preparation.Command != ""
 			return branch, nil
 		}
-		if s := a.canonical; base == "" && s.bound && s.HeadSHA == merge {
-			base = s.BaseSHA
+		if s := a.canonical; len(bases) == 0 && s.bound && s.HeadSHA == merge {
+			bases = append(bases, s.BaseSHA)
 		}
-		if !commitid.Valid(merge) || !commitid.Valid(base) {
+		if !commitid.Valid(merge) || !slices.ContainsFunc(bases, commitid.Valid) {
 			return "", fmt.Errorf("%w: missing pull request checkout identity", delivery.ErrArtifactShape)
 		}
-		return a.verifiedMerge(branch, merge, base, parents)
+		return a.verifiedMerge(branch, merge, parents, bases...)
 	}
 	var event struct {
 		ownCIEventRecord
@@ -574,15 +828,15 @@ func (run BazelArchiveRun) pullRequestTestedSHA(a *bazelArchive, pullBase func(i
 	if baseRef != event.BaseRef {
 		return "", fmt.Errorf("%w: pull request base ref differs from the event", delivery.ErrArtifactShape)
 	}
-	return a.verifiedMerge(branch, event.HeadSHA, event.Base, parents)
+	return a.verifiedMerge(branch, event.HeadSHA, parents, event.Base)
 }
 
-func (a *bazelArchive) verifiedMerge(branch, merge, base string, lookup func(string) ([]string, error)) (string, error) {
+func (a *bazelArchive) verifiedMerge(branch, merge string, lookup func(string) ([]string, error), bases ...string) (string, error) {
 	parents, err := lookup(merge)
 	if err != nil {
 		return "", err
 	}
-	if len(parents) != 2 || parents[0] != base || parents[1] != branch {
+	if len(parents) != 2 || !commitid.Valid(parents[0]) || !slices.Contains(bases, parents[0]) || parents[1] != branch {
 		return "", fmt.Errorf("%w: merge parents disagree with the checkout base or pull request head", delivery.ErrArtifactShape)
 	}
 	a.verifiedBase = parents[0]
@@ -623,7 +877,7 @@ func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, group mer
 		if a.HeadSHA != "" && a.HeadSHA != latest.HeadSHA {
 			return fmt.Errorf("%w: artifact and run name different commits", delivery.ErrArtifactShape)
 		}
-		scope := BazelArchiveRun{ID: runID, Event: event, HeadSHA: latest.HeadSHA, BaseSHA: group.BaseSHA}
+		scope := BazelArchiveRun{ID: runID, Event: event, HeadSHA: latest.HeadSHA, BaseSHA: group.BaseSHA, StagingHeadSHA: group.HeadSHA}
 		if latest.PRNumber != nil {
 			scope.PullRequest = *latest.PRNumber
 		}
