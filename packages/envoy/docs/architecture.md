@@ -1776,7 +1776,7 @@ below it holds the walk, whatever its lane's cursor says, since it left at its a
 end it, and a walk held at it would start again at the stream's oldest kept copies. If no copy
 holds the walk, the next pass starts after the last copy it walked. A copy waiting inside
 its keep window keeps the walk about that window and one interval behind the stream's end. The
-first pass of a listener process walks every kept copy the stream holds. So does a pass that reads
+first pass of each receive term walks every kept copy the stream holds. So does a pass that reads
 a stream identity other than the last
 (`envoy_stream_id`), since a stream created again numbers its messages from 1; a pass that reads no
 identity; a pass that finds another leader of the stream than the last pass did, or the same server
