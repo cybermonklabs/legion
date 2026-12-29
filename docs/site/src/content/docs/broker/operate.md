@@ -4480,6 +4480,8 @@ The airlock's proxy carries each call to a bound host for as long as the service
 Some calls run for a long time: a WebSocket that the proxy joined, a streamed answer, a long poll or an upload.
 The proxy reads no later request on such a call, so a watch reads the call's grant again every 13 seconds.
 The watch ends the call when the grant no longer carries it.
+The proxy reads the body of some calls before it hands them on, such as a Slack post, a call signed for AWS or a GitHub GraphQL call.
+The watch holds such a call from before the proxy reads its body.
 
 Each pod keeps one watch for each grant that at least one of its carried calls depends on.
 The first call of a grant on a pod starts the grant's watch, and the watch reads the grant 13 seconds later.
