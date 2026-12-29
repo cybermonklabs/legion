@@ -116,6 +116,10 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 	}
 	switch effect.Kind {
 	case "create", "claim", "field":
+	case "comment":
+		if effect.Comment == "" || len(effect.Fields) != 1 || effect.Fields[0] != "comment" {
+			return nil, false
+		}
 	case "suggestion":
 		if effect.Artifact == "" || effect.Comment == "" || len(effect.Fields) != 1 || effect.Fields[0] != "suggestion" {
 			return nil, false
@@ -435,6 +439,32 @@ func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effe
 
 func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run string, effect *goingplan.Effect, line *goingplan.UndoLine, targets *[]string) (goingplan.Call, *goingRouteMutation, error) {
 	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields}
+	if effect.Kind == "comment" {
+		issue, err := reader.issue(ctx, effect.Item)
+		if err != nil {
+			return goingplan.Call{}, nil, err
+		}
+		m.sequence, m.deletes = &issue.LastSeq, effect.Comment
+		comment, err := s.loadComment(ctx, reader.q, effect.Comment)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			line.Fields = append(line.Fields, goingplan.UndoField{Field: "comment", Message: "the comment no longer exists"})
+			return goingplan.Call{}, m, nil
+		case err != nil:
+			return goingplan.Call{}, nil, err
+		case comment.DeletedAt != nil:
+			line.Fields = append(line.Fields, goingplan.UndoField{Field: "comment", Message: "the comment was already deleted"})
+			return goingplan.Call{}, m, nil
+		case comment.EditedAt != nil:
+			line.Fields = append(line.Fields, goingplan.UndoField{Field: "comment", Message: "kept; the comment was edited after the run"})
+			return goingplan.Call{}, m, nil
+		}
+		call, ok := goingPostUndo(effect, line)
+		if !ok {
+			return goingplan.Call{}, nil, errGoingMutation
+		}
+		return call, m, nil
+	}
 	if effect.Kind == "suggestion" {
 		tool, ok := goingtools.Lookup("dispatch_suggest")
 		if !ok || effect.Comment == "" {

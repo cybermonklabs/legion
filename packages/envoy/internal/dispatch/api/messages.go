@@ -537,6 +537,11 @@ func (s *server) createStoredMessage(
 			return model.Message{}, nil, err
 		}
 	}
+	if mutation := goingMutation(ctx); mutation != nil {
+		if err := mutation.keepMessage(ctx, tx, issueKey, input.Target, messageID); err != nil {
+			return model.Message{}, nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.Message{}, nil, err
 	}

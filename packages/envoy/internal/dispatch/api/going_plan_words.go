@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -75,7 +77,11 @@ func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 		}
 	}
 	for _, landing := range landings {
-		if landing.Plan != plan.Number || landing.Effect == nil || landing.Effect.Kind != "create" || landing.Row >= len(plan.Rows) {
+		if landing.Plan != plan.Number || landing.Row >= len(plan.Rows) {
+			continue
+		}
+		plan.Rows[landing.Row].Result = goingRowResult(plan.Rows[landing.Row], landing.Reversal)
+		if landing.Effect == nil || landing.Effect.Kind != "create" {
 			continue
 		}
 		if _, visible := plan.Titles[landing.Effect.Item]; visible {
@@ -104,4 +110,17 @@ func (b *planBackend) visibleTitles(ctx context.Context, keys []string) (map[str
 		titles[key] = title
 	}
 	return titles, rows.Err()
+}
+
+func goingRowResult(row goingplan.Row, reversal *goingplan.UndoLine) string {
+	switch {
+	case row.State != "done":
+		return ""
+	case row.Class == goingtools.Send:
+		return "sent_not_undone"
+	case reversal != nil && slices.ContainsFunc(reversal.Fields, func(field goingplan.UndoField) bool { return field.OK }):
+		return "undone"
+	default:
+		return ""
+	}
 }

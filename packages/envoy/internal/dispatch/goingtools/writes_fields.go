@@ -2,6 +2,7 @@ package goingtools
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -30,6 +31,7 @@ const (
 	CloseCreated     UndoKind = "close_created"
 	NotUndone        UndoKind = "not_undone"
 	RejectSuggestion UndoKind = "reject_suggestion"
+	DeletePost       UndoKind = "delete_post"
 )
 
 const (
@@ -46,18 +48,24 @@ type fieldWrite struct {
 	undo   UndoKind
 	event  string
 	routes []Route
+	extra  []toolspec.ToolField
 }
 
 func (write fieldWrite) tool(spec toolspec.DispatchTool) Tool {
+	if len(write.extra) != 0 {
+		spec.Arguments = append(slices.Clone(spec.Arguments), write.extra...)
+	}
 	return Tool{Spec: spec, Routes: write.routes, Class: write.class, Undo: write.undo, Event: write.event}
 }
 
 // Writes lists typed write metadata for planning in generated tool order. It
 // grants no route access and is not part of the agent's read catalogue.
 func Writes() []Tool {
-	writes := make([]Tool, 0, len(fieldWrites))
+	writes := make([]Tool, 0, len(fieldWrites)+len(wordsWrites))
 	for _, spec := range toolspec.DispatchTools {
 		if write, found := fieldWrites[spec.Name]; found {
+			writes = append(writes, write.tool(spec))
+		} else if write, found := wordsWrites[spec.Name]; found {
 			writes = append(writes, write.tool(spec))
 		}
 	}

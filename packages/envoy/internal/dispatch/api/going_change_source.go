@@ -30,6 +30,7 @@ const (
 	changeQueryUnits   = 500
 	changeCommentsRead = 50
 	changeTextUnits    = 24000
+	changeAgentsRead   = 50
 )
 
 var _ changeplan.Source = (*changeWork)(nil)
@@ -233,6 +234,50 @@ func (w *changeWork) comments(ctx context.Context, key string, offset int) (chan
 	_, err := w.read(ctx, "/api/v2/issues/"+url.PathEscape(key)+"/comments",
 		url.Values{"limit": {strconv.Itoa(changeCommentsRead)}, "offset": {strconv.Itoa(offset)}}, &found)
 	return found, err
+}
+
+func (w *changeWork) Agents(ctx context.Context, issue string) ([]changeplan.Agent, error) {
+	limit := url.Values{"limit": {strconv.Itoa(changeAgentsRead)}}
+	if issue == "" {
+		var page struct {
+			Items []struct {
+				SessionID string   `json:"session_id"`
+				Title     string   `json:"title"`
+				State     string   `json:"state"`
+				Roles     []string `json:"roles"`
+			}
+		}
+		_, err := w.read(ctx, "/api/v2/agents", limit, &page)
+		agents := make([]changeplan.Agent, 0, len(page.Items))
+		for _, agent := range page.Items {
+			agents = append(agents, changeplan.Agent{ID: agent.SessionID, Title: agent.Title, State: agent.State, Role: strings.Join(agent.Roles, ", ")})
+		}
+		return agents, err
+	}
+	var worked struct {
+		Items []struct {
+			Kind      string `json:"kind"`
+			SessionID string `json:"session_id"`
+			Title     string `json:"title"`
+			Legion    *struct {
+				Role       string  `json:"role"`
+				ReplacedBy *string `json:"replaced_by"`
+			} `json:"legion"`
+		}
+	}
+	_, err := w.read(ctx, "/api/v2/issues/"+url.PathEscape(issue)+"/collaborators", limit, &worked)
+	var agents []changeplan.Agent
+	for _, one := range worked.Items {
+		if one.Kind != "session" || one.Legion != nil && one.Legion.ReplacedBy != nil {
+			continue
+		}
+		agent := changeplan.Agent{ID: one.SessionID, Title: one.Title, Issues: []string{issue}}
+		if one.Legion != nil {
+			agent.Role = one.Legion.Role
+		}
+		agents = append(agents, agent)
+	}
+	return agents, err
 }
 
 func (w *changeWork) People(ctx context.Context) ([]changeplan.Person, error) {

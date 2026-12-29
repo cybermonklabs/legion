@@ -69,6 +69,7 @@ type Source interface {
 	People(ctx context.Context) ([]Person, error)
 	Projects(ctx context.Context) ([]string, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
+	Agents(ctx context.Context, issue string) ([]Agent, error)
 	Write(ctx context.Context, system, input string) (string, error)
 	Note(ctx context.Context, label string) error
 }
@@ -153,7 +154,7 @@ func Plan(ctx context.Context, source Source, request Request) (Outcome, error) 
 	latest, typed, filed := issueKeys(request.Words), request.Words, request.filed()
 	words, said, done := request.whole()
 	request.Words = words
-	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done, filed: filed,
+	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done, filed: filed, act: "change",
 		issues: map[string]*Issue{}, waits: map[string][]string{}, freed: map[string][]string{}, children: map[string]bool{}, planned: map[string]bool{},
 		createdRow: map[int]int{}, reopenRow: map[string]int{}, doubts: map[string]map[string]string{}}
 	proposal, err := p.plan()
@@ -174,6 +175,7 @@ type planner struct {
 	typed          string
 	said           string
 	filed          bool
+	act            string
 	releaseDoubted bool
 	planned        map[string]bool
 	waits          map[string][]string
@@ -207,10 +209,10 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		return nil, err
 	}
 	if !asked.changes() {
-		return nil, ask("I can create or split issues, and change their status, priority, assignee, labels, parent, blockers, title, due date or claim. What should change, and on which issue?")
+		return nil, ask("I can create or split issues, change their status, priority, assignee, labels, parent, blockers, title, due date or claim, comment on issues, and message the agents that work on them. What should change, and on which issue?")
 	}
 	if asked.beyond {
-		if err := p.source.Note(p.ctx, "Left out: I cannot write comments, messages or specs, or delete anything, yet"); err != nil {
+		if err := p.source.Note(p.ctx, "Left out: I cannot ask people questions, write specs or documents, or delete anything, yet"); err != nil {
 			return nil, err
 		}
 	}
@@ -228,6 +230,9 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		}
 	}
 	if err := p.values(asked); err != nil {
+		return nil, err
+	}
+	if err := p.words(asked); err != nil {
 		return nil, err
 	}
 	switch count := len(p.changes); {
@@ -356,16 +361,22 @@ func (p *planner) change(tool string, arguments map[string]any, needs ...int) er
 }
 
 func (p *planner) summary() string {
-	touched := map[string]bool{}
+	touched, commented, messaged := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	created := 0
 	for _, change := range p.changes {
 		var arguments struct {
-			Issue string `json:"issue"`
+			Issue   string `json:"issue"`
+			Session string `json:"session"`
 		}
 		_ = json.Unmarshal(change.Arguments, &arguments)
-		if arguments.Issue == "" {
+		switch {
+		case change.Tool == "dispatch_comment":
+			commented[arguments.Issue] = true
+		case change.Tool == "dispatch_send_to_agent":
+			messaged[arguments.Session] = true
+		case arguments.Issue == "":
 			created++
-		} else {
+		default:
 			touched[arguments.Issue] = true
 		}
 	}
@@ -385,5 +396,20 @@ func (p *planner) summary() string {
 			parts = append(parts, verb+joined(keys))
 		}
 	}
-	return strings.Join(parts, " and ")
+	if len(commented) != 0 {
+		keys := slices.Sorted(mapsKeys(commented))
+		if len(keys) > 3 {
+			parts = append(parts, "comment on "+counted(len(keys), "issue"))
+		} else {
+			parts = append(parts, "comment on "+joined(keys))
+		}
+	}
+	if len(messaged) != 0 {
+		parts = append(parts, "message "+counted(len(messaged), "agent"))
+	}
+	summary := strings.Join(parts, " and ")
+	if summary == "" {
+		return ""
+	}
+	return strings.ToUpper(summary[:1]) + summary[1:]
 }

@@ -44,6 +44,11 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !ok {
 		return
 	}
+	keep, err := goingMutation(r.Context()).deletePost(r.Context(), tx, comment.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	documentCtx = docs.WithCommentMarks(documentCtx)
 	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
 	if err != nil {
@@ -204,7 +209,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		events = append(events, versionEvent)
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

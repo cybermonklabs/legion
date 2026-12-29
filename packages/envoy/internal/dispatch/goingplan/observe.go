@@ -73,6 +73,20 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 	if answer != nil {
 		return observeResponse(lookups, row, tool.Class, args, answer)
 	}
+	if posts(tool.Class) {
+		words, err := wordsOf(ctx, lookups, row.Tool, args)
+		if err != nil {
+			return Observation{}, err
+		}
+		shown := Observation{Item: words.Item, Issue: words.Issue, Fields: words.Fields}
+		if words.Before == nil {
+			words.Before = map[string]any{}
+		}
+		if shown.Before, err = json.Marshal(words.Before); err != nil {
+			return Observation{}, err
+		}
+		return observationAfter(shown, words.After)
+	}
 	change, err := prepareFieldChange(ctx, lookups, row, tool, args, true)
 	if err != nil {
 		return Observation{}, err

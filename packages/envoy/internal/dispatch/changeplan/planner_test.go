@@ -31,6 +31,8 @@ type scripted struct {
 	under   map[string][]Issue
 	people  []Person
 	shares  map[string]float64
+	agents  map[string][]Agent
+	bodies  string
 }
 
 func (s scripted) Issue(_ context.Context, key string) (Issue, bool, error) {
@@ -49,9 +51,15 @@ func (s scripted) Closest(context.Context, string, string) ([]string, error) { r
 func (s scripted) Text(context.Context, string) (string, error)              { return s.text, nil }
 func (s scripted) People(context.Context) ([]Person, error)                  { return s.people, nil }
 func (s scripted) Projects(context.Context) ([]string, error)                { return []string{"DEMO", "OPS"}, nil }
-func (s scripted) Write(_ context.Context, _, input string) (string, error) {
+func (s scripted) Agents(_ context.Context, issue string) ([]Agent, error) {
+	return slices.Clone(s.agents[issue]), nil
+}
+func (s scripted) Write(_ context.Context, system, input string) (string, error) {
 	if s.wrote != nil {
 		*s.wrote = input
+	}
+	if system == wordsRules {
+		return s.bodies, nil
 	}
 	return s.titles, nil
 }

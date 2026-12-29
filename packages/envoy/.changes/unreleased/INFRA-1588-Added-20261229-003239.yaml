@@ -1,0 +1,5 @@
+kind: Added
+body: "The command bar plans a comment on an issue and a message to an agent. Typed judgments choose the issue or the agent and the message's delivery; the writing model writes only the words. After the person approves, the bar posts the comment or the message through the person's own route. Undo deletes a comment the run posted, unless the person edited or deleted it since. A sent message stays sent, and the plan says so."
+time: 2026-12-29T00:32:39Z
+custom:
+  Issue: INFRA-1588
