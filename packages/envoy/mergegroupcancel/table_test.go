@@ -215,20 +215,20 @@ func TestAQueueBranchAndAReplacementOfA64DigitIDAreRead(t *testing.T) {
 	const branch = "gh-readonly-queue/main/pr-42-abcdef0"
 	created := time.Unix(1800000000, 0)
 	for _, row := range []struct {
-		name, head, titleHead string
-		cancelReplacement     bool
+		name, head        string
+		cancelReplacement bool
 	}{
-		{"a 40-digit parent and head", strings.Repeat("a", 40), strings.Repeat("a", 40), true},
-		{"a 64-digit parent and head", strings.Repeat("a", 64), strings.Repeat("a", 64), true},
-		{"a 63-digit title", strings.Repeat("a", 63), strings.Repeat("a", 63), false},
-		{"a 65-digit title", strings.Repeat("a", 65), strings.Repeat("a", 65), false},
+		{"a 40-digit id", strings.Repeat("a", 40), true},
+		{"a 64-digit id", strings.Repeat("a", 64), true},
+		{"a 63-digit id", strings.Repeat("a", 63), false},
+		{"a 65-digit id", strings.Repeat("a", 65), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			parent := mergegroupcancel.Run{ID: 1, HeadBranch: branch, HeadSha: row.head, Status: "in_progress", CreatedAt: created}
 			replacement := mergegroupcancel.Run{
 				ID: 2, HeadBranch: branch, HeadSha: row.head, Status: "queued", CreatedAt: created.Add(time.Second),
 				Event: "workflow_dispatch", Actor: "github-actions[bot]",
-				DisplayTitle: "CI replacement: run 1, work envoy-go_5, attempt 2, head " + row.titleHead,
+				DisplayTitle: "CI replacement: run 1, work envoy-go_5, attempt 2, head " + row.head,
 			}
 			asking := mergegroupcancel.Run{ID: 3, HeadBranch: branch, HeadSha: strings.Repeat("b", 40), Status: "in_progress", CreatedAt: created.Add(time.Minute)}
 			runs := []mergegroupcancel.Run{replacement, parent, asking}

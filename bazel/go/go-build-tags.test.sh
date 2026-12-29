@@ -91,6 +91,19 @@ check "exits 1" "$(is "$status" 1)"
 check "names the files with a tag and the files without one" "$(is "$(missing)" \
   $'extra/off.go\nextra/on.go\nfeature/off.go\nfeature/on.go\nlayout/layout.go\nplain/norace.go\nplain/plain.go')"
 
+echo "case: a scan under other tags lists again only the directories whose files name a changed tag"
+mkdir "$work/counting-go"
+cat > "$work/counting-go/go" <<SH
+#!/bin/sh
+[ "\$1" != list ] || printf '%s\n' "\$@" >> "$work/listed"
+exec "$(command -v go)" "\$@"
+SH
+chmod +x "$work/counting-go/go"
+PATH="$work/counting-go:$PATH" run tagged linux amd64 --covers extra,feature,oracle oracle
+check "exits 0" "$(is "$status" 0)"
+check "lists extra and feature again, and neither layout nor plain" \
+  "$(is "$(grep '^\./' "$work/listed" | sort | uniq -d)" $'./extra\n./feature')"
+
 echo "case: a file with too many tags to search is refused even where the configured sets build it"
 run many darwin arm64 --covers a,b,c,d,e,f a,b,c,d,e,f,g
 check "exits 1" "$(is "$status" 1)"

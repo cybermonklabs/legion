@@ -30,8 +30,8 @@ first compiles again every package whose files it changes and every package that
 the fewer sets there are, the fewer times a change's importers compile. Whether a file compiles
 is never decided here: `go list -find`, run with the module's own toolchain for the target
 platform and the set, says so, so Go's own constraint grammar, file-name suffixes and
-toolchain names decide every answer. A directory is listed again only under a set that changes a
-tag its files name (Listings). This script only reads which names a constraint uses
+toolchain names decide every answer. A directory is listed again only under a set that can change
+its answer (Listings). This script only reads which names a constraint uses
 (constraint_names) and which of those are tags (is_tag). For each vet with derived tags,
 bazel/go/vet.bzl adds a `<name>_tag_sets` test. It uses bazel/go/vet-tag-sets.sh to run this
 script with `--covers`, which checks the sets bazel/go/vet_tags_repository.bzl derives from the
@@ -253,9 +253,7 @@ class Listings:
 
     def deciding(self, directory: Path, tags: list) -> frozenset:
         """The tags of `tags` that can change which files of `directory` go list lists."""
-        if directory not in self.named:
-            return frozenset(tags)
-        return frozenset(tag for tag in tags if tag not in self.tags or tag in self.named[directory])
+        return frozenset(tag for tag in tags if tag not in self.tags or tag in self.named.get(directory, self.tags))
 
 
 def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, *, cache: Listings = None,
@@ -302,7 +300,7 @@ def _pattern(base: Path, directory: Path) -> str:
 
 
 def _candidate_sets(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, dirs: list, *,
-                    base: list, cache: Listings = None, **env):
+                    base: list, cache: Listings, **env):
     """Choices of `path`'s own `tags` over the rest of `base` (a set of `sets`) that are no set of
     `sets` yet and under which go list lists the file. Each choice asks about every directory of
     `dirs`, the whole cover's, not the file's alone: go list reads each directory's files apart from
@@ -321,7 +319,7 @@ def _candidate_sets(module: Path, goos: str, goarch: str, path: Path, tags: list
 
 
 def _first_set(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, dirs: list, *,
-               base: list, cache: Listings = None, **env):
+               base: list, cache: Listings, **env):
     """The first set _candidate_sets yields, or None when it yields none."""
     return next(_candidate_sets(module, goos, goarch, path, tags, sets, dirs, base=base, cache=cache, **env), None)
 
