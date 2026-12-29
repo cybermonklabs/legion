@@ -27,6 +27,8 @@ keeps the compiled modules of each `dispatch` command a row starts there, in
 place of each row's own HOME, and the directory and its variable go when the
 run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
 makes none.
+When a run loads the built `@legion/contracts`, Playwright loads it as it is,
+without transforming it (`build.external` in `e2e/playwright.config.ts`).
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
@@ -692,8 +694,8 @@ That build must be `legion-envoy-v56.2.3` or later, the rollback floor, and `bui
 It serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
-The Bazel release comparisons preload the compiled Chromium network shim and load
-the built contracts without transforming them again. Playwright loads while the
+The Bazel release comparisons preload the compiled Chromium network shim.
+Playwright loads while the
 launcher starts a private stack, then checks that stack before the first test.
 The launcher stops the stack if startup fails or when Playwright exits.
 After startup, the pool logs unexpected service exits.
