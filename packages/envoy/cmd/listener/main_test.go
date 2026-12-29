@@ -3247,6 +3247,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		deferredUnplaceable:   newUnplaceableDeferrals(0),
 		roleKeepDrains:        newRoleKeepGuards(),
 		followedWakes:         &followedWakeMemo{},
+		reports:               newTestReportKeeper(t, held),
 		now:                   time.Now,
 		takeoverFaults:        &takeoverFaultHooks{},
 		handoffGiveUpWindow:   legionHandoffGiveUpWindow,

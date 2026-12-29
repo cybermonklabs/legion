@@ -869,6 +869,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_origin_copies_too_large_total` | listener | counter | `path`: `lane`, `takeover`, `handover`, `relay`, `drain` | each message the listener ends because its copy fits the max payload only without an `Envoy-Origin-Subject` header it may not lose, with an ERROR line, or a WARN line where the path itself sends the sender a dead letter, as every path but `drain` can ("A copy too large for its origin header", above); one message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it | sum |
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
+| `envoy_listener_reports_dropped_total` | listener | counter | `kind`: `delivery_exception`, `refusal_exception`, `role_message`, `agent_message`, `listener_ready`; `cause`: `full`, `refused`, `stopped` | each of the listener's own reports that it gave up before NATS had it ("Kept reports", below) | sum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |
@@ -2870,13 +2871,39 @@ never sent back (an expired ack wait) frees nothing. A slot whose message never 
 wait plus two 60 s ack waits, 180 s at the default, the longest a waiting message can stay
 pending, so such slots cannot hold the budget for longer than that.
 
-A role lane publishes its exception on the attempt itself, since nothing redelivers a core message.
-No path NAKs a message because its exception could not be published. Such a failure logs ERROR
-`listener exception publish failed`. A fan-out refusal whose exception failed also clears the
-attempt record the refusal wrote, so an identical redelivery decides the refusal again and
-publishes its exception, where it would otherwise be skipped as already attempted. Role
-exceptions use core NATS with the role lane. A team topic's exception keeps JetStream, since the
-stream captures its lane. Exception topics do not produce further exception events.
+The listener makes the first try of an exception at once: on the delivery itself for a role lane or a fan-out, since nothing redelivers a core message, and behind the answer for a refused publish.
+An exception whose first try failed is kept and tried again ("Kept reports" below), and no path NAKs a message for it.
+Each exception is an event of its own, so two exceptions of one message are two, and its `event_id` and topic make its message id, so a repeat of one stays one.
+Role exceptions use core NATS with the role lane.
+A team topic's exception keeps JetStream, since the stream captures its lane.
+Exception topics do not produce further exception events.
+
+### Kept reports
+
+The listener keeps its own reports until NATS has them (`reportKeeper`, `cmd/listener/kept_reports.go`): its exceptions, the wakes its routes report, and `listener_ready`.
+The first try runs where the report is made, and at most 64 first tries of wake reports run at once (`wakeReportsInFlight`): a wake report past them is dropped as `full`.
+A report whose first try failed logs WARN `listener report kept: its first try failed, and it is tried again until NATS takes it`, and one loop tries every kept report again: 250 ms after the first of them was kept, then after waits that double up to 15 s.
+A failed try ends that pass for the reports of the same path, JetStream or core NATS, and puts its report last, so one report that NATS cannot take yet holds back no other for long.
+
+No time limit ends a kept report.
+It ends in one of three ways:
+
+- NATS has it.
+  A stream's answer that it already holds the report counts as stored: each try carries the same message id, and the stream knows an id for 72 hours (`bus.streamDuplicateWindow`).
+  No stream holds an exception of a role lane, so that one ends once its publish and flush succeed, and a subscriber that is not connected at that moment misses it.
+
+- NATS refuses it for good: the grant denies the publish (`bus.ErrPublishDenied`), or the message is too large or its subject is not valid (`bus.ErrRefused`).
+
+- The listener ends.
+  The stop tries what is kept again at once, within its 10 s for the HTTP server (`stopHTTPGrace`) and before the NATS client drains.
+
+The keeper holds at most 10,000 reports and 32 MiB of them (`keptReportsMax`, `keptReportBytesMax`), counted as each report's topic and payload and 1 KiB.
+The smallest listener that the infrastructure components build has 512 MiB, of which webhook bodies may take 64 MiB.
+
+A report that NATS refused, that found no room, or that was left at the end logs one line with its `kind`, `report_topic`, `dedupe_key`, `cause` and `attempts`, and counts in `envoy_listener_reports_dropped_total`.
+The line is ERROR `listener exception publish failed` for an exception and WARN `legion wake report not published` for a wake.
+A fan-out refusal whose exception is dropped so also clears the attempt record that the refusal wrote, so an identical redelivery decides the refusal again and makes a new exception, where it would otherwise be skipped as already attempted.
+An exception that is kept leaves that record.
 
 ### Stored notices to a project's daemon
 
@@ -2919,7 +2946,7 @@ The two copies are one envelope but for its topic, which names the subject that 
 Where the stream answers that it already held the shared copy, the project copy is the copy the stream holds, read by the sequence its answer names (`STREAM.MSG.GET`, which the listener's grant holds), so the copies match also where two listeners raced to store one keyed report.
 A report counts as stored only once all its required copies are stored.
 A duplicate answer counts as stored, so a retry does not add another copy.
-The route retries until the stream stores every required copy, the grant refuses a publish, the five-minute budget ends, or the listener stops.
+A report of the route or of the listener's start whose first try failed is kept and tried again until the stream stores every required copy ("Kept reports" above).
 The durable's agent wake and the followed-topic wake retry when the original message is redelivered, within that message's delivery limit.
 The sweep's role wake makes one attempt and relies on the next sweep to report again.
 The line `legion wake report published`, or `legion wake report was already stored` where the stream held the last copy already, names each subject that stores the report in `subjects`.
@@ -2936,6 +2963,7 @@ The cause is `not_a_legion_role` for a role wake whose role names no Legion proj
 Each listener counts each wake it decides, whether or not its publish then succeeds, so one message that the send route and two durables judge counts three times.
 The listener declares at its start, at 0, the five series that can occur (`wakesWithoutProjectSeries`): `role_message` with `not_a_legion_role`, and `agent_message` and `followed_topic` each with `no_entry` and with `unread`.
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
+While the last one waits to be stored, the listener makes no new one.
 
 The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<base>`, where `base` is `bus.MsgIDKey` of the message to the session (`agentWakeID`).

@@ -2456,9 +2456,6 @@ func KeptMsgID(dedupeKey, role string) string {
 }
 
 func StoredMsgID(item contracts.Envelope) string {
-	if strings.HasPrefix(item.Topic, ExceptionTopicPrefix) {
-		return ""
-	}
 	if KeyNamesTheMessage(item) {
 		return KeyedMsgID(item, item.Topic)
 	}

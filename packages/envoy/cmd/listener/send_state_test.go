@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"maps"
@@ -595,7 +594,8 @@ func awaitWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
 
 func awaitNoWakeInFlight(t *testing.T, reporter *wakeReporter) {
 	t.Helper()
-	testwait.Until(t, "the wake reporter to hold no report in flight", func() (int, bool) {
+	awaitNothingUnsent(t, reporter.keeper)
+	testwait.Until(t, "the wake reporter to run no first try", func() (int, bool) {
 		inFlight := len(reporter.slots)
 		return inFlight, inFlight == 0
 	})
@@ -692,11 +692,7 @@ func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 		t.Fatalf("connect the wake reporter's client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	lifetime, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	reporter := newWakeReporter(lifetime, client)
-	reporter.clock = held
-	return reporter
+	return newWakeReporter(newTestReportKeeper(t, held), client)
 }
 
 func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *testing.T) {

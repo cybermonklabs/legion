@@ -725,7 +725,7 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			defer cancel()
 			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
 			other := make(chan error, 1)
-			go func() { other <- publishDeliveryException(client, item, reason, recipient) }()
+			go func() { other <- publishTestException(client, item, reason, recipient) }()
 			applied := make(chan struct{})
 			go func() {
 				defer close(applied)
@@ -735,10 +735,20 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 				t.Fatalf("the other listener's publish of the exception: %v; want it stored", err)
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
+			ids := map[string]bool{}
 			for _, msg := range awaitHanded(t, heard, 2) {
-				if msgID := msg.Header.Get(natsgo.MsgIdHdr); msgID != "" {
-					t.Errorf("an exception was published under Nats-Msg-Id %q, want none", msgID)
+				var exception contracts.Envelope
+				if err := json.Unmarshal(msg.Data, &exception); err != nil {
+					t.Fatalf("decode the exception: %v", err)
 				}
+				msgID := msg.Header.Get(natsgo.MsgIdHdr)
+				if want := bus.ForwardMsgID(exception.EventID, lane); msgID != want {
+					t.Errorf("an exception was published under Nats-Msg-Id %q, want its own event's, %q", msgID, want)
+				}
+				ids[msgID] = true
+			}
+			if len(ids) != 2 {
+				t.Errorf("the two exceptions were published under the ids %v, want one of its own for each", ids)
 			}
 			if got := rig.copies(t, ctx, lane) - before; got != 2 {
 				t.Fatalf("the stream stored %d copies on %s, want 2: each exception is an event of its own", got, lane)

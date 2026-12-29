@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -40,6 +41,7 @@ var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild"
 
 const (
 	exceptionPublishFailedLine = "listener exception publish failed"
+	keptExceptionPublishedLine = "listener exception published after it was kept"
 	roleSubjectRefusedLine     = "listener ended a role message published on a subject that is malformed or holds a wildcard, which no copy of it can name as its origin"
 )
 
@@ -63,6 +65,7 @@ type listenerDeliveryHandlerConfig struct {
 	registry                   *store.Registry
 	sessions                   *session.SessionRegistry
 	followedWakes              *followedWakeMemo
+	reports                    *reportKeeper
 	wakesWithoutProject        *metrics.Counter
 	known                      *session.KnownSessions
 	machineID                  string
@@ -286,15 +289,43 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 	return exception, nil
 }
 
-func publishDeliveryException(client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
-	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, 0)
+func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item contracts.Envelope, reason, recipientSession string, bound int, lost func()) (*listenerReport, bool) {
+	client, logger, clk := cfg.client, cfg.logger, cfg.reports.clock
+	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, bound)
 	if err != nil {
-		return err
+		logger.Error(exceptionPublishFailedLine, slog.String("kind", kind), slog.String("topic", item.Topic),
+			slog.String("event_id", item.EventID), slog.String("error", err.Error()))
+		if lost != nil {
+			lost()
+		}
+		return nil, false
 	}
-	if err := client.Publish(exception); err != nil {
-		return fmt.Errorf("publish delivery exception: %w", err)
-	}
-	return nil
+	attrs := []slog.Attr{slog.String("topic", item.Topic), slog.String("event_id", item.EventID)}
+	return &listenerReport{
+		kind:      kind,
+		topic:     exception.Topic,
+		key:       exception.DedupeKey,
+		attrs:     attrs,
+		logger:    logger,
+		lostLine:  exceptionPublishFailedLine,
+		lostLevel: slog.LevelError,
+		bytes:     reportBytes(exception),
+		core:      client.UsesCoreTransport(exception.Topic),
+		send: func(ctx context.Context) error {
+			ctx, cancel := clock.WithShownTimeout(clk, ctx, bus.PublishBound)
+			defer cancel()
+			if err := client.PublishWithin(ctx, exception); err != nil {
+				return fmt.Errorf("publish delivery exception: %w", err)
+			}
+			return nil
+		},
+		sent: func(tries int) {
+			if tries > 1 {
+				logger.Info(keptExceptionPublishedLine, append(slices.Clip(attrs), slog.String("dedupe_key", exception.DedupeKey), slog.Int("attempts", tries))...)
+			}
+		},
+		lost: lost,
+	}, true
 }
 
 type deliveryOutcome struct {
@@ -330,10 +361,15 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 	if outcome.exceptionReason != "" && !isExceptionsTopic(item.Topic) && (isControlTopic(item.Topic) || outcome.fanoutRefusal) {
 		if !cfg.edge.publishesException(item) {
 			cfg.edge.withhold(cfg.logger, item, outcome.exceptionReason)
-		} else if err := publishDeliveryException(cfg.client, item, outcome.exceptionReason, outcome.sessionID); err != nil {
-			cfg.logger.Error(exceptionPublishFailedLine, slog.String("error", err.Error()), slog.String("topic", item.Topic))
+		} else {
+			var lost func()
 			if outcome.exceptionFailureClearsAttempt {
-				cfg.attemptCache.Clear(key, outcome.sessionID)
+				attempts, sessionID := cfg.attemptCache, outcome.sessionID
+				lost = func() { attempts.Clear(key, sessionID) }
+			}
+			if report, ok := newExceptionReport(cfg, reportKindDelivery, item, outcome.exceptionReason, outcome.sessionID, 0, lost); ok {
+				cfg.reports.open(report)
+				cfg.reports.try(context.Background(), report)
 			}
 		}
 	}
@@ -355,6 +391,9 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 	}
 	if cfg.followedWakes == nil {
 		panic("listener delivery handler built without its followed-topic wake memo (followedWakes)")
+	}
+	if cfg.reports == nil {
+		panic("listener delivery handler built without its report keeper (reports)")
 	}
 	return func(message deliveryMessage) {
 		var item contracts.Envelope

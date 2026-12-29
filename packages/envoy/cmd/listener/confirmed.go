@@ -296,7 +296,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	s.refuse(nil, func() {
 		refuseRole(s.w, s.role, s.shownHolder(result))
-		publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.edge, s.item, result)
+		publishRefusalException(*s.d.delivery, s.item, result)
 		outcome := sendHolderLapsed
 		if result.State == roles.Unclaimed {
 			outcome = sendUnclaimed

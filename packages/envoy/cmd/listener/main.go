@@ -1376,11 +1376,11 @@ func main() {
 
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
-	wakesCtx, stopWakeReports := context.WithCancel(context.Background())
+	reports := newReportKeeper(clock.Real(), newReportsDroppedCounter(met))
 	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
-		wakes = newWakeReporter(wakesCtx, client)
+		wakes = newWakeReporter(reports, client)
 		wakes.store = wakeStorage
 	}
 
@@ -1432,6 +1432,7 @@ func main() {
 		deferredUnplaceable:    newUnplaceableDeferrals(max(unplaceableRetryWindow, consumerCopyHold)),
 		roleKeepDrains:         newRoleKeepGuards(),
 		followedWakes:          &followedWakeMemo{},
+		reports:                reports,
 		handoff:                handoff,
 		handoffGiveUpWindow:    legionHandoffWindow(),
 		now:                    time.Now,
@@ -1538,7 +1539,7 @@ func main() {
 		sockets:     sockets,
 		caches:      caches,
 		known:       known,
-		stopWakes:   stopWakeReports,
+		reports:     reports,
 		rewrites:    rewrites,
 		handovers:   deliveryConfig.roleKeepDrains,
 		stopPrivate: stopPrivate,
@@ -1700,7 +1701,7 @@ func main() {
 	}
 
 	if edge == nil {
-		startListenerReadyReports(summaryCtx, client, logger, listenerReadyInterval)
+		startListenerReadyReports(summaryCtx, reports, client, logger, listenerReadyInterval)
 	}
 
 	startLegacySubjectsLog(summaryCtx, logger, met, legacySubjectsLogInterval)
@@ -1841,7 +1842,7 @@ type listenerParts struct {
 	sockets     *relaySockets
 	caches      []listenerCache
 	known       *session.KnownSessions
-	stopWakes   func()
+	reports     *reportKeeper
 	rewrites    *sessionRewrites
 	handovers   *roleKeepGuards
 	stopPrivate func()
@@ -1867,9 +1868,6 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 		loops.stop()
 	}
 	parts.rewrites.stopping()
-	if parts.stopWakes != nil {
-		parts.stopWakes()
-	}
 	if parts.stopPrivate != nil {
 		parts.stopPrivate()
 	}
@@ -1908,6 +1906,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.rewrites.close()
 	parts.rewrites.await(shutdownCtx)
 	parts.lane.drain(logger, stopLaneDrain)
+	parts.reports.stop(shutdownCtx)
 	for _, c := range parts.caches {
 		c.cache.StopWatch()
 	}

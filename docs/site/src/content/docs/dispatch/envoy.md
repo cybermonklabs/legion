@@ -1283,6 +1283,13 @@ Each listener counts each no-project wake it decides, whether or not the publish
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes.
 The shared subject carries every wake and `listener_ready`.
+The listener keeps its own reports, these wakes and the exceptions of messages it could not deliver,
+until NATS has them, however long NATS is away.
+It gives one up only where NATS refuses it for good, where 10,000 reports or 32 MiB of them already
+wait, where 64 other wake reports are being sent for the first time, or where the listener itself
+stops.
+It then logs one line that names the report and counts it on `envoy_listener_reports_dropped_total`,
+by `kind` and by `cause` (`refused`, `full` or `stopped`).
 The listener's publish route refuses every wake subject, the shared one and each
 `notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
 An edge listener's earlier `403` can refuse it first.
@@ -1850,8 +1857,10 @@ both answer every topic. The list answers the same `refilling` `503` as the whol
 edge listener refuses it as it refuses the whole list; at the edge a session reads its own row
 alone, with the topics of its token's projects alone, before the narrowing.
 
-Give the listener about 30 seconds to stop after `SIGTERM`. It stops taking requests, lets
-deliveries in progress finish, then exits with a non-zero code so a restart policy brings it back.
+Give the listener about 30 seconds to stop after `SIGTERM`.
+It stops taking requests, lets deliveries in progress finish, sends the reports it still keeps, then
+exits with a non-zero code so a restart policy brings it back.
+Each report that it could not send is named in its log.
 
 ## Running Envoy on one machine
 

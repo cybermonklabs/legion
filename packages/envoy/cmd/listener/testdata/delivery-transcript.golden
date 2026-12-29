@@ -650,21 +650,21 @@ relayed to the successor: <the marker> on notifications.envoy.deliver.ses_corpus
 input a copy of a session sender at the max minus 1
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a session sender at the max
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a session sender at the max plus 1
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
@@ -681,28 +681,28 @@ counter test_messages_received{source="agent",topic_prefix="notifications.role"}
 input a copy of a session sender at the max plus 1 with the path's bytes
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a daemon sender at the max minus 1
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a daemon sender at the max
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a daemon sender at the max plus 1
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
@@ -719,28 +719,28 @@ counter test_messages_received{source="agent",topic_prefix="notifications.role"}
 input a copy of a daemon sender at the max plus 1 with the path's bytes
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a dispatch sender at the max minus 1
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-forward key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a dispatch sender at the max
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-forward key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a dispatch sender at the max plus 1
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-forward key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
@@ -757,28 +757,28 @@ counter test_messages_received{source="dispatch",topic_prefix="notifications.rol
 input a copy of a dispatch sender at the max plus 1 with the path's bytes
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-forward key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a unanswered sender at the max minus 1
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a unanswered sender at the max
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a unanswered sender at the max plus 1
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
@@ -795,7 +795,7 @@ counter test_messages_received{source="dispatch",topic_prefix="notifications.rol
 input a copy of a unanswered sender at the max plus 1 with the path's bytes
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-forward ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-forward ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-forward topic=notifications.role.corpus-forward ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
@@ -803,21 +803,21 @@ counter test_messages_received{source="dispatch",topic_prefix="notifications.rol
 input a copy of a session sender at the max minus 1
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under envoy.caller.publish.<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a session sender at the max
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under envoy.caller.publish.<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a session sender at the max plus 1
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under envoy.caller.publish.<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
@@ -834,28 +834,28 @@ counter test_messages_received{source="agent",topic_prefix="notifications.role"}
 input a copy of a session sender at the max plus 1 with the path's bytes
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under envoy.caller.publish.<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a daemon sender at the max minus 1
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under envoy.caller.publish.<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a daemon sender at the max
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under envoy.caller.publish.<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a daemon sender at the max plus 1
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under envoy.caller.publish.<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
@@ -872,28 +872,28 @@ counter test_messages_received{source="agent",topic_prefix="notifications.role"}
 input a copy of a daemon sender at the max plus 1 with the path's bytes
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under envoy.caller.publish.<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a dispatch sender at the max minus 1
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under dispatch-<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a dispatch sender at the max
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under dispatch-<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a dispatch sender at the max plus 1
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under dispatch-<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
@@ -910,28 +910,28 @@ counter test_messages_received{source="dispatch",topic_prefix="notifications.rol
 input a copy of a dispatch sender at the max plus 1 with the path's bytes
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under dispatch-<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a unanswered sender at the max minus 1
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under publish.<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a unanswered sender at the max
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under publish.<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a unanswered sender at the max plus 1
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under publish.<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
@@ -948,7 +948,7 @@ counter test_messages_received{source="dispatch",topic_prefix="notifications.rol
 input a copy of a unanswered sender at the max plus 1 with the path's bytes
 kept notifications.envoy.kept.role.corpus-keep: event=<the next copy> source_event=source-event payload=""
 ERROR "listener kept role message publish failed" error=keep the role corpus-keep message on its kept lane under publish.<the input key>:notifications.envoy.kept.role.corpus-keep: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test role=corpus-keep ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-keep ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-keep topic=notifications.role.corpus-keep ts=<time>
 counter test_messages_delivered{delivery_status="kept"} 1
 counter test_messages_delivered{delivery_status="skipped"} 1
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
@@ -956,19 +956,19 @@ counter test_messages_received{source="dispatch",topic_prefix="notifications.rol
 input a copy of a session sender at the max minus 1
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a session sender at the max
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a session sender at the max plus 1
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a session sender at the max minus 1 with the path's bytes
@@ -986,25 +986,25 @@ counter test_messages_received{source="agent",topic_prefix="notifications.role"}
 input a copy of a session sender at the max plus 1 with the path's bytes
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a daemon sender at the max minus 1
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a daemon sender at the max
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a daemon sender at the max plus 1
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a daemon sender at the max minus 1 with the path's bytes
@@ -1022,25 +1022,25 @@ counter test_messages_received{source="agent",topic_prefix="notifications.role"}
 input a copy of a daemon sender at the max plus 1 with the path's bytes
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="agent",topic_prefix="notifications.role"} 2
 input a copy of a dispatch sender at the max minus 1
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a dispatch sender at the max
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a dispatch sender at the max plus 1
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a dispatch sender at the max minus 1 with the path's bytes
@@ -1058,25 +1058,25 @@ counter test_messages_received{source="dispatch",topic_prefix="notifications.rol
 input a copy of a dispatch sender at the max plus 1 with the path's bytes
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a unanswered sender at the max minus 1
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a unanswered sender at the max
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a unanswered sender at the max plus 1
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a copy of a unanswered sender at the max minus 1 with the path's bytes
@@ -1094,7 +1094,7 @@ counter test_messages_received{source="dispatch",topic_prefix="notifications.rol
 input a copy of a unanswered sender at the max plus 1 with the path's bytes
 ERROR "listener role forward failed" delivery_status=failed error=the forward ahead was held and not stored event_id=<the forward ahead> machine_id=test session_id=ses_corpus_former topic=notifications.role.corpus-refresh ts=<time>
 ERROR "listener role forward failed" delivery_status=failed error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test session_id=ses_corpus_holder topic=notifications.role.corpus-refresh ts=<time>
-ERROR "listener exception publish failed" error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes machine_id=test topic=notifications.role.corpus-refresh ts=<time>
+ERROR "listener exception publish failed" attempts=1 cause=refused dedupe_key=envoy.exception.<id> error=publish delivery exception: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test report_topic=notifications.envoy.exceptions.notifications.role.corpus-refresh topic=notifications.role.corpus-refresh ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 2
 counter test_messages_received{source="dispatch",topic_prefix="notifications.role"} 2
 input a small copy of a session sender
