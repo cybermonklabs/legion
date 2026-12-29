@@ -2,6 +2,7 @@ package advisorystore
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -60,6 +61,7 @@ type attempt struct {
 	done                     bool
 	granted                  bool
 	refused                  bool
+	rankGrants               []string
 	ownerGrant               string
 	ownerGrants              map[string]struct{}
 	site                     string
@@ -108,7 +110,7 @@ func (a *attempt) cancel(state *connection) {
 }
 
 func (a *attempt) rows(rows pgx.Rows) pgx.Rows {
-	if a.sent != nil || (!a.traced && a.metrics != nil) || (a.traced && a.take.statement.Mode == Tried) {
+	if a.sent != nil || a.take.firstRefused || (!a.traced && a.metrics != nil) || (a.traced && a.take.statement.Mode == Tried) {
 		return &takeRows{Rows: rows, a: a}
 	}
 	return rows
@@ -235,7 +237,7 @@ func (a *attempt) hasGrant(key string) bool {
 		return true
 	}
 	if a.take.firstRefused {
-		return !a.refused
+		return !a.refused || slices.Contains(a.rankGrants, key)
 	}
 	if !a.take.owners {
 		return a.granted

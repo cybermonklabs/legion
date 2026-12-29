@@ -34,17 +34,20 @@ func (c *Contended) Error() string {
 
 func TryRankKeys(ctx context.Context, tx pgx.Tx, projects []string) error {
 	rows, err := advisorystore.TryIssueRanks(projects).Query(ctx, tx)
+	var contended *Contended
 	if err == nil {
-		var contended *Contended
-		contended, err = pgx.CollectOneRow(rows, pgx.RowToAddrOfStructByPos[Contended])
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err == nil {
-			return contended
-		}
+		contended, err = pgx.CollectOneRow(rows, func(row pgx.CollectableRow) (*Contended, error) {
+			c := &Contended{}
+			return c, row.Scan(&c.Project, &c.Key)
+		})
 	}
-	return fmt.Errorf("try the board rank keys of projects %s: %w", strings.Join(projects, ", "), err)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("try the board rank keys of projects %s: %w", strings.Join(projects, ", "), err)
+	}
+	return contended
 }
 
 func WaitKey(ctx context.Context, pool *store.Pool, contended *Contended) error {

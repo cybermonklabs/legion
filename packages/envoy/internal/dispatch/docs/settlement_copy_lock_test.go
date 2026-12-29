@@ -137,8 +137,7 @@ func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T
 					}
 					held <- err
 				}()
-				roomTake, _ := advisorystore.LockDocumentRoom(document, advisorystore.Exclusive, advisorystore.Transaction).SQL()
-				waitForLockWait(t, ctx, service.store, "%"+roomTake+"%", held)
+				waitForLockWait(t, ctx, service.store, waitingOn(advisorystore.LockDocumentRoom(document, advisorystore.Exclusive, advisorystore.Transaction)), held)
 				release()
 
 				outcomes := map[string]error{
@@ -383,7 +382,7 @@ func TestARestartedSettlementStopsShortOnItsOwnState(t *testing.T) {
 	`, document); err != nil {
 		t.Fatalf("remove the document: %v", err)
 	}
-	attempt := &settlement{service: service, room: document, parent: ctx, tx: first}
+	attempt := &settlement{settledRoom: settledRoom{service: service, room: document, parent: ctx}, tx: first}
 	if outcome := attempt.again().stoppedShort(errors.New("begin document transaction: refused")); outcome.next != settleEnded || outcome.err != nil {
 		t.Fatalf("the restart of a removed document's settlement stopped with next %v and error %v, want it ended", outcome.next, outcome.err)
 	}

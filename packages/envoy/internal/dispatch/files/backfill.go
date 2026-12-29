@@ -42,7 +42,7 @@ func acquire(ctx context.Context, pool Querier) (func(), error) {
 		return nil, ErrAnotherPassRunning
 	}
 	return func() {
-		if err := duty.FreeSessionLock(conn, lock.Unlock()); err != nil {
+		if err := duty.FreeSessionUnlock(conn, lock.Unlock()); err != nil {
 			slog.Warn("dispatch: free the backfill lock", "error", err)
 		}
 	}, nil

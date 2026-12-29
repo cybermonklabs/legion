@@ -289,6 +289,32 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&BacklinkCountsAsk, 1, 1)
 		}},
+		{"a try of several issue ranks refused a key holds each key it took below that key", func(r timerTest) {
+			recorded := recordTakes(r.t)
+			holder, tx := r.tx(), r.tx()
+			rows, err := r.pool.Query(r.ctx, `select p from unnest($1::text[]) p order by hashtext('issue-rank:' || p)::bigint`, []string{"ACME", "BETA"})
+			must(r.t, err)
+			ordered, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			must(r.t, err)
+			lower, higher := ordered[0], ordered[1]
+			r.sql(holder, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, higher)
+			rows, err = TryIssueRanks([]string{higher, lower}).Query(r.ctx, tx)
+			must(r.t, err)
+			refused, err := pgx.CollectOneRow(rows, pgx.RowToAddrOfStructByPos[struct {
+				Project string
+				Key     int64
+			}])
+			must(r.t, err)
+			if refused.Project != higher {
+				r.t.Fatalf("the try was refused %s's key; want %s's, which another transaction holds", refused.Project, higher)
+			}
+			r.counts(&IssueRank, 1, 0)
+			must(r.t, tx.Rollback(r.ctx))
+			r.counts(&IssueRank, 1, 1)
+			if takes := recorded(); len(takes) != 1 || takes[0].Class != IssueRank.Name {
+				r.t.Errorf("the recorder took %v, want the take of %s alone", takes, IssueRank.Name)
+			}
+		}},
 		{"session hold ends at unlock", func(r timerTest) {
 			conn := r.conn()
 			lock := LockDocumentRoom("the-room", Exclusive, Session)

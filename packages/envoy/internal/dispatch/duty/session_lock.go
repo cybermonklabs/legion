@@ -16,23 +16,37 @@ var ErrSessionClosed = errors.New("the connection was closed before the unlock; 
 
 var errLockNotHeld = errors.New("the unlock reports this session did not hold the lock")
 
-func FreeSessionLock[U sessionUnlock](conn *pgxpool.Conn, unlock U, args ...any) error {
+func FreeSessionLock(conn *pgxpool.Conn, unlock string, args ...any) error {
 	return FreeSessionLockOn(clock.Real(), conn, unlock, args...)
 }
 
-func FreeSessionLockOn[U sessionUnlock](c clock.Clock, conn *pgxpool.Conn, unlock U, args ...any) error {
+func FreeSessionLockOn(c clock.Clock, conn *pgxpool.Conn, unlock string, args ...any) error {
 	return freeSessionLock(c, conn, nil, unlock, args...)
 }
 
-type sessionUnlock interface {
-	advisorystore.Unlock | string
-}
-
-func FreeSessionLockThenReset[U sessionUnlock](conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock U, args ...any) error {
+func FreeSessionLockThenReset(conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock string, args ...any) error {
 	return freeSessionLock(clock.Real(), conn, reset, unlock, args...)
 }
 
-func freeSessionLock[U sessionUnlock](c clock.Clock, conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock U, args ...any) error {
+// FreeSessionUnlock is FreeSessionLock for the session lock of a registry take. It frees the lock
+// through unlock, so the take's hold timer stops at the unlock's answer.
+func FreeSessionUnlock(conn *pgxpool.Conn, unlock advisorystore.Unlock) error {
+	return FreeSessionUnlockOn(clock.Real(), conn, unlock)
+}
+
+func FreeSessionUnlockOn(c clock.Clock, conn *pgxpool.Conn, unlock advisorystore.Unlock) error {
+	return freeSession(c, conn, nil, unlock.Try)
+}
+
+func freeSessionLock(c clock.Clock, conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock string, args ...any) error {
+	return freeSession(c, conn, reset, func(ctx context.Context, q advisorystore.RowQuerier) (bool, error) {
+		freed := false
+		err := q.QueryRow(ctx, unlock, args...).Scan(&freed)
+		return freed, err
+	})
+}
+
+func freeSession(c clock.Clock, conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, free func(context.Context, advisorystore.RowQuerier) (bool, error)) error {
 	if conn.Conn().IsClosed() {
 		advisorystore.ReportClosed(conn.Conn())
 		conn.Release()
@@ -40,14 +54,7 @@ func freeSessionLock[U sessionUnlock](c clock.Clock, conn *pgxpool.Conn, reset f
 	}
 	ctx, cancel := LeaseCallOn(c)
 	defer cancel()
-	var freed bool
-	var err error
-	switch unlock := any(unlock).(type) {
-	case advisorystore.Unlock:
-		freed, err = unlock.Try(ctx, conn)
-	case string:
-		err = conn.QueryRow(ctx, unlock, args...).Scan(&freed)
-	}
+	freed, err := free(ctx, conn)
 	if err == nil && !freed {
 		err = errLockNotHeld
 	}

@@ -203,20 +203,21 @@ const decisionStepLock = advisorystore.DecisionStepKey
 const decisionRestoreLock = advisorystore.DecisionRestoreKey
 
 // kept for one release: decisions-step
-func stepTake(key int64, mode advisorystore.Mode) advisorystore.Take {
-	switch key {
-	case decisionStepLock:
-		return advisorystore.LockDecisionStep(mode)
-	case decisionRestoreLock:
-		return advisorystore.LockDecisionRestore(mode)
-	}
-	panic(fmt.Sprintf("dispatch: the decisions step takes no session lock %#x", key))
+type stepLock struct {
+	key  int64
+	take func(advisorystore.Mode) advisorystore.Take
 }
+
+// kept for one release: decisions-step
+var (
+	stepPhasesLock  = stepLock{key: decisionStepLock, take: advisorystore.LockDecisionStep}
+	stepRestoreLock = stepLock{key: decisionRestoreLock, take: advisorystore.LockDecisionRestore}
+)
 
 // kept for one release: decisions-step
 type stepConn struct {
 	conn *pgxpool.Conn
-	held int64
+	held *stepLock
 }
 
 // kept for one release: decisions-step
@@ -229,39 +230,39 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 }
 
 // kept for one release: decisions-step
-func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
-	c.held = key
+func (c *stepConn) lock(ctx context.Context, lock *stepLock, wait bool) (bool, error) {
+	c.held = lock
 	if wait {
-		if _, err := stepTake(key, advisorystore.Exclusive).Exec(ctx, c.conn); err != nil {
+		if _, err := lock.take(advisorystore.Exclusive).Exec(ctx, c.conn); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	locked, err := stepTake(key, advisorystore.Tried).Try(ctx, c.conn)
+	locked, err := lock.take(advisorystore.Tried).Try(ctx, c.conn)
 	if err != nil {
 		return false, err
 	}
 	if !locked {
-		c.held = 0
+		c.held = nil
 	}
 	return locked, nil
 }
 
 // kept for one release: decisions-step
 func (c *stepConn) release(logger *slog.Logger) {
-	if c.held == 0 {
+	if c.held == nil {
 		c.conn.Release()
 		return
 	}
-	err := duty.FreeSessionLock(c.conn, stepTake(c.held, advisorystore.Exclusive).Unlock())
+	err := duty.FreeSessionUnlock(c.conn, c.held.take(advisorystore.Exclusive).Unlock())
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
 		logTo(logger).Info("dispatch: the decisions step's connection was closed before its unlock; its session ended the lock",
-			"key", c.held, "error", err)
+			"key", c.held.key, "error", err)
 	default:
 		logTo(logger).Error("dispatch: the decisions step's lock was not released; its connection leaves the pool",
-			"key", c.held, "error", err)
+			"key", c.held.key, "error", err)
 	}
 }
 
@@ -291,7 +292,7 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 		return err
 	}
 	defer conn.release(s.logger)
-	if _, err := conn.lock(ctx, decisionStepLock, true); err != nil {
+	if _, err := conn.lock(ctx, &stepPhasesLock, true); err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
 	}
 	if owed, err = graphcensus.AsksOwed(ctx, s.database); err != nil || !owed {
@@ -329,7 +330,7 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 		return err
 	}
 	defer conn.release(s.logger)
-	locked, err := conn.lock(ctx, decisionStepLock, false)
+	locked, err := conn.lock(ctx, &stepPhasesLock, false)
 	if err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
 	}
@@ -374,11 +375,11 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 
 // kept for one release: decisions-step
 func (c *stepConn) takeRestoreLock(ctx context.Context, wait bool) (bool, error) {
-	if _, err := advisorystore.LockDecisionStep(advisorystore.Exclusive).Unlock().Try(ctx, c.conn); err != nil {
+	if _, err := stepPhasesLock.take(advisorystore.Exclusive).Unlock().Try(ctx, c.conn); err != nil {
 		return false, fmt.Errorf("release the decision step's lock: %w", err)
 	}
-	c.held = 0
-	locked, err := c.lock(ctx, decisionRestoreLock, wait)
+	c.held = nil
+	locked, err := c.lock(ctx, &stepRestoreLock, wait)
 	if err != nil {
 		return false, fmt.Errorf("take the lock of the decision step's third phase: %w", err)
 	}

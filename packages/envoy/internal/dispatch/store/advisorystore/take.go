@@ -194,9 +194,10 @@ func LockIssueRank(project string) Take {
 // TryIssueRanks tries the issue rank key of each of projects once, in ascending key order, and
 // stops at the first key it is not granted, which its one row names: the least project of projects
 // that gives that key, and the key. It answers no row where it was granted every key. Read its
-// answer through Query; it goes out alone, never in a batch. A try that answers a row starts no
-// hold and records no take for any key, those it took below the refused one included: its row
-// names none of them, and a caller refused a key rolls its transaction back.
+// answer through Query; it goes out alone, never in a batch. Each key it took, those below a
+// refused one included, is held, timed and recorded to the end of its transaction, which a caller
+// refused a key rolls back: the statement names the projects of the keys below the refused one in
+// a last column of its row, which the registry reads and hides from the caller.
 func TryIssueRanks(projects []string) Take {
 	t := take(&IssueRank, Tried, Transaction, "", projects)
 	t.keys, t.firstRefused = projects, true
@@ -705,7 +706,8 @@ func (r *takeRows) Next() bool {
 	}
 	tried := a.traced && a.take.statement.Mode == Tried
 	scalar := tried && !a.take.owners && !a.take.firstRefused && !a.take.answersGrants
-	if timed || scalar {
+	ranks := tried && a.take.firstRefused
+	if timed || scalar || ranks {
 		if cap(r.dest) < len(values) {
 			r.dest = make([]any, len(values))
 		} else {
@@ -717,6 +719,9 @@ func (r *takeRows) Next() bool {
 		}
 		if scalar {
 			r.dest[column] = &a.granted
+		}
+		if ranks {
+			r.dest[len(r.dest)-1] = &a.rankGrants
 		}
 		if err := r.Rows.Scan(r.dest...); err != nil {
 			a.untraced(err)
@@ -733,7 +738,7 @@ func (r *takeRows) Next() bool {
 			a.ownerGrants[string(values[column])] = struct{}{}
 		}
 	}
-	if tried && a.take.firstRefused {
+	if ranks {
 		a.refused = true
 	}
 	if tried && a.take.answersGrants {
@@ -759,10 +764,14 @@ func (r *takeRows) scan(dest []any) error {
 			return r.Rows.Scan(takeRowScanner{r, scanner})
 		}
 	}
-	if !r.timed() {
+	switch {
+	case r.timed():
+		r.dest = append(append(r.dest[:0], nil), dest...)
+	case r.a.take.firstRefused:
+		r.dest = append(append(r.dest[:0], dest...), nil)
+	default:
 		return r.Rows.Scan(dest...)
 	}
-	r.dest = append(append(r.dest[:0], nil), dest...)
 	return r.Rows.Scan(r.dest...)
 }
 
@@ -788,8 +797,12 @@ func (r *takeRows) FieldDescriptions() []pgconn.FieldDescription {
 }
 
 func ownColumns[T any](r *takeRows, s []T) []T {
-	if r.timed() && len(s) != 0 {
+	switch {
+	case len(s) == 0:
+	case r.timed():
 		return s[1:]
+	case r.a.take.firstRefused:
+		return s[:len(s)-1]
 	}
 	return s
 }

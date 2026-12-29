@@ -1083,10 +1083,7 @@ func copiedFromStated(t *testing.T, service *Service, document, blockID string) 
 	return blockType, source
 }
 
-var copyLockWait = func() string {
-	statement, _ := advisorystore.LockProjectCopies("").SQL()
-	return "%" + statement + "%"
-}()
+var copyLockWait = waitingOn(advisorystore.LockProjectCopies(""))
 
 func roomGeneration(t *testing.T, service *Service, document string) uint64 {
 	t.Helper()

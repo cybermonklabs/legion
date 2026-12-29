@@ -24,8 +24,6 @@ type trackedLeases interface {
 	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
 }
 
-const LeaseNamespace = advisorystore.LeaseNamespace
-
 type LeaseReader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -39,7 +37,7 @@ const leaseHeld = `
 
 func LeaseHeld(ctx context.Context, db LeaseReader, name string) (bool, error) {
 	var held bool
-	if err := db.QueryRow(ctx, leaseHeld, LeaseNamespace, name).Scan(&held); err != nil {
+	if err := db.QueryRow(ctx, leaseHeld, advisorystore.LeaseNamespace, name).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the lease %s is held: %w", name, err)
 	}
 	return held, nil
@@ -246,7 +244,7 @@ func reportFailure(logger *slog.Logger, name, message string, err error) {
 }
 
 func freeLeaseOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string) {
-	if err := FreeSessionLockOn(c, conn, advisorystore.LockDutyLease(name).Unlock()); err != nil {
+	if err := FreeSessionUnlockOn(c, conn, advisorystore.LockDutyLease(name).Unlock()); err != nil {
 		logTo(logger).Error("dispatch duty: free the lease", "lease", name, "error", err)
 	}
 }

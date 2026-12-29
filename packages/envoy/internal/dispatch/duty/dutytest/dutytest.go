@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -118,13 +119,13 @@ func LoseLease(t testing.TB, db duty.LeaseReader, name string) {
 		select pg_terminate_backend(pid) from pg_locks
 		where locktype = 'advisory' and granted and objsubid = 2
 			and database = (select oid from pg_database where datname = current_database())
-			and classid = $1::oid and objid = hashtext($2)::oid`, duty.LeaseNamespace, name).Scan(&ended); err != nil || !ended {
+			and classid = $1::oid and objid = hashtext($2)::oid`, advisorystore.LeaseNamespace, name).Scan(&ended); err != nil || !ended {
 		t.Fatalf("end the session that holds the lease %s: ended %t, %v", name, ended, err)
 	}
 	var freed bool
 	if err := db.QueryRow(ctx, `
 		with taken as materialized (select pg_advisory_lock($1, hashtext($2)))
-		select pg_advisory_unlock($1, hashtext($2)) from taken`, duty.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
+		select pg_advisory_unlock($1, hashtext($2)) from taken`, advisorystore.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
 		t.Fatalf("wait for the lease %s to be free: freed %t, %v", name, freed, err)
 	}
 }

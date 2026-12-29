@@ -120,15 +120,9 @@ func TestARoomCloseCompactionLeavesABusyDocumentForALaterCompaction(t *testing.T
 	requireCompactedFrom(t, service.store, artifactID, before, foldPoint, cursor)
 }
 
-var documentRoomLockWait = func() string {
-	statement, _ := advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Session).SQL()
-	return "%" + statement + "%"
-}()
+var documentRoomLockWait = waitingOn(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Session))
 
-var documentRoomTransactionLockWait = func() string {
-	statement, _ := advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction).SQL()
-	return "%" + statement + "%"
-}()
+var documentRoomTransactionLockWait = waitingOn(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction))
 
 func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *testing.T) {
 	t.Parallel()

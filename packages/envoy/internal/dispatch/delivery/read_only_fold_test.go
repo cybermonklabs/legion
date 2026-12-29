@@ -34,7 +34,6 @@ var resultsHeadsReads = []resultsHeadsRead{
 
 var answeredReads = []string{
 	"readMerged",
-	"Attributor.HeadsAttributedTo",
 	"Attributor.ReadPullRequestHead",
 	"Branches.PrefetchDefaultBranchCommit",
 	"Branches.ObserveCommitOnBranch",

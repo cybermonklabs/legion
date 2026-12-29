@@ -210,18 +210,32 @@ func planDocumentDecidedWordings(ctx context.Context, tx pgx.Tx, rows map[string
 	return planRestoredWordings(ctx, tx, decided)
 }
 
-func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx, rows map[string]model.Ask, restored []restoredWording) ([]model.Ask, error) {
+func restoringAsks(rows map[string]model.Ask, restored []restoredWording) []model.Ask {
 	if len(restored) == 0 {
-		return nil, nil
+		return nil
+	}
+	byID := make(map[string]model.Ask, len(rows))
+	for _, ask := range rows {
+		byID[ask.ID] = ask
+	}
+	asks := make([]model.Ask, 0, len(restored))
+	for _, wording := range restored {
+		asks = append(asks, byID[wording.ask])
+	}
+	return asks
+}
+
+func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx, rows map[string]model.Ask, restored []restoredWording) error {
+	if len(restored) == 0 {
+		return nil
 	}
 	if err := s.writeRestoredWordings(ctx, tx, restored); err != nil {
-		return nil, err
+		return err
 	}
 	blocks := make(map[string]string, len(rows))
 	for blockID, ask := range rows {
 		blocks[ask.ID] = blockID
 	}
-	asks := make([]model.Ask, 0, len(restored))
 	for _, wording := range restored {
 		blockID := blocks[wording.ask]
 		ask := rows[blockID]
@@ -233,10 +247,9 @@ func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx,
 		if ask.BlockArtifactID != nil {
 			recordAskBlock(ctx, tx, *ask.BlockArtifactID, ask)
 		}
-		asks = append(asks, ask)
 	}
 	logRestoredWordings(s.logger, restored)
-	return asks, nil
+	return nil
 }
 
 func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) ([]restoredWording, error) {

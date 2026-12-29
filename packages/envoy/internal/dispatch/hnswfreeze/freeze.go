@@ -25,7 +25,6 @@ const (
 	Interval                = time.Hour
 	Margin            int64 = 50_000_000
 	Lease                   = "hnsw-freeze"
-	WorkNamespace           = advisorystore.HNSWFreezeWorkNamespace
 	ApplicationName         = "dispatch-hnsw-freeze"
 	connectionTimeout       = 5 * time.Second
 )

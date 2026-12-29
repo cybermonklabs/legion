@@ -604,30 +604,12 @@
 //
 // Each statement whose only work is to take a lock (a row lock, a table lock or an advisory lock)
 // lifts only the session's default statement_timeout, for that statement alone. It keeps a bound
-// that its transaction set of its own, and gives the bound in force before it back after it. The
+// that its transaction set of its own, and gives the bound in force before it back after it
+// (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
+// store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait, and, outside store
+// and api, each take of the advisory lock registry that waits: advisorystore's lockwait.go). The
 // holder may rightly hold the lock past the default: a block-index pass over a large document holds
 // its owner's lock for tens of seconds.
-//
-// An advisory lock waits this way through the advisory lock registry, which spells the statements
-// (advisorystore's lockwait.go) and sends every take that waits between them in the take's round
-// trip, whether it goes out alone (Take.Exec, Take.Scan, Take.Query), in a batch beside other takes
-// and the read they guard, or tracked on a write phase's batch (Batch.Send). A row's or a table's
-// lock waits this way through the store's helpers, which queue the same statements through the
-// registry (advisorystore.QueueLift, through store.QueueLiftDefaultStatementTimeout,
-// store.ExecLockWait, store.ExecLockWaitTag and store.WriteBatch.QueueLockWait); a Queue of
-// store.LiftDefaultStatementTimeout by hand is no lock wait. A take a caller embeds in a statement
-// of its own (Take.Embed) goes out as written, under the bound in force, and a take whose save or
-// lift fails, as in a transaction a failed statement aborted, answers that failure, times no wait
-// and starts no hold.
-//
-// The lift covers each statement's prepare too. pgx prepares the statements of a batch that its
-// connection has not prepared in a round trip of their own, before any of them runs, so under the
-// session's default; and parse analysis takes an access share lock on each table a statement
-// names, so a prepare can queue behind a table lock. So the first statement of each wait has pgx,
-// before that round trip, prepare the wait's statements on the batch's connection under the lift:
-// in a savepoint of the caller's transaction, or in a transaction of its own on a connection that
-// holds none. A connection that has prepared them all sends nothing more; one that has not sends
-// two round trips more, and one for each statement it prepares.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
@@ -686,9 +668,9 @@
 //     (LockWaits), and the subscription write's lock on its person's row (lockPerson).
 //   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
 //     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
-//     snippet cache's publication (GitHubSnippets.Publish); a pending GitHub link's row, which a
-//     completion holds to its commit (lockPendingLink); and a GitHub GraphQL lane's slot, a
-//     session-level lock on the lane's own connection
+//     snippet cache's publication (lockSnippetCachePublication); a
+//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
+//     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
@@ -723,23 +705,21 @@
 // A statement that takes a row lock and also does other work stays under the default: a for update
 // read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no
 // key update ahead of the update or the delete it guards. A try (pg_try_advisory_lock, for update
-// skip locked) waits for nothing, and a migration's lock waits run under pgmigrate.LockTimeout. The
-// shutdown settlement's room lock is a waiting registry take: it lifts the role's default
-// statement_timeout, while its own 100 ms lock_timeout remains effective. The text trees' partition
-// key is one too, whose own 500 ms lock_timeout ends its wait (withTextTreePartitionKey). The meaning
-// vectors partition attach's table lock waits through store.ExecLockWait, and its own 500 ms
-// lock_timeout ends that wait (attachMeaningVectorPartitionInTx); so does the text trees' guarded
-// drop's, under its own 1 s lock_timeout (guardedDropTextTreePartition). The write counts' triggers
-// install keeps its own 500 ms lock_timeout (store.InstallEmbeddingsWriteCountsTriggers). The write
-// phase's owner lock (store.QueueLockOwner) waits past the default like every lock-only statement,
-// and returns at once where the read phase holds it.
+// skip locked) waits for nothing. The shutdown settlement's room lock keeps its own 100 ms
+// lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
+// (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
+// (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
+// (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
+// lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
+// pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
+// default like every lock-only statement, and returns at once where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault, the
-// registry's TestEveryTakeThatWaitsWaitsPastTheRolesDefault and their kind hold each lock wait past
-// a role default of 200 ms, and the decision step's boot test holds its wait past a session default
-// of 1 s. The test of the room's append reads inside the wait's batch that it runs under no
-// statement_timeout.
+// registry's TestEveryTakeThatWaitsWaitsPastTheRolesDefault and their kind hold a lock wait past a
+// role default of 200 ms. The tests of the room's append and of the decision step's boot read inside
+// the wait's transaction that it runs under no statement_timeout, and the boot's test also holds its
+// wait past a session default of 1 s.
 // TestALockWaitKeepsATransactionsOwnBound, the registry's
 // TestATakeThatWaitsKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
 // transaction's own bound still ends its lock waits.
@@ -749,12 +729,10 @@
 // waits must reach Postgres through one of the helpers above, which it checks at the calls that
 // carry the lock, or stand on its named list of exemptions (lockwaits.Exemptions) under an entry
 // that names that statement with its reason, such as the reasons this section gives. A new lock
-// that does neither fails the vet, in an exempt function as anywhere else. It reads no file of the
-// registry, whose take paths lift the default themselves, and holds each take a caller embeds in a
-// statement of its own to the same two lists at the caller, whatever its statement shows. Each
-// package that holds a helper site (lockwaits.HelperSites) declares, in a test file of its own, a
-// test whose name ends in PastTheRolesDefault; the analyzer judges that in the pass that holds the
-// package's test files, so review holds a helper-site package with no test file of its own to it.
+// that does neither fails the vet, in an exempt function as anywhere else. Each package that holds
+// a helper site (lockwaits.HelperSites) declares, in a test file of its own, a test whose name ends
+// in PastTheRolesDefault; the analyzer judges that in the pass that holds the package's test files,
+// so review holds a helper-site package with no test file of its own to it.
 //
 // The analyzer reads a lock spelled in a literal, in a chain of literals, constants and
 // package-level string variables, in a fmt.Sprintf, or in a chain that concatenates a local that

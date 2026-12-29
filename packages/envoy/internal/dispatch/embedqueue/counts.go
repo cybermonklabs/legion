@@ -197,8 +197,6 @@ const refreshIssues = `select count(*) from (select search_coverage_issue_refres
 // The bound is one Exec, which carries no argument, so pgx sends it over the simple protocol
 // whatever its value. Where locked, the counts lock goes after it in that same Exec
 // (advisorystore.Take.Embed), so the bound set before it bounds its wait too, in one round trip.
-// lockwaits.Exemptions lists that Exec as a lock behind the statement_timeout its own statement
-// list sets.
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

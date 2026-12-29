@@ -196,7 +196,9 @@ const (
 		select keys.*, pg_try_advisory_xact_lock(keys.k)
 		from tries join keys on keys.n = tries.n + 1 where tries.granted
 	)
-	select p, k from tries where not granted`
+	select p, k, array(
+		select taken from unnest($1::text[]) as taken where hashtext('issue-rank:' || taken)::bigint < tries.k
+	) from tries where not granted`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
 	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
