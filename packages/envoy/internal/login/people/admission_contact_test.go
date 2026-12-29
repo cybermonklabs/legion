@@ -25,7 +25,7 @@ func TestAdmissionReadsTheRemainingDatabaseContact(t *testing.T) {
 	}
 	execute(t, s.store.Pool, `update dispatch_access_state set contact_at = clock_timestamp() - interval '601 seconds'`)
 	stale := s.read(t.Context(), sessionpath.Native, programs).state(t)
-	limited := rights.Subject{Person: "limited@example.com", Colleague: false, Scope: rights.ScopePerson}
+	limited := rights.Subject{Person: "limited@example.com", Member: rights.MemberLimited, Scope: rights.ScopePerson}
 	if stale.Usable || stale.Left != 0 || !errors.Is(stale.Check(limited), people.ErrContact) {
 		t.Fatalf("expired statement contact = %s, usable %t, verdict %v", stale.Left, stale.Usable, stale.Check(limited))
 	}

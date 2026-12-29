@@ -10,14 +10,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The hold gate's readReserve keeps both times free after its question to Dispatch.
+// The hold gate's readReserve keeps these times free after its question to Dispatch.
 const (
-	pathLimit = 200 * time.Millisecond
-	listLimit = 200 * time.Millisecond
+	memberLimit = 200 * time.Millisecond
+	pathLimit   = 200 * time.Millisecond
+	listLimit   = 200 * time.Millisecond
 )
+
+const contactMargin = 2 * time.Second
 
 func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision Decision) (Decision, error) {
 	var admission sessionpath.Admission
@@ -33,12 +37,16 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 			return Decision{}, refused
 		}
 	}
-	labels, err := deps.sessionLabels(valid.answer, admission.Link)
+	var member rights.Member
+	if valid.right != nil {
+		member = valid.right.Subject.Member
+	}
+	labels, err := deps.sessionLabels(valid.answer, admission.Link, member)
 	if err != nil {
 		return Decision{}, err
 	}
 	if admission.Path == sessionpath.Native && !admission.TwoSubscribes {
-		held, err := holdList(ctx, deps, valid.answer, decision.Expires)
+		held, err := holdList(ctx, deps, valid.answer, decision.Expires, member)
 		if err != nil {
 			return Decision{}, err
 		}
@@ -68,13 +76,15 @@ func admitPath(ctx context.Context, deps Deps, answer oauthwire.Introspection) (
 	return admission, nil
 }
 
-func holdList(ctx context.Context, deps Deps, answer oauthwire.Introspection, ends time.Time) (string, error) {
+func holdList(ctx context.Context, deps Deps, answer oauthwire.Introspection, ends time.Time, member rights.Member) (string, error) {
 	if deps.Lists == nil {
 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(errors.New("natscallout: no store of the sessions' lists of projects"))
 	}
 	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
 	defer cancel()
-	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
+	list := sessionlist.Of(answer)
+	list.Member = member
+	id, differs, err := deps.Lists(ctx, answer.Session, list, ends.Sub(deps.now()))
 	switch {
 	case err != nil:
 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)

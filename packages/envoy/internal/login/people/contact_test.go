@@ -133,7 +133,7 @@ func TestUnreadableAppliedStateRefusesDependentAuthority(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			subject := rights.Subject{Person: "person@example.com", Colleague: true, Scope: rights.ScopePerson, Granted: []string{"P"}}
+			subject := rights.Subject{Person: "person@example.com", Member: rights.MemberFull, Scope: rights.ScopePerson, Granted: []string{"P"}}
 			state, err := a.store.Read(t.Context(), a.keys)
 			if state.Usable || err == nil && state.Check(subject) == nil {
 				t.Fatalf("%s admitted dependent authority: %+v, %v", damaged, state, err)
@@ -180,7 +180,7 @@ func TestContactEpochChangesOnceAtLossAndRecovery(t *testing.T) {
 	if !fresh.Usable || fresh.Epoch <= stale.Epoch {
 		t.Fatalf("same-record recovery = %+v", fresh)
 	}
-	if err := fresh.Check(rights.Subject{Person: "nobody@example.com", Colleague: true, Scope: rights.ScopePerson, Granted: []string{"P"}}); !errors.Is(err, rights.ErrRenew) {
+	if err := fresh.Check(rights.Subject{Person: "nobody@example.com", Member: rights.MemberFull, Scope: rights.ScopePerson, Granted: []string{"P"}}); !errors.Is(err, rights.ErrRenew) {
 		t.Fatalf("freshness widened source rights: %v", err)
 	}
 }
@@ -204,22 +204,22 @@ func TestLostContactEndsDependentAuthorityAlone(t *testing.T) {
 	inContact := readApplied(t, a)
 	execute(t, a.store.Pool, `update dispatch_access_state set contact_at = clock_timestamp() - interval '601 seconds'`)
 	lost := readApplied(t, a)
-	person := func(name string, colleague bool, projects ...string) rights.Subject {
-		return rights.Subject{Person: name, Colleague: colleague, Scope: rights.ScopePerson, Granted: projects}
+	person := func(name string, member rights.Member, projects ...string) rights.Subject {
+		return rights.Subject{Person: name, Member: member, Scope: rights.ScopePerson, Granted: projects}
 	}
 	for _, row := range []struct {
 		name          string
 		subject       rights.Subject
 		before, after error
 	}{
-		{"a full member with a public project", person("full@example.com", true, "OPEN"), nil, nil},
-		{"a full member with no project", person("full@example.com", true), nil, nil},
-		{"a full member with a project that turns private", person("full@example.com", true, "OPEN", "SOON"), nil, people.ErrContact},
-		{"a full member with a private project", person("full@example.com", true, "CLOSED"), nil, people.ErrContact},
-		{"a limited member with a public project", person("limited@example.com", true, "OPEN"), nil, people.ErrContact},
-		{"a limited member with no project", person("limited@example.com", true), nil, people.ErrContact},
-		{"an outsider whom a public project names", person("outsider@example.net", false, "OPEN"), nil, people.ErrContact},
-		{"a held person", person("held@example.com", true, "OPEN"), rights.ErrHeld, rights.ErrHeld},
+		{"a full member with a public project", person("full@example.com", rights.MemberFull, "OPEN"), nil, nil},
+		{"a full member with no project", person("full@example.com", rights.MemberFull), nil, nil},
+		{"a full member with a project that turns private", person("full@example.com", rights.MemberFull, "OPEN", "SOON"), nil, people.ErrContact},
+		{"a full member with a private project", person("full@example.com", rights.MemberFull, "CLOSED"), nil, people.ErrContact},
+		{"a limited member with a public project", person("limited@example.com", rights.MemberLimited, "OPEN"), nil, people.ErrContact},
+		{"a limited member with no project", person("limited@example.com", rights.MemberLimited), nil, people.ErrContact},
+		{"an outsider whom a public project names", person("outsider@example.net", rights.MemberLimited, "OPEN"), nil, people.ErrContact},
+		{"a held person", person("held@example.com", rights.MemberFull, "OPEN"), rights.ErrHeld, rights.ErrHeld},
 		{"a job with a public project", rights.Subject{Service: "example-job", Scope: rights.ScopePublic, Granted: []string{"OPEN"}}, nil, nil},
 		{"a job with a private project", rights.Subject{Service: "example-job", Scope: rights.ScopePublic, Granted: []string{"CLOSED"}}, nil, people.ErrContact},
 		{"a service with no project", rights.Subject{Service: "example-platform", Scope: rights.ScopePerson}, nil, nil},

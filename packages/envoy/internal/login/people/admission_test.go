@@ -21,7 +21,7 @@ const (
 	holder    = "person:person@example.com"
 )
 
-var bothProjects = rights.Subject{Person: "person@example.com", Colleague: true, Scope: rights.ScopePerson, Granted: []string{"P", "Q"}}
+var bothProjects = rights.Subject{Person: "person@example.com", Member: rights.MemberFull, Scope: rights.ScopePerson, Granted: []string{"P", "Q"}}
 
 type signIns struct {
 	applying

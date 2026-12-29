@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Add one classifier for Dispatch's membership answers and the configured Workspace domains.
+  The login's rights comparison now uses the member kind alone, and compares older facts with
+  no kind as a full member's. This does not yet bind the signed-list follower to live admission.
+time: 2026-12-29T20:20:00Z
+custom:
+  Issue: INFRA-9351
