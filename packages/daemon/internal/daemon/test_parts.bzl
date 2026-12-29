@@ -244,7 +244,7 @@ def daemon_test_parts(daemon_test_env):
         } | caps.env,
         services = [
             "nats_jetstream",
-            "postgres",
+            "postgres_dispatch",
         ],
         tags = ["go-case-cap", "x86_64"],
         test = "step-models-chain-run.sh",
