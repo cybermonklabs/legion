@@ -325,23 +325,7 @@ const searchAsOfBoundedDocumentArm = `  select 'document' as kind, 'keyword', d.
     left join text_issues i on i.key = d.issue_key`
 
 func searchAsOfMatchedDocuments(cut string) string {
-	columns := `  select a.id, a.issue_key, a.project_key, a.slug, a.name, v.created_at, ` + searchKeywordRank("v.search") + ` as r`
-	return columns + `
-    from document_search v
-    join artifacts a on a.id = v.artifact_id
-    join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-     and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut + `
-  union all
-` + columns + `
-    from q cross join document_search d
-    join artifacts a on a.id = d.artifact_id
-    cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
-                         where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
-                         order by n.number desc limit 1) v
-    join projects p on p.key = a.project_key
-   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-     and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key")
+	return searchAsOfDocumentsThen(cut, `  select a.id, a.issue_key, a.project_key, a.slug, a.name, v.created_at, `+searchKeywordRank("v.search")+` as r`, "", "", "")
 }
 
 func searchAsOfDocumentLegs(cut string) string {
@@ -350,26 +334,29 @@ func searchAsOfDocumentLegs(cut string) string {
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, v.created_at),
          false, ` + searchKeywordRank("v.search")
+	return searchAsOfDocumentsThen(cut, columns, `
+    left join issues i on i.key = a.issue_key`, `
+    left join lateral (select x.* from issues x where x.key = a.issue_key and v.search @@ q.tsq offset 0) i on true`,
+		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince))
+}
+
+func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string) string {
 	return columns + `
     from document_search v
-    join artifacts a on a.id = v.artifact_id
-    left join issues i on i.key = a.issue_key
+    join artifacts a on a.id = v.artifact_id` + issue + `
     join projects p on p.key = a.project_key, q
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-     and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut +
-		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
+     and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut + filters + `
   union all
 ` + columns + `
     from q cross join document_search d
     join artifacts a on a.id = d.artifact_id
     cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
                          where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
-                         order by n.number desc limit 1) v
-    left join lateral (select x.* from issues x where x.key = a.issue_key and v.search @@ q.tsq offset 0) i on true
+                         order by n.number desc limit 1) v` + issueOfChanged + `
     join projects p on p.key = a.project_key
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-     and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
-		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
+     and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + filters
 }
 
 var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
