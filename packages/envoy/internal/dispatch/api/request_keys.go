@@ -1074,6 +1074,7 @@ func (a recoveryReplayAnswer) writeJSON(status int, body any) {
 	if refusal, ok := body.(errorBody); ok {
 		if name, _, _ := codePair(a.version, apicode.RecoveryUnreadable); refusal.Code == name {
 			a.Header().Del(contracts.IdempotencyReplayedHeader)
+			a.Header().Set("Connection", "close")
 		}
 	}
 	WriteJSON(a.ResponseWriter, status, body)
