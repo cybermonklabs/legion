@@ -85,6 +85,7 @@ go_test(
         "printed_test.go",
         "projected_test.go",
         "projects_test.go",
+        "proxiedlocalhost_test.go",
         "refusal_test.go",
         "registration_test.go",
         "renewal_test.go",
@@ -126,6 +127,7 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
         "@com_google_cloud_go_auth//credentials",
+        "@org_golang_x_net//http/httpproxy",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
