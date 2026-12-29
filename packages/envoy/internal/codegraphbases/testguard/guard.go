@@ -3,7 +3,7 @@ package testguard
 
 import (
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -89,7 +89,7 @@ func verifyMarker(ctx context.Context, client *storage.Client, bucket, role stri
 		return errors.New("role marker exceeds 1024 bytes")
 	}
 	var marker map[string]string
-	if err := json.Unmarshal(data, &marker); err != nil {
+	if err := jsonv2.Unmarshal(data, &marker); err != nil {
 		return err
 	}
 	if len(marker) != 1 || marker["role"] != role {

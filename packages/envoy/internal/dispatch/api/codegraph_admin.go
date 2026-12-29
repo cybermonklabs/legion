@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -239,7 +240,7 @@ func (s *server) addCodegraphEngine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var identity codegraphEngineIdentity
-	if err := json.Unmarshal(compact.Bytes(), &identity); err != nil || identity.CLI != strings.TrimPrefix(input.Release, "v") {
+	if err := jsonv2.Unmarshal(compact.Bytes(), &identity); err != nil || identity.CLI != strings.TrimPrefix(input.Release, "v") {
 		writeError(w, r, apicode.InvalidBody, "engine CLI version does not match the release tag")
 		return
 	}

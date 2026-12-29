@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -28,7 +29,8 @@ func (o commandOptions) publish(ctx context.Context, consumer codegraphbases.Con
 	}
 	var list struct {
 		codegraphbases.Sources
-		Test bool `json:"test"`
+		Test     bool   `json:"test"`
+		Revision *int64 `json:"revision"`
 	}
 	if err := readFixtureJSON(o.list, &list); err != nil {
 		return fmt.Errorf("read source list: %w", err)
@@ -36,6 +38,10 @@ func (o commandOptions) publish(ctx context.Context, consumer codegraphbases.Con
 	if !list.Test {
 		return errors.New(`source list requires "test": true`)
 	}
+	if list.Revision == nil {
+		return errors.New("source list requires revision")
+	}
+	list.Sources.Revision = *list.Revision
 	var failures []error
 	for _, region := range consumer.Buckets.Regions() {
 		bucket := consumer.Buckets[region]
@@ -44,7 +50,7 @@ func (o commandOptions) publish(ctx context.Context, consumer codegraphbases.Con
 			failures = append(failures, fmt.Errorf("%s: %w", bucket, err))
 			continue
 		}
-		_, _ = fmt.Fprintf(out, "%s revision=%d updated=%t\n", region, list.Revision, updated)
+		_, _ = fmt.Fprintf(out, "%s revision=%d updated=%t\n", region, list.Sources.Revision, updated)
 	}
 	return errors.Join(failures...)
 }
@@ -83,15 +89,7 @@ func readFixtureJSON(path string, out any) error {
 	if len(body) == 0 || body[0] != '{' {
 		return errors.New("expected one JSON object")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(out); err != nil {
-		return err
-	}
-	if decoder.InputOffset() != int64(len(body)) {
-		return errors.New("expected one JSON object")
-	}
-	return nil
+	return jsonv2.Unmarshal(body, out, jsonv2.RejectUnknownMembers(true))
 }
 
 func reportLag(ctx context.Context, c codegraphbases.Consumer, repo, engine string, interval time.Duration, out io.Writer) error {

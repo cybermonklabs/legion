@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"regexp"
 	"slices"
@@ -135,9 +136,10 @@ type ListRunResult struct {
 	Reason                   string                  `json:"reason"`
 }
 
+// UnmarshalJSON requires the list receipt's wire fields and rejects unknown members.
 func (r *ListRunResult) UnmarshalJSON(data []byte) error {
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	if err := jsonv2.Unmarshal(data, &fields); err != nil {
 		return err
 	}
 	for _, name := range []string{
@@ -148,10 +150,42 @@ func (r *ListRunResult) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("list pod receipt requires %q", name)
 		}
 	}
+	if bytes.Equal(fields["outcome"], []byte("null")) {
+		return fmt.Errorf("list pod receipt outcome must be a string")
+	}
+
 	type wire ListRunResult
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	return decoder.Decode((*wire)(r))
+	var decoded struct {
+		wire
+		Buckets map[string]struct {
+			Result *string `json:"result"`
+		} `json:"buckets"`
+		Phases []struct {
+			Step  *string    `json:"step"`
+			Start *time.Time `json:"start"`
+			End   *time.Time `json:"end"`
+		} `json:"phases"`
+	}
+	if err := jsonv2.Unmarshal(data, &decoded, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return err
+	}
+	result := ListRunResult(decoded.wire)
+	result.Buckets = make(map[string]BucketResult, len(decoded.Buckets))
+	for region, bucket := range decoded.Buckets {
+		if bucket.Result == nil {
+			return fmt.Errorf("list pod receipt bucket %q requires result", region)
+		}
+		result.Buckets[region] = BucketResult{Result: *bucket.Result}
+	}
+	result.Phases = make([]RunPhase, 0, len(decoded.Phases))
+	for i, phase := range decoded.Phases {
+		if phase.Step == nil || phase.Start == nil || phase.End == nil {
+			return fmt.Errorf("list pod receipt phase %d requires step, start and end", i)
+		}
+		result.Phases = append(result.Phases, RunPhase{Step: *phase.Step, Start: *phase.Start, End: *phase.End})
+	}
+	*r = result
+	return nil
 }
 
 // RunParent identifies the generation and bucket used to update a base.

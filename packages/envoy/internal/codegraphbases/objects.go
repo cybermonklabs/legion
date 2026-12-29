@@ -2,7 +2,7 @@ package codegraphbases
 
 import (
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +31,17 @@ func (s Store) bucketObject(bucket, name string) (*storage.ObjectHandle, error) 
 	return s.Client.Bucket(bucket).Object(name), nil
 }
 
+type indexedEntry struct {
+	Entry
+	Generation *string `json:"generation"`
+	Withdrawn  *bool   `json:"withdrawn"`
+}
+
+type storedIndex struct {
+	Index
+	Entries []indexedEntry `json:"entries"`
+}
+
 // ReadIndex returns the chain index and the Cloud Storage generation of the payload it read.
 func (s Store) ReadIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, indexReadTimeout)
@@ -39,12 +50,30 @@ func (s Store) ReadIndex(ctx context.Context, bucket, repo string, repositoryID 
 	if err != nil {
 		return Index{}, 0, err
 	}
-	index, generation, err := readStoreJSON[Index](ctx, s, bucket, name)
+	stored, generation, err := readStoreJSON[storedIndex](ctx, s, bucket, name)
 	if err != nil {
 		return Index{}, 0, err
 	}
+	index := stored.Index
+	if stored.Entries == nil || index.Withdrawn == nil || index.Retired == nil || index.Engine.Settings == nil {
+		return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w: index requires entries, withdrawn, retired and engine settings", bucket, name, ErrObjectIntegrity)
+	}
 	if index.Engine.Hash != engineHash {
 		return Index{}, 0, fmt.Errorf("read gs://%s/%s: index engine hash is %q, expected %q", bucket, name, index.Engine.Hash, engineHash)
+	}
+	index.Entries = make([]Entry, 0, len(stored.Entries))
+	for _, entry := range stored.Entries {
+		if entry.Generation == nil || entry.Withdrawn == nil || entry.RunSequence <= 0 {
+			return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w: entry requires generation, withdrawn and a positive runSequence", bucket, name, ErrObjectIntegrity)
+		}
+		entry.Entry.Generation = *entry.Generation
+		entry.Entry.Withdrawn = *entry.Withdrawn
+		index.Entries = append(index.Entries, entry.Entry)
+	}
+	for _, retired := range index.Retired {
+		if !ValidGeneration(retired.Generation) || retired.RunSequence <= 0 || retired.LeftAt.IsZero() {
+			return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w: incomplete retirement %q", bucket, name, ErrObjectIntegrity, retired.Generation)
+		}
 	}
 	if err := validateIndexEntries(index, repositoryID); err != nil {
 		return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
@@ -56,11 +85,20 @@ func (s Store) ReadIndex(ctx context.Context, bucket, repo string, repositoryID 
 func (s Store) ReadSources(ctx context.Context, bucket string) (Sources, int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, indexReadTimeout)
 	defer cancel()
-	list, generation, err := readStoreJSON[Sources](ctx, s, bucket, SourcesObjectName)
-	if err == nil {
-		err = validateSources(list)
+	type sourceList struct {
+		Sources
+		Revision *int64 `json:"revision"`
 	}
-	return list, generation, err
+	stored, generation, err := readStoreJSON[sourceList](ctx, s, bucket, SourcesObjectName)
+	if err != nil {
+		return Sources{}, 0, err
+	}
+	if stored.Revision == nil {
+		return Sources{}, 0, fmt.Errorf("read gs://%s/%s: source list requires revision", bucket, SourcesObjectName)
+	}
+	list := stored.Sources
+	list.Revision = *stored.Revision
+	return list, generation, validateSources(list)
 }
 
 // ReadRunResult reads the terminal receipt of the exact pod named by Kubernetes.
@@ -205,7 +243,7 @@ func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name stri
 	if len(body) > maxObjectJSON {
 		return result, 0, fmt.Errorf("read gs://%s/%s: exceeds %d JSON bytes", bucket, name, maxObjectJSON)
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
+	if err := jsonv2.Unmarshal(body, &result); err != nil {
 		return result, 0, fmt.Errorf("decode gs://%s/%s: %w", bucket, name, err)
 	}
 	return result, r.Attrs.Generation, nil
@@ -215,6 +253,9 @@ func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name stri
 func (s Store) CheckEntry(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, entry Entry) error {
 	if entry.RepositoryID != repositoryID {
 		return fmt.Errorf("%w: base belongs to repository ID %d, expected %d", ErrObjectIntegrity, entry.RepositoryID, repositoryID)
+	}
+	if !ValidGeneration(entry.Generation) {
+		return fmt.Errorf("%w: invalid generation %q", ErrObjectIntegrity, entry.Generation)
 	}
 	prefix, err := GenerationPrefix(repo, repositoryID, engineHash, entry.Generation)
 	if err != nil {
