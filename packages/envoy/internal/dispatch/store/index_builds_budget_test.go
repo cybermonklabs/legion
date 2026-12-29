@@ -584,7 +584,8 @@ func TestASmallBuildWithALeftoverIsOwedAtOnceUnderTheBudget(t *testing.T) {
 // since the build waited first, ends it with 40P01. Migrate returns nil within 10 s, half the
 // budget, with u_k's version and the later 0003 recorded, u_k owed, and one budget line naming
 // u_k, and S builds u_s. The control is a runner that records a deadlock as owed only where it is
-// the job's (*pgmigrate.GiveWayDeadlockError), whose Migrate returns the 40P01.
+// the job's (*pgmigrate.GiveWayDeadlockError): its run tries the build again, as it tries every
+// attempt that lost a deadlock, and u_k is built rather than owed.
 //
 //nolint:paralleltest // logtest.SetDefault swaps the process logger, and which backend Postgres ends depends on whose deadlock check finds the cycle first, which other tests' load on the server can change.
 func TestASmallBuildThatDeadlocksWithASessionOtherThanTheJobsIsOwed(t *testing.T) {

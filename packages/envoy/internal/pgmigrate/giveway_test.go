@@ -666,34 +666,37 @@ func slowDeadlockCheck(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 	}
 }
 
-func requireRetriedAfterDeadlock(t *testing.T, err error, attempts []error, pid uint32, retried bool) *GiveWayDeadlockError {
+// requireRetriedAfterDeadlock checks a run whose first attempt lost a deadlock: RetryLockTimeouts
+// tries every such attempt again, and the first attempt's error is a *GiveWayDeadlockError naming
+// pid only where gaveWay holds.
+func requireRetriedAfterDeadlock(t *testing.T, err error, attempts []error, pid uint32, gaveWay bool) *GiveWayDeadlockError {
 	t.Helper()
 	var pgErr *pgconn.PgError
 	if len(attempts) == 0 || !errors.As(attempts[0], &pgErr) || pgErr.Code != "40P01" {
 		t.Fatalf("the run's attempts = %v, want the first to fail with SQLSTATE 40P01: the runner's own deadlock check did not end it", attempts)
 	}
 	t.Logf("Postgres's detail of the first attempt's 40P01: %q", pgErr.Detail)
-	var gaveWay *GiveWayDeadlockError
-	if !retried {
-		if !errors.As(err, &pgErr) || pgErr.Code != "40P01" || errors.As(err, &gaveWay) || len(attempts) != 1 {
-			t.Fatalf("RetryLockTimeouts = %v after %d attempts, want the first attempt's 40P01 after one: session %d is not a session of GiveWayTo", err, len(attempts), pid)
+	if err != nil || len(attempts) != 2 {
+		t.Fatalf("RetryLockTimeouts = %v after %d attempts, want nil after two: it tries an attempt that lost a deadlock again", err, len(attempts))
+	}
+	var named *GiveWayDeadlockError
+	if !gaveWay {
+		if errors.As(attempts[0], &named) {
+			t.Fatalf("the run's first attempt = %v, want the plain 40P01: session %d is not a session of GiveWayTo", attempts[0], pid)
 		}
 		return nil
 	}
-	if err != nil {
-		t.Fatalf("RetryLockTimeouts = %v after %d attempts, want nil: it tries the attempt again after the deadlock with a session of GiveWayTo", err, len(attempts))
+	if !errors.As(attempts[0], &named) || !slices.Equal(named.PIDs, []uint32{pid}) {
+		t.Fatalf("the run's first attempt = %v, want a *GiveWayDeadlockError naming session %d", attempts[0], pid)
 	}
-	if !errors.As(attempts[0], &gaveWay) || !slices.Equal(gaveWay.PIDs, []uint32{pid}) || len(attempts) != 2 {
-		t.Fatalf("the run's attempts = %v, want two, the first a *GiveWayDeadlockError naming session %d", attempts, pid)
-	}
-	return gaveWay
+	return named
 }
 
 //nolint:paralleltest // which backend Postgres picks as the deadlock's victim depends on whose deadlock_timeout check runs first, and other tests' load on the server would change that order
 func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 	for _, row := range []struct {
 		application string
-		retried     bool
+		gaveWay     bool
 	}{
 		{giveWayApplication, true},
 		{"other", false},
@@ -763,9 +766,7 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			if got := indexState(t, ctx, admin, "t_s"); !got.Valid {
 				t.Fatalf("t_s = %+v, want it valid", got)
 			}
-			if requireRetriedAfterDeadlock(t, err, attempts, sPID, row.retried) == nil {
-				return
-			}
+			requireRetriedAfterDeadlock(t, err, attempts, sPID, row.gaveWay)
 			if got := indexState(t, ctx, admin, "t_other"); got != (relation{}) {
 				t.Fatalf("t_other = %+v, want it dropped", got)
 			}
@@ -781,7 +782,7 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 // deadlock check comes first, and its lock watch dials 3 s late, after that check, so it cancels
 // nothing. The deadlock aborts the attempt's transaction, and the runner reads the deadlock on a
 // connection it dials (dialedGiveWayDeadlock). The control is J under another application_name: the
-// run fails after one attempt.
+// run tries the attempt again too, after a plain 40P01 that names no session of GiveWayTo.
 //
 //nolint:paralleltest // which backend Postgres picks as the deadlock's victim depends on whose deadlock_timeout check runs first, and other tests' load on the server would change that order
 func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) {
@@ -797,7 +798,7 @@ func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) 
 	} {
 		for _, row := range []struct {
 			application string
-			retried     bool
+			gaveWay     bool
 		}{
 			{giveWayApplication, true},
 			{"other", false},
@@ -867,7 +868,7 @@ func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) 
 					t.Fatal(err)
 				}
 				err = testwait.Receive(t, "the run to return", done)
-				if gaveWay := requireRetriedAfterDeadlock(t, err, attempts, jPID, row.retried); gaveWay != nil && gaveWay.Timeout != at.bound(locking) {
+				if gaveWay := requireRetriedAfterDeadlock(t, err, attempts, jPID, row.gaveWay); gaveWay != nil && gaveWay.Timeout != at.bound(locking) {
 					t.Fatalf("the first attempt's *GiveWayDeadlockError has the bound %v, want the %s's, %v", gaveWay.Timeout, at.name, at.bound(locking))
 				}
 			})

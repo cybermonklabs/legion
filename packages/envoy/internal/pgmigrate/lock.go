@@ -123,9 +123,10 @@ const queryCanceled = "57014"
 // the reading and the wait keeps its own bound. A migration attempt's deadlock, transactional or
 // not and its first lock's included, while a session of GiveWayTo stands in the current database,
 // holding GiveWayKey or not, or with one that has ended, comes back as a *GiveWayDeadlockError,
-// which RetryLockTimeouts tries again. Only the session that runs a runner's background builds and
-// drops may hold GiveWayKey under that application_name: the watch cancels whatever such a session
-// runs.
+// which names those sessions; RetryLockTimeouts tries every attempt that lost a deadlock again, by
+// one rule (lostDeadlock), whether or not its error names one. Only the session that runs a
+// runner's background builds and drops may hold GiveWayKey under that application_name: the watch
+// cancels whatever such a session runs.
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
