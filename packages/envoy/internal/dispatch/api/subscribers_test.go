@@ -781,7 +781,12 @@ func (rig unsubscribeRig) press(t *testing.T, place unsubscribePlace, session st
 
 func (rig unsubscribeRig) rows(t *testing.T, place unsubscribePlace) []subscriber {
 	t.Helper()
-	response := dispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, "alice")
+	return rig.rowsAs(t, place, "alice")
+}
+
+func (rig unsubscribeRig) rowsAs(t *testing.T, place unsubscribePlace, reader string) []subscriber {
+	t.Helper()
+	response := dispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, reader)
 	if response.Code != http.StatusOK {
 		t.Fatalf("list the subscribers of the %s: status=%d body=%s", place.name, response.Code, response.Body.String())
 	}
@@ -906,6 +911,77 @@ func TestAnUnsubscribeStoresOneRequestAndTheListKeepsTheSessionMarked(t *testing
 				if live.ID == request.ID {
 					break
 				}
+			}
+		})
+	}
+}
+
+func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	rig.register("ses_following", "Private work", 1000)
+	rig.register("ses_leaving", "Private notes", 950)
+	rig.register("ses_registered", "Private plan", 900)
+	rig.register("ses_seen", "Public plan", 700)
+	rig.listener.stoppedSessions = map[string]listenerwire.StoppedSessionInfo{
+		"ses_stopped": {SessionID: "ses_stopped", State: envoy.StateStopped, Title: "Private report", LastSeen: 800},
+	}
+	if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "HIDDEN", "name": "Hidden"}, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("create the private project: status=%d body=%s", created.Code, created.Body.String())
+	}
+	seedExec(t, rig.database, "the sessions act", `
+		insert into session_projects (session_id, project_key)
+		values ('ses_following', 'HIDDEN'), ('ses_leaving', 'HIDDEN'), ('ses_registered', 'HIDDEN'), ('ses_stopped', 'HIDDEN'),
+			('ses_seen', 'TEST')
+	`)
+	seedExec(t, rig.database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	seedExec(t, rig.database, "make HIDDEN private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDDEN'`)
+
+	first := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
+	newest := first.Add(time.Hour)
+	user := model.Actor{Kind: "user", ID: "alice"}
+	var topics []string
+	for _, place := range rig.places[:2] {
+		topics = append(topics, place.topic)
+		for _, session := range []string{"ses_leaving", "ses_registered", "ses_stopped", "ses_seen"} {
+			for at, topic := range map[time.Time]string{first: place.topic, newest: place.second} {
+				seedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
+					"session_id": session, "by": user, "topics": []string{topic},
+				}, at)
+			}
+		}
+	}
+	rig.follow("ses_following", topics...)
+	rig.follow("ses_leaving", topics...)
+	for _, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			row := func(session string, lastSeen int64) subscriber {
+				return subscriber{
+					SessionID: session, Topics: []string{place.topic, place.second}, LastSeen: lastSeen,
+					Removable: true, UnsubscribeRequested: true,
+				}
+			}
+			listed := func(session string, lastSeen int64, requested bool) subscriber {
+				return subscriber{
+					SessionID: session, Topics: []string{place.topic}, LastSeen: lastSeen, Removable: true, UnsubscribeRequested: requested,
+				}
+			}
+			following, leaving := listed("ses_following", 1000, false), listed("ses_leaving", 950, true)
+			following.Title, following.State, following.Live = "Private work", envoy.StateLive, true
+			leaving.Title, leaving.State, leaving.Live = "Private notes", envoy.StateLive, true
+			registered, stopped, seen := row("ses_registered", 900), row("ses_stopped", 800), row("ses_seen", 700)
+			registered.Title, registered.State, registered.Live = "Private plan", envoy.StateLive, true
+			stopped.Title, stopped.State = "Private report", envoy.StateStopped
+			seen.Title, seen.State, seen.Live = "Public plan", envoy.StateLive, true
+			if rows, want := rig.rowsAs(t, place, "alice"), []subscriber{following, leaving, registered, stopped, seen}; !reflect.DeepEqual(rows, want) {
+				t.Errorf("a member of the private project reads %+v, want %+v", rows, want)
+			}
+			asked := newest.UnixMilli()
+			hidden := []subscriber{
+				listed("ses_leaving", asked, true), row("ses_registered", asked), row("ses_stopped", asked), seen, listed("ses_following", 0, false),
+			}
+			if rows := rig.rowsAs(t, place, "bob"); !reflect.DeepEqual(rows, hidden) {
+				t.Errorf("a reader outside the private project reads %+v, want %+v", rows, hidden)
 			}
 		})
 	}
