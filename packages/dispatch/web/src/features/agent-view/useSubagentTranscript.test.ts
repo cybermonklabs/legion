@@ -43,6 +43,13 @@ function turns(from: number, to: number): AgentStreamFrame[] {
   return Array.from({ length: to - from }, (_, index) => turn(from + index));
 }
 
+function withUnknownPart(index: number): AgentStreamFrame {
+  const frame = turn(index);
+  if (frame.kind !== "message") throw new Error("the turn is not a message");
+  const parts: unknown[] = [...frame.message.parts, { type: "image", url: "x" }];
+  return { ...frame, message: { ...frame.message, parts } } as AgentStreamFrame;
+}
+
 function page(frames: AgentStreamFrame[], earlier?: string): PageAnswer {
   return {
     frames,
@@ -169,4 +176,19 @@ test("a newest page that holds every row of the one before keeps the earlier tur
   await waitFor(() => expect(shown(result)).toEqual(["m40", "m41", "m42", "m43", "m44"]));
   expect(result.current.replaced).toBe(1);
   expect(result.current.earlierTurns?.kind).toBe("page");
+});
+
+test("a turn with one part this build cannot draw stays on an earlier page and once the newest page has moved past it", async () => {
+  let newest = page([withUnknownPart(5), turn(6)], EARLIER);
+  answer((before) => (before === CURSOR ? newest : page([turn(3), withUnknownPart(4)])));
+  const view = watch();
+  await waitFor(() => expect(view.result.current.read).toBe("read"));
+  await act(async () => {
+    const earlier = view.result.current.earlierTurns;
+    if (earlier?.kind === "page") await earlier.load(() => {});
+  });
+  expect(shown(view.result)).toEqual(["m3", "m4", "m5", "m6"]);
+  newest = page([turn(6), turn(7)], EARLIER);
+  view.rerender({ entry: "1", front: true });
+  await waitFor(() => expect(shown(view.result)).toEqual(["m3", "m4", "m5", "m6", "m7"]));
 });
