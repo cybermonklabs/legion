@@ -150,6 +150,18 @@ def compileFlags (m : Lake.Module) (isModule : Bool) (srcArg : String) : Array S
   let args := if Lean.Internal.hasLLVMBackend () then args ++ #["-b", "bc"] else args
   args ++ #["--setup", "setup.json", "--json"]
 
+/-- What `load` says of the toolchain. All of it comes from the toolchain's manifest. -/
+structure ToolchainFacts where
+  compilerDigest : Lake.Sha256
+  coreContribDigest : Lake.Sha256
+  /-- The digest of the whole manifest. -/
+  digest : String
+  /-- See `toolchainOf`. -/
+  files : Option String
+  /-- See `toolchainFile`. -/
+  graph : FilePath
+  graphSha : String
+
 /-- What a module's compile identity holds that only its library and the toolchain decide. -/
 structure Facts where
   compilerDigest : Lake.Sha256
@@ -230,9 +242,10 @@ def toolchainLines (root : FilePath) (man : Toolchain.Manifest) : IO (String × 
 /-- The file of the toolchain's modules below `cache`, for the toolchain whose compiler and core records have these
 digests, made if it is not there or does not hold what its first line says: never an empty one. Its first line names
 the format and the SHA-256 of the lines after it. -/
-def toolchainFile (cache root : FilePath) (man : Toolchain.Manifest) (facts : Facts) : IO (FilePath × String) := do
+def toolchainFile (cache root : FilePath) (man : Toolchain.Manifest) (compilerDigest coreContribDigest : Lake.Sha256) :
+    IO (FilePath × String) := do
   let dir := cache / "lakeside"
-  let file := dir / s!"toolchain-{facts.compilerDigest.hex}-{facts.coreContribDigest.hex}.txt"
+  let file := dir / s!"toolchain-{compilerDigest.hex}-{coreContribDigest.hex}.txt"
   if let .ok text ← (IO.FS.readFile file).toBaseIO then
     match text.splitOn "\n" with
     | first :: rest =>
@@ -312,6 +325,16 @@ def toolchainOf (root dir : FilePath) : IO (Toolchain.Manifest × Option String)
   | .ok man => return (man, none)
   | .error why => throw <| IO.userError s!"the toolchain at {root} has no manifest that can be read: {why}"
 
+/-- What `load` says of the toolchain at `root`. It hangs on nothing of the project. -/
+def toolchainFacts (cache root : FilePath) : IO ToolchainFacts := do
+  let (man, files) ← toolchainOf root (cache / "toolchain-verified")
+  let some compilerDigest := Sha256.ofHex? man.digest
+    | throw <| IO.userError "the compiler's digest is no SHA-256"
+  let coreContribDigest := Lake.Usage.coreContribDigest man.paths man.exact?
+  let (graph, graphSha) ← toolchainFile cache root man compilerDigest coreContribDigest
+  let digest := (({} : Enc).varray man.paths fun e file => e.str file |>.str ((man.exact? file).getD "")).finish
+  return {compilerDigest, coreContribDigest, digest := digest.hex, files, graph, graphSha}
+
 /-- The reply to `load`. -/
 def load (cache : FilePath) : IO Json := do
   let dir ← IO.currentDir
@@ -321,6 +344,8 @@ def load (cache : FilePath) : IO Json := do
   let lakeEnv ← match ← (Env.compute lake lean elan?).toBaseIO with
     | .ok e => pure e
     | .error e => throw <| IO.userError s!"Lake's environment: {e}"
+  -- The toolchain's thousands of files are looked at while Lake loads the project.
+  let toolchain ← IO.asTask (prio := .dedicated) (toolchainFacts cache lean.sysroot)
   let (ws?, log) ← (loadWorkspace {lakeEnv, wsDir := dir}).captureLog
   let some ws := ws?
     | throw <| IO.userError s!"Lake cannot load the project: {"; ".intercalate (log.entries.map (·.message)).toList}"
@@ -331,17 +356,13 @@ def load (cache : FilePath) : IO Json := do
   let stamps := ws.root.buildDir / "leanplug" / "runtime.stamps"
   IO.FS.createDirAll (ws.root.buildDir / "leanplug")
   let runtime ← BaseIO.asTask (prio := .dedicated) (measureRuntime lean.lean env stamps)
-  let (man, files) ← toolchainOf lean.sysroot (cache / "toolchain-verified")
-  let some compilerDigest := Sha256.ofHex? man.digest
-    | throw <| IO.userError "the compiler's digest is no SHA-256"
-  let runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?
-  let facts : Facts := {
-    compilerDigest, coreContribDigest := Lake.Usage.coreContribDigest man.paths man.exact?, runtimeDigest
-    githash := lean.githash, sysroot := lean.sysroot, env, leanPath := ws.leanPath }
-  let (graph, graphSha) ← toolchainFile cache lean.sysroot man facts
-  let toolchain := (({} : Enc).varray man.paths fun e file => e.str file |>.str ((man.exact? file).getD "")).finish
   let (named, others) ← defaults ws
   let modules ← modulesOf ws named
+  let toolchain ← IO.ofExcept (← IO.wait toolchain)
+  let runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?
+  let facts : Facts := {
+    compilerDigest := toolchain.compilerDigest, coreContribDigest := toolchain.coreContribDigest, runtimeDigest
+    githash := lean.githash, sysroot := lean.sysroot, env, leanPath := ws.leanPath }
   -- each library once, with what its modules share, from its first module
   let mut libs : Array Json := #[]
   let mut libIndex : Std.HashMap (String × Name) Nat := {}
@@ -402,11 +423,12 @@ def load (cache : FilePath) : IO Json := do
     ("root", toJson root.toString), ("lean", toJson lean.lean.toString), ("sysroot", toJson lean.sysroot.toString),
     ("githash", toJson lean.githash), ("lean_path", toJson ws.leanPath.toString),
     ("env", Json.arr (env.map fun (k, v) => Json.arr #[toJson k, toJson v])),
-    ("compiler_digest", toJson compilerDigest.hex), ("core_contrib_digest", toJson facts.coreContribDigest.hex),
+    ("compiler_digest", toJson toolchain.compilerDigest.hex), ("core_contrib_digest", toJson toolchain.coreContribDigest.hex),
     ("runtime_digest", toJson (runtimeDigest.map (·.hex))),
     ("runtime_stamps", toJson (if ← stamps.pathExists then some stamps.toString else none)),
-    ("toolchain_digest", toJson toolchain.hex), ("toolchain_files", toJson files), ("toolchain_graph", toJson graph.toString),
-    ("toolchain_graph_sha256", toJson graphSha), ("places", Json.arr places),
+    ("toolchain_digest", toJson toolchain.digest), ("toolchain_files", toJson toolchain.files),
+    ("toolchain_graph", toJson toolchain.graph.toString), ("toolchain_graph_sha256", toJson toolchain.graphSha),
+    ("places", Json.arr places),
     ("targets", toJson (named.map (·.name.toString))), ("others", toJson others), ("programs", Json.arr programs),
     ("claims", Json.arr claims), ("libs", Json.arr libs), ("modules", Json.arr mods), ("native", ← toolsOf lean)]
 
