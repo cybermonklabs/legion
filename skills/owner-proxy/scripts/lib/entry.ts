@@ -119,7 +119,9 @@ export function parseEntry(value: unknown): ProxyEntry {
         !Array.isArray(retained) ||
         !retained.every((key) => typeof key === "string" && PROJECT_KEY.test(key)))
     ) {
-      throw new Error("entry.retained_projects needs a list of Dispatch project keys at owner scope");
+      throw new Error(
+        "entry.retained_projects needs a list of Dispatch project keys at owner scope"
+      );
     }
   }
   if (itemType || raw.item !== undefined) {

@@ -137,7 +137,9 @@ test("manual cover cutoffs require valid provenance and a single scope", () => {
   expect(() => parseEntry({ ...cutoff, actor: "proxy-writer" })).toThrow(/actor/);
   expect(() => parseEntry({ ...cutoff, at: "2026-12-11T00:01:00+00:00" })).toThrow(/UTC/);
   expect(() => parseEntry({ ...cutoff, project: "REC-1" })).toThrow(/project/);
-  expect(() => parseEntry({ ...cutoff, retained_projects: ["REC-1"] })).toThrow(/retained_projects/);
+  expect(() => parseEntry({ ...cutoff, retained_projects: ["REC-1"] })).toThrow(
+    /retained_projects/
+  );
   expect(() => parseEntry({ ...cutoff, project: "REC", retained_projects: ["OTHER"] })).toThrow(
     /retained_projects/
   );
