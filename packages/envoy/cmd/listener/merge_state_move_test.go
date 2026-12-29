@@ -78,7 +78,7 @@ func TestMergeStateMoveRetainsSentAndQueuedIdentity(t *testing.T) {
 			subscribers := &mergeStateSubscribers{renames: renames}
 			subscribers.set(registry)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subscribers, Publisher: client, Now: func() time.Time { return now }}
-			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: &renameMergeGitHub{t: t}, Now: listener.Now,
+			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: &renameMergeGitHub{t: t}, Installation: oneInstallation, Now: listener.Now,
 				NewResolver: func() mergestate.RepositoryResolver {
 					return func(context.Context, mergestate.PullRequest) ([]mergestate.PullRequest, error) {
 						return []mergestate.PullRequest{current}, nil
@@ -87,7 +87,7 @@ func TestMergeStateMoveRetainsSentAndQueuedIdentity(t *testing.T) {
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
-			reader.Pass(t.Context())
+			reader.ResolveTopics(t.Context())
 			reader.Pass(t.Context())
 			now = now.Add(mergestate.ConfirmWait)
 			reader.Pass(t.Context())

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
@@ -503,7 +504,7 @@ func TestTaskFormReadings(t *testing.T) {
 				} {
 					t.Run(spelling.name, func(t *testing.T) {
 						t.Run("Parse", func(t *testing.T) {
-							doc, err := Parse(LineFeeds(spelling.markdown))
+							doc, err := Parse(lineending.ToLF(spelling.markdown))
 							if refused {
 								if !errors.Is(err, ErrBlockHTML) {
 									t.Fatalf("Parse = %v, want ErrBlockHTML", err)

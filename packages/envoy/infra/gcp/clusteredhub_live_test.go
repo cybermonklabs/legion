@@ -140,6 +140,7 @@ func liveHubArgs(keys liveHubKeys) *gcp.ClusteredNatsHubArgs {
 	args.DiskSizeGb = pulumi.IntRef(12)
 	args.MaxFileStoreGb = pulumi.IntRef(8)
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
+	args.NatsComputeClassName = pulumi.StringRef("example-class")
 	args.Users = []gcp.NATSUserArgs{
 		{Name: "live-operator", NKey: keys.operatorKey, Permissions: &gcp.PermissionsArgs{
 			Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
@@ -369,6 +370,11 @@ func TestClusteredNatsHubChart(t *testing.T) {
 		"envoy-infra.sjawhar.dev/deny-render":    denyRender,
 	}, annotations, "the values nats-server cannot reload, and the render's denies, roll the pods")
 	require.Equal(t, s.PriorityClassName, dig(t, pod, "spec", "priorityClassName"))
+	require.Equal(t, map[string]any{"cloud.google.com/compute-class": "example-class"}, dig(t, pod, "spec", "nodeSelector"))
+	require.Equal(t, map[string]any{
+		"httpGet":             map[string]any{"path": "/healthz", "port": "monitor"},
+		"initialDelaySeconds": 10, "timeoutSeconds": 5, "periodSeconds": 10, "successThreshold": 1, "failureThreshold": 540,
+	}, r.container(t, "nats")["startupProbe"])
 
 	require.Equal(t, s.AuthConf, r.authConf, "the ConfigMap's auth.conf is the hub's rendering")
 	require.Regexp(t, `(?m)^\s*include auth\.conf;$`, r.natsConf)
@@ -666,8 +672,16 @@ var monitorClient = &http.Client{
 	Timeout:   2 * time.Second,
 }
 
-func getJSON(url string, into any) error {
-	resp, err := monitorClient.Get(url)
+func getJSON(url string, into any) error { return getJSONFrom(monitorClient, url, into) }
+
+func requireJSON(t *testing.T, url string, into any) {
+	t.Helper()
+	client := &http.Client{Transport: monitorClient.Transport, Timeout: testwait.UntilGiveUp(t)}
+	require.NoError(t, getJSONFrom(client, url, into))
+}
+
+func getJSONFrom(client *http.Client, url string, into any) error {
+	resp, err := client.Get(url)
 	if err != nil {
 		return err
 	}
@@ -1005,7 +1019,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		clusterName[1], formed.Round(time.Millisecond), metaLeader)
 
 	for _, s := range servers {
-		conn, err := testnats.ConnectSeed(t, s.url(), r.keys.hostSeed)
+		conn, err := testnats.AwaitConnectSeed(t, s.url(), r.keys.hostSeed)
 		require.NoError(t, err)
 		require.Equal(t, r.keys.hostKey, s.authorizedUser(t, conn))
 		conn.Close()
@@ -1021,7 +1035,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	relay := bus.DeliverSubject("live")
 	for _, s := range servers {
 		errs := make(chan error, 16)
-		conn, err := testnats.ConnectSeed(t, s.url(), "", natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
+		conn, err := testnats.AwaitConnectSeed(t, s.url(), "", natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
 		require.NoError(t, err)
 		require.Equal(t, r.keys.sessionKey, s.authorizedUser(t, conn), "a client with no credential is the session user")
 		_, err = conn.SubscribeSync(relay)
@@ -1501,11 +1515,11 @@ func TestClusteredNatsHubReload(t *testing.T) {
 		require.Equal(t, before[i], s.count(reloaded), "%s applied nothing", s.name)
 		t.Logf("(e) %s refused the reload; its log: %s", s.name, strings.TrimSpace(line))
 
-		conn, err := testnats.ConnectSeed(t, s.url(), "")
+		conn, err := testnats.AwaitConnectSeed(t, s.url(), "")
 		require.NoError(t, err)
 		require.Equal(t, r.keys.sessionKey, s.authorizedUser(t, conn), "the previous session user stays in force")
 		conn.Close()
-		conn, err = testnats.ConnectSeed(t, s.url(), r.keys.hostSeed)
+		conn, err = testnats.AwaitConnectSeed(t, s.url(), r.keys.hostSeed)
 		require.NoError(t, err)
 		conn.Close()
 		t.Logf("(e) %s still makes a client with no credential the previous session user %s and admits live-host", s.name, r.keys.sessionKey)
@@ -1553,7 +1567,7 @@ func TestClusteredNatsHubReload(t *testing.T) {
 		}
 		return nil
 	})
-	conn, err := testnats.ConnectSeed(t, restarted.url(), addedSeed)
+	conn, err := testnats.AwaitConnectSeed(t, restarted.url(), addedSeed)
 	if err == nil {
 		conn.Close()
 	}

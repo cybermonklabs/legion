@@ -229,7 +229,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			wantKeys: map[string]string{
 				"notifications.agent.session-claimant": "dispatch-100",
 				"notifications.agent.session-writer": contracts.AgentSendDedupeKey("session-writer",
-					model.CommentMentionIdempotencyKey("00000000-0000-0000-0000-000000000016", "session:session-writer", "steer")),
+					model.CommentMentionIdempotencyKey("00000000-0000-0000-0000-000000000016", "session:session-writer", "steer", 1)),
 			},
 		},
 		{
@@ -317,12 +317,15 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			database := storetest.Open(t)
 			seedIssue(t, database, "T-1", nil)
 			event, slug := tc.arrange(t, database)
+			event.ID = 100
 			for sessionID, outcome := range tc.deliveries {
 				seedMentionDelivery(t, database, payloadString(event.Payload, "id"), sessionID, outcome)
 			}
-			event.ID = 100
 			event.CreatedAt = fixtureTime
 			event.Notify = events.NewBroker().Notify(event)
+			if event.Type == "comment.created" && len(tc.deliveries) > 0 {
+				seedIntents(t, database, event, payloadString(event.Payload, "id"))
+			}
 			publisher := &recordingPublisher{}
 			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher}, event, slug, routing{claimant: tc.claimant}, map[string]struct{}{}); err != nil {
 				t.Fatalf("publish %s: %v", event.Type, err)

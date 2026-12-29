@@ -34,6 +34,7 @@ type apiClient struct {
 	clock                                        clock.Clock
 	github, githubToken, dispatch, dispatchToken string
 	budget                                       *goalBudget
+	verdictBudget                                *verdictReadBudget
 	tokenCommand                                 string
 	tokenRenewAt                                 time.Time
 }

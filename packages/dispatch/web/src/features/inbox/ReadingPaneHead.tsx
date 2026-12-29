@@ -38,6 +38,7 @@ import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
 import { isSnoozed } from "./snooze";
 import { useControlName } from "./useControlName";
+import { useWithinIssue } from "./within-issue";
 
 function ApprovalLines({
   gate,
@@ -277,6 +278,7 @@ export function ThreadPaneHead({
   thread: MyReplyRow;
 }): ReactNode {
   const reference = threadReferenceRoute(thread);
+  const within = useWithinIssue(thread.issue?.key);
   const page =
     questionDocument === undefined
       ? atBlock(thread.ref, sectionBlockId)
@@ -287,11 +289,13 @@ export function ThreadPaneHead({
   return (
     <PaneHead key={thread.thread_id}>
       {}
-      <ThreadOwnerLine
-        className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
-        elementTiming="inbox-content"
-        thread={thread}
-      />
+      {within ? null : (
+        <ThreadOwnerLine
+          className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
+          elementTiming="inbox-content"
+          thread={thread}
+        />
+      )}
       <WorkspaceLink
         className={`text-sm ${linkText} ${linkHoverText}`}
         data-inbox-owner=""

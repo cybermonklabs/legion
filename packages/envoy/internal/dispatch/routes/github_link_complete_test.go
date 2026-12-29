@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -52,6 +53,10 @@ func (g *linkGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-g.release
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if form.Get("grant_type") == "refresh_token" {
+			_, _ = io.WriteString(w, `{"error":"bad_refresh_token"}`)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"access_token":%q,"expires_in":28800,"refresh_token":"ghr_linkrows_refresh_not_a_secret",`+
 			`"refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`, linkGitHubAccess)
 	case r.Method == http.MethodGet && r.URL.Path == "/user":
@@ -84,6 +89,7 @@ type linkCompletionRig struct {
 	handler     http.Handler
 	cookies     []*http.Cookie
 	sessions    *memorySessionStore
+	database    *store.Store
 	connections *store.GitHubConnections
 	github      *linkGitHub
 }
@@ -119,12 +125,13 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return linkCompletionRig{
 		handler:     handler,
 		cookies:     signedInAt(t, linkGeneration),
 		sessions:    sessions,
+		database:    database,
 		connections: store.NewGitHubConnections(database.Pool, testSigningKey),
 		github:      github,
 	}

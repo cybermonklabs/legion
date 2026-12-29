@@ -75,7 +75,8 @@ import {
   savesEnded,
   watchShown,
 } from "./pick-writes";
-import { isPhone } from "./reading-pane";
+import { sql } from "./psql";
+import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { spendPageClock } from "./round-trips";
 import {
   expectBoxIsNamedStop,
@@ -83,6 +84,7 @@ import {
   expectRunsPast,
   walkTabStops,
 } from "./scroll-box-stops";
+import { sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -692,14 +694,14 @@ test("a question the server withdraws under the focus in its answer box with no 
 });
 
 // SLOW(>=2s): seed the Inbox, open a question in the reading view, then receive its withdrawal.
-test("below 1280 px a question the server withdraws under the focus in its reading view, with no press of the reader's, leaves the focus on the body and scrolls nothing @webkit", async ({
+test("below the split width a question the server withdraws under the focus in its reading view, with no press of the reader's, leaves the focus on the body and scrolls nothing @webkit", async ({
   browser,
 }) => {
   const seed = await seedInbox();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 800, width: 1024 });
+    await page.setViewportSize({ height: 800, width: PHONE_LAYOUT_WIDTH });
     await page.goto(inboxAt(seed.anchoredAskId));
     const view = readingView(page);
     await expect(view).toHaveAttribute("data-inbox-reading-row", seed.anchoredAskId);
@@ -911,7 +913,7 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     const reads = logReads(page, inboxRead);
     await page.goto(INBOX);
     await selectRow(page, ask.id);
-    const picker = listTrigger(page, `Priority of ${issue.key}`);
+    const picker = listTrigger(await headControls(page), `Priority of ${issue.key}`);
     await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
 
     await selectedRow(page).focus();
@@ -922,7 +924,7 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     await expect.poll(() => held.sent.length).toBe(1);
     const renamedAt = Date.now();
     await patchIssue(issue.key, { title: renamed });
-    await expect(inboxPane(page).getByText(renamed).first()).toBeVisible();
+    await expect(page.locator("[data-inbox-reading-title]").getByText(renamed)).toBeVisible();
     held.release();
     await savesEnded(page, held);
 
@@ -1262,6 +1264,50 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await alice.close();
   }
 });
+
+// SLOW(>=2s): a question asked through the server, then drawn once in the column.
+test("no press square of Assign to me in the column head covers the link above it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "The release train leaves with its three cars once the signed build is ready",
+  });
+  const ask = await createAsk(issue.key, { question: "Which release path?" }, session);
+  await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(issue.key)}`);
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  const page = await context.newPage();
+  try {
+    await page.goto("/?assignee=unassigned");
+    const head = await askControls(page, ask.id);
+    const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
+    await expect(assign).toBeInViewport({ ratio: 1 });
+    const button = await assign.boundingBox();
+    if (button === null) throw new Error("Assign to me is not drawn");
+    const link = head.getByRole("link", { name: issue.title });
+    const read = await link.evaluate(
+      (node, under) => {
+        const box = node.getBoundingClientRect();
+        let elsewhere = 0;
+        for (let x = Math.ceil(box.left); x < box.right; x += 2) {
+          for (let y = Math.ceil(box.top); y < box.bottom; y += 1) {
+            if (!node.contains(document.elementFromPoint(x, y))) elsewhere += 1;
+          }
+        }
+        return { elsewhere, overTheButton: box.left <= under && under <= box.right };
+      },
+      button.x + button.width / 2
+    );
+    expect(read).toEqual({ elsewhere: 0, overTheButton: true });
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): seeding fourteen asks so the Inbox list overflows beside the reading column and
 test("the Inbox list beside the reading column is a Tab stop with a name @firefox", async ({
   browser,
@@ -1338,7 +1384,7 @@ test("an option key's pick whose decision block draws after a live update took a
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 800, width: 1024 });
+    await page.setViewportSize({ height: 800, width: PHONE_LAYOUT_WIDTH });
     await page.goto(INBOX);
     await expect(inboxList(page)).toBeVisible();
     await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
@@ -1361,6 +1407,7 @@ test("an option key's pick whose decision block draws after a live update took a
     const block = inboxPane(page).locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block, "the block drew before its document was read").toHaveCount(0);
 
+    await view.getByRole("button", { exact: true, name: "More" }).click();
     const unsnooze = view.getByRole("button", { name: /^Un-snooze / });
     await unsnooze.focus();
     await expect(unsnooze).toBeFocused();

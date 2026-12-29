@@ -1,7 +1,5 @@
 package api
 
-//     credential it reads (refuseLimitedToken): a route outside the approve list and the
-
 import (
 	"context"
 	"errors"
@@ -23,10 +21,10 @@ type approveRoute struct {
 }
 
 // (refuseLimitedToken), so a route added later stays closed to it until its file states
-func approveList(declared []routeDecl) []approveRoute {
+func approveList(declared []registeredDecl) []approveRoute {
 	var list []approveRoute
-	for _, route := range declared {
-		if route.ApproveOnly {
+	for _, declaration := range declared {
+		if route := declaration.decl; route.ApproveOnly {
 			list = append(list, approveRoute{v1: route.Method + " " + route.Pattern, state: route.ApproveState, approvalsOnly: route.ApproveApprovalAsks})
 		}
 	}
@@ -100,7 +98,6 @@ func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
 	return nil
 }
 
-// (refuseLimitedToken, server.approveRefusal): the approve list in words, the /api/v1 routes it
 func approveOnlyRefusalFor(routes []apiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
@@ -167,7 +164,7 @@ func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerF
 				return
 			}
 			if slices.ContainsFunc(states, func(state string) bool {
-				return authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}.holdsFor(decoded)
+				return holdsFor(authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}, decoded)
 			}) {
 				writeCredentialNeedsBrowser(w, r)
 				return
@@ -210,6 +207,9 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		}
 		id := r.PathValue("id")
 		if route.Version != apiV2 && !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+			return
+		}
+		if !s.requireCallerReads(w, r, route.HidesRow(id), route.ProjectOf) {
 			return
 		}
 		kind, err := s.askKind(r.Context(), id)

@@ -32,13 +32,29 @@ import {
   seedPane,
   session,
 } from "./keyboard-inbox";
-import { hasReadingPane } from "./reading-pane";
+import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/fc4e6d62-2541-4e77-a3a0-22784b1090b0",
+    row: "j from inside the reading pane leaves the focus on a row, not on the body",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/359c3a9d-c33a-4952-9f0e-fcc25af8ac75",
+    row: "l focuses the pane and Escape returns from it where the pane draws the question as a card",
+  }
+);
 
 const test = stubbed(async () => {
   await seedInbox();
   return { rows: 3 };
 });
+
+test.use({ abortsUnanswered });
 
 const twinsTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -405,12 +421,12 @@ paneTest(
 );
 
 paneTest(
-  "l moves no focus below 1280 px, where the Inbox draws no reading pane",
+  "l moves no focus below the split width, where the Inbox draws no reading pane",
   async ({ page, scene }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
 
-    await page.setViewportSize({ height: 900, width: 1279 });
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/?assignee=everyone");
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);

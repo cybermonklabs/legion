@@ -102,6 +102,38 @@ func IssueUnchangedAfter(issue, cut string) string {
 	return `(` + issue + `.updated_at <= ` + cut + `)`
 }
 
+// IssueRowsAtCut selects every issue that existed at the cut, with the columns that a list filters
+// and orders its issues by. An issue that nobody touched since the cut (IssueUnchangedAfter) gives
+// them from its row as it stands, and only the others are built from their events, so a list
+// builds the issues that changed and not its whole project.
+//
+// The row can speak for the cut because an issue is inserted with its issue.created event, and
+// because each write of these columns raises updated_at to at least the time of the event that
+// records it. The time an issue closed is the exception: the row can hold it some seconds from the
+// event's, so closed_at reads the event, and open, which costs no such read, says only whether the
+// issue was open. A column that is not here can differ too, as repo does on old issues: read it from
+// issues.
+//
+// The statement around it goes through Bind, which gives issues and events as they stood at the
+// cut.
+func IssueRowsAtCut(cut string) string {
+	return `(
+			select r.key, r.project_key, r.status, (r.rank collate "C") as rank, r.labels, r.priority, r.parent_key,
+				r.created_at, r.updated_at, r.closed_at is null as open,
+				case when r.closed_at is not null then (
+					select (e.payload->>'closed_at')::timestamptz from events e
+					where e.issue_key = r.key and e.type in ` + issueStateList + `
+					order by e.seq desc limit 1) end as closed_at
+			from public.issues r
+			where ` + IssueUnchangedAfter("r", cut) + `
+			union all
+			select i.key, i.project_key, i.status, i.rank, i.labels, i.priority, i.parent_key,
+				i.created_at, i.updated_at, i.closed_at is null, i.closed_at
+			from issues i
+			where i.key in (select r.key from public.issues r where not ` + IssueUnchangedAfter("r", cut) + `)
+		)`
+}
+
 func IssueAtCut(key, cut string) string {
 	return `(exists (select 1 from events state_event
                             where state_event.issue_key = ` + key + ` and state_event.type in ` + issueStateList + `)

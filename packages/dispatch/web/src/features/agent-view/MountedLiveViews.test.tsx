@@ -1,11 +1,21 @@
-import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
+import type { AgentInterruptResponse, AgentStreamFrame } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import {
   type FakeLiveSocket,
@@ -20,13 +30,15 @@ import {
   type WatchedScroll,
   watchScrolls,
 } from "../../__tests__/scroll-box";
-import { answerAgentStates } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { answerAgentStates, answerRoute } from "../../__tests__/send-answers";
+import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
 import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { focusPageMain } from "../shell/roving";
+import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { useAgentWorkspace } from "./agent-workspace";
 import * as conversation from "./conversation";
 import { liveViewsOf } from "./live-views";
@@ -203,16 +215,18 @@ function Shell({ login }: { login: string }): ReactNode {
         <Route element={<LiveViewRoute />} path="/agents/:sessionId/live" />
         <Route element={<LiveViewRoute />} path="/agents/workspace" />
       </Routes>
-      <MountedLiveViews
-        collapsed={false}
-        compact={false}
-        onCollapsedChange={() => {}}
-        onSheetClose={() => {}}
-        onWidthChange={() => {}}
-        sheetOpen={false}
-        width={240}
-        workspace={workspace}
-      />
+      <main tabIndex={-1}>
+        <MountedLiveViews
+          collapsed={false}
+          compact={false}
+          onCollapsedChange={() => {}}
+          onSheetClose={() => {}}
+          onWidthChange={() => {}}
+          sheetOpen={false}
+          width={240}
+          workspace={workspace}
+        />
+      </main>
     </AgentWorkspaceNavigation.Provider>
   );
 }
@@ -322,6 +336,97 @@ test("a live address opens that session's view, in front of everything else", as
   expect(watched(openSocket())).toEqual([PLANNER]);
 });
 
+test("a mounted workspace hands Stop focus to Delivery mode when a timed-out turn ends", async () => {
+  mockDispatch();
+  const answer = Promise.withResolvers<AgentInterruptResponse>();
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockReturnValue(
+    answer.promise
+  );
+  const user = userEvent.setup();
+  renderShell(`/agents/${PLANNER}/live`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  const socket = openSocket();
+  replay(socket, PLANNER, [
+    { kind: "turn", running: true, seq: 2, stoppable: true, turnId: "turn-1", v: 1 },
+  ]);
+  const view = within(viewOf(PLANNER));
+  const stop = await view.findByRole("button", { name: "Stop" });
+  const mode = view.getByRole("combobox", { name: "Delivery mode" });
+  try {
+    act(() => stop.focus());
+    await user.keyboard("{Enter}");
+    await view.findByRole("button", { name: "Stopping…" });
+    await act(async () =>
+      answer.reject(
+        new ApiError(409, { cause: "timeout", code: "AGENT_NO_ANSWER", error: "no answer" })
+      )
+    );
+    expect(await view.findByTestId("agent-stop-outcome")).toHaveTextContent(
+      "The session did not answer. The turn may still stop."
+    );
+    await afterFrameAndTasks();
+    expect(stop).toHaveFocus();
+    act(() =>
+      socket.receive({
+        type: "agent",
+        sub: subscriptionOf(socket, PLANNER),
+        event: "frame",
+        data: { kind: "turn", running: false, seq: 3, stoppable: true, v: 1 },
+      })
+    );
+    await afterFrameAndTasks();
+    expect(stop.isConnected).toBe(false);
+    expect(mode.isConnected).toBe(true);
+    expect(view.getByRole("combobox", { name: "Delivery mode" })).toBe(mode);
+    expect(mode).toHaveFocus();
+  } finally {
+    disarm();
+  }
+});
+
+test("a mounted Stop landing leaves focus where the reader moved after its timeout", async () => {
+  mockDispatch();
+  const answer = Promise.withResolvers<AgentInterruptResponse>();
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockReturnValue(
+    answer.promise
+  );
+  const user = userEvent.setup();
+  renderShell(`/agents/${PLANNER}/live`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  const socket = openSocket();
+  replay(socket, PLANNER, [
+    { kind: "turn", running: true, seq: 2, stoppable: true, turnId: "turn-1", v: 1 },
+  ]);
+  const view = within(viewOf(PLANNER));
+  const stop = await view.findByRole("button", { name: "Stop" });
+  try {
+    act(() => stop.focus());
+    await user.keyboard("{Enter}");
+    await view.findByRole("button", { name: "Stopping…" });
+    await act(async () =>
+      answer.reject(
+        new ApiError(409, { cause: "timeout", code: "AGENT_NO_ANSWER", error: "no answer" })
+      )
+    );
+    await view.findByTestId("agent-stop-outcome");
+    const reader = view.getByRole("textbox");
+    act(() => reader.focus());
+    act(() =>
+      socket.receive({
+        type: "agent",
+        sub: subscriptionOf(socket, PLANNER),
+        event: "frame",
+        data: { kind: "turn", running: false, seq: 3, stoppable: true, v: 1 },
+      })
+    );
+    await afterFrameAndTasks();
+    expect(stop.isConnected).toBe(false);
+    expect(reader).toHaveFocus();
+  } finally {
+    disarm();
+  }
+});
+
 test("a focus moved into the only pane draws the shell that holds the workspace no further", async () => {
   mockDispatch();
   renderShell(`/agents/${PLANNER}/live`);
@@ -357,6 +462,121 @@ test("leaving a live view hides it but keeps it watching, and coming back costs 
   await user.click(screen.getByRole("link", { name: "Open Planner" }));
   await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
   expect(watched(socket)).toEqual([PLANNER]);
+});
+
+function measurePages(width: (page: HTMLElement) => number): void {
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return width(this);
+    },
+  });
+  spies.push({
+    mockRestore: () => {
+      if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+      else Object.defineProperty(HTMLElement.prototype, "clientWidth", own);
+    },
+  });
+}
+
+function paneOf(sessionId: string): HTMLElement | null {
+  return viewOf(sessionId).querySelector('[data-testid="agent-activity-pane"]');
+}
+
+const ONE_TODO: AgentStreamFrame = {
+  entries: [{ content: "Write the parser", status: "in_progress" }],
+  kind: "plan",
+  seq: 1,
+  v: 1,
+};
+
+function report(socket: FakeLiveSocket, session: string, frame: AgentStreamFrame): void {
+  const sub = subscriptionOf(socket, session);
+  act(() => socket.receive({ type: "agent", sub, event: "frame", data: frame }));
+}
+
+test("a view in the background takes a change of the activity pane only as it comes back, when it can hold the reader's line", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  measurePages(() => 1_000);
+  spies.push({ mockRestore: () => window.localStorage.clear() });
+  renderShell(`/agents/${PLANNER}/live`);
+  await screen.findByTestId("agent-conversation");
+  const socket = openSocket();
+  report(socket, PLANNER, ONE_TODO);
+  await waitFor(() => expect(paneOf(PLANNER) === null).toBe(false));
+
+  await user.click(screen.getByRole("link", { name: "Open Reviewer" }));
+  await waitFor(() => expect(watched(socket)).toEqual([PLANNER, REVIEWER]));
+  report(socket, REVIEWER, ONE_TODO);
+  await waitFor(() => expect(paneOf(REVIEWER) === null).toBe(false));
+  await user.click(within(viewOf(REVIEWER)).getByRole("button", { name: "Activity" }));
+  expect(paneOf(REVIEWER) === null).toBe(true);
+  expect(paneOf(PLANNER) === null).toBe(false);
+
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
+  expect(paneOf(PLANNER) === null).toBe(true);
+});
+
+test("a view that fell asleep before it could draw its first list comes back without the pane, which opens with the next report", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  measurePages(() => 1_000);
+  renderShell(`/agents/${PLANNER}/live`);
+  await screen.findByTestId("agent-conversation");
+  const socket = openSocket();
+  await user.click(screen.getByRole("link", { name: "Open Reviewer" }));
+  await waitFor(() => expect(watched(socket)).toEqual([PLANNER, REVIEWER]));
+  report(socket, PLANNER, ONE_TODO);
+  await user.click(screen.getByRole("link", { name: "Open Tester" }));
+  await waitFor(() => expect(mountedSessions()).toEqual([REVIEWER, TESTER]));
+
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
+  expect(paneOf(PLANNER) === null).toBe(true);
+  report(socket, PLANNER, ONE_TODO);
+  await waitFor(() => expect(paneOf(PLANNER) === null).toBe(false));
+});
+
+test("a pane drawn for a list that came and went in the background is still there after the view was asleep", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  measurePages(() => 1_000);
+  renderShell(`/agents/${PLANNER}/live`);
+  await screen.findByTestId("agent-conversation");
+  const socket = openSocket();
+  await user.click(screen.getByRole("link", { name: "Open Reviewer" }));
+  await waitFor(() => expect(watched(socket)).toEqual([PLANNER, REVIEWER]));
+  report(socket, PLANNER, ONE_TODO);
+  report(socket, PLANNER, { ...ONE_TODO, entries: [], seq: 2 });
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(paneOf(PLANNER) === null).toBe(false));
+
+  await user.click(screen.getByRole("link", { name: "Open Reviewer" }));
+  await user.click(screen.getByRole("link", { name: "Open Tester" }));
+  await waitFor(() => expect(mountedSessions()).toEqual([REVIEWER, TESTER]));
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
+  expect(paneOf(PLANNER) === null).toBe(false);
+});
+
+test("the width a view has in the background does not take its activity pane away as it comes back", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  measurePages((page) => (page.closest('[data-front="false"]') === null ? 1_000 : 500));
+  renderShell(`/agents/${PLANNER}/live`);
+  await screen.findByTestId("agent-conversation");
+  report(openSocket(), PLANNER, ONE_TODO);
+  await waitFor(() => expect(paneOf(PLANNER) === null).toBe(false));
+
+  await user.click(screen.getByRole("link", { name: "Leave for Agents" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("false"));
+  act(() => resize.resize());
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
+  expect(paneOf(PLANNER) === null).toBe(false);
 });
 
 test("opening a third live view puts the first to sleep, where it renders nothing", async () => {
@@ -636,4 +856,242 @@ test("the workspace address does not carry another login's last pane into this l
   expect(mountedSessions()).toEqual([REVIEWER]);
   expect(screen.getByTestId("address")).toHaveTextContent(`/agents/${REVIEWER}/live`);
   expect(JSON.parse(window.sessionStorage.getItem(OPEN_ORDER_KEY) ?? "[]")).toEqual([REVIEWER]);
+});
+
+const SCOUT_CURSOR = "child.AAAAAAAAAAAAAAAAAAAAAA";
+
+function childList(): AgentStreamFrame {
+  return {
+    kind: "subagents",
+    seq: 1,
+    subagents: [
+      {
+        agent: "task",
+        id: "Scout",
+        state: "running",
+        title: "Map the relay",
+        transcriptCursor: SCOUT_CURSOR,
+      },
+    ],
+    v: 1,
+  };
+}
+
+function wideColumns(): void {
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get: () => 1_000,
+  });
+  spies.push({
+    mockRestore: () => {
+      if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+      else Object.defineProperty(HTMLElement.prototype, "clientWidth", own);
+    },
+  });
+}
+
+let failing = false;
+
+function answerChild(): void {
+  spies.push(
+    spyOn(api, "getAgentStreamHistory").mockImplementation(async (session) => {
+      if (failing) throw new ApiError(503, { code: "STREAM_UNAVAILABLE" });
+      return {
+        frames: [
+          {
+            kind: "message",
+            message: {
+              at: 1_000,
+              id: "a-child",
+              parts: [{ text: "The relay passes pages through.", type: "text" }],
+              role: "assistant",
+              streaming: false,
+            },
+            seq: 1,
+            v: 1,
+          },
+        ],
+        kind: "history",
+        session_id: session,
+        v: 1,
+      };
+    })
+  );
+}
+
+function tell(socket: FakeLiveSocket, session: string): void {
+  const sub = subscriptionOf(socket, session);
+  act(() => {
+    socket.receive({ type: "agent", sub, event: "responder", data: { responding: true, v: 1 } });
+    socket.receive({
+      type: "agent",
+      sub,
+      event: "replay",
+      data: { earlier: null, frames: [assistantFrame(`p-${session}`)], session_id: session, v: 1 },
+    });
+    socket.receive({ type: "agent", sub, event: "frame", data: childList() });
+  });
+}
+
+const childOf = (session: string) =>
+  within(viewOf(session)).queryByRole("region", { name: /Transcript of/u });
+
+async function openChild(session: string): Promise<HTMLElement> {
+  const pane = await within(viewOf(session)).findByRole("complementary", { name: "Activity" });
+  await userEvent.click(within(pane).getByRole("button", { name: /Map the relay/u }));
+  return within(viewOf(session)).findByRole("region", { name: /Transcript of/u });
+}
+
+async function settleAll(): Promise<void> {
+  for (let turn = 0; turn < 3; turn += 1) await act(async () => {});
+}
+
+async function oneView(): Promise<HTMLElement> {
+  wideColumns();
+  mockDispatch();
+  answerChild();
+  renderShell(`/agents/${PLANNER}/live`);
+  await screen.findByTestId("agent-conversation");
+  tell(openSocket(), PLANNER);
+  return openChild(PLANNER);
+}
+
+describe("a subagent's transcript in the workspace", () => {
+  afterEach(() => {
+    failing = false;
+  });
+
+  test("Escape goes back after a click on the session's name in the header", async () => {
+    const child = await oneView();
+    await within(child).findByText("The relay passes pages through.");
+    await userEvent.click(within(viewOf(PLANNER)).getByRole("heading", { level: 1 }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(childOf(PLANNER)).toBeNull());
+  });
+
+  test("Escape goes back after a link in the page's navigation and the browser's Back put focus on the page's main region", async () => {
+    const child = await oneView();
+    await within(child).findByText("The relay passes pages through.");
+    await userEvent.click(screen.getByRole("link", { name: "Leave for Agents" }));
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await settleAll();
+    expect(childOf(PLANNER)).not.toBeNull();
+    act(() => focusPageMain(screen.getByRole("main")));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(childOf(PLANNER)).toBeNull());
+  });
+
+  test("Escape with a dialog open over the view closes the dialog and leaves the subagent open, after a press on the dialog's text", async () => {
+    const child = await oneView();
+    await userEvent.click(await within(child).findByText("The relay passes pages through."));
+    let closed = false;
+    render(
+      <KeymapProvider>
+        <MemoryRouter>
+          <ShortcutHelp
+            onClose={() => {
+              closed = true;
+            }}
+            snapshot={[]}
+          />
+        </MemoryRouter>
+      </KeymapProvider>
+    );
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await userEvent.click(within(dialog).getByText("Keyboard shortcuts"));
+    act(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(closed).toBe(true));
+    expect(childOf(PLANNER)).not.toBeNull();
+  });
+
+  test("Escape goes back after Try again was pressed and answered", async () => {
+    failing = true;
+    const child = await oneView();
+    await within(child).findByText("Could not read this subagent's transcript.");
+    failing = false;
+    await userEvent.click(within(child).getByRole("button", { name: "Try again" }));
+    await within(child).findByText("The relay passes pages through.");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(childOf(PLANNER)).toBeNull());
+  });
+
+  test("a reply that arrives while a subagent is open stays unread, and is marked read on the way back", async () => {
+    threads[PLANNER] = [exchange(PLANNER, "2026-09-27T21:20:28Z")];
+    wideColumns();
+    const putAgentState = mockDispatch({ [PLANNER]: { unread_replies: 1 } });
+    answerChild();
+    const { queryClient } = renderShell(`/agents/${PLANNER}/live`);
+    await screen.findByTestId("agent-conversation");
+    await waitFor(() =>
+      expect(readMarks(putAgentState)).toEqual([[PLANNER, "2026-09-27T21:20:28Z"]])
+    );
+    tell(openSocket(), PLANNER);
+    const child = await openChild(PLANNER);
+    await within(child).findByText("The relay passes pages through.");
+
+    threads[PLANNER] = [exchange(PLANNER, "2026-09-27T21:31:00Z")];
+    await act(async () => {
+      queryClient.setQueryData<UserAgentStates>(userAgentStateQuery().queryKey, {
+        [PLANNER]: { unread_replies: 1 },
+      });
+      await queryClient.invalidateQueries({ queryKey: ["agents"] });
+    });
+    await settleAll();
+    expect(readMarks(putAgentState)).not.toContainEqual([PLANNER, "2026-09-27T21:31:00Z"]);
+
+    await userEvent.click(within(child).getByRole("button", { name: /^Back to/u }));
+    await waitFor(() =>
+      expect(readMarks(putAgentState)).toContainEqual([PLANNER, "2026-09-27T21:31:00Z"])
+    );
+  });
+
+  test("with a subagent open in each of two views, both stay open across a visit to another page and the browser's Back, and the way back in the one opened last leaves the other open", async () => {
+    areaWidth = 2_000;
+    wideColumns();
+    mockDispatch();
+    answerChild();
+    renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+    await waitFor(() => expect(mountedSessions()).toEqual([PLANNER, REVIEWER]));
+    await waitFor(() => expect(screen.getAllByTestId("agent-conversation")).toHaveLength(2));
+    const socket = openSocket();
+    tell(socket, PLANNER);
+    tell(socket, REVIEWER);
+    await openChild(PLANNER);
+    const right = await openChild(REVIEWER);
+    await userEvent.click(screen.getByRole("link", { name: "Leave for Agents" }));
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await settleAll();
+    expect(childOf(PLANNER)).not.toBeNull();
+    expect(childOf(REVIEWER)).not.toBeNull();
+    await userEvent.click(within(right).getByRole("button", { name: /^Back to/u }));
+    await waitFor(() => expect(childOf(REVIEWER)).toBeNull());
+    await settleAll();
+    expect(childOf(PLANNER)).not.toBeNull();
+  });
+
+  test("with a subagent open in each of two views, Escape on the page's main region goes back only in the view pressed last", async () => {
+    areaWidth = 2_000;
+    wideColumns();
+    mockDispatch();
+    answerChild();
+    renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+    await waitFor(() => expect(screen.getAllByTestId("agent-conversation")).toHaveLength(2));
+    const socket = openSocket();
+    tell(socket, PLANNER);
+    tell(socket, REVIEWER);
+    await openChild(PLANNER);
+    const right = await openChild(REVIEWER);
+    await userEvent.click(within(right).getByText("The relay passes pages through."));
+    await userEvent.click(screen.getByRole("link", { name: "Leave for Agents" }));
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await settleAll();
+    act(() => focusPageMain(screen.getByRole("main")));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(childOf(REVIEWER)).toBeNull());
+    expect(childOf(PLANNER)).not.toBeNull();
+  });
 });

@@ -27,10 +27,12 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 		name  string
 		step  string
 		agent claim.Role
+		ranAs claim.Role
 		want  claim.Token
 	}{
 		{name: "a keyed agent on the tester's step", step: "tester:a", agent: claim.RoleImplementer, want: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)},
 		{name: "the tester's own claim", step: "tester", agent: claim.RoleTester},
+		{name: "the tester's own claim where a reviewer ran under an earlier plan", step: "tester", agent: claim.RoleReviewer, ranAs: claim.RoleReviewer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -42,7 +44,13 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: wakeTokenOf(t, issue.Key, tc.agent),
 				StepTask: "a", StepPlace: 2, Entry: 1})
 			seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
-				wakeTokenOf(t, issue.Key, tc.agent), record.RunEntry{Entry: 1}, stepClock, true)
+				wakeTokenOf(t, issue.Key, tc.agent), record.RunEntry{Entry: 1}, stepClock, tc.ranAs == "")
+			if tc.ranAs != "" {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					_, err := tx.Exec(t.Context(), `update step_starts set role = $2 where issue = $1 and task = 'a' and (attempt).place = 2`, issue.Key, string(tc.ranAs))
+					return err
+				})
+			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			hook := Hook{Name: "review-again", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleTester}, Prompt: "Test it again."}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {

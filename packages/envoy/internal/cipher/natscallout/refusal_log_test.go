@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"bytes"
 	"log/slog"
 	"strings"
 	"sync"
@@ -43,7 +44,8 @@ func (g *writeGate) awaitHeld(t *testing.T, what string) {
 
 type stalledLog struct {
 	*writeGate
-	stalled atomic.Bool
+	stalled  atomic.Bool
+	accepted atomic.Bool
 }
 
 func newStalledLog() *stalledLog {
@@ -53,6 +55,8 @@ func newStalledLog() *stalledLog {
 func (l *stalledLog) Write(p []byte) (int, error) {
 	if l.stalled.Load() {
 		l.hold()
+	} else if bytes.Contains(p, []byte("the hub accepted the NATS auth service")) {
+		l.accepted.Store(true)
 	}
 	return len(p), nil
 }
@@ -73,6 +77,7 @@ func startWithStalledLogger(t *testing.T, url string, keys testnats.CalloutKeys,
 	t.Helper()
 	service := startTuned(t, url, keys, deps, Decide, append([]replicaOption{replicaLiveness(10*time.Millisecond, 10*time.Second)}, options...)...)
 	log.releaseAtCleanup(t)
+	testwait.Eventually(t, "the reporter to log that the hub accepted the service", log.accepted.Load)
 	return service
 }
 
@@ -86,7 +91,7 @@ func stallWithALine(t *testing.T, server *testnats.Server, url string, log *stal
 func requireRefusedAtOnce(t *testing.T, server *testnats.Server, url, which, reason string) {
 	t.Helper()
 	before := len(server.Log())
-	nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second))
+	nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(testwait.UntilGiveUp(t)))
 	if err == nil {
 		nc.Close()
 	}

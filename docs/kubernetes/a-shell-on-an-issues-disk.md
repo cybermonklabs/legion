@@ -12,15 +12,23 @@ Each refusal is in the failing pod's `workspace-init` log (`kubectl -n legion lo
 Nothing is registered before a refusal, so the pod's next attempt refuses again.
 The clone is only on the issue's disk, and a pod whose `workspace-init` refuses runs no `roles` container to exec into, so those commands are run nowhere:
 the remedy is the replacement pod (below).
-A shell reaches a running pod's disk from the operator's context only: the daemon's identity creates no pod and has no exec ([RBAC](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
+Open a shell from the controller pod with its Kubernetes identity.
+The daemon's identity has no exec permission ([RBAC](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
 
 **The issue's pod is running.**
-Its `roles` container mounts the disk at `/legion`:
+Read the namespace, name and container from the claim's `locator.sandbox`.
+The `roles` container mounts the disk at `/legion`.
 
 ```sh
-kubectl -n legion get pods -l legion.dev/issue=<KEY> --field-selector=status.phase=Running
-kubectl -n legion exec -it <pod> -c roles -- sh
+legion controller exec --namespace "<namespace>" --pod "<name>" --container roles -- sh
 ls /legion/workspaces/<owner>/<repo>/<issue key lowercased>   # read files; start nothing
+```
+
+An operator outside the cluster can run the same command through the controller pod.
+
+```sh
+kubectl -n "<controller-namespace>" exec -i "<controller-pod>" -c controller -- \
+  legion controller exec --namespace "<namespace>" --pod "<name>" --container roles -- sh
 ```
 
 The shell runs as the issue's agents do, user 1000 under gVisor, but it carries the container's environment, not any agent's:

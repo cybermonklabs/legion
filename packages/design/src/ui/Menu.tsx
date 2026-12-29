@@ -11,6 +11,7 @@ import {
   usePopupLayer,
 } from "./layers";
 import { CHECK_PATH, LIST_MARK, LIST_ROW, POPUP_SURFACE, SCROLL_LIST } from "./list-row";
+import { usePaletteMark } from "./PaletteScope";
 
 const MenuContext = createContext<{
   held: boolean;
@@ -27,6 +28,7 @@ export function Menu<Payload = unknown>({
   defaultOpen = false,
   onOpenChange,
   held = false,
+  modal = false,
   restoreFocusTo,
   ...props
 }: MenuProps<Payload>) {
@@ -37,6 +39,7 @@ export function Menu<Payload = unknown>({
     <MenuContext.Provider value={{ held, finalFocus }}>
       <BaseMenu.Root
         {...props}
+        modal={modal}
         open={open}
         onOpenChange={(next, details) => {
           if (held && next) {
@@ -69,9 +72,11 @@ export function MenuTrigger<Payload = unknown>({
   ...props
 }: MenuTriggerProps<Payload>) {
   const { held } = useContext(MenuContext);
+  const palette = usePaletteMark();
   return (
     <BaseMenu.Trigger
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
       className={render ? className : `${buttonLook("ghost", false)} ${className ?? ""}`}
@@ -116,6 +121,7 @@ export function MenuPopup({
         <BaseMenu.Popup
           {...props}
           {...PANEL_MARKER}
+          {...usePaletteMark()}
           finalFocus={finalFocus}
           onKeyDown={(event) => {
             onKeyDown?.(event);
@@ -133,6 +139,7 @@ export function MenuItem({ className, ...props }: MenuItemProps) {
   return (
     <BaseMenu.Item
       {...props}
+      {...usePaletteMark()}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
     />
@@ -146,6 +153,7 @@ export function MenuCheckboxItem({ children, className, ...props }: MenuCheckbox
   return (
     <BaseMenu.CheckboxItem
       {...props}
+      {...usePaletteMark()}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
     >
@@ -171,6 +179,7 @@ export function MenuRadioItem({ children, className, ...props }: MenuRadioItemPr
   return (
     <BaseMenu.RadioItem
       {...props}
+      {...usePaletteMark()}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
     >
@@ -191,7 +200,11 @@ export type MenuSeparatorProps = Omit<BaseMenu.Separator.Props, "className"> & {
 };
 export function MenuSeparator({ className, ...props }: MenuSeparatorProps) {
   return (
-    <BaseMenu.Separator {...props} className={`my-1 border-t border-border ${className ?? ""}`} />
+    <BaseMenu.Separator
+      {...props}
+      {...usePaletteMark()}
+      className={`my-1 border-t border-border ${className ?? ""}`}
+    />
   );
 }
 
@@ -205,6 +218,7 @@ export function MenuGroupLabel({ className, ...props }: MenuGroupLabelProps) {
   return (
     <BaseMenu.GroupLabel
       {...props}
+      {...usePaletteMark()}
       className={`px-2 py-1 text-xs text-text-muted ${className ?? ""}`}
     />
   );
@@ -226,6 +240,7 @@ export function MenuSubTrigger({ className, ...props }: MenuSubTriggerProps) {
   return (
     <BaseMenu.SubmenuTrigger
       {...props}
+      {...usePaletteMark()}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
     />

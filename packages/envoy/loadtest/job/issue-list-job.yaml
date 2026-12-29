@@ -2,6 +2,7 @@
 # the container clones the public repository at ISSUE_LIST_COMMIT, checks it out and runs that
 # tree's own job/issue-list-run.sh in one mode (load for c-limits, heap-only for c-heap-only,
 # v2-explain for R7's measurement at ten times the data, v2-tenfold for c-v2-tenfold's run there,
+# v1-tenfold for c-v1-tenfold's three parts,
 # check-stream for c-stream, v1-same for c-v1-same, lint-counts for c-quality's counts,
 # scale-tests for the issue list's scale tests), at the base and at the head. The script's header says
 # what each mode does: heap-only, for one, runs
@@ -25,17 +26,19 @@
 # left to its shell) and prints the Job to create; the script's header gives the exact lines. Each
 # ${NAME} is one of these, and the repository is public, so the deployment's image and bucket are
 # named at render, never here:
-#   ${ISSUE_LIST_MODE}         load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same, lint-counts or scale-tests
+#   ${ISSUE_LIST_MODE}         load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, v1-same, lint-counts or scale-tests
 #   ${ISSUE_LIST_COMMIT}       the 40-hex pushed head whose tree runs: the script, the harness, the tests
-#   ${ISSUE_LIST_BASE_COMMIT}  the 40-hex base; empty only for a check-stream run of the head alone and for scale-tests; for
+#   ${ISSUE_LIST_BASE_COMMIT}  the 40-hex base; empty only for check-stream and scale-tests, which read none; for
 #                              v2-tenfold's negative controls, the commit their base side builds
 #                              (the script's header: aefc0ed54a9338aef5fd6de168e4e93dbca59c5d, or a
 #                              scratch commit of the head with job/v2-tenfold-count-cap.patch)
-#   ${ISSUE_LIST_SIDE}         load, heap-only, v2-explain and v2-tenfold alone: base or head, the commit Dispatch is built at; else empty
+#   ${ISSUE_LIST_SIDE}         load, heap-only, v2-explain, v2-tenfold and v1-tenfold alone: base or head, the commit Dispatch is built at; else empty
 #   ${ISSUE_LIST_RUN}          the run's name, the last part of the bucket prefix the results go to
 #   ${ISSUE_LIST_QUALITY_REPORT}  lint-counts alone: 1 also runs tools/quality's report; else empty
 #   ${ISSUE_LIST_V2_START_STATE}  v2-tenfold alone: skip makes its start state a reading of issues with
 #                              no update and no refusal (the script's header); else empty
+#   ${ISSUE_LIST_V1_PART}      v1-tenfold alone: 1, 2 or 3, its one part to run; else empty
+#   ${ISSUE_LIST_PROFILE}      v1-tenfold alone: tenth seeds a tenth of production's issues; else empty
 #   ${ISSUE_LIST_IMAGE}        the worker image the issue pod runs, by digest: Go, git, curl, jq,
 #                              gcloud, and PostgreSQL 18 with pgvector in /usr/lib/postgresql/18/bin
 #   ${ISSUE_LIST_BUCKET}       the build bucket's output prefix for this issue,
@@ -129,7 +132,7 @@ spec:
       terminationGracePeriodSeconds: 30
       nodeSelector:
         # The mode's (the render's table): build-nosandbox, on demand and without gVisor, whose
-        # machines with local SSD come first, for load and v2-tenfold, whose scratch the render puts
+        # machines with local SSD come first, for load, v2-tenfold and v1-tenfold, whose scratch the render puts
         # on that SSD; the on-demand class default for heap-only and v2-explain; each of these
         # cannot resume and one rerun from scratch would cost the whole run. The Spot class spot for
         # check-stream, v1-same, lint-counts and scale-tests: each is cheap to rerun, one pod of it ends inside
@@ -150,8 +153,8 @@ spec:
                     # a clone), Go's build and module caches (about 6 GB for envoy-dispatch, the
                     # listener, loadgen and nats-server), a source snapshot of each commit, the step
                     # directory and the logs. The test modes hold less: the D/api test binaries, two
-                    # trees and the Job's own Postgres with the Scale(75580) corpora. load and
-                    # v2-tenfold do not use this claim: the render puts their scratch on a 200Gi
+                    # trees and the Job's own Postgres with the Scale(75580) corpora. load,
+                    # v2-tenfold and v1-tenfold do not use this claim: the render puts their scratch on a 200Gi
                     # emptyDir of the node's local SSD.
                     storage: 40Gi
         # /dev/shm: the stack's Postgres keeps a parallel query's dynamic shared memory there
@@ -180,6 +183,10 @@ spec:
               value: "${ISSUE_LIST_QUALITY_REPORT}"
             - name: ISSUE_LIST_V2_START_STATE
               value: "${ISSUE_LIST_V2_START_STATE}"
+            - name: ISSUE_LIST_V1_PART
+              value: "${ISSUE_LIST_V1_PART}"
+            - name: ISSUE_LIST_PROFILE
+              value: "${ISSUE_LIST_PROFILE}"
             - name: ISSUE_LIST_BUCKET
               value: "${ISSUE_LIST_BUCKET}"
             - name: ISSUE_LIST_REPO
@@ -232,7 +239,7 @@ spec:
             # which the pod template's theorem.dev/cpu-qos label keeps; every other mode's CPU limit
             # is at least its request + 1, so the CPU-burst policy leaves the request alone.
             # ephemeral-storage: [placeholder] the container's own layer, where the work is on the
-            # claim; the render asks 550Gi for load and v2-tenfold, whose work is on a 200Gi emptyDir,
+            # claim; the render asks 550Gi for load, v2-tenfold and v1-tenfold, whose work is on a 200Gi emptyDir,
             # more than any build machine without local SSD holds (the render's comment).
             requests: {cpu: "${ISSUE_LIST_CPU_REQUEST}", memory: "${ISSUE_LIST_MEMORY}", ephemeral-storage: 10Gi}
             limits: {cpu: "${ISSUE_LIST_CPU_LIMIT}", memory: "${ISSUE_LIST_MEMORY}", ephemeral-storage: 10Gi}

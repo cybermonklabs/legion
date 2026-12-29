@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -663,13 +665,6 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesI
 	r.requireNothingCounted("once the synchronous settlement that took the retry over has ended")
 }
 
-func signal(c chan struct{}) {
-	select {
-	case c <- struct{}{}:
-	default:
-	}
-}
-
 var lateUnloadSettleDeadline = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 func TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes(t *testing.T) {
@@ -742,6 +737,7 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 	holdRoomsResident(t, service)
 	stop := testwait.Context(t)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, stop, service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

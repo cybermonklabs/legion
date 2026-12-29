@@ -86,8 +86,7 @@ grant: at this release Dispatch does not read a `public` token's list, so such a
 wherever a token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
 the pod's token a service and a fixed session instead, and no person and no project: the token holds
 the OAuth scope `read` alone.
-Dispatch serves the token on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
-Other routes refuse it with `403 READ_ONLY_TOKEN`.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route of Dispatch serves a read-only token and how the others refuse it.
 The Envoy listener refuses it with `401`, and the NATS auth service refuses a connection that presents it as `not_a_session`
 ([Operate](/legion/broker/operate/#what-to-run)). That token reads every read of Dispatch that
 needs no OAuth scope, for every project: each issue, closed and iceboxed ones included, with its
@@ -105,7 +104,8 @@ Missing or invalid validity reports the broker unavailable. Zero is expired, wit
 A passed not-held deadline remains a separate unavailable outcome, and a live held token remains held.
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
-The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after its decision began.
+The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
+It works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
@@ -131,7 +131,7 @@ A revocation that the broker commits stops the shared verifier, a batch renewer 
 The verifier, which Dispatch and the Envoy listener run, and a batch renewer each count an answer's validity from their own send of its introspection.
 So an answer still on its way when the revocation commits holds no longer than 8 seconds from a send before the commit, and the 1-second clock skew the design assumes fits in the rest.
 An airlock request reads its grant on the primary database, so the first request after a grant's revocation is refused.
-A NATS user that the auth service admitted is not one of these holders: with no kick, its open connection ends at the user's expiry, at most 900 seconds after the decision that admitted it.
+A NATS user that the auth service admitted is not one of these holders: with no kick, its open connection ends at the user's expiry, at most 900 seconds after the hub asked for its admission.
 `TestARevocationStopsEveryHolderWithinTenSeconds` (`packages/envoy/cmd/cipherd`) measures each holder's last admission on the compiled broker, with answers held on their way across the commit.
 `packages/envoy/internal/ciphertoken/revocation.qnt` states the bound as a Quint model, checked by bounded simulation and not by exhaustive verification.
 Its traces are replayed against the actual verifier, and a mutant that counts from the answer's arrival breaks the bound.
@@ -180,8 +180,10 @@ No live-pod lookup, guessed account or issuer, or session-name claim fills that 
 
 ### Read-only trades
 
-Any platform-identity trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`),
-whatever its subject.
+A platform-identity trade may also ask for the OAuth scope `read` (`scope=read`), but for the trade
+of a job, a result or a deploy entry, of the actor-pilot account, for the approve placeholder and with `approve=true` or
+`launcher_credential=true`.
+A trade of a Dispatch sign-in's token may not, since that token keeps the scopes its person approved.
 Registered-session delegation accepts no `scope` field.
 Read-only trades include a pod's token under any other entry, an account entry that names no person
 among them, whose read token names its account as the service, a workflow run's token, a
@@ -189,14 +191,11 @@ machine's Google identity, a person's sign-in and a machine login. A job entry's
 for `read` is refused `invalid_request`: a job's token is minted whole, with no OAuth scope. The token keeps the session, the person or the service, and
 the projects that the same trade would have named, and it writes nothing. Its project scope is
 the narrowed word of the one it would have had: `read-named`, `read-person` or `read-none`. It
-holds `read`, and `person` beside it when it acts for a person, never `approve` and never
+holds `read`, and `person` beside it when its project scope is `read-person` and it acts for a person, never `approve` and never
 `legion-status`, so a Legion daemon's read token writes none of the daemon's records either. The trade may
 also name a cut (`as_of`), the past time the token reads at: an RFC 3339 time no later than the
 trade.
-Dispatch answers a token with a cut as of its cut on each `/api/v1` route that answers `as_of`.
-`GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
-Every other read and `GET /ws/live` refuse the token with `403 AS_OF_TOKEN_NOT_SERVED`.
-No `/api/v2` route answers `as_of`.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says how Dispatch answers a token with a cut.
 A trade that asks for no scope gets the token it always got (`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
 
 A read trade makes, moves and extends no launcher credential, and its answer names none. A
@@ -465,7 +464,7 @@ and a pod.
 
 | Source | What it is | Nothing for the caller (skipped) | Present but broken (stops the command) |
 | --- | --- | --- | --- |
-| `key-dir` | The `key.pem` and `enrollment` a launcher put in the key directory (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): a box or a pod. | No `key.pem` there, and no `enrollment.pending` younger than 160 seconds, and, in a directory `AGENT_SECRETS_KEY_DIR` names, no other entry of a launcher's name, whatever it is, a link to nothing among them: no stale `enrollment.pending`, no `enrollment.error`, no `enrollment` and no `key.pem` that cannot be read. A named directory that does not exist is skipped too. | A `key.pem` that does not parse, no `enrollment` beside it (with the launcher's `enrollment.error` when it left one), a launcher still enrolling (a fresh `enrollment.pending` and no `key.pem` after `AGENT_SECRETS_ENROLL_WAIT`), or a launcher's enrollment that did not finish (no `key.pem`, and a stale `enrollment.pending`, an `enrollment.error` or an `enrollment` in a directory `AGENT_SECRETS_KEY_DIR` names), or a directory `AGENT_SECRETS_KEY_DIR` names that cannot be looked in, such as a path that is a regular file. |
+| `key-dir` | The `key.pem` and `enrollment` a launcher put in the key directory (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): a box or a pod. | No `key.pem` there, and no `enrollment.pending` younger than 160 seconds, and, in a directory `AGENT_SECRETS_KEY_DIR` names, no other entry of a launcher's name, whatever it is, a link to nothing among them: no stale `enrollment.pending`, no `enrollment.error`, no `enrollment`, no `enrollment.wait` and no `key.pem` that cannot be read. A named directory that does not exist is skipped too. | A `key.pem` that does not parse, no `enrollment` beside it (with the launcher's `enrollment.error` when it left one), a launcher still enrolling (a fresh `enrollment.pending` and no `key.pem` after `AGENT_SECRETS_ENROLL_WAIT`), or a launcher's enrollment that did not finish (no `key.pem`, and a stale `enrollment.pending`, an `enrollment.error` or an `enrollment` in a directory `AGENT_SECRETS_KEY_DIR` names), or a directory `AGENT_SECRETS_KEY_DIR` names that cannot be looked in, such as a path that is a regular file. |
 | `sign-in` | A person's `agent-secrets login` on this machine (`AGENT_SECRETS_SIGNIN_DIR`, else `$XDG_STATE_HOME/agent-secrets/signins`). | Nobody has signed in on this machine. Or this machine cannot renew the sign-in (no sign-in client, or another client than the person signed in with) and it holds no live enrollment: none in its record, or one the broker answers not live to a read signed with the sign-in's key, made only for such a sign-in. The command then says so on stderr, in one line ending `; using the <source> source` where a later source serves, or `; tried the <source> source next` before that source's own refusal. `renew` never passes a sign-in over: without `--sign-in` or `--pod-token-file` it sends no renewal for a person's sign-in and exits 1, since only `renew --sign-in` renews a sign-in; where the sign-in's record names no enrollment, it registers one first. | Several people signed in and `AGENT_SECRETS_PERSON` names none of them, a record that does not parse, or a broker that refuses the sign-in or the read of its enrollment. |
 | `helper` | `agent-secrets-helper`, for a caller inside a session `agent-secrets register` registered. The command asks the helper first, so a process that only inherited the socket goes on. | No socket file where no helper is expected (`AGENT_SECRETS_HELPER_SOCK` unset and no helper unit installed), or the helper answers `NOT_A_SESSION`. | A stopped helper: no socket file where `AGENT_SECRETS_HELPER_SOCK` names one or the helper's unit is installed (a clean stop removes the socket). A socket that does not answer, `NO_CREDENTIAL` (the machine is not logged in), or any other refusal. |
 | `machine` | The machine's own cloud identity, found with no setting (below), whose session the **machine cache** keeps: `$XDG_STATE_HOME/agent-secrets/machine` (`~/.local/state/agent-secrets/machine`), a 0700 directory holding `key.pem` and `enrollment`, each 0600. A cached session signs with no network call. | No cached session, and no identity found: no `external_account` credential, no metadata server, or a broker that names no exchange audience. | A cached session that does not parse, a credentials file that does not parse, an `AGENT_SECRETS_MACHINE_IDENTITY` missing one of its variables or set to `kubernetes` or `github-actions`, a plain-http broker off loopback, a Google audience other than the one the machine first read, or any refusal of the broker's exchange. |
@@ -1150,11 +1149,24 @@ So a revoke of a read profile's grant withholds its write sibling too.
 A login alias, `{"name": "OWNER_SLACK_LOGIN", "source": "SLACK_LOGIN", "loginAlias": true}`, gives a
 person's own `slack-login` or `google-login` secret a second name. The alias takes its source's
 value, owner, tier, `requesters` and `max-grant`, so a session gets the same answer under both
-names, and the source stays served by its own name. The profiles file is refused when an alias
-names no other `source`, or writes `tier`, `requesters`, `maxGrant`, `github`, `google`, `proxy` or
-`allow`, an empty or `null` value included. The alias is refused `profile-block-mismatch` when its
-source is of another type, no person owns it, it carries a `proxy` or `proxy-narrowed` tag, or
-another profile holds the source's name or is served in its place.
+names, and the source stays served by its own name. With `"replacesSource": true` the alias takes
+its source's name instead: the source is no longer served by its own name, only by the names of its
+aliases. A request of the old name is refused with HTTP 403 `SERVED_ONLY_AS_PROFILES`, whose
+message names the profiles of the source that are served, to ask for, or says that the load
+refuses each of them, and a grant of the old name releases nothing. When the load leaves the
+source no profile, as once a GitHub App of its only alias's name is stored, the old name answers
+HTTP 400 `UNKNOWN_SECRET`, as an unknown name does. The old name stays unserved while the load
+refuses the alias, unless a profile of that name holds it: that profile serves the name, and the
+alias is refused. The release still reads the source's stored value and mints under the source's
+name, so a Slack login keeps its one refresh chain. This renames a login for every caller without
+moving its stored secret: stage the alias without the flag, move the callers, then set it. Setting
+the flag is an edit of the alias's entry, so it ends the alias's grants once, as any edit of a
+profile does; the owner's next request is decided as before. The profiles file is refused when an
+alias names no other `source`, or writes `tier`, `requesters`, `maxGrant`, `github`, `google`,
+`proxy` or `allow`, an empty or `null` value included, and when a profile that is no alias writes
+`replacesSource`. The alias is refused `profile-block-mismatch` when its source is of another type,
+no person owns it, it carries a `proxy` or `proxy-narrowed` tag, another profile holds the source's
+name, or a profile of another name that is no alias uses the source.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
 grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
@@ -1364,6 +1376,33 @@ listed none, when its projects share none, when its person can no longer see one
 Dispatch's answer carries no list. A pod holding the secret reads the owners' lists again within
 ten minutes.
 
+`LEGION_SLACK_BOT_TOKEN`, the Legion Slack app's bot token, posts only in Slack channels: Legion
+never sends a person a direct message. Behind the airlock, every grant of it, by its own name or as
+a profile of it under any name, is held to that whoever's grant it is and whatever projects its
+credential names. Slack takes a call's method from an argument as well as from its path, and reads
+argument names it does not know as ones it knows, so the proxy carries a short list of exact calls
+and refuses every other `403 DIRECT_MESSAGE_REFUSED`, without calling Slack, with a message that
+names what is carried:
+
+- on `slack.com`, a `GET` or a `POST` of `/api/auth.test`, `/api/conversations.history`,
+  `/api/conversations.info`, `/api/conversations.replies`, `/api/files.info` or `/api/users.info`,
+  whose arguments, in the query and in a JSON or form body, are each one Slack documents for that
+  method, `token` and `method` never among them;
+- on `slack.com`, `POST /api/chat.postMessage` with no query and a JSON or form body read as a
+  private project's post is read, carrying `channel`, `thread_ts`, `text`, `blocks`,
+  `attachments`, `mrkdwn`, `unfurl_links`, `unfurl_media` and `reply_broadcast` alone, whose
+  `channel` is an id starting with `C`;
+- a `GET` on `files.slack.com`, a file's download.
+
+Before a post that carries the grant's placeholder goes, the proxy checks its channel by Slack's
+`conversations.info`, asked with the grant's real token, and refuses the post when Slack
+calls the conversation a direct message or a group direct message (`is_im` or `is_mpim`), or when
+its answer cannot be read: Slack says only those fields, and not an id's prefix, tell a group direct
+message from a channel, and a group direct message may have a `C` id. An answer that named a channel
+serves that token's posts to that channel for ten minutes. A grant a `project-channels` limit holds
+is asked about too, so a group direct message an owner listed by its `C` id posts nothing, and that
+limit still applies beside this rule.
+
 A request of a private project is the project's own: one for a secret of the project, one from a
 credential that names the project (the list above), or one whose reason names one of the
 project's issues. A person who may not see the project does not find it in any list, cannot open
@@ -1449,8 +1488,18 @@ roster drops the person the pod acts for nobody until the roster lists them agai
 named for the pod's UID, `pod/<UID>`, never for its name, which whoever creates the pod chooses: no
 other pod, of any person, holds that session, though every person's pod of the namespace runs as
 one account. Its grants are bound to the UID, so a replacement pod is a new session and asks the
-person again for each human-tier secret. A token of another cluster, or one bound to no pod, is no
-person's.
+person again for each human-tier secret. The exception is a pod whose cluster proves the session it
+runs: in a namespace `BROKER_PERSON_POD_ATTESTED_AFTER` names, a pod created after that namespace's
+cutoff, whose one controller is a live Sandbox on which the session watch recorded an Oh My Pi
+session id (`agent-session/recorded-omp-session`), enrolls under that session id, and its grants
+follow its person, as the person's own session's grants do. So a session the person moved from a
+dev box into a pod, and a replacement pod of the same Sandbox, take the live grants the session
+holds, with no second approval. The pod states no session itself. The broker reads the record when
+the pod enrolls, waits for the cluster where it cannot read the Sandbox (`503 CLUSTER_UNAVAILABLE`),
+and never renames an enrollment, so a pod that enrolled before the watch recorded its Sandbox keeps
+its `pod/<UID>` name until a new enrollment of it is made. A dev box session naming that session
+takes nothing from a pod of it whose enrollment is still live. A token of another cluster, or one
+bound to no pod, is no person's.
 
 Such a pod is its person's own session in the table above. The person's agent-tier secrets are
 granted to it at once, the person's human-tier secrets go to the person for approval, and another
@@ -1494,8 +1543,9 @@ answer, the approval, the decline and the hand-on to another person of that pers
 close of another session's approval request, `403 PERSON_POD_TOKEN`, since each is the person's
 own decision, and the person makes it from their own box.
 
-The pod's login enrolls that pod alone, and the pod states no session name, so it never takes over
-a session of the person's box. The routes that list and revoke the person's machine logins and
+The pod's login enrolls that pod alone, and the pod states no session name. It takes over
+a session of the person only where the cluster proves that the pod runs that session
+(`BROKER_PERSON_POD_ATTESTED_AFTER`). The routes that list and revoke the person's machine logins and
 grants refuse the login `PERSON_POD_LOGIN`, so the pod lists and revokes none of them. The routes a
 service calls as itself refuse the pod's account `PERSON_ACCOUNT`. Dispatch's machine-login page
 lists the login to the person alone, and only that person may revoke it, also while a roster
@@ -1642,7 +1692,8 @@ The broker evaluates every name
   `UNKNOWN_SECRET`, and nothing is recorded. A secret `agent-secrets secret create` made and has not
   yet filled, in the ten minutes it waits for its value, refuses the request with `PENDING_VALUE`
   instead, which is not final: ask again once its owner has stored the value. A source asked for
-  by its own name while a profile of another name uses it refuses the request with `403`
+  by its own name while a profile of another name serves it in its place (any profile but a login
+  alias, or a login alias with `replacesSource`) refuses the request with `403`
   `SERVED_ONLY_AS_PROFILES`, naming the profiles of it the broker serves, to ask for instead, or,
   where the broker refuses each of them, saying so and naming them. A refused profile, a dotted
   App served through access words, or an App with no profile or words returns `403 PROFILE_REFUSED`
@@ -2019,7 +2070,8 @@ The session name, with the principal beside it, is what decides which enrollment
 The principal is what the enrolling box proved, never anything its launcher states: the person, for
 a box of theirs and for their sign-in on a machine; the fleet's Google account, for a machine's own
 session; for a pod, the service account its projected token proved, paired with the account the
-token login that enrolled it proved
+token login that enrolled it proved; for a person's pod, that account, its pod's UID and its person,
+or its person alone where its cluster proves the session it runs
 (`packages/envoy/internal/cipher/enroll/enroll.go`, `carryPrincipal`).
 A pod's grants follow that pair because the pods of several daemons can run as one account, and each
 daemon logs in as an account of its own: a pod one daemon enrolled under another daemon's session
@@ -2028,12 +2080,15 @@ carries nothing.
 The broker records which principal holds a name, on the row the token exchange binds every token's
 name in, so the name is one principal's whichever of the two claimed it first; a pod's name is held
 under its service account alone. A listed pod's own token exchange claims the name under that same
-account; a person's pod's claims it under its person, and the two never meet, because its
-enrollment's name is its `pod/<UID>` name, which the exchange refuses a trade.
+account; a person's pod's claims it under its person. A person's pod named for its UID never meets
+that claim, because its `pod/<UID>` name is one the exchange refuses a trade; a person's pod whose
+cluster proves the session it runs holds that session's name under its person, the principal its
+own trades claim the name under.
 An enrollment that names no session belongs to no principal at all.
 
 Enrolling the same session name again under the same principal takes what every earlier enrollment
-of that pair still holds.
+of that pair still holds, except that only another pod takes from a pod whose enrollment is not
+revoked.
 Its grants move to the new enrollment, with the requests it is still waiting on a person for and the
 names its operator withheld from it, and the move revokes and cancels none of them
 (`enroll.go`, `adopt`).
@@ -2239,8 +2294,10 @@ under the account the launcher's own login proved, for a pod the Legion daemon e
 the role's claim token (`legion-<project>-<issue>-<role>`) for every generation and every
 replacement pod of the role; and the machine itself, by the subject its credential proved, for a
 machine's own session.
-Every project's daemon logs in as the same service under an account of its own, so a daemon whose
-pod states another project's claim token is another owner and takes nothing of that claim's.
+Every project's daemon logs in under an account of its own, as the service its
+`runtime.kubernetes.agent_secrets.launcher_service` names (`legion-daemon` where it names none), so
+a daemon whose pod states another project's claim token is another owner and takes nothing of that
+claim's.
 A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
 pod, is its own slot's, so the claims of one pod read none of each other's requests.
 Any enrollment of the same owner can read a request (`agent-secrets status`). Status shows its
@@ -2289,7 +2346,8 @@ method and URL and nothing else
 So any holder of a launcher credential of the same person, or of the same Google account, can enrol
 under that session's name and take what the session holds.
 The session it takes from need not have ended: a carry takes from every enrollment of the pair that
-still holds something and has not been ended for good, a live one included
+still holds something and has not been ended for good, a live one included, but for that of
+a pod whose enrollment is not revoked, from which only another pod takes
 (`enroll.go`, `adopt`).
 The box it took from keeps its enrollment and loses the grant: the grant hangs off the new
 enrollment now, and the old enrollment's read of it is refused `NOT_YOURS`, or, for a grant of a
@@ -2299,7 +2357,8 @@ Taking a grant releases its values at once and asks nobody, where a request for 
 secret under a name of its own would wait for the person who owns the secret
 (`packages/envoy/internal/cipher/policy/policy.go`, `Evaluate`).
 So a holder of that person's or that account's credential who knows a session's name gets what that
-session was approved for, with no approval of its own.
+session was approved for, with no approval of its own, unless a pod whose enrollment is
+not revoked holds it.
 Within one principal what stands between a caller and a secret is the sign-in on a box, or the
 account, and never the session name.
 Three things bound it.
@@ -2374,10 +2433,16 @@ credential of it may go and how it goes in, for every secret of the kind:
 - `name`: one lowercase word, `a` to `z`, the service's word where it has one.
 - `hosts` (at least one): the hosts a credential of the kind may reach, each on port 443.
 - `headers`: the request headers that may carry it, `authorization` when the kind names none.
-- `allow` (optional): rows of a method and a `pathPrefix`. A prefix holds a path that equals it or
-  continues it at a `/`, so `/storage-limit` holds `/storage-limit/7` and not
-  `/storage-limitX`. With no `allow`, any method and path on the kind's hosts; an empty list
-  allows nothing. A kind's row names no host. A row of `POST` may name `"operation": "query"`, as
+- `allow` (optional) lists rows with a method and exactly one nonempty path field.
+  `pathPrefix` matches a decoded path that equals the prefix or continues it at a `/`.
+  For example, `/v1/item` also matches `/v1/item/details`.
+  `pathExact` matches only the specified decoded path.
+  An exact-path row can set `queryExact` to a raw query string, without the leading `?`.
+  If you omit `queryExact`, the normal query safety checks apply with no other query restriction.
+  Set `"queryExact": ""` to require an empty raw query, or give a nonempty string such as
+  `"queryExact": "view=full"` to require those exact bytes, including their order and encoding.
+  With no `allow`, the kind grants any method and path on its hosts. An empty list allows nothing.
+  A kind's row names no host. A row of `POST` may name `"operation": "query"`, as
   `{"method": "POST", "pathPrefix": "/graphql", "operation": "query"}` does: where a request's
   rows admit it by such rows alone, the proxy reads its body and forwards it only when it is a
   GraphQL document of one operation, a query, and refuses a mutation, a second operation, a
@@ -2856,8 +2921,9 @@ character that is not an ASCII letter or digit before it, so `tml-` does not mat
 `html-`.
 
 A trailer reaches the broker in time for this scan only where the broker has already read the body
-to its end: an AWS call it signs with the body's hash, and a `Limited` name's post it reads to find
-the channel. On every other request the body is streamed to the service, and the proxy copies the
+to its end: an AWS call it signs with the body's hash, a `Limited` name's post it reads to find
+the channel, and a call of the Legion Slack bot token it reads to tell whether it is one the token
+may make. On every other request the body is streamed to the service, and the proxy copies the
 trailer map before any value has arrived in it. A placeholder in the body goes to the service as
 the command wrote it. The Azure token exchange instead decides its form and refuses `TOKEN_ASSERTION`
 unless the assertion is this grant's own placeholder. In each case a command gives away its own

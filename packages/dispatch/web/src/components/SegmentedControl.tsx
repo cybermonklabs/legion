@@ -27,11 +27,11 @@ export interface SegmentedControlProps {
   readonly value: string;
 }
 
-const PART = `inline-flex shrink-0 items-center gap-1.5 rounded-lg text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+const PART = `inline-flex shrink-0 items-center gap-2 rounded-lg text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 const CHOSEN = `font-semibold shadow-sm ${surfaceBg} ${textPrimaryOnSurface}`;
 const UNCHOSEN = `font-medium ${bgTransparent} ${textSecondaryOnSurfaceMuted} ${textSecondaryHoverToPrimary}`;
 
-const COUNT = `rounded-full px-1.5 text-xs font-semibold tabular-nums ${surfaceMutedStrongBg}`;
+const COUNT = `rounded-full px-1 text-xs font-semibold tabular-nums ${surfaceMutedStrongBg}`;
 
 export function SegmentedControl({
   label,

@@ -168,6 +168,7 @@ func (h *harness) clearLimits() {
 func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
+	h.reconciler.runsPerWindow = 10
 	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
@@ -195,7 +196,7 @@ func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 			second, newest.since.Add(-time.Second), newest, start.Add(ReconcileInterval))
 	}
 	line := h.passLine()
-	if counts := runCounts(t, line); counts[0] == 0 || counts[0] > ciResultsRunsPerWindow || counts[1] != 0 {
+	if counts := runCounts(t, line); counts[0] == 0 || counts[0] > h.reconciler.runsPerWindow || counts[1] != 0 {
 		t.Fatalf("the second pass line's run counts = %v, want the newest window's runs listed and none read", counts)
 	}
 	if again := number(t, line, "ci_results_run_pages"); again >= pages {
@@ -449,6 +450,7 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
+			h.reconciler.runsPerWindow = 10
 			start := time.Now().UTC().Truncate(time.Second)
 			advance := h.clockAt(start)
 			runs := newCIResultsRuns(t, h)
@@ -748,8 +750,9 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 
 // TestTheDeliveryReconcileRunsTheCIResultsRepairWithNoDeliverySettings: with no delivery settings
 // saved, one leased pass of the delivery reconcile still runs its CI-results repair, which lists
-// the run an event missed and records its read; the pass then stops at the settings gate, which
-// leaves the settings unsaved.
+// the run an event missed and records its read. After that it deletes the CI receipt of an applied
+// message: the database refuses the delete while run 8001 has no read. The pass then stops at the
+// settings gate, which leaves the settings unsaved.
 func TestTheDeliveryReconcileRunsTheCIResultsRepairWithNoDeliverySettings(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -758,6 +761,19 @@ func TestTheDeliveryReconcileRunsTheCIResultsRepairWithNoDeliverySettings(t *tes
 	if _, err := GetSettings(h.ctx, h.pool); !errors.Is(err, ErrNoSettings) {
 		t.Fatalf("the delivery settings before the pass: %v, want none saved", err)
 	}
+	if _, err := h.pool.Exec(h.ctx, `
+		insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at)
+			values ('octo-org/octo-repo', 1, repeat('a', 40), 'check_run', 91, '', 0, 'applied', 1, 1, now());
+		insert into applied_deliveries (delivery_id, effect) values ('applied', 'ci_check_run');
+		create function refuse_before_the_read() returns trigger language plpgsql as $$ begin
+			if not exists (select 1 from spec_check_run_reads where run_id = 8001) then
+				raise exception 'the pass deletes receipts before its CI-results repair';
+			end if;
+			return old;
+		end $$;
+		create trigger refuse_before_the_read before delete on ci_receipt_debts for each row execute function refuse_before_the_read()`); err != nil {
+		t.Fatalf("store the receipt of an applied message: %v", err)
+	}
 
 	h.reconcile.WithCIResults(h.reconciler).leasedPass(h.ctx, deliveryTestLeases(t, h.pool), time.Now())
 	if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 1 {
@@ -765,6 +781,9 @@ func TestTheDeliveryReconcileRunsTheCIResultsRepairWithNoDeliverySettings(t *tes
 	}
 	if lines := h.lines("dispatch: CI-results repair pass"); len(lines) != 1 || runCounts(t, lines[0]) != [6]int{2, 1, 1, 0, 0, 0} {
 		t.Fatalf("the repair logged the pass lines %v, want one, with run 8001 listed twice and read once", lines)
+	}
+	if left := count(t, h.ctx, h.pool, `select count(*) from ci_receipt_debts`); left != 0 {
+		t.Errorf("the pass left %d receipts of applied messages, want none", left)
 	}
 	if _, err := GetSettings(h.ctx, h.pool); !errors.Is(err, ErrNoSettings) {
 		t.Fatalf("the delivery settings after the pass: %v, want none saved", err)

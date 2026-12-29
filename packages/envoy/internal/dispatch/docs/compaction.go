@@ -10,6 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const compactTail = 2 * time.Minute
@@ -44,8 +47,10 @@ const (
 )
 
 type compactResult struct {
-	outcome compactOutcome
-	deleted int
+	outcome         compactOutcome
+	deleted         int
+	unfoldableRows  int
+	unfoldableBytes int64
 }
 
 type rowVersion struct {
@@ -60,12 +65,17 @@ type foldedRow struct {
 
 type compactFold struct {
 	rows    []foldedRow
+	bytes   int64
 	state   []byte
 	misread error
 }
 
 func (f compactFold) point() rowVersion {
 	return f.rows[len(f.rows)-1].rowVersion
+}
+
+func (f compactFold) unfoldable() compactResult {
+	return compactResult{outcome: compactUnfoldable, unfoldableRows: len(f.rows), unfoldableBytes: f.bytes}
 }
 
 func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compactRule, wait bool) (compactResult, error) {
@@ -83,6 +93,9 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 		}
 		return compactResult{}, err
 	}
+	if ended == compactUnfoldable {
+		return folded.unfoldable(), p.passRoomLock(ctx, pool, room, wait)
+	}
 	if folded.rows == nil {
 		return compactResult{outcome: ended}, p.passRoomLock(ctx, pool, room, wait)
 	}
@@ -91,7 +104,7 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 	}
 	if folded.misread != nil {
 		p.recordUnfoldable(room, folded.point(), folded.misread)
-		return compactResult{outcome: compactUnfoldable}, p.passRoomLock(ctx, pool, room, wait)
+		return folded.unfoldable(), p.passRoomLock(ctx, pool, room, wait)
 	}
 	result, err := p.writeCompaction(ctx, pool, room, wait, folded)
 	if err == nil && result.outcome == compactCompacted {
@@ -104,11 +117,32 @@ func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room
 	if !wait {
 		return nil
 	}
-	return p.lockRoom(ctx, room, true, pool, func(*pgxpool.Conn) error { return nil })
+	return p.withRoomTx(ctx, room, true, pool, func(_ context.Context, tx pgx.Tx) error {
+		commitCtx, cancel := duty.LeaseCall()
+		defer cancel()
+		if err := tx.Commit(commitCtx); err != nil {
+			return fmt.Errorf("pass the document room lock: %w", err)
+		}
+		return nil
+	})
 }
 
+// compactionReadTimeout is the longest that one compaction reads and folds a document's history. It holds no lock that a
+// write waits for.
+const compactionReadTimeout = 5 * time.Minute
+
 func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	var folded compactFold
+	var outcome compactOutcome
+	err := store.Within(ctx, p.log(), compactionReadTimeout, "a compaction's read", func(ctx context.Context) (err error) {
+		folded, outcome, err = p.readCompactionWithin(ctx, pool, room, rule)
+		return err
+	})
+	return folded, outcome, err
+}
+
+func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, BeginQuery: beginStoredRead + store.AllowIdleSetting(compactionReadTimeout)})
 	if err != nil {
 		return compactFold{}, compactNothing, fmt.Errorf("begin compaction read: %w", err)
 	}
@@ -148,8 +182,9 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 	if len(folded.rows) < 2 {
 		return compactFold{}, compactNothing, nil
 	}
+	folded.bytes = total
 	if p.knownUnfoldable(room, folded.point()) {
-		return compactFold{}, compactUnfoldable, nil
+		return folded, compactUnfoldable, nil
 	}
 	through := persistence.Version(*point)
 	if err := p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", nil, func(updates updateSource) error {
@@ -167,15 +202,7 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, room string, wait bool, folded compactFold) (compactResult, error) {
 	result := compactResult{outcome: compactDropped}
 	point := folded.point()
-	err := p.lockRoom(ctx, room, wait, pool, func(conn *pgxpool.Conn) error {
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			return fmt.Errorf("begin compact document: %w", err)
-		}
-		defer tx.Rollback(ctx)
-		if err := lockDocumentRoom(ctx, tx, room); err != nil {
-			return err
-		}
+	err := p.withRoomTx(ctx, room, wait, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, recovered, err := p.recoverPruneTx(ctx, tx, room)
 		if err != nil {
 			return err

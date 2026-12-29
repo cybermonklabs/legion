@@ -565,11 +565,91 @@ describe("safe_url", () => {
         "postgres://u@127.0.0.1:5433/legion_test\n" +
         "<a Postgres URL pg-url.sh refuses>\n" +
         "postgres://u@127.0.0.1:5433/d?sslmode=disable&application_name=x\n" +
-        "postgresql://u@127.0.0.1:5433/d\n" +
+        "<a Postgres URL pg-url.sh refuses>\n" +
         "postgres://u@127.0.0.1:5433/d?sslmode=disable\n" +
         "postgres://u@127.0.0.1:5433/d?sslmode=disable\n",
-      stderr: "-: refused a Postgres URL: a host holds a raw @ (the URL is not printed)\n",
+      stderr:
+        "-: refused a Postgres URL: a host holds a raw @ (the URL is not printed)\n" +
+        "-: refused a Postgres URL: sslpassword cannot be passed separately from the URL (the URL is not printed)\n",
     });
+  });
+
+  test("safe_url removes passwords without changing accepted nonsecret fields", () => {
+    const password = `${fixtureSecret("postgres")}+canary`;
+    const encodedPassword = encodeURIComponent(password);
+    for (const [url, preserved] of [
+      [`postgres://u:${password}@h:1/d`, "postgres://u@h:1/d"],
+      ["postgres://u@h:1/d", "postgres://u@h:1/d"],
+      [
+        `postgres://u:${password}?@127.0.0.1:5433/legion_test`,
+        "postgres://u@127.0.0.1:5433/legion_test",
+      ],
+      [
+        `postgres://u@127.0.0.1:5433/d?sslmode=disable&password=${encodedPassword}&application_name=x`,
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable&application_name=x",
+      ],
+      [
+        `postgres://u:${password}@127.0.0.1:5433/d?password=${encodedPassword}&sslmode=disable`,
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable",
+      ],
+      [
+        `postgres://u@127.0.0.1:5433/d?%70assword=${encodedPassword}&sslmode=disable`,
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable",
+      ],
+      [
+        `postgresql://u%40name:${encodedPassword}@[::1]:5433/d%2Fname?sslmode=require&password=${encodedPassword}&application_name=rig%20test&connect_timeout=5`,
+        "postgresql://u%40name@[::1]:5433/d%2Fname?sslmode=require&application_name=rig%20test&connect_timeout=5",
+      ],
+      [
+        `postgres://127.0.0.1:5433/d?password=${encodedPassword}/a&application_name=x@other.example`,
+        "postgres://127.0.0.1:5433/d?application_name=x@other.example",
+      ],
+      [
+        `postgres://u?name:${encodedPassword}@127.0.0.1:5433/d`,
+        "postgres://u?name@127.0.0.1:5433/d",
+      ],
+    ]) {
+      const { code, stdout, stderr } = bash(
+        `. ${JSON.stringify(pgUrl)}\n${fn("safe_url")}\nsafe_url "$1"`,
+        [url]
+      );
+      expect(code).toBe(0);
+      expect(stdout).toBe(`${preserved}\n`);
+      expect(stderr).toBe("");
+      for (const output of [stdout, stderr]) {
+        expect(output).not.toContain(password);
+        expect(output).not.toContain(encodedPassword);
+      }
+    }
+  });
+
+  test("safe_url prints neither a usable URL nor secrets when the splitter refuses", () => {
+    for (const urlWith of [
+      (secret: string) => `postgres://u:${secret}@localhost:5432@10.1.2.3/db`,
+      (secret: string) => `postgresql://u@127.0.0.1:5433/d?sslpassword=${secret}`,
+      (secret: string) => `postgresql://u@127.0.0.1:5433/d?%73slpassword=${secret}`,
+      (secret: string) => `postgres://127.0.0.1?user=u&password=${secret}@evil.example/d`,
+      (secret: string) =>
+        `postgres://127.0.0.1?password=${secret}/a&application_name=x@other.example`,
+      (secret: string) =>
+        `postgres://127.0.0.1? password =${secret}/a&application_name=x@other.example`,
+      (secret: string) => `postgres://u:${secret}@127.0.0.1/d?service=fixture`,
+      (secret: string) => `postgres://127.0.0.1/d?%73ervice=&password=${secret}`,
+    ]) {
+      const password = `${fixtureSecret("refused")}+canary`;
+      const encodedPassword = encodeURIComponent(password);
+      const { code, stdout, stderr } = bash(
+        `. ${JSON.stringify(pgUrl)}\n${fn("safe_url")}\nsafe_url "$1"`,
+        [urlWith(encodedPassword)]
+      );
+      expect(code).toBe(0);
+      expect(stdout).toBe("<a Postgres URL pg-url.sh refuses>\n");
+      for (const output of [stdout, stderr]) {
+        expect(output).not.toContain(password);
+        expect(output).not.toContain(encodedPassword);
+        expect(output).not.toMatch(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"']+/i);
+      }
+    }
   });
 
   test("safe_url prints no part of a URL that is not a Postgres one", () => {
@@ -586,6 +666,124 @@ describe("safe_url", () => {
       stderr: "",
       leaked: false,
     });
+  });
+});
+
+describe("pg_url_run", () => {
+  const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
+
+  function launch(url: string, env: Record<string, string>, receivingShell = false) {
+    const dir = freshDir("pg-url-run");
+    const calls = path.join(dir, "client.log");
+    const command =
+      `. "$1"\nclient() { printf '%s\\n' "$1" "\${PGPASSWORD-}" "\${PGSERVICE-}" "\${PGSERVICEFILE-}" >"$3"; }\n` +
+      `pg_url_run "$2" client unused "$3"`;
+    const result = bash(
+      receivingShell
+        ? `unset PGSERVICE\nPGSERVICE=receiving-profile bash -c '${command.replaceAll("'", "'\\''")}' -- "$@"`
+        : command,
+      [pgUrl, url, calls],
+      { PGSERVICEFILE: "", ...env }
+    );
+    return {
+      ...result,
+      called: existsSync(calls),
+      call: existsSync(calls) ? readFileSync(calls, "utf8") : "",
+    };
+  }
+
+  test("takes a raw ? in the user information, as libpq does, but refuses a query before the @", () => {
+    const secret = fixtureSecret("postgres");
+    const password = `${secret}?x`;
+    const taken = launch(`postgres://u?ser:${password}@127.0.0.1:5433/d?connect_timeout=3`, {});
+    expect(taken.code).toBe(0);
+    expect(taken.call).toBe(
+      `postgres://u?ser@127.0.0.1:5433/d?connect_timeout=3\n${password}\n\n\n`
+    );
+
+    for (const url of [
+      `postgres://127.0.0.1?user=u&password=${secret}@fixture`,
+      `postgres://127.0.0.1?password=${secret}@fixture`,
+      `postgres://127.0.0.1:5433?user=u&password=${secret}@fixture`,
+    ]) {
+      const refused = launch(url, {});
+      expect(refused.code).toBe(2);
+      expect(refused.called).toBe(false);
+      for (const output of [refused.stdout, refused.stderr]) expect(output).not.toContain(secret);
+    }
+  });
+
+  test("refuses a URL password with an ambient service before the client runs", () => {
+    const secret = fixtureSecret("postgres");
+    for (const service of ["not-a-secret-profile", ""]) {
+      for (const url of [
+        `postgres://u:${secret}@127.0.0.1/d`,
+        "postgres://127.0.0.1/d?password=",
+      ]) {
+        const result = launch(url, { PGSERVICE: service });
+        expect(result.code).not.toBe(0);
+        expect(result.called).toBe(false);
+        for (const output of [result.stdout, result.stderr]) {
+          expect(output).not.toContain(secret);
+          expect(output).not.toContain("not-a-secret-profile");
+          expect(output).not.toContain("127.0.0.1");
+        }
+      }
+    }
+  });
+
+  test("checks a supplied URL in the receiving shell's environment", () => {
+    const secret = fixtureSecret("postgres");
+    const result = launch(`postgres://u:${secret}@127.0.0.1/d`, {}, true);
+    expect(result.code).not.toBe(0);
+    expect(result.called).toBe(false);
+    expect(result.stdout).not.toContain(secret);
+    expect(result.stderr).not.toContain(secret);
+    expect(result.stderr).not.toContain("receiving-profile");
+  });
+
+  test("a service file alone does not select a service", () => {
+    const result = launch("postgres://u:not-a-secret@127.0.0.1/d", {
+      PGSERVICEFILE: "/fixture-services",
+    });
+    expect(result.code).toBe(0);
+    expect(result.call).toBe("postgres://u@127.0.0.1/d\nnot-a-secret\n\n/fixture-services\n");
+  });
+
+  test("unexported or unassigned service declarations do not trigger the ambient-service refusal", () => {
+    const client = path.join(freshDir("pg-url-unexported"), "client");
+    writeFileSync(
+      client,
+      '#!/usr/bin/env bash\nprintf "%s\\n" "$1" "${PGPASSWORD-}" "${PGSERVICE+exported}"\n',
+      { mode: 0o700 }
+    );
+    for (const setup of [
+      'unset PGSERVICE; PGSERVICE=""',
+      'unset PGSERVICE; PGSERVICE="local"',
+      'unset PGSERVICE; PGSERVICE="x PGSERVICE=local"',
+      "unset PGSERVICE; export PGSERVICE",
+    ]) {
+      const result = bash(`. "$1"\n${setup}\npg_url_run "$2" "$3"`, [
+        pgUrl,
+        "postgres://u:not-a-secret@127.0.0.1/d",
+        client,
+      ]);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe("postgres://u@127.0.0.1/d\nnot-a-secret\n\n");
+      expect(result.stderr).toBe("");
+    }
+  });
+
+  test("a URL without a password keeps explicit and ambient service settings", () => {
+    for (const url of ["postgres://u@127.0.0.1/d?service=fixture", "postgres://u:@127.0.0.1/d"]) {
+      const result = launch(url, {
+        PGPASSWORD: "inherited-password",
+        PGSERVICE: "ambient-fixture",
+        PGSERVICEFILE: "/fixture-services",
+      });
+      expect(result.code).toBe(0);
+      expect(result.call).toBe(`${url}\ninherited-password\nambient-fixture\n/fixture-services\n`);
+    }
   });
 });
 
@@ -684,8 +882,12 @@ describe("nats_ready", () => {
 });
 
 const withoutPython = skipWithout("python3");
+if (process.env.TEST_SRCDIR && (withoutPython || !process.env.LOOPBACK_LIBPQ)) {
+  throw new Error("The Bazel rig needs python3 and its declared PostgreSQL client library");
+}
 const withoutLibpq =
   !withoutPython &&
+  process.env.LOOPBACK_LIBPQ === undefined &&
   Bun.spawnSync(
     ["python3", "-c", "import ctypes.util, sys; sys.exit(ctypes.util.find_library('pq') is None)"],
     { timeout: REQUEST_TIMEOUT_MS }
@@ -1282,6 +1484,67 @@ test("start_listening returns on the service's own line with the value it names,
     refusal: launcherDied.stderr.trimEnd().split("\n").at(-1),
   }).toEqual({ code: 1, refusal: refused });
 });
+
+test.skipIf(withoutPython)(
+  "start_dispatch with-comments answers the settings probe of run-server.sh, then serves with the given database, bus and Envoy token",
+  () => {
+    const dir = freshDir("dispatch-with-comments");
+    mkdirSync(path.join(dir, "logs"));
+    const seen = path.join(dir, "seen");
+    writeFileSync(
+      path.join(dir, "server"),
+      [
+        "#!/bin/sh",
+        'case "$*" in',
+        "  settings)",
+        `    echo settings >>${JSON.stringify(seen)}`,
+        `    echo '{"settings":[{"name":"DISPATCH_TEST_EMBEDDER_OFF"}]}'`,
+        "    ;;",
+        "  '')",
+        '    [ -n "$DATABASE_URL" ] || { echo "DATABASE_URL required" >&2; exit 1; }',
+        `    env | grep -E '^(DATABASE_URL|DISPATCH_NATS_DISABLED|ENVOY_ACCOUNT_TOKEN_FILE|ENVOY_TOKEN|ENVOY_URL|NATS_URLS)=' | LC_ALL=C sort >>${JSON.stringify(seen)}`,
+        `    echo 'msg="dispatch: listening"' "addr=127.0.0.1:$DISPATCH_PORT"`,
+        "    ;;",
+        "  *) exit 2 ;;",
+        "esac",
+        "",
+      ].join("\n"),
+      { mode: 0o755 }
+    );
+    const token = fixtureSecret("envoy");
+    const tokenFile = path.join(dir, "envoy-token");
+    writeFileSync(tokenFile, `${token}\n`);
+    const { url: nats } = natsWithToken();
+    writeFileSync(
+      path.join(dir, "services-env"),
+      `ENVOY_URL=http://127.0.0.1:7\nENVOY_NATS_URL=${nats}\nENVOY_TOKEN_FILE=${tokenFile}\n`
+    );
+    const database = "postgres://rig@127.0.0.1:5999/run_fixture?sslmode=disable";
+    const result = bash(
+      [
+        "set -euo pipefail",
+        "root=$1 evidence=$2 work=$2 R=$2 services_env=$2/services-env timeout_hook=",
+        '. "$root/scripts/e2e/lib/rig.sh"',
+        ...["fail", "service_value", "announced", "start_listening", "start_dispatch"].map(fn),
+        'rig_program() { printf -v "$1" %s "$evidence/server"; }',
+        "start_broker() { broker_port=1; }",
+        "await_start() { :; }",
+        `trap '[ $? = 0 ] || cat "$evidence/logs/dispatch.log" >&2' EXIT`,
+        'start_dispatch "$3" "" with-comments',
+        "wait",
+      ].join("\n"),
+      [root, dir, database]
+    );
+    expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(readFileSync(seen, "utf8").trimEnd().split("\n")).toEqual([
+      "settings",
+      `DATABASE_URL=${database}`,
+      `ENVOY_TOKEN=${token}`,
+      "ENVOY_URL=http://127.0.0.1:7",
+      `NATS_URLS=${nats}`,
+    ]);
+  }
+);
 
 test("services_down frees the NATS address lease after services_up returns", () => {
   checkRigPrograms();
@@ -1970,6 +2233,7 @@ exec "\${argv[@]}"
   ] as const)(
     "refuses before starting a judge (%s, %s)",
     (withBwrap, memory, refusal) => {
+      useRowGuard(300_000);
       const { exitCode, stderr, dir, keys, rigWork, parent } = judgeHost(withBwrap, memory);
       expect(exitCode).toBe(1);
       expect(stderr.toString()).toContain(refusal);
@@ -2155,6 +2419,7 @@ sleep() { open_gate; command sleep 0.05; }`;
   test.each(["default", "2G"])(
     "a delegated cgroup caps the pane without systemd (%s)",
     (memory) => {
+      useRowGuard(300_000);
       const parent = freshDir("delegated-cgroup");
       writeFileSync(path.join(parent, "cgroup.subtree_control"), "memory pids\n");
       const env: Record<string, string> = { SKILL_SCENARIOS_CGROUP: parent };
@@ -2300,6 +2565,7 @@ sleep() { open_gate; command sleep 0.05; }`;
   ] as const)(
     "bubblewrap explicitly unshares the user namespace only as root (uid %s)",
     (uid, unshares) => {
+      useRowGuard(300_000);
       const { code, read } = launchRun("", {}, ({ bin }) =>
         writeFileSync(path.join(bin, "id"), `#!/bin/sh\n[ "$1" = -u ] && echo ${uid}\n`)
       );

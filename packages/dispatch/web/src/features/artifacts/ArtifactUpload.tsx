@@ -1,5 +1,6 @@
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
+import { Button } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   type ChangeEvent,
@@ -36,11 +37,6 @@ import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
   dangerText,
   inputClasses,
-  linkHoverText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
@@ -596,20 +592,20 @@ export function ArtifactUploadStaging({
         placeholder="Summary (optional)"
         value={upload.summary}
       />
-      <button
-        className={`min-h-11 shrink-0 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-        {...heldPress(upload.isPending, upload.confirm)}
-        type="button"
+      <Button
+        onClick={heldPress(upload.isPending, upload.confirm).onClick}
+        pending={upload.isPending}
+        variant="secondary-compact"
       >
         Upload
-      </button>
-      <button
-        className={`min-h-11 shrink-0 text-sm font-medium ${linkText} ${linkHoverText}`}
-        {...heldPress(upload.isPending, upload.cancel)}
-        type="button"
+      </Button>
+      <Button
+        onClick={heldPress(upload.isPending, upload.cancel).onClick}
+        pending={upload.isPending}
+        variant="link"
       >
         Cancel
-      </button>
+      </Button>
       {status}
     </div>
   );

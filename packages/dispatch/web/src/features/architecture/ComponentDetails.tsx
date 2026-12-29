@@ -103,7 +103,7 @@ export function ComponentDetails({
       data-testid="component-details"
       ref={section}
     >
-      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 [overflow-wrap:anywhere]">
         <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`} id={headingId}>
           {component.title}
         </h2>
@@ -176,7 +176,7 @@ export function ComponentDetails({
         </div>
       )}
       <dl
-        className={`mt-2 grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr] ${textSecondaryOnSurface}`}
+        className={`mt-2 grid gap-x-4 gap-y-1 text-sm [overflow-wrap:anywhere] sm:grid-cols-[auto_1fr] ${textSecondaryOnSurface}`}
       >
         <dt className="font-medium">Repository</dt>
         <dd>
@@ -278,7 +278,7 @@ function WorkRow({
             </TruncatedText>
           </Link>
         </div>
-        <StatusPill>{statusText(issue.status)}</StatusPill>
+        <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
         <Timestamp at={issue.updated_at} className={`text-xs ${textMutedOnSurface}`} />
         {(issue.external_links ?? []).map((link) => (
           <span className="flex items-center" key={link.url}>
@@ -341,7 +341,7 @@ function IssueChildren({
                 {child.key} · {child.title}
               </TruncatedText>
             </Link>
-            <StatusPill>{statusText(child.status)}</StatusPill>
+            <StatusPill status={child.status}>{statusText(child.status)}</StatusPill>
             {placement.kind === "elsewhere" ? (
               <Link
                 className={`text-xs ${textSecondaryOnSurface} ${linkHoverText}`}

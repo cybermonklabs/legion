@@ -349,7 +349,7 @@ func TestHandoffWriteAppendsHandoffRecordedWithoutTheBody(t *testing.T) {
 // A handoff whose body lists what it waits for (`waits_for`, a non-empty list of texts) carries
 // that list on its handoff.recorded, in the body's order, and nothing else of the body; a body
 // whose waits_for is empty, null, not a list, a list holding anything but texts, or a member of
-// another name (`Waits_For`) carries none, as agent-infra's issue-stages-fill.py reads none there.
+// another name (`Waits_For`) carries none, as the deployment's stage fill reads none there.
 // A wait whose text holds an escaped U+0000 is taken, as the same escape in any other member is,
 // and rides the event (jsonb, which holds no U+0000) with U+FFFD in its place.
 func TestAHandoffThatWaitsCarriesItsWaitsOnItsEvent(t *testing.T) {
@@ -459,7 +459,7 @@ func TestARetriedHandoffWriteReplaysItsAnswerAndRecordsOneVersion(t *testing.T) 
 
 // A keyed handoff write past the megabyte the keyed layer holds in memory is spooled to a
 // temporary file and read back whole for its handler, and its retry replays the first answer: the
-// layer reads the handoff write's own limit (routeBody), not the megabyte every other JSON route
+// layer reads the handoff write's own limit (routeRow.BodyLimit), not the megabyte every other JSON route
 // reads.
 func TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays(t *testing.T) {
 	t.Parallel()
@@ -498,7 +498,7 @@ func TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays(t *testing.T) {
 }
 
 // An answer a handoff write gets before its body is read waits for that body, read and
-// discarded up to the write's own limit (routeBody): a body past handoffRequestLimit is answered
+// discarded up to the write's own limit (routeRow.BodyLimit): a body past handoffRequestLimit is answered
 // 413 CAP_EXCEEDED in the early answer's place, one byte past the limit read, and a repeat whose
 // key a first write still holds is answered 409 KEY_IN_FLIGHT once a body past a JSON body's
 // megabyte has arrived whole.
@@ -511,7 +511,7 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 	repeated.Header.Set("Content-Type", "application/json")
 	repeated.SetPathValue("key", issue.Key)
 	repeated.SetPathValue("phase", "implement")
-	holdKeyInFlight(t, database, requestKeyAgentToken, "held", target, requestDigestOf(t, repeated, handoffWritePattern))
+	holdKeyInFlight(t, database, requestKeyAgentToken, "held", target, requestDigestOf(t, repeated, "/api/v1/issues/{key}/handoffs/{phase}"))
 
 	for _, early := range []struct {
 		name     string
@@ -653,11 +653,7 @@ func TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession(t *test
 		if len(lines) == 0 {
 			t.Fatalf("the daemon's %s write wrote no access-log line", version)
 		}
-		for _, want := range []string{`caller_kind=session`, `caller=` + daemonSession + ` `, `credential=broker-token:` + brokerTestPerson} {
-			if !strings.Contains(lines[0]+" ", want) {
-				t.Errorf("the daemon's %s write's access-log line %q does not carry %q", version, lines[0], want)
-			}
-		}
+		carries(t, lines[0], `caller_kind=session`, `caller=`+daemonSession, `credential=broker-token:`+brokerTestPerson)
 	}
 
 	own := write(roleToken, "v1", nil)

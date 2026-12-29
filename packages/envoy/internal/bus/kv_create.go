@@ -11,17 +11,22 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bool, error) {
 	answer, err := addBucketStream(ctx, conn, js, config, openOrCreate)
 	stream := answer.stream
 	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) && ctx.Err() == nil {
-		if info, _ := js.StreamInfo(stream.Name); info != nil && ctx.Err() == nil {
+		info, readErr := js.StreamInfo(stream.Name)
+		eventline.APIError("createBucketStream", "STREAM.INFO", readErr)
+		if info != nil && ctx.Err() == nil {
 			info.Config.Discard = stream.Discard
 			info.Config.AllowDirect = stream.AllowDirect
 			if reflect.DeepEqual(&info.Config, stream) {
 				_, err = js.UpdateStream(stream)
+				eventline.APIError("createBucketStream", "STREAM.UPDATE", err)
 			}
 		}
 	}
@@ -45,7 +50,9 @@ func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamCont
 	if err := ctx.Err(); err != nil {
 		return bucketCreateAnswer{}, err
 	}
-	if _, err := js.AccountInfo(); err != nil {
+	_, err = js.AccountInfo()
+	eventline.APIError("addBucketStream", "INFO", err)
+	if err != nil {
 		return bucketCreateAnswer{}, err
 	}
 	version, err = ServerVersion(conn)
@@ -65,6 +72,7 @@ func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamCont
 		answer.outcome, err = createStream(js, stream)
 	} else {
 		_, err = js.AddStream(stream)
+		eventline.APIError("addBucketStream", "STREAM.CREATE", err)
 	}
 	return answer, err
 }
@@ -91,6 +99,7 @@ func createStream(js nats.JetStreamContext, cfg *nats.StreamConfig) (streamCreat
 		return reader.createStream(cfg)
 	}
 	_, err := js.AddStream(cfg)
+	eventline.APIError("createStream", "STREAM.CREATE", err)
 	return streamCreateUnconfirmed, err
 }
 
@@ -112,6 +121,9 @@ func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamCo
 	}
 	if err := json.Unmarshal(msg.Data, &reply); err != nil {
 		return streamCreateUnconfirmed, err
+	}
+	if reply.Error != nil {
+		eventline.APIErrorCode("requestStreamCreate", "STREAM.CREATE", int(reply.Error.ErrorCode))
 	}
 	switch {
 	case errors.Is(reply.Error, nats.ErrStreamNameAlreadyInUse):

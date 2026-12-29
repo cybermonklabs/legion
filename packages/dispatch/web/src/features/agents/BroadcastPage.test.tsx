@@ -10,9 +10,11 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { wholeText } from "../../__tests__/whole-text";
 import { api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   BroadcastExclusion,
@@ -24,7 +26,7 @@ import type {
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastPage } from "./BroadcastPage";
-import { messageDeliveryFields } from "./delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "./delivery-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -95,7 +97,8 @@ function renderBroadcast(
   read: BroadcastRead,
   state?: { excluded: readonly BroadcastExclusion[] },
   agentState: UserAgentStates = {},
-  listed: Agent[] = agents
+  listed: Agent[] = agents,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const getBroadcast = spyOn(api, "getBroadcast").mockResolvedValue(read);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue(listed);
@@ -104,7 +107,6 @@ function renderBroadcast(
   );
   const getMyAgentState = spyOn(api, "getMyAgentState").mockResolvedValue(agentState);
   const putAgentState = answerAgentStates().mockResolvedValue({ unread_replies: 0 });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={[{ pathname: "/agents/broadcasts/broadcast-1", state }]}>
       <QueryClientProvider client={queryClient}>
@@ -126,6 +128,7 @@ function renderBroadcast(
     createMessageDelivery,
     getBroadcast,
     putAgentState,
+    queryClient,
     restore: () => {
       putAgentState.mockRestore();
       getMyAgentState.mockRestore();
@@ -274,6 +277,7 @@ test("a stranded recipient's Retry keeps the keyboard focus while its retry is o
       sent: () => page.createMessageDelivery.mock.calls.length,
     });
     expect(retry).toBeEnabled();
+    expect(retry).toHaveAttribute("aria-busy", "true");
     await act(async () => delivered.resolve(attempt({ attempt: 2, state: "sent" })));
     await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
   } finally {
@@ -299,10 +303,18 @@ test("a stranded send older than the duplicate window is not promised a single d
 });
 
 test("a failed attempt offers the same-mode retry and the mode changes", async () => {
-  const failed = attempt({ error: NO_LIVE_SESSION, state: "failed" });
+  const failed = attempt({
+    error: NO_LIVE_SESSION,
+    first_tried_at: "2026-12-27T10:02:30Z",
+    state: "failed",
+    stopped_at: "2026-12-27T10:02:42Z",
+  });
   const page = renderBroadcast(broadcast([failed]));
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
+    expect(row.textContent).toContain(
+      `Failed: ${NO_LIVE_SESSION}. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
+    );
     const buttons = within(row)
       .getAllByRole("button")
       .map((button) => button.textContent);
@@ -352,6 +364,42 @@ test.each([
     await afterFrameAndTasks();
     expect(screen.getAllByRole("link", { name: "Planner" }).at(-1)).toHaveFocus();
   } finally {
+    stopFixup();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("Retry hands the focus on when an earlier read of the broadcast was paused at its landing", async () => {
+  const user = userEvent.setup();
+  const first = attempt({ error: "no live session", state: "failed" });
+  const page = renderBroadcast(
+    broadcast([first]),
+    undefined,
+    {},
+    agents,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const button = await screen.findByRole("button", { name: "Retry" });
+    act(() => button.focus());
+    await pauseRead(page.queryClient, ["broadcast", "broadcast-1"]);
+    page.getBroadcast.mockResolvedValue(
+      broadcast([first, attempt({ attempt: 2, envelope_id: "e2", state: "sent" })])
+    );
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(page.createMessageDelivery).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(button).toHaveFocus();
+
+    resumeReads();
+    await waitFor(() => expect(button).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getAllByRole("link", { name: "Planner" }).at(-1)).toHaveFocus();
+  } finally {
+    resumeReads();
     stopFixup();
     page.view.unmount();
     page.restore();

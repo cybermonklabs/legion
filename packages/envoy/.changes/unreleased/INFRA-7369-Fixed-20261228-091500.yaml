@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A Dispatch process that takes over GitHub's events now takes them at once.
+    Before, it first marked the checks of every issue with an open pull request, in one statement that had 3 seconds. In a store with thousands of pull requests the statement could pass that limit, and then no process took the events until a later attempt was faster.
+    The marking now runs beside the events and tries again until it succeeds, and it no longer matches a pattern against every link. The CI events' intake changed in the same way.
+time: 2026-12-28T09:15:00Z
+custom:
+    Issue: INFRA-7369

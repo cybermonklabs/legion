@@ -1,6 +1,7 @@
 """Exercise the search runner against a local HTTP server."""
 
 import gzip
+import hashlib
 import json
 import tempfile
 import threading
@@ -69,7 +70,8 @@ class RunnerTest(unittest.TestCase):
             (200, {"results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
                                 "rank": 2.25, "snippet": "private result text"},
                                {"id": DOC, "kind": "document", "owner": {"project": "ACME"},
-                                "rank": 0.75, "block_id": "b-parcel"}], "took_ms": 15, "degraded": "no vectors"}),
+                                "rank": 0.75, "block_id": "b-parcel"}], "took_ms": 15, "degraded": "no vectors",
+                    "rerank_fallback": "timed_out"}),
             (200, {"results": [], "took_ms": 9}),
         ]
         clock = FakeClock()
@@ -80,7 +82,7 @@ class RunnerTest(unittest.TestCase):
 
         with patch("quality_run.time", clock), patch("quality_run._now", now):
             live = run_set(self.set_path, self.url, self.bearer, "full", 0.04, "trial", self.out,
-                           commit="example", settings={"rerank": False}, limit=12, retry_wait_s=0.07)
+                           commit="a" * 40, settings={"rerank": False}, limit=12, retry_wait_s=0.07)
         self.assertEqual(read_saved_run(self.out), live)
         with gzip.open(self.out, "rt", encoding="utf-8") as stream:
             raw = stream.read()
@@ -91,7 +93,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(header, {"saved_run": {
             "label": "trial", "set_version": 2, "mode": "full", "program_version": SEARCH_QUALITY_VERSION,
             "started_at": live.header["started_at"], "ended_at": live.header["ended_at"],
-            "limit": 12, "pace_s": 0.04, "commit": "example", "settings": {"rerank": False},
+            "limit": 12, "pace_s": 0.04, "commit": "a" * 40, "settings": {"rerank": False},
         }})
         self.assertEqual([first["id"], second["id"]], ["Q1", "Q2"])
         self.assertEqual(set(first), {"id", "results", "requests"})
@@ -99,12 +101,13 @@ class RunnerTest(unittest.TestCase):
             {"kind": "issue", "id": "ACME-1", "owner": "ACME-1", "rank": 1, "score": 2.25, "block_id": None},
             {"kind": "document", "id": DOC, "owner": "ACME", "rank": 2, "score": 0.75, "block_id": "b-parcel"},
         ])
-        for request, status, took, degraded, error in zip(
+        for request, status, took, degraded, fallback, error in zip(
             first["requests"] + second["requests"], (500, 200, 200), (None, 15, 9),
-            (None, "no vectors", None), ("HTTPError 500", None, None), strict=True,
+            (None, "no vectors", None), (None, "timed_out", None), ("HTTPError 500", None, None), strict=True,
         ):
             self.assertEqual(request, {"at": request["at"], "wall_ms": request["wall_ms"], "status": status,
-                                       "took_ms": took, "degraded": degraded, "error": error})
+                                       "took_ms": took, "degraded": degraded, "rerank_fallback": fallback,
+                                       "error": error})
             self.assertIs(type(request["wall_ms"]), float)
             self.assertGreaterEqual(request["wall_ms"], 0)
             self.assert_utc(request["at"])
@@ -139,6 +142,44 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(after, before)
 
         self.assertEqual(after.per_query["Q1"]["nDCG@10"], 1.0)
+        self.assertEqual((after.degraded, after.rerank_fallback), (1, 1))
+
+    def test_v3_run_saves_supported_query_ids_and_only_a_checked_block_reference(self):
+        ids = ["A001", "P003", "0123456789abcdef0123456789abcdef",
+               "01234567-89ab-4def-89ab-0123456789ab", "record_2026.12-26"]
+        wording = "synthetic query wording mistaken for a block ID"
+        write_rows(self.set_path, {"meta": {"version": 3}}, *(self.a | {"id": qid} for qid in ids))
+        results = [{"kind": "document", "id": DOC, "owner": {"project": "ACME"}, "block_id": wording}]
+        self.server.answers = [(200, {"results": results}) for _ in ids]
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+        raw = gzip.decompress(self.out.read_bytes())
+        answers = [json.loads(row) for row in raw.splitlines()[1:]]
+        self.assertEqual([row["id"] for row in answers], ids)
+        self.assertNotIn(wording.encode(), raw)
+        self.assertEqual([row["results"][0]["block_sha256"] for row in answers],
+                         [hashlib.sha256(wording.encode()).hexdigest()] * len(ids))
+
+    def test_v3_capture_keeps_only_checked_headers_and_request_values(self):
+        write_rows(self.set_path, {"meta": {"version": 3}}, self.a)
+        marker = "synthetic private capture wording"
+        for field in ("label", "settings", "degraded", "rerank_fallback", "took_ms"):
+            with self.subTest(field=field):
+                body = {"results": [{"id": "ACME-1", "kind": "issue"}],
+                        "degraded": "meaning_timeout", "rerank_fallback": "timed_out", "took_ms": 12}
+                if field in body:
+                    body[field] = marker
+                self.server.answers = [(200, body)]
+                path = self.directory / f"{field}.gz"
+                run_set(self.set_path, self.url, self.bearer, "full", 0, marker if field == "label" else "trial",
+                        path, settings={"title": marker} if field == "settings" else None)
+                raw = gzip.decompress(path.read_bytes())
+                self.assertNotIn(marker.encode(), raw)
+                saved = read_saved_run(path)
+                self.assertEqual(saved.lines[0]["results"][0]["id"], "ACME-1")
+                receipt = saved.lines[0]["requests"][0]
+                self.assertEqual(receipt["took_ms"], None if field == "took_ms" else 12)
+                self.assertEqual(receipt["degraded"], True if field == "degraded" else "meaning_timeout")
+                self.assertEqual(receipt["rerank_fallback"], True if field == "rerank_fallback" else "timed_out")
 
     def test_a_redirect_is_recorded_and_not_followed(self):
         write_rows(self.set_path, self.meta, self.a)

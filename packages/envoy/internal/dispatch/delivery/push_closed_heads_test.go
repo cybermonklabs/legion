@@ -135,11 +135,12 @@ func TestAPushEnvelopeLeavesAnOpenRowUnreadUntilItsClosedEventStampsIt(t *testin
 
 	read := time.Now()
 	eventAt := time.Date(2026, 11, 30, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(PullRequestHead{
 		Repo: "acme/widgets", Number: 81, HeadSHA: fmt.Sprintf("%040d", 81), HeadRef: "topic", BaseRef: "main",
 		State: "merged", AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
 		URL: "https://github.com/acme/widgets/pull/81", EventAt: &eventAt, CheckedAt: &read, FromEvent: true,
-	}); err != nil {
+		MergeCommitSHA: fmt.Sprintf("%040d", 8181),
+	})); err != nil {
 		t.Fatalf("the closed event's write: %v", err)
 	}
 	if got := unreadHeadNumbers(t, ctx, pool); len(got) != 0 {

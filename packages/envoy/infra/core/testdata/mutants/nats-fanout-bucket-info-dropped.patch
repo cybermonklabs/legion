@@ -3,10 +3,10 @@
 # must fail: TestAFanoutAccountClientReadsItsBuckets
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -376,9 +376,6 @@
- 	// FANOUT: its readers' streams' info and each provisioned reader's reset, info and pull, with no
- 	// create; its liveness get; its streamed takeover read of its state; the mailbox stream's
- 	// stored-message delete; and its wakes.
+@@ -336,9 +336,6 @@
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
+ 	}
+ 
 -	for _, stream := range fanoutReaderStreams() {
 -		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
 -	}

@@ -1,4 +1,4 @@
-"""Shared search-result fixtures and Dispatch credential refusal coverage."""
+"""Shared search-result fixtures, Dispatch credential refusal and the bootstrap interval."""
 
 import io
 import os
@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dispatch_read import DispatchRefused
+from quality_score import boot_ci
 from quality_set_test import agent, data
 from score_set import main
 
@@ -64,3 +65,10 @@ class ScoreCommandTest(unittest.TestCase):
                                            "--show-prompt", "A001"]), 1)
                 self.assertRegex(stderr.getvalue(), rf"^{missing}\b[^\n]*\n$")
 
+
+class BootstrapIntervalTest(unittest.TestCase):
+    def test_the_interval_spans_the_resampled_means(self):
+        mean, low, high = boot_ci([0.0] * 10 + [1.0] * 10)
+        self.assertEqual(mean, 0.5)
+        self.assertTrue(0.2 < low < 0.4 < 0.6 < high < 0.8, (low, high))
+        self.assertEqual(boot_ci([0.5] * 20), (0.5, 0.5, 0.5))

@@ -15,7 +15,13 @@ import http, { type Server } from "node:http";
 import https from "node:https";
 import { join } from "node:path";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
-import { type ModEvent, modSocketPath } from "../../../packages/claude-envoy/hooks/mod-protocol";
+import {
+  MOD_ROUTE_REQUESTS,
+  MOD_ROUTE_RESULTS,
+  type ModEvent,
+  type ModResultsBody,
+  modSocketPath,
+} from "../../../packages/claude-envoy/hooks/mod-protocol";
 import { claudeExecutable, readLines, record } from "../claude-bridge-stop-probe";
 import { expect, fail, type Rig, until } from "./session-settings-common";
 import type { Services } from "./session-settings-services";
@@ -51,6 +57,30 @@ interface NativeRow {
 interface SeenEvent {
   at: number;
   event: ModEvent;
+}
+export interface StateHold {
+  id: string;
+  receivedAt: number;
+  releasedAt?: number;
+}
+interface SeenModRequests {
+  at: number;
+  body: string;
+}
+
+export function stateAnswerId(body: string): string | undefined {
+  let parsed: Partial<ModResultsBody>;
+  try {
+    parsed = JSON.parse(body) as Partial<ModResultsBody>;
+  } catch {
+    return undefined;
+  }
+  for (const result of parsed.results ?? []) {
+    if (!result.ok) continue;
+    const value = result.value as { interactive?: unknown; unread?: unknown } | null;
+    if (typeof value?.interactive === "boolean" && Array.isArray(value.unread)) return result.id;
+  }
+  return undefined;
 }
 type ClaudeRig = Pick<
   Rig,
@@ -125,7 +155,7 @@ function readPresent(path: string): string | undefined {
 
 function childrenByParent(): Map<number, number[]> {
   const children = new Map<number, number[]>();
-  for (const name of readdirSync("/proc")) {
+  for (const name of new Set(readdirSync("/proc"))) {
     if (!/^\d+$/u.test(name)) continue;
     const stat = readPresent(`/proc/${name}/stat`);
     if (stat === undefined) continue;
@@ -189,7 +219,11 @@ export class ClaudeHost {
   readonly events: SeenEvent[] = [];
   readonly requests: ModelRequest[] = [];
   readonly trace: string;
+  readonly stateHolds: StateHold[] = [];
+  readonly modRequests: SeenModRequests[] = [];
   readonly #servers: Server[] = [];
+  #holdingState = false;
+  readonly #heldStateAnswers: (() => void)[] = [];
   #process?: ChildProcessWithoutNullStreams;
   #pid?: number;
   #started?: string;
@@ -224,6 +258,19 @@ export class ClaudeHost {
 
   get pid(): number {
     return this.#pid ?? fail(`${this.label} has no native PID`);
+  }
+
+  holdStateAnswers(): void {
+    this.#holdingState = true;
+  }
+
+  releaseStateAnswers(): void {
+    this.#holdingState = false;
+    for (const release of this.#heldStateAnswers.splice(0)) release();
+  }
+
+  askedModFor(messageId: string): boolean {
+    return this.modRequests.some((seen) => seen.body.includes(messageId));
   }
 
   transcriptPath(): string | undefined {
@@ -498,28 +545,51 @@ export class ClaudeHost {
           const parsed = JSON.parse(body.toString("utf8")) as { events: ModEvent[] };
           for (const event of parsed.events) this.events.push({ at, event });
         }
-        const forwarded = http.request(
-          { socketPath: back, path: request.url, method: request.method, headers: request.headers },
-          (answer) => {
-            const received: Buffer[] = [];
-            answer.on("data", (chunk: Buffer) => received.push(chunk));
-            answer.on("end", () => {
-              record(
-                join(this.evidence, "mod.jsonl"),
-                `response:${request.url}`,
-                Buffer.concat(received).toString("utf8")
-              );
-            });
-            response.writeHead(answer.statusCode ?? 502, answer.headers);
-            answer.pipe(response);
-          }
-        );
-        forwarded.on("error", () => {
-          if (!response.headersSent) response.writeHead(503);
-          response.end("The real mod server is starting");
+        const forward = (): void => {
+          const forwarded = http.request(
+            {
+              socketPath: back,
+              path: request.url,
+              method: request.method,
+              headers: request.headers,
+            },
+            (answer) => {
+              const received: Buffer[] = [];
+              answer.on("data", (chunk: Buffer) => received.push(chunk));
+              answer.on("end", () => {
+                const text = Buffer.concat(received).toString("utf8");
+                record(join(this.evidence, "mod.jsonl"), `response:${request.url}`, text);
+                if (request.url === MOD_ROUTE_REQUESTS) {
+                  this.modRequests.push({ at: Date.now(), body: text });
+                }
+              });
+              response.writeHead(answer.statusCode ?? 502, answer.headers);
+              answer.pipe(response);
+            }
+          );
+          forwarded.on("error", () => {
+            if (!response.headersSent) response.writeHead(503);
+            response.end("The real mod server is starting");
+          });
+          response.on("close", () => forwarded.destroy());
+          forwarded.end(body);
+        };
+        const held =
+          request.url === MOD_ROUTE_RESULTS && this.#holdingState
+            ? stateAnswerId(body.toString("utf8"))
+            : undefined;
+        if (held === undefined) {
+          forward();
+          return;
+        }
+        const hold: StateHold = { id: held, receivedAt: at };
+        this.stateHolds.push(hold);
+        record(join(this.evidence, "mod.jsonl"), "hold:/results", body.toString("utf8"));
+        this.#heldStateAnswers.push(() => {
+          hold.releasedAt = Date.now();
+          record(join(this.evidence, "mod.jsonl"), "release:/results", body.toString("utf8"));
+          forward();
         });
-        response.on("close", () => forwarded.destroy());
-        forwarded.end(body);
       });
     });
     this.#servers.push(server);

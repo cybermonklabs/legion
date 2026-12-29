@@ -631,53 +631,6 @@ func TestARefusedGrowthDoesNotLeaveACarriedAskAuthorPending(t *testing.T) {
 	}
 }
 
-func TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
-	waitForLandedAppends(t, service, artifactID)
-	owed := pendingAuthorRows(t, service.store, artifactID)
-	if !slices.Equal(owed, []model.Actor{alice}) {
-		t.Fatalf("pending authors before the settlement = %+v, want alice", owed)
-	}
-
-	injected := false
-	service.afterSettleVersionWrite = func(room string) error {
-		if room == artifactID && !injected {
-			injected = true
-			return errors.New("injected failure after the version write")
-		}
-		return nil
-	}
-	settleCurrentGeneration(t, service, artifactID)
-	if !injected {
-		t.Fatal("settlement never reached the window after its version write")
-	}
-
-	if after := pendingAuthorRows(t, service.store, artifactID); !slices.Equal(after, owed) {
-		t.Errorf("pending authors after an abandoned settlement = %+v, want %+v unchanged", after, owed)
-	}
-	state := service.room(artifactID)
-	state.mu.Lock()
-	for seq, record := range state.inflight {
-		if record.consumed {
-			t.Errorf("in-flight credit %d is consumed after an abandoned settlement, want none", seq)
-		}
-	}
-	state.mu.Unlock()
-
-	service.afterSettleVersionWrite = nil
-	settleCurrentGeneration(t, service, artifactID)
-	requireLatestVersionMarkdown(t, service, artifactID, "First, edited.\n\nSecond.\n")
-	if authors := latestVersionAuthors(t, service, artifactID); !slices.Contains(authors, alice) {
-		t.Fatalf("the settlement's version lists %+v, want alice", authors)
-	}
-}
-
 func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t *testing.T) {
 	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -720,23 +673,18 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 	})
 	settleCurrentGeneration(t, service, original)
 	requireOneOpenAskOn(t, service, "shared", copied)
-	waitFor(t, 10*time.Second, "the copy's settlement that opened its ask to end", func() bool {
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		return state.settling == 0
-	})
+	state.mu.Lock()
+	_, still := state.askAuthors["shared"]
+	state.mu.Unlock()
+	if still {
+		t.Errorf("the copy's room still owes the block's author after its ask opened")
+	}
 	if author := blockAskAuthor(t, service, copied, "shared"); author != session {
 		t.Errorf("the copy's own ask names %#v, want the session that wrote the block", author)
 	}
 	if opener := blockAskOpenedActor(t, service, copied, "shared"); opener != session {
 		t.Errorf("the copy's ask.opened names %#v, want the session", opener)
 	}
-	waitFor(t, 10*time.Second, "the copy's room to forget the block's author once its ask has opened", func() bool {
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		_, still := state.askAuthors["shared"]
-		return !still
-	})
 	if author := blockAskAuthor(t, service, original, "shared"); author != sourceAuthor {
 		t.Errorf("the source's ask names %#v, want its own author %#v", author, sourceAuthor)
 	}

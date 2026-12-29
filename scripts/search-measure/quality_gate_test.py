@@ -100,7 +100,7 @@ class EarlyRefusalTest(unittest.TestCase):
                "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
         scoring = {"--model-under-test": "none", "--set-issue": ISSUE, "--cache": cache,
                    "--gateway-token-file": gateway_token}
-        gate = scoring | {"--issue": CHANGE, "--commit": "deadbeef", "--aim": "short",
+        gate = scoring | {"--issue": CHANGE, "--commit": "a" * 40, "--aim": "short",
                           "--main-full": full, "--main-keywords": keywords,
                           "--change-full": full, "--change-keywords": keywords}
         defaults = {
@@ -178,6 +178,30 @@ class EarlyRefusalTest(unittest.TestCase):
                 self.assertEqual(item_reads, [])
                 self.assertFalse(case_cache.exists())
 
+
+    def test_scorer_commands_refuse_invalid_args_without_echo_or_effects(self):
+        hidden = "synthetic private command value"
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        output = root / "answers"
+        commands = (
+            ("run", "--set", str(root / "set"), "--url", "http://example.invalid", "--bearer-file",
+             str(root / "token"), "--mode", "full", "--label", "trial", "--out", str(output), "--pace"),
+            ("score", "--seed"),
+            ("outcome", "--later-full", "full.gz", "--later-keywords", "keywords.gz", "--seed"),
+            ("production", "--pace"),
+        )
+        for args in commands:
+            with self.subTest(command=args[0]), patch("score_set.ReadOnlyDispatch") as dispatch:
+                for flags in ((*args, hidden), (*args[:-1], args[-1], "1", "--" + hidden)):
+                    out, err = io.StringIO(), io.StringIO()
+                    with redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as refused:
+                        main(flags)
+                    self.assertEqual(refused.exception.code, 2)
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertIn("invalid", err.getvalue())
+                    self.assertNotIn(hidden, out.getvalue() + err.getvalue())
+                dispatch.assert_not_called()
+                self.assertEqual(list(root.iterdir()), [])
 
 if __name__ == "__main__":
     unittest.main()

@@ -196,6 +196,15 @@ func TestHeldEntriesListsAKeyDeletedAndWrittenAgainDuringTheRead(t *testing.T) {
 		t.Fatalf("HeldEntries = %v, want %v: both keys, %s with the put that wrote it again during the read, which the bucket holds at revision %d after HeldEntries returned",
 			got, want, flapping, held.Revision())
 	}
+	for _, entry := range entries {
+		stored, err := kv.Get(entry.Key())
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Key(), err)
+		}
+		if got, want := entry.Created().UnixMicro(), stored.Created().UnixMicro(); got != want {
+			t.Errorf("HeldEntries says %s was stored at %d, want %d in microseconds, whether its watch or the leader answered it", entry.Key(), got, want)
+		}
+	}
 }
 
 type deleteThenRewrite struct {

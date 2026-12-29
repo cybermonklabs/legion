@@ -527,6 +527,64 @@ func TestMessageHandlersRejectInvalidEnums(t *testing.T) {
 	}
 }
 
+func TestMessageHandlersRefuseAFieldNoReaderTakes(t *testing.T) {
+	t.Parallel()
+	const caller = "ses_caller"
+	client := setupPublishTestClient(t)
+	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
+	stored := func() uint64 {
+		t.Helper()
+		info, err := client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatalf("read the stream's last sequence: %v", err)
+		}
+		return info.State.LastSeq
+	}
+	for _, route := range []struct {
+		path    string
+		target  string
+		handler func(*listenerDeps, *logging.Logger) http.HandlerFunc
+	}{
+		{"/v1/messages/send", `"target_session":"ses_target"`, sendHandler},
+		{"/v1/messages/publish", `"topic":"notifications.team.example-team"`, publishHandler},
+	} {
+		for _, tc := range []struct {
+			field, value string
+			taken        bool
+		}{
+			{"expires_at", "9007199254740991", true},
+			{"expires_at", "9007199254740992", false},
+			{"source_session", `""`, true},
+			{"source_session", `"` + caller + `"`, true},
+			{"source_session", `" \t"`, false},
+		} {
+			limit := newSenderLimit(60, 1, func() time.Time { return senderLimitStart })
+			state := &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit}
+			body := fmt.Sprintf(`{%s,"message":"hello","source":"agent","%s":%s}`, route.target, tc.field, tc.value)
+			request := httptest.NewRequest(http.MethodPost, route.path, strings.NewReader(body))
+			request = request.WithContext(withBrokerCaller(request.Context(), ciphertoken.Caller{Session: caller}))
+			before, recorder := stored(), httptest.NewRecorder()
+			route.handler(state, logging.New("test")).ServeHTTP(recorder, request)
+			want := http.StatusBadRequest
+			if tc.taken {
+				want = http.StatusOK
+			}
+			if recorder.Code != want {
+				t.Errorf("%s with %s %s answers %d, want %d: %s", route.path, tc.field, tc.value, recorder.Code, want, recorder.Body.String())
+			}
+			if !tc.taken && !strings.Contains(recorder.Body.String(), tc.field) {
+				t.Errorf("%s refuses %s %s with %s, want the field named", route.path, tc.field, tc.value, recorder.Body.String())
+			}
+			if published := stored() > before; published != tc.taken {
+				t.Errorf("%s with %s %s published %v, want %v", route.path, tc.field, tc.value, published, tc.taken)
+			}
+			if charged := limit.counts.WaitAt(caller, senderLimitStart) > 0; charged != tc.taken {
+				t.Errorf("%s with %s %s charged %v, want %v", route.path, tc.field, tc.value, charged, tc.taken)
+			}
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestMessageHandlersRejectBlankMessage(t *testing.T) {
 	t.Parallel()
@@ -2067,7 +2125,7 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 	}
 	for _, kind := range append(append([]string{}, contracts.GithubTopicKinds...), "*", ">") {
 		topic := "notifications.github.example-org.example-repo." + kind
-		if kind != ">" {
+		if kind != ">" && kind != contracts.GithubReadinessKind && kind != contracts.GithubBodyKind {
 			topic += ".>"
 		}
 		if got := warnings(t, topic); len(got) != 0 {
@@ -2078,6 +2136,8 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 		{"notifications.github.acme.site.io.pr.7.>", "notifications.github.acme.site_io.pr.7.>"},
 		{"notifications.github.acme.a.b.c.pr.>", "notifications.github.acme.a_b_c.pr.>"},
 		{"notifications.github.sjawhar..github.>", "notifications.github.sjawhar._github.>"},
+		{"notifications.github.acme.docs.body.pr.42", "notifications.github.acme.docs_body.pr.42"},
+		{"notifications.github.acme.docs.readiness.pr.>", "notifications.github.acme.docs_readiness.pr.>"},
 	} {
 		want := tc.topic + ` spells a repository name with a dot, and GitHub topics write each dot in a name as "_": subscribe to ` + tc.spelled
 		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
@@ -2092,6 +2152,15 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 		{"notifications.github.acme.a.b.c.>", "b", "acme/a"},
 	} {
 		want := tc.topic + `: "` + tc.token + `" after ` + tc.repository + ` is not a GitHub topic kind (` + kinds + `), and a dot in a repository name is written "_"`
+		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
+			t.Errorf("subscribe %s: warnings %q, want [%q]", tc.topic, got, want)
+		}
+	}
+	for _, tc := range []struct{ topic, kind, named string }{
+		{"notifications.github.acme.widgets.body.>", "body", "notifications.github.acme.widgets.body"},
+		{"notifications.github.acme.widgets.readiness.*", "readiness", "notifications.github.acme.widgets.readiness"},
+	} {
+		want := tc.topic + `: "` + tc.kind + `" is a kind only as a topic's last token, as in ` + tc.named + `, and a dot in a repository name is written "_"`
 		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
 			t.Errorf("subscribe %s: warnings %q, want [%q]", tc.topic, got, want)
 		}
@@ -3727,7 +3796,7 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	handler := subscribeHandler(onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now())), "test-machine", logging.New("test"))
 	private := func(topic, sessionID string) string {
-		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
+		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
 			topic, contracts.LegacyAgentSubject(sessionID))
 	}
 	for index, topic := range []string{
@@ -3844,6 +3913,9 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 		bus.ExceptionTopicPrefix + own,
 		"notifications.legion.ACME.controller",
 		"notifications.envoy.>",
+		bus.ListTopicPrefix + interestSession,
+		bus.ListTopicPrefix + "*",
+		bus.ListTopicPrefix + ">",
 	}
 	answer := subscribeInterest(t, rig.mux, append([]string{githubTopic, teamTopic, own}, refused...))
 

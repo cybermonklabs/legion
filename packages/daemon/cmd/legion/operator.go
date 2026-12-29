@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -161,6 +164,17 @@ func daemonAddress(configPath string, port int) (string, *config.Config, error) 
 	address, cfg, err := stateAddress(configPath, port)
 	if err != nil {
 		return "", nil, err
+	}
+	if cfg != nil && cfg.APITLSRequested() {
+		if port == 0 {
+			return cfg.DaemonURL, cfg, nil
+		}
+		u, err := url.Parse(cfg.DaemonURL)
+		if err != nil {
+			return "", nil, err
+		}
+		u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(port))
+		return u.String(), cfg, nil
 	}
 	return "http://" + address, cfg, nil
 }

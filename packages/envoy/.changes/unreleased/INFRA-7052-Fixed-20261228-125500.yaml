@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  One expiry notice that the notification stream's server cannot read no longer holds back the older
+  notices of every role. Dispatch read none of them, so their senders did not learn that a message
+  to a role had expired. It now reads up to the damaged notice and goes on past it once that notice
+  can be read or a newer one stands. A damaged notice that is also the newest kept message of all
+  still holds the older ones back until the next message is kept.
+time: 2026-12-28T12:55:00Z
+custom:
+  Issue: INFRA-7052

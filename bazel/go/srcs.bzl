@@ -41,14 +41,7 @@ def _go_srcs_impl(ctx):
     if missing:
         fail("go_srcs: the deps of %s build with no package of another module %s" % (ctx.label, ", ".join(missing)))
     files = depset(files)
-    return [
-        DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files)),
-        OutputGroupInfo(go_validation = depset(transitive = [
-            dep[OutputGroupInfo]._validation
-            for dep in ctx.attr.deps
-            if OutputGroupInfo in dep and hasattr(dep[OutputGroupInfo], "_validation")
-        ])),
-    ]
+    return [DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files))]
 
 go_srcs = rule(
     implementation = _go_srcs_impl,

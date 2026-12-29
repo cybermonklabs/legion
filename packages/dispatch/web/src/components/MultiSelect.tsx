@@ -1,3 +1,4 @@
+import { Listbox } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -10,32 +11,14 @@ import {
 } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import {
-  cardHoverBorder,
-  focusBorder,
-  pageFailedText,
-  pageHairBorder,
-  pageMarkBg,
-  pagePaneBg,
-  pagePaperBg,
-  pageRowHoverBg,
-  selectedCardBg,
-  selectedCardBorder,
-} from "../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../theme/classes";
 import {
   borderDefault,
-  borderStrong,
   card,
-  dangerText,
-  inputClasses,
-  pageInkText,
   pageLineBorder,
   pageMutedText,
-  pageQuietText,
   surfaceMutedBg,
-  textMutedOnSurface,
   textSecondaryOnCanvas,
-  textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import {
   AnchoredPanel,
@@ -46,8 +29,8 @@ import {
 } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
-import { armPickFrom, focusLost } from "./focus-place";
-import { heldPress } from "./held-press";
+import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
+import { armHeldControl, armPickFrom, focusLost } from "./focus-place";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
 
@@ -82,18 +65,14 @@ export interface ListMarks {
 export const CONTROL_NAME_ATTRIBUTE = "data-control-name";
 
 const ON_PAGE = {
-  checkbox: pageHairBorder,
-  clear: `${pagePaneBg} ${pageMutedText}`,
-  detail: pageMutedText,
-  empty: pageQuietText,
-  failure: `${pageLineBorder} ${pageFailedText}`,
   panel: `${pageHairBorder} ${pagePaperBg}`,
-  search: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   trigger: `min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
 } as const;
 
 interface SharedProps {
   readonly afterOptions?: ReactNode;
+  readonly anchorRef?: RefObject<HTMLElement | null>;
+  readonly canCreate?: (value: string) => boolean;
   readonly children?: ReactNode;
   readonly chevron?: boolean;
   readonly createLabel?: (value: string) => string;
@@ -105,7 +84,9 @@ interface SharedProps {
   readonly emptyMessage: string;
   readonly focusOnOpen?: boolean;
   readonly label: string;
+  readonly loadingMessage?: string;
   readonly marks?: ListMarks;
+  readonly normalizeValue?: (value: string) => string;
   readonly onOpenChange: (open: boolean, closedBy?: ListClosing) => void;
   readonly onQueryChange?: (query: string) => void;
   readonly onScrollEnd?: (() => void) | undefined;
@@ -120,14 +101,17 @@ interface SharedProps {
   readonly searchLabel: string;
   readonly searchPlaceholder?: string;
   readonly size?: ControlSize;
+  readonly staysPut?: boolean;
   readonly triggerAriaLabel?: string;
   readonly triggerClassName?: string;
   readonly triggerDescribedBy?: string;
   readonly triggerTextClassName?: string;
   readonly triggerTitle?: string;
+  readonly wholeWords?: boolean;
 }
 
 interface MultipleProps extends SharedProps {
+  readonly clearable?: boolean;
   readonly mode?: "multiple";
   readonly onChange: (selected: string[]) => void;
   readonly onCreate?: (value: string) => void;
@@ -145,7 +129,9 @@ export type MultiSelectProps = MultipleProps | SingleProps;
 
 export function MultiSelect(props: MultiSelectProps): ReactNode {
   const {
+    anchorRef,
     ariaDisabled = false,
+    canCreate = () => true,
     children,
     chevron = true,
     control,
@@ -156,7 +142,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     error = null,
     focusOnOpen = true,
     label,
+    loadingMessage,
     marks,
+    normalizeValue = fold,
     onOpenChange,
     onQueryChange,
     onTriggerFocus,
@@ -169,13 +157,16 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     searchLabel,
     searchPlaceholder = searchLabel,
     size,
+    staysPut,
     triggerAriaLabel,
     triggerClassName,
     triggerDescribedBy,
     triggerTextClassName = "",
     triggerTitle,
+    wholeWords,
   } = props;
   const single = props.mode === "single";
+  const clearable = props.mode !== "single" && (props.clearable ?? true);
   const selected =
     props.mode !== "single" ? props.selected : props.value === undefined ? [] : [props.value];
   const id = useId();
@@ -197,6 +188,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const [query, setQuery] = useState("");
   const [activeValue, setActiveValue] = useState<string | null | undefined>(undefined);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const wasOpen = useRef(false);
   const opensOn = useRef<string | undefined>(undefined);
@@ -205,51 +197,79 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const awaiting = useRef<Awaiting | null>(null);
 
   const searchText = query.trim();
-  const needle = fold(searchText);
+  const needle = normalizeValue(searchText);
   const labelOf = (option: string) => optionLabel(option) ?? option;
   const visibleOptions = open
-    ? options.filter((option) => fold(labelOf(option)).includes(needle))
+    ? options.filter((option) => normalizeValue(labelOf(option)).includes(needle))
     : [];
   const visibleDisabledOption =
-    open && disabledOption !== undefined && fold(disabledOption.label).includes(needle)
+    open && disabledOption !== undefined && normalizeValue(disabledOption.label).includes(needle)
       ? disabledOption
       : undefined;
   const createValue =
     open &&
     props.onCreate !== undefined &&
     searchText !== "" &&
-    !options.some((option) => fold(option) === needle || fold(labelOf(option)) === needle)
+    canCreate(searchText) &&
+    !options.some(
+      (option) => normalizeValue(option) === needle || normalizeValue(labelOf(option)) === needle
+    )
       ? searchText
       : undefined;
   const rows = createValue === undefined ? visibleOptions : [...visibleOptions, createValue];
   const activeRow =
     activeValue === null
       ? undefined
-      : activeValue !== undefined && rows.includes(activeValue)
-        ? activeValue
-        : rows[0];
-  const showsEmpty =
-    visibleOptions.length === 0 &&
-    visibleDisabledOption === undefined &&
-    (single || createValue === undefined);
+      : ((activeValue === undefined
+          ? undefined
+          : (rows.find((row) => row === activeValue) ??
+            rows.find((row) => normalizeValue(row) === normalizeValue(activeValue)))) ?? rows[0]);
+  useLayoutEffect(() => {
+    if (open && activeValue === undefined && activeRow !== undefined) {
+      setActiveValue(activeRow);
+    }
+  });
+  const note =
+    error !== null
+      ? undefined
+      : (loadingMessage ??
+        (rows.length === 0 && visibleDisabledOption === undefined ? emptyMessage : undefined));
 
-  const isPicked = (value: string) => selected.some((current) => fold(current) === fold(value));
+  const giveBack = () => {
+    const opener = anchorRef === undefined ? triggerRef.current : openerRef.current;
+    opener?.focus({ preventScroll: true });
+    return opener;
+  };
+  const isPicked = (value: string) =>
+    selected.some((current) => normalizeValue(current) === normalizeValue(value));
+  const armPick = (opener: HTMLElement | null) => {
+    if (opener === null) return;
+    if (anchorRef === undefined) armPickFrom(opener);
+    else {
+      const panel = inputRef.current?.closest<HTMLElement>('[role="dialog"]') ?? null;
+      if (panel !== null) armHeldControl(opener, panel);
+      armHeldControl(opener);
+    }
+  };
   opensOn.current =
-    open && props.mode === "single" ? (options.find(isPicked) ?? props.value) : undefined;
+    open && props.mode === "single"
+      ? (options.find((option) => option === props.value) ?? options.find(isPicked) ?? props.value)
+      : undefined;
   const choose = (value: string, pointer: boolean) => {
     setActiveValue(value);
     if (props.mode === "single") {
       onOpenChange(false, "pick");
-      const trigger = triggerRef.current;
-      trigger?.focus();
-      if (trigger !== null) armPickFrom(trigger);
+      const opener = giveBack();
+      armPick(opener);
       props.onPick(value);
       return;
     }
     const picked = isPicked(value);
     awaiting.current = { picked, pointer, value };
     props.onChange(
-      picked ? selected.filter((current) => fold(current) !== fold(value)) : [...selected, value]
+      picked
+        ? selected.filter((current) => normalizeValue(current) !== normalizeValue(value))
+        : [...selected, value]
     );
   };
   const create = (value: string) => {
@@ -260,9 +280,8 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       awaiting.current = { query: "" };
     } else if (props.onCreate?.(value) === true) {
       onOpenChange(false, "pick");
-      const trigger = triggerRef.current;
-      trigger?.focus();
-      if (trigger !== null) armPickFrom(trigger);
+      const opener = giveBack();
+      armPick(opener);
     }
   };
 
@@ -270,7 +289,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     if (!open) {
       letGo(opening);
       awaiting.current = null;
+      openerRef.current = null;
       return;
+    }
+    if (openerRef.current === null) {
+      openerRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
     const value = opensOn.current;
     setQuery(opensWith.current);
@@ -280,7 +304,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     opensWith.current = "";
   }, [open]);
   useEffect(() => {
-    if (!open && wasOpen.current && focusLost()) triggerRef.current?.focus();
+    if (!open && wasOpen.current && focusLost()) {
+      triggerRef.current?.focus({ preventScroll: true });
+    }
     wasOpen.current = open;
   }, [open]);
 
@@ -318,9 +344,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   });
 
   const [footKept, setFootKept] = useState(false);
-  const drawsFoot = open && !single && (selected.length > 0 || footKept);
+  const drawsFoot = open && clearable && (selected.length > 0 || footKept);
   if (drawsFoot !== footKept) setFootKept(drawsFoot);
-  const headRef = useRef<HTMLDivElement>(null);
+  const headRef = useRef<HTMLLabelElement>(null);
   const footRef = useRef<HTMLDivElement>(null);
   const rowsShown = () => {
     const head = headRef.current;
@@ -379,7 +405,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     opened.among = drawn;
     if (rows.includes(opened.value)) showOption(opened.value);
   });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `showOption` reads refs and the list's own id alone, so the open's copy shows the option as any later render's would; with it the effect would watch and listen anew at every render.
   useEffect(() => {
     const head = headRef.current;
     const box = head?.parentElement ?? null;
@@ -437,41 +462,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
     if (event.key === "Tab") {
       event.preventDefault();
-      returnPanelFocus(props.returnFocusRef);
+      if (props.returnFocusRef !== undefined) returnPanelFocus(props.returnFocusRef);
+      else if (anchorRef !== undefined) giveBack();
       onOpenChange(false, "tab");
     }
   };
 
-  const rowShapeClassName =
-    "flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0";
-  const rowBaseClassName = `${rowShapeClassName} ${tooltips ? borderDefault : pageLineBorder}`;
-  const rowClassName = (active: boolean) =>
-    tooltips
-      ? `${rowShapeClassName} ${textSecondaryOnSurface} ${cardHoverBorder} ${
-          active ? `${selectedCardBg} ${selectedCardBorder}` : borderDefault
-        }`
-      : `${rowBaseClassName} ${pageInkText} ${pageRowHoverBg} ${active ? pageMarkBg : ""}`;
-  const rowWords = (picked: boolean, words: string) => (
-    <>
-      <span
-        aria-hidden="true"
-        className={
-          single
-            ? "w-4 shrink-0 text-center"
-            : `grid size-4 shrink-0 place-items-center rounded border text-xs leading-none ${tooltips ? borderStrong : ON_PAGE.checkbox}`
-        }
-      >
-        {picked ? "✓" : ""}
-      </span>
-      {tooltips ? (
-        <TruncatedText className="min-w-0 flex-1" title={words}>
-          {words}
-        </TruncatedText>
-      ) : (
-        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{words}</span>
-      )}
-    </>
-  );
   const pickedLabel = single && selected[0] !== undefined ? labelOf(selected[0]) : undefined;
   const triggerText = single
     ? (children ?? pickedLabel ?? label)
@@ -483,7 +479,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       ? nameId
       : `${nameId} ${shownId}`;
 
-  return (
+  const ownTrigger = (
     <>
       {single ? (
         <span hidden id={nameId}>
@@ -531,156 +527,135 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             <ChevronIcon expanded={open} />
           </span>
         ) : single ? (
-          <span id={shownId}>{triggerText}</span>
+          <span
+            className={triggerTextClassName === "" ? undefined : triggerTextClassName}
+            id={shownId}
+          >
+            {triggerText}
+          </span>
         ) : (
           triggerText
         )}
       </button>
+    </>
+  );
+
+  return (
+    <>
+      {anchorRef === undefined ? ownTrigger : null}
       {open ? (
         <AnchoredPanel
-          anchorRef={triggerRef}
-          className={`max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.panel}`}
+          anchorRef={anchorRef ?? triggerRef}
+          className={`max-h-72 w-[294px] max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border p-1 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.panel}`}
           focusOnOpen={focusOnOpen}
           id={panelId}
           onDismiss={(how) => onOpenChange(false, how)}
           onScrollEnd={props.onScrollEnd}
           overflowAnchor={single ? undefined : "none"}
           returnFocusRef={props.returnFocusRef}
+          staysPut={staysPut}
+          {...(anchorRef === undefined
+            ? {}
+            : {
+                label,
+                returnFocusRef: props.returnFocusRef ?? openerRef,
+                role: "dialog" as const,
+              })}
         >
-          <div
-            className={`sticky top-0 border-b p-2 ${tooltips ? card : ON_PAGE.panel}`}
-            ref={headRef}
-          >
-            <input
-              aria-activedescendant={activeRow === undefined ? undefined : optionId(activeRow)}
-              aria-autocomplete="list"
-              aria-controls={listboxId}
-              aria-describedby={error === null ? undefined : errorId}
-              aria-expanded="true"
-              aria-invalid={searchInvalid || undefined}
-              aria-label={searchLabel}
-              {...marks?.search}
-              className={`block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.search}`}
-              disabled={disabled}
-              onChange={(event) => {
+          <FieldSearch
+            headRef={headRef}
+            input={{
+              "aria-activedescendant": activeRow === undefined ? undefined : optionId(activeRow),
+              "aria-controls": listboxId,
+              "aria-describedby": error === null ? undefined : errorId,
+              "aria-invalid": searchInvalid || undefined,
+              "aria-label": searchLabel,
+              ...marks?.search,
+              disabled,
+              onChange: (event) => {
                 letGo(opening);
                 awaiting.current = { query: event.target.value };
                 setQuery(event.target.value);
                 setActiveValue(undefined);
                 onQueryChange?.(event.target.value);
-              }}
-              onKeyDown={handleKeyDown}
-              placeholder={searchPlaceholder}
-              ref={inputRef}
-              role="combobox"
-              type="search"
-              value={query}
-            />
-          </div>
-          <div
-            aria-label={`${label} options`}
-            aria-multiselectable={single ? undefined : "true"}
-            id={listboxId}
-            role="listbox"
-          >
+              },
+              onKeyDown: handleKeyDown,
+              placeholder: searchPlaceholder,
+              ref: inputRef,
+              value: query,
+            }}
+          />
+          <Listbox aria-label={`${label} options`} id={listboxId} multiple={!single}>
             {visibleDisabledOption === undefined ? null : (
-              <button
+              <FieldChoice
+                active={false}
                 aria-disabled="true"
-                aria-selected={isPicked(visibleDisabledOption.value)}
-                className={`${rowBaseClassName} ${tooltips ? textMutedOnSurface : ON_PAGE.empty}`}
+                held
+                mark={single ? "check" : "box"}
                 onMouseDown={(event) => event.preventDefault()}
-                role="option"
-                type="button"
-              >
-                {rowWords(isPicked(visibleDisabledOption.value), visibleDisabledOption.label)}
-              </button>
+                selected={isPicked(visibleDisabledOption.value)}
+                words={visibleDisabledOption.label}
+              />
             )}
             {visibleOptions.map((option) => {
-              const isSelected = isPicked(option);
-              const label = labelOf(option);
+              const words = labelOf(option);
               const detail = optionDetail?.(option);
               const spokenDetail = optionDetailLabel?.(option) ?? detail;
               return (
-                <button
-                  aria-label={spokenDetail === undefined ? undefined : `${label}, ${spokenDetail}`}
-                  aria-selected={isSelected}
-                  className={rowClassName(activeRow === option)}
+                <FieldChoice
+                  active={activeRow === option}
+                  {...(spokenDetail === undefined
+                    ? {}
+                    : { "aria-label": `${words}, ${spokenDetail}` })}
+                  detail={detail}
                   disabled={disabled}
                   id={optionId(option)}
                   key={option}
+                  mark={single ? "check" : "box"}
                   onClick={(event) => choose(option, event.detail > 0)}
                   onClickCapture={(event) => noteFocusedRow(event, option)}
                   onMouseDown={(event) => event.preventDefault()}
-                  role="option"
-                  type="button"
-                >
-                  {rowWords(isSelected, label)}
-                  {detail === undefined ? null : (
-                    <span
-                      className={`shrink-0 text-xs tabular-nums ${tooltips ? textMutedOnSurface : ON_PAGE.detail}`}
-                    >
-                      {detail}
-                    </span>
-                  )}
-                </button>
+                  selected={isPicked(option)}
+                  whole={wholeWords}
+                  words={words}
+                />
               );
             })}
-            {showsEmpty ? (
-              <p className={`px-3 py-2 text-sm ${tooltips ? textMutedOnSurface : ON_PAGE.empty}`}>
-                {emptyMessage}
-              </p>
-            ) : null}
+            {note === undefined ? null : <FieldEmpty>{note}</FieldEmpty>}
             {createValue === undefined ? null : (
-              <button
-                aria-selected="false"
-                className={rowClassName(activeRow === createValue)}
+              <FieldChoice
+                active={activeRow === createValue}
                 disabled={disabled}
                 id={optionId(createValue)}
+                mark="plus"
                 onClick={() => create(createValue)}
                 onClickCapture={focusSearchFirst}
                 onMouseDown={(event) => event.preventDefault()}
-                role="option"
-                type="button"
-              >
-                <span aria-hidden="true" className="w-4 shrink-0 text-center">
-                  +
-                </span>
-                {createLabel(createValue)}
-              </button>
+                selected={false}
+                whole={wholeWords}
+                words={createLabel(createValue)}
+              />
             )}
-          </div>
+          </Listbox>
           {props.afterOptions}
-          {error === null ? null : (
-            <p
-              className={`border-t px-3 py-2 text-sm ${tooltips ? `${borderDefault} ${dangerText}` : ON_PAGE.failure}`}
-              id={errorId}
-              role="alert"
-            >
-              {error}
-            </p>
-          )}
+          {error === null ? null : <FieldFailure id={errorId} message={error} />}
           {props.mode === "single" || !drawsFoot ? null : (
-            <div
-              className={`sticky bottom-0 border-t p-2 ${tooltips ? card : ON_PAGE.panel}`}
-              ref={footRef}
-            >
-              <button
-                className={`min-h-11 w-full rounded-lg px-3 py-2 text-sm font-medium ${tooltips ? `${surfaceMutedBg} ${textSecondaryOnSurface}` : ON_PAGE.clear}`}
-                disabled={disabled}
-                {...heldPress(selected.length === 0, () => {
-                  if (activeRow !== undefined) setActiveValue(activeRow);
-                  awaiting.current = { cleared: true };
-                  props.onChange([]);
-                })}
-                onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
-                onMouseDown={(event) => event.preventDefault()}
-                type="button"
-              >
-                {selected.length === 0
+            <FieldClear
+              disabled={disabled}
+              footRef={footRef}
+              held={selected.length === 0}
+              onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
+              onPress={() => {
+                if (activeRow !== undefined) setActiveValue(activeRow);
+                awaiting.current = { cleared: true };
+                props.onChange([]);
+              }}
+              words={
+                selected.length === 0
                   ? `No ${label.toLocaleLowerCase()} picked`
-                  : `Clear ${label.toLocaleLowerCase()}`}
-              </button>
-            </div>
+                  : `Clear ${label.toLocaleLowerCase()}`
+              }
+            />
           )}
         </AnchoredPanel>
       ) : null}

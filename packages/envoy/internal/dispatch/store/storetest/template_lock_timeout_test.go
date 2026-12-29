@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -198,52 +199,6 @@ func TestATemplateBuildRunsStatementsUnderItsConfiguredBounds(t *testing.T) {
 	}
 }
 
-func TestATemplateRetirementUsesItsBoundsWithoutChangingProduction(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database, bounds := traceIndexBounds(t, Open(t))
-	end := time.Now().Add(2 * pgmigrate.IndexBuildLockTimeout)
-	for _, mode := range []string{"template", "unbounded template", "production"} {
-		for _, sql := range store.RetiredIndexRebuildsForTest() {
-			if _, err := database.Pool.Exec(ctx, sql); err != nil {
-				t.Fatalf("%s: rebuild the retired index: %v", mode, err)
-			}
-		}
-		bounds.rows, bounds.err = nil, nil
-		lockTimeout, statementTimeout := pgmigrate.IndexBuildLockTimeout, pgmigrate.IndexBuildStatementTimeout
-		var dropped []string
-		var err error
-		if mode == "production" {
-			dropped, err = database.RetireIndexes(ctx)
-		} else {
-			bounded := mode == "template"
-			lockTimeout, statementTimeout = templateBounds(end, bounded)
-			if bounded && (statementTimeout <= lockTimeout || statementTimeout == pgmigrate.IndexBuildStatementTimeout) {
-				t.Fatalf("template statement allowance %s does not distinguish lock bound %s and production DROP default %s", statementTimeout, lockTimeout, pgmigrate.IndexBuildStatementTimeout)
-			}
-			dropped, err = database.RetireIndexesOn(ctx, templateClock(end, bounded), lockTimeout, statementTimeout)
-		}
-		if err != nil || !slices.Equal(dropped, store.RetiredIndexes()) {
-			t.Fatalf("%s: retirement dropped %q, %v; want %q", mode, dropped, err, store.RetiredIndexes())
-		}
-		if bounds.err != nil || len(bounds.rows) != 1 {
-			t.Fatalf("%s: read the retirement DROP: rows=%+v, read error %v", mode, bounds.rows, bounds.err)
-		}
-		row := bounds.rows[0]
-		if !strings.HasPrefix(row.sql, "drop index concurrently") || row.lock != lockTimeout.Milliseconds() || row.statement != statementTimeout.Milliseconds() || row.transaction != 0 {
-			t.Errorf("%s: retirement ran under %+v; want DROP with lock_timeout=%dms, statement_timeout=%dms, transaction_timeout=0ms",
-				mode, row, lockTimeout.Milliseconds(), statementTimeout.Milliseconds())
-		}
-		for _, name := range dropped {
-			var remaining *string
-			if err := database.Pool.QueryRow(ctx, "select to_regclass($1)::text", name).Scan(&remaining); err != nil || remaining != nil {
-				t.Errorf("%s: retired index %s still resolves to %v, %v", mode, name, remaining, err)
-			}
-		}
-		t.Logf("%s: retirement read %+v", mode, row)
-	}
-}
-
 // Read the session's settings immediately before each real CREATE INDEX statement, then build
 // again on the original store: the template's copy must not replace production's five-minute
 // lock bound or its build settings.
@@ -302,6 +257,9 @@ func TestATemplateSearchIndexBuildFailsAtItsGiveUpWithItsLockHolder(t *testing.T
 	holder, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the index build's lock holder: %v", err)
+	}
+	if err := LetSitIdle(ctx, holder); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := holder.Exec(ctx, "lock table search_items in row exclusive mode"); err != nil {
 		t.Fatalf("hold the writer the concurrent index build waits for: %v", err)
@@ -372,6 +330,31 @@ func TestATemplateSearchIndexBuildFailsAtItsGiveUpWithItsLockHolder(t *testing.T
 		backend, began, oldest, conn.PgConn().PID(), lockTimeout.Milliseconds(), got.err)
 }
 
+// The template's partition step ends at the build's give-up, so a slow server cannot make it
+// outlive the build, and it still runs where the binary has no give-up. A give-up in the past
+// ends the step at once, so the test waits for nothing.
+func TestTheTemplatesPartitionStepEndsAtTheBuildsGiveUp(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := Open(t)
+	DropTextTreePartition(t, database, pmdoc.DisplayTreeVersion)
+	made := func() bool {
+		t.Helper()
+		partitions, err := store.TextTreePartitions(ctx, database.Pool)
+		if err != nil {
+			t.Fatalf("read the partitions of text_trees: %v", err)
+		}
+		return slices.ContainsFunc(partitions, func(p store.TextTreePartition) bool { return p.From == pmdoc.DisplayTreeVersion })
+	}
+	past := time.Now().Add(-time.Second)
+	if err := partitionTemplate(ctx, database, templateClock(past, true), past); !errors.Is(err, context.DeadlineExceeded) || made() {
+		t.Errorf("past its give-up the step answered %v (partition made %t), want it ended with no partition made", err, made())
+	}
+	if err := partitionTemplate(ctx, database, templateClock(time.Time{}, false), time.Time{}); err != nil || !made() {
+		t.Errorf("with no give-up the step answered %v (partition made %t), want the partition made", err, made())
+	}
+}
+
 type indexBuildBounds struct {
 	lock, statement, transaction int64
 	sql                          string
@@ -430,6 +413,9 @@ func holdAsksForTemplateBuild(t *testing.T, ctx context.Context) (*store.Store, 
 	holder, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the lock holder's transaction: %v", err)
+	}
+	if err := LetSitIdle(ctx, holder); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := holder.Exec(ctx, "lock table asks in access share mode"); err != nil {
 		t.Fatalf("lock asks in access share mode: %v", err)

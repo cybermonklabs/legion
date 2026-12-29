@@ -335,9 +335,8 @@ func (r *Registry) recordInterest(stored storedRow, revision, epoch uint64, getE
 // Registry.Match, the durable path's ownership check and the sender stamp of a message the
 // session sends (cmd/listener's senderStamp) - names the listener the session is registered
 // through now. A request that names no machine or no directory says nothing about where the
-// session runs, so for it the stored value stands: a role claim carries the claiming listener's
-// machine id and no directory (SetRoleWithPrevious), and claiming a role must not clear the
-// row's Cwd.
+// session runs, so for it the stored value stands: a role claim carries a machine and no directory
+// (SetRoleWithPrevious), and claiming a role must not clear the row's Cwd.
 //
 // A stopped row (Interest.Stopped) is merged into as any other, so a session that resumes gets
 // its subscriptions back without naming them. The row names the listener the write came
@@ -411,13 +410,13 @@ func (r *Registry) roleClaimFromLeader(ctx context.Context, role string) (RoleCl
 	}
 	entry, answered, err := bus.BoundedOn(ctx, roles, func() (nats.KeyValueEntry, error) { return read(ctx, role) })
 	if !answered {
-		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", role, err)
+		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", DiagnosticName(role), err)
 	}
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return RoleClaim{}, nil
 	}
 	if err != nil {
-		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", role, err)
+		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", DiagnosticName(role), err)
 	}
 	claim, err := DecodeRoleClaim(entry.Value())
 	if err != nil {

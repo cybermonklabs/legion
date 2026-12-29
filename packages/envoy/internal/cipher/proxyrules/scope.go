@@ -23,13 +23,36 @@ func (k Kind) CanonicalScope() Kind {
 		k.Allow[i].Host = fold.ASCII(k.Allow[i].Host)
 	}
 	slices.SortFunc(k.Allow, func(a, b Allow) int {
-		return cmp.Or(cmp.Compare(a.Method, b.Method), cmp.Compare(a.PathPrefix, b.PathPrefix), cmp.Compare(a.Host, b.Host))
+		order := cmp.Or(
+			cmp.Compare(a.Method, b.Method),
+			cmp.Compare(a.PathPrefix, b.PathPrefix),
+			cmp.Compare(a.Host, b.Host),
+			CompareExactRoutes(a, b),
+		)
+		if order != 0 || a.PathExact == "" {
+			return order
+		}
+		return cmp.Compare(a.Operation, b.Operation)
 	})
 	k.Allow = slices.Compact(k.Allow)
 	if duration, err := time.ParseDuration(k.MaxGrant); err == nil {
 		k.MaxGrant = duration.String()
 	}
 	return k
+}
+
+// CompareExactRoutes orders the exact path and optional query fields of two allow rows.
+func CompareExactRoutes(a, b Allow) int {
+	if order := cmp.Compare(a.PathExact, b.PathExact); order != 0 {
+		return order
+	}
+	if a.QueryExact.set == b.QueryExact.set {
+		return cmp.Compare(a.QueryExact.raw, b.QueryExact.raw)
+	}
+	if a.QueryExact.set {
+		return 1
+	}
+	return -1
 }
 
 func canonicalScopeWords(words []string, folded bool) []string {

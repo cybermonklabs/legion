@@ -5,34 +5,44 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-func setIssueStreamBlockSize(served *server, blockSize int) bool {
-	served.issueStreamBlockSize, served.issueStreamBlockCap = blockSize, blockSize
-	return true
+func setIssueStreamBlockSize(served *server, blockSize int) {
+	setIssueStreamBlocks(served, blockSize, blockSize)
+	setIssueStreamRun(served, blockSize)
 }
 
-func setIssueStreamBlocks(served *server, first, largest int) bool {
+func setIssueStreamBlocks(served *server, first, largest int) {
 	served.issueStreamBlockSize, served.issueStreamBlockCap = first, largest
-	return true
 }
 
-func setIssueStreamBound(served *server, bound time.Duration) bool {
+func setIssueStreamRun(served *server, keys int) {
+	served.issueStreamRun = keys
+}
+
+func setIssueStreamBound(served *server, bound time.Duration) {
 	served.deps.IssueStreamBound = bound
-	return true
 }
 
-func setIssueStreamStatementTimeout(served *server, timeout time.Duration) bool {
+func setIssueStreamStatementTimeout(served *server, timeout time.Duration) {
 	served.issueStreamStatementTimeout = timeout
-	return true
 }
 
-func setIssueStreamBuffered(served *server, buffered bool) bool {
-	served.issueStreamBuffered = buffered
-	return true
-}
-
-func setIssueStreamBeforeFetch(served *server, hook func(ctx context.Context, fetch int, tx pgx.Tx) error) bool {
+func setIssueStreamBeforeFetch(served *server, hook func(ctx context.Context, fetch int, tx pgx.Tx) error) {
 	served.issueStreamBeforeFetch = hook
-	return true
+}
+
+func readIssuesByKey(ctx context.Context, tx pgx.Tx, keys []string, moved bool) ([]displaymodel.IssueSummary, error) {
+	issues := []displaymodel.IssueSummary{}
+	if len(keys) == 0 {
+		return issues, nil
+	}
+	batch := &pgx.Batch{}
+	queueIssuesByKey(batch, keys, moved, &issues)
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
+	}
+	return issues, nil
 }

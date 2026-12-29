@@ -76,20 +76,22 @@ The focused link takes priority over the page’s own `y`, including in the Inbo
 
 ## Inbox
 
-From 1280 px the Inbox page is two columns, and these keys act on the **selected** row: the one
+From 1024 px the Inbox page is two columns, and these keys act on the **selected** row: the one
 the right column is showing. Below that width they act on the **focused** row, and on the row you
 opened while it stands in place of the list. In the Inbox drawer they act on the **focused** row.
 
 | Keys | Action |
 | --- | --- |
 | `j` / `k` | Next / previous row |
-| `↓` / `↑` | Next / previous row, while the focus is in the list (below 1280 px, while a row is focused) |
-| `l` | Move the focus into the reading pane, which the arrow keys, Page Up, Page Down, Space, Home and End then scroll (nothing in the drawer, or below 1280 px with no row open) |
-| `Enter` | Answer the selected ask (moves into its answer box, opening the note field of an ask block first); below 1280 px, on a focused row, open it in place of the list |
-| `1` – `9` | Pick option 1–9 of the selected ask; below 1280 px, on a focused row, open it and pick there |
-| `o` | Open the row's issue, document or thread on its own page; below 1280 px a focused thread row's `o` goes to the thread's page too, where a tap on its title opens the row in place |
+| `↓` / `↑` | Next / previous row while the focus is in the list. In the single-item layout, a list row must have focus |
+| `l` | Move focus into the reading pane. The arrow keys, Page Up, Page Down, Space, Home and End then scroll it. This shortcut needs an open item and does not run in the drawer |
+| `Space` / `Shift+Space` | Scroll the open document down or up while focus stays in the list. A focused control keeps its own Space action |
+| `g g` / `Shift+G` | Scroll to the start or end of the open document while focus stays in the list |
+| `Enter` | Move the caret into the selected question's answer box. In the single-item layout, open the focused row first |
+| `1` – `9`, `0` | Pick the corresponding option, opening the focused question first in the single-item layout. The digit after the last real option picks **Other**, with `0` for the tenth choice |
+| `o` | Open the row's issue, document or thread on its own page. In the single-item layout, `o` opens the focused thread's own page, while a tap opens it in the Inbox |
 | `Shift+O` | Open the item’s link in a new tab |
-| `y` | Copy the selected row's reference; below 1280 px, on a focused ask row, open it and copy from its head |
+| `y` | Copy the selected row's reference. In the single-item layout, open the focused ask and copy from its head |
 | `x` | Tick or untick the selected row, for a snooze or a dismiss of several at once |
 | `Shift+X` | Tick or untick every row from the last row you ticked or unticked without the shift key to the selected row, as a shift-click on its checkbox does |
 | `Shift+J` / `Shift+K` | Next / previous row, with that range carried to it; with no row to run from, they only move |
@@ -103,15 +105,14 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `Shift+F` | Open the Inbox Filter panel |
 | `Shift+V` | Open the Inbox View menu |
 | `n` | Write a message to one or more agents (the **New message** dialog); in a text field it types the letter |
-| `Escape` | Close the current menu or popover. Outside a menu, step back from the reading view, search field, or selected row. With no row focused, clear the selection. |
+| `Escape` | Close the current menu or popover. Leave the search box for the selected row or the first row. Leave the reading pane for the row `l` was pressed on or the row it shows. In the single-item layout, return to the list after leaving the question or closing its menu. An active text field handles Escape first. Escape leaves the bulk snooze menu for the list. When no row is focused, it clears the selection |
 
 If you step back to the anchor (the range's starting row) with `Shift+J` or `Shift+K`, the range
 shrinks to that row. The anchor returns to the ticked or unticked state it had when you set it.
 If a step cannot reach another row, no ticks change.
 
-`Enter`, `1` – `9` and `h` are an open question's: a thread row has no options, no answer box and
-no snooze, so they do nothing on one. An agent-message row has no `dispatch://` reference, so `y`
-does nothing on one either.
+The digit keys and `h` act on questions. An agent-message row has no `dispatch://` reference, so `y`
+does nothing on it.
 
 ## Ask card
 
@@ -121,7 +122,7 @@ Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other l
 
 | Keys | Action |
 | --- | --- |
-| `1` – `9` | Pick option 1–9 |
+| `1` – `9`, `0` | Pick a numbered option, including **Other** |
 | `Enter` | Put the cursor in the answer box |
 | `r` | Rewrite the question |
 | `Shift+R` | Rewrite the question with your instructions: open the box above the question |
@@ -191,7 +192,7 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `Shift+P` | Pin or unpin the issue |
 | `t s` | Spec tab |
 | `t k` | Verification tab |
-| `t p` | Plan tab |
+| `t p` or `t e` | Plan tab |
 | `t c` | Conversation tab |
 | `t h` | Children tab |
 | `t a` | Artifacts tab |

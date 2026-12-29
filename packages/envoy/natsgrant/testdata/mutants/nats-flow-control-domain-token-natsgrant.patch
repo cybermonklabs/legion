@@ -3,8 +3,8 @@
 # must fail: TestEveryGrantOverlappingAFlowControlFormDeniesBoth/domain-token
 --- a/packages/envoy/natsgrant/flow_control.go
 +++ b/packages/envoy/natsgrant/flow_control.go
-@@ -16,7 +16,7 @@
- // (FlowControlDenyForms) or asks OverlapsFlowControlForm.
+@@ -9,7 +9,7 @@
+ 
  var flowControlForms = [...]string{
  	jsFlow + kvStream + native.ContextRecordsBucket + ".>",
 -	jsFlow + "_.*." + kvStream + native.ContextRecordsBucket + ".>",

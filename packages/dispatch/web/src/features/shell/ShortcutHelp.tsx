@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -222,13 +223,9 @@ export function ShortcutHelp({
               ref={filterRef}
               value={filter}
             />
-            <button
-              className={`min-h-11 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
-              onClick={onClose}
-              type="button"
-            >
+            <Button onClick={onClose} variant="ghost">
               Close
-            </button>
+            </Button>
           </div>
           <Link
             className={`block px-3 py-2 text-sm ${textMutedOnSurface}`}

@@ -179,7 +179,13 @@ function relayTakes(word: string): word is RelayTake {
 }
 
 function isRequestTimeout(error: unknown): boolean {
-  return (error as { readonly code?: unknown } | undefined)?.code === "TIMEOUT";
+  return error instanceof Error && error.name === "TimeoutError";
+}
+
+function isNoResponders(error: unknown): boolean {
+  return (
+    error instanceof Error && error.cause instanceof Error && error.cause.name === "NoResponders"
+  );
 }
 
 function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
@@ -330,7 +336,7 @@ async function relayCapturingStreams(connection: RelayConnection): Promise<strin
         new TextEncoder().encode(JSON.stringify({ subject, offset: names.length }))
       );
     } catch (error) {
-      if (names.length === 0 && error instanceof Error && "code" in error && error.code === "503") {
+      if (names.length === 0 && isNoResponders(error)) {
         return names;
       }
       throw new Error(`list the NATS server's streams on ${subject}: ${String(error)}`);

@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  The issue-update tool's description says a managing architect can park its child in flight, but not
+  one waiting in todo, as Dispatch decides it. It no longer says the architect can park a child in todo
+  in a project the parent-status rule does not list. The Go tool spec is regenerated, so Dispatch's
+  generated-file check passes again.
+time: 2026-12-29T05:41:28Z
+custom:
+  Issue: INFRA-7964

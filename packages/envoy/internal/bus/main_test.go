@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const busTestParallelism = 8
@@ -26,5 +26,5 @@ func TestMain(m *testing.M) {
 			return nil, errors.New("the bus tests' resolver asks no server: CI's sandbox resolves no name, so a name these tests hand the bus must not need one")
 		},
 	}
-	os.Exit(testnats.Main(m))
+	os.Exit(testwait.Run(m))
 }

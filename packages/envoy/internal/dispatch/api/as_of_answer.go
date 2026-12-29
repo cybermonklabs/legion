@@ -20,6 +20,8 @@ type pastAnswerKey struct{}
 type pastAnswer struct {
 	http.ResponseWriter
 	route    string
+	version  apiVersion
+	absent   []asof.AbsentField
 	cut      asof.Cut
 	misnamed func(route, problem string)
 
@@ -32,12 +34,13 @@ type pastAnswer struct {
 	answeredInternal bool
 }
 
-func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.Cut, source accesslog.CutSource, next http.HandlerFunc) {
+func serveAtCut(w http.ResponseWriter, r *http.Request, route string, absent []asof.AbsentField, cut asof.Cut, source accesslog.CutSource, next http.HandlerFunc) {
 	accesslog.NoteCut(r.Context(), source)
-	(&pastAnswer{ResponseWriter: w, route: route, cut: cut, misnamed: misnamedAbsent}).serve(r, next)
+	(&pastAnswer{ResponseWriter: w, route: route, absent: absent, cut: cut, misnamed: misnamedAbsent}).serve(r, next)
 }
 
 func (a *pastAnswer) serve(r *http.Request, next http.HandlerFunc) {
+	a.version = requestAPIVersion(r)
 	ctx := context.WithValue(asof.WithCut(r.Context(), a.cut), pastAnswerKey{}, a)
 	noteReadShape(ctx, readShape{})
 	next(a, r.WithContext(ctx))
@@ -96,11 +99,7 @@ func (a *pastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	version := apiV1
-	if strings.Contains(a.route, " /api/v2/") {
-		version = apiV2
-	}
-	writeVersionedError(a.ResponseWriter, version, apicode.InternalError, 0, "internal server error")
+	writeVersionedError(a.ResponseWriter, a.version, apicode.InternalError, 0, "internal server error")
 }
 
 func (a *pastAnswer) isRefused() bool {
@@ -115,8 +114,8 @@ func isAnswer(status int) bool {
 
 // WriteHeader decides the answer: for an answer it writes the headers of a past-time answer and,
 // when members are left out, holds the status until finish; a refusal and an informational status
-// go out as they are. An answer that leaves out a member asof.AbsentFields does not hold for the
-// route is refused 500 (refuse).
+// go out as they are. An answer that leaves out a member the route's list does not hold is refused
+// 500 (refuse).
 func (a *pastAnswer) WriteHeader(status int) {
 	if status < http.StatusOK {
 		a.ResponseWriter.WriteHeader(status)
@@ -138,7 +137,7 @@ func (a *pastAnswer) WriteHeader(status int) {
 		a.ResponseWriter.WriteHeader(status)
 		return
 	}
-	if err := asof.WriteHeaders(a.Header(), a.route, a.cut, members); err != nil {
+	if err := asof.WriteHeaders(a.Header(), a.route, a.absent, a.cut, members); err != nil {
 		a.misnamed(a.route, err.Error())
 		a.refuse()
 		return

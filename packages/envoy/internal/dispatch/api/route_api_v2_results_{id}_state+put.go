@@ -24,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "state", Kind: kindState,
 		Body:  requestBody{Kind: bodyStateUnion, Arms: map[string]any{"retracted": retractResultStateInput{}}},
 		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.CheckResult{}},
-		Scope: scopeProject, ProjectOf: projectPathResult,
+		Scope: scopeProject, ProjectOf: projectPathResult, HidesRow: missingResultV2,
 		IDs: &idRoute{Reason: "a check result id"},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, resultMissingRefusal,
