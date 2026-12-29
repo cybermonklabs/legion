@@ -1162,13 +1162,12 @@ export function putStep(
 
 export function putIssueRoleHolders(
   key: string,
-  holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>,
-  options: ApiOptions = { actor: legionDaemonOf(key), as: "agent" }
+  holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>
 ) {
   return put(
     "/api/v1/issues/{key}/role-holders",
     { body: { holders }, params: { key } },
-    options
+    { actor: legionDaemonOf(key), as: "agent" }
   );
 }
 
