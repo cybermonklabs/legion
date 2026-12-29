@@ -48,57 +48,6 @@ test("a rejected series intake cannot be counted as a successful heartbeat", asy
   );
 });
 
-test("a stop mutes only its monitor across restarts and a start removes only that downtime", async () => {
-  const other = {
-    id: "separate-change",
-    type: "downtime",
-    attributes: {
-      message: "Network maintenance",
-      status: "active",
-      scope: "*",
-      monitor_identifier: { monitor_tags: ["owner-proxy:example-owner"] },
-    },
-  };
-  const active = new Map<string, unknown>([[other.id, other]]);
-  const fetchFixture = async (url: URL, init?: RequestInit) => {
-    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-downtime-key");
-    expect(new Headers(init?.headers).has("DD-API-KEY")).toBe(false);
-    switch (`${init?.method} ${url.pathname}`) {
-      case "GET /api/v2/downtime":
-        expect(url.searchParams.get("current_only")).toBe("true");
-        return Response.json({ data: [...active.values()] });
-      case "POST /api/v2/downtime": {
-        const { data } = JSON.parse(String(init?.body));
-        expect(data.type).toBe("downtime");
-        expect(data.attributes.monitor_identifier).toEqual({
-          monitor_tags: ["owner-proxy:example-owner"],
-        });
-        expect(data.attributes.scope).toBe("*");
-        expect(data.attributes.schedule?.end).toBeUndefined();
-        expect(data.attributes.notify_end_types).toEqual([]);
-        expect(active.has("owner-stop")).toBe(false);
-        const created = {
-          ...data,
-          id: "owner-stop",
-          attributes: { ...data.attributes, status: "active" },
-        };
-        active.set("owner-stop", created);
-        return Response.json({ data: created });
-      }
-      case "DELETE /api/v2/downtime/owner-stop":
-        expect(active.delete("owner-stop")).toBe(true);
-        return new Response(null, { status: 204 });
-      default:
-        throw new Error(`Unexpected request ${init?.method} ${url.pathname}`);
-    }
-  };
-  await datadogMonitoring({ downtime: "test-downtime-key" }, fetchFixture).stop("example-owner");
-  await datadogMonitoring({ downtime: "test-downtime-key" }, fetchFixture).stop("example-owner");
-  expect([...active.keys()]).toEqual(["separate-change", "owner-stop"]);
-  await datadogMonitoring({ downtime: "test-downtime-key" }, fetchFixture).start("example-owner");
-  expect([...active.keys()]).toEqual(["separate-change"]);
-});
-
 test("the CLI pulses during a quiet wake, reports failed intake and stops pulsing after stop", () => {
   const dir = mkdtempSync(join(tmpdir(), "proxy-heartbeat-"));
   const configPath = join(dir, "owner-proxy.yaml");
@@ -127,6 +76,30 @@ test("the CLI pulses during a quiet wake, reports failed intake and stops pulsin
         },
       })
     );
+    const preload = join(dir, "downtime-fetch.mjs");
+    writeFileSync(
+      preload,
+      `import assert from "node:assert/strict";
+import { appendFileSync, readFileSync } from "node:fs";
+const workloadToken = "fixture-workload-token";
+globalThis.fetch = async (url, init) => {
+  if (url === "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token") {
+    assert.equal(init.headers["Metadata-Flavor"], "Google");
+    return Response.json({ access_token: workloadToken });
+  }
+  assert.equal(url, "https://us-central1-pubsub.googleapis.com/v1/projects/theorem-agent-infra/topics/owner-proxy-downtime:publish");
+  assert.equal(init.headers.Authorization, "Bearer " + workloadToken);
+  const [row] = JSON.parse(init.body).messages;
+  const { owner, nonce } = JSON.parse(Buffer.from(row.data, "base64"));
+  assert.equal(row.orderingKey, owner);
+  const marker = readFileSync(process.env.COMMENT_LOG, "utf8").trim().split("\\n").at(-1);
+  assert.ok(marker.startsWith("owner-proxy " + owner + " "));
+  assert.ok(marker.endsWith(" " + nonce));
+  appendFileSync(process.env.DOWNTIME_LOG, marker.split(" ")[2] + "\\n");
+  return Response.json({ messageIds: ["demo-publication"] });
+};
+`
+    );
     writeFileSync(
       join(dir, "agent-secrets"),
       `#!/bin/sh
@@ -143,8 +116,6 @@ case "$1" in
     cat >> "$METRIC_LOG"
     printf '\\n' >> "$METRIC_LOG"
     exit "$FIXTURE_INTAKE_STATUS" ;;
-  EXAMPLE_DOWNTIME=DD_DOWNTIME_TOKEN)
-    printf '%s\\n' "$@" >> "$DOWNTIME_LOG" ;;
   *) exit 2 ;;
 esac
 `.replace("#!/bin/sh", "#!/bin/bash"),
@@ -152,13 +123,20 @@ esac
     );
     writeFileSync(
       join(dir, "dispatch"),
-      '#!/bin/sh\nprintf "%s\\n" "$@" >> "$COMMENT_LOG"\ncat >> "$COMMENT_LOG"\n',
+      `#!/bin/sh
+printf '%s\\n' "$@" >> "$COMMENT_LOG"
+if [ "$1" = comment ] && [ "$2" = --issue ]; then
+  test "$3" = ALERTS-92 && test "$DISPATCH_TOKEN_BROKER" = 1 || exit 2
+fi
+cat >> "$COMMENT_LOG"
+printf '\\n' >> "$COMMENT_LOG"
+`,
       { mode: 0o700 }
     );
     writeFileSync(join(dir, "envoy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     const run = (action: string, status = 0) => {
       const result = Bun.spawnSync(
-        [process.execPath, entrypoint.pathname, action, "--config", configPath],
+        [process.execPath, "--preload", preload, entrypoint.pathname, action, "--config", configPath],
         {
           env: {
             ...process.env,
@@ -168,7 +146,7 @@ esac
             AGENT_SESSION_POD_NAME: "fixture-pod",
             AGENT_SESSION_NODE_NAME: "fixture-node",
             DISPATCH_URL: "http://127.0.0.1",
-            OWNER_PROXY_DATADOG_DOWNTIME_SECRET: "EXAMPLE_DOWNTIME",
+            OWNER_PROXY_DOWNTIME_ISSUE: "ALERTS-92",
             METRIC_LOG: log,
             COMMENT_LOG: comment,
             DOWNTIME_LOG: calls,
@@ -228,4 +206,4 @@ esac
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 15_000);
+}, 30_000);

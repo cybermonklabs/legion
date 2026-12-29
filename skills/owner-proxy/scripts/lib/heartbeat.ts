@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { registerCommand } from "./cli.ts";
 import { captureCommand } from "./commands.ts";
 import { loadConfig, type ProxyConfig } from "./config.ts";
+import { requestDowntime } from "./downtime-request.ts";
 import { proxySession, report } from "./failure-report.ts";
 import { registerStartHook, registerStopHook } from "./lifecycle-hooks.ts";
 import { registerWakeHooks } from "./wake-hooks.ts";
@@ -36,20 +37,11 @@ export function heartbeatSeries(identity: HeartbeatIdentity, now: number) {
 
 async function runMonitoring(config: ProxyConfig, action: MonitoringAction, stdin?: string) {
   try {
-    let grant = "DATADOG_HOST_INTAKE=DD_API_KEY";
-    if (action !== "heartbeat") {
-      const name = process.env.OWNER_PROXY_DATADOG_DOWNTIME_SECRET;
-      if (!name || !/^[A-Z][A-Z0-9_]*$/.test(name)) {
-        throw new Error(
-          "Set OWNER_PROXY_DATADOG_DOWNTIME_SECRET to the broker name of the Datadog downtime token"
-        );
-      }
-      grant = `${name}=DD_DOWNTIME_TOKEN`;
-    }
+    if (action !== "heartbeat") return await requestDowntime(config, action);
     const result = await captureCommand(
       [
         "agent-secrets",
-        grant,
+        "DATADOG_HOST_INTAKE=DD_API_KEY",
         "--wait",
         "0s",
         "--reason",
@@ -58,7 +50,6 @@ async function runMonitoring(config: ProxyConfig, action: MonitoringAction, stdi
         process.execPath,
         `${import.meta.dir}/datadog-monitoring.ts`,
         action,
-        config.owner.github.toLowerCase(),
       ],
       { timeoutMs: 30_000, stdin }
     );
