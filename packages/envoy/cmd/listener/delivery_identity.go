@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -41,17 +42,33 @@ type relayRecord struct {
 	endFloorRead   context.CancelFunc
 	open, awaiting int
 	expiry         relayExpiry
+	withheld       []forwardedReply
 }
 
 type relayPositions struct {
 	boundary, priorDelivered uint64
 }
 
+// relayReceipt is what a reply token stands for. handedOut says that the consumer can have handed its message out
+// beside this sending, heard that the host has answered under the token, and withheld that a socket's answer settled
+// the message first.
 type relayReceipt struct {
 	sessionID string
 	relay     *relayRecord
 	identity  *relayIdentity
+	delivery  session.ExpiryDelivery
+	mail      session.ExpiryCandidate
+	sending   uint64
+	sentAt    time.Time
+	handedOut bool
 	notice    bool
+	heard     bool
+	withheld  bool
+}
+
+func (f *relayFrame) replyReceipt(notice bool) relayReceipt {
+	return relayReceipt{sessionID: f.run.sessionID, relay: f.relay, identity: f.identity, delivery: f.delivery, mail: f.mail,
+		sending: f.sending, sentAt: f.sentAt, handedOut: f.handedOut, notice: notice, heard: f.answered}
 }
 
 type relayConsumerFloor struct {
@@ -199,7 +216,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		}
 		done.dropThrough(start.AckFloor)
 	}
-	m.dropSettledLocked(record.sessionID, start.AckFloor)
+	m.dropPassedLocked(record, start.AckFloor)
 	captured := relayStartRecord{sessionID: record.sessionID, relayID: record.id, runID: run.id, cause: record.cause, lastSeq: start.LastSeq, move: record.move}
 	boundary := position.boundary
 	m.framesMu.Unlock()
@@ -249,7 +266,7 @@ func (m *sessionRelays) floorPassedLocked(record *relayRecord, key relayIdentity
 	if done := record.done[key.streamID]; done != nil {
 		done.dropThrough(floor.ackFloor)
 	}
-	m.dropSettledLocked(record.sessionID, floor.ackFloor)
+	m.dropPassedLocked(record, floor.ackFloor)
 	record.pending = relayConsumerFloor{}
 }
 
@@ -488,10 +505,13 @@ func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 	if m.forgotten == nil {
 		m.forgotten = map[string]relayReceipt{}
 	}
-	m.forgotten[token] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity}
+	receipt := frame.replyReceipt(false)
+	receipt.handedOut = true
+	m.forgotten[token] = receipt
 	identity.forgotten = append(identity.forgotten, token)
 	if notice := frame.noticeToken(); notice != "" {
-		m.forgotten[notice] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, notice: true}
+		receipt.notice = true
+		m.forgotten[notice] = receipt
 		identity.forgotten = append(identity.forgotten, notice)
 	}
 	if drop := len(identity.forgotten) - relayForgottenTokensKept; drop > 0 {
@@ -554,14 +574,11 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 			delete(m.forgotten, token)
 		}
 	}
-	delete(m.records, record)
-	record.identities, record.done, record.open, record.awaiting = nil, nil, 0, 0
-	for other := range m.records {
-		if other.sessionID == record.sessionID {
-			return open
-		}
+	for _, kept := range record.withheld {
+		delete(m.forgotten, kept.subject)
 	}
-	m.forgetUnshownLocked(record.sessionID)
+	delete(m.records, record)
+	record.identities, record.done, record.withheld, record.open, record.awaiting = nil, nil, nil, 0, 0
 	m.dropSettledLocked(record.sessionID, math.MaxUint64)
 	return open
 }
@@ -630,4 +647,9 @@ func relayAnswerOf(msg *nats.Msg) (withheld bool, reason string) {
 		return false, ""
 	}
 	return true, msg.Header.Get(relayHeaderAnswerReason)
+}
+
+func namesEarlierSending(answer *nats.Msg, last uint64) bool {
+	named, err := strconv.ParseUint(answer.Header.Get(relayHeaderSending), 10, 64)
+	return err == nil && named < last
 }

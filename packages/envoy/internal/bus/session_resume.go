@@ -18,12 +18,19 @@ func SessionResumeSubject(sessionID string) string {
 	return SessionResumeSubjectPrefix + sessionID
 }
 
+// SessionResumeRecord is what the delete of a session's consumer leaves for the next one. HandedOut is the last sequence
+// that the deleted one can have handed out, where that is past its floor.
 type SessionResumeRecord struct {
-	Floor    uint64 `json:"floor"`
-	StreamID string `json:"stream_id"`
+	Floor     uint64 `json:"floor"`
+	StreamID  string `json:"stream_id"`
+	HandedOut uint64 `json:"handed_out,omitempty"`
 }
 
 func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID string, floor uint64) (uint64, error) {
+	return s.recordResumeAt(ctx, sessionID, floor, 0)
+}
+
+func (s *SessionConsumers) recordResumeAt(ctx context.Context, sessionID string, floor, handedOut uint64) (uint64, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
 		return 0, err
@@ -33,10 +40,14 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 		return 0, err
 	}
 	recorded := floor
+	handedOut = min(handedOut, state.lastSeq)
 	if pastTheEnd {
 		recorded = state.firstStart() - 1
 	}
-	record, err := json.Marshal(SessionResumeRecord{Floor: recorded, StreamID: state.id})
+	if pastTheEnd || handedOut <= recorded {
+		handedOut = 0
+	}
+	record, err := json.Marshal(SessionResumeRecord{Floor: recorded, StreamID: state.id, HandedOut: handedOut})
 	if err != nil {
 		return 0, err
 	}
@@ -76,25 +87,26 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 // ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
 // (cmd/listener repairRegistered).
 func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID string) (uint64, bool, error) {
-	return s.resumeFloorBy(ctx, sessionID, streamID, s.client.LastStoredMessage)
+	record, recorded, err := s.resumeRecordBy(ctx, sessionID, streamID, s.client.LastStoredMessage)
+	return record.Floor, recorded, err
 }
 
 type lastStoredRead func(ctx context.Context, subject string) (StoredMessage, error)
 
-func (s *SessionConsumers) resumeFloorBy(ctx context.Context, sessionID, streamID string, last lastStoredRead) (uint64, bool, error) {
+func (s *SessionConsumers) resumeRecordBy(ctx context.Context, sessionID, streamID string, last lastStoredRead) (SessionResumeRecord, bool, error) {
 	stored, err := last(ctx, SessionResumeSubject(sessionID))
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return 0, false, nil
+		return SessionResumeRecord{}, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+		return SessionResumeRecord{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
 	}
 	var record SessionResumeRecord
 	if err := json.Unmarshal(stored.Data, &record); err != nil {
-		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+		return SessionResumeRecord{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
 	}
 	if record.StreamID != streamID {
-		return 0, false, nil
+		return SessionResumeRecord{}, false, nil
 	}
-	return record.Floor, true, nil
+	return record, true, nil
 }

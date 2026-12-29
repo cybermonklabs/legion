@@ -278,7 +278,15 @@ func (r *expiryRig) observe(t *testing.T, relays *sessionRelays, ahead time.Dura
 
 func (r *expiryRig) answered(t *testing.T, sequence uint64) {
 	t.Helper()
-	_ = r.relays.settleAnswered(r.sessionID, session.ExpiryKey{StreamID: r.streamID(t), Sequence: sequence})
+	r.writeAnswer(t, session.ExpiryKey{StreamID: r.streamID(t), Sequence: sequence})
+}
+
+func (r *expiryRig) writeAnswer(t testing.TB, key session.ExpiryKey) {
+	t.Helper()
+	r.relays.framesMu.Lock()
+	write := r.relays.writeAnswerLocked(r.sessionID, key, nil)
+	r.relays.framesMu.Unlock()
+	testwait.Receive(t, "the write of the answer to end", write.ended)
 }
 
 // takes lets the session take a message. Until it does, or comes back after a stop, it hears of no further loss.
@@ -1228,7 +1236,7 @@ func TestASettledMessageLeavesTheNextOfItsSetOwed(t *testing.T) {
 		probe.set(func() {
 			probe.beforeSend = func(_, key string) error {
 				if isWalkPlace(key) && reached.CompareAndSwap(false, true) {
-					_ = rig.relays.settleAnswered(rig.sessionID, settled)
+					return callbackStep(t, func(t testing.TB) { rig.writeAnswer(t, settled) })
 				}
 				return nil
 			}

@@ -1,7 +1,9 @@
 package session
 
 import (
+	"cmp"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -26,16 +28,35 @@ type ExpiryProof struct {
 
 // ExpiryProgress is what one relay has taken from a session's consumer and not seen answered. It keeps young messages
 // too, since they grow old while they wait. Each delivery with a number through through was taken by this relay or is
-// behind the consumer's floor; ahead are those taken after one that is still missing.
+// behind the consumer's floor; ahead are the runs of those taken after one that is still missing. It holds no more runs
+// than messages can wait for an answer at once: past that the lowest is forgotten, and only the floor can pass it.
 type ExpiryProgress struct {
 	streamID   string
 	created    time.Time
 	from       uint64
 	through    uint64
-	ahead      map[uint64]struct{}
+	ahead      []deliveryRun
 	last       uint64
 	lastAt     int64
-	unanswered map[uint64]ExpiryCandidate
+	unanswered map[uint64]waitingMessage
+}
+
+type deliveryRun struct{ first, last uint64 }
+
+// ExpiryMark says whether a message that waits for its answer has to stand on the session's record, by its delivery
+// (ExpiryCandidate.Shown), before the relay shows it.
+type ExpiryMark uint8
+
+const (
+	ExpiryMarkNone ExpiryMark = iota
+	ExpiryMarkDue
+	ExpiryMarkWritten
+)
+
+type waitingMessage struct {
+	ExpiryCandidate
+	delivery uint64
+	mark     ExpiryMark
 }
 
 // StartExpiryProgress begins at position. The deliveries between its floor and its last one are an earlier relay's: one
@@ -49,41 +70,97 @@ func StartExpiryProgress(position bus.SessionPosition, prior time.Time, held *Ex
 	return p
 }
 
-// Take keeps a message from its delivery on. A relay that puts messages back in the stream's order takes their
-// deliveries out of the order of their numbers.
+// Take keeps a message from its delivery on, with the mark that it has where it waits already. A relay that puts
+// messages back in the stream's order takes their deliveries out of the order of their numbers.
 func (p *ExpiryProgress) Take(message ExpiryCandidate, delivery uint64) {
 	if delivery > p.through {
-		if p.ahead == nil {
-			p.ahead = map[uint64]struct{}{}
-		}
-		p.ahead[delivery] = struct{}{}
-		p.join()
+		p.takeDelivery(delivery)
 	}
 	if message.Sequence > p.last {
 		p.last, p.lastAt = message.Sequence, message.StoredAt
 	}
 	if p.unanswered == nil {
-		p.unanswered = map[uint64]ExpiryCandidate{}
+		p.unanswered = map[uint64]waitingMessage{}
 	}
-	p.unanswered[message.Sequence] = message
+	p.unanswered[message.Sequence] = waitingMessage{ExpiryCandidate: message, delivery: delivery, mark: p.Mark(message.Sequence)}
+}
+
+// Delivery is the consumer's delivery that has number.
+func (p *ExpiryProgress) Delivery(number uint64) ExpiryDelivery {
+	if p == nil {
+		return ExpiryDelivery{}
+	}
+	return ExpiryDelivery{Created: p.created, Number: number}
+}
+
+// Waits reports whether the message at sequence waits for its answer.
+func (p *ExpiryProgress) Waits(sequence uint64) bool {
+	_, waits := p.unanswered[sequence]
+	return waits
+}
+
+// Waiting is the message at sequence where it waits for its answer, and the zero message where it does not.
+func (p *ExpiryProgress) Waiting(sequence uint64) ExpiryCandidate {
+	if p == nil {
+		return ExpiryCandidate{}
+	}
+	return p.unanswered[sequence].ExpiryCandidate
+}
+
+// HandedOutBefore reports whether the message at sequence, which was stored at storedAt, can have been handed out before
+// this relay took it: by this consumer, which its mark tells, or by an earlier one.
+func (p *ExpiryProgress) HandedOutBefore(sequence uint64, storedAt time.Time) bool {
+	return p != nil && (p.Mark(sequence) != ExpiryMarkNone || !storedAt.After(p.created))
+}
+
+// Mark is the mark of the message at sequence, and none where it does not wait for its answer.
+func (p *ExpiryProgress) Mark(sequence uint64) ExpiryMark { return p.unanswered[sequence].mark }
+
+// SetMark gives the message at sequence its mark, where it waits for its answer.
+func (p *ExpiryProgress) SetMark(sequence uint64, mark ExpiryMark) {
+	if held, waits := p.unanswered[sequence]; waits {
+		held.mark = mark
+		p.unanswered[sequence] = held
+	}
+}
+
+// TakenAfter reports whether the message at sequence waits for its answer from a delivery after the given one.
+func (p *ExpiryProgress) TakenAfter(sequence uint64, delivery ExpiryDelivery) bool {
+	message, waits := p.unanswered[sequence]
+	return waits && p.Delivery(message.delivery).after(delivery)
+}
+
+func (p *ExpiryProgress) takeDelivery(delivery uint64) {
+	at, _ := slices.BinarySearchFunc(p.ahead, delivery, func(run deliveryRun, delivery uint64) int { return cmp.Compare(run.last, delivery) })
+	from, to, run := at, at, deliveryRun{first: delivery, last: delivery}
+	if at > 0 && p.ahead[at-1].last+1 == delivery {
+		from, run.first = at-1, p.ahead[at-1].first
+	}
+	if at < len(p.ahead) && p.ahead[at].first <= delivery+1 {
+		to, run.first, run.last = at+1, min(run.first, p.ahead[at].first), p.ahead[at].last
+	}
+	p.ahead = slices.Replace(p.ahead, from, to, run)
+	p.join()
+	if len(p.ahead) > bus.SessionConsumerMaxAckPending {
+		p.ahead = slices.Delete(p.ahead, 0, 1)
+	}
 }
 
 func (p *ExpiryProgress) join() {
-	for {
-		if _, taken := p.ahead[p.through+1]; !taken {
-			return
-		}
-		p.through++
-		delete(p.ahead, p.through)
+	joined := 0
+	for joined < len(p.ahead) && p.ahead[joined].first <= p.through+1 {
+		p.through = max(p.through, p.ahead[joined].last)
+		joined++
 	}
+	p.ahead = slices.Delete(p.ahead, 0, joined)
 }
 
 // Answer lets go of a message that the session has answered, or that the listener has settled for it, and returns it
 // where it waited.
 func (p *ExpiryProgress) Answer(sequence uint64) (message ExpiryCandidate, waited bool) {
-	message, waited = p.unanswered[sequence]
+	held, waited := p.unanswered[sequence]
 	delete(p.unanswered, sequence)
-	return message, waited
+	return held.ExpiryCandidate, waited
 }
 
 // Lose lets go of the messages before first, which have left the stream.
@@ -100,7 +177,7 @@ func (p *ExpiryProgress) Unanswered(old time.Time) []ExpiryCandidate {
 	var waiting []ExpiryCandidate
 	for _, message := range p.unanswered {
 		if message.StoredAt <= old.UnixMilli() {
-			waiting = append(waiting, message)
+			waiting = append(waiting, message.ExpiryCandidate)
 		}
 	}
 	return waiting
@@ -143,11 +220,6 @@ func (a ExpiryAnswer) Prove(relay *ExpiryProgress, young uint64, old time.Time) 
 func (p *ExpiryProgress) judge(position bus.SessionPosition, front, young uint64, old time.Time) ExpiryProof {
 	if position.FloorConsumer > p.through {
 		p.through = position.FloorConsumer
-		for delivery := range p.ahead {
-			if delivery <= p.through {
-				delete(p.ahead, delivery)
-			}
-		}
 		p.join()
 	}
 	first := ExpiryCandidate{Sequence: math.MaxUint64}
@@ -157,7 +229,7 @@ func (p *ExpiryProgress) judge(position bus.SessionPosition, front, young uint64
 			continue
 		}
 		if sequence < first.Sequence {
-			first = message
+			first = message.ExpiryCandidate
 		}
 		waits = waits || message.StoredAt <= old.UnixMilli()
 	}

@@ -3,10 +3,13 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -78,7 +81,11 @@ func (r *answerRig) listen(t *testing.T, settings answerSettings) {
 
 func newToldRig(t *testing.T, settings answerSettings) *answerRig {
 	t.Helper()
-	rig := newAnswerRig(t, settings)
+	return toldRigOn(t, newAnswerRig(t, settings), settings)
+}
+
+func toldRigOn(t *testing.T, rig *answerRig, settings answerSettings) *answerRig {
+	t.Helper()
 	lost := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
@@ -148,6 +155,11 @@ func (r *answerRig) failWrites(times int64) {
 
 func (r *answerRig) takeWrites() { r.probe.set(func() { r.probe.beforeSend = nil }) }
 
+func (r *answerRig) holdWrite(t *testing.T) (begun <-chan struct{}, finish func()) {
+	t.Helper()
+	return holdRecordWrite(t, r.probe, r.sessionID)
+}
+
 func (r *answerRig) awaitFailed(t *testing.T, writes int32) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%d writes of an answer to fail", writes), func() (int32, bool) {
@@ -176,12 +188,25 @@ func (r *answerRig) awaitAnsweredByTheListener(t *testing.T, seq uint64) {
 
 const heldAnswerLine = "session relay holds the acknowledgement of an answered message until the session's record takes the answer; the listener answers the message itself when it comes again"
 
+func (r *answerRig) holds(seq uint64) bool {
+	return len(linesIn(r.harness.logs.String(), heldAnswerLine, map[string]any{"session_id": r.sessionID, "stream_seq": float64(seq)})) > 0
+}
+
+func (r *answerRig) awaitHeld(t *testing.T, seq uint64) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("the listener to hold the acknowledgement of the message at %d", seq), func() bool { return r.holds(seq) })
+}
+
+func (r *answerRig) answerIntoHold(t *testing.T, frame relayedFrame) {
+	t.Helper()
+	r.standIn.reply(frame, bus.RelayReplyDone)
+	r.awaitFailed(t, 1)
+	r.requireHeld(t, 1, frame.seq)
+}
+
 func (r *answerRig) requireHeld(t *testing.T, unacknowledged int, last uint64) {
 	t.Helper()
-	held := func() bool {
-		return len(linesIn(r.harness.logs.String(), heldAnswerLine, map[string]any{"session_id": r.sessionID, "stream_seq": float64(last)})) > 0 &&
-			r.consumer(t).NumAckPending == unacknowledged
-	}
+	held := func() bool { return r.holds(last) && r.consumer(t).NumAckPending == unacknowledged }
 	if !testwait.Holds(answerSoon, testwait.Poll, held) {
 		t.Fatalf("%s after the answer to the message at %d, %d messages are unacknowledged, want %d, that one among them", answerSoon, last, r.consumer(t).NumAckPending, unacknowledged)
 	}
@@ -477,6 +502,25 @@ func TestAnAnswerThatIsNotTheFirstAfterANoticeWaitsForNoWrite(t *testing.T) {
 	}
 }
 
+func TestAnAnswerToAMessageShownAgainIsRecordedBeforeItsAcknowledgement(t *testing.T) {
+	t.Parallel()
+	rig := newAnswerRig(t, answerSettings{})
+	seq := inboxMail(t, rig)
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "before the session reads it", seq)
+	rig.listen(t, answerSettings{})
+	answerPaths[0].taken(t, rig, seq)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, rig.sessionID)
+	rig.comeBack(t, expiryReturn{epoch: "epoch-2"})
+	again := answerPaths[0].taken(t, rig, seq)
+	rig.failWrites(1)
+	rig.answerIntoHold(t, again)
+	rig.comeBack(t, expiryReturn{epoch: "epoch-3"})
+	rig.awaitAnsweredByTheListener(t, seq)
+	rig.ageOut(t, seq)
+	rig.requireNoLoss(t, "after the session answered the message that was shown again", expiryReturn{epoch: "epoch-3"})
+}
+
 func newOldMailRig(t *testing.T, settings answerSettings, messages int) (*answerRig, *testnats.Proxy, []uint64) {
 	t.Helper()
 	url := expiryURL(t)
@@ -590,6 +634,94 @@ func TestAReceiptGoesOutBeforeTheWriteOfTheAnswerEnds(t *testing.T) {
 	}
 }
 
+func TestARegistrationWaitsForNoWriteOfAProbesAnswer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		path     answerPath
+		receipts int
+	}{{answerPaths[1], 0}, {answerPaths[3], 1}} {
+		for _, epoch := range []string{"epoch-1", "epoch-2"} {
+			t.Run(row.path.name+", "+epoch, func(t *testing.T) {
+				t.Parallel()
+				rig := newToldRig(t, answerSettings{})
+				frame := row.path.handOver(t, rig)
+				var run *relayRun
+				withHeldRelayFrame(t, rig.relayRig, frame, func(held *relayFrame) { run = held.run })
+				begun, finish := rig.holdWrite(t)
+				rig.standIn.reply(frame, bus.RelayReplyDone)
+				testwait.Receive(t, "the write of the answer to begin", begun)
+				testwait.Eventually(t, "the relay to take the answer to its probe and send the receipt that it owes", func() bool {
+					rig.relays.framesMu.Lock()
+					taken := run.probe == nil
+					rig.relays.framesMu.Unlock()
+					return taken && len(reportsOn(t, rig.harness.client, receiptReports)) == row.receipts
+				})
+
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				registration := rig.registration(t, expiryReturn{epoch: epoch, confirms: true})
+				go func() { answered <- rig.send(t, registration) }()
+				status := 0
+				if !testwait.Holds(answerSoon, testwait.Poll, func() bool {
+					select {
+					case recorder := <-answered:
+						status = recorder.Code
+						return true
+					default:
+						return false
+					}
+				}) || status != http.StatusOK {
+					t.Fatalf("with the write of the probe's answer not ended, the session's registration has the status %d after up to %s, want 200", status, answerSoon)
+				}
+				if epoch != "epoch-1" {
+					testwait.Eventually(t, "the relay that sent the probe to end", run.ended)
+				}
+				if floor := rig.consumer(t).AckFloor.Stream; floor >= frame.seq {
+					t.Errorf("before the first answer's write has ended the consumer's floor is %d, want it before the answered message at %d", floor, frame.seq)
+				}
+				finish()
+				rig.awaitAnsweredByTheListener(t, frame.seq)
+				row.path.ended(t, rig)
+				rig.requireConsumerKept(t)
+				rig.requireLaterLossTold(t)
+			})
+		}
+	}
+}
+
+func TestAReceiptIsTriedAgainWhereItsFirstAnswerIsRecorded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		path  answerPath
+		delay func(t *testing.T, rig *answerRig)
+	}{
+		{answerPaths[2], nothingMore},
+		{answerPaths[3], func(t *testing.T, rig *answerRig) {
+			t.Helper()
+			retryAt := rig.fake.Now().Add(relayNakDelay)
+			rig.fake.AwaitArmedAt(t, "the failed receipt's retry delay", retryAt)
+			rig.fake.Set(retryAt)
+		}},
+	} {
+		t.Run(row.path.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAnswerRig(t, answerSettings{})
+			var calls atomic.Int32
+			rig.relays.cfg.publishDeadLetter = countingPublish(&calls, 1)(rig.relays.cfg.publishDeadLetter)
+			toldRigOn(t, rig, answerSettings{})
+			frame := row.path.handOver(t, rig)
+			rig.standIn.reply(frame, bus.RelayReplyDone)
+			row.delay(t, rig)
+			again := rig.standIn.collect(t, 1, answerSoon)[0]
+			if again.seq != frame.seq {
+				t.Fatalf("after its receipt could not be stored the session was sent the message at %d, want the one at %d again", again.seq, frame.seq)
+			}
+			rig.standIn.reply(again, bus.RelayReplyDone)
+			rig.awaitAnsweredByTheListener(t, frame.seq)
+			requireTheReceipt(t, rig)
+		})
+	}
+}
+
 func TestAHeldAcknowledgementNeedsNoWriteOnceAnotherAnswerRemovedTheMark(t *testing.T) {
 	t.Parallel()
 	rig := newToldRig(t, answerSettings{repeatWait: answerRepeatWait})
@@ -597,7 +729,7 @@ func TestAHeldAcknowledgementNeedsNoWriteOnceAnotherAnswerRemovedTheMark(t *test
 	rig.failWrites(1)
 	rig.standIn.reply(first, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
-	rig.requireHeld(t, 1, first.seq)
+	rig.awaitHeld(t, first.seq)
 	second := answerPaths[0].handOver(t, rig)
 	rig.standIn.reply(second, bus.RelayReplyDone)
 	rig.awaitAnsweredByTheListener(t, second.seq)
@@ -617,9 +749,7 @@ func TestAHeldAcknowledgementWhoseMessageExpiredLeavesItsPlace(t *testing.T) {
 	rig := newToldRig(t, answerSettings{})
 	first := answerPaths[0].handOver(t, rig)
 	rig.failWrites(2)
-	rig.standIn.reply(first, bus.RelayReplyDone)
-	rig.awaitFailed(t, 1)
-	rig.requireHeld(t, 1, first.seq)
+	rig.answerIntoHold(t, first)
 	rig.ageOut(t, first.seq)
 	rig.fake.Advance(2 * bus.SessionConsumerAckWait)
 	second := answerPaths[0].handOver(t, rig)
@@ -637,9 +767,7 @@ func TestTheFirstAnswerAfterANewNoticeWaitsBesideAnEarlierOneThatNeedsNoWrite(t 
 	rig := newToldRig(t, answerSettings{})
 	first := answerPaths[0].handOver(t, rig)
 	rig.failWrites(1)
-	rig.standIn.reply(first, bus.RelayReplyDone)
-	rig.awaitFailed(t, 1)
-	rig.requireHeld(t, 1, first.seq)
+	rig.answerIntoHold(t, first)
 	second := answerPaths[0].handOver(t, rig)
 	rig.standIn.reply(second, bus.RelayReplyDone)
 	rig.requireHeld(t, 1, first.seq)
@@ -660,9 +788,7 @@ func TestARelayThatStartsAgainAnswersTheMessageWhoseAcknowledgementIsHeld(t *tes
 	rig := newToldRig(t, answerSettings{})
 	frame := answerPaths[0].handOver(t, rig)
 	rig.failWrites(1)
-	rig.standIn.reply(frame, bus.RelayReplyDone)
-	rig.awaitFailed(t, 1)
-	rig.requireHeld(t, 1, frame.seq)
+	rig.answerIntoHold(t, frame)
 	if answer := expiryAnswerOf(t, rig.send(t, rig.registration(t, expiryReturn{epoch: "epoch-2", confirms: true}))); answer.gap {
 		t.Fatalf("UNKNOWN: the registration that starts the relay again tells a gap: %s", answer.raw)
 	}
@@ -671,15 +797,40 @@ func TestARelayThatStartsAgainAnswersTheMessageWhoseAcknowledgementIsHeld(t *tes
 	rig.requireLaterLossTold(t)
 }
 
+func TestARelayThatStartsAgainDuringTheWriteOfAnAnswerShowsTheMessageNoMore(t *testing.T) {
+	t.Parallel()
+	for _, path := range []answerPath{answerPaths[0], answerPaths[2]} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newToldRig(t, answerSettings{})
+			frame := path.handOver(t, rig)
+			begun, finish := rig.holdWrite(t)
+			rig.standIn.reply(frame, bus.RelayReplyDone)
+			testwait.Receive(t, "the write of the answer to begin", begun)
+			if answer := expiryAnswerOf(t, rig.send(t, rig.registration(t, expiryReturn{epoch: "epoch-2", confirms: true}))); answer.gap {
+				t.Fatalf("UNKNOWN: the registration that starts the relay again tells a gap: %s", answer.raw)
+			}
+			testwait.Eventually(t, "the server to send the answered message to the relay again", func() bool { return rig.consumer(t).Delivered.Consumer > 1 })
+			unread := rig.noneThroughMarker(t, rig.standIn, rig.sessionID)
+			if floor := rig.consumer(t).AckFloor.Stream; floor >= frame.seq {
+				t.Errorf("before the answer's write has ended the consumer's floor is %d, want it before the answered message at %d", floor, frame.seq)
+			}
+			finish()
+			awaitAckState(t, rig.consumers, rig.sessionID, 1, frame.seq)
+			path.ended(t, rig)
+			rig.requireConsumerKept(t)
+			rig.requireLaterLossTold(t, unread.seq)
+		})
+	}
+}
+
 func TestAListenerThatStopsTriesTheHeldWriteOnceMore(t *testing.T) {
 	t.Parallel()
 	settings := answerSettings{}
 	rig := newToldRig(t, settings)
 	frame := answerPaths[0].handOver(t, rig)
 	rig.failWrites(1)
-	rig.standIn.reply(frame, bus.RelayReplyDone)
-	rig.awaitFailed(t, 1)
-	rig.requireHeld(t, 1, frame.seq)
+	rig.answerIntoHold(t, frame)
 	rig.stopListener(t)
 	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {
 		t.Fatalf("%s after the listener's stop the answered message at %d is still not acknowledged", answerSoon, frame.seq)
@@ -778,6 +929,88 @@ func TestAnswersThatComeTogetherAreEachWritten(t *testing.T) {
 	}
 }
 
+const writeComes = time.Second
+
+type writesInTurn struct {
+	came chan chan struct{}
+	open chan struct{}
+}
+
+func (w *writesInTurn) hold() {
+	write := make(chan struct{})
+	w.came <- write
+	select {
+	case <-write:
+	case <-w.open:
+	}
+}
+
+func (w *writesInTurn) next(writes int) (held []chan struct{}) {
+	for len(held) < writes {
+		write, came := testwait.Within(w.came, writeComes)
+		if !came {
+			break
+		}
+		held = append(held, write)
+	}
+	return held
+}
+
+func (w *writesInTurn) letGo(held []chan struct{}) {
+	for len(held) > 0 {
+		var again []chan struct{}
+		for _, write := range held {
+			close(write)
+			again = append(again, w.next(1)...)
+		}
+		held = again
+	}
+	close(w.open)
+}
+
+// The writes go one after another, so of those that are made side by side only the first of each round lands. The write of
+// the last answer starts a judgement, which takes every answered message off the record, so it goes last. The listener
+// that wrote the answers still knows them, so the session comes back to the next one.
+func TestASessionThatAnsweredItsMailTogetherIsToldOfNoLossOnceItExpired(t *testing.T) {
+	t.Parallel()
+	rig, frames := newOwedRig(t)
+	rig.markTold(t)
+	newest := slices.MaxFunc(frames, func(a, b relayedFrame) int { return cmp.Compare(a.seq, b.seq) }).seq
+	first, last := frames[:len(frames)-1], frames[len(frames)-1]
+	turns := &writesInTurn{came: make(chan chan struct{}, 2*len(frames)), open: make(chan struct{})}
+	rig.probe.set(func() {
+		rig.probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID {
+				turns.hold()
+			}
+			return nil
+		}
+	})
+	for _, frame := range first {
+		rig.standIn.reply(frame, bus.RelayReplyDone)
+	}
+	held := turns.next(len(first))
+	rig.standIn.reply(last, bus.RelayReplyDone)
+	turns.letGo(append(held, turns.next(1)...))
+	testwait.Eventually(t, "the listener to acknowledge each message that the session answered", func() bool {
+		return rig.consumer(t).NumAckPending == 0
+	})
+	rig.awaitAnswersJudged(t)
+	rig.stopListener(t)
+
+	next := rig.nextListener(t)
+	next.ageOut(t, newest)
+	answer := next.comeBack(t, expiryReturn{confirms: true, resume: &newest})
+	if !answer.gap && answer.key == nil {
+		return
+	}
+	var named []session.ExpiryKey
+	if answer.key != nil {
+		named = next.reported(t, next.sessionID, *answer.key)
+	}
+	t.Fatalf("the session answered each of its %d messages before they expired, and at its return it is told that messages may be missing: the notice names %+v", len(frames), named)
+}
+
 func newOwedRig(t *testing.T) (*answerRig, []relayedFrame) {
 	t.Helper()
 	settings := answerSettings{places: answerPlaces, answer: answerReceived}
@@ -822,7 +1055,7 @@ func TestAnswersThatWaitForASlowWriteAreEachWritten(t *testing.T) {
 	}
 	testwait.Eventually(t, "the listener to have the answers behind it", func() bool {
 		answered := rig.relays.answeredExpiry(rig.sessionID, streamID)
-		return !slices.ContainsFunc(behind, func(frame relayedFrame) bool { return !answered(frame.seq) })
+		return !slices.ContainsFunc(behind, func(frame relayedFrame) bool { return !answered(session.ExpiryCandidate{Sequence: frame.seq}) })
 	})
 	rig.fake.Advance(relayRestartCallBudget())
 	take()

@@ -66,16 +66,38 @@ func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
 		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread
 }
 
+// ExpiryCandidate is a message whose loss the session is told of. Shown is the delivery at which a relay was about to
+// show the session a message that can have been handed out before. Such a message stands for itself alone.
 type ExpiryCandidate struct {
 	StreamID    string            `json:"stream_id"`
 	Sequence    uint64            `json:"sequence"`
 	StoredAt    int64             `json:"stored_at,omitempty"`
 	DueAt       int64             `json:"due_at,omitempty"`
 	AccessFacts ExpiryAccessFacts `json:"access_facts"`
+	Shown       *ExpiryDelivery   `json:"shown,omitempty"`
 }
 
 func (c ExpiryCandidate) Key() ExpiryKey {
 	return ExpiryKey{StreamID: c.StreamID, Sequence: c.Sequence}
+}
+
+// ShownAfter reports whether a relay has marked the message as shown again after delivery.
+func (c ExpiryCandidate) ShownAfter(delivery ExpiryDelivery) bool {
+	return c.Shown != nil && c.Shown.after(delivery)
+}
+
+// ExpiryDelivery is one delivery of a message by a session's consumer. Created is when the consumer was made, since one
+// that is made again counts its deliveries from 1 again.
+type ExpiryDelivery struct {
+	Created time.Time `json:"created"`
+	Number  uint64    `json:"number"`
+}
+
+func (d ExpiryDelivery) after(other ExpiryDelivery) bool {
+	if !d.Created.Equal(other.Created) {
+		return d.Created.After(other.Created)
+	}
+	return d.Number > other.Number
 }
 
 // DamagedRecordStream is the key stream of the one notice owed when a write replaces a record it
@@ -97,8 +119,8 @@ func FrontKeyStream(streamID string) string { return frontKeyPrefix + streamID }
 func AfterKeyStream(streamID string) string { return afterKeyPrefix + streamID }
 
 // ExpiryOpenSet is a set of access facts of which old mail can still wait that the record does not name. Sequence is
-// its place: the session has answered each message of the set through it, or a loss is recorded that stands for it. No
-// message after the place was stored before StoredAt.
+// its place: the session has answered each message of the set through it, or the record names that message, or a loss
+// is recorded that stands for it. No message after the place was stored before StoredAt.
 type ExpiryOpenSet struct {
 	StreamID    string            `json:"stream_id"`
 	Sequence    uint64            `json:"sequence"`
@@ -125,14 +147,14 @@ func ExpiryReportKey(revision uint64) ExpiryKey {
 }
 
 // KnownExpiry is what a session's record holds of its mail near its end. Owed and Lost hold one message for each set of
-// access facts, and Open the sets of which more can wait. Settled are saved positions, which settle the messages they
-// span. Confirmed is, for each key stream, the last confirmed notice that no message stood behind. One of the stream's
-// front counts as the session's position against the stream's first sequence, and settles nothing. Notices are those
-// still to be confirmed. Told says that the session was told of a loss and has answered no message since, and Stopped
-// that it has stopped since its last notice and its last answer. Judged is the last sequence that had left the stream
-// when a loss was last recorded: each loss through it is on the record, so a message of it that a server hands out all
-// the same is not lost again. Confirming and Returning are only for a registration's
-// request: the notice that it confirms, and that the session is back after a stop.
+// access facts, and Open the sets of which more can wait. Owed also holds each message that has a mark (Shown), of any
+// age. Settled are saved positions, which settle the messages they span. Confirmed is, for each key stream, the last
+// confirmed notice that no message stood behind. One of the stream's front counts as the session's position against the
+// stream's first sequence, and settles nothing. Notices are those still to be confirmed. Told says that the session was
+// told of a loss and has answered no message since, and Stopped that it has stopped since its last notice and its last
+// answer. Judged is the last sequence that had left the stream when a loss was last recorded: each loss through it is on
+// the record, so a message of it that a server hands out all the same is not lost again. Confirming and Returning are
+// only for a registration's request: the notice that it confirms, and that the session is back after a stop.
 type KnownExpiry struct {
 	StreamID        string            `json:"stream_id"`
 	RegisteredAfter uint64            `json:"registered_after,omitempty"`
