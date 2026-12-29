@@ -52,8 +52,8 @@ function shellInvocation(
   for (const [key, value] of Object.entries(config.env)) {
     if (value !== undefined) childEnv[key] = value;
   }
-  delete childEnv.BASH_ENV;
-  delete childEnv.ENV;
+  delete childEnv["BASH_ENV"];
+  delete childEnv["ENV"];
   const args = basename(config.shell).includes("zsh") ? ["-f", "-c"] : ["-c"];
   return {
     argv: [config.shell, ...args, config.prefix ? `${config.prefix} ${command}` : command],

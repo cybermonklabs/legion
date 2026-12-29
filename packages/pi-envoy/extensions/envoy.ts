@@ -2572,7 +2572,7 @@ function installPersonTurns(
       await postTypedInputReply(
         delivery,
         session,
-        commandReply(outcome.report, outcome.result !== undefined ? "ran" : "refused")
+        commandReply(outcome.report, outcome.started ? "ran" : "refused")
       );
     });
   };

@@ -39,6 +39,7 @@ export interface ShellCommandOutcome {
   readonly refusal?: ShellRefusalReason;
   readonly result?: ShellCommandResult;
   readonly injected?: boolean;
+  readonly started: boolean;
 }
 
 const runningCommands = new Map<string, RunningShellCommand>();
@@ -82,7 +83,7 @@ export async function executeShellCommand(
 ): Promise<ShellCommandOutcome> {
   const refusal = checkShellRefusal(adapter, sessionId, line);
   if (refusal !== undefined) {
-    return { report: refusal.refusal, refusal: refusal.reason };
+    return { report: refusal.refusal, refusal: refusal.reason, started: false };
   }
 
   const cwd = adapter.session.getWorkingDirectory();
@@ -97,12 +98,14 @@ export async function executeShellCommand(
   let report: string;
   let result: ShellCommandResult | undefined;
   let injected = false;
+  let started = false;
   try {
     result = await runShellCommand(command, {
       cwd,
       limitMs: options?.limitMs ?? SHELL_COMMAND_LIMIT_MS,
       shellConfig: adapter.shellConfig(),
       started: (stop) => {
+        started = true;
         claim.stop = stop;
         adapter.onCommandStarted?.(sessionId, claim);
       },
@@ -125,7 +128,7 @@ export async function executeShellCommand(
     finished.resolve();
   }
 
-  return { report, result, injected };
+  return { report, result, injected, started };
 }
 
 export function stopSessionCommands(sessionId: string): void {
