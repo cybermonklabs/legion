@@ -8,7 +8,7 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
 
 - Listener access: the client of the listener's `/v1` contracts, the role reads, and the NATS connection options every session plugin dials with.
 
-- Inbound delivery: the envelope renderer, the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), durable host records and the topic policy the hosts share.
+- Inbound delivery: the envelope renderer, divided into named steps (the envelope read, the Dispatch frame, the event card, its record and the bounded encoding), the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), durable host records and the topic policy the hosts share.
   A host adapter stores records and finds or confirms exact conversation rows; shared policy decides whether a delivery is handled.
   A host with records reads the older delivery ledger's saved file or entries only to take them over.
   A Claude Code session whose Envoy id is not the id of its transcript has no records, and still saves the ledger and answers repeats from it.
