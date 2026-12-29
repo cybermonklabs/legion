@@ -20,11 +20,13 @@ func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 	return launches
 }
 
-// Red on main, and left red on purpose: dispatch://INFRA-9179. Its rig fixture is repaired
-// (the Dispatch workflow read, the task issue queue and each stop's notices), so what it now
-// walls on is its premise, not its setup. Since dispatch://INFRA-3570 an admitted child is
-// written in_progress with no phase move, so the phase start this test waits for never comes.
-// Do not make it green by giving the child legacy plan rows: that covers no child architect.
+// This test fails on main and is kept failing on purpose.
+// It fails at "the rerun child = admitted at generation 2, want planning": after its
+// architect's rerun, the test expects the child back in its planning phase.
+// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
+// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
+// that move the child to planning: it would then test the old admission path, not a child that the
+// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
 func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -124,6 +126,7 @@ func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTo
 		t.Fatalf("the child its architect parked, after a person's backlog of %s, = %s/%s stopped by %q; want it held by the stop of %s where it was parked",
 			doorRoot, got.Phase, got.Status, got.StoppedBy, doorRoot)
 	}
+	wantTheChildsHoldAtTheNotice(rig, 4)
 	rig.apply("person-resumes-root", root("todo", 3))
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorRoot); got.StoppedBy != "" {

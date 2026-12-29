@@ -154,9 +154,8 @@ func TestAManagingSessionsTodoNeitherUndoesAnotherStopNorRestartsARunningChild(t
 }
 
 // TestR35ManagingSessionTodoReachesChildReentry is FEATURE-TREE's real-decoder probe of R35 gap 3
-// (Dispatch artifact feature-tree-e6-probes-r35-gap3-8b, r35_daemon_probe_test.go). This rig starts
-// no architect claim for a released child, so the probe checks the child's re-entry and the daemon's
-// status writes, not a resume of the architect's session.
+// (Dispatch artifact feature-tree-e6-probes-r35-gap3-8b, r35_daemon_probe_test.go). The probe checks
+// the child's re-entry and the daemon's status writes, not a resume of the architect's session.
 func TestR35ManagingSessionTodoReachesChildReentry(t *testing.T) {
 	rig := newChildArchitectRig(t)
 	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)

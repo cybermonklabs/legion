@@ -19,11 +19,14 @@ func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Rol
 	return slices.ContainsFunc(notices, func(notice record.Notice) bool { return notice.Kind == kind && notice.Role == role })
 }
 
-// Red on main, and left red on purpose: dispatch://INFRA-9179. Its rig fixture is repaired
-// (the Dispatch workflow read, the task issue queue and each stop's notices), so what it now
-// walls on is its premise, not its setup. Since dispatch://INFRA-3570 an admitted child is
-// written in_progress with no phase move, so the phase start this test waits for never comes.
-// Do not make it green by giving the child legacy plan rows: that covers no child architect.
+// This test fails on main and is kept failing on purpose.
+// It fails at "the supervisor holds no planner claim": the test expects a
+// planner to run in the child's planning phase, so it never reaches the architect retry it is
+// named for.
+// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
+// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
+// that move the child to planning: it would then test the old admission path, not a child that the
+// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
 func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)

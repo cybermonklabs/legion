@@ -152,7 +152,8 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 
 // childArchitectBoard is the Dispatch the rig's task issue queue reads. It holds the issue.updated
 // event each status move the rig delivers commits, numbered as Dispatch numbers events: one event ID
-// sequence for the project and one revision sequence for each issue. It shows each issue's children
+// sequence shared by every project (Dispatch takes IDs from one database sequence) and one revision
+// sequence for each issue. It shows each issue's children
 // as the rig records them, and each workflow as the rig's views show it.
 type childArchitectBoard struct {
 	dispatch.Client
@@ -702,11 +703,13 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 	}
 }
 
-// Red on main, and left red on purpose: dispatch://INFRA-9179. Its rig fixture is repaired
-// (the Dispatch workflow read, the task issue queue and each stop's notices), so what it now
-// walls on is its premise, not its setup. Since dispatch://INFRA-3570 an admitted child is
-// written in_progress with no phase move, so the phase start this test waits for never comes.
-// Do not make it green by giving the child legacy plan rows: that covers no child architect.
+// This test fails on main and is kept failing on purpose.
+// It fails at "the child stands at admitted once LEGION-9 is done, want planning": in the subtest
+// "a blocker's close", the test expects the child to enter its planning phase when its blocker closes.
+// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
+// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
+// that move the child to planning: it would then test the old admission path, not a child that the
+// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
 	t.Run("release_children", func(t *testing.T) {
@@ -755,11 +758,13 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	})
 }
 
-// Red on main, and left red on purpose: dispatch://INFRA-9179. Its rig fixture is repaired
-// (the Dispatch workflow read, the task issue queue and each stop's notices), so what it now
-// walls on is its premise, not its setup. Since dispatch://INFRA-3570 an admitted child is
-// written in_progress with no phase move, so the phase start this test waits for never comes.
-// Do not make it green by giving the child legacy plan rows: that covers no child architect.
+// This test fails on main and is kept failing on purpose.
+// It fails at "the architect of … was published [child-status …]": the test expects the
+// architect above the child to be told once that the child started its planning phase.
+// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
+// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
+// that move the child to planning: it would then test the old admission path, not a child that the
+// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
