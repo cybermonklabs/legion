@@ -352,7 +352,12 @@ func (r *lateCompletionLive) countCompletionArrivals(base string) string {
 		if request.URL.Path == lateCompletionRoute {
 			r.arrivalsMu.Lock()
 			r.arrivals = append(r.arrivals, lateArrival{at: time.Now(), from: request.RemoteAddr})
+			dropped := len(r.arrivals) == 1
 			r.arrivalsMu.Unlock()
+			if dropped {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
 		}
 		proxy.ServeHTTP(w, request)
 	}))
