@@ -329,12 +329,7 @@ func (r *row) add(copies []*entry, reached uint64, anew bool) {
 			continue
 		}
 		c.run = r.run
-		at, _ := slices.BinarySearchFunc(r.entries, c.place, func(e *entry, p place) int {
-			if e.place.compare(p) <= 0 {
-				return -1
-			}
-			return 1
-		})
+		at, _ := slices.BinarySearchFunc(r.entries, c.place, func(e *entry, p place) int { return e.place.compare(p) })
 		r.entries = slices.Insert(r.entries, at, c)
 	}
 	if anew {
