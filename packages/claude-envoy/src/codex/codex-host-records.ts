@@ -188,7 +188,7 @@ function recordedRuns(view: RecordView): readonly CodexQueueRun[] {
     if (record?.kind !== "person-row" || !("attribution" in record.payload)) continue
     const { identity, attribution } = record.payload
     const { runId, contentDigest, queueAt, queueOutcome, clientId } = attribution
-    if (runId === undefined || contentDigest === undefined || typeof queueAt !== "number") continue
+    if (runId === undefined || contentDigest === undefined || queueAt === undefined) continue
     const others = (runs.get(runId)?.identities ?? []).filter(
       (other) => namesKey(other) !== namesKey(identity),
     )
@@ -197,8 +197,8 @@ function recordedRuns(view: RecordView): readonly CodexQueueRun[] {
       runId,
       at: queueAt,
       digest: contentDigest,
-      outcome: queueOutcome === "refused" || queueOutcome === "queued" ? queueOutcome : "not-known",
-      ...(typeof clientId === "string" ? { clientId } : {}),
+      outcome: queueOutcome ?? "not-known",
+      ...(clientId === undefined ? {} : { clientId }),
     })
   }
   return [...runs.values()].sort((left, right) => left.at - right.at)

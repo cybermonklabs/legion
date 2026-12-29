@@ -164,6 +164,18 @@ describe("append only record projection", () => {
       { identity: { ...PERSON, person: { ...PERSON.person, mode: "future" } } },
     ],
     ["a follow operation", "follow-change", { operation: "future" }],
+    [
+      "an outcome of a queue run",
+      "person-row",
+      {
+        attribution: {
+          ...PERSON.person,
+          recipient: BINDING.sessionId,
+          uuid: "input",
+          queueOutcome: "future",
+        },
+      },
+    ],
   ] as const)(
     "a later build that adds %s gives that record the next format, since this one stops at it in its own",
     (_, kind, added) => {

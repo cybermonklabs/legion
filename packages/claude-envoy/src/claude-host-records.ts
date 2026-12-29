@@ -149,7 +149,7 @@ function unnamedNoteRow(
     if (person === undefined || attempt === undefined) continue
     held.add(person.uuid)
     const { queueAt: at } = person
-    if (typeof at === "number") notes.set(attempt, { person, at })
+    if (at !== undefined) notes.set(attempt, { person, at })
   }
   const saved = [...notes]
   const quoted = quotedNotes(rows)

@@ -12,6 +12,10 @@ import type {
   UnconfirmedOutcome,
 } from "./records";
 
+type NamedFields<Value> = Value extends object
+  ? { [Key in keyof Value as string extends Key ? never : Key]: NamedFields<Value[Key]> }
+  : Value;
+
 export const PersonIdentitySchema = z
   .object({
     resource: z.enum(["message", "comment"]),
@@ -23,7 +27,8 @@ export const PersonIdentitySchema = z
     direct: z.literal(true).optional(),
   })
   .passthrough();
-export type PersonIdentity = z.infer<typeof PersonIdentitySchema>;
+/** The schema keeps the fields of a later build. This type names none, so a wrong name is a type error. */
+export type PersonIdentity = NamedFields<z.infer<typeof PersonIdentitySchema>>;
 export const HandledIdentitySchema = z
   .object({
     sessionId: z.string().min(1),
@@ -39,7 +44,8 @@ export const HandledIdentitySchema = z
     person: PersonIdentitySchema.optional(),
   })
   .passthrough();
-export type HandledIdentity = z.infer<typeof HandledIdentitySchema>;
+/** The schema keeps the fields of a later build. This type names none, so a wrong name is a type error. */
+export type HandledIdentity = NamedFields<z.infer<typeof HandledIdentitySchema>>;
 
 /** What an identity and its record hold of a session's words: two copies compare by it, and nobody reads the words there. */
 export function digestOfWords(words: string): string {

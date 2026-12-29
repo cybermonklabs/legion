@@ -31,6 +31,11 @@ export type PersonRowAttribution = PersonIdentity & {
   readonly runId?: string | undefined;
   readonly takeId?: string | undefined;
   readonly contentDigest?: string | undefined;
+  /** When the words were given to the harness, and what is known of that. */
+  readonly queueAt?: number | undefined;
+  readonly queueOutcome?: "queued" | "refused" | "not-known" | undefined;
+  /** The id that the harness gives the input. */
+  readonly clientId?: string | undefined;
 };
 export type RowReference = {
   readonly binding: Binding;
@@ -339,6 +344,9 @@ export const PersonRowAttributionSchema = PersonIdentitySchema.extend({
   runId: text.optional(),
   takeId: text.optional(),
   contentDigest: digest.optional(),
+  queueAt: time.optional(),
+  queueOutcome: z.enum(["queued", "refused", "not-known"]).optional(),
+  clientId: text.optional(),
 });
 export const RowReferenceSchema = z
   .object({
