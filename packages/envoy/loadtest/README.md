@@ -574,6 +574,9 @@ A run whose load stopped offering them before that is not judged, though its las
 
 The run looks for each acknowledged write by what only that write left: the event that its answer names, with the request's marker or the server's own time in it, and its row.
 The server commits that event with the row.
+The replay puts an upload's marker in the name of a new file or document, and in the summary of a further version of one that is there already.
+The server and later writes add versions of their own to a new document, so only a version with the first one's author and text is the same upload a second time.
+Any other version of that author that has no summary and that no answer names makes the upload not judged: the server gives a block with no id a new one each time, so the same upload can come back with another text.
 A value that is not in its row counts as replaced only under a later event of the same value; otherwise the write is missing.
 Two writes that name one event are one write there and one missing.
 Four routes name no event:
@@ -594,6 +597,7 @@ Where a write whose answer names no event could have left it, those acknowledged
 An answer that names two such events of its own is a write that is there twice.
 The server writes versions of its own under the last editor's name, such as the one that puts an answered question's wording back.
 Such a version names no author, in its event and in its row, and is no copy of an edit.
+A version that an upload left holds that upload's marker, so it is no copy of an edit, whether or not the upload was answered.
 Any other version of that editor that no answer names and that does not list the editor as an author makes the run not judged.
 So does a change of an issue's design gates that its writes, all with no answer, do not explain.
 A write of a route that *failover_rules.go* has no rule for, or an answer without the ids that its rule needs, is not judged either.
