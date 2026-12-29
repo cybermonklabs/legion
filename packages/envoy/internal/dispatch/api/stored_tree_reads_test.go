@@ -213,8 +213,8 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	counter := &roundTrips{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	trace := &accessCaseReads{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, trace, nil)}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store:    traced,
 		identity: headerIdentity(database),
@@ -258,10 +258,20 @@ func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *tes
 		t.Fatalf("UNKNOWN: the process already holds the body tree of %q, so the read would ask the table for none", reply)
 	}
 	awaitQuietDatabase(t, database, false)
-	counter.take()
-
-	response := countedTreesRead(t, handler, "/api/v2/me/answers")
-	counted := counter.take()
+	ctx := context.WithValue(t.Context(), accessCaseHandlerStatements{}, true)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v2/me/answers", nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set("Dispatch-Trees", "1")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/me/answers: status=%d body=%s", response.Code, response.Body.String())
+	}
+	sent := trace.take()
+	counted := make([]string, len(sent))
+	for index, statement := range sent {
+		counted[index] = statement.sql
+	}
 	lines := strings.Join(roundTripLines(counted), "\n")
 	begin := slices.IndexFunc(counted, func(statement string) bool { return strings.HasPrefix(statement, "begin") })
 	commit := max(begin, 0) + slices.Index(counted[max(begin, 0):], "commit")
