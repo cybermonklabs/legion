@@ -70,18 +70,37 @@ func TestPgxWritesNoArgumentIntoAText(t *testing.T) {
 			})
 		}
 	}
-	t.Run("a batch of one", func(t *testing.T) {
-		refuse(t, "Pool.SendBatch", batchOfOne(simple.SendBatch), t.Context(), []any{escapingValue})
-		refuse(t, "Pool.SendBatchInOneTrip", batchOfOne(simple.SendBatchInOneTrip), t.Context(), []any{escapingValue})
-		for _, level := range txLevels[:2] {
-			level.run(t, simple, func(ctx context.Context, tx pgx.Tx) {
-				for sender, send := range txBatchSenders(simple) {
-					refuse(t, sender+" on "+level.name, batchOfOne(func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults { return send(ctx, tx, batch) }), ctx, []any{escapingValue})
+	for name, batched := range map[string]struct {
+		text    string
+		args    []any
+		oneTrip bool
+	}{
+		"a batch of one":                     {misreadText, []any{escapingValue}, true},
+		"a batch of one behind another mode": {`select $1::int where'\' = '$2'`, []any{pgx.QueryExecModeExec, escapingValue}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			refuseBatch := func(way string, send sqlSender, ctx context.Context) {
+				if err := send(ctx, batched.text, batched.args...); !refusedMethod(err) {
+					t.Errorf("%s: %v, want a *store.RefusedMethodError", way, err)
 				}
-			})
-		}
-		requireNoHiddenRow(t, database)
-	})
+			}
+			refuseBatch("Pool.SendBatch", batchOfOne(simple.SendBatch), t.Context())
+			if batched.oneTrip {
+				refuseBatch("Pool.SendBatchInOneTrip", batchOfOne(simple.SendBatchInOneTrip), t.Context())
+			}
+			for _, level := range txLevels[:2] {
+				level.run(t, simple, func(ctx context.Context, tx pgx.Tx) {
+					for sender, send := range txBatchSenders(simple) {
+						if sender == "SendTxBatchInOneTrip" && !batched.oneTrip {
+							continue
+						}
+						refuseBatch(sender+" on "+level.name, batchOfOne(func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults { return send(ctx, tx, batch) }), ctx)
+					}
+				})
+			}
+			requireNoHiddenRow(t, database)
+		})
+	}
 	t.Run("without arguments the mode stays", func(t *testing.T) {
 		for _, send := range []sqlSender{senders(pool)["QueryRow"], batchOfOne(simple.SendBatch)} {
 			if err := send(t.Context(), `select 'whole'`); err != nil {

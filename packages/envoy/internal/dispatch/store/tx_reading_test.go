@@ -205,7 +205,7 @@ func TestThePoolReplacesAConnectionThatReadsTextOtherwise(t *testing.T) {
 		_, err := pool.CopyFrom(ctx, pgx.Identifier{"copied_rows"}, []string{"note"}, pgx.CopyFromRows([][]any{{"copied"}}))
 		return err
 	}
-	if _, err := pool.Exec(t.Context(), `create table copied_rows (note text)`); err != nil {
+	if _, err := pool.Exec(t.Context(), `create table copied_rows (note text, backend integer default pg_backend_pid())`); err != nil {
 		t.Fatal(err)
 	}
 	for setting, hidden := range map[string]string{
@@ -219,14 +219,15 @@ func TestThePoolReplacesAConnectionThatReadsTextOtherwise(t *testing.T) {
 				if err := pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&before); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := pool.Exec(ctx, setting); err != nil {
+				if _, err := pool.Exec(ctx, `delete from copied_rows; `+setting); err != nil {
 					t.Fatal(err)
 				}
 				if err := send(ctx, hidden); err != nil {
 					t.Errorf("the send: %v, want it to run on another connection", err)
 				}
-				if err := pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&after); err != nil || after == before {
-					t.Errorf("backend %d follows %d, %v; want another one", after, before, err)
+				var copied bool
+				if err := pool.QueryRow(ctx, `select pg_backend_pid(), exists (select from copied_rows where backend = $1)`, before).Scan(&after, &copied); err != nil || after == before || copied {
+					t.Errorf("backend %d follows %d, %v, and that one took the copy: %t; want another one for both", after, before, err, copied)
 				}
 			})
 		}
@@ -548,17 +549,27 @@ func TestBeginSetSendsItsSettingsWithTheBegin(t *testing.T) {
 	}
 
 	before = len(sent.Statements())
+	begin := func(options pgx.TxOptions, settings string) error {
+		tx, err := pool.BeginSet(ctx, options, settings)
+		if err != nil {
+			return err
+		}
+		return tx.Rollback(ctx)
+	}
 	var control *store.TransactionControlError
-	if _, err := pool.BeginSet(ctx, pgx.TxOptions{}, `set local lock_timeout = 300; `+recordedWrite+`; commit; begin`); !errors.As(err, &control) {
+	if err := begin(pgx.TxOptions{}, `set local lock_timeout = 300; `+recordedWrite+`; commit; begin`); !errors.As(err, &control) {
 		t.Errorf("settings that end the transaction: %v, want a *store.TransactionControlError", err)
 	}
-	if _, err := pool.BeginSet(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}, `set transaction read write`); !refusedMethod(err) {
+	if err := begin(pgx.TxOptions{}, preparingBlock); !refusedMethod(err) {
+		t.Errorf("settings that run a DO block: %v, want them refused", err)
+	}
+	if err := begin(pgx.TxOptions{AccessMode: pgx.ReadOnly}, `set transaction read write`); !refusedMethod(err) {
 		t.Errorf("settings that make a read-only transaction writable: %v, want them refused", err)
 	}
 	if after := sent.Statements()[before:]; len(after) != 0 {
 		t.Errorf("the refused settings sent %v, want nothing", after)
 	}
-	if _, err := pool.BeginSet(ctx, pgx.TxOptions{}, `set local lock_timeout = 'no bound'`); err == nil {
+	if err := begin(pgx.TxOptions{}, `set local lock_timeout = 'no bound'`); err == nil {
 		t.Error("a setting that Postgres refuses began a transaction")
 	}
 	testwait.Eventually(t, "the refused begin's connection to leave the pool", func() bool { return pool.Stat().AcquiredConns() == 0 })

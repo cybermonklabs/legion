@@ -56,14 +56,18 @@ func refuseBatchBegin(batch *pgx.Batch) error {
 
 func refuseBatchMode(conn *pgx.Conn, batch *pgx.Batch) error {
 	mode := queryMode(conn)
-	if mode == pgx.QueryExecModeCacheStatement || batch.Len() == 0 {
+	switch {
+	case mode == pgx.QueryExecModeCacheStatement || batch.Len() == 0:
 		return nil
+	case batch.Len() > 1:
+		return &RefusedMethodError{Method: "a batch of several statements in the query mode " + mode.String()}
+	case mode == pgx.QueryExecModeSimpleProtocol && len(batch.QueuedQueries[0].Arguments) > 0:
+		return errWrittenArgument
 	}
-	if batch.Len() == 1 {
-		return refuseWrittenArguments(conn, batch.QueuedQueries[0].Arguments)
-	}
-	return &RefusedMethodError{Method: "a batch of several statements in the query mode " + mode.String()}
+	return nil
 }
+
+var errWrittenArgument = &RefusedMethodError{Method: "an argument in the query mode simple protocol, which pgx writes into the text (use WithLiterals)"}
 
 // refuseWrittenArguments refuses arguments that pgx would write into the text: it finds the parameters
 // with a lexer of its own, which takes the e of where'\' for the start of an escape string, so an
@@ -79,7 +83,7 @@ func refuseWrittenArguments(conn *pgx.Conn, args []any) error {
 	}
 	// A mode can also follow a result format, which Query reads as an option and Exec as an argument.
 	if first < len(args) && (mode == pgx.QueryExecModeSimpleProtocol || slices.Contains(args[first:], any(pgx.QueryExecModeSimpleProtocol))) {
-		return &RefusedMethodError{Method: "an argument in the query mode simple protocol, which pgx writes into the text (use WithLiterals)"}
+		return errWrittenArgument
 	}
 	return nil
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -144,7 +145,7 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 				var failed atomic.Bool
 				return func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 					if msg.ID == "delivery-50" && failed.CompareAndSwap(false, true) {
-						_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = '40001'; end $$`)
+						_, err := store.ConnForTest(tx).Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = '40001'; end $$`)
 						return err
 					}
 					return nil
@@ -189,7 +190,7 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyErrorButALockConf
 		if msg.ID != "delivery-7" {
 			return nil
 		}
-		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected failure'; end $$`)
+		_, err := store.ConnForTest(tx).Exec(ctx, `do $$ begin raise exception 'the injected failure'; end $$`)
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()
@@ -267,7 +268,7 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 				if try > conflicts {
 					return nil
 				}
-				_, err := tx.Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
+				_, err := store.ConnForTest(tx).Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
 				return err
 			})
 			handler.Lock = func(ctx context.Context, tx pgx.Tx, msgs []cievents.Message) error {
@@ -411,7 +412,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		mu.Lock()
 		offsets = append(offsets, r.tuning.offset.Load())
 		mu.Unlock()
-		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+		_, err := store.ConnForTest(tx).Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()

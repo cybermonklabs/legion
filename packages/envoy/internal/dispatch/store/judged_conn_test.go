@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"testing"
 
@@ -62,6 +63,57 @@ func TestAJudgedConnRefusesWhatThePoolRefuses(t *testing.T) {
 		if !errors.As(err, &setting) {
 			t.Errorf("%s under standard_conforming_strings off: %v, want a *store.TextSettingError", sender, err)
 		}
+	}
+}
+
+func TestAnArgumentCannotUseTheJudgedConnThatSendsIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := poolOf(t, 1)
+	before := backendOf(t, pool)
+	senders := map[string]func(conn *store.JudgedConn, argument any) error{
+		"Exec": func(conn *store.JudgedConn, argument any) error {
+			_, err := conn.Exec(ctx, `select $1::text`, argument)
+			return err
+		},
+		"QueryRow": func(conn *store.JudgedConn, argument any) error {
+			return conn.QueryRow(ctx, `select $1::text`, argument).Scan(new(string))
+		},
+	}
+	uses := map[string]func(conn *store.JudgedConn) (refused bool){
+		"Exec": func(conn *store.JudgedConn) bool {
+			_, err := conn.Exec(ctx, `select 1`)
+			return refusedMethod(err)
+		},
+		"QueryRow": func(conn *store.JudgedConn) bool {
+			return refusedMethod(conn.QueryRow(ctx, `select 1`).Scan(new(int)))
+		},
+		"Release": func(conn *store.JudgedConn) bool { return refusedByPanic(conn.Release) },
+	}
+	for sender, send := range senders {
+		for use, call := range uses {
+			t.Run(sender+", an argument that calls "+use, func(t *testing.T) {
+				conn, err := pool.AcquireJudged(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Release()
+				encoded, refused := false, true
+				if err := send(conn, encodedArgument{func() (driver.Value, error) {
+					encoded = true
+					refused = refused && call(conn)
+					return "encoded", nil
+				}}); err != nil || !encoded || !refused {
+					t.Fatalf("the send: %v; its argument was encoded: %t, and its call refused: %t", err, encoded, refused)
+				}
+				if _, err := conn.Exec(ctx, `select 1`); err != nil {
+					t.Errorf("a statement after the send: %v", err)
+				}
+			})
+		}
+	}
+	if after := backendOf(t, pool); after != before {
+		t.Errorf("backend %d follows %d, want the same connection", after, before)
 	}
 }
 

@@ -48,7 +48,10 @@ func checkedConnOf(ctx context.Context, pool *pgxpool.Pool, take func() (*pgxpoo
 // JudgedConn is one connection for several statements of its holder, each judged as a statement of the Pool
 // is. It never gives the connection itself, so the pool keeps it afterwards, where one from Acquire serves
 // no transaction again.
-type JudgedConn struct{ conn *pgxpool.Conn }
+type JudgedConn struct {
+	conn    *pgxpool.Conn
+	sending bool
+}
 
 // AcquireJudged takes a pooled connection that the caller holds until it releases it.
 func (p *Pool) AcquireJudged(ctx context.Context) (*JudgedConn, error) {
@@ -65,29 +68,40 @@ func (p *Pool) AcquireJudged(ctx context.Context) (*JudgedConn, error) {
 	return &JudgedConn{conn: conn}, nil
 }
 
-func (c *JudgedConn) refuse(sql string, args []any) error {
+func (c *JudgedConn) send(sql string, args []any) (sent func(), err error) {
+	if c.sending {
+		return nil, &RefusedMethodError{Method: "a call on a JudgedConn from an argument that it is sending"}
+	}
 	if _, err := admittedClass(sql, args); err != nil {
-		return err
+		return nil, err
 	}
 	if err := refuseTextSettings(c.conn.Conn()); err != nil {
-		return err
+		return nil, err
 	}
-	return refuseWrittenArguments(c.conn.Conn(), args)
+	if err := refuseWrittenArguments(c.conn.Conn(), args); err != nil {
+		return nil, err
+	}
+	c.sending = true
+	return func() { c.sending = false }, nil
 }
 
 func (c *JudgedConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if err := c.refuse(sql, args); err != nil {
+	sent, err := c.send(sql, args)
+	if err != nil {
 		return errRow{err: err}
 	}
+	defer sent()
 	attempt := AttemptFrom(ctx)
 	sql, args = attempt.bareStatement(sql, args)
 	return attempt.row(c.conn.QueryRow(ctx, sql, args...))
 }
 
 func (c *JudgedConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	if err := c.refuse(sql, args); err != nil {
+	sent, err := c.send(sql, args)
+	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
+	defer sent()
 	attempt := AttemptFrom(ctx)
 	sql, args = attempt.bareStatement(sql, args)
 	tag, err := c.conn.Exec(ctx, sql, args...)
@@ -95,4 +109,12 @@ func (c *JudgedConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.
 	return tag, err
 }
 
-func (c *JudgedConn) Release() { c.conn.Release() }
+// Release gives the connection back. An argument that calls it while pgx encodes that argument for a send
+// of c panics with a RefusedMethodError: the next transaction would get the connection in the middle of the
+// send.
+func (c *JudgedConn) Release() {
+	if c.sending {
+		panic(&RefusedMethodError{Method: "JudgedConn.Release from an argument that it is sending"})
+	}
+	c.conn.Release()
+}

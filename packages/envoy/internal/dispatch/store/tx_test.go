@@ -62,7 +62,7 @@ func statementsOfEachClass() []txStatement {
 			return err
 		}, true},
 		{"a write under a select", execOf(`with written as (` + recordedWrite + ` returning id) select id from written`), true},
-		{"a statement that the reader does not know", execOf(`do $$ begin ` + recordedWrite + `; end $$`), true},
+		{"a statement that the reader does not know", execOf(`comment on table tx_items is 'noted'`), true},
 		{"a copy", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.CopyFrom(ctx, pgx.Identifier{"tx_items"}, []string{"note"}, pgx.CopyFromRows([][]any{{"copied"}}))
 			return err

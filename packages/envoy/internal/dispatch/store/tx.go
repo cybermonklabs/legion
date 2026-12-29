@@ -170,7 +170,10 @@ func (s *transactionState) holdsWrite() bool {
 	return false
 }
 
-func (s *transactionState) sent() { s.sending = false }
+func (s *transactionState) send() (sent func()) {
+	s.sending = true
+	return func() { s.sending = false }
+}
 
 func (s *transactionState) end() {
 	s.root.closed = true
@@ -332,48 +335,47 @@ func (t *classedTx) sendsOn() (*pgx.Conn, error) {
 	return conn, refuseTextSettings(conn)
 }
 
-func (t *classedTx) record(sql string, args []any) (string, []any, error) {
+func (t *classedTx) record(sql string, args []any) (sentSQL string, sentArgs []any, sent func(), err error) {
 	conn, err := t.sendsOn()
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	if err := refuseWrittenArguments(conn, args); err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	class, err := t.state.admittedClass(sql, args)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	t.state.record(sql, class)
-	t.state.sending = true
 	if sqlstate := t.state.firstWrite(); sqlstate != "" {
-		return raiseConflict(sqlstate), nil, nil
+		return raiseConflict(sqlstate), nil, t.state.send(), nil
 	}
-	sql, args = t.state.attempt.faulted(sql, args)
-	return sql, args, nil
+	sentSQL, sentArgs = t.state.attempt.faulted(sql, args)
+	return sentSQL, sentArgs, t.state.send(), nil
 }
 
-func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (*pgx.Batch, error) {
+func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (recorded *pgx.Batch, sent func(), err error) {
 	conn, err := t.sendsOn()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := refuseBatchBegin(batch); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if unnamed && !t.state.readOnly {
-		return nil, &RefusedMethodError{Method: "an unnamed batch in a transaction that did not begin read-only"}
+		return nil, nil, &RefusedMethodError{Method: "an unnamed batch in a transaction that did not begin read-only"}
 	}
 	if !unnamed {
 		if err := refuseBatchMode(conn, batch); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	classes := make([]Class, len(batch.QueuedQueries))
 	for i, item := range batch.QueuedQueries {
 		class, err := t.state.admittedClass(item.SQL, item.Arguments)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		classes[i] = class
 	}
@@ -383,8 +385,7 @@ func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (*pgx.Batch, err
 	if sqlstate := t.state.firstWrite(); sqlstate != "" {
 		batch = conflictingBatch(batch, slices.IndexFunc(classes, writesRows), sqlstate)
 	}
-	t.state.sending = true
-	return t.state.attempt.batch(t.state.attempt.faultedBatch(batch)), nil
+	return t.state.attempt.batch(t.state.attempt.faultedBatch(batch)), t.state.send(), nil
 }
 
 func writesRows(class Class) bool { return class == Write || class == Copy }
@@ -420,6 +421,9 @@ func admittedClass(sql string, args []any) (Class, error) {
 	if class.forPgx {
 		return class.class, &RefusedMethodError{Method: "a PREPARE under a name that pgx gives its own statements"}
 	}
+	if class.runsBlock {
+		return class.class, &RefusedMethodError{Method: "a DO block"}
+	}
 	for _, arg := range args {
 		if _, rewrites := arg.(pgx.QueryRewriter); rewrites {
 			return class.class, &RefusedMethodError{Method: "a pgx.QueryRewriter"}
@@ -429,11 +433,11 @@ func admittedClass(sql string, args []any) (Class, error) {
 }
 
 func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	sql, args, err := t.record(sql, args)
+	sql, args, sent, err := t.record(sql, args)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	defer t.state.sent()
+	defer sent()
 	tag, err := t.inner.Exec(ctx, sql, args...)
 	t.state.attempt.refused(err, AtStatement)
 	return tag, err
@@ -446,31 +450,31 @@ func (t *classedTx) control(ctx context.Context, sql string) error {
 }
 
 func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	sql, args, err := t.record(sql, args)
+	sql, args, sent, err := t.record(sql, args)
 	if err != nil {
 		return failedRows(err), err
 	}
-	defer t.state.sent()
+	defer sent()
 	rows, err := t.inner.Query(ctx, sql, args...)
 	t.state.attempt.refused(err, AtStatement)
 	return t.state.attempt.rows(rows), err
 }
 
 func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	sql, args, err := t.record(sql, args)
+	sql, args, sent, err := t.record(sql, args)
 	if err != nil {
 		return errRow{err: err}
 	}
-	defer t.state.sent()
+	defer sent()
 	return t.state.attempt.row(t.inner.QueryRow(ctx, sql, args...))
 }
 
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	recorded, err := t.recordBatch(batch, false)
+	recorded, sent, err := t.recordBatch(batch, false)
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err)
 	}
-	defer t.state.sent()
+	defer sent()
 	return t.state.attempt.results(t.inner.SendBatch(ctx, recorded))
 }
 
@@ -482,8 +486,7 @@ func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns 
 		return 0, &SnapshotError{Class: Copy}
 	}
 	t.state.record("copy", Copy)
-	t.state.sending = true
-	defer t.state.sent()
+	defer t.state.send()()
 	if sqlstate := t.state.firstWrite(); sqlstate != "" {
 		return 0, t.control(ctx, raiseConflict(sqlstate))
 	}

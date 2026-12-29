@@ -63,11 +63,11 @@ func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.
 	if !ok {
 		return errBatchResults{err: fmt.Errorf("store: a %T sends no one-trip batch", tx)}
 	}
-	recorded, err := opened.recordBatch(batch, true)
+	recorded, sent, err := opened.recordBatch(batch, true)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	defer opened.state.sent()
+	defer sent()
 	if err := opened.inner.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
 		return errBatchResults{err: err}
 	}

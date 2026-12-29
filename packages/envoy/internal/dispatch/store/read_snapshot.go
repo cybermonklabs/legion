@@ -57,8 +57,7 @@ func (p *Pool) ReadSnapshotWithRollbackBound(ctx context.Context, first *pgx.Bat
 	if err := refuseBatchMode(conn.Conn(), opening); err != nil {
 		return nil, err
 	}
-	state.sending = true
-	defer state.sent()
+	defer state.send()()
 	results := conn.SendBatch(ctx, opening)
 	if tx := results.Tx(); tx != nil {
 		snapshot.tx = newClassedTx(ctx, tx, state)
@@ -119,11 +118,11 @@ func (s *ReadSnapshot) Commit(ctx context.Context, last *pgx.Batch) error {
 	if last.Len() == 0 {
 		return s.tx.Commit(ctx)
 	}
-	closing, err := s.tx.recordBatch(last, false)
+	closing, sent, err := s.tx.recordBatch(last, false)
 	if err != nil {
 		return err
 	}
-	defer s.tx.state.sent()
+	defer sent()
 	closing.Queue("commit")
 	err = s.tx.inner.SendBatch(ctx, closing).Close()
 	s.tx.state.committed(err, false)

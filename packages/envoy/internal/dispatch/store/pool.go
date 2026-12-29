@@ -130,9 +130,19 @@ type Conn interface {
 	SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
 	SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
-	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+	BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, error)
 	BeginRead(ctx context.Context) (pgx.Tx, error)
 	CheckContext(ctx context.Context, method string) error
+}
+
+// BeginOptions is what a Pool asks its Conn for in a transaction. Settings, where it is not empty, goes in
+// one message behind the begin. AcquireBound, where it is not nil, bounds the wait for the connection.
+// Snapshot asks for a transaction with the refusals of a Snapshot.
+type BeginOptions struct {
+	pgx.TxOptions
+	Settings     string
+	AcquireBound context.Context
+	Snapshot     bool
 }
 
 // Decorator wraps a Conn, and passes each call on to it, changes it or refuses it.
@@ -243,40 +253,38 @@ func (r heldResults) Close() error {
 	return r.BatchResults.Close()
 }
 
-func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if err := refuseBeginOptions(options); err != nil {
+func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, error) {
+	begin := options.TxOptions
+	if err := refuseBeginOptions(begin); err != nil {
 		return nil, err
 	}
-	state := &transactionState{beforeCommit: beforeCommitOf(ctx), readOnly: options.AccessMode == pgx.ReadOnly}
-	state.snapshot, _ = ctx.Value(snapshotKey{}).(bool)
-	settings, _ := ctx.Value(beginSettingsKey{}).(string)
-	class, err := state.admittedClass(settings, nil)
+	state := &transactionState{beforeCommit: beforeCommitOf(ctx), readOnly: begin.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot}
+	class, err := state.admittedClass(options.Settings, nil)
 	if err != nil {
 		return nil, err
 	}
-	if settings != "" {
-		options.BeginQuery = beginText(options) + "; " + settings
+	if options.Settings != "" {
+		begin.BeginQuery = beginText(begin) + "; " + options.Settings
 	}
-	conn, err := c.acquireToBegin(ctx)
+	conn, err := c.acquireToBegin(ctx, options.AcquireBound)
 	if err != nil {
 		return nil, err
 	}
-	tx, err := beginOn(ctx, conn, options, state)
+	tx, err := beginOn(ctx, conn, begin, state)
 	if err != nil {
 		return nil, err
 	}
 	state.release = poolguard.Hold(ctx)
-	state.record(settings, class)
+	state.record(options.Settings, class)
 	return tx, nil
 }
 
-func (c baseConn) acquireToBegin(ctx context.Context) (*pgxpool.Conn, error) {
+func (c baseConn) acquireToBegin(ctx, bound context.Context) (*pgxpool.Conn, error) {
 	pool := c.p.pgxFor(ctx)
-	acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context)
-	if acquireCtx == nil {
+	if bound == nil {
 		return checkedConn(ctx, pool)
 	}
-	return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquireAtOnce(acquireCtx, pool) })
+	return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquireAtOnce(bound, pool) })
 }
 
 func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
@@ -2181,7 +2189,7 @@ func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.conn.BeginTx(ctx, pgx.TxOptions{})
+	return p.conn.BeginTx(ctx, BeginOptions{})
 }
 
 // BeginTx opens a transaction with options and marks the request as holding one.
@@ -2189,13 +2197,11 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.conn.BeginTx(ctx, options)
+	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options})
 }
 
 // ErrAcquireWait reports that the pool waited for capacity or made a connection.
 var ErrAcquireWait = errors.New("pool acquisition waited or created a connection")
-
-type acquireBoundKey struct{}
 
 // BeginTxWithAcquireBound waits for a connection with acquireCtx and opens the
 // transaction with ctx. A pool wait releases the connection without beginning.
@@ -2203,7 +2209,7 @@ func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options 
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.conn.BeginTx(context.WithValue(ctx, acquireBoundKey{}, acquireCtx), options)
+	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options, AcquireBound: acquireCtx})
 }
 
 func acquireAtOnce(acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
@@ -2225,8 +2231,6 @@ func acquireAtOnce(acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Con
 	return conn, nil
 }
 
-type beginSettingsKey struct{}
-
 // BeginSet opens a transaction as BeginTx does and sends settings, such as StatementTimeoutSetting's,
 // in one message behind the begin, so each bound that they set holds from the start. settings is judged
 // as a statement of the transaction is.
@@ -2234,7 +2238,7 @@ func (p *Pool) BeginSet(ctx context.Context, options pgx.TxOptions, settings str
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.conn.BeginTx(context.WithValue(ctx, beginSettingsKey{}, settings), options)
+	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options, Settings: settings})
 }
 
 type errRow struct {
