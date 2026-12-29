@@ -195,8 +195,6 @@ func refused(e evidence) bool {
 	switch {
 	case e&(status403|status429) != 0:
 		return true
-	case e&status422 != 0 && e&(remaining0|retryAfter|primaryWords|secondaryWords) != 0:
-		return true
 	case e&status200 != 0 && e&(rateLimitedType|primaryWords|secondaryWords) != 0:
 		return true
 	}
