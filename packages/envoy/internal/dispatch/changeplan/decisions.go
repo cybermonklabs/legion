@@ -490,9 +490,19 @@ func (p *planner) readTexts() error {
 }
 
 func (p *planner) noteUnplanned(asked intent) error {
+	for _, held := range p.held {
+		if err := p.source.Note(p.ctx, "Left out: "+held.words()); err != nil {
+			return err
+		}
+	}
+	if len(p.shut) != 0 {
+		if err := p.source.Note(p.ctx, "Left out: "+p.closedWords()+" while closed"); err != nil {
+			return err
+		}
+	}
 	var missing []string
 	for _, operation := range operations {
-		if !asked.strongly[operation.id] || slices.ContainsFunc(operation.rows, func(row string) bool { return p.planned[row] }) || operation.change == "" || len(p.doubted(operation.id)) != 0 {
+		if p.settled[operation.id] || !asked.strongly[operation.id] || slices.ContainsFunc(operation.rows, func(row string) bool { return p.planned[row] }) || operation.change == "" || len(p.doubted(operation.id)) != 0 {
 			continue
 		}
 		if operation.id == "status" && len(p.created) != 0 {
@@ -532,6 +542,9 @@ func (p *planner) values(asked intent) error {
 		return err
 	}
 	for _, key := range slices.Sorted(maps.Keys(p.freed)) {
+		if p.closed(key, "blockers") {
+			continue
+		}
 		if err := p.change("dispatch_issue_blocker_remove", map[string]any{"issue": key, "blocked_by": p.freed[key]}); err != nil {
 			return err
 		}
@@ -1187,10 +1200,16 @@ func (p *planner) statusRows(found answers, keys []string, when func(from, to st
 func (p *planner) fieldChanges(found answers, key string, words []string) error {
 	issue := p.issues[key]
 	update := func(field string, value any, needs ...int) error {
+		if p.closed(key, field) {
+			return nil
+		}
 		return p.change("dispatch_issue_update", map[string]any{"issue": key, field: value}, needs...)
 	}
 	noChange := onlyNamed(found, key)
 	picked := func(field string) (string, bool) { return p.picked(found, key, field) }
+	if status, moved := picked("status"); moved && status == issue.Status {
+		p.hold("status", key, "is already "+statusWords[status], "are already "+statusWords[status])
+	}
 	if index := found.pick("title:" + key); index != "" && index != unchanged {
 		if title := newTitles(p.said)[number(index)]; title != issue.Title {
 			if err := update("title", title); err != nil {
@@ -1207,7 +1226,7 @@ func (p *planner) fieldChanges(found answers, key string, words []string) error 
 			return err
 		}
 	}
-	if found.yes("claim:" + key) {
+	if found.yes("claim:"+key) && !p.closed(key, "claim") {
 		if err := p.change("dispatch_claim", map[string]any{"issue": key}, p.reopened(key)...); err != nil {
 			return err
 		}
@@ -1219,6 +1238,10 @@ func (p *planner) fieldChanges(found answers, key string, words []string) error 
 	}
 	if priority, moved := picked("priority"); moved {
 		switch {
+		case priority == none && issue.Priority == nil:
+			p.hold("priority", key, "has no priority already", "have no priority already")
+		case priority != none && issue.Priority != nil && *issue.Priority == number(priority):
+			p.hold("priority", key, "is already P"+priority, "are already P"+priority)
 		case priority == none && issue.Priority != nil:
 			if err := update("priority", nil); err != nil {
 				return err
@@ -1231,6 +1254,10 @@ func (p *planner) fieldChanges(found answers, key string, words []string) error 
 	}
 	if person, moved := picked("assignee"); moved {
 		switch {
+		case person == nobody && issue.Assignee == nil:
+			p.hold("assignee", key, "has no assignee already", "have no assignee already")
+		case person != nobody && issue.Assignee != nil && *issue.Assignee == person:
+			p.hold("assignee", key, "is already assigned to "+p.personName(person), "are already assigned to "+p.personName(person))
 		case person == nobody && issue.Assignee != nil:
 			if err := update("assignee", nil); err != nil {
 				return err
@@ -1243,7 +1270,11 @@ func (p *planner) fieldChanges(found answers, key string, words []string) error 
 	}
 	var added []string
 	for _, word := range found.named(p.answerID("add", key)+":", words) {
-		if !noChange && !slices.Contains(issue.Labels, word) {
+		switch {
+		case noChange:
+		case slices.Contains(issue.Labels, word):
+			p.hold("label_add", key, "already has the label "+word, "already have the label "+word)
+		default:
 			added = append(added, word)
 		}
 	}
@@ -1259,6 +1290,8 @@ func (p *planner) fieldChanges(found answers, key string, words []string) error 
 	}
 	if day, moved := picked("due"); moved {
 		switch {
+		case day != none && issue.DueDate != nil && *issue.DueDate == day:
+			p.hold("due", key, "is already due on "+day, "are already due on "+day)
 		case day == none && issue.DueDate != nil:
 			if err := update("due_date", nil); err != nil {
 				return err
@@ -1296,9 +1329,11 @@ func (p *planner) addBlockers(key string) error {
 			row, made := p.row(other)
 			blockers = append(blockers, row)
 			needs = append(needs, made...)
+		} else {
+			p.hold("block", key, "already waits for "+other, "already wait for "+other)
 		}
 	}
-	if len(blockers) == 0 {
+	if len(blockers) == 0 || p.closed(key, "blockers") {
 		return nil
 	}
 	return p.change("dispatch_issue_blocker_add", map[string]any{"issue": key, "blocked_by": blockers}, needs...)
