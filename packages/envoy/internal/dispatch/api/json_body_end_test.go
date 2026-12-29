@@ -45,10 +45,14 @@ func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
 
 func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 	t.Parallel()
+	takesAJSONBody := func(route apiRoute) bool {
+		return route.Version == apiV2 && route.decoded() && !route.Body.Sensitive &&
+			slices.Contains([]bodyKind{bodyJSON, bodyStateUnion, bodyKindUnion}, route.Body.Kind)
+	}
+	visits := visitsOf(t, true, takesAJSONBody)
 	walked := 0
 	for _, route := range readOnlyTable() {
-		if route.Version != apiV2 || !route.decoded() || route.Body.Sensitive ||
-			!slices.Contains([]bodyKind{bodyJSON, bodyStateUnion, bodyKindUnion}, route.Body.Kind) {
+		if !takesAJSONBody(route) {
 			continue
 		}
 		walked++
@@ -71,6 +75,7 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 				t.Errorf("%s with a %s after its body: %v, want INVALID_JSON", name, tail.name, err)
 			}
 		}
+		visits.add(route)
 	}
 	if walked == 0 {
 		t.Fatal("the route table holds no v2 route with a JSON body")
