@@ -31,7 +31,7 @@ import {
   typedRows,
   useRecordedRows,
 } from "../test/recorded-rows";
-import { attemptsIn, completionsIn } from "../test/stored-records";
+import { completionsIn } from "../test/stored-records";
 
 useRecordedRows();
 
@@ -141,15 +141,18 @@ describe("a handled message stays handled while its conversation lasts", () => {
       expect(unseen.shown("Where is the dashboard?")).toEqual([]);
       expect(unseen.typed.map(({ text }) => text)).toEqual(["Where is the dashboard?"]);
       expect(unseen.dispatch.accepts).toEqual([`${RECORDED_MESSAGE}#1`]);
-      expect(attemptsIn(unseen.journal().rows)).toEqual(
-        ["aside", "steer"].map((mode) =>
-          expect.objectContaining({
-            identity: expect.objectContaining({
-              person: expect.objectContaining({ resource: "message", mode }),
-            }),
-          })
-        )
-      );
+      const kept = unseen.journal().reopened();
+      expect(typedRows(kept)).toHaveLength(1);
+      const dispatch = new RecordedDispatch(unseen.dispatch);
+      await unseen.kill();
+      const back = await bootRecordedHost("attempt-alone-back", kept, { dispatch });
+      const redelivered = back.relay(1, again, { delivered: 2 });
+      await settlement(back, redelivered);
+      expect(back.settled(redelivered)).toEqual(["done"]);
+      expect(back.typed).toEqual([]);
+      expect(back.shown("Where is the dashboard?")).toEqual([]);
+      expect(dispatch.accepts).toEqual([]);
+      expect(typedRows(kept)).toHaveLength(1);
     })
   );
 
