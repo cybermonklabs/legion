@@ -643,6 +643,8 @@ func TestRecipientsParityReport(t *testing.T) {
 		"comment.created: 3",
 		"by reason: credit 1",
 		"outbox wait ended: base quiet, head quiet",
+		"writes refused as the product now refuses them, in no family's times: 0 at the head",
+		"refused writes that one side alone lists, by the recording's event: 0",
 		"differing events: 1",
 		"issue:LINUX-1 comment.created c2 #0 (base 102, head 202): session:ses-b base only",
 		"moved to commit time: 1",
@@ -657,7 +659,7 @@ func TestRecipientsParityReport(t *testing.T) {
 		"POST /api/v1/issues/{key}/comments",
 		"p95 500 ms",
 		"OVER",
-		"FAIL: 3 compared, 1 differing, 1 unmatched, 1 whose sends and rows differ, 0 left unpublished, 0 with no mark; outbox wait ended quiet at the base and quiet at the head",
+		"FAIL: 3 compared, 1 differing, 1 unmatched, 1 whose sends and rows differ, 0 left unpublished, 0 with no mark, 0 refused on one side alone; outbox wait ended quiet at the base and quiet at the head",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the report lacks %q:\n%s", want, text)
