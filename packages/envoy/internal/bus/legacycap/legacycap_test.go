@@ -3,11 +3,14 @@
 package legacycap_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -106,5 +109,74 @@ func TestOwningStreamHandlesTheLegacyConsumerCap(t *testing.T) {
 				t.Fatalf("cap after start = %d, want %d", got, tc.cap)
 			}
 		})
+	}
+}
+
+func TestTheListenerServesTheStreamOnA210ServerAsAtTheBase(t *testing.T) {
+	t.Parallel()
+	url, js := legacyBroker(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	for _, start := range []struct {
+		name     string
+		maxBytes int64
+	}{
+		{name: "the start that creates the stream", maxBytes: -1},
+		{name: "a start that raises the byte limit", maxBytes: 4 << 20},
+	} {
+		options := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(""))}
+		if start.maxBytes > 0 {
+			options = append(options, bus.WithStreamMaxBytes(start.maxBytes))
+		}
+		client, err := bus.ConnectOwningStream([]string{url}, options...)
+		if err != nil {
+			t.Fatalf("%s on 2.10.29: %v", start.name, err)
+		}
+		t.Cleanup(client.Close)
+		info, err := js.StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := info.Config
+		if !slices.Equal(got.Subjects, bus.StreamCarriedSubjects()) || got.Retention != nats.LimitsPolicy || got.MaxConsumers != 24000 ||
+			got.MaxAge != contracts.DeliveryDuplicateWindow || got.Duplicates != contracts.DeliveryDuplicateWindow ||
+			got.Discard != nats.DiscardNew || got.Storage != nats.FileStorage || got.Replicas != 1 || got.MaxBytes != start.maxBytes ||
+			got.Metadata[bus.StreamIDMetadataKey] == "" {
+			t.Fatalf("after %s the stream is %+v, want the listener's own settings with byte limit %d and an id", start.name, got, start.maxBytes)
+		}
+		answer, err := conn.RequestWithContext(testnats.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var served struct {
+			Config map[string]json.RawMessage `json:"config"`
+		}
+		if err := json.Unmarshal(answer.Data, &served); err != nil {
+			t.Fatal(err)
+		}
+		if setting, held := served.Config["allow_batched"]; held {
+			t.Fatalf("after %s 2.10.29 serves allow_batched %s, want no such setting", start.name, setting)
+		}
+		if config, err := bus.ServedStreamConfig(testnats.Context(t), conn, bus.Stream); err != nil || config.AllowBatchPublish {
+			t.Fatalf("the stream as 2.10.29 serves it = allow_batched %t, %v; want false", config.AllowBatchPublish, err)
+		}
+		topic := "notifications.legion.omp.legacy-" + strings.ReplaceAll(start.name, " ", "-")
+		notice := contracts.Envelope{
+			EventID:        topic,
+			Source:         "agent",
+			SourceEventID:  topic,
+			Topic:          topic,
+			DedupeKey:      "legacy-served:" + topic,
+			IssuedAt:       contracts.NowMillis(),
+			PayloadSummary: "stored by 2.10.29 after " + start.name,
+			TraceID:        topic,
+		}
+		if err := client.Publish(notice); err != nil {
+			t.Fatalf("publish after %s: %v", start.name, err)
+		}
+		stored, err := js.GetLastMsg(bus.Stream, topic)
+		if err != nil || !bytes.Contains(stored.Data, []byte(notice.PayloadSummary)) {
+			t.Fatalf("the stream's last message on %s = %v, %v; want the client's publish", topic, stored, err)
+		}
 	}
 }
