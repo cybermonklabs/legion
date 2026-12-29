@@ -129,6 +129,7 @@ type PullRequestVerdict struct {
 	Wait                CapWait
 	LowerLayer          int
 	Line                string
+	confirmed           []Holder
 	// judgedNotJudged is whether the window judged this pull request Not judged and publishes it
 	// as a conflict with the default branch (render), so the decision journal can record the
 	// judgement rather than the published verdict (decisionsOf).
@@ -165,7 +166,7 @@ type CapWait struct {
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
 	Kept                             bool
-	keepForPeerRead                  bool
+	waitsFor                         []string
 	PullRequests                     []PullRequestVerdict
 	Rank                             DeliveryRank
 }
@@ -839,6 +840,7 @@ func (w *window) stagedDecisionSubjects() map[int]bool {
 type judgement struct {
 	kind             VerdictKind
 	holders          []Holder
+	confirmed        []Holder
 	unread           facts
 	subjectUnread    bool
 	runUnread        bool
@@ -1100,7 +1102,11 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	case w.s.GiveWay:
 		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
 	case unanswered:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: true, unanswered: true, runUnread: runUnread,
+		var confirmed []Holder
+		if len(holders) > 0 && w.holdStands(i) {
+			confirmed = holders
+		}
+		return judgement{kind: NotJudged, confirmed: confirmed, unread: unread, subjectUnread: true, unanswered: true, runUnread: runUnread,
 			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict && len(holders) == 0}
 	case len(holders) > 0:
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread, baseSettled: baseSettled}
@@ -1111,6 +1117,21 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		return judgement{kind: ConflictsWithBase, baseSettled: baseSettled}
 	}
 	return judgement{kind: Free}
+}
+
+func (w *window) holdStands(i int) bool {
+	if len(w.chain[i]) == 0 || len(w.atHead[w.prs[i].Head]) != 1 {
+		return false
+	}
+	for u := range w.prs {
+		if !slices.ContainsFunc(w.chain[i], func(layer int) bool { return u == layer || w.reach[u][layer] }) {
+			continue
+		}
+		if w.readiness[u].Unread != "" || !w.trunkKnown[u] || w.stackUnread(u) || w.unstable(u) {
+			return false
+		}
+	}
+	return true
 }
 
 func score(k VerdictKind) int {
@@ -1360,7 +1381,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		if published {
 			j = judgement{kind: ConflictsWithBase}
 		}
-		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
+		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
 		verdict.PullRequests[k].judgedNotJudged = published
 		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
 		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly

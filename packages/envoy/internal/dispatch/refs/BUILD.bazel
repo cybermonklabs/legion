@@ -64,6 +64,7 @@ go_library(
         "short_card_sources.go",
         "source_access.go",
         "stale_lenses.go",
+        "status_comments.go",
         "target_prefixes.go",
         "target_texts.go",
         "typed_facts.go",

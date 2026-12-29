@@ -184,6 +184,17 @@ describe("with no /proc, the line ps printed of a process's arguments", () => {
       expect(await sharedAppServerLater(process.pid)).toBe(isShared)
     }
   })
+
+  test("is asked for whole, whatever width the terminal has", async () => {
+    noProc(
+      standInPs(
+        "ps-cuts",
+        'case "$*" in *" -ww"*) echo "codex app-server --listen x" ;; *) echo "codex" ;; esac',
+      ),
+    )
+    expect(sharedAppServer(process.pid, 60_000)).toBe(true)
+    expect(await sharedAppServerLater(process.pid)).toBe(true)
+  })
 })
 
 describe("the SessionEnd hook with no /proc", () => {
@@ -652,7 +663,7 @@ function heldServer(name: string): HeldServer {
 }
 
 async function entryMadeFifo(held: HeldServer): Promise<void> {
-  const ownStart = `-o lstart= -p ${held.server.pid}`
+  const ownStart = `-o lstart= -p ${held.server.pid} -ww`
   await until("the server's ownership, and its ps reads of the codex process", () => {
     if (!existsSync(held.entry)) return false
     if (!unanswered(held.pids).some((call) => call.asked === process.pid)) return false

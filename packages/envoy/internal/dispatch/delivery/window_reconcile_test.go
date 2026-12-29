@@ -94,6 +94,7 @@ type windowTestGitHub struct {
 	nextReviews          map[int][]any
 	spelling             string
 	base                 string
+	comparison           string
 	failListOf           string
 	stackRefused         bool
 	directRefused        bool
@@ -451,6 +452,11 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			response["errors"] = errs
 		}
 		mustEncode(t, w, response)
+	})
+	fake.handle("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		answerWindowComparison(t, w, state.comparison)
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()

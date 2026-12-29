@@ -402,6 +402,11 @@ func ciRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 		}
 	}
 	slices.SortFunc(head.Runs, func(a, b cichecks.Run) int { return cmp.Compare(a.ID, b.ID) })
+	for key := range record.TrimmedSuites() {
+		if id, err := strconv.ParseInt(key, 10, 64); err == nil {
+			head.HeldSuites[id] = true
+		}
+	}
 	for key, facts := range record.SuiteFacts {
 		id, err := strconv.ParseInt(key, 10, 64)
 		if err != nil {

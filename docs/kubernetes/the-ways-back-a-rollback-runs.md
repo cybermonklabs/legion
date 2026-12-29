@@ -9,7 +9,6 @@ A rollback past such a migration can still cost something, such as a restore of 
 The paragraphs above a way back say what it does and what it costs, and an inner comment of the block (`-- -- Block A: …`) marks a part that runs only in some rollbacks.
 `migrations.WayBack` reads a header the same way, and `TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone` holds every migration to one or the other.
 This guide and `docs/rollbacks/` keep no shared migration inventory and copy no migration-owned rollback SQL.
-A release's section supplies supplemental steps, such as a non-SQL action or SQL that belongs to no migration.
 A required atomic group names its members without copying their SQL.
 
 **The way back, and its fallback.**
@@ -17,8 +16,8 @@ A rollback past a daemon store migration runs its way back in place, on the proj
 From `legion-v30.0.2` to `legion-v28.13.1`, the 26 ways back run clean in the order below; `legion-v28.13.1` then applies no migration, reads each issue, plan, phase, step run and claim, and decodes each queued outbox row.
 No daemon has run on the result, so how `legion-v28.13.1` drives a plan of several tasks that `legion-v30.0.2` left in flight is untested, and so is the time the ways back take on a production store: on a synthetic store of 20,000 issues they take 16 s.
 A migration whose header says going back needs the database restored from a backup has no way back to run: a rollback past it restores the project's database from a point-in-time clone of a moment before that migration applied (its `schema_version.applied_at`).
-The same restore is the fallback where a way back fails for a reason its header and its page do not cover.
-A refusal whose page says to keep the current release, as an unresolved replacement preparation's does (below), is no reason to restore: keep the schema and the current release.
+The same restore is the fallback where a way back fails for a reason its header does not cover.
+An unresolved replacement preparation (below) is no reason to restore: keep the schema and the current release.
 The deployment's restore procedure gives the steps, which no rollback has run yet; a restore must start within 7 days of its restore point, the transaction logs the instance keeps (`TransactionLogRetentionDays` in `packages/envoy/infra/gcp/dispatch_cloud.go`), and loses every write made after that point and what the procedure lists beside it.
 
 **Which ways back.**
@@ -65,7 +64,7 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 
 **How to run them.**
 
-1. Read the header of each migration the command printed, and its file `docs/rollbacks/<migration>.md` where one exists, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start, and those that the section of each release the rollback goes past asks for before its ways back, such as a read that has to come back empty, or a project to resume while that release still runs.
+1. Read the header of each migration the command printed, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start.
    Do not roll back past `20261224031757_task_workflow_imports`.
    Once a project's work is in Dispatch's task workflow, Dispatch holds its current work, and no earlier release can take it back: keep that project on the task release.
 
@@ -74,13 +73,12 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 3. Delete the queued rows of each outbox kind that the target release does not know and that no way back takes care of, as "Queued rows of an outbox kind the target release does not know" below says.
 
 4. Where the command printed the way back of `20261204000400_tree_run` and not that of `20261201223437_done_by_checks`, add block A of the way back of `20261201223437_done_by_checks` to what it printed, once for each project, at the place of `20261201223437` in that order, which `select version from schema_version order by applied_at desc, version desc` shows.
-   The release the rollback goes to then holds that migration but none of the code that writes the rows its block A takes out, as [Rolling back the release that closes an issue when its checks pass](../rollbacks/20261201223437_done_by_checks.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) says.
+   The release the rollback goes to then holds that migration but none of the code that writes the rows its block A takes out.
 
 5. Run each way back the command printed, and the block A of step 4 where it applies, in that order.
    Use `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) says.
    Run them separately unless their procedure requires a grouped transaction.
-   The [saved-workspace procedure](../rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace) requires one transaction for its selected group blocks, not separate executions.
-   Follow its full-crossing and partial-crossing conditions.
+   The saved-workspace ways back require one transaction for their selected group blocks, not separate executions.
    The headers of `20261225183748_issue_stopped_by` and `20261225041905_issue_stopped_by` each require one transaction for every printed way back from the first through their own, as each header says.
    Complete any prerequisite ways back before that group, as their headers require.
    Keep the other ways back in their printed order.
@@ -93,7 +91,7 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    Where a way back refuses work that only the release the rollback leaves can resolve, as those of `20261213172834_claim_pod_replacement_hold` and `20261209072212_children_wait_owner` refuse an open preparation or a wait beside another task, and those of the two `issue_stopped_by` migrations refuse a stop their target cannot keep or a queued row their target cannot read (SQLSTATE `LGW04`), start that release again: its `Migrate` applies again each migration whose way back deleted its version row (each of the 26 from `legion-v30.0.2` does), though what those ways back deleted stays deleted.
    Resolve what the refusal names with it running, then start again from step 1.
 
-6. Take the steps that come after the ways back: those that each printed migration's header, and its file `docs/rollbacks/<migration>.md` where one exists, ask for after its way back, such as issues of a saved list to set back to `todo`, and those of each such release that no migration holds, which its section gives, such as a key to take out of `legion.yaml`.
+6. Take the steps that come after the ways back: those that each printed migration's header asks for after its way back, such as issues of a saved list to set back to `todo`.
 
 7. Pin the earlier image only then, and start the daemons.
 
@@ -104,7 +102,7 @@ The highest version the store records, which `legion state` reports, can then be
 
 **Queued rows of an outbox kind the target release does not know.**
 An outbox kind is a constant of `record.OutboxKind` in `packages/daemon/internal/record/outbox.go`, and the three state kinds, `state_change`, `state_admission` and `state_boot`, are constants of `packages/daemon/internal/stateevent/stateevent.go`.
-Up to `20261207062440_drop_outbox_kinds`, a new kind came with a migration that added it to the store's list of kinds, and that migration's header says what a rollback past it does with the kind's queued rows: its way back deletes them where they must go, after it reads them where its section says, such as the pending merge reads that the way back of `20261201223438_merged_new_work` lists before it deletes its `merge_read` rows.
+Up to `20261207062440_drop_outbox_kinds`, a new kind came with a migration that added it to the store's list of kinds, and that migration's header says what a rollback past it does with the kind's queued rows: its way back deletes them where they must go, after it reads them, such as the pending merge reads that the way back of `20261201223438_merged_new_work` lists before it deletes its `merge_read` rows.
 A kind added after `20261207062440_drop_outbox_kinds` needs no migration of its own; another migration's way back may still delete its queued rows.
 The target release puts such a kind in no outbox lane (`record.LaneKinds`), so any row that no way back deletes waits through the rollback and runs at the roll forward, when what it tells can be long over.
 The way back of `20261207062440_drop_outbox_kinds` puts back the table `outbox_kinds` with the kinds listed in its header, and the foreign key from `outbox.kind` to it, which refuses a queued row of any other kind with SQLSTATE 23503, naming the kind, and changes nothing.

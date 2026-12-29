@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -239,6 +240,106 @@ func TestTheWordCountTriggersKeepAProjectOffTheListEqualToItsRows(t *testing.T) 
 	exec("a delete of one project's rows", `delete from search_items where project_key = 'WORDA'`)
 	exec("a delete of every row", `delete from search_items`)
 	requireWordCount(t, store, "WORDB", "", 0)
+}
+
+// A statement fetches the count of each word it changes that has one, once in the merge and, where
+// it counts a row out, once in the check of a count below zero, and no other count: under a plan
+// made for the statement's values and under one the session made for a small write and keeps, where
+// the last analyze saw every count, two, one or none.
+//
+// Negative controls: without migration 20261227223138 a statement reads every count, by a scan of the
+// table or a walk of its primary key. Without the function's setting a plan scans the table. With
+// plain equalities in its two joins, and hash joins, merge joins and materialized rows off too, the
+// plans kept from one count and from none walk the whole primary key for each changed word, which
+// the index counts as one scan a word.
+func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedWordCountProjects(t, store, "WORDA")
+	seedSearchItemsExec(t, store, "the statistics of the word counts kept to this test's analyze",
+		`alter table search_word_counts set (autovacuum_enabled = false)`)
+	const words = 3000
+	wordsOf := func(prefix string, n int) string {
+		all := make([]string, n)
+		for i := range all {
+			all[i] = fmt.Sprintf("%s%05d", prefix, i)
+		}
+		return strings.Join(all, " ")
+	}
+	const (
+		insert = `insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+			values ('document', $1, 'WORDA', now(), 'document', $1, '', array_to_tsvector(string_to_array($2, ' ')))`
+		update = `update search_items set search = array_to_tsvector(string_to_array($2, ' ')) where kind = 'document' and id = $1`
+		remove = `delete from search_items where kind = 'document' and id = $1`
+	)
+	requireFetches := func(mode, seen string, emptied bool, kept string) {
+		t.Helper()
+		tx, err := store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the writes: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		exec := func(statement string, args ...any) {
+			t.Helper()
+			if _, err := tx.Exec(ctx, statement, args...); err != nil {
+				t.Fatalf("%s, %s at the analyze: %.80s: %v", mode, seen, statement, err)
+			}
+		}
+		reads := func() (scanned, fetched int64) {
+			t.Helper()
+			if err := tx.QueryRow(ctx, `select coalesce(seq_tup_read, 0), coalesce(idx_tup_fetch, 0)
+				from pg_stat_xact_user_tables where relid = 'public.search_word_counts'::regclass`).Scan(&scanned, &fetched); err != nil {
+				t.Fatalf("read the reads of search_word_counts: %v", err)
+			}
+			return scanned, fetched
+		}
+		fill := func() {
+			t.Helper()
+			exec(insert, "changed", wordsOf("old", words))
+			exec(insert, "beside", wordsOf("beside", words))
+		}
+
+		exec(`select set_config('plan_cache_mode', $1, true)`, mode)
+		fill()
+		if emptied {
+			exec(`delete from search_items`)
+			exec(insert, "kept", kept)
+		}
+		exec(`analyze search_word_counts`)
+		exec(insert, "small", wordsOf("small", 20))
+		exec(update, "small", wordsOf("little", 20))
+		exec(remove, "small")
+		if emptied {
+			fill()
+		}
+
+		for _, row := range []struct {
+			name, statement string
+			args            []any
+			fetched         int64
+		}{
+			{"an insert of words that have counts", insert, []any{"second", wordsOf("old", words)}, words},
+			{"an update of every word", update, []any{"changed", wordsOf("new", words)}, 2 * words},
+			{"a delete", remove, []any{"changed"}, 2 * words},
+		} {
+			exec(`savepoint before`)
+			scannedBefore, fetchedBefore := reads()
+			exec(row.statement, row.args...)
+			scanned, fetched := reads()
+			if scanned, fetched = scanned-scannedBefore, fetched-fetchedBefore; scanned != 0 || fetched != row.fetched {
+				t.Errorf("%s under %s, %s at the analyze, read %d rows of search_word_counts by scans of the table and fetched %d by its key, want 0 and %d",
+					row.name, mode, seen, scanned, fetched, row.fetched)
+			}
+			exec(`rollback to savepoint before`)
+		}
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		requireFetches(mode, "every count", false, "")
+		requireFetches(mode, "two counts", true, "alpha beta")
+		requireFetches(mode, "one count", true, "alpha")
+		requireFetches(mode, "no count", true, "")
+	}
 }
 
 // A listed project's counts hold its rows at or before its cursor alone, through inserts, updates

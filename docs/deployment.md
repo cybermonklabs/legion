@@ -524,15 +524,14 @@ If the selected commit has the loadtest Dockerfile, the publisher requires both 
 If the selected commit requires the PostgreSQL fixture, the publisher checks its archive before pushing any tag.
 The PostgreSQL fixture uses `ghcr.io/cybermonklabs/legion/postgres-fixture`, separate from the NATS hub's `ci` package.
 Find the `Publish test images · build <run-id>` run for the build and use the image digest in its summary.
-Production releases run only on a push to `main`.
-Retry only the newest push-triggered release after this cutover with `gh run rerun <run-id> --failed`.
+Production releases run only on a push to `main`, and one whole run finishes, publication included, before the next one starts.
+While a run is under way, GitHub keeps only the newest push run that waits and cancels the one it replaces before any of its jobs starts.
+The run that starts next carries the changes of every run that was replaced, so a push run cancelled while it waited needs no retry.
+Retry only the newest push-triggered release, with `gh run rerun <run-id> --failed`: a rerun waits in the same group and replaces the run that waits there.
 A rerun uses its original workflow and source; the versioned publisher rechecks its reserved tag and newer public releases before writing.
-Before it queues for `release-production`, an automatic run ends without planning or reserving anything if a non-completed main-push run of the same workflow is at a strict descendant of its source; inside the queue it checks again before planning.
-An unreadable run list or commit comparison fails that run.
-Each signer publishes in a queue of its own, so a slow publisher holds up neither planning nor the other signers.
+Within a run, each signer publishes in a queue of its own, so a slow publisher holds up no other signer, but the next release waits for it.
 A publishing job whose source a newer public release supersedes skips its versioned writes, and the run succeeds and names that release in the run summary; images tagged only with their commit may already be pushed.
-The Legion release is made outside every queue, so it can appear after a newer Legion release; readers find a release by its tag, not by its order.
-Manual chosen-commit builds use neither production planning nor the production lock.
+Manual chosen-commit builds use neither production planning nor the production lock, and each is in a concurrency group of its own, so none waits for a release or replaces one.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
@@ -1123,22 +1122,13 @@ Each label is first checked with an exact-label Bazel query.
 A skipped case in the `test.xml` of a requested target refuses the whole request and turns the run red, although Bazel reports the target as passed.
 Run that target in its own request so the other targets can still pass.
 
-With the shared build cache, Bazel fetches only the outputs that an action or a test on the runner reads, and each test's log, report and undeclared outputs.
-The pattern names those because a test that writes no `test.xml` gets one from an action of its own, which the cache can answer although the test itself ran, and retained diagnostics live under `test.outputs` and `test.outputs_manifest`.
-At most 64 actions are in flight at a time: most of them wait for the cache, and the runner's CPUs still bound those that run on it.
-Tests execute on the hosted runner, not a remote executor.
+The hosted runner builds the requested inputs and runs each test locally.
 The setup restores no Bazel repository cache: Bazel downloads the external repositories that the labels need.
 
-The `trust` job decides whether the run also uses the shared remote build cache.
-It asks GitHub whether the tested commit is the head of a branch of this repository or is on `main`, runs nothing of the tested commit, and names no secret.
-The job fails, and nothing is tested, unless GitHub answers with a list of branches that each have the tested commit as their head, and, where the list is empty, with a known standing of the commit against `main`.
-The tests then run on another runner, in `test-target-run.yaml`, which one of two jobs calls:
-
-- `with-cache`, for this repository's own commit, passes the four `LEGION_CACHE_R2_*` secrets that `ci.yaml` uses, so the run can take an artifact that `ci.yaml` built.
-  A run whose workflow ref is a `scratch/*` branch keeps its entries under a prefix of their own and takes none of `ci.yaml`'s.
-
-- `without-cache`, for any other commit, such as a fork's, passes no secret.
-  The boundary is the call: a runner can hold every secret that its job names, whatever a step's condition says, and the key writes entries that later builds trust.
+The `trust` job checks the tested commit's repository provenance.
+It asks GitHub whether the tested commit is the head of a branch of this repository or is on `main`.
+The job fails unless GitHub provides valid branch results and, where there are no matching branches, a known comparison status against `main`.
+The `without-cache` job runs `test-target-run.yaml` on a separate runner for both repository and fork commits.
 
 Every requested test still runs: Bazel reuses no test result, and the evidence collector refuses one that the BEP marks or counts as cached.
 
@@ -1160,7 +1150,7 @@ Read those options in the tested commit's `.bazelrc` and in what the job's setup
 Otherwise a `block-network` tag overrides both that default and a `requires-network` tag, but it closes nothing unless the line also has `strategy=linux-sandbox` and `no` for both cache flags.
 A test without a network can still connect to a socket file of the host, so the sandbox must block those too, as `.github/actions/setup-bazel/sandbox.bazelrc` does.
 The `trust` job uploads `test-target-trust-<run-id>-<attempt>`, with the raw request in `inputs.json`, also when it refuses the request; its log says why.
-Once the job has decided, `cache.json` there holds the tested commit and whether the run uses the shared cache.
+The trust artifact's `cache.json` records the tested commit, its repository provenance and that the shared cache is disabled.
 Every requested label needs a passing summary, every declared run and shard needs its result, and every attempt needs its XML and log.
 Attempts for each observed run and shard start at 1 and are contiguous; different runs or shards may have different retry counts.
 An explicit summary configuration must match its results; an omitted or default summary configuration remains supported.
@@ -1295,7 +1285,12 @@ Code pane's session then carries that token's service or owner as well. A person
 so Dispatch refuses it the routes only the daemon writes (a step record, its rating, its
 experiment and its commits, a plan, an issue's role holders) whatever session the body names
 (`isIssueDaemon`, `packages/envoy/internal/dispatch/api/issue_role_holders.go`): the daemon writes
-them with its own traded token, never with the file's. `dispatch whoami` in a Claude Code pane tells a shared
+them with its own traded token, never with the file's. Nor may a personal token name a session
+that a secrets-broker token proved last for another person: Dispatch records whose each such session is
+(`session_owners`), and a request that names one in its body's `actor`, its `session` parameter or,
+under the person scope, a follower or subscriber route's path is `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`). The owner's own
+token names it from any machine. The shared token and a service token name no person, so this rule
+does not judge them. `dispatch whoami` in a Claude Code pane tells a shared
 token from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
 (`packages/envoy-client/src/dispatch-commands/session.ts`). A pod's side of this is in `docs/kubernetes/anatomy-of-a-sandbox-pod.md`,

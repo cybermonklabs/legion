@@ -19,6 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const projectAgentLane = contracts.AgentTopicPrefix + "*."
+
+var mailLanes = append([]string{projectAgentLane}, formLanes[:]...)
+
 type takeoverWire struct {
 	t        *testing.T
 	messages chan *natsgo.Msg
@@ -110,12 +114,12 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			reads.nexts = append(reads.nexts, nextRead{seq: read.Seq, filter: read.Next})
 		}
 		named := read.Next + read.Last + read.Subjects
-		if slices.ContainsFunc(formLanes[:], func(lane string) bool { return named == lane+">" }) {
+		if named == projectAgentLane+"*" || slices.ContainsFunc(formLanes[:], func(lane string) bool { return named == lane+">" }) {
 			reads.formLists++
 			continue
 		}
-		if form := slices.IndexFunc(formLanes[:], func(lane string) bool { return strings.HasPrefix(named, lane) }); form >= 0 {
-			reads.formReads[formLanes[form]]++
+		if lane := slices.IndexFunc(mailLanes, func(lane string) bool { return strings.HasPrefix(named, lane) }); lane >= 0 {
+			reads.formReads[mailLanes[lane]]++
 			continue
 		}
 		if info {
@@ -299,9 +303,9 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		if third.records != 0 {
 			t.Fatalf("the third pass read %d takeover records, want none: each finished record was read once, by the second", third.records)
 		}
-		for _, lane := range formLanes {
+		for _, lane := range mailLanes {
 			if first.formReads[lane] != records || second.formReads[lane] != 0 || third.formReads[lane] != 0 {
-				t.Errorf("the passes read the former holders' forms on %s %d, %d and %d times, want that of each of the %d records once in the first, which ends the records, and none after it",
+				t.Errorf("the passes read the former holders' mail on %s %d, %d and %d times, want that of each of the %d records once in the first, which ends the records, and none after it",
 					lane, first.formReads[lane], second.formReads[lane], third.formReads[lane], records)
 			}
 		}
@@ -327,8 +331,8 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		if reads.previous < 2*records {
 			t.Fatalf("the pass read %d previous holders' subjects, want at least %d: the forward and the end of each", reads.previous, 2*records)
 		}
-		if reads.formLists != len(formLanes) || len(reads.formReads) != 0 {
-			t.Errorf("the pass listed the forms' lanes %d times and read the forms %v, want each of the %d lanes listed once and no form read, since none holds a message", reads.formLists, reads.formReads, len(formLanes))
+		if reads.formLists != len(mailLanes) || len(reads.formReads) != 0 {
+			t.Errorf("the pass listed the lanes of mail %d times and read the mail %v, want each of the %d lanes listed once and none read, since none holds a message", reads.formLists, reads.formReads, len(mailLanes))
 		}
 		copies := 0
 		for _, role := range names {

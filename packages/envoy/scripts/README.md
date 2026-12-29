@@ -1184,7 +1184,9 @@ package fails unless one of those subtests ran; a path element is letters, digit
 hyphens. Any other value is refused.
 `-norace` builds the tests without the race detector, for rows whose outcomes no timing decides.
 Every build passes `-trimpath`, so the hooked copy's temporary directory stays out of the build cache's keys.
-Go also writes a replaced module's path into the binary. The copy of `go.work` names the hooked copy beside it as `./nats-server`, so two builds of one tree give the same bytes and Bazel can reuse what follows from them; `hooked_copy_path_test` reads that path from every test binary the build actions make.
+Go also writes a replaced module's path into the binary.
+The copy of `go.work` names the hooked copy beside it as `./nats-server`, so two builds of one tree give the same bytes and Bazel can reuse what follows from them.
+Each `hooked_copy_path_<group>_test` checks every binary in one output directory without building the other groups.
 The build actions of both rules (`forced_order_binaries`, `hooked_test_binaries`) start from a seed, `forced_order_seed` and `lastseqfault_seed` (`go_module_seed`, `bazel/go/module_seed.bzl`): a Go build cache that holds the standard library and the other modules' packages compiled with the action's flags, so an edit to a file of this repository compiles only this repository's packages and the hooked nats-server.
 Each action's log says how many cache entries came from the seed and how many it did not hold (`seedcache exec`), and an action that took none fails: its flags and the seed's then differ.
 The race builds of `forced_order_binaries` also compile C with Zig, which lies at another path on each run: the action calls it by name and leaves out debug information, C's and the binary's, since both the path given in `CC` and the paths in that information changed the bytes.
@@ -1849,7 +1851,7 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   is terminating where the cluster counts those), is one too when
   `lib/legacy-subjects-gate-callout-publishers.json` marks its kind as publishing, by the name the
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
-  and a session's token (`dispatch`, `edge-listener`, `listener`, `operator`, whose held grant
+  and a session's token (`broker-wake`, `dispatch`, `edge-listener`, `listener`, `operator`, whose held grant
   publishes the stream barriers, and `webhook-listener` publish today); an entry whose kind the list
   lacks makes the reading `UNKNOWN`. Nothing the gate reads links a user to the stack that runs it,
   so the operator maps each
@@ -2155,9 +2157,8 @@ It refuses, before loading rows, a night whose recorded migrations lack any crea
 It rebuilds `issue_resolved` and `priority_members` from the restored rows before offering the copy.
 The shipped table list does not restore `priority_tuples`, so the rebuilt `priority_members` is empty rather than a copy of production's priority membership.
 It refuses a night with a vector whose `project_key` is null while `embeddings_owner_project_key(kind, id)` resolves a project; a vector whose owner is gone stays unchanged.
-A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
-`artifact_version_forms` is optional, so a restore from an export without it writes each document version with no form row, which reads as a whole version that records no schema version.
-This release writes whole versions only, so such a restore reads each version's text as written; a delta row restored without its form row would read as a file and lose its text.
+A night that lacks the file of a listed table is partial: the restore names the missing table and takes the newest whole night, and it fails where `--night` names a partial night or no night is whole.
+So no night without `artifact_version_forms` is restored: a delta row restored without its form row would read as a file and lose its text.
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
@@ -2271,10 +2272,13 @@ where no model can be called, and production's embedder does not answer a develo
 - `ask` first checks that the frozen answers can seed every question as the server takes them: a
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
-  then starts the server with `DISPATCH_TEST_HOOKS=1`, no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
-  and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's frozen answers. A run's first search
-  with the question's words takes production's answer, held for that read's `took_ms`, and the
-  server logs which read it served the run; the n-th such search of a question takes read
+  then starts the server, this checkout's build with `-tags testhooks` or the `--binary` given
+  (also given `DISPATCH_TEST_HOOKS=1`, for a build from before that tag), with no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
+  and `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE` naming the corpus's frozen answers. It passes the
+  same path as `DISPATCH_TEST_GOING_FROZEN_SEARCH` too, the only name that older builds read,
+  since `--binary` can name any build. A run's first
+  search with the question's words takes production's answer, held for that read's `took_ms`, and
+  the server logs which read it served the run; the n-th such search of a question takes read
   ((n - 1) mod the question's reads) + 1. Every other search of a run, a later one with the same words included, is
   the local keyword search on a server that the harness started. The server's environment is `PATH`, `TMPDIR` where it is set, the
   harness's own settings and the caller's chat-model settings (`DISPATCH_ANSWERER*`,

@@ -738,8 +738,8 @@
 // with its reason. api/going_grant.go's goingTokenCaller takes its token row's lock clause as a
 // parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the grant,
 // and passes from its token case); it reads its answer (the token's owner, name, scopes,
-// revocation and expiry, in a materialized with) under the role's default, as the row locks above
-// that do other work do.
+// projects, revocation and expiry, in a materialized with) under the role's default, as the row
+// locks above that do other work do.
 //
 // # Caller share of database time
 //

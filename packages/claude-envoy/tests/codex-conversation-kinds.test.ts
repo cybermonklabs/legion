@@ -10,6 +10,7 @@ import {
   agentStreamFramesSubject,
   legacyDispatchIssueSubject,
   PICTURE_PLACEHOLDER,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import {
@@ -295,7 +296,12 @@ function rowFrames(frames: readonly AgentStreamFrame[]): RowFrame[] {
 
 async function viewer(now = 1_794_614_360_000) {
   const nats = new FakeNats()
-  const stream = startCodexAgentStream({ connection: nats, sessionId: SESSION, now: () => now })
+  const stream = startCodexAgentStream({
+    connection: nats,
+    now: () => now,
+    sessionId: SESSION,
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+  })
   const frames = (since = 0): AgentStreamFrame[] =>
     nats.published
       .slice(since)

@@ -106,7 +106,7 @@ export interface ConsumerFrame extends RelayFrame {
 
 export interface ConsumerDeliveryHost {
   deliver(frame: ConsumerFrame): void | Promise<void>;
-  gap(notice: ConsumerGapNotice): void;
+  gap(notice: ConsumerGapNotice): void | "stored";
   durableGap?(notice: KeyedGapNotice): Promise<void>;
   log(message: string, error?: unknown): void;
 }
@@ -246,6 +246,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let registeredResume: ResumePoint | undefined;
   let gapTold = false;
   let replacedTold = false;
+  let noticesStored: boolean | undefined;
   let gapFloor: number | undefined;
   const keyedGaps = new Set<string>();
   const confirmedGaps: EnvoyGapKey[] = [];
@@ -279,9 +280,13 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     );
   const tellGap = (kind: ConsumerGapNotice["kind"], key?: EnvoyGapKey) => {
     if (kind === "stream_recreated") replacedTold = true;
-    safely("gap notice", () =>
-      host.gap({ kind, message: GAP_MESSAGES[kind], ...(key === undefined ? {} : { key }) })
-    );
+    let stored = false;
+    safely("gap notice", () => {
+      stored =
+        host.gap({ kind, message: GAP_MESSAGES[kind], ...(key === undefined ? {} : { key }) }) ===
+        "stored";
+    });
+    noticesStored = stored && noticesStored !== false;
   };
   const tellKeyedGap = async ({ stream_id, sequence }: EnvoyGapKey): Promise<void> => {
     const key: EnvoyGapKey = { stream_id, sequence };
@@ -533,6 +538,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   }
 
   const receive = (message: RelayMessage) => {
+    noticesStored = undefined;
+    take(message);
+    if (noticesStored) safely("gap notice save", () => persist());
+  };
+
+  const take = (message: RelayMessage) => {
     if (message.headers?.get(RelayHeader.probe) === "1") {
       if (message.reply !== undefined && message.reply !== "") send(message.reply, "done");
       return;

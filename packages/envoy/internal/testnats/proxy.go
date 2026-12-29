@@ -203,6 +203,7 @@ type Withheld struct {
 	mu       sync.Mutex
 	released bool
 	ops      []withheldOp
+	requests int
 }
 
 type withheldOp struct {
@@ -211,6 +212,19 @@ type withheldOp struct {
 }
 
 func (w *Withheld) Held() <-chan struct{} { return w.held }
+
+// Count is how many operations the withhold holds now; after Release or Drop it holds none.
+func (w *Withheld) Count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.ops)
+}
+
+func (w *Withheld) Requests() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.requests
+}
 
 func (w *Withheld) Release() {
 	w.proxy.stopWithholding(w)
@@ -226,6 +240,15 @@ func (w *Withheld) Release() {
 	w.ops = nil
 }
 
+// Drop ends the withhold and discards what it held, as a network that lost those operations.
+func (w *Withheld) Drop() {
+	w.proxy.stopWithholding(w)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.released = true
+	w.ops = nil
+}
+
 func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -238,6 +261,7 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 		close(w.held)
 	}
 	w.ops = append(w.ops, withheldOp{queue: queue, data: op})
+	w.requests++
 	return true
 }
 

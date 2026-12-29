@@ -55,9 +55,19 @@ export function planCount({ entries }: AgentStreamPlanFrame): {
   };
 }
 
-export function planWords(plan: AgentStreamPlanFrame): string {
+export function planTally(plan: AgentStreamPlanFrame): {
+  readonly count: string;
+  readonly unit: string;
+} {
   const { done, total } = planCount(plan);
-  return `${done}/${total} done`;
+  return total === 0
+    ? { count: `${plan.entries.length}`, unit: "dropped" }
+    : { count: `${done}/${total}`, unit: "done" };
+}
+
+export function planWords(plan: AgentStreamPlanFrame): string {
+  const { count, unit } = planTally(plan);
+  return `${count} ${unit}`;
 }
 
 function countIn({ subagents }: AgentStreamSubagentsFrame, wanted: AgentStreamSubagentState) {

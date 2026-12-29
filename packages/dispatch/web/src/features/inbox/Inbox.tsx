@@ -35,6 +35,7 @@ import {
   firstFocusableIn,
   focusLost,
   focusOwnStop,
+  ownStopOf,
   pressMadeIn,
 } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -62,7 +63,7 @@ import {
 } from "../../components/SelectionBar";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
   capSearchQuery,
@@ -83,10 +84,7 @@ import {
   secondaryButtonText,
 } from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
-import { AskHandOn } from "../ask-body/AskHandOn";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { declineRefusal } from "../ask-body/DeclineControl";
-import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issueFieldWrite } from "../issue/issue-field-writes";
@@ -149,6 +147,7 @@ import {
 } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { AskOwnerLink, InboxOwnerLink } from "./AskOwnerLink";
+import { AskShortRow } from "./AskShortRow";
 import {
   AskAssignWritesContext,
   AskAssignWritesProvider,
@@ -156,12 +155,11 @@ import {
   useAskAssign,
 } from "./AssignToMe";
 import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
-import { answerFailure, clarificationFailure } from "./answer-failure";
 import { focusAnswerField } from "./answer-place";
 import { outsideAskCard } from "./ask-card";
 import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
-import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
+import { InAskRowContext, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, type RowDismiss, RowDismissContext } from "./DismissControl";
@@ -279,7 +277,6 @@ import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./Thread
 import { ThreadRowCard } from "./ThreadRowCard";
 import {
   type InboxRowProps,
-  RowWriteNote,
   type ShortRowProps,
   shortRowMark,
   shortRowMarks,
@@ -287,7 +284,7 @@ import {
 } from "./ThreadShortRow";
 import { InboxItemFocusContext } from "./useAnswerFormFocus";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
-import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
+import { AskSnoozeContext, AskSnoozeWritesProvider } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxHandOff } from "./useInboxHandOff";
@@ -446,178 +443,6 @@ const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = 'input[type="checkbox"]';
-
-/** An open question on the Inbox page: its first line, how long it has waited, and the issue or
- *  document it belongs to. On a phone, line one is who asked, and the question's first two lines
- *  follow the issue or document. */
-function AskShortRow({
-  age,
-  ask,
-  group: groupKey,
-  marked,
-  onMark,
-  onRelease,
-  onSelect,
-  ordinal,
-  phone,
-  row,
-  section,
-  selected,
-  viewer,
-}: InboxRowProps &
-  ShortRowProps & {
-    age: string | undefined;
-    ask: InboxRow;
-    /** The signed-in person's lowercase email; "Assign to me" writes it. */
-    viewer: string;
-  }): ReactNode {
-  const { name, reads, questionTitle } = useControlName(ask, ordinal);
-  const snoozes = useInboxWrites(AskSnoozeContext);
-  const snooze = useAskSnooze(ask.id);
-  const assign = useAskAssign(ask.id);
-  const handOns = useInboxWrites(AskHandOnWritesContext);
-  const handOn = handOns.of(ask);
-  const answers = useInboxWrites(AskAnswerWritesContext);
-  const answer = answers.of(ask.id);
-  const decline = useInboxWrites(AskDeclineWritesContext).of(ask.id);
-  const declineHeld = useHeldDecline(ask.id);
-  const declineOut = useDeclineOut(ask.id);
-  const clarifications = useInboxWrites(AskClarificationWritesContext);
-  const clarification = clarifications.of(ask.id);
-  // Dispatch's refusal of a head's or a card's own Retry of a kept write of this ask, which the
-  // Inbox holds with the ask (`AskRetryRefusals`): the row says it as it says a refused press of
-  // the same kind, while the column shows another question. The answer's line says the
-  // Approve's too, held under its own subject (`approval:<ask id>`).
-  const snoozeRefused = useHeldRefusalOf(snoozes.retries, ask.id);
-  const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
-  const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
-  const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
-  // The question's words, one preview at both widths: on a phone its first two lines under the
-  // row's owner, and elsewhere the row's title, inline text of the title's span (`inline`), so
-  // the span's own cut (`truncate`) puts the ellipsis at the line's end and the words take the
-  // span's type, since `.dispatch-markdown` takes its size and its line from the element around
-  // it (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
-  const question = (
-    <MarkdownPreview
-      taskComments={WHOLE_TEXT}
-      className={phone ? "" : "inline"}
-      fullTitle={questionTitle ?? false}
-      lines={phone ? 2 : 1}
-      markdown={ask.question}
-      source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
-      surface="inbox-ask-row"
-      tree={ask.question_tree}
-      wholeText
-    />
-  );
-  const after = (
-    <>
-      {/* The column's head draws the Snooze and the Assign to me of the question the column
-          shows, and a short row draws neither of its own. A snooze or an Assign to me of this
-          ask can be out or failed while the column shows another question: the reader moved the
-          selection after pressing it in the head. The row draws the control then, so its
-          `Snoozing…` or `Assigning…`, its refusal and its Retry stay on the row they are
-          about. The row draws the Snooze too while the Inbox holds Dispatch's refusal of the
-          head's own Retry of a kept snooze of this ask. The row is the one alert only when the
-          hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
-          A remounted head may announce instead. Later row and head displays are plain text. */}
-      {selected || !(snooze.pending || snooze.failed || snoozeRefused !== undefined) ? null : (
-        <div className="flex max-w-full flex-wrap items-center gap-1 pl-6">
-          <SnoozeControl
-            askId={ask.id}
-            label={name}
-            snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
-          />
-        </div>
-      )}
-      {selected || ask.issue_key === null || !(assign.pending || assign.failed) ? null : (
-        <div className="flex max-w-full flex-wrap items-center gap-1 pl-6">
-          <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
-        </div>
-      )}
-      {/* The same for the column's card, which draws the hand-on, the answer, the decline and
-          the question back of the question the column shows: each can be out or failed while
-          the column shows another question. The row draws the hand-on control then, with its
-          `Handing on…`, its refusal and its Retry, and a line for an answer, a decline or a
-          question back, which says it is out or why it failed. That Retry is the card's, once
-          the column shows the question again. So does a refusal the Inbox holds of the card's
-          own Retry of a kept hand-on, answer, question back, or the head's of a kept Approve:
-          the row says it as it says a refused press of the same kind. It is the one alert only when
-          the hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
-          A remounted card or head may announce instead. Later row, card and head displays are plain
-          text. */}
-      {selected || !(handOn.pending || handOn.failed || handOnRefused !== undefined) ? null : (
-        <div className="pl-6">
-          <AskHandOn ask={ask} assignee={ask.issue?.assignee ?? null} />
-        </div>
-      )}
-      {selected ? null : (
-        <>
-          <RowWriteNote
-            held={answerRefused}
-            out={answer.isPending ? "Answering…" : undefined}
-            refusal={
-              answer.error === null
-                ? undefined
-                : answerFailure({ error: answer.error, method: answer.method }).message
-            }
-          />
-          <RowWriteNote
-            out={decline.isPending || declineOut !== undefined ? "Declining…" : undefined}
-            refusal={declineHeld === undefined ? undefined : declineRefusal(declineHeld.refusal)}
-          />
-          <RowWriteNote
-            held={clarificationRefused}
-            out={clarification.isPending ? "Asking back…" : undefined}
-            refusal={clarification.error === null ? undefined : clarificationFailure(clarification)}
-          />
-        </>
-      )}
-    </>
-  );
-  return (
-    <ShortRowFrame
-      age="compact"
-      ageWords={age}
-      {...shortRowMarks(row)}
-      group={groupKey}
-      onRelease={onRelease}
-      onSelect={onSelect}
-      section={section}
-      selected={selected}
-    >
-      {(part) => {
-        switch (part) {
-          case "after":
-            return after;
-          case "check":
-            return (
-              <>
-                {reads}
-                <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} pressSquare />
-              </>
-            );
-          case "owner":
-            return <InboxOwnerLink ask={ask} rowOwner sizedByKey />;
-          case "text":
-            return phone ? question : null;
-          case "title":
-            return phone ? (
-              <AgentName
-                actor={ask.author}
-                className="min-w-0 grow truncate text-sm font-semibold"
-                kind="static"
-              />
-            ) : (
-              <span className="min-w-0 grow truncate text-sm">{question}</span>
-            );
-          default:
-            return shortRowMark(row, part);
-        }
-      }}
-    </ShortRowFrame>
-  );
-}
 
 /**
  * An ask the reader answered or replied to, as a row of Done: the Inbox's short row
@@ -1058,12 +883,16 @@ function heldRow(
   return movedBand ? { ...seen, row: listed } : undefined;
 }
 
+const NOTHING_MATCHES_FILTERS = "Nothing matches these filters";
+
 /** What the Inbox says when no band has a row. Done with a page still to read says only that
  *  nothing in what it has loaded matches, whatever narrowed it: **Show more** stands under the
  *  line, and a match can be on the page behind it. Then typed text comes first: a reader who has
  *  narrowed the list is told why it is empty before anything else is, whatever view, filter or
  *  agent the address also carries. It answers on the words the box searches by rather than on a
  *  non-empty `q`, so an address carrying only spaces narrows nothing and says nothing about it.
+ *  A field filter, or an assignee filter on anyone but the reader, comes next, in the words the
+ *  app's other lists use for a filtered list, with **Clear filters** under it.
  *  Done is about one thing only, so it says that and nothing else. An agent filter's
  *  line is about that agent's asks alone, naming it in plain text (`useAgentText`): the empty
  *  state is a message, not a byline. Otherwise the credential requests above the bands wait on
@@ -1071,15 +900,16 @@ function heldRow(
  *  come back with none waiting: while the list loads, or after it fails, the Inbox cannot say that
  *  nothing needs them. An expired request waits on nobody (`awaitsDecision`), so a list holding
  *  only expired ones still lets it say so, above which the section lists them for dismissal. The
- *  three filtered lines differ because only the reader's own list is about them: a cleared filter
- *  is about everyone, and any other selection is about whoever it names. Nothing is drawn under
- *  the line: the Inbox view lists every thread the reader has not dismissed, read or not, so no
- *  thread waits anywhere else for a line to point at. */
+ *  two assignee lines left differ because only the reader's own list is about them: a cleared
+ *  filter is about everyone. Nothing is drawn under the line: the Inbox view lists every thread
+ *  the reader has not dismissed, read or not, so no thread waits anywhere else for a line to
+ *  point at. */
 function emptyStateMessage({
   agent,
   agentTitle,
   answeredBy,
   credentials,
+  fields,
   more,
   selection,
   show,
@@ -1091,6 +921,7 @@ function emptyStateMessage({
   /** Done's **Answered by**, as `?answered_by=` reads: empty is no narrowing. */
   answeredBy: readonly InboxAnsweredBy[];
   credentials: CredentialRequests;
+  fields: boolean;
   /** Whether Done has another page to read (`InboxThreadRows.showMore`). */
   more: boolean;
   /** Who the list is filtered to, as `?assignee=` reads: empty is the cleared filter. */
@@ -1103,18 +934,20 @@ function emptyStateMessage({
   if (show === "done" && more) return DONE_WORDS.emptyLoaded;
   if (words.length > 0) return "Nothing matches this text";
   if (show === "done") {
-    // Every answered ask is the reader's own record, and every thread too, so only a choice of
-    // Answered by, or a selection that leaves the reader out, can narrow Done to nothing.
-    return answeredBy.length > 0 || (selection.length > 0 && !selection.includes(viewer))
-      ? "Nothing matches this filter"
+    // Every answered ask is the reader's own record, and every thread too, so only a field, a
+    // choice of Answered by, or a selection that leaves the reader out can narrow Done to nothing.
+    return fields || answeredBy.length > 0 || (selection.length > 0 && !selection.includes(viewer))
+      ? NOTHING_MATCHES_FILTERS
       : DONE_WORDS.empty;
+  }
+  if (fields || (selection.length > 0 && !isOwnList(selection, viewer))) {
+    return NOTHING_MATCHES_FILTERS;
   }
   if (agent !== undefined) return `No open asks from ${agentTitle}`;
   if (credentials.status !== "listed" || credentials.requests.some(awaitsDecision)) {
     return undefined;
   }
-  if (isOwnList(selection, viewer)) return "Nothing needs you";
-  return selection.length === 0 ? "Nothing needs anyone" : "Nothing matches this filter";
+  return selection.length === 0 ? "Nothing needs anyone" : "Nothing needs you";
 }
 
 /** What the list says where the reader's thread read was refused (`InboxThreadRows.refused`). */
@@ -1416,6 +1249,11 @@ function InboxBody({
    *  as well, and it is the list's own stop for the selection bar's hand-off while the list is
    *  shown (`barStop`, `useLastMarkedPlace`). */
   const listScroller = useRef<HTMLElement>(null);
+  const clearPressed = useRef(false);
+  const clearHandOff = useFocusHandOff(
+    () => (listScroller.current === null ? null : ownStopOf(listScroller.current)),
+    clearPressed
+  );
   const dismissedWindow = useRef<DismissedWindowHandle | null>(null);
   /** This list's own part of the page, with its rows and the reading view: the bar's hand-off
    *  looks for its target here (`usePaneSelection`'s `region`), so the drawer's list never
@@ -4956,6 +4794,7 @@ function InboxBody({
       agentTitle,
       answeredBy: answeredByChosen,
       credentials,
+      fields: INBOX_FILTER_FIELDS.some((field) => (filters[field] ?? []).length > 0),
       more: threads.showMore !== undefined,
       selection,
       show,
@@ -4997,6 +4836,19 @@ function InboxBody({
           <LoadingSkeleton label="Loading your inbox" />
         ) : emptyMessage === undefined ? null : (
           <EmptyState
+            action={
+              emptyMessage === NOTHING_MATCHES_FILTERS && clearFilters !== undefined ? (
+                <Button
+                  onClick={() => {
+                    clearPressed.current = true;
+                    clearFilters();
+                  }}
+                  ref={clearHandOff}
+                >
+                  Clear filters
+                </Button>
+              ) : undefined
+            }
             elementTiming="inbox-content"
             label="Inbox empty state"
             marks={{ [EMPTY_ATTRIBUTE]: "" }}

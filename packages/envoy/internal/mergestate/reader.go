@@ -56,6 +56,7 @@ type Reader struct {
 	streak   map[int64]int
 	tried    map[PullRequest]try
 	failures failures
+	counts   readTally
 }
 
 type try struct {
@@ -328,6 +329,7 @@ func (r *Reader) ask(ctx context.Context, b Bucket, q *query) error {
 	q.read, q.err = r.GitHub.MergeStates(ctx, installation, q.pulls)
 	q.ended, q.result = r.now(), resultOf(q.read, q.err)
 	r.settle(installation, q)
+	r.counts.add(r.log(), q)
 
 	var unanswered, lost error
 	written := 0

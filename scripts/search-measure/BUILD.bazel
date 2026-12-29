@@ -54,7 +54,9 @@ tool_harness_test(
     size = "small",
     src = "unittest.test.sh",
     args = ["measure"],
-    data = _UNITTEST_INPUTS,
+    data = _UNITTEST_INPUTS + [
+        "//packages/envoy/internal/dispatch/store:reads_scripts_search_measure",
+    ],
     services = ["postgres"],
     tools = ["postgresql"],
 )

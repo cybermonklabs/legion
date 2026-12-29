@@ -69,7 +69,7 @@ function setup(durableGap?: DurableGap, deliver?: ConsumerDeliveryHost["deliver"
       handed.push(received);
       return deliver?.(received);
     },
-    gap: async (notice) => {
+    gap: (notice) => {
       told.push(notice);
     },
     log: (message) => logs.push(message),

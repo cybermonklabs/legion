@@ -182,18 +182,7 @@ func (s *server) readReferences(
 		listed, edges = read, read.edges
 	}
 	if viewerHidesRows(r.Context()) {
-		sees := projectSeen(r.Context())
-		projectStatusReference(&node, sees)
-		for i := range edges {
-			edge := &edges[i]
-			if projectStatusReference(&edge.Node, sees) && edge.Excerpt != nil {
-				source := edge.Source().Head
-				if source == "" {
-					source = listed.statusCommentTexts[edge.Node.ID]
-				}
-				s.projectStatusReferenceExcerpt(edge, source, sees)
-			}
-		}
+		projectStatusReference(&node, projectSeen(r.Context()))
 	}
 	prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
 	if err != nil {
@@ -212,29 +201,13 @@ func (s *server) readReferences(
 	return answer, true
 }
 
-func (s *server) projectStatusReferenceExcerpt(edge *refs.Edge, source string, sees func(string) bool) {
-	if source == "" {
-		edge.ReplaceExcerpt(nil, refs.ExcerptSource{})
-		return
-	}
-	if projected, changed := contracts.RedactDispatchStatusComment(source, sees); changed {
-		excerpt := *edge.Excerpt
-		if excerpt.BlockID != "" {
-			excerpt.Text = refs.BlockExcerpt(projected, s.deps.Origins)
-		} else {
-			excerpt.Text = refs.ItemExcerpt(projected, s.deps.Origins)
-		}
-		edge.ReplaceExcerpt(&excerpt, refs.ExcerptSource{Head: projected})
-	}
-}
-
 func isGeneratedStatusReference(node *model.GraphNode) bool {
 	return len(node.MadeBy) == 1 && contracts.IsDispatchStatusCommentActor(node.MadeBy[0].Kind, node.MadeBy[0].ID)
 }
 
-func projectStatusReference(node *model.GraphNode, sees func(string) bool) bool {
+func projectStatusReference(node *model.GraphNode, sees func(string) bool) {
 	if !isGeneratedStatusReference(node) {
-		return false
+		return
 	}
 	node.Text, _ = contracts.RedactDispatchStatusComment(node.Text, sees)
 	if node.Pin != nil {
@@ -244,7 +217,6 @@ func projectStatusReference(node *model.GraphNode, sees func(string) bool) bool 
 			node.Pin = &pin
 		}
 	}
-	return true
 }
 
 const graphNodeText = -1
@@ -1074,37 +1046,12 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 				return err
 			}
 		}
-		if viewerHidesRows(ctx) {
-			if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, list.edges); err != nil {
-				return err
-			}
-		}
 		if trees {
 			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
 		}
 		return err
 	})
 	return list, err
-}
-
-func statusReferenceBlockTexts(ctx context.Context, q store.Queryer, edges []refs.Edge) (map[string]string, error) {
-	var revisions map[string]int
-	for i := range edges {
-		edge := &edges[i]
-		node := &edge.Node
-		if edge.Excerpt == nil || edge.Source().Head != "" || node.ChangedVersion <= 0 ||
-			!isGeneratedStatusReference(node) {
-			continue
-		}
-		if kind, _, _, ok := refs.ParseItemBlockNode(node.ID); !ok || kind != refs.ItemComment {
-			continue
-		}
-		if revisions == nil {
-			revisions = make(map[string]int)
-		}
-		revisions[node.ID] = node.ChangedVersion
-	}
-	return refs.ItemBlockTextsAt(ctx, q, refs.ItemComment, revisions)
 }
 
 func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {

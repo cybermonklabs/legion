@@ -73,6 +73,16 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 
 func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	t.Parallel()
+	recoverDedicatedLoss(t, false)
+}
+
+func TestALostRangeWithoutItsSettledReceiptsEndsTheSame(t *testing.T) {
+	t.Parallel()
+	recoverDedicatedLoss(t, true)
+}
+
+func recoverDedicatedLoss(t *testing.T, discard bool) {
+	t.Helper()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
 	_, url := testnats.Start(t)
@@ -115,7 +125,8 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		epoch int64
 		seq   uint64
 	}{{91, "lost-first", copyInfo.Epoch, 5}, {91, "lost-same-object", copyInfo.Epoch, 6},
-		{92, "old-incarnation", copyInfo.Epoch - 1, 7}, {93, "still-present", copyInfo.Epoch, 9}} {
+		{92, "old-incarnation", copyInfo.Epoch - 1, 7}, {93, "still-present", copyInfo.Epoch, 9},
+		{94, "applied-in-the-range", copyInfo.Epoch, 7}} {
 		raw := splitReceipt(t, row.id, row.guid, row.epoch, row.seq, uint64(len(raws)+1), receiptInfo.Epoch)
 		if ack, err := js.Publish(raw.Subject, raw.Data); err != nil || ack.Sequence != raw.StreamSeq {
 			t.Fatalf("store receipt %s: %v, %v", row.guid, ack, err)
@@ -159,6 +170,14 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		values ($1,0,$2,4,now(),now())`, bus.DispatchCIDurable, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ('applied-in-the-range', 'ci_check_run')`); err != nil {
+		t.Fatal(err)
+	}
+	if discard {
+		if discarded, err := DiscardSettledReceipts(ctx, pool, time.Now().Add(-time.Hour)); err != nil || discarded != 1 {
+			t.Fatalf("discarded %d settled receipts, %v; want 1", discarded, err)
+		}
+	}
 	pass(0) // Receipt debt alone does not prove a raw loss.
 	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 8}); err != nil {
 		t.Fatal(err)
@@ -190,11 +209,11 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	}
 	pass(0) // The broker has caught up, but the durable receipt checkpoint has not.
 	consumer, err := client.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
-	if err != nil || consumer.AckFloorStreamSeq != 4 {
+	if err != nil || consumer.AckFloorStreamSeq != uint64(len(raws)) {
 		t.Fatalf("receipt durable before recording checkpoint: %+v, %v", consumer, err)
 	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created)
-		values ($1,0,$2,4,now(),now(),$3)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, consumer.Created); err != nil {
+		values ($1,0,$2,$4,now(),now(),$3)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, consumer.Created, len(raws)); err != nil {
 		t.Fatal(err)
 	}
 	pass(0) // A notification checkpoint cannot authorize a dedicated copy repair, even at the same epoch and sequence.
@@ -231,6 +250,10 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	var answered int
 	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 2 {
 		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of the one read object", answered, err)
+	}
+	var phase, reason string
+	if err := pool.QueryRow(ctx, `select phase, unknown_reason from ci_loss_recovery`).Scan(&phase, &reason); err != nil || phase != "ready" || reason != "" {
+		t.Fatalf("the lost range ended %s %q, %v; want ready", phase, reason, err)
 	}
 }
 
