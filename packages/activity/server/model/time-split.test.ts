@@ -3114,6 +3114,55 @@ const exactSlices = (split: TimeSplit) =>
 const exactTools = (split: TimeSplit) =>
   Object.fromEntries(split.tools.map((tool) => [tool.class, tool.workNs]));
 
+test("a foreign Envoy pull request topic cannot use queue evidence from the assigned repository", () => {
+  const target = "github.example.project.v2.pr.7.pr.8.>";
+  const wait = iv("message_wait", 0, 2000, [["envoy", target]]);
+  const queue = prFacts({ queue: [{ from: 0, to: 1250 }] });
+  const read = (repository: string, pr: number) =>
+    splitSession(
+      recoveryInput([wait], {
+        repository,
+        kind: "worker",
+        legion: {
+          ...recoveryIdle,
+          issue: "EXAMPLE-1",
+          role: "builder",
+          lifecycle: [{ at: 0, kind: "launch" }],
+          claims: [{ at: 0, role: "builder", claim: "idle" }],
+          phases: [{ at: 0, phase: "reviewer" }],
+        },
+        pullRequests: new Map([[pr, queue]]),
+      }),
+      exact(0, 2000)
+    );
+
+  const foreign = read("example/project.v2", 7);
+  expect(foreign.sumsNs.merge_queue_wait).toBe(0n);
+  expect(exactSlices(foreign)).toEqual([["idle", 0n, 2_000_000_000n]]);
+  const assigned = read("example/project.v2.pr.7", 8);
+  expect(assigned.sumsNs.merge_queue_wait).toBe(1_250_000_000n);
+  expect(exactSlices(assigned)).toEqual([
+    ["merge_queue_wait", 0n, 1_250_000_000n],
+    ["cause_unknown", 1_250_000_000n, 2_000_000_000n],
+  ]);
+});
+
+test("an Envoy pull request subscription keeps the event subject and trailing wildcard", () => {
+  const wait = iv("message_wait", 0, 2000);
+  const split = splitSession(
+    recoveryInput([wait], {
+      repository: "example/project.v2",
+      envoyCalls: [
+        envoy(0, "subscribe", ["notifications.github.example.project.v2.pr.7.checks.>"]),
+      ],
+      pullRequests: new Map([[7, prFacts({ queue: [{ from: 0, to: 2000 }] })]]),
+    }),
+    exact(0, 2000)
+  );
+  expect(exactSlices(split)).toEqual([["merge_queue_wait", 0n, 2_000_000_000n]]);
+  expect(split.slices[0]?.ruleId).toBe("7");
+});
+
 test("recovery C-CUT1 and C-CUT2 preserve cut notes only on decided time", () => {
   const over = { kind: "worker", cutCalls: [{ at: 50, tool: "eval" }] } as const;
   const read = (legion: LegionRecords) =>

@@ -593,6 +593,9 @@ function prStateGap(pr: number, facts: PullRequestFacts): PullRequestFacts["stat
   return stateGap;
 }
 
+const pullRequestTopic =
+  /^github\.([a-z0-9-]+)\.([a-z0-9_.-]+)\.pr\.([0-9]+)(?:\.[a-z0-9_-]+)?(?:\.[*>])?$/i;
+
 class Session {
   readonly next: boolean;
   readonly cuts: readonly Ns[];
@@ -600,7 +603,6 @@ class Session {
   private readonly factsBySpan = new Map<string, SetFact[]>();
   private readonly marks = new Map<number, SessionMessage[]>();
   private readonly edges = new Map<number, SessionMessage[]>();
-  private readonly topicPattern: RegExp;
   private readonly prTextPattern: RegExp;
   private readonly cutSpans: readonly CutSpan[];
   private readonly envoy: readonly (EnvoyCall | UnparsedCall)[];
@@ -611,11 +613,7 @@ class Session {
     readonly input: SessionInput,
     readonly set: StateSet
   ) {
-    const [owner = "", name = ""] = input.repository.split("/");
     const quote = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    this.topicPattern = new RegExp(
-      `^github\\.${quote(owner)}\\.${quote(name)}\\.pr\\.(\\d+)(?:\\.|$)`
-    );
     this.prTextPattern = new RegExp(
       `${quote(input.repository)}#(\\d+)|\\b(?:PR|pull request)\\s*#?(\\d+)`,
       "gi"
@@ -832,8 +830,10 @@ class Session {
   }
 
   private pullRequestOf(topic: string): number | undefined {
-    const match = this.topicPattern.exec(topic.replace(/^notifications\./, ""));
-    return match === null ? undefined : Number(match[1]);
+    const match = pullRequestTopic.exec(topic.replace(/^notifications\./, ""));
+    if (match === null) return undefined;
+    const repository = `${match[1]}/${match[2]}`.toLowerCase();
+    return repository === this.input.repository.toLowerCase() ? Number(match[3]) : undefined;
   }
 
   private topic(topic: string, x: Ns, rule: "6" | "7"): Verdict {
