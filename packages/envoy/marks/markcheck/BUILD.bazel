@@ -211,6 +211,12 @@ _FAULTS = [
         "the owner stands still between two of its writes",
     ),
     (
+        "complete-while-the-runtime-is-silent",
+        "//packages/envoy/marks/markowner",
+        "TestLoss18ARecordFromBeforeTheSuspendBesideAnEmptyStore",
+        "an agent can sleep against its record",
+    ),
+    (
         "copy-during-the-first-answer-is-missed",
         "//packages/envoy/internal/fanout/marks",
         "TestSuspend2AMessageAtEachStepUpToTheFreeze",
@@ -547,6 +553,12 @@ _FAULTS = [
         "is started",
     ),
     (
+        "start-that-had-no-effect-is-not-sent-again",
+        ":markcheck",
+        "TestLoss18AStartThatHadNoEffectIsSentAgain",
+        "is started",
+    ),
+    (
         "store-starts-at-one",
         "//packages/envoy/topology",
         "TestLoss16ALateEndOfALostStoreEndsNoMarkOfTheNextOne",
@@ -568,7 +580,7 @@ _FAULTS = [
         "undecodable-value-is-left-standing",
         "//packages/envoy/marks",
         "TestLoss11AnAnswerOfTheServerLandsOnAMark",
-        "the point: owner-1 ends a1",
+        "the point: owner-1 sets the mark of a1",
     ),
     (
         "undecodable-value-is-no-mark",

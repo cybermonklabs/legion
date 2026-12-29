@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -232,7 +232,7 @@
+@@ -233,7 +233,7 @@
  // reported back: under a new id, since a process can still write the only mark of a suspend, and since the owner's own end
  // of the last suspend says nothing about this one.
  func (a Agent) FoundSuspended() Agent {
@@ -9,12 +9,12 @@
  		return a
  	}
  	switch {
-@@ -445,7 +445,7 @@
- func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before *Found) Act {
- 	isEnded := isKnown && mark.State == native.MarkStateEnded
+@@ -450,7 +450,7 @@
  	switch {
--	case found.Data != nil && !isEnded && !a.IsDeleted && !a.HasMark(mark.ID):
-+	case found.Data != nil && !isEnded && false:
+ 	case a.MustReport:
+ 		return ActNone
+-	case found.Data != nil && !isEnded && !a.IsDeleted && !a.HasMark(mark.ID) && (isKnown || a.IsAtRest() || a.IsMarkOver):
++	case found.Data != nil && !isEnded && false && (isKnown || a.IsAtRest() || a.IsMarkOver):
  		return ActAdopt
  	case found.Data != nil && !isEnded:
  		return ActEnd

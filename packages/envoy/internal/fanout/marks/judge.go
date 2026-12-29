@@ -25,6 +25,7 @@ type work struct {
 	noAnswer     error
 	isLost       bool
 	isSpoiled    bool
+	isUnknown    bool
 	isOver       bool
 	verdict      *native.Answer
 	isDone       bool
@@ -37,12 +38,14 @@ type work struct {
 	list         List
 }
 
-var (
-	errUnreadable  = fmt.Errorf("its value: %w", bus.ErrUnreadableSubject)
-	errUndecodable = fmt.Errorf("its answer is none that this release knows: %w", bus.ErrUnreadableSubject)
-)
+// ErrUndecodable is wrapped by what Run tells of a stored answer that this release cannot decode, at each reading of it, also
+// where it is replaced or removed then. The slice counts it (bus.JetStreamAPI.CountUnreadable), since the read itself has
+// found a value.
+var ErrUndecodable = fmt.Errorf("its answer is none that this release knows: %w", bus.ErrUnreadableSubject)
 
-// outcome is what came of the work on one mark. unreadable tells of what stays as it is, and is not tried again for that.
+var errUnreadable = fmt.Errorf("its value: %w", bus.ErrUnreadableSubject)
+
+// outcome is what came of the work on one mark. unreadable tells of what was read, and is not tried again for that.
 type outcome struct {
 	isUnread, owesWake, isStale bool
 	unreadable, err             error
@@ -56,8 +59,8 @@ func (m *Marks) settle(ctx context.Context, of Name, as class) outcome {
 	if w.isUnreadable {
 		done.unreadable = errUnreadable
 	}
-	if w.isSpoiled || w.isForeign() {
-		done.unreadable = errors.Join(done.unreadable, errUndecodable)
+	if w.isUnknown {
+		done.unreadable = errors.Join(done.unreadable, ErrUndecodable)
 	}
 	return done
 }
@@ -78,7 +81,6 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 	}
 	w.stores, w.next = w.slice.Stores(), w.known
 	w.next.compared, w.next.hasPassed, w.next.isHeldBack = nil, true, false
-	w.next.judged = cmp.Or(w.known.judged, w.stores)
 	w.noAnswer = w.readsAnswer(ctx)
 	w.next.revision = max(w.known.revision, w.stored.Revision)
 	if !isSilent {
@@ -111,7 +113,7 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 	case standing == marks.Unknown && !isMissing:
 		w.isUnreadable = true
 	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && (standing != marks.Unknown || w.isOver):
-		if standing == marks.Ended && mark.ID == w.id {
+		if standing == marks.Ended && mark.ID == w.id && !w.keepsEnd() {
 			w.next.endedID = w.id
 		}
 		return false, w.gone(ctx)
@@ -127,14 +129,18 @@ func (w *work) leavesEnded() {
 	}
 }
 
+// keepsEnd reports whether the answer to a mark that has ended is still stored, or may be. Until it has gone, the slice
+// remembers that end, and under which stores it judged that answer, and not those of the marks after it.
+func (w *work) keepsEnd() bool { return w.known.endedID != "" && (w.isOver || w.noAnswer != nil) }
+
 // isAbout takes id as the mark that the work is about. That is the one that the answer names for as long as there is one,
 // whatever the store of marks holds, and else the mark that stands.
 func (w *work) isAbout(id string) {
 	if w.id = id; w.known.id != id {
 		w.next.waitsFor = Position{}
-		if w.known.id != "" {
-			w.next.judged = w.stores
-		}
+	}
+	if id != "" && w.known.judged.id != id && !w.keepsEnd() {
+		w.next.judged = judgement{id, w.stores}
 	}
 	w.next.id = id
 }
@@ -164,6 +170,7 @@ func (w *work) readsAnswer(ctx context.Context) (err error) {
 	case noAnswer == nil:
 		w.answer = answer
 	case w.stored.Data != nil:
+		w.isUnknown = true
 		w.answer.ID, w.isSpoiled = marks.AnsweredMark(native.MarkKindMail, w.stored.Data)
 		w.isSpoiled = w.isSpoiled && w.answer.ID == ""
 	}
@@ -190,8 +197,8 @@ func (w *work) judges(ctx context.Context) error {
 	}
 	notWritten := w.writes(ctx)
 	w.isDone = isReady && notJudged == nil && notWritten == nil && !w.isStale
-	if w.isDone {
-		w.next.judged = w.stores
+	if w.isDone && w.id != "" && !w.keepsEnd() {
+		w.next.judged = judgement{w.id, w.stores}
 	}
 	if w.next.answer = w.answer; w.answer.ID == "" {
 		w.next.revision = 0
@@ -243,7 +250,7 @@ func (w *work) ends(ctx context.Context) (hasEnded bool, err error) {
 	if _, err = w.store.End(ctx, w.reading, reason, w.now()); err != nil {
 		return false, err
 	}
-	if _, ended := w.reading.Judge(w.owners); !w.isOver {
+	if _, ended := w.reading.Judge(w.owners); !w.keepsEnd() {
 		w.next.endedID = ended.ID
 	}
 	return true, nil
@@ -280,7 +287,7 @@ func (w *work) waitsAnyway() bool {
 	case w.isSpoiled:
 		return w.hasSpoken || w.isAnswered()
 	case w.isForeign():
-		return w.isLost || w.next.judged != w.stores
+		return w.isLost || w.next.judged.stores != w.stores
 	default:
 		return w.isAnswered() && !w.isNoneIn(w.stores)
 	}

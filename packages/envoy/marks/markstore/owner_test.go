@@ -528,7 +528,7 @@ func TestAnOwnersProcessesOnThreeServers(t *testing.T) {
 		older := shows(follower)
 		_, err := writer.Set(ctx, "identity-a", shows(writer), standsAs(second))
 		require.NoError(t, err)
-		require.Equal(t, marks.ActEnd, marks.Agent{}.JudgeMark("identity-a", older.Found, nil))
+		require.Equal(t, marks.ActEnd, marks.Agent{MarkID: first}.JudgeMark("identity-a", older.Found, nil))
 		_, err = follower.End(ctx, older, native.MarkEndResumed, time.Now())
 		require.ErrorIs(t, err, markstore.ErrChanged)
 		reading, err := over(t, testnats.Connect(t, cluster.URL(), nats.ReconnectBufSize(-1))).Read(ctx, owner, "ses_behind")

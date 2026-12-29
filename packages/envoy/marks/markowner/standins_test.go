@@ -49,8 +49,9 @@ type hub struct {
 	forbidden string
 	delay     time.Duration
 	// slow is how much longer than delay a look takes.
-	slow     time.Duration
-	restarts time.Duration
+	slow      time.Duration
+	restarts  time.Duration
+	restarted int
 	// behind is what each next wait for the marks that brings nothing says of their reader.
 	behind []*markstore.Behind
 	// late is how much longer than asked each wait takes.
@@ -177,6 +178,7 @@ func (h *hub) Restart(context.Context) error {
 	time.Sleep(restarts)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.restarted++
 	for key, found := range h.values {
 		if key.Kind == native.MarkKindMark && !h.isDeaf {
 			h.news[key.Kind] <- markstore.Look{Key: key, Found: found}
@@ -289,6 +291,8 @@ type record struct {
 	version map[string]int
 	whys    []string
 	loadErr error
+	// unknown is the error that comes with the sessions.
+	unknown error
 	badRow  string
 	busy    int
 	hangs   func(call, session string) bool
@@ -331,7 +335,7 @@ func (r *record) Sessions(ctx context.Context) (sessions []string, _ error) {
 		}
 	}
 	slices.Sort(sessions)
-	return sessions, nil
+	return sessions, r.unknown
 }
 
 func (r *record) Load(ctx context.Context, session string) (markowner.Row, bool, error) {

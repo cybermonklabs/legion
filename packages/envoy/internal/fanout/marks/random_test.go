@@ -131,6 +131,8 @@ type turn struct {
 	isKnown bool
 	isOver  bool
 	ends    func()
+	// ended are the marks that the slice has read as ended, and not as standing since.
+	ended map[string]bool
 }
 
 func (w *world) says(format string, args ...any) {
@@ -256,8 +258,7 @@ func (t *turn) Read(ctx context.Context, owner, session string) (markstore.Readi
 	if mark, noMark := native.DecodeMark(reading.Mark.Data); err == nil && noMark == nil {
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		known := t.sleepers[session].known
-		known[t] = known[t].sees(mark)
+		t.sees(session, mark)
 	}
 	return reading, err
 }
@@ -268,10 +269,20 @@ func (t *turn) End(ctx context.Context, at markstore.Reading, reason string, whe
 	if _, mark := at.Judge(nil); err == nil {
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		known := t.sleepers[at.Session].known
-		known[t] = known[t].sees(native.Mark{State: native.MarkStateEnded, ID: mark.ID})
+		t.sees(at.Session, native.Mark{State: native.MarkStateEnded, ID: mark.ID})
 	}
 	return number, err
+}
+
+func (t *turn) sees(session string, mark native.Mark) {
+	known := t.sleepers[session].known
+	known[t] = known[t].sees(mark)
+	switch mark.State {
+	case native.MarkStateEnded:
+		t.ended[mark.ID] = true
+	case native.MarkStateStands:
+		delete(t.ended, mark.ID)
+	}
 }
 
 func (k knownAnswer) sees(mark native.Mark) knownAnswer {
@@ -459,7 +470,13 @@ func (t *turn) FirstHeld(ctx context.Context) (rules.Copy, error) {
 
 func (t *turn) LastOfList(ctx context.Context, session string) (marks.List, error) {
 	t.asks("last entry of a list")
-	return reads(ctx, t.world, func() marks.List { return t.lastOf(session) })
+	return reads(ctx, t.world, func() marks.List {
+		last := t.lastOf(session)
+		if s := t.sleepers[session]; last.IsEnded {
+			s.hasLeft = true
+		}
+		return last
+	})
 }
 
 func (t *turn) Stored(ctx context.Context, text string) (markstore.Value, error) {
@@ -586,7 +603,6 @@ func (t *turn) readsOne() bool {
 	case handoverEntry:
 		t.sleepers[e.session].isUnfinished = true
 	case endEntry:
-		t.sleepers[e.session].hasLeft = true
 		t.lists[e.session] = t.passed
 	default:
 		t.lists[e.session] = t.passed
@@ -609,13 +625,12 @@ func (t *turn) relearns(passed int) {
 	for i, e := range t.log {
 		if t.newest[e.session] = max(t.newest[e.session], e.copy); i < passed && e.isOfList() {
 			t.lists[e.session] = i + 1
-			t.sleepers[e.session].hasLeft = t.sleepers[e.session].hasLeft || e.kind == endEntry
 		}
 	}
 }
 
 func (w *world) begins(t *testing.T, on *marks.Watch) {
-	next := &turn{world: w}
+	next := &turn{world: w, ended: map[string]bool{}}
 	next.marks = marks.New(next, w, next, rules.Owners{owner: {}}, time.Now)
 	ctx, stop := context.WithCancel(context.Background())
 	ran := make(chan struct{})
@@ -740,7 +755,7 @@ func (w *world) happens(t *testing.T) {
 func (w *world) marks(session string) {
 	s := w.sleepers[session]
 	w.ids++
-	s.setAt, s.setIn, s.isUnreadable, s.isGone, s.hasLeft = len(w.log), w.stores.Log, false, false, w.turn.listOf(session).IsEnded
+	s.setAt, s.setIn, s.isUnreadable, s.isGone, s.hasLeft = len(w.log), w.stores.Log, false, false, false
 	s.mark = native.Mark{State: native.MarkStateStands, ID: fmt.Sprintf("%032x", w.ids), At: now, Host: "h", Title: "T"}
 	s.ids = append(s.ids, s.mark.ID)
 	w.holds(s, s.mark)
@@ -939,7 +954,11 @@ func (w *world) checkMeasure(within time.Duration) {
 			return
 		}
 		answer, err := native.DecodeAnswer(w.bucket[mailOf(session)].Data)
-		if err == nil && answer.State == native.AnswerStateWaits && !w.isProven(answer, s.held) && answer.ID != s.known[w.turn].endedID && (want.IsZero() || answer.Since.Before(want)) {
+		hasEnded := answer.ID == s.known[w.turn].endedID
+		if err == nil && !hasEnded && w.turn.ended[answer.ID] {
+			return
+		}
+		if err == nil && answer.State == native.AnswerStateWaits && !w.isProven(answer, s.held) && !hasEnded && (want.IsZero() || answer.Since.Before(want)) {
 			want = answer.Since
 		}
 	}
@@ -981,7 +1000,7 @@ func (w *world) check(within time.Duration, session string, s *sleeper) {
 	if w.isAnswerDown() {
 		return
 	}
-	if was := s.known[w.turn]; answer != nil && was.isEarlierThan(*answer) {
+	if was := s.known[w.turn]; answer != nil && !w.turn.ended[answer.ID] && was.isEarlierThan(*answer) {
 		fails("the owner of the slice knows of an earlier wait: " + was.Since.String())
 	}
 	if w.sleeps(session) && (waits && (!isRecordDown || w.turn.newest[session] > answer.UpTo.Copy) || !isOwn || answer.UpTo.Stores != w.stores.Digest() || s.isUnreadable && !w.isSilent && within == untilReadAnew) {

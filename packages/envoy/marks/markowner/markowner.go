@@ -86,6 +86,10 @@
 // suspend in between looks like such an agent. It changes nothing where the runtime gives no answer or is still changing
 // the agent's state, or where the program itself has suspended the agent for something else, as for maintenance.
 //
+// The program starts each agent that the record has as starting, and starts it again where the runtime shows it suspended
+// after that: a start can have had no effect. It saves marks.Agent.ReportBack once the agent has reported back, also for a
+// record that says "running" and MustReport. That record then changes under the same state.
+//
 // # Side by side
 //
 // In a pass a process works on up to 32 sessions at once, and so it does on those that each reader brings, with
@@ -143,6 +147,10 @@ import (
 // judges what it had found by the new record.
 var ErrChanged = errors.New("the owner's record has changed since it was read")
 
+// ErrUnknownState is wrapped by the error of Records.Sessions where the runtime did not give the state of every agent. The
+// sessions come with it. The pass works on them, and leaves complete as it is, since an agent can sleep against its record.
+var ErrUnknownState = errors.New("the runtime does not give the state of every agent")
+
 // Records is the owner's durable record. Its methods are called from many goroutines at once: up to 32 for a pass, 32
 // for what each of the three readers brings, 32 for the second looks at each of the three kinds of key, and one for
 // each call of Loop.Look.
@@ -178,8 +186,9 @@ type Row interface {
 	// mark, which holds a limited length and no control characters.
 	Label() (host, title string)
 	// Save writes agent in place of what Load read, or returns ErrChanged where the row has changed since, in
-	// any field. The loop calls it once at most. why says what the loop found where it starts the agent or
-	// gives its suspend up, as "mail: refused: not_owner" or "mark: ended: operator", and is empty otherwise.
+	// any field. The loop calls it once at most. why says what the loop found where it starts the agent, gives its suspend
+	// up or takes a mark that the record did not name, as "mail: refused: not_owner" or "mark: ended: operator", and is
+	// empty otherwise.
 	// A program that must act on a new state wakes itself here, and calls Loop.Look only after Save has returned.
 	Save(ctx context.Context, agent marks.Agent, why string) error
 }

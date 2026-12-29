@@ -51,6 +51,9 @@ func (e *entry) becomes(next marks.Agent, pass int64) {
 			e.hasStarted, e.resumes, e.started = false, false, pass
 		}
 	}
+	if next.MustReport && !e.MustReport {
+		e.agent.isAsked()
+	}
 	if next.IsMarkOver && !e.IsMarkOver {
 		e.over = pass
 	}
@@ -271,10 +274,13 @@ func (o *owner) step(ctx context.Context) error {
 func (o *owner) decides(session string) bool {
 	e, isOff := o.book.see(session), o.isOff.Load()
 	change := func(next marks.Agent) bool {
-		return next.State != e.State && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
+		return (next.State != e.State || next.MustReport != e.MustReport) && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
 	}
 	switch e.State {
 	case marks.AgentRunning:
+		if e.MustReport {
+			return e.agent.hasReportedBack() && change(e.ReportBack())
+		}
 		return e.wants && !isOff && change(e.Suspend())
 	case marks.AgentSuspending:
 		return (isOff || time.Since(e.since) > o.w.ages.giveUp) && change(e.Start())
@@ -296,7 +302,8 @@ func (o *owner) decides(session string) bool {
 	return false
 }
 
-// compares starts the agent of session where the runtime shows it suspended and the record does not explain that.
+// compares starts the agent of session where the runtime shows it suspended and the record does not explain that. A start that
+// had no effect is sent again.
 func (o *owner) compares(ctx context.Context, session string) error {
 	read := o.book.see(session)
 	if err := o.reaches(ctx, "has read the record of "+session); err != nil {
@@ -305,9 +312,14 @@ func (o *owner) compares(ctx context.Context, session string) error {
 	if read.agent == nil || read.isHeld || !read.agent.frozen() {
 		return nil
 	}
-	if next := read.FoundSuspended(); next.State != read.State {
-		o.book.changes(session, read, func(now *entry) { now.becomes(next, o.passes.Load()) })
+	next := read.FoundSuspended()
+	if next.State == read.State && (read.State != marks.AgentStarting || !read.hasStarted) {
+		return nil
 	}
+	o.book.changes(session, read, func(now *entry) {
+		now.becomes(next, o.passes.Load())
+		now.hasStarted = false
+	})
 	return nil
 }
 
@@ -316,7 +328,10 @@ type ownerRecords struct{ *owner }
 
 func (r ownerRecords) Sessions(ctx context.Context) (sessions []string, _ error) {
 	r.goesOn()
-	if !r.isBlind.Load() {
+	var unknown error
+	if r.isBlind.Load() {
+		unknown = fmt.Errorf("the runtime gives no answer: %w", markowner.ErrUnknownState)
+	} else {
 		r.book.lists()
 		for _, session := range r.book.sessions() {
 			if err := r.compares(ctx, session); err != nil {
@@ -329,7 +344,7 @@ func (r ownerRecords) Sessions(ctx context.Context) (sessions []string, _ error)
 			sessions = append(sessions, session)
 		}
 	}
-	return sessions, nil
+	return sessions, unknown
 }
 
 func (r ownerRecords) Load(ctx context.Context, session string) (markowner.Row, bool, error) {

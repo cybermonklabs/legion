@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -844,7 +844,8 @@
+@@ -845,7 +845,8 @@
  func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
  	session := look.Key.Session
  	end := endOf(row, agent, look.Look)

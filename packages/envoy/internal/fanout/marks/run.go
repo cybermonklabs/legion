@@ -18,8 +18,9 @@ var workers = [16][]class{
 
 // Run works on each mark that is due, on up to 16 of them side by side, and compares all marks every CompareEvery. It
 // returns once ctx has ended and no call to the slice is under way: from then on nothing asks the slice. One that
-// failed is tried again within a second. failed is told of each failure, from several goroutines, and at each look of a
-// mark that nobody can read: that error wraps bus.ErrUnreadableSubject.
+// failed is tried again within a second. failed is told of each failure, from several goroutines, and at each look at a
+// mark that nobody can read or at an answer that this release cannot decode (ErrUndecodable): both wrap
+// bus.ErrUnreadableSubject.
 func (m *Marks) Run(ctx context.Context, failed func(error)) {
 	var all sync.WaitGroup
 	for _, order := range workers {
@@ -121,6 +122,7 @@ func (m *Marks) next(order []class) (of Name, as class, idle <-chan struct{}) {
 			delete(m.due[as], of)
 			delete(m.failed, of)
 			delete(m.unread, of)
+			delete(m.waiting, of)
 			m.busy[of] = as
 			return of, as, nil
 		}

@@ -1,11 +1,11 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -229,7 +229,7 @@
+@@ -230,7 +230,7 @@
+   pure def found(x: World, s: str): World = {
      val r = x.records.get(s)
-     val isOpen = r.st == "suspending" and r.id == 0
-     val y = if (isOpen) { ...r, id: r.open, store: 0, open: 0, openStore: 0 } else if (r.isOver and not(r.isEnded)) rest(r) else r
--    if (frozen(x, s) and Set("running", "suspending").contains(r.st)) setRecord(x, s, { ...y, st: "starting" }) else x
-+    if (frozen(x, s) and not(isAtRest(r)) and Set("running", "suspending").contains(r.st)) setRecord(x, s, { ...y, st: "starting" }) else x
+     val y = if (r.isOver and not(r.isEnded)) rest(r) else if (r.id == 0) { ...r, id: r.open, store: 0, open: 0, openStore: 0 } else r
+-    if (not(x.isBlind) and frozen(x, s) and Set("running", "suspending").contains(r.st)) setRecord(x, s, { ...y, st: "starting", mustReport: false })
++    if (not(x.isBlind) and frozen(x, s) and not(isAtRest(r)) and Set("running", "suspending").contains(r.st)) setRecord(x, s, { ...y, st: "starting", mustReport: false })
+     else x
    }
    pure def compareAgent(x: World, p: str): World = if (isIdle(x, p)) found(x, sessionOf(p)) else x
-   pure def giveUp(x: World, p: str): World = {

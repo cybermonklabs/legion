@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -326,7 +326,7 @@
+@@ -330,7 +330,7 @@
          val answers = { ...y.records.get(op.s), word: op.mark.word, isOver: false }
          go(setRecord(y, op.s, answers), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
        }

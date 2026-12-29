@@ -1,8 +1,8 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -610,7 +610,7 @@
+@@ -611,7 +611,7 @@
  	switch {
- 	case unread != nil && !isThere && (id == "" || id != agent.EndID()):
+ 	case unread != nil && (id == "" || agent.IsOver() && id != agent.EndID()):
  		return unread
 -	case unread == nil && drain == marks.DrainDone && agent.IsOver():
 +	case agent.IsOver():

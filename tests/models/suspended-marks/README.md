@@ -128,7 +128,7 @@ Three losses can still leave such a mark, since what said that it is over is los
 - **The owner's record comes back from before the suspend.**
 
 The owner finds that mark once its reader or an answer to the mark names it.
-It then starts the agent, which does nothing to one that runs, and ends the mark after the agent's report.
+It then takes the mark into the record, and ends it after the agent's next report.
 While the owner's reader stands still, the mark and the answers to it stay.
 The model does not count that as proved: it names such sessions in `strays`, and demands the end as soon as the reader goes on.
 A mark that stands beside such a record for any other reason breaks the property at once.
@@ -138,9 +138,11 @@ A mark that stands beside such a record for any other reason breaks the property
 `sleeping` holds what the runtime shows, whatever the record says.
 A record can come back from before the suspend (`restoreRecord`), and a suspend from before that can take effect after it (`doze`).
 The owner compares the two in each pass, before it writes `complete`, and before it judges a mark by a record that says that the agent runs.
+While the runtime gives no answer (`isBlind`), it writes no `complete` and ends no mark of an agent that runs by its record.
 It starts an agent that sleeps against its record, and no end of its own goes over a mark before that agent has reported back.
 `markedKeepsRole` leaves out one case after a restore: the suspend takes effect after the pass.
 The agent's last heartbeat is less than 300 seconds old then, and the next pass comes within 30.
+A runtime that gives no answer for longer than that is not covered.
 Where the owner has just written its own end of the last suspend and not noted it yet, that agent gets no mark until it runs.
 
 `listStays` judges the read service, and a list can still end under a mark in two ways that it does not judge:

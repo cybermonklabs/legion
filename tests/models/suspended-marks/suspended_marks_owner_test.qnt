@@ -223,8 +223,8 @@ module suspended_marks_owner_test {
     .then(do(through(w, "Q")))
     .expect(endNotRefusedForGood and not(kept(w, "a")))
 
-  // The same, and Q goes on after a loss. Its mark names no number, so the new store takes it. The next look starts the
-  // agent, which runs and does not start anew, and its report ends the mark.
+  // The same, and Q goes on after a loss. Its mark names no number, so the new store takes it. It ends after the next report
+  // of the agent, which runs.
   run lateFirstMarkInTheNextStoreTest = from(ready).then(do(suspend(w, "P"))).then(do(forward(lookAtMark(w, "Q", NO_MARK), "Q", 1)))
     .then(gives("P")).then(whole(lookAtMark(w, "P", NO_MARK), "P")).then(loses("marks")).then(learns("P")).then(asks("P", "mark"))
     .then(closes("P"))
@@ -232,9 +232,15 @@ module suspended_marks_owner_test {
     .then(do(through(w, "Q")))
     .expect(kept(w, "a"))
     .then(asks("P", "mark"))
-    .expect(kept(w, "a") and w.records.get("a").st == "starting")
-    .then(do(startAgent(w, "P"))).then(do(seeAgent(w, "P"))).then(asks("P", "mark"))
+    .expect(kept(w, "a") and w.records.get("a").mustReport)
+    .then(do(seeAgent(w, "P"))).then(asks("P", "mark"))
     .expect(w.broken == Set() and w.marks.get("a").st == "ended" and w.signed.get("a") == 1)
+  // A server that is behind shows P a mark that has ended. No mark goes up again.
+  run staleLookBringsNoMarkTest = from(asleep).then(resumesFrom("P")).then(clears("P"))
+    .expect(isAtRest(w.records.get("a")))
+    .then(whole(lookAtMark(w, "P", asleep.marks.get("a")), "P")).then(asks("P", "mark"))
+    .expect(w.records.get("a").mustReport and w.marks.get("a").st == "ended")
+    .then(rests).expect(w.broken == Set() and w.marks.get("a").st == "ended")
 
   // ---- The owner's records come back from a backup, and the agent sleeps.
   action comesBack(st: str): bool = do(restoreRecord(w, "a", st, false))
@@ -247,6 +253,9 @@ module suspended_marks_owner_test {
     .expect(markedKeepsRole and w.records.get("a").st == "starting")
     .then(asks("P", "mark")).expect(kept(w, "a")).then(rests).expect(w.broken == Set())
   // The agent runs before the owner's own end goes over the operator's, and no mark goes there.
+  run restoredWithAnUnwrittenMarkTest = from(asleep).then(loses("marks")).then(comesBack("running")).then(learns("P")).then(learns("Q"))
+    .then(do(compareAgent(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 1))).then(closes("Q")).then(do(stop(w, "P"))).then(claims)
+    .expect(markedKeepsRole and w.records.get("a").open > 0)
   run restoredAfterAnOperatorsEndTest = from(asleep).then(goesDown).then(whole(operatorEnds(w, "a"), "O")).then(comesBack("running")).then(mails)
     .then(do(start(w, "P"))).then(learns("P")).then(asks("P", "mark")).then(asks("P", "mark"))
     .expect(w.records.get("a").st == "starting" and w.records.get("a").isEnded and w.marks.get("a").stays)
@@ -261,8 +270,13 @@ module suspended_marks_owner_test {
     .expect(kept(w, "a") and w.records.get("a").st == "starting")
     .then(rests).expect(w.broken == Set())
   // The runtime carries a suspend out that is from before the restore.
+  // The marks are lost as well, and the runtime gives no answer. Nobody knows that the agent sleeps, so complete waits.
+  run restoredWhileTheRuntimeIsSilentTest = from(asleep).then(loses("marks")).then(comesBack("running")).then(do({ ...w, isBlind: true }))
+    .then(learns("P")).then(asks("P", "mark")).then(closes("P")).then(claims)
+    .expect(markedKeepsRole and isAtRest(w.records.get("a")) and w.complete.get("a").store != w.ids.get("marks"))
+    .then(rests).expect(w.broken == Set())
   run suspendFromBeforeTheRestoreTest = from(asleep).then(do(restoreRecord(w, "a", "running", true))).then(asks("P", "mark"))
-    .then(do(startAgent(w, "P"))).then(do(seeAgent(w, "P"))).then(asks("P", "mark")).then(clears("P"))
+    .then(do(seeAgent(w, "P"))).then(asks("P", "mark")).then(clears("P"))
     .expect(isAtRest(w.records.get("a")) and not(frozen(w, "a")))
     .then(do(doze(w, "a"))).then(mails).then(rests).expect(w.broken == Set())
 

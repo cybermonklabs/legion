@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -323,7 +323,7 @@
+@@ -327,7 +327,7 @@
        else if (r.st == "running" and stands) go(x, p, { ...op, was: endId(r), verdict: "end" })
        else if (r.st == "running" and isUnanswered(r, op.mark)) {
          val y = named(x, op.s, op.mark)
@@ -9,7 +9,7 @@
          go(setRecord(y, op.s, answers), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
        }
        else if (isOwed(r)) go(x, p, { ...op, was: endId(r), id: if (isEndedBy(r, op.mark)) op.mark.id else endId(r), verdict: "over" })
-@@ -360,7 +360,7 @@
+@@ -364,7 +364,7 @@
      } else if (op.verdict == "mark")
        drop(if (r.st != "running" and r.open == op.id) setRecord(x, op.s, inForce(r)) else x, p)
      else
@@ -17,4 +17,4 @@
 +      drop(if (isOwed(r) and endId(r) == op.was) leavesNoStray(setRecord(x, op.s, { ...r, isOver: true, word: if (op.mark.word > 0) op.mark.word else r.word }), op.s) else x, p)
    }
    pure def rest(r: Record): Record =
-     { ...r, id: 0, open: 0, openStore: 0, isEnded: false, isOver: false, unmarked: 0, mail: NO_ANSWER, roles: NO_ANSWER }
+     { ...r, id: 0, open: 0, openStore: 0, isEnded: false, isOver: false, unmarked: 0, mail: NO_ANSWER, roles: NO_ANSWER, mustReport: false }

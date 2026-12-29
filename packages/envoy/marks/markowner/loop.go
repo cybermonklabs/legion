@@ -288,11 +288,11 @@ func (l *Loop) pass(ctx context.Context) error {
 	complete, isNamed, err := l.findsComplete(ctx, store)
 	failures = append(failures, err)
 	sessions, err := l.records.Sessions(ctx)
-	if err == nil {
-		sessions = slices.Sorted(slices.Values(sessions))
-		err = l.looksAtMarks(ctx, store, sessions, complete, isNamed)
-	}
 	failures = append(failures, err)
+	if err == nil || errors.Is(err, ErrUnknownState) {
+		sessions = slices.Sorted(slices.Values(sessions))
+		failures = append(failures, l.looksAtMarks(ctx, store, sessions, complete, isNamed))
+	}
 	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
 		failures = append(failures, l.looksAtEach(ctx, kind, sessions, func(session string, unanswered *silence) error {
 			return l.looks(ctx, kind, session, nil, unanswered)
@@ -302,8 +302,8 @@ func (l *Loop) pass(ctx context.Context) error {
 }
 
 // restarts sets the reader of the marks back, once it has come through since the last time: to its last value, or to one
-// behind which it stands still. While each pass set back a slow one, it would never come past its first values, and nobody
-// would hear of a mark behind them.
+// behind which it stands still for every process. Were one set back that still goes on, for this process or for another,
+// it would never come past its first values, and nobody would hear of a mark behind them.
 func (l *Loop) restarts(ctx context.Context) error {
 	if !l.isThrough.CompareAndSwap(true, false) {
 		return nil
@@ -421,11 +421,7 @@ type standstill struct {
 
 func (l *Loop) follows(kind string, still *standstill, brought markstore.Brought, err error) error {
 	var behind *markstore.Behind
-	isBehind := errors.As(err, &behind)
-	if kind == native.MarkKindMark && (isBehind || brought.IsThrough) {
-		l.isThrough.Store(true)
-	}
-	switch {
+	switch isBehind := errors.As(err, &behind); {
 	case isBehind:
 		if behind.Delivered > still.at || !behind.Created.Equal(still.created) {
 			still.at, still.created, still.waits = behind.Delivered, behind.Created, 0
@@ -434,8 +430,14 @@ func (l *Loop) follows(kind string, still *standstill, brought markstore.Brought
 		if still.isTold = still.isTold || still.waits >= standstillWaits; still.isTold {
 			l.options.Stalled(kind, behind)
 		}
+		if kind == native.MarkKindMark && still.waits >= standstillWaits {
+			l.isThrough.Store(true)
+		}
 		return nil
 	case brought.IsThrough:
+		if kind == native.MarkKindMark {
+			l.isThrough.Store(true)
+		}
 		if still.isTold {
 			l.options.Stalled(kind, nil)
 		}
@@ -559,8 +561,8 @@ func (l *Loop) findsLeft(ctx context.Context, agent marks.Agent, session string,
 	if err := errors.Join(noMail, noRoles); err != nil {
 		return left, drain, err
 	}
-	if drain = left.Judge(before.leftAbout(agent.MarkID), agent.EndID()); drain == marks.DrainAgain && !agent.IsAtRest() {
-		l.notesFirst(native.MarkKeyName{Kind: bothAnswers, Session: session}, note{left: &left, at: time.Now(), markID: agent.MarkID})
+	if drain = left.Judge(before.leftAbout(agent.EndID()), agent.EndID()); drain == marks.DrainAgain && !agent.IsAtRest() {
+		l.notesFirst(native.MarkKeyName{Kind: bothAnswers, Session: session}, note{left: &left, at: time.Now(), markID: agent.EndID()})
 	}
 	return left, drain, nil
 }
@@ -601,14 +603,15 @@ func (l *Loop) hearsOfAnswer(ctx context.Context, session string) error {
 // service keeps its answer, and tells of mail that waits, until it finds the end of the mark that the answer names: that
 // end can have gone, or a later mark have taken its place, before anybody read it. So the owner owes the end of that
 // mark once more, and also where that end would go soon. The key holds one end at a time, so the next one waits until the
-// answer to this one has gone. A look that failed says nothing of that, so then only the present end is written again.
+// answer to this one has gone. A look that failed says nothing of that, so then only the end that the record owes is written
+// again.
 func (l *Loop) clears(ctx context.Context, row Row, agent marks.Agent, look seen, store string, before *note) error {
 	left, drain, unread := l.findsLeft(ctx, agent, look.Key.Session, before)
 	ended, _ := native.DecodeMark(look.Data)
-	id := left.MarkID(ended.ID, agent.EndID())
+	id := left.MarkID(agent.EndID(), ended.ID)
 	isThere := id != "" && id == ended.ID
 	switch {
-	case unread != nil && !isThere && (id == "" || id != agent.EndID()):
+	case unread != nil && (id == "" || agent.IsOver() && id != agent.EndID()):
 		return unread
 	case unread == nil && drain == marks.DrainDone && agent.IsOver():
 		return row.Save(ctx, agent.Rest(), "")

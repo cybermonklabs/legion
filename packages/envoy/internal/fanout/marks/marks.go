@@ -65,6 +65,11 @@ type Marks struct {
 	idle                          chan struct{}
 }
 
+type judgement struct {
+	id     string
+	stores Stores
+}
+
 type mark struct {
 	id        string
 	at        time.Time
@@ -79,8 +84,8 @@ type mark struct {
 	// endedID is a mark that has ended by an end that names it, and whose answer could not be removed. That stays true
 	// however long the removal fails, and the end can go by its age meanwhile.
 	endedID string
-	// judged are the stores under which the mark was judged last or, before that, those that the slice saw first with it.
-	judged      Stores
+	// judged is the mark whose answer the slice has judged last, or that it has found since, and the stores of that time.
+	judged      judgement
 	asks, asked uint64
 	waitsFor    Position
 	hasPassed   bool

@@ -280,6 +280,10 @@ func (c *rigCase) reportsIncomplete(owner string, isIt bool) {
 
 func completeKey(owner string) key { return key{marksStore, native.MarkKindComplete + "." + owner} }
 
+func rolesKey(owner, session string) key {
+	return key{rolesStore, native.MarkKindRoles + "." + owner + "." + session}
+}
+
 func mailKey(owner, session string) key {
 	return key{fanoutStore, native.MarkKindMail + "." + owner + "." + session}
 }
@@ -722,19 +726,42 @@ func TestLoss17TheOwnersRecordsComeBackFromABackup(t *testing.T) {
 	require.Equal(t, ended, c.ended("a4").ID, "no mark goes again over the end of an operator")
 }
 
-// The marks are lost along with the row, so no look finds anything.
+// The mark is lost along with the row, and so are both answers, so no look finds anything. The runtime gives no answer at
+// first, and complete waits for it.
 func TestLoss18ARecordFromBeforeTheSuspendBesideAnEmptyStore(t *testing.T) {
 	t.Parallel()
 	c := begin(t)
 	c.sleepers("a1")
 	c.owner.ends()
+	c.fanout.ends()
 	c.owner.book.comesBack("a1", &marks.Agent{})
 	c.lose(marksStore)
+	c.losesKey(mailKey(ownerA, "a1"))
+	c.losesKey(rolesKey(ownerA, "a1"))
+	c.fanout = c.startFanout("fanout-2", 0, 1)
 	c.publishes(directPrefix+"a1", "now")
-	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) { o.hasNoRoom.Store(true) })
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) { o.isBlind.Store(true); o.hasNoRoom.Store(true) })
+	c.passes(3)
+	require.Empty(t, c.text(completeKey(ownerA)), "an agent can sleep against its record")
+	c.owner.isBlind.Store(false)
 	c.stands("a1")
 	c.keepsRoles(errMarked, "a1")
 	c.owner.hasNoRoom.Store(false)
+	c.hasStarted("a1", "now")
+}
+
+// The record says that the agent is starting and that its start was sent, and the agent sleeps: that start had no effect, or
+// the record is from before a later suspend.
+func TestLoss18AStartThatHadNoEffectIsSentAgain(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	c.sleepers("a1")
+	c.owner.ends()
+	slept := c.owner.book.see("a1")
+	c.owner.book.comesBack("a1", &marks.Agent{State: marks.AgentStarting, MarkID: slept.MarkID, MarkStore: slept.MarkStore, SuspendedAt: slept.SuspendedAt, Mail: slept.Mail, Roles: slept.Roles})
+	c.owner.book.becomes("a1", func(now *entry) { now.hasStarted = true })
+	c.publishes(directPrefix+"a1", "now")
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
 	c.hasStarted("a1", "now")
 }
 

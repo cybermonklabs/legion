@@ -1,7 +1,7 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -264,6 +264,9 @@
- 	failures = append(failures, err)
+@@ -295,6 +295,9 @@
+ 	}
  	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
  		failures = append(failures, l.looksAtEach(ctx, kind, sessions, func(session string, unanswered *silence) error {
 +			if _, agent, err := l.loads(ctx, session); err != nil || agent.State != marks.AgentSuspending {

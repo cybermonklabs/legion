@@ -2375,6 +2375,18 @@
       ],
       "faults": [
         {
+          "name": "complete-while-the-runtime-is-silent",
+          "patch": "tests/models/suspended-marks/faults/complete-while-the-runtime-is-silent.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["restoredWhileTheRuntimeIsSilentTest"]
+        },
+        {
+          "name": "stale-mark-starts-the-agent",
+          "patch": "tests/models/suspended-marks/faults/stale-mark-starts-the-agent.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["staleLookBringsNoMarkTest"]
+        },
+        {
           "name": "record-alone-ends-a-mark",
           "patch": "tests/models/suspended-marks/faults/record-alone-ends-a-mark.patch",
           "violates": "holdsAtEachStep",
@@ -2752,13 +2764,14 @@
               "members": [
                 "repair-is-noted-after-its-write",
                 "open-mark-replaces-the-one-in-force",
-                "end-by-somebody-else-goes-by-its-age"
+                "end-by-somebody-else-goes-by-its-age",
+                "complete-while-the-runtime-is-silent"
               ]
             },
             {
               "name": "late-write-faults",
               "part": "scripted",
-              "members": ["empty-look-proves-an-end", "old-connection-comes-back", "late-mark-is-left"]
+              "members": ["empty-look-proves-an-end", "old-connection-comes-back", "late-mark-is-left", "stale-mark-starts-the-agent"]
             },
             {
               "name": "loss-faults",

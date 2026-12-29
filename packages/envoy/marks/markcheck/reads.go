@@ -519,6 +519,13 @@ func (a *agent) startsAgain() {
 	a.asked++
 }
 
+// isAsked has the agent, which runs, report back with its next heartbeat.
+func (a *agent) isAsked() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.asked++
+}
+
 func (a *agent) endsSession() {
 	a.w.t.Helper()
 	ctx, cancel := a.w.context()

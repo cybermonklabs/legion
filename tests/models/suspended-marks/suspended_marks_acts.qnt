@@ -28,6 +28,8 @@ module suspended_marks_acts {
   action rests = do(restsWell(w))
   // The agent of p has room, starts, signs in and reports back. Then its owner ends the mark.
   action resumes(p: str): bool = do(startAgent(w, p)).then(whole(signIn(w, "a"), "sign")).then(do(seeAgent(w, p))).then(asks(p, "mark"))
+  // The owner starts the agent, which sleeps, and then the same.
+  action resumesFrom(p: str): bool = do(wake(w, "a")).then(resumes(p))
   // Both processes of the owner stop, and nobody starts them again.
   action goesDown = do(stop(stop(w, "P"), "Q"))
   pure def loseTwice(x: World): World = loseQuietly(loseQuietly(x, "a"), "a")
