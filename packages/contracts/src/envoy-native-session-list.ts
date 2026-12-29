@@ -13,6 +13,7 @@ import {
   storeId,
   word,
 } from "./envoy-native-session-call";
+import { isNativeSessionId } from "./envoy-native-subjects";
 import { checked, number, objectText, quoted } from "./envoy-native-text";
 
 /**
@@ -25,6 +26,8 @@ import { checked, number, objectText, quoted } from "./envoy-native-text";
  * topic does not cost a session its whole list.
  */
 export const SESSION_LIST_VERB = "list";
+/** The most replaced sessions that one request names. */
+export const SESSION_LIST_MAX_REPLACES = 1000;
 export const SESSION_PATH_CHANGE_SAVED_MAX_BYTES = 256;
 export const SESSION_PATH_CHANGE_SAVED_PATTERN = new RegExp(
   `^[A-Za-z0-9._-]{1,${SESSION_PATH_CHANGE_SAVED_MAX_BYTES}}$`
@@ -48,8 +51,17 @@ export const SESSION_TOPIC_REASONS = [
 export const SESSION_TOPIC_GAPS = [
   "private_projects",
   "github_events",
+  "no_project",
   "ci_events",
   "direct_mail",
+] as const;
+/** What became of a replaced session. A session keeps a later release's word as it stands. */
+export const SESSION_REPLACED_STATUSES = [
+  "taken",
+  "later",
+  "held",
+  "unknown",
+  "try_again",
 ] as const;
 
 /** A list in the log of all messages. */
@@ -63,10 +75,13 @@ export interface SessionListBase {
  * `remove` are the topics whose change was never answered. With `whole`, `add` is the host's whole list, only
  * where `start` is true and `base` null. `start` is true for a program's first list, which has the
  * `presence` of the session. `saved` are the topics of an earlier answer that the host has saved now.
- * `new_session` is true from a program that has just made the session's id. `path_change` is the number of the
- * session's newest move between its two paths, as its sign-in named it, and 0 if it never moved. It is left
- * out where the sign-in named none, and stands only beside `start`. So does `path_change_saved`, the newest
- * one of an answer that the host has saved, sent back as it came.
+ * `new_session` is true from a program that has just made the session's id. `replaces` are the sessions that
+ * this one replaced, the newest first and at most `SESSION_LIST_MAX_REPLACES`. It stands beside `start`, and
+ * without it where the session names one again after `try_again`. An empty one is not the same as none: only a
+ * request that has it gets `replaced` in its answer.
+ * `path_change` is the number of the session's newest move between its two paths, as its sign-in named it, and
+ * 0 if it never moved. It is left out where the sign-in named none, and stands only beside `start`. So does
+ * `path_change_saved`, the newest one of an answer that the host has saved, sent back as it came.
  */
 export interface SessionListChange {
   readonly request_id: string;
@@ -77,6 +92,7 @@ export interface SessionListChange {
   readonly whole: boolean;
   readonly saved: readonly string[];
   readonly new_session: boolean;
+  readonly replaces?: readonly string[];
   readonly presence?: EnvoyPresence;
   readonly path_change?: bigint;
   readonly path_change_saved?: string;
@@ -126,9 +142,21 @@ export interface SessionTopicsLater {
 }
 
 /**
+ * What became of a session that the request named in `replaces`: `status` is a word of
+ * `SESSION_REPLACED_STATUSES` or of a later release. `held` has `by`, the session to which its mail leads, and
+ * `try_again` has `retry_after_ms`.
+ */
+export interface SessionReplaced {
+  readonly status: string;
+  readonly by?: string;
+  readonly retry_after_ms?: number;
+}
+
+/**
  * `stored` says that the change stands, `changed` that another change came first, and `no_list` that the
  * service has no list on which the request could rest. `added` are topics that the path before had and
- * the request did not name. `path_change_saved` says to the service alone which move the answer covers: the
+ * the request did not name. `replaced` has a word on each session of the request's `replaces`, and is absent
+ * where the request had none. `path_change_saved` says to the service alone which move the answer covers: the
  * host saves it with the answer, and nobody else reads it.
  */
 export type SessionListResult =
@@ -138,6 +166,7 @@ export type SessionListResult =
       readonly added: readonly string[];
       readonly refused: readonly SessionTopicRefusal[];
       readonly later?: SessionTopicsLater;
+      readonly replaced?: ReadonlyMap<string, SessionReplaced>;
       readonly path_change_saved?: string;
     }
   | { readonly status: "changed"; readonly list: SessionList }
@@ -178,6 +207,20 @@ function readPathChangeSaved(reader: RecordReader): { readonly path_change_saved
   };
 }
 
+function readReplaces(reader: RecordReader): { readonly replaces?: readonly string[] } {
+  if (!reader.has("replaces")) return {};
+  const replaces = texts(reader, "replaces");
+  if (replaces.length > SESSION_LIST_MAX_REPLACES) {
+    reader.fail(`${replaces.length} replaced sessions, more than ${SESSION_LIST_MAX_REPLACES}`);
+  }
+  replaces.forEach((session, i) => {
+    if (!isNativeSessionId(session)) {
+      reader.fail(`replaces ${i} is not a session id of the native path`);
+    }
+  });
+  return { replaces };
+}
+
 export function decodeSessionListRequest(body: string | Uint8Array): SessionListRequest {
   const reader = RecordReader.parse("session list request", body);
   const request_id = requestId(reader);
@@ -203,6 +246,7 @@ export function decodeSessionListRequest(body: string | Uint8Array): SessionList
     whole,
     saved: texts(reader, "saved"),
     new_session: reader.boolean("new_session"),
+    ...readReplaces(reader),
     ...(start ? { presence: readEnvoyPresence(reader.object("presence")) } : {}),
     ...(reader.has("path_change") ? { path_change: count(reader, "path_change", 0) } : {}),
     ...readPathChangeSaved(reader),
@@ -226,6 +270,7 @@ export function encodeSessionListRequest(request: SessionListRequest): string {
           ["whole", String(request.whole)],
           ["saved", textsText(request.saved)],
           ["new_session", String(request.new_session)],
+          ...present("replaces", request.replaces, textsText),
           ...present("presence", request.presence, encodeEnvoyPresence),
           ...present("path_change", request.path_change, number),
           ...present("path_change_saved", request.path_change_saved, quoted),
@@ -300,8 +345,42 @@ function readResult(reader: RecordReader): SessionListResult {
       };
     }),
     ...(reader.has("later") ? { later: later() } : {}),
+    ...(reader.has("replaced") ? { replaced: readReplaced(reader.object("replaced")) } : {}),
     ...readPathChangeSaved(reader),
   };
+}
+
+function readReplaced(reader: RecordReader): ReadonlyMap<string, SessionReplaced> {
+  return new Map(
+    reader.names().map((session) => {
+      if (!isNativeSessionId(session)) reader.fail("names no session id of the native path");
+      return [session, readReplacedStatus(reader.object(session))];
+    })
+  );
+}
+
+function readReplacedStatus(reader: RecordReader): SessionReplaced {
+  const status = word(reader, "status");
+  switch (status) {
+    case "held":
+      return { status, by: reader.session("by") };
+    case "try_again":
+      return { status, retry_after_ms: milliseconds(reader, "retry_after_ms") };
+    default:
+      return { status };
+  }
+}
+
+function replacedText({ status, by, retry_after_ms: retry }: SessionReplaced): string {
+  if (by !== undefined && status !== "held") throw new Error(`by beside the status ${status}`);
+  if (retry !== undefined && status !== "try_again") {
+    throw new Error(`retry_after_ms beside the status ${status}`);
+  }
+  return objectText([
+    ["status", quoted(status)],
+    ...present("by", by, quoted),
+    ...present("retry_after_ms", retry, number),
+  ]);
 }
 
 function resultText(result: SessionListResult): string {
@@ -329,6 +408,7 @@ function resultText(result: SessionListResult): string {
               ["retry_after_ms", number(retry_after_ms)],
             ])
           ),
+          ...present("replaced", result.replaced, (replaced) => mapText(replaced, replacedText)),
           ...present("path_change_saved", result.path_change_saved, quoted),
         ] as const)
       : []),

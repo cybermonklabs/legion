@@ -77,10 +77,48 @@ test("an encoder refuses what its decoder refuses", () => {
   const refused = (other: Partial<lists.SessionListChange>) =>
     refusalOf(() => lists.encodeSessionListRequest({ ...change, ...other }));
   expect(refused({})).toBeUndefined();
+  expect(refused({ replaces: ["ses_b"] })).toBeUndefined();
   expect(refused({ start: true })).toContain("only one of start and presence");
   expect(refused({ whole: true })).toContain("without start");
   expect(refused({ base: { log_id: "", list_seq: 1n } })).toContain("log_id");
   expect(refused({ add: ["\ud800"] })).toBeDefined();
+});
+
+test("a start names at most the 1,000 newest sessions that it replaced", () => {
+  const start: lists.SessionListChange = {
+    request_id: "0123456789abcdef0123456789abcdef",
+    start: true,
+    base: null,
+    add: [],
+    remove: [],
+    whole: false,
+    saved: [],
+    new_session: false,
+    presence: {
+      protocol: 1,
+      session_id: "ses_a",
+      client_instance_id: "i1",
+      instance_missing: false,
+      plugin: "p",
+      plugin_version: "1",
+      machine_id: "",
+      host: "",
+      dir: "",
+      title: "",
+      capabilities: [],
+    },
+  };
+  const named = (count: number): lists.SessionListChange => ({
+    ...start,
+    replaces: Array.from({ length: count }, (_, i) => `s${i}`),
+  });
+  const most = named(1000);
+  expect(lists.decodeSessionListRequest(lists.encodeSessionListRequest(most))).toEqual(most);
+  expect(refusalOf(() => lists.encodeSessionListRequest(named(1001)))).toEndWith(
+    "1001 replaced sessions, more than 1000"
+  );
+  const other = { ...start, replaces: ["a.b"] };
+  expect(refusalOf(() => lists.encodeSessionListRequest(other))).toContain("replaces 0");
 });
 
 test("an answer is not written that its decoder refuses", () => {
@@ -105,4 +143,36 @@ test("an answer is not written that its decoder refuses", () => {
   expect(refused({ left_out: 0n })).toBeUndefined();
   expect(refused({ left_out: 1n })).toContain("left_out_since");
   expect(refused({ left_out_since: 1 })).toContain("left_out_since without left_out");
+});
+
+test("a word on a replaced session carries its own fields alone", () => {
+  const refused = (replaced: lists.SessionReplaced) =>
+    refusalOf(() =>
+      lists.encodeSessionListAnswer({
+        request_id: "0123456789abcdef0123456789abcdef",
+        result: {
+          status: "stored",
+          list: {
+            log_id: "l",
+            list_seq: 1n,
+            list_id: "s1",
+            topics: [],
+            leaves_out: [],
+            taken_off: new Map(),
+          },
+          added: [],
+          refused: [],
+          replaced: new Map([["ses_b", replaced]]),
+        },
+      })
+    );
+  expect(refused({ status: "held", by: "ses_c" })).toBeUndefined();
+  expect(refused({ status: "try_again", retry_after_ms: 1 })).toBeUndefined();
+  expect(refused({ status: "held" })).toContain("by is not a session id");
+  expect(refused({ status: "try_again" })).toContain("retry_after_ms is not a whole number");
+  expect(refused({ status: "taken", by: "ses_c" })).toContain("by beside the status taken");
+  expect(refused({ status: "held", by: "ses_c", retry_after_ms: 1 })).toContain(
+    "retry_after_ms beside the status held"
+  );
+  expect(refused({ status: "Later" })).toContain("status is not one lowercase word");
 });

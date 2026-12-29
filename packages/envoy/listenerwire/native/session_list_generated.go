@@ -9,6 +9,10 @@ import "regexp"
 // Generated from SESSION_LIST_VERB.
 const SessionCallVerbList = "list"
 
+// SessionListMaxReplaces is the most replaced sessions that one request names. Generated from
+// SESSION_LIST_MAX_REPLACES.
+const SessionListMaxReplaces = 1000
+
 // SessionPathChangeSavedMaxBytes bounds the word by which a session says which move of its path it has saved.
 // Generated from SESSION_PATH_CHANGE_SAVED_MAX_BYTES.
 const SessionPathChangeSavedMaxBytes = 256
@@ -43,6 +47,16 @@ const (
 const (
 	SessionTopicGapPrivateProjects = "private_projects"
 	SessionTopicGapGithubEvents    = "github_events"
+	SessionTopicGapNoProject       = "no_project"
 	SessionTopicGapCiEvents        = "ci_events"
 	SessionTopicGapDirectMail      = "direct_mail"
+)
+
+// What became of a replaced session. Generated from SESSION_REPLACED_STATUSES.
+const (
+	SessionReplacedStatusTaken    = "taken"
+	SessionReplacedStatusLater    = "later"
+	SessionReplacedStatusHeld     = "held"
+	SessionReplacedStatusUnknown  = "unknown"
+	SessionReplacedStatusTryAgain = "try_again"
 )

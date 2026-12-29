@@ -1,8 +1,10 @@
 import {
+  SESSION_LIST_MAX_REPLACES,
   SESSION_LIST_STATUSES,
   SESSION_LIST_VERB,
   SESSION_PATH_CHANGE_SAVED_MAX_BYTES,
   SESSION_PATH_CHANGE_SAVED_PATTERN,
+  SESSION_REPLACED_STATUSES,
   SESSION_TOPIC_GAPS,
   SESSION_TOPIC_REASONS,
 } from "../src/envoy-native-session-list";
@@ -19,6 +21,10 @@ import "regexp"
 // SessionCallVerbList is the verb of the call by which a session says what it follows (SessionServiceSubject).
 // Generated from SESSION_LIST_VERB.
 const SessionCallVerbList = ${JSON.stringify(SESSION_LIST_VERB)}
+
+// SessionListMaxReplaces is the most replaced sessions that one request names. Generated from
+// SESSION_LIST_MAX_REPLACES.
+const SessionListMaxReplaces = ${SESSION_LIST_MAX_REPLACES}
 
 // SessionPathChangeSavedMaxBytes bounds the word by which a session says which move of its path it has saved.
 // Generated from SESSION_PATH_CHANGE_SAVED_MAX_BYTES.
@@ -37,6 +43,11 @@ ${goNamedValues("SessionTopicReason", SESSION_TOPIC_REASONS)}
 // What a followed topic does not bring. Generated from SESSION_TOPIC_GAPS.
 const (
 ${goNamedValues("SessionTopicGap", SESSION_TOPIC_GAPS)}
+)
+
+// What became of a replaced session. Generated from SESSION_REPLACED_STATUSES.
+const (
+${goNamedValues("SessionReplacedStatus", SESSION_REPLACED_STATUSES)}
 )
 `;
 }

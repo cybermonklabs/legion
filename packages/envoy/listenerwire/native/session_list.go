@@ -21,9 +21,12 @@ type SessionListBase struct {
 // never answered. With Whole, Add is the host's whole list, only where Start is true and Base nil. Start is
 // true for a program's first list, which has the Presence of the session. Saved are the topics of an earlier
 // answer that the host has saved now. NewSession is true from a program that has just made the session's id.
-// PathChange is the number of the session's newest move between its two paths, as its sign-in named it, and 0 if
-// it never moved. It is nil where the sign-in named none, and stands only beside Start. So does PathChangeSaved,
-// the newest one of an answer that the host has saved, sent back as it came, and empty where there is none.
+// Replaces are the sessions that this one replaced, the newest first and at most SessionListMaxReplaces. It stands
+// beside Start, and without it where the session names one again after SessionReplacedStatusTryAgain. It is nil where
+// the request has none, and an empty one is not the same: only a request that has it gets Replaced in its answer.
+// PathChange is the number of the session's newest move between its two paths, as its sign-in named it, and 0 if it
+// never moved. It is nil where the sign-in named none, and stands only beside Start. So does PathChangeSaved, the
+// newest one of an answer that the host has saved, sent back as it came, and empty where there is none.
 //
 // End is the id of the session's last sign-in, and a request with it has nothing else.
 //
@@ -38,6 +41,7 @@ type SessionListRequest struct {
 	Whole           bool
 	Saved           []string
 	NewSession      bool
+	Replaces        []string
 	Presence        *Presence
 	PathChange      *uint64
 	PathChangeSaved string
@@ -78,17 +82,28 @@ type SessionTopicsLater struct {
 	RetryAfterMs uint64
 }
 
+// SessionReplaced is what became of a session that the request named in Replaces. Status is a SessionReplacedStatus
+// constant or a later release's word. By is SessionReplacedStatusHeld's alone, the session to which its mail leads,
+// and RetryAfterMs SessionReplacedStatusTryAgain's.
+type SessionReplaced struct {
+	Status       string
+	By           string
+	RetryAfterMs uint64
+}
+
 // SessionListResult is what became of a request. SessionListStatusStored says that the change stands and has
 // every field, Later only where there are such topics. SessionListStatusChanged says that another change came
 // first, and has List. SessionListStatusNoList and SessionListStatusEnded have nothing else. Added are topics
-// that the path before had and the request did not name. PathChangeSaved says to the service alone which move the
-// answer covers: the host saves it with the answer, and nobody else reads it. It is empty where there is none.
+// that the path before had and the request did not name. Replaced has a word on each session of the request's
+// Replaces, and is nil where the request had none. PathChangeSaved says to the service alone which move the answer
+// covers: the host saves it with the answer, and nobody else reads it. It is empty where there is none.
 type SessionListResult struct {
 	Status          string
 	List            *SessionList
 	Added           []string
 	Refused         []SessionTopicRefusal
 	Later           *SessionTopicsLater
+	Replaced        map[string]SessionReplaced
 	PathChangeSaved string
 }
 
@@ -144,6 +159,20 @@ func (r *recordReader) pathChangeSaved() string {
 		fmt.Sprintf("1 to %d letters, digits, dots, hyphens and underscores", SessionPathChangeSavedMaxBytes))
 }
 
+func (r *recordReader) replaces() []string {
+	if !r.has("replaces") {
+		return nil
+	}
+	replaces := r.texts("replaces")
+	r.atMost(SessionListMaxReplaces, "replaced sessions", len(replaces))
+	for i, session := range replaces {
+		if !ValidNativeSessionID(session) {
+			r.fail("replaces %d is not a session id of the native path", i)
+		}
+	}
+	return replaces
+}
+
 func (r *recordReader) listChange(c *SessionListRequest) {
 	c.Start, c.Whole = r.boolean("start"), r.boolean("whole")
 	if r.failed() == nil && !isJSONNull(r.fields["base"]) {
@@ -163,6 +192,7 @@ func (r *recordReader) listChange(c *SessionListRequest) {
 		r.fail("path_change_saved without start")
 	}
 	c.Add, c.Remove, c.Saved, c.NewSession = r.texts("add"), r.texts("remove"), r.texts("saved"), r.boolean("new_session")
+	c.Replaces = r.replaces()
 	if c.Start && r.failed() == nil {
 		presence := r.object("presence", r.fields["presence"]).presence()
 		c.Presence = &presence
@@ -178,7 +208,7 @@ func (r *recordReader) listChange(c *SessionListRequest) {
 func EncodeSessionListRequest(c SessionListRequest) ([]byte, error) {
 	o := newMarkObject().text("request_id", c.RequestID)
 	if c.End != "" {
-		if c.Start || c.Whole || c.NewSession || c.Base != nil || c.Presence != nil || c.PathChange != nil || c.PathChangeSaved != "" || len(c.Add)+len(c.Remove)+len(c.Saved) != 0 {
+		if c.Start || c.Whole || c.NewSession || c.Base != nil || c.Replaces != nil || c.Presence != nil || c.PathChange != nil || c.PathChangeSaved != "" || len(c.Add)+len(c.Remove)+len(c.Saved) != 0 {
 			return nil, fmt.Errorf("native: the end of a list beside a change")
 		}
 		return checked(o.boolean("end", true).text("list_id", c.End).bytes(), DecodeSessionListRequest)
@@ -190,6 +220,9 @@ func EncodeSessionListRequest(c SessionListRequest) ([]byte, error) {
 		o.object("base", newMarkObject().listBase(*c.Base))
 	}
 	o.texts("add", c.Add).texts("remove", c.Remove).boolean("whole", c.Whole).texts("saved", c.Saved).boolean("new_session", c.NewSession)
+	if c.Replaces != nil {
+		o.texts("replaces", c.Replaces)
+	}
 	if c.Presence != nil {
 		presence, err := EncodePresence(*c.Presence)
 		if err != nil {
@@ -267,8 +300,35 @@ func (r *recordReader) listResult() SessionListResult {
 		later := r.object("later", r.fields["later"])
 		result.Later = &SessionTopicsLater{Topics: later.texts("topics"), RetryAfterMs: later.integerWithin("retry_after_ms", 1, JSONSequenceMax)}
 	}
+	if r.has("replaced") {
+		result.Replaced = mailboxesOf(r, "replaced", func(replaced *recordReader, session string) SessionReplaced {
+			return replaced.object(session, replaced.fields[session]).sessionReplaced()
+		})
+	}
 	result.PathChangeSaved = r.pathChangeSaved()
 	return result
+}
+
+func (r *recordReader) sessionReplaced() SessionReplaced {
+	replaced := SessionReplaced{Status: r.sessionWord("status")}
+	switch replaced.Status {
+	case SessionReplacedStatusHeld:
+		replaced.By = r.session("by")
+	case SessionReplacedStatusTryAgain:
+		replaced.RetryAfterMs = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
+	}
+	return replaced
+}
+
+func (s SessionReplaced) object() *markObject {
+	o := newMarkObject().text("status", s.Status)
+	if s.By != "" {
+		o.text("by", s.By)
+	}
+	if s.RetryAfterMs != 0 {
+		o.number("retry_after_ms", s.RetryAfterMs)
+	}
+	return o
 }
 
 func (s SessionListResult) object() *markObject {
@@ -289,6 +349,9 @@ func (s SessionListResult) object() *markObject {
 	if s.Later != nil {
 		o.object("later", newMarkObject().texts("topics", s.Later.Topics).number("retry_after_ms", s.Later.RetryAfterMs))
 	}
+	if s.Replaced != nil {
+		o.object("replaced", mapObject(s.Replaced, func(o *markObject, session string, r SessionReplaced) { o.object(session, r.object()) }))
+	}
 	if s.PathChangeSaved != "" {
 		o.text("path_change_saved", s.PathChangeSaved)
 	}
@@ -300,12 +363,21 @@ func DecodeSessionListAnswer(raw []byte) (SessionCallAnswer[SessionListResult], 
 	return decodeSessionAnswer("session list answer", raw, (*recordReader).listResult)
 }
 
-// EncodeSessionListAnswer is the text of a. It refuses a field that the status of the result does not have.
+// EncodeSessionListAnswer is the text of a. It refuses a field that the status of the result, or of a replaced
+// session, does not have.
 func EncodeSessionListAnswer(a SessionCallAnswer[SessionListResult]) ([]byte, error) {
 	if s := a.Result; s != nil {
 		listed := s.Status == SessionListStatusStored || s.Status == SessionListStatusChanged
-		if !listed && s.List != nil || s.Status != SessionListStatusStored && (len(s.Added)+len(s.Refused) != 0 || s.Later != nil || s.PathChangeSaved != "") {
+		if !listed && s.List != nil || s.Status != SessionListStatusStored && (len(s.Added)+len(s.Refused) != 0 || s.Later != nil || s.Replaced != nil || s.PathChangeSaved != "") {
 			return nil, fmt.Errorf("native: the result %q of a list has a field of another one", s.Status)
+		}
+		for _, r := range s.Replaced {
+			switch {
+			case r.By != "" && r.Status != SessionReplacedStatusHeld:
+				return nil, fmt.Errorf("native: by beside the status %s", r.Status)
+			case r.RetryAfterMs != 0 && r.Status != SessionReplacedStatusTryAgain:
+				return nil, fmt.Errorf("native: retry_after_ms beside the status %s", r.Status)
+			}
 		}
 	}
 	if s := a.Result; s != nil && s.List != nil && s.List.LeftOut == 0 && s.List.LeftOutSince != 0 {
