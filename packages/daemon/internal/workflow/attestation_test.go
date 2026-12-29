@@ -555,8 +555,17 @@ func TestAnInputsHeadIsNotToldToTheWorkerOfARoleThatLeftThePlace(t *testing.T) {
 	seedRunAt(t, f.pool, f.issue.Key, 1, record.StepPlace{Task: "m", Kind: record.PlaceStep, Place: 1}, agentClaim(t, f.issue.Key, "impl-m"),
 		record.RunEntry{Entry: 1, Task: "implement"}, stepClock, false)
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `update step_starts set role = 'reviewer', claim = $2, run = 'ended', entry = 3, entry_task = 'review'
-			where issue = $1 and task = 'm' and place = 2`, f.issue.Key, string(agentClaim(t, f.issue.Key, "review-m"))); err != nil {
+		latest, found, err := f.engine.store.LatestRun(t.Context(), tx, f.issue.Key, record.StepPlace{Task: "m", Kind: record.PlaceStep, Place: 2})
+		if err != nil {
+			return err
+		}
+		if !found || latest.Ref.Generation() != f.issue.Generation {
+			return pgx.ErrNoRows
+		}
+		if err := tx.QueryRow(t.Context(), `update step_starts set role = 'reviewer', claim = $4, run = 'ended', entry = 3, entry_task = 'review'
+			where issue = $1 and generation = $2 and task = 'm' and kind = 'step'
+				and attempt = row(2, $3::bigint)::retained_attempt returning 1`,
+			f.issue.Key, int64(f.issue.Generation), latest.Ref.Starts(), string(agentClaim(t, f.issue.Key, "review-m"))).Scan(new(int)); err != nil {
 			return err
 		}
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "m", record.StepWaitAgent, &stepClock)

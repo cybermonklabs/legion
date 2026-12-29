@@ -43,12 +43,14 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 			seedAt(t, pool, issue, phase.Testing)
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: wakeTokenOf(t, issue.Key, tc.agent),
 				StepTask: "a", StepPlace: 2, Entry: 1})
-			seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
+			run := seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
 				wakeTokenOf(t, issue.Key, tc.agent), record.RunEntry{Entry: 1}, stepClock, tc.ranAs == "")
 			if tc.ranAs != "" {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					_, err := tx.Exec(t.Context(), `update step_starts set role = $2 where issue = $1 and task = 'a' and place = 2`, issue.Key, string(tc.ranAs))
-					return err
+					return tx.QueryRow(t.Context(), `update step_starts set role = $4
+						where issue = $1 and generation = $2 and task = 'a' and kind = 'step'
+							and attempt = row(2, $3::bigint)::retained_attempt returning 1`,
+						issue.Key, int64(issue.Generation), run.Ref.Starts(), string(tc.ranAs)).Scan(new(int))
 				})
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
