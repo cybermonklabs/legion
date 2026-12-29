@@ -68,6 +68,7 @@ import {
   isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
+  SHOWN_BEFORE_UPDATE_REFUSAL,
   slashCommandFrom,
 } from "@legion/pi-shared/dispatch-user-turn"
 import {
@@ -190,6 +191,7 @@ export interface ClaudeRecordRuntime {
     readonly effect: () => DeliveryWork<ConfirmedOutcome>
     readonly command?: PreparedRecordedTurn["command"]
     readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<ConfirmedOutcome>
+    readonly tellHidden?: () => Promise<unknown>
   }): DeliveryWork<RecordedOutcome>
   answer(
     delivery: DispatchDelivery,
@@ -543,7 +545,7 @@ export function createClaudeRecordRuntime(
         )
       }
     },
-    deliver({ identity, effect, command, recoverCommand }) {
+    deliver({ identity, effect, command, recoverCommand, tellHidden }) {
       const wait = new AbortController()
       inWork.set(identity, wait)
       const work = coordinator.deliver({
@@ -553,6 +555,7 @@ export function createClaudeRecordRuntime(
         effect,
         ...(command === undefined ? {} : { command }),
         ...(recoverCommand === undefined ? {} : { recoverCommand }),
+        ...(tellHidden === undefined ? {} : { tellHidden }),
       })
       recording.set(identity, work.effect)
       if (command !== undefined || identity.person?.mode === "btw") runtime.answerIsDue(work.effect)
@@ -1207,6 +1210,9 @@ export function createClaudeRecordDelivery(
                   },
                 }),
             ...(target === undefined ? {} : { recoverCommand }),
+            ...(candidate === undefined
+              ? {}
+              : { tellHidden: () => tell(candidate, { error: SHOWN_BEFORE_UPDATE_REFUSAL }) }),
           })
           let outcome: RecordedOutcome
           try {

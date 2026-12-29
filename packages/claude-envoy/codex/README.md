@@ -86,6 +86,7 @@ The SessionStart answers hook leaves messages marked `targeted: true` out of its
 until this session has taken them, including on resume before their frames arrive.
 The server records a take in the session's own host-record file, `codex-host-records/<session>.jsonl` under `PLUGIN_DATA`; outside a registered pod the session's id is the thread's.
 It does so once the message's complete row is in one of the session's rollouts and is synced to disk, and Envoy gets `done` only after that record is saved.
+For 72 hours after the session took a message on a release without host records, a Retry of it does not show, and the plugin answers that attempt with the reason.
 The inbox's `taken/` rename is only a reservation. Neither the PostToolUse hook's output nor a successful return of `codex queue` is a take: that return means stored, not consumed.
 A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook's next tool call, so it starts no turn.
 One longer than a hook context is cut in its middle.

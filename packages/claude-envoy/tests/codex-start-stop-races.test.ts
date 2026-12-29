@@ -404,7 +404,7 @@ test.each([
     expect(standIn.tries).toEqual([])
     if (by === "the stopped session") {
       held.release()
-      await passUntil("the late refusal", () => standIn.tries.length === 1)
+      await turnsUntil("the late refusal", () => standIn.tries.length === 1, throughTheLock)
       await recordOf(machine, "refused")
     }
 
