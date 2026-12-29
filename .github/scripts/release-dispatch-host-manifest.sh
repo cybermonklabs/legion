@@ -10,12 +10,13 @@ manifest="$pkg_dir/package.json"
 
 stamp() {
   local target=$1; shift
-  local tmp
-  tmp=$(mktemp "${target}.XXXXXX")
-  trap 'rm -f "$tmp"' RETURN
-  jq "$@" "$target" > "$tmp"
-  chmod --reference="$target" "$tmp"
-  mv "$tmp" "$target"
+  (
+    tmp=$(mktemp "${target}.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    jq "$@" "$target" > "$tmp"
+    chmod --reference="$target" "$tmp"
+    mv "$tmp" "$target"
+  )
 }
 
 url=$(.github/scripts/repo-paths.sh repository_url)

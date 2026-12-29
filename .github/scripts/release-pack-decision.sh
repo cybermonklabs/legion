@@ -49,12 +49,13 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 
 stamp() {
   local target=$1; shift
-  local tmp
-  tmp=$(mktemp "${target}.XXXXXX")
-  trap 'rm -f "$tmp"' RETURN
-  jq "$@" "$target" > "$tmp"
-  chmod --reference="$target" "$tmp"
-  mv "$tmp" "$target"
+  (
+    tmp=$(mktemp "${target}.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    jq "$@" "$target" > "$tmp"
+    chmod --reference="$target" "$tmp"
+    mv "$tmp" "$target"
+  )
 }
 
 hash_tarball() {

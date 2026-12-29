@@ -2710,6 +2710,27 @@ class DispatchHostManifestTest(unittest.TestCase):
                         "caller plugin.json.tmp removed")
         self.assertEqual(caller_host_tmp.read_text(), "caller host data")
 
+    def test_stamp_cleans_up_on_malformed_host(self):
+        """When jq fails on a malformed host descriptor the script fails,
+        leaves the original file unchanged and does not leak a temp file."""
+        pkg = self.work / "pkg-bad"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text(
+            json.dumps({"name": "test", "version": "0.0.0"}))
+        host_dir = pkg / ".claude-plugin"
+        host_dir.mkdir()
+        host_manifest = host_dir / "plugin.json"
+        host_manifest.write_text("not valid json")
+        before = set(host_dir.iterdir())
+        result = self._run_stamp(pkg, "3.0.0")
+        self.assertNotEqual(result.returncode, 0,
+                            "expected failure on malformed host descriptor")
+        self.assertEqual(host_manifest.read_text(), "not valid json",
+                         "malformed host file was modified")
+        after = set(host_dir.iterdir())
+        self.assertEqual(before, after,
+                         f"temp file leaked: {after - before}")
+
     def test_valid_descriptor_accepted(self):
         """The production check accepts a tarball with the right version."""
         for job_id in self.HOSTS:
