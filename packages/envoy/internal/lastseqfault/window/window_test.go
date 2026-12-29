@@ -100,6 +100,14 @@ func shippedFix(firstFixed map[string]string) map[string]asks.Ask {
 	return records
 }
 
+// laterShippedFix holds the shipped-fix record of a head that links a later release, 2.15.7, than
+// its line's first fixed one, 2.15.5.
+func laterShippedFix() map[string]asks.Ask {
+	records := shippedFix(nil)
+	records[asks.ReleasePage("2.15.7")] = asks.Ask{Answer: asks.AnswerMinimum, Kinds: []string{"two_holders", "skipped", "lost"}, Build: natsversion.HubBuild{Version: "2.15.7"}, Line: "2.15", FirstFixed: "2.15.5"}
+	return records
+}
+
 func withoutWhy(t *testing.T, p Plan) string {
 	t.Helper()
 	var kept []string
@@ -216,7 +224,7 @@ without-fix-module: github.com/nats-io/nats-server/v2@v2.15.4
 `},
 		{"go.mod on a later fixed release than the record's first: build (2) is still the release before the first fixed one",
 			headOf([]string{requires("v2.15.7")}, nil, nil),
-			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"})}, `window: open
+			Records{Asks: laterShippedFix()}, `window: open
 linked: github.com/nats-io/nats-server/v2@v2.15.7
 release: 2.15.7
 line: 2.15
@@ -255,7 +263,7 @@ without-fix-module: none
 `},
 		{"General closes the window of a later fixed release than the record's first: one build",
 			headOf([]string{requires("v2.15.7")}, nil, nil),
-			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{General: true, Patched: held.Patched}}, `window: closed
+			Records{Asks: laterShippedFix(), Hub: natsversion.HubRule{General: true, Patched: held.Patched}}, `window: closed
 linked: github.com/nats-io/nats-server/v2@v2.15.7
 release: 2.15.7
 line: 2.15
@@ -268,7 +276,7 @@ without-fix-module: none
 `},
 		{"the minimum closes the window of a later fixed release than the record's first: one build",
 			headOf([]string{requires("v2.15.7")}, nil, nil),
-			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{Minimum: "2.15.5"}}, `window: closed
+			Records{Asks: laterShippedFix(), Hub: natsversion.HubRule{Minimum: "2.15.5"}}, `window: closed
 linked: github.com/nats-io/nats-server/v2@v2.15.7
 release: 2.15.7
 line: 2.15
@@ -455,7 +463,7 @@ func TestTheHeadJudgeFailsAHubRuleNoReleaseMayCarry(t *testing.T) {
 func TestAReleaseIsFixedByItsOwnLinesRecord(t *testing.T) {
 	t.Parallel()
 	line215 := shippedFix(map[string]string{"2.15": "2.15.5"})
-	laterBuild := map[string]asks.Ask{asks.ReleasePage("2.15.7"): {Answer: asks.AnswerMinimum, Build: natsversion.HubBuild{Version: "2.15.7"}, Line: "2.15", FirstFixed: "2.15.5"}}
+	laterBuild := laterShippedFix()
 	for _, row := range []struct {
 		name, release string
 		records       map[string]asks.Ask

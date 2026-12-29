@@ -134,7 +134,8 @@ checkout() {
 }
 
 shipped_fix() {
-  printf '"https://github.com/nats-io/nats-server/releases/tag/v%s": {"Answer": "the check'"'"'s minimum", "Kinds": ["two_holders", "skipped", "lost"], "Line": "%s", "FirstFixed": "%s"}' "$2" "$1" "$2"
+  local build=${3:-$2}
+  printf '"https://github.com/nats-io/nats-server/releases/tag/v%s": {"Answer": "the check'"'"'s minimum", "Kinds": ["two_holders", "skipped", "lost"], "Build": {"Version": "%s"}, "Line": "%s", "FirstFixed": "%s"}' "$build" "$build" "$1" "$2"
 }
 
 records() {
@@ -210,6 +211,7 @@ unreversed() {
 hooks "$work/hooked"
 none=$(records none "")
 first=$(records first "$(shipped_fix 2.15 2.15.6)")
+later=$(records later "$(shipped_fix 2.15 2.15.6 2.15.7)")
 reverted=$(records reverted "$(shipped_fix 2.16 2.16.0)")
 
 if in_part hook-sets-and-flags; then
@@ -436,7 +438,7 @@ module "$fork" "$(pseudo $laterbase)" 2.15.7 fixed
 
 echo "case: go.mod names a later fixed release than the record's first"
 root=$(checkout later v2.15.7)
-build "$root" "$(planner "$first")" "$work/later.2" -build without-fix
+build "$root" "$(planner "$later")" "$work/later.2" -build without-fix
 check "build (2) is built" "$(is "$status" 0)"
 check "build (2) runs the release before the record's first fixed release" "$(is "$(value "$work/later.2" nats-version)" v2.15.5)"
 
