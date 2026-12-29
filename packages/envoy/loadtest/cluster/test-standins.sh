@@ -480,3 +480,30 @@ run_cluster tenfold --namespace "$ns" --storage-class premium-rwo --pg-major 18 
 no_create || fail "tenfold created something before refusing a run with no --legion-sample"
 pass "up starts loadgen stub-file-store in the runner on every run before the copy's Dispatch, on its stated fallback, with a throwaway service account of the copy's own universe and its certificate in their objects, and every Dispatch render reaches it; with --legion-sample it keeps a bearer of each project, bound to the Legion stand-in alone; replay-mix rewrites the versions whose rows hold no bytes, starts loadgen stub-legion on the sample and the run's bearers at its multiple, names it in each project's Legion setting as a signed-in person (loadgen legion-settings) before the window's first count, reads what every stand-in served before and after the run into stand-ins.json (refusals counted, a stand-in not reached alive false), stops the Legion stand-in, stops on a refused setting and on a failed rewrite, and is refused on a run with no --legion-sample; up and tenfold refuse a missing or bad flag before anything is taken"
 }
+
+part_session_list() {
+local start dispatch
+replay_mix_setup "$tmp/root-session-list"
+run_cluster replay-mix --namespace "$ns" plain --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "plain replay failed: $(cat "$tmp/out")"
+dispatch=$(doc_of Deployment dispatch)
+grep -A1 -- '- name: ENVOY_URL' <<<"$dispatch" | grep -qF "http://listener.$ns.svc:9020" ||
+  fail "a replay that registers all sessions changed Dispatch's listener"
+! grep -q '^session-list-' "$fake/runner-starts" || fail "a replay that registers all sessions started the front"
+run_cluster replay-mix --namespace "$ns" padded --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --registered-session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "padded replay failed: $(cat "$tmp/out")"
+dispatch=$(doc_of Deployment dispatch)
+grep -A1 -- '- name: ENVOY_URL' <<<"$dispatch" | grep -qF "http://session-list.$ns.svc:9020" ||
+  fail "Dispatch does not call session-list"
+start=$(grep '^session-list-padded ' "$fake/runner-starts") || fail "the front was not started"
+[[ $start == *" -upstream http://listener.$ns.svc:9020 -sessions /work/steps/padded/roster-sessions.json"* ]] ||
+  fail "the front has no upstream setting and shared ids: $start"
+start=$(grep '^replay-mix-padded ' "$fake/runner-starts") || fail "the driver was not started"
+[[ $start == *" -roster-sessions /work/steps/padded/roster-sessions.json "* && $start == *" -listener http://listener.$ns.svc:9020 "* ]] ||
+  fail "the driver does not keep the real listener and the front's id file: $start"
+jq -e '.session_list.sessions | .registered == 2289 and .added == 20601 and .added_without_events == 20165' "$run_dir/steps/padded/stand-ins.json" >/dev/null ||
+  fail "stand-ins.json does not state the population and shortfall"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down failed: $(cat "$tmp/out")"
+pass "a smaller registered population puts Dispatch behind session-list and keeps the driver on the real listener with the same added ids; registering all changes neither"
+}
