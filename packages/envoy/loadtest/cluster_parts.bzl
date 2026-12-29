@@ -42,6 +42,7 @@ CLUSTER_TEST_PARTS = [
     "copy-rank-migrate",
     "rolling-updates",
     "errexit-gaps",
+    "stored-order-evidence",
     "all-flags",
     "hub-store",
     "hub-claims",

@@ -448,7 +448,7 @@ graph_walkable_fake() {
   stall=${stall%%[[:space:]]*}
   if [ "$stall" != "$c" ]; then
     for _ in $(seq 100); do
-      [ ! -s "$FAKE_DIR/runner$stall" ] || break
+      [ ! -s "$FAKE_DIR/runner$stall" ] || (($(wc -l <"$FAKE_DIR/runner$stall") < ${FAKE_STALL_LINES:-1})) || break
       read -r -t 0.1 <>"$FAKE_DIR/sample-hold" || :
     done
     printf '%s: %s\n' "$stall" "$(head -n1 "$FAKE_DIR/runner$stall" 2>/dev/null)" >>"$FAKE_DIR/graph-stall-logs"
@@ -1168,6 +1168,25 @@ case $verb in
         '{kind: "dump", snapshot_time: $s, build_started_at: "2026-12-19T10:00:00Z", dump_prefix: $p, manifest_sha256: "abcd", release_last_migration: "20261217112819"}' >"$FAKE_DIR/restore-source"
       echo "restore: restored the dump; the copy's source: $(cat "$FAKE_DIR/restore-source")"
       exit 0
+    fi
+    if [ -n "${FAKE_REAL_LOADGEN:-}" ] && [ "$ctr" = runner ]; then
+      case $c in
+        "/work/loadgen prewarm-rate "* | "/work/loadgen prewarm-report "* | "/work/loadgen job-files "* | 'sh -c cd "/work/steps/'* | \
+          "tar -C /work/steps/"* | "cat /work/steps/"*)
+          case $c in
+            "/work/loadgen prewarm-"*) printf '%s\n' "$c" >>"$FAKE_DIR/prewarm-runs" ;;
+            'sh -c cd '*) printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/job-files-runs" ;;
+            "/work/loadgen job-files "*)
+              if [ -n "${FAKE_HANDOVER_FAIL:-}" ]; then
+                echo 'error: unable to upgrade connection: container not found ("runner")' >&2
+                exit 1
+              fi
+              ;;
+          esac
+          "${cmd[@]//\/work/$FAKE_DIR/runner/work}"
+          exit $?
+          ;;
+      esac
     fi
     case $c in
       'date +%s%N')
@@ -2624,6 +2643,9 @@ if [ "${FAKE_LOADGEN_FAIL:-}" = "$1" ]; then
   echo "fake loadgen: $1 failed" >&2
   exit 1
 fi
+if [ -n "${FAKE_REAL_LOADGEN:-}" ]; then
+  case $1 in prewarm-rate | prewarm-report | job-files | upkeep-lines | kept-lines) exec "$FAKE_REAL_LOADGEN" "$@" ;; esac
+fi
 out="" prev=""
 for a in "$@"; do
   [ "$prev" = -out ] && out=$a
@@ -3453,7 +3475,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
-  FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT
+  FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_STALL_LINES FAKE_HANDOVER_FAIL
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -12586,6 +12608,8 @@ source "$here/test-shape-readings.sh"
 source "$here/test-requests.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-fleet.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-fleet.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-long-run.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-long-run.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

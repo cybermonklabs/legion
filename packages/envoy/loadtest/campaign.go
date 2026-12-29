@@ -1279,6 +1279,9 @@ func (c *campaign) run(ctx context.Context) error {
 	if err := c.swapDryRunEnd(); err != nil {
 		return err
 	}
+	if err := c.restartsDryRunEnd(); err != nil {
+		return err
+	}
 	if c.st.CheckFault != "" {
 		return errors.New(c.st.CheckFault)
 	}
@@ -4304,6 +4307,8 @@ func (c *campaign) fetch(ctx context.Context, j *campaignJob) error {
 	_, statErr := os.Stat(filepath.Join(j.Dir, campaignLastFile[j.Role]))
 	j.Reads++
 	switch {
+	case err != nil && j.State == jobFailed && j.Role == campaignRoleShape && j.Reads < campaignFetchReads:
+		c.say("the failed run %s (%s): its files are not whole in its log at read %d of %d: %v", j.Name, j.what(), j.Reads, campaignFetchReads, err)
 	case j.State == jobFailed || j.Role == campaignRoleRecall || j.Role == campaignRoleDelete:
 		j.Fetched = true
 		if err != nil {
@@ -6836,6 +6841,7 @@ func (c *campaign) writeResults() error {
 	}
 	b.WriteString(c.recallStorageText())
 	b.WriteString(c.recordsText())
+	b.WriteString(c.runFilesText())
 	b.WriteString("\n## Dumps and copies\n\n| Dump | Snapshot | Copy | Instance | Job | Steps | Recall check |\n| ---: | --- | --- | --- | --- | --- | --- |\n")
 	for _, d := range c.st.Dumps {
 		for _, cp := range d.Copies {

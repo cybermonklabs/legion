@@ -778,12 +778,19 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		write(shapeRecordFile, shapeRec)
 		write("verbs.json", []any{})
 		write(shapeRunRecordFile, rec)
+		nth := map[string]int{}
 		for _, item := range strings.Split(argAfter(a, "--prewarm"), ",") {
 			if kind, _, _ := strings.Cut(item, ":"); kind == "restart" || kind == "stop" {
+				if nth[kind]++; nth[kind] > 1 {
+					kind += "-" + strconv.Itoa(nth[kind])
+				}
 				write("prewarm-"+kind+".json", map[string]any{})
 			}
 		}
 		write("related-checks.json", map[string]any{})
+		for _, file := range []string{roundTripAfterFile, serverSpeedFile, networkLimitFile, keptLinesGzFile} {
+			write(file, map[string]any{})
+		}
 		if argAfter(a, "--after-hour-bound") != "" && j.outcome != "no-after-hour" {
 			for name, v := range fakeAfterHourFiles(j.outcome, j.createdAt) {
 				write(name, v)
