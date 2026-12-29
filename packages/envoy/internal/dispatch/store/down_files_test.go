@@ -215,8 +215,8 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 }
 
 const (
-	downWalkRanges = 8
-	downWalkParts  = 4
+	downWalkRanges = 16
+	downWalkParts  = 8
 )
 
 func downWalkPart(migrations []pgmigrate.Migration, part int) []downRange {
@@ -226,27 +226,47 @@ func downWalkPart(migrations []pgmigrate.Migration, part int) []downRange {
 	return ranges[first:min(first+per, len(ranges))]
 }
 
-func TestEveryDownFileOfTheOldestMigrationsRestoresTheSchemaBeforeItsUp(t *testing.T) {
+func TestEveryDownFileOfTheFirstEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	walkDownFilesOfPart(t, 0)
 }
 
-func TestEveryDownFileOfTheEarlierMigrationsRestoresTheSchemaBeforeItsUp(t *testing.T) {
+func TestEveryDownFileOfTheSecondEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	walkDownFilesOfPart(t, 1)
 }
 
-func TestEveryDownFileOfTheLaterMigrationsRestoresTheSchemaBeforeItsUp(t *testing.T) {
+func TestEveryDownFileOfTheThirdEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	walkDownFilesOfPart(t, 2)
 }
 
-func TestEveryDownFileOfTheNewestMigrationsRestoresTheSchemaBeforeItsUp(t *testing.T) {
+func TestEveryDownFileOfTheFourthEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	walkDownFilesOfPart(t, 3)
 }
 
+func TestEveryDownFileOfTheFifthEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp(t *testing.T) {
+	walkDownFilesOfPart(t, 4)
+}
+
+func TestEveryDownFileOfTheSixthEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp(t *testing.T) {
+	walkDownFilesOfPart(t, 5)
+}
+
+func TestEveryDownFileOfTheSeventhEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp(t *testing.T) {
+	walkDownFilesOfPart(t, 6)
+}
+
+func TestEveryDownFileOfTheLastEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp(t *testing.T) {
+	walkDownFilesOfPart(t, 7)
+}
+
 var downWalkCases = []func(*testing.T){
-	TestEveryDownFileOfTheOldestMigrationsRestoresTheSchemaBeforeItsUp,
-	TestEveryDownFileOfTheEarlierMigrationsRestoresTheSchemaBeforeItsUp,
-	TestEveryDownFileOfTheLaterMigrationsRestoresTheSchemaBeforeItsUp,
-	TestEveryDownFileOfTheNewestMigrationsRestoresTheSchemaBeforeItsUp,
+	TestEveryDownFileOfTheFirstEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp,
+	TestEveryDownFileOfTheSecondEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp,
+	TestEveryDownFileOfTheThirdEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp,
+	TestEveryDownFileOfTheFourthEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp,
+	TestEveryDownFileOfTheFifthEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp,
+	TestEveryDownFileOfTheSixthEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp,
+	TestEveryDownFileOfTheSeventhEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp,
+	TestEveryDownFileOfTheLastEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp,
 }
 
 func walkDownFilesOfPart(t *testing.T, part int) {
@@ -326,10 +346,10 @@ func downFileNamesOfPart(t *testing.T, migrations []pgmigrate.Migration, part in
 	return names
 }
 
-// TestTheFourDownFileWalksTogetherRunEveryDownFile reads the directory, not the walks, so a down
-// file that no part holds fails here. It also states each file's transaction mode, which the four
-// walking cases no longer parse.
-func TestTheFourDownFileWalksTogetherRunEveryDownFile(t *testing.T) {
+// TestTheDownFileWalksTogetherRunEveryDownFile reads the directory, not the walks, so a down file
+// that no part holds fails here. It also states each file's transaction mode, which the walking
+// cases no longer parse.
+func TestTheDownFileWalksTogetherRunEveryDownFile(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
@@ -388,7 +408,7 @@ func TestTheFourDownFileWalksTogetherRunEveryDownFile(t *testing.T) {
 		}
 	}
 	if len(held) != len(want) {
-		t.Errorf("the four parts together hold %d down files, want %d", len(held), len(want))
+		t.Errorf("the parts of the walk together hold %d down files, want %d", len(held), len(want))
 	}
 }
 

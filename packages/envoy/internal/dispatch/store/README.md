@@ -102,11 +102,11 @@ The first lock skips a table on which the runner's login holds none of `UPDATE`,
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
 Read its header first, since a down file can delete data for good, and run it only once no process serves a build that uses what it removes.
 
-Four cases walk those files, one for each quarter of the migration history
-(`TestEveryDownFileOfThe{Oldest,Earlier,Later,Newest}MigrationsRestoresTheSchemaBeforeItsUp` in `down_files_test.go`),
-each an isolated Bazel target of its own.
-One case that walked them all took about 74 s against the 60 s a case gets (`bazel/slow_tests.py`), and the walk grows with every migration, so each case now builds the templates of its own ranges alone.
-`TestTheFourDownFileWalksTogetherRunEveryDownFile` reads the migrations directory and fails for a down file that no part holds.
+Eight cases walk those files, one for each eighth of the migration history
+(`TestEveryDownFileOfThe{First,Second,Third,Fourth,Fifth,Sixth,Seventh,Last}EighthOfTheMigrationsRestoresTheSchemaBeforeItsUp` in `down_files_test.go`), each a Bazel target of its own that runs under the 60 s a small test gets.
+One case that walked them all took about 74 s against the 60 s a case gets (`bazel/slow_tests.py`), and the walk grows with every migration.
+A first split into four parts was measured on CI on 29 December 2026: three parts passed and the third, with two ranges of about 36 s each, ran out of its 60 s outer deadline, so the walk now runs 16 ranges over 8 parts.
+`TestTheDownFileWalksTogetherRunEveryDownFile` reads the migrations directory and fails for a down file that no part holds.
 
 **A SQL function runs wherever a trigger calls it, not only for the table in its name.**
 Before you say what a migration that replaces a function costs, search the migrations for the function's callers, up to the triggers and their tables.

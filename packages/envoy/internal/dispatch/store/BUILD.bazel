@@ -10,10 +10,14 @@ ISOLATED = {
 
 # keep
 DOWN_FILE_PARTS = {
-    "store_down_files_oldest_test": "TestEveryDownFileOfTheOldestMigrationsRestoresTheSchemaBeforeItsUp",
-    "store_down_files_earlier_test": "TestEveryDownFileOfTheEarlierMigrationsRestoresTheSchemaBeforeItsUp",
-    "store_down_files_later_test": "TestEveryDownFileOfTheLaterMigrationsRestoresTheSchemaBeforeItsUp",
-    "store_down_files_newest_test": "TestEveryDownFileOfTheNewestMigrationsRestoresTheSchemaBeforeItsUp",
+    "store_down_files_first_test": "TestEveryDownFileOfTheFirstEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp",
+    "store_down_files_second_test": "TestEveryDownFileOfTheSecondEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp",
+    "store_down_files_third_test": "TestEveryDownFileOfTheThirdEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp",
+    "store_down_files_fourth_test": "TestEveryDownFileOfTheFourthEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp",
+    "store_down_files_fifth_test": "TestEveryDownFileOfTheFifthEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp",
+    "store_down_files_sixth_test": "TestEveryDownFileOfTheSixthEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp",
+    "store_down_files_seventh_test": "TestEveryDownFileOfTheSeventhEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp",
+    "store_down_files_last_test": "TestEveryDownFileOfTheLastEighthOfTheMigrationsRestoresTheSchemaBeforeItsUp",
 }
 
 # keep
