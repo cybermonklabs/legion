@@ -263,6 +263,9 @@ test("the issue page on a phone opens the bar with one tap of its own header", a
     expect(search.getAttribute("aria-expanded")).toBe("false");
     expect(search.getAttribute("title")).toBe("Search and actions");
     expect(search.className).toContain("touch-floor:before:min-h-11");
+    const row = search.parentElement;
+    expect(row?.className).toContain("flex-nowrap");
+    expect(row?.className).not.toContain("flex-wrap");
     await user.click(search);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
   } finally {

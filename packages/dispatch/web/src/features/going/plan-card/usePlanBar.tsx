@@ -112,7 +112,9 @@ interface Shown {
   readonly error: string | undefined;
   readonly id: string | undefined;
   readonly opened: boolean;
+  readonly lostEarlier: boolean;
   readonly retryKey: string | undefined;
+  readonly startedId: string | undefined;
   readonly stopped: boolean;
   readonly ticket: Ticket;
   readonly turns: readonly string[];
@@ -124,6 +126,7 @@ interface Start {
   readonly continues: string | undefined;
   readonly earlier: readonly string[];
   readonly key?: string;
+  readonly lostEarlier?: boolean;
   readonly line: RunLine;
   readonly turns: readonly string[];
   readonly typed: string;
@@ -139,6 +142,9 @@ const ACTION_LABELS: Readonly<Record<NonNullable<EndAction>, string>> = {
 const NO_RUNS: readonly StoredRun[] = [];
 
 const PLAN_MOVED = "The plan changed before your approval, and nothing was approved";
+
+const EARLIER_NOT_CARRIED =
+  "Not carried: the earlier turns of this conversation. Dispatch reads only what you say here.";
 
 function statusOf(
   phase: RunPhase,
@@ -355,6 +361,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     earlier,
     key = newSendKey(),
     line,
+    lostEarlier = false,
     turns,
     typed,
     words,
@@ -366,8 +373,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       earlier,
       error: undefined,
       id: undefined,
+      lostEarlier,
       opened: false,
       retryKey: undefined,
+      startedId: undefined,
       stopped: false,
       ticket,
       turns,
@@ -375,7 +384,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     startChangeRun({ context, continues, key, line, words }, input.login).then(
       (made) => {
         if (ticket.cancelled) {
-          void stopChangeRun(made.id, input.login).catch(() => undefined);
+          void stopChangeRun(made.id, input.login)
+            .then(() =>
+              setShown((current) =>
+                current?.ticket === ticket ? { ...current, startedId: made.id } : current
+              )
+            )
+            .catch(() => undefined);
           return;
         }
         if (choices !== undefined) keepChoices(made.id, choices);
@@ -400,6 +415,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             continues: undefined,
             earlier,
             line,
+            lostEarlier: turns.length > 1 || earlier.length > 0,
             turns: [words],
             typed,
             words,
@@ -444,12 +460,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       return;
     }
     if (shown.id === undefined) {
-      if (shown.error === undefined) return;
+      if (shown.error === undefined && !shown.stopped) return;
       setDraft("");
       start({
         choices: shown.choices,
         context: shown.context,
-        continues: shown.ticket.continues,
+        continues: shown.startedId ?? shown.ticket.continues,
         earlier: shown.earlier,
         line: "do",
         turns: [...shown.turns.slice(0, -1), words],
@@ -499,8 +515,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       earlier: [],
       error: undefined,
       id: kept.id,
+      lostEarlier: false,
       opened: true,
       retryKey: undefined,
+      startedId: undefined,
       stopped: false,
       ticket: {
         cancelled: false,
@@ -619,7 +637,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             start({
               choices: shown.choices,
               context: shown.context,
-              continues: ticket.continues,
+              continues: shown.startedId ?? ticket.continues,
               earlier: shown.earlier,
               line: ticket.line,
               turns,
@@ -678,11 +696,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const shownPhase: RunPhase =
     shown.stopped || startFailed !== undefined || gone ? "failure" : phase;
   const notKept = notKeptWords(live.notKept);
+  const carried = shown.lostEarlier
+    ? [EARLIER_NOT_CARRIED, notKept].filter((one) => one !== undefined).join(" ")
+    : notKept;
   const model: RunModel = {
     approve,
     asker: input.login,
     busy: local.busy,
-    carried: notKept,
+    carried,
     changed: live.changed,
     corrections: turns.slice(1),
     edit: live.edit,

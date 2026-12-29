@@ -24,13 +24,13 @@ export function IssueIdentityRow({
 }): ReactNode {
   const details = useMarginDrawer();
   return (
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+    <div className="flex min-h-[22px] min-w-0 flex-nowrap items-center gap-x-2.5">
       <ShellNavigationButton className={pageHeaderControl} />
       <ShellSearchButton className={pageHeaderControl} />
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
+        className={`flex min-w-0 flex-nowrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
       >
-        <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
+        <span className="min-w-0 truncate" {...authorText}>
           {project}
         </span>
         <span aria-hidden="true" className="shrink-0" {...pageChrome}>
@@ -40,7 +40,7 @@ export function IssueIdentityRow({
           <>
             {}
             <Link
-              className={`min-w-0 underline underline-offset-2 [overflow-wrap:anywhere] ${linkHoverText}`}
+              className={`min-w-0 truncate underline underline-offset-2 ${linkHoverText}`}
               to={buildIssuePath({ key: parent, kind: "issue" })}
               {...authorText}
             >
@@ -66,7 +66,7 @@ export function IssueIdentityRow({
       {details === undefined ? null : (
         <button
           aria-expanded={details.open}
-          className={pageHeaderControl}
+          className={`shrink-0 ${pageHeaderControl}`}
           data-dd-action-name="Issue details"
           data-testid="issue-details-control"
           {...{ [DETAILS_ATTRIBUTE]: "" }}
