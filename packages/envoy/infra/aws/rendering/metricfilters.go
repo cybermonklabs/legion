@@ -113,27 +113,29 @@ var ListenerLogSignals = []LogSignal{
 			{"durable-refused-filter", `{ $.level = "ERROR" && $.msg = "subscribe refused, shutting down" }`},
 		},
 		description: "An Envoy listener start refused its durable consumer (`subscribe refused, shutting " +
-			"down`), so every replacement task exits 1 while the old task keeps serving, until the " +
-			"circuit breaker rolls the deployment back and the apply fails. Read the line's `error` in " +
-			"%s: a durable carrying an idle heartbeat or an ack policy other than explicit, which NATS " +
-			"cannot change in place, is recreated by the recipe in cybermonklabs/legion " +
-			"packages/envoy/deploy/README.md (Recreating a listener's durable), which keeps its cursor; " +
-			"`bus: NATS denied the publish to \"<subject>\"` is the listener's NATS grant refusing the " +
-			"durable's read, create or update, which the grant must allow.",
+			"down`): the durable carries an idle heartbeat or an ack policy other than explicit, " +
+			"which NATS cannot change in place, so every replacement task exits 1 while the old task " +
+			"keeps serving, until the circuit breaker rolls the deployment back and the apply fails. " +
+			"Read %s for the " +
+			"durable and the setting, then recreate the durable by the recipe in cybermonklabs/legion " +
+			"packages/envoy/deploy/README.md (Recreating a listener's durable), which keeps its cursor.",
 	},
 	{
 		alarm:  "subscribe-exhausted",
 		metric: "SubscribesExhausted",
 		filters: []struct{ name, pattern string }{
-			{"subscribe-exhausted-filter", `{ $.level = "ERROR" && $.msg = "subscribe failed after max attempts, shutting down" }`},
+			{"subscribe-exhausted-filter", `{ $.level = "ERROR" && $.msg = "lease holder cannot deliver from the durable" }`},
 		},
-		description: "An Envoy listener start gave up setting up its durable subscription 135 s after its first " +
-			"attempt (`subscribe failed after max attempts, shutting down`). ECS had already stopped the " +
-			"old task, so every replacement exits 1 the same way once its own bind gives up. Read the " +
-			"line's `error` in %s: `consumer is already bound to a subscription` " +
-			"means something still holds the durable's push binding (find it with `nats consumer " +
-			"info ENVOY_NOTIFICATIONS listener-<machine id>`, push_bound, and stop it); any other " +
-			"error is JetStream failing the consumer lookup, create or update.",
+		description: "An Envoy listener cannot decide delivery (`lease holder cannot deliver from the durable`): " +
+			"135 s, again every 5 min, or at an earlier monitor exit. Read `reason` and `waited_ms` in %s. " +
+			"A pod and lease call name a failed read, take or renewal; a never-read copy also alarms, " +
+			"although agent messages still flow. A standby can alarm while another pod delivers. " +
+			"Check `/healthz` and the NATS grant for `envoy_listener`. Reason " +
+			"`another subscriber holds the durable's push binding`: usually a build from before the lease. " +
+			"Find it with `nats consumer info ENVOY_NOTIFICATIONS listener-<machine id>` " +
+			"(push_bound; with fresh names, use the consumer key `durable.listener-<machine id>` " +
+			"of `envoy_session_consumers` names) and stop it. Other reasons name a failed durable call. " +
+			"The holder gives the lease up unless the NATS grant refuses the call.",
 	},
 	{
 		alarm:  "bucket-missing",
@@ -218,8 +220,6 @@ func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	return filters
 }
 
-// The stream warning is from Dispatch binaries that owned the stream; the pool
-// error is from Dispatch's text log. The broker caller writes an unstructured line.
 var dispatchMetricFilters = []struct {
 	name, pattern, metric string
 	broker                bool
