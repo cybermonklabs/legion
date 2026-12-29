@@ -19,23 +19,37 @@ import (
 //
 // It is empty for everybody else, and their refusal has to stay that of an unknown commit. So the credential has to
 // prove the agent's session, and a daemon's credential the role it holds, whatever the project's proven_sessions says:
-// a call that only names a session gets nothing here.
+// a call that only names a session gets nothing here. The repository is all that leaves, since the stored result has to
+// name it where it is not the issue's own.
 func (s *server) taskAgentPullRepository(ctx context.Context, q store.Queryer, issue string, agent model.Actor, commits ...string) (string, error) {
 	if !agent.Proven || sessionOf(agent) == "" || len(commits) == 0 {
 		return "", nil
 	}
+	own, err := holdsProvenRole(ctx, q, issue, agent)
+	if err != nil {
+		return "", err
+	}
+	if !own {
+		var launched bool
+		if err := q.QueryRow(ctx, `select exists (select from workflow_run_launches
+			where issue_key = $1 and session = $2 and not retired)`, issue, agent.ID).Scan(&launched); err != nil || !launched {
+			return "", err
+		}
+	}
 	reader, _ := viewerFrom(ctx)
 	cut, workflow, err := s.workflowPullCut(ctx, q, reader, func() (*workflowstore.TaskWorkflow, error) {
-		return readTaskWorkflowForWrite(ctx, q, issue)
+		return workflowstore.ReadTaskWorkflow(ctx, q, issue)
 	})
 	if err != nil || cut.Empty() {
 		return "", err
 	}
-	holds, err := taskAgentHolds(ctx, q, workflow, agent)
-	if err != nil {
-		return "", err
+	holds := func(*report.TaskAttempt) bool { return true }
+	if !own {
+		if holds, err = launchedAttempts(ctx, q, workflow, agent); err != nil {
+			return "", err
+		}
 	}
-	if workflow.Plan == nil && holds(nil) {
+	if workflow.Plan == nil && own {
 		cut = cut.ForOwnDaemon()
 	}
 	var repositories []string
@@ -68,32 +82,25 @@ func (s *server) taskAgentPullRepository(ctx context.Context, q store.Queryer, i
 	return repository, nil
 }
 
-// taskAgentHolds says which attempts the agent works on: every one of the issue that it holds a role on, and those that
-// it was launched for by the team of another issue that it holds a role on.
-func taskAgentHolds(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, agent model.Actor) (func(*report.TaskAttempt) bool, error) {
-	own, err := holdsProvenRole(ctx, q, workflow.Issue, agent)
-	if err != nil {
-		return nil, err
-	}
+// launchedAttempts admits the attempts that another issue's team holds now and launched the agent for. Such an agent
+// holds its role on the team's issue.
+func launchedAttempts(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, agent model.Actor) (func(*report.TaskAttempt) bool, error) {
 	works := make(map[string]bool)
 	for i := range workflow.Attempts {
 		attempt := &workflow.Attempts[i]
-		if own || attempt.TeamIssue == "" || attempt.TeamIssue == workflow.Issue || !workflow.TeamHoldsAttempt(attempt) ||
+		if attempt.TeamIssue == "" || attempt.TeamIssue == workflow.Issue || !workflow.TeamHoldsAttempt(attempt) ||
 			!hasBoundTaskSession(attempt, 0) || attempt.LatestLaunch().Session != agent.ID {
 			continue
 		}
-		if held, err := holdsProvenRole(ctx, q, attempt.TeamIssue, agent); err != nil {
-			return nil, err
-		} else if !held {
-			continue
+		held, err := holdsProvenRole(ctx, q, attempt.TeamIssue, agent)
+		if held && err == nil {
+			works[attempt.ID], err = taskTeamWorks(ctx, q, workflow.Issue, attempt)
 		}
-		if works[attempt.ID], err = taskTeamWorks(ctx, q, workflow.Issue, attempt); err != nil {
+		if err != nil {
 			return nil, err
 		}
 	}
-	return func(attempt *report.TaskAttempt) bool {
-		return own || attempt != nil && works[attempt.ID]
-	}, nil
+	return func(attempt *report.TaskAttempt) bool { return attempt != nil && works[attempt.ID] }, nil
 }
 
 func holdsProvenRole(ctx context.Context, q store.Queryer, issue string, agent model.Actor) (bool, error) {

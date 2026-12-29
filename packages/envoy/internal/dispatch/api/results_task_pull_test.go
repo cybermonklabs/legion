@@ -102,7 +102,13 @@ func TestOnlyATasksOwnAgentRecordsAtItsHiddenPullRequest(t *testing.T) {
 	want(t, "the other team's agent after its role ended", proven(elsewhere), "", otherHead)
 	publish(t, taker, holder("architect", "session-architect"), holder("implementer", elsewhere))
 	want(t, "the other team's agent published again", proven(elsewhere), settlementRepo, otherHead)
-	seedExec(t, f.database, "end the other team's hold", `update workflow_task_slots set cancelled = true
-		where issue_key = $1 and task_key = 'default/second'`, f.issue.Key)
-	want(t, "the other team's agent after its team lost the task", proven(elsewhere), "", otherHead)
+	replacement := uuid.NewString()
+	seedExec(t, f.database, "record an attempt of the issue's own team", `insert into workflow_task_attempts
+		(issue_key, id, task_key, task_id, plan_id, plan_version, team_run, team_project, task, fix_check)
+		select issue_key, $3::uuid, task_key, task_id, plan_id, plan_version, $4::uuid, $5, task - 'team_issue' - 'team_plan_attempt', fix_check
+		from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
+		f.issue.Key, grant.Attempt, replacement, uuid.NewString(), legionProjectOf(f.issue.Key))
+	seedExec(t, f.database, "transfer the task to it", `update workflow_task_slots set attempt = $2::uuid
+		where issue_key = $1 and task_key = 'default/second'`, f.issue.Key, replacement)
+	want(t, "the other team's agent after its task was transferred", proven(elsewhere), "", otherHead)
 }
