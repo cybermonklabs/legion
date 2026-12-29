@@ -304,6 +304,7 @@ type testServerOptions struct {
 	dispatchChecks               cievents.DispatchChecks
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool
+	routeRequests                *routeRequests
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -604,7 +605,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if notices != nil {
 		registered.Notices = notices.hub
 	}
-	served := register(routeCounting{mux}, lifetime, registered)
+	served := register(routeCounting{mux, options.routeRequests}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)

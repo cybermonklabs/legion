@@ -17,6 +17,13 @@ func nonTransactionalHeader(sql string) bool {
 const nonTransactionalMarker = directivePrefix + "non-transactional"
 
 func misplacedMarker(name, sql string, header int) error {
+	body := sql
+	for range header {
+		_, body, _ = strings.Cut(body, "\n")
+	}
+	if !strings.Contains(body, directivePrefix) {
+		return nil
+	}
 	return scanSQL(sql, func(token sqlToken) error {
 		if token.kind != sqlComment {
 			return nil
@@ -49,7 +56,7 @@ var statementTimeoutForm = regexp.MustCompile(`^-- pgmigrate:statement-timeout (
 var errFirstStatement = errors.New("the migration's first statement")
 
 func statementTimeoutDeclaration(name, sql string) (time.Duration, int, error) {
-	if !containsFold(sql, statementTimeoutMarker) {
+	if !containsMarkerFold(sql, statementTimeoutMarker) {
 		return 0, 0, nil
 	}
 	var declared time.Duration

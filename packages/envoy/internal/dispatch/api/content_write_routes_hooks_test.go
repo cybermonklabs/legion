@@ -360,14 +360,14 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			continue
 		}
 		probed[probe.route] = true
-		before, requests := contentWritesUnder(probe.route, probe.document), requestsTo(probe.route)
+		before, requests := contentWritesUnder(probe.route, probe.document), tour.routeRequests.requestsTo(probe.route)
 		answered := probe.send(t)
 		if answered.Code != probe.status {
 			t.Errorf("%s answered %d %s, want %d", probe.route, answered.Code, answered.Body.String(), probe.status)
 			continue
 		}
-		if requestsTo(probe.route) == requests {
-			t.Errorf("%s answered %d and the run's count of requests by route (routeCounting) holds none to it", probe.route, answered.Code)
+		if tour.routeRequests.requestsTo(probe.route) == requests {
+			t.Errorf("%s answered %d and the tour server's count of requests by route (routeCounting) stayed at %d", probe.route, answered.Code, requests)
 		}
 		wrote := contentWritesUnder(probe.route, probe.document) - before
 		switch {
