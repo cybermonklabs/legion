@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,6 +61,10 @@ type childArchitectRig struct {
 	runner    *outbox
 	published *outboxPublisher
 	dispatch  *outboxDispatch
+	// board and queue are the task workflow's door, as configureTaskWorkflow builds it: each status
+	// move Dispatch commits with its actor reaches the workflow through the queue (see apply).
+	board *childArchitectBoard
+	queue *taskIssueQueue
 }
 
 func newChildArchitectRig(t *testing.T) *childArchitectRig {
@@ -125,7 +131,208 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 		},
 	}
 	admission.UseTaskAdmission(rig.workflowSnapshot, func(string) {})
+	rig.board = &childArchitectBoard{rig: rig, event: 5000, events: map[string][]json.RawMessage{}}
+	work := &workflowRuntime{pool: pool, records: records, engine: engine, admission: admission, dispatch: rig.board, dispatchProject: "LEGION",
+		projectID: "legion", bootStore: st, outbox: rig.runner, log: quietLogger(), now: time.Now}
+	queue, err := newTaskIssueQueue(work, rig.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		return work.applyTaskSnapshot(ctx, snapshot, rig.board, nil)
+	})
+	if err != nil {
+		t.Fatalf("build the task issue queue: %v", err)
+	}
+	// A read the queue wakes for another issue waits until the test ends, as nativeStopQueue's do, so
+	// only the move the test delivers applies.
+	life, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	queue.life, queue.ready, queue.lifecycleHandlers = life, make(chan struct{}), admit.Handlers(records, "LEGION", engine, admission)
+	work.taskIssues, rig.queue = queue, queue
 	return rig
+}
+
+// childArchitectBoard is the Dispatch the rig's task issue queue reads. It holds the issue.updated
+// event each status move the rig delivers commits, numbered as Dispatch numbers events: one event ID
+// sequence for the project and one revision sequence for each issue. It shows each issue's children
+// as the rig records them, and each workflow as the rig's views show it.
+type childArchitectBoard struct {
+	dispatch.Client
+	dispatch.TaskIssueClient
+	rig    *childArchitectRig
+	mu     sync.Mutex
+	event  int64
+	events map[string][]json.RawMessage
+}
+
+type childArchitectBoardEvent struct {
+	ID      int64 `json:"id"`
+	Seq     int64 `json:"seq"`
+	Payload struct {
+		Status string   `json:"status"`
+		Title  string   `json:"title"`
+		Rank   string   `json:"rank"`
+		Parent *string  `json:"parent"`
+		Labels []string `json:"labels"`
+	} `json:"payload"`
+}
+
+// commit stores move as the event Dispatch commits for it and answers the event's lifecycle hint. A
+// move at a revision the board holds already is that event delivered again, with its own event ID.
+func (b *childArchitectBoard) commit(move intake.DispatchIssue) intake.IssueHint {
+	b.rig.t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	hint := intake.IssueHint{Issue: move.Key, Kind: move.Type, Revision: move.Seq, Lifecycle: true}
+	for _, raw := range b.events[move.Key] {
+		var stored childArchitectBoardEvent
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			b.rig.t.Fatalf("decode a stored event of %s: %v", move.Key, err)
+		}
+		if stored.Seq == move.Seq {
+			if stored.Payload.Status != move.Status {
+				b.rig.t.Fatalf("the rig moved %s to %s at revision %d, where Dispatch holds its move to %s", move.Key, move.Status, move.Seq, stored.Payload.Status)
+			}
+			hint.Event = stored.ID
+			return hint
+		}
+	}
+	actor := map[string]any{"kind": "user", "id": move.PersonActor}
+	if move.ActorSession != "" {
+		actor = map[string]any{"kind": "session", "id": move.ActorSession}
+	}
+	labels := move.Labels
+	if labels == nil {
+		labels = []string{}
+		if move.HandedOver {
+			labels = []string{dispatch.LegionLabel}
+		}
+	}
+	var parent *string
+	if move.Parent != "" {
+		parent = &move.Parent
+	}
+	payload := map[string]any{"key": move.Key, "title": move.Title, "status": move.Status, "rank": move.Rank, "parent": parent,
+		"resolved_repo": move.ResolvedRepo, "labels": labels, "changed": []string{"status"}}
+	if len(move.Blockers) != 0 {
+		payload["blocked_by"] = move.Blockers
+	}
+	switch {
+	case move.ManagingParentPark:
+		payload["status_role"] = "managing_parent"
+	case move.ControllerStatusMove:
+		payload["status_role"] = string(claim.RoleController)
+	}
+	b.event++
+	raw, err := json.Marshal(map[string]any{"id": b.event, "issue_key": move.Key, "seq": move.Seq, "type": move.Type, "notify": true,
+		"created_at": time.Now().UTC(), "actor": actor, "payload": payload})
+	if err != nil {
+		b.rig.t.Fatalf("encode the move of %s to %s: %v", move.Key, move.Status, err)
+	}
+	b.events[move.Key] = append(b.events[move.Key], raw)
+	hint.Event = b.event
+	return hint
+}
+
+func (b *childArchitectBoard) stored(key string) []json.RawMessage {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.events[key])
+}
+
+func (b *childArchitectBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	for _, raw := range b.stored(key) {
+		var stored childArchitectBoardEvent
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return nil, false, err
+		}
+		if stored.ID == id {
+			return raw, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func (b *childArchitectBoard) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+	return storedEventsPage(key, after, b.stored(key))
+}
+
+func (b *childArchitectBoard) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
+	page, err := storedEventsPage(key, after, b.stored(key))
+	return page.Events, err
+}
+
+// IssueRow answers the issue as its latest stored event shows it.
+func (b *childArchitectBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	var latest *childArchitectBoardEvent
+	for _, raw := range b.stored(key) {
+		var stored childArchitectBoardEvent
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return dispatch.Issue{}, err
+		}
+		if latest == nil || stored.Seq > latest.Seq {
+			latest = &stored
+		}
+	}
+	if latest == nil {
+		return dispatch.Issue{}, fmt.Errorf("the rig's Dispatch holds no event of %s", key)
+	}
+	return dispatch.Issue{Key: key, Project: "LEGION", Status: latest.Payload.Status, Title: latest.Payload.Title, Rank: latest.Payload.Rank,
+		Parent: latest.Payload.Parent, Labels: latest.Payload.Labels, HandedOver: dispatch.CarriesLegionLabel(latest.Payload.Labels), LastSeq: latest.Seq}, nil
+}
+
+// ListChildren answers the children of parent the rig records, at their recorded status.
+func (b *childArchitectBoard) ListChildren(ctx context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	rows, err := b.rig.pool.Query(ctx, `select key, status from issues where project = $1 and parent = $2 order by key`, "LEGION", parent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var children []dispatch.IssueSummary
+	for rows.Next() {
+		child := dispatch.IssueSummary{Parent: &parent}
+		if err := rows.Scan(&child.Key, &child.Status); err != nil {
+			return nil, err
+		}
+		children = append(children, child)
+	}
+	return children, rows.Err()
+}
+
+func (b *childArchitectBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	return b.rig.workflowSnapshot(ctx, key)
+}
+
+func (b *childArchitectBoard) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
+	return nil, nil
+}
+
+func (b *childArchitectBoard) PutTaskPlan(_ context.Context, issue, id string, _ dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	return dispatch.WorkflowPlan{}, fmt.Errorf("the rig's Dispatch takes no task plan, here %s of %s", id, issue)
+}
+
+// lifecycle delivers a status move as the daemon's task workflow takes it: the queue reads the move's
+// stored event on its lifecycle path, which marks or clears a stop and applies the move through
+// admit.Handlers, and then applies Dispatch's workflow of the issue (applyTaskSnapshot).
+func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
+	r.t.Helper()
+	hint := r.board.commit(move)
+	ctx := r.admissionCtx(r.ctx)
+	snapshot, recorded := r.views[move.Key]
+	if !recorded {
+		snapshot = dispatch.WorkflowSnapshot{Issue: move.Key, Project: "LEGION",
+			Admission: dispatch.WorkflowAdmission{Eligible: len(move.Blockers) == 0, BlockedBy: move.Blockers},
+			Plan: &dispatch.WorkflowPlan{ID: workflow.PlanID(move.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
+				Tasks: []dispatch.WorkflowTask{{ID: "default"}}}}
+	}
+	snapshot.Revision, snapshot.Status, snapshot.Open, snapshot.Labeled = move.Seq, move.Status, move.Status != record.DoneStatus, move.HandedOver
+	snapshot.Parent = nil
+	if move.Parent != "" {
+		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: move.Parent, TaskKey: "default/" + move.Key}
+	}
+	if _, err := r.queue.applyLifecycle(ctx, snapshot, hint); err != nil {
+		r.t.Fatalf("the task issue queue's lifecycle apply of %s's move to %s at revision %d: %v", move.Key, move.Status, move.Seq, err)
+	}
+	if err := r.queue.apply(ctx, snapshot, hint); err != nil {
+		r.t.Fatalf("the task issue queue's apply of %s's workflow at revision %d: %v", move.Key, move.Seq, err)
+	}
 }
 
 // workflowSnapshot answers the Dispatch workflow read of one issue from the views admissionCtx took.
@@ -224,8 +431,16 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 		Parent: &parent, Title: key, Phase: at, Generation: 1, Status: status, Rank: rank, LastDispatchSeq: 1}
 }
 
+// apply delivers fact as the daemon delivers it. A status move Dispatch commits with its actor (a
+// person or a session) reaches the workflow through the task issue queue, as consume's handoffIssue
+// offers every issue event of the project; every other fact applies through the rig's handlers.
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
+	if move, ok := fact.(intake.DispatchIssue); ok && move.Type == "issue.updated" && move.StatusChanged && (move.PersonActor != "" || move.ActorSession != "") {
+		r.lifecycle(move)
+		r.settle()
+		return
+	}
 	result, err := intake.ApplyFact(r.admissionCtx(r.ctx), r.pool, "test", id, fact, r.handlers...)
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("apply %s = %+v, %v; want it accepted", id, result.Refusal, err)
