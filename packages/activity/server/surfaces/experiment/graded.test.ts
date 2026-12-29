@@ -35,13 +35,13 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   const owners = ["acme", undefined] as const;
   const legacyCommits = ["legacy-before-window", "legacy-in-window"] as const;
 
-  function routeModel() {
+  function routeModel(end = day.to) {
     const model = openModel(":memory:", migrations);
     model.db.run(
       `UPDATE generation SET id = 'g', start_at = ?1, end_at = ?2, observed_at = ?2 + 300000,
         published_at = ?2 + 300000, session_spans_generation_id = 'g',
         work_sums_generation_id = 'g', uncounted_work_generation_id = 'g'`,
-      [day.from, day.to]
+      [day.from, end]
     );
     for (const [index, experiment] of experiments.entries()) {
       model.db.run(
@@ -52,7 +52,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       model.db.run("INSERT INTO session_spans VALUES ('box-1', ?, ?, ?)", [
         `s${index}`,
         day.from,
-        day.to,
+        end,
       ]);
     }
     model.db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
@@ -653,33 +653,267 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     }
   });
 
-  test("reports conflicting attempts even when their known pushes miss the exact window", async () => {
+  test.each([
+    {
+      name: "both pushes",
+      from: "2026-12-26T01:00:00Z",
+      to: "2026-12-26T03:00:00.001Z",
+      measure: null,
+    },
+    {
+      name: "neither push",
+      from: "2026-12-26T01:59:59.999Z",
+      to: "2026-12-26T02:00:00.001Z",
+      measure: null,
+    },
+    {
+      name: "only the earlier push",
+      from: "2026-12-26T01:00:00Z",
+      to: "2026-12-26T02:00:00.001Z",
+      measure: null,
+    },
+    {
+      name: "only the later push",
+      from: "2026-12-26T01:59:59.999Z",
+      to: "2026-12-26T03:00:00.001Z",
+      measure: null,
+    },
+    {
+      name: "one nanosecond into the earlier piece",
+      from: "2026-12-26T01:59:59.999999999Z",
+      to: "2026-12-26T02:00:00.001Z",
+      measure: null,
+    },
+    {
+      name: "one nanosecond into the later piece",
+      from: "2026-12-26T01:00:00Z",
+      to: "2026-12-26T02:00:00.000000001Z",
+      measure: null,
+    },
+    {
+      name: "the start touches the earlier piece",
+      from: "2026-12-26T02:00:00Z",
+      to: "2026-12-26T03:00:00.001Z",
+      measure: "later-measure",
+    },
+    {
+      name: "the end touches the later piece",
+      from: "2026-12-26T01:00:00Z",
+      to: "2026-12-26T02:00:00Z",
+      measure: "earlier-measure",
+    },
+  ])("reads saved attempt bindings with $name", async ({ from, to, measure }) => {
     using model = routeModel();
-    const split = day.from + 2 * hour;
+    const split = at("2026-12-26T02:00:00Z");
     await publish(
       model.db,
       standIn((params) =>
         Number(params.until) <= split
-          ? [grade("prior-attempt", split - hour, 5, 3)]
-          : [{ ...grade("current-attempt", split + hour, 9, 4), run_key: "new-attempt" }]
+          ? [{ ...grade("earlier-push", split - hour, 5, 3), measure: "earlier-measure" }]
+          : [
+              {
+                ...grade("later-push", split + hour, 9, 4),
+                measure: "later-measure",
+                run_key: "new-attempt",
+              },
+            ]
       ),
       "g",
       observe,
       2_000,
       { ...cut, from: split }
     );
-    const wider = await answer(model, launch, undefined, project);
-    const trimmed = await answer(model, launch, undefined, project, {
-      from: new Date(split - 1).toISOString(),
-      to: new Date(split + 1).toISOString(),
-    });
-    expect([wider.status, trimmed.status]).toEqual([200, 200]);
-    expect(wider.graded?.measures).toBeUndefined();
-    expect(trimmed.graded?.measures).toBeUndefined();
-    const conflict = wider.graded?.reason;
+    const wide = await answer(model, launch, undefined, project);
+    const reply = await answer(model, launch, undefined, project, { from, to });
+    expect(wide.status).toBe(200);
+    expect(wide.graded?.measures).toBeUndefined();
+    const conflict = wide.graded?.reason;
     expect(conflict?.trim()).toBeTruthy();
-    expect(trimmed.graded?.reason).toBe(conflict);
-    expect(trimmed.source?.reason).toBe(conflict);
+    expect(reply.status).toBe(200);
+    expect(reply.graded).toMatchObject({
+      repositories: [],
+      functionsAdded: null,
+      pointsAdded: null,
+      coversWindow: false,
+    });
+    expect(reply.source).toMatchObject({ publishedAt: null, version: null });
+    if (measure === null) {
+      expect(reply.graded?.measures).toBeUndefined();
+      expect(reply.graded?.reason).toBe(conflict);
+      expect(reply.source?.reason).toBe(conflict);
+    } else {
+      expect(reply.graded?.measures).toMatchObject([
+        { measure, coverage: [], before: null, runs: null, added: null },
+      ]);
+      expect(reply.source?.reason?.trim()).toBeTruthy();
+      expect(reply.source?.reason).not.toBe(conflict);
+    }
+  });
+
+  test("withholds an ambiguous prior baseline at a fractional cutoff and keeps the current runs", async () => {
+    const split = at("2026-12-26T02:00:00Z");
+    const cutoff = at("2027-01-02T02:00:00Z");
+    const end = at("2027-01-03T02:00:00Z");
+    using model = routeModel(end);
+    await publish(
+      model.db,
+      standIn((params) => {
+        if (Number(params.until) <= split)
+          return [{ ...grade("old-push", split - hour, 701, 211), run_key: "old-attempt" }];
+        if (Number(params.until) <= cutoff)
+          return [
+            coverage({ covered_from: split, covered_until: cutoff, listed_at: cutoff }),
+            grade("baseline", cutoff - hour, 80, 30),
+          ];
+        return [
+          coverage({ covered_from: cutoff, covered_until: end, listed_at: end }),
+          grade("first", cutoff + hour, 53, 31),
+          grade("last", cutoff + 2 * hour, 41, 29),
+        ];
+      }),
+      "g",
+      end + hour,
+      2_000,
+      { ...cut, from: split, to: end }
+    );
+    const fractional = await answer(model, launch, undefined, project, {
+      from: "2027-01-02T01:59:59.999999999Z",
+      to: "2027-01-03T02:00:00Z",
+    });
+    const touching = await answer(model, launch, undefined, project, {
+      from: "2027-01-02T02:00:00Z",
+      to: "2027-01-03T02:00:00Z",
+    });
+    expect([fractional.status, touching.status]).toEqual([200, 200]);
+    expect(fractional.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        before: null,
+        runs: [
+          { commit: "first", functions: 53, points: 31 },
+          { commit: "last", functions: 41, points: 29 },
+        ],
+        added: { functions: -12, points: -2, coversWindow: false },
+      },
+    ]);
+    expect(fractional.graded?.measures?.[0]?.reason?.trim()).toBeTruthy();
+    expect(fractional.source?.reason).toBeNull();
+    expect(touching.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        before: { commit: "baseline", functions: 80, points: 30 },
+        runs: [
+          { commit: "first", functions: 53, points: 31 },
+          { commit: "last", functions: 41, points: 29 },
+        ],
+        added: { functions: -39, points: -1, coversWindow: true },
+        reason: null,
+      },
+    ]);
+    expect(touching.source?.reason).toBeNull();
+  });
+
+  test.each([
+    { name: "two prior attempts", bindTail: true, expectedMeasures: undefined },
+    {
+      name: "one prior attempt with no eligible push",
+      bindTail: false,
+      expectedMeasures: [{ measure: "boot", coverage: [], before: null, runs: null, added: null }],
+    },
+  ])(
+    "uses the saved prior bindings after a stopped refresh with $name",
+    async ({ bindTail, expectedMeasures }) => {
+      using model = routeModel();
+      const split = at("2026-12-26T02:00:00Z");
+      const cutoff = at("2026-12-26T04:00:00Z");
+      await publish(
+        model.db,
+        standIn((params) =>
+          Number(params.until) <= split
+            ? [grade("old-push", split - week + hour, 5, 3)]
+            : bindTail
+              ? [{ ...grade("new-push", split + hour, 9, 4), run_key: "new-attempt" }]
+              : []
+        ),
+        "g",
+        observe,
+        2_000,
+        { ...cut, from: split, to: cutoff }
+      );
+      const reply = await answer(model, launch, undefined, project, {
+        from: "2026-12-26T04:00:00Z",
+        to: "2026-12-27T00:00:00Z",
+      });
+      expect(reply.status).toBe(200);
+      expect(reply.graded).toMatchObject({
+        repositories: [],
+        functionsAdded: null,
+        pointsAdded: null,
+        coversWindow: false,
+      });
+      if (expectedMeasures === undefined) {
+        expect(reply.graded?.measures).toBeUndefined();
+        expect(reply.graded?.reason).toBe(reply.source?.reason);
+      } else {
+        expect(reply.graded?.measures).toMatchObject(expectedMeasures);
+      }
+      expect(reply.source?.reason?.trim()).toBeTruthy();
+      expect(reply.source?.observedAt).toBeNull();
+    }
+  );
+
+  test("keeps the repeated key and its roster within the selected project and experiment", async () => {
+    using model = routeModel();
+    const split = at("2026-12-26T02:00:00Z");
+    await publish(
+      model.db,
+      standIn(
+        listed([
+          grade("first-in-window", day.from + 30 * 60_000, 7, 2),
+          grade("across-split", split - hour, 9, 4),
+        ])
+      ),
+      "g",
+      observe,
+      2_000,
+      { ...cut, from: split }
+    );
+    for (const [otherProject, otherExperiment] of [
+      ["OTHER", launch],
+      [project, "linux-exp-other"],
+    ] as const) {
+      const unrelated = coverage({
+        project: otherProject,
+        experiment_id: otherExperiment,
+        measure: "unrelated-measure",
+        run_key: "unrelated-attempt",
+      });
+      model.db.run("INSERT INTO experiment_scoped_grade_pieces VALUES (?, ?, ?, ?, ?)", [
+        otherProject,
+        otherExperiment,
+        split,
+        day.to,
+        JSON.stringify([unrelated]),
+      ]);
+    }
+    const reply = await answer(model, launch, undefined, project, {
+      from: window.from,
+      to: "2026-12-26T02:00:00.001Z",
+    });
+    expect(reply.status).toBe(200);
+    expect(reply.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        before: null,
+        runs: [
+          { commit: "first-in-window", functions: 7, points: 2 },
+          { commit: "across-split", functions: 9, points: 4 },
+        ],
+        added: { functions: 2, points: 2, coversWindow: false },
+      },
+    ]);
+    expect(reply.graded?.measures?.[0]?.reason?.trim()).toBeTruthy();
+    expect(reply.source?.reason).toBeNull();
   });
 
   test("keeps separate prior and current listing refusals in the single-measure answer", async () => {
@@ -719,14 +953,29 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       )
     );
     const response = await answer(model, launch, undefined, project);
-    expect(response.graded?.measures).toMatchObject([
-      {
-        measure: "boot",
-        before: null,
-        added: { functions: 2, points: -1, coversWindow: false },
-        reason: expect.any(String),
-      },
-    ]);
+    const fractional = await answer(model, launch, undefined, project, {
+      ...window,
+      from: "2026-12-26T00:00:00.000000001Z",
+    });
+    expect([response.status, fractional.status]).toEqual([200, 200]);
+    for (const current of [response, fractional]) {
+      expect(current.graded?.measures).toMatchObject([
+        {
+          measure: "boot",
+          before: null,
+          runs: [
+            { commit: "first", functions: 7, points: 5 },
+            { commit: "last", functions: 9, points: 4 },
+          ],
+          added: { functions: 2, points: -1, coversWindow: false },
+          reason: expect.any(String),
+        },
+      ]);
+      expect(current.source?.reason).toBeNull();
+    }
+    expect(fractional.graded?.measures?.[0]?.reason).not.toBe(
+      response.graded?.measures?.[0]?.reason
+    );
   });
 
   test.each([
