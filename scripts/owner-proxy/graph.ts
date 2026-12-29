@@ -1,0 +1,154 @@
+import { flag, flags } from "./graph/args.ts";
+import { graphAskLine } from "./graph/ask-marker.ts";
+import type { GraphConfig } from "./graph/config.ts";
+import type { RunCtx } from "./graph/ctx.ts";
+import type { GraphEntry } from "./graph/entry.ts";
+import { recordFacts } from "./graph/frontmatter.ts";
+import type { RecordChange } from "./graph/record-edit.ts";
+import { runWrite, type ShownRecord, showRecord, type WriteResult } from "./graph/writer.ts";
+
+export interface GraphCliDeps {
+  run: RunCtx;
+  readConfig: (path?: string) => Promise<GraphConfig>;
+  readEntry: (id: string) => Promise<GraphEntry[]>;
+  appendEntry: (entry: GraphEntry) => Promise<void>;
+  now: () => Date;
+}
+
+const EXIT: Record<string, number> = {
+  written: 0,
+  unchanged: 0,
+  confirmed: 0,
+  requeued: 0,
+  usage: 2,
+  stale: 3,
+  refused: 4,
+  not_written: 5,
+  unknown: 6,
+};
+
+function answer(out: Record<string, unknown>, code: number): number {
+  console.log(JSON.stringify(out));
+  return code;
+}
+
+function usage(error: string): number {
+  return answer({ result: "usage", error }, EXIT.usage as number);
+}
+
+function changeOf(argv: string[], entry: string, reversing: boolean): RecordChange {
+  const change: RecordChange = {};
+  const status = flag(argv, "--status");
+  if (status !== undefined) change.status = status;
+  const adds = flags(argv, "--tracked-by");
+  if (adds.length > 0) change.addTrackedBy = adds;
+  const removes = flags(argv, "--remove-tracked-by");
+  if (removes.length > 0) change.removeTrackedBy = removes;
+  const quote = flag(argv, "--quote");
+  const source = flag(argv, "--source");
+  const tier = flag(argv, "--tier");
+  if (quote !== undefined && source !== undefined && tier !== undefined) {
+    change.addQuote = { quote, source, tier: Number(tier) };
+  }
+  if (reversing) change.note = `Reversed at the owner's word: owner proxy entry ${entry}.`;
+  else {
+    const note = flag(argv, "--note");
+    if (note !== undefined) change.note = note;
+  }
+  return change;
+}
+
+function reversalOf(argv: string[], path: string, entry: string) {
+  return (before: ShownRecord, shaAfter: string): string => {
+    const parts = [`graph.ts reverse --path ${path} --expect-sha256 ${shaAfter} --entry ${entry}`];
+    const front = recordFacts(before.text).front;
+    const status = flag(argv, "--status");
+    const was = front.status;
+    if (status !== undefined && typeof was === "string" && was !== status) {
+      parts.push(`--status ${was}`);
+    }
+    const held = Array.isArray(front.tracked_by) ? front.tracked_by : [];
+    for (const url of flags(argv, "--tracked-by")) {
+      if (!held.includes(url)) parts.push(`--remove-tracked-by ${url}`);
+    }
+    return parts.join(" ");
+  };
+}
+
+async function writeCommand(
+  argv: string[],
+  deps: GraphCliDeps,
+  reversing: boolean
+): Promise<number> {
+  const path = flag(argv, "--path");
+  const expect = flag(argv, "--expect-sha256");
+  const entry = flag(argv, "--entry");
+  if (path === undefined || expect === undefined || entry === undefined) {
+    return usage("--path, --expect-sha256 and --entry are required");
+  }
+  const result: WriteResult = await runWrite(deps.run, {
+    path,
+    expect,
+    entry,
+    change: changeOf(argv, entry, reversing),
+    reverseOf: reversing ? undefined : reversalOf(argv, path, entry),
+  });
+  return answer({ ...result }, EXIT[result.result] as number);
+}
+
+async function readCommand(argv: string[], deps: GraphCliDeps): Promise<number> {
+  const path = flag(argv, "--path");
+  if (path === undefined) return usage("--path is required");
+  const shown = await showRecord(deps.run, path);
+  if (!shown.ok) return answer({ result: "not_written", path }, EXIT.not_written as number);
+  const facts = recordFacts(shown.text);
+  return answer(
+    {
+      path,
+      sha256: shown.sha256,
+      text: shown.text,
+      front: facts.front,
+      pointers: facts.pointers,
+      github: facts.github,
+      dispatch: facts.dispatch,
+      ask_line: graphAskLine(path),
+    },
+    0
+  );
+}
+
+const CONFIRMED = "write confirmed by settle-unknown";
+const REQUEUED = "write did not land; the next wake judges the item again";
+
+async function settleCommand(argv: string[], deps: GraphCliDeps): Promise<number> {
+  const id = flag(argv, "--entry");
+  if (id === undefined) return usage("--entry is required");
+  const last = (await deps.readEntry(id)).at(-1);
+  if (last === undefined) return usage(`no entry ${id}`);
+  if (last.state !== "unknown") return usage(`entry ${id} is ${last.state}, not unknown`);
+  const shown = await showRecord(deps.run, last.item);
+  if (!shown.ok)
+    return answer({ result: "not_written", item: last.item }, EXIT.not_written as number);
+  const confirmed = shown.sha256 === last.sha_expected;
+  await deps.appendEntry({
+    ...last,
+    at: deps.now().toISOString(),
+    state: confirmed ? "final" : "retry",
+    sha_after: confirmed ? last.sha_expected : null,
+    reason: confirmed ? CONFIRMED : REQUEUED,
+  });
+  return answer(
+    { result: confirmed ? "confirmed" : "requeued", item: last.item, sha_now: shown.sha256 },
+    0
+  );
+}
+
+export async function main(argv: string[], deps: GraphCliDeps): Promise<number> {
+  const rest = argv[0] === "--config" ? argv.slice(2) : argv;
+  const command = rest[0];
+  if (command === "read") return readCommand(rest, deps);
+  if (command === "write") return writeCommand(rest, deps, false);
+  if (command === "reverse") return writeCommand(rest, deps, true);
+  if (command === "settle-unknown") return settleCommand(rest, deps);
+  return usage(`unknown subcommand ${command ?? ""}`);
+}
