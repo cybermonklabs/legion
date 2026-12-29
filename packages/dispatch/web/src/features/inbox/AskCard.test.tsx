@@ -2459,6 +2459,33 @@ test("an approval that no longer awaits review keeps its Reply while a pick the 
   }
 });
 
+test("an approval that no longer awaits review draws its foot as if nothing were picked while a stored Request changes pick is kept", async () => {
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(earlierApproval), id: "ask-stored-changes-reply" };
+  const answer = answerAskAnswers().mockImplementation(() => Promise.withResolvers<Ask>().promise);
+  const posted = answerIssueComments().mockResolvedValue({} as Comment);
+  setAnswerPick(open.id, { held: false, other: false, selected: ["Request changes"] });
+  const drawn = renderCard(
+    approvalNoteCard(open, () => {}, { approvalAwaits: false, documents: APPROVED_DOCUMENTS })
+  );
+  const scope = within(drawn.view.container);
+  try {
+    const box = await scope.findByRole("textbox", NOTE);
+    expect(scope.getByRole("button", { name: "Reply" })).toBeInTheDocument();
+    expect(scope.getByRole("button", { name: "More actions" })).toBeInTheDocument();
+    expect(scope.queryByRole("button", { name: "Send request for changes" })).toBeNull();
+    expect(scope.queryByRole("button", { name: "Cancel" })).toBeNull();
+    await user.type(box, APPROVAL_NOTE);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await afterFrameAndTasks();
+    expect(answer).not.toHaveBeenCalled();
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: open.id, body: APPROVAL_NOTE });
+  } finally {
+    drawn.view.unmount();
+  }
+});
+
 test("the approval's foot holds Approve while the reply it sent is out", async () => {
   const user = userEvent.setup();
   const open = { ...approvalAsk(), id: "ask-reply-holds-approve" };

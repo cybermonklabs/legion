@@ -39,7 +39,7 @@ export interface AskCardMenu {
 export function useAskCardMenu({
   askBackRefused,
   assignee,
-  decisionInFoot,
+  footPick,
   form,
   formRef,
   marks,
@@ -51,7 +51,7 @@ export function useAskCardMenu({
 }: {
   askBackRefused?: () => void;
   assignee: string | null;
-  decisionInFoot: boolean;
+  footPick: boolean | undefined;
   form: AskAnswerForm;
   formRef: RefObject<HTMLFormElement | null>;
   marks?: TextMarks;
@@ -73,7 +73,6 @@ export function useAskCardMenu({
     pickHeld,
     questionBackOut,
     refusing,
-    requiresReason,
     selected,
     sendClarification,
   } = form;
@@ -88,9 +87,7 @@ export function useAskCardMenu({
   const isOpen = displayedAsk.state === "open";
   const declinable = isOpen && displayedAsk.kind === "question";
   const offersOptions = isApproval || (displayedAsk.options ?? []).length > 0;
-  const picked = decisionInFoot
-    ? selected.some(requiresReason)
-    : selected.length > 0 || otherSelected;
+  const picked = footPick ?? (selected.length > 0 || otherSelected);
   const asksBack = isOpen && !changing && offersOptions && !picked && !answerOut && !pickHeld;
   const [keyPress, setKeyPress] = useState<WritePress>(null);
   useHeldThroughAnswer(refusing && keyPress !== null, keyPress);

@@ -320,7 +320,7 @@ export function AskBody({
     questionBackOut,
     questionLabel,
     reasonFieldShownBefore,
-    reasonRequired,
+    reasonRequired: changesPicked,
     requiresReason,
     refusing,
     selectRealOption,
@@ -342,6 +342,7 @@ export function AskBody({
     upload,
     words,
   } = form;
+  const reasonRequired = changesPicked && approvalAwaits;
   const answerWords = useAnswerDraft(displayedAsk.id);
   const replySent = useReplySent(
     useSyncExternalStore(answerWords.subscribe, answerWords.read),
@@ -477,7 +478,7 @@ export function AskBody({
   const menu = useAskCardMenu({
     askBackRefused: () => askBackRefusedRef.current?.(),
     assignee: ask.issue?.assignee ?? null,
-    decisionInFoot: approvalFoot !== undefined,
+    footPick: approvalFoot === undefined ? undefined : reasonRequired,
     form,
     formRef,
     marks,
