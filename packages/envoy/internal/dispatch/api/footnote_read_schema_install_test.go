@@ -18,7 +18,7 @@ import (
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
 func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	const paragraph = "A plain paragraph reads the note[^k1] too."
@@ -28,7 +28,8 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 		t.Fatal("the uploaded document lists no footnote-calling paragraph")
 	}
 	service := deps.Docs.(*docs.Service)
-	connectBrowserPeer(t, service, notes.ID)
+	peer := connectBrowserPeer(t, service, notes.ID)
+	testcleanup.Add(t, peer.close)
 	if _, err := database.Pool.Exec(t.Context(), `
 		update artifact_versions set renderer_version = null where artifact_id = $1
 	`, notes.ID); err != nil {
@@ -66,7 +67,7 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
 	response := read()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), docs.ErrSchemaChangedDuringRead.Error()) {
-		t.Fatalf("the footnote document read two installs overtook answered %d %s, want the retryable read 503, never a partial 200", response.Code, response.Body.String())
+		t.Fatalf("the footnote document read two installs overtook answered %d %q, want the retryable read 503, never a partial 200", response.Code, response.Body.String())
 	}
 	if builds != 2 {
 		t.Fatalf("the footnote document read built %d times, want its two schema attempts", builds)

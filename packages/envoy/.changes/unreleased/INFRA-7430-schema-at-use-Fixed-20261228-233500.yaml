@@ -8,8 +8,13 @@ body: |-
   read runs once more, and a write repeats its whole schema-dependent step, including its
   judgments and staged metadata, once under the installed schema. Only a second
   install during that run answers a 503 that says the same request can be sent again. Approval
-  requests and issue-create duplicate judgments follow that rule too. Footnote reads return the
-  retryable refusal instead of omitting definitions. Overtaken index and excerpt work stays owed
+  requests and issue-create duplicate judgments follow that rule too. Repeated duplicate checks
+  reuse the create's transaction and preserve the existing recorded-refusal and unchecked-create
+  fallback answers. A write step that is refused for a reason other than an install still leaves
+  the write the loss check of the text it wrote, so an edit's `lost_ops` and a later version's
+  refusal of lost text answer as they did before. Footnote reads return the retryable refusal
+  instead of omitting definitions.
+  Overtaken index and excerpt work stays owed
   without failure backoff. A settlement that has stamped ids but written no repairs stores the
   stamp alone and schedules its next pass without closing the room or counting a failure.
   After repairs, it retries the version stage once more and keeps the ordinary abandon path if

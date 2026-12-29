@@ -15,13 +15,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import {
-  askThreadQuery,
-  inboxQuery,
-  inboxRowSnapshotAt,
-  usersQuery,
-  whoAmIQuery,
-} from "../../api/queries";
+import { askThreadQuery, inboxQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -51,6 +45,7 @@ import { PriorityControl } from "../../components/list/priority";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+import { PeoplePicker } from "../../components/PeoplePicker";
 import { pillClassName } from "../../components/Pill";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
@@ -74,11 +69,8 @@ import {
 } from "../../lib/page-address";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  borderDefault,
   dangerText,
   focusVisibleRing,
-  linkHoverText,
-  linkText,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -1090,7 +1082,7 @@ export function Inbox({
  * The page's Inbox and the drawer's hold their own. The writes' own steps re-render this
  * component alone: what it draws re-renders only when the writes it provides change.
  */
-function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
+export function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
   const handOns = useAskHandOnWrites();
   const answers = useOutstandingAnswerWrites();
   const declines = useOutstandingAnswerWrites();
@@ -1292,10 +1284,6 @@ function InboxBody({
   // Escape is a panel's while one stands open, never the selection's. A field's popover stands
   // open only inside the open Filter panel.
   const barOpen = filterOpen || viewOpen;
-  // Every Inbox reader draws the assignee control and few open it, so the people are fetched on
-  // its first open and kept from then on: a reader who never filters costs no `/api/v1/users`.
-  const [peopleWanted, setPeopleWanted] = useState(false);
-  const people = useQuery({ ...usersQuery(), enabled: peopleWanted });
   const changeFilter = (next: InboxRoute, remembered = false) => {
     if (onFilterChange) {
       onFilterChange(next);
@@ -3957,19 +3945,13 @@ function InboxBody({
     // A login equal to either reserved word would be a row that means the filter rather than
     // the person, so neither is offered among the people.
     const reservedLogins: readonly string[] = [UNASSIGNED_FILTER_VALUE, EVERYONE_FILTER_VALUE];
-    const listedPeople = [
-      UNASSIGNED_FILTER_VALUE,
-      ...(people.data ?? [])
-        .map((person) => person.login)
-        .filter((login) => !reservedLogins.includes(login)),
-    ];
-    // A selected value the list does not hold - a person who has not signed in, or anyone at all
-    // while the request is out or refused - is still a row, so a filter read from the address
-    // always shows what it is filtering by and the reader can switch it off.
-    const assigneeOptions = [
-      ...listedPeople,
-      ...selection.filter((value) => !listedPeople.includes(value)),
-    ];
+    const assigneeRows = (logins: readonly string[]) => {
+      const listed = [
+        UNASSIGNED_FILTER_VALUE,
+        ...logins.filter((login) => !reservedLogins.includes(login)),
+      ];
+      return [...listed, ...selection.filter((value) => !listed.includes(value))];
+    };
     const assigneeCounts = filterCounts(
       candidates,
       "assignee",
@@ -4020,16 +4002,11 @@ function InboxBody({
             naming a default assignee leaves nothing: it reads 0 and lists nothing, which is
             what the filter saying so is for. A person's count counts asks and threads, so it is
             drawn only once the thread read has answered, as every field's above is. */}
-        <MultiSelect
-          emptyMessage={people.isPending ? "Loading people…" : "No matching person."}
-          error={people.isError ? "Could not load the people list." : null}
+        <PeoplePicker
+          {...filterPanel("assignee")}
+          emptyMessage="No matching person."
           label="Assignee"
           onChange={chooseAssignees}
-          onOpenChange={(open) => {
-            if (open) setPeopleWanted(true);
-            filterPanel("assignee").onOpenChange(open);
-          }}
-          open={filterPanel("assignee").open}
           optionDetail={(value) => {
             const you = value === viewer;
             if (!allCounted) return you ? "you" : undefined;
@@ -4041,13 +4018,12 @@ function InboxBody({
             return `${value === viewer ? "you, " : ""}${assigneeCounts.get(value) ?? 0} rows`;
           }}
           optionLabel={(value) => (value === UNASSIGNED_FILTER_VALUE ? "Unassigned" : value)}
-          options={assigneeOptions}
-          searchLabel="Search people"
+          rows={assigneeRows}
           selected={selection}
           triggerAriaLabel="Filter by assignee"
         >
           {assigneeTriggerText(selection, viewer)}
-        </MultiSelect>
+        </PeoplePicker>
         {/* Done's **Answered by** (R2): the answered asks an agent answered through an
             approve-scoped token of the reader's, and the rest. Either choice keeps answered asks
             alone; a dismissed thread has no answer anyone made. */}
@@ -4778,14 +4754,13 @@ function InboxBody({
   // the reads have loaded is drawn: a match can be on the page behind it.
   const doneShowMore =
     threads.showMore === undefined ? null : (
-      <button
-        className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
+      <Button
         data-inbox-show-more="done"
-        {...heldPress(threads.showingMore, threads.showMore)}
-        type="button"
+        onClick={heldPress(threads.showingMore, threads.showMore).onClick}
+        pending={threads.showingMore}
       >
         {threads.showingMore ? "Loading…" : "Show more"}
-      </button>
+      </Button>
     );
 
   if (shown.length === 0 && held.length === 0) {

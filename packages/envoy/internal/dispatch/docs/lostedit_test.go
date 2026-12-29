@@ -30,6 +30,15 @@ type editInFlight struct {
 
 func startEditInFlight(t *testing.T, service *Service, artifactID string, ops ...model.EditOp) *editInFlight {
 	t.Helper()
+	edit := joinEditInFlight(t, service, artifactID)
+	if _, err := service.ApplyOps(edit.ctx, artifactID, ops, lostEditAgent, nil); err != nil {
+		t.Fatalf("apply agent operations: %v", err)
+	}
+	return edit
+}
+
+func joinEditInFlight(t *testing.T, service *Service, artifactID string) *editInFlight {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -41,9 +50,6 @@ func startEditInFlight(t *testing.T, service *Service, artifactID string, ops ..
 	}
 	joined, ledger := service.Join(ctx, tx)
 	testcleanup.Add(t, ledger.Discard)
-	if _, err := service.ApplyOps(joined, artifactID, ops, lostEditAgent, nil); err != nil {
-		t.Fatalf("apply agent operations: %v", err)
-	}
 	return &editInFlight{service: service, artifactID: artifactID, ctx: joined, tx: tx, ledger: ledger}
 }
 
@@ -754,5 +760,180 @@ func TestABatchAnswersForTheTextItsIncrementalAndWholeUpdatesActuallyWrite(t *te
 				}
 			})
 		}
+	}
+}
+
+func TestAnOperationRefusedAfterItWroteTextAnswersForThatTextInTheWritesLossVerdict(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		earlier bool
+		browse  bool
+	}{
+		{name: "the write's one operation"},
+		{name: "after an operation the version holds", earlier: true},
+		{name: "after an operation the version holds, with a browser's change before the version", earlier: true, browse: true},
+	} {
+		for _, room := range []string{"warm", "cold"} {
+			if row.browse && room == "cold" {
+				continue
+			}
+			t.Run(row.name+" in a "+room+" room", func(t *testing.T) {
+				service, id := lostEditService(t)
+				if room == "cold" {
+					closeDocumentRoom(t, service, id)
+				}
+				versions, _ := documentRowCounts(t, service, id)
+				edit := joinEditInFlight(t, service, id)
+				if row.earlier {
+					if _, err := service.ApplyOps(edit.ctx, id, []model.EditOp{{
+						Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
+					}}, lostEditAgent, nil); err != nil {
+						t.Fatalf("apply the earlier operation: %v", err)
+					}
+				}
+				_, err := service.ApplyOps(edit.ctx, id, []model.EditOp{insertRefusedAfterItsText}, lostEditAgent, nil)
+				var invalid *ErrInvalidCICheck
+				if !errors.As(err, &invalid) || invalid.BlockID != "refused-check" || invalid.Attribute != "ci_check" {
+					t.Fatalf("the insert of a check naming ci-ok answered %v, want the written tree's ci_check refusal", err)
+				}
+				if row.browse {
+					edit.browserWrites(t, withoutTopLevelBlock("Bravo paragraph."))
+				}
+				if row.earlier {
+					version, err := service.SnapshotVersion(edit.ctx, id, lostEditAgent)
+					switch {
+					case row.browse && (!errors.Is(err, errForkReleased) || version.Wrote):
+						t.Fatalf("snapshot after the browser's change = %+v, %v; want %v and no version: the refused operation released the fork and the room moved past its point", version, err, errForkReleased)
+					case !row.browse && (err != nil || !version.Wrote):
+						t.Fatalf("snapshot = %+v, %v; want the earlier operation's version written", version, err)
+					}
+				}
+				if err := edit.ledger.Commit(context.Background()); err != nil {
+					t.Fatalf("commit the write: %v", err)
+				}
+				if lost, known := edit.ledger.LostOps(id); !known || !reflect.DeepEqual(lost, []int{0}) {
+					t.Errorf("published verdict = %v (known %t), want [0]: the refused operation's text is in no stored state", lost, known)
+				}
+				wantVersions := versions
+				if row.earlier && !row.browse {
+					wantVersions++
+				}
+				if got, _ := documentRowCounts(t, service, id); got != wantVersions {
+					t.Errorf("the write left %d versions, want %d", got, wantVersions)
+				}
+				live, err := service.Text(context.Background(), id)
+				if err != nil || strings.Contains(live, "The refused check's text.") || strings.Contains(live, "Alpha paragraph edited.") != row.earlier || row.browse && strings.Contains(live, "Bravo paragraph.") {
+					t.Errorf("document after the write = %q (%v), want the earlier operation's text alone, where there is one", live, err)
+				}
+			})
+		}
+	}
+}
+
+var insertRefusedAfterItsText = model.EditOp{
+	Op: "insert", After: "end",
+	Markdown: ":::check{#refused-check negative_control=\"Break the build and watch the run fail.\" ci_check=\"ci-ok\"}\nThe refused check's text.\n:::\n",
+}
+
+func TestAWriteStandsAsItWasAfterADroppedAnsweredAskRefusesItsOperation(t *testing.T) {
+	t.Parallel()
+	addsText := []model.EditOp{{Op: "replace", Find: "Bravo paragraph.", With: "Bravo paragraph edited."}}
+	for _, row := range []struct {
+		name    string
+		earlier bool
+		ops     []model.EditOp
+		upload  string
+		browser func(*pmdoc.Node) *pmdoc.Node
+		lost    []int
+	}{
+		{
+			name:   "new text in the write's one operation",
+			ops:    addsText,
+			upload: "Alpha paragraph.\n\nBravo paragraph edited.\n",
+		},
+		{
+			name:    "new text after an earlier operation, then a browser's change elsewhere",
+			earlier: true,
+			ops:     addsText,
+			upload:  "Alpha paragraph edited.\n\nBravo paragraph edited.\n",
+			browser: rewritingTopLevelBlock("Bravo paragraph.", "Bravo paragraph.!"),
+		},
+		{
+			name:    "a deletion of an earlier operation's text, then a browser's removal of it",
+			earlier: true,
+			ops:     []model.EditOp{{Op: "delete", Find: "Alpha paragraph edited."}},
+			upload:  "Bravo paragraph.\n",
+			browser: withoutTopLevelBlock("Alpha paragraph."),
+			lost:    []int{0},
+		},
+	} {
+		for _, kind := range []string{"batch", "upload"} {
+			t.Run(kind+"/"+row.name, func(t *testing.T) {
+				issue := newRestoreIssue(t, lostEditDocument+"\n"+removedRestoreAsk("q-own", "Which store holds the corpus?"))
+				issue.answer(issue.spec, "q-own", "The database we run.")
+				service, id := issue.service, issue.spec
+				if err := service.warmLiveDocument(context.Background(), id); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+				edit := joinEditInFlight(t, service, id)
+				if row.earlier {
+					if _, err := service.ApplyOps(edit.ctx, id, []model.EditOp{{
+						Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
+					}}, lostEditAgent, nil); err != nil {
+						t.Fatalf("apply the earlier operation: %v", err)
+					}
+				}
+				var err error
+				if kind == "upload" {
+					_, err = service.ReplaceText(edit.ctx, id, row.upload, lostEditAgent, nil)
+				} else {
+					ops := append([]model.EditOp{}, row.ops...)
+					_, err = service.ApplyOps(edit.ctx, id, append(ops, model.EditOp{Op: "delete", Block: "q-own"}), lostEditAgent, nil)
+				}
+				var kept *ErrAnsweredAskKept
+				if !errors.As(err, &kept) {
+					t.Fatalf("the operation dropping the answered ask answered %v, want it refused as the answered ask kept", err)
+				}
+				if row.browser != nil {
+					edit.browserWrites(t, row.browser)
+					version, err := service.SnapshotVersion(edit.ctx, id, lostEditAgent)
+					var lost *ErrEditLost
+					switch {
+					case len(row.lost) > 0 && (!errors.As(err, &lost) || !reflect.DeepEqual(lost.Ops, row.lost)):
+						t.Fatalf("snapshot = %+v, %v; want the earlier operation refused as lost, operations %v", version, err, row.lost)
+					case len(row.lost) == 0 && (err != nil || !version.Wrote):
+						t.Fatalf("snapshot = %+v, %v; want the earlier operation's version written", version, err)
+					}
+				}
+				if err := edit.ledger.Commit(context.Background()); err != nil {
+					t.Fatalf("commit the write: %v", err)
+				}
+				if lost, known := edit.ledger.LostOps(id); !known || !reflect.DeepEqual(lost, row.lost) {
+					t.Errorf("published verdict = %v (known %t), want %v: the refused operation wrote nothing and deleted nothing", lost, known, row.lost)
+				}
+			})
+		}
+	}
+}
+
+func TestAnOperationReleasedAfterItWroteTextAnswersForThatTextInTheWritesLossVerdict(t *testing.T) {
+	t.Parallel()
+	service, id := readPointGuardWarmService(t)
+	edit := joinEditInFlight(t, service, id)
+	if err := readPointGuardReplace(edit.ctx, service, id, "Alpha paragraph holds", "Alpha paragraph now holds"); err != nil {
+		t.Fatalf("the first operation: %v", err)
+	}
+	readPointGuardBrowserTypes(t, service, id, "Bravo paragraph holds", readPointGuardTyped)
+	err := readPointGuardReplace(edit.ctx, service, id, "Bravo paragraph holds", "Bravo paragraph now holds")
+	readPointGuardRequireReleased(t, "the operation over the block the browser changed", err)
+	if err := edit.ledger.Commit(context.Background()); err != nil {
+		t.Fatalf("commit the write: %v", err)
+	}
+	if lost, known := edit.ledger.LostOps(id); !known || !reflect.DeepEqual(lost, []int{0}) {
+		t.Errorf("published verdict = %v (known %t), want [0]: the released operation's text is in no stored state", lost, known)
+	}
+	if live := documentText(t, service, id); !strings.Contains(live, "Alpha paragraph now holds") || strings.Contains(live, "Bravo paragraph now holds") {
+		t.Errorf("document after the write = %q, want the first operation's text alone", live)
 	}
 }

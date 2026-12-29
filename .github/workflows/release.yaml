@@ -28,7 +28,7 @@ env:
 
 jobs:
   plan_and_reserve:
-    if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/release-plan-reserve.yaml
     permissions:
       contents: write
@@ -378,6 +378,8 @@ jobs:
             /.github/ci-tools.yaml
             /.github/release-version-args.json
             /.github/scripts/ci-tools.sh
+            /.github/scripts/release-bump.sh
+            /.github/scripts/release-plan.sh
             /.github/scripts/release-version-args.jq
       - &worker_source_checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -401,7 +403,7 @@ jobs:
         run: |
           raw=$(jq -er --arg family legion -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json")
           mapfile -t args <<< "$raw"
-          .github/scripts/release-plan.sh legion-v packages/daemon "$RUNNER_TEMP/release-notes.md" "${args[@]}" >> "$GITHUB_OUTPUT"
+          "$GITHUB_WORKSPACE/.github/scripts/release-plan.sh" legion-v packages/daemon "$RUNNER_TEMP/release-notes.md" "${args[@]}" >> "$GITHUB_OUTPUT"
       - name: Plan the test image's plugin versions
         id: plugins
         if: github.event_name == 'workflow_dispatch'
@@ -413,7 +415,7 @@ jobs:
             local -a args=()
             raw=$(jq -er --arg family "$family" -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json") || return 1
             mapfile -t args <<< "$raw" || return 1
-            plan=$(.github/scripts/release-plan.sh "$prefix" "$package" /dev/null "${args[@]}") || return 1
+            plan=$("$GITHUB_WORKSPACE/.github/scripts/release-plan.sh" "$prefix" "$package" /dev/null "${args[@]}") || return 1
             awk -F= '$1=="version" {v=$2} $1=="previous" {p=$2} END {print v != "" ? v : p}' <<< "$plan"
           }
           pi_envoy=$(resolved pi_envoy pi-envoy-v packages/pi-envoy)

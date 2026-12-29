@@ -557,9 +557,13 @@ func (s *Service) prevalidationDocument(ctx context.Context, write *liveWrite) (
 		}
 		return state, nil
 	}
-	loaded, err := s.persistence.LoadDocument(ctx, write.artifactID)
+	var loaded LoadedDocument
+	err = whileLoading(ctx, func() (err error) {
+		loaded, err = s.persistence.LoadDocument(ctx, write.artifactID)
+		return err
+	})
 	if err != nil {
-		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, errWaitingTransaction) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("%w: load a document to judge placement retries: %w", ErrServiceUnavailable, err)

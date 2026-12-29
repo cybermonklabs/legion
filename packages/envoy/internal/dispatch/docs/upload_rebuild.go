@@ -59,7 +59,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		return nil, 0, err
 	}
 	op.doc = fork
-	op.write.loss = nil
+	op.write.loss, op.authored = nil, nil
 	// kept for one release: decisions-step
 	if op.decisionsStep {
 		ledger := ledgerFrom(ctx)
