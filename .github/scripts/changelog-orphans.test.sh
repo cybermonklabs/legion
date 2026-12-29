@@ -101,8 +101,8 @@ mkdir -p .github/scripts .github/workflows "${extra_config%/*}"
 cp "${release_push%/*}/changelog-families.jq" "${release_push%/*}/release-version-args.jq" .github/scripts/
 registry=${release_push%/*}/../release-version-args.json
 package_file=${release_push%/*}/../changelog-packages
-workflow=.github/workflows/release-plan-reserve.yaml
-for file in release-plan-reserve.yaml worker-image.yaml release-envoy-listener.yaml release-envoy-infra.yaml; do
+workflow=.github/workflows/dispatch-grant-backfill.yaml
+for file in dispatch-grant-backfill.yaml worker-image.yaml release-envoy-listener.yaml release-envoy-infra.yaml; do
   cp "${release_push%/*}/../workflows/$file" ".github/workflows/$file"
 done
 config_blob=$(git hash-object -w --stdin <<'EOF'

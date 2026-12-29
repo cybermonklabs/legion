@@ -91,7 +91,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   1. Add a family to `.github/release-version-args.json` with `npm`, `patch_paths`, `paths`, and a `changelog` object with `prefix` and `package`.
   2. List the package directory in `.github/changelog-packages`.
   3. Track `.changie.yaml` and `CHANGELOG.md` in the package directory.
-  4. In `.github/workflows/release-plan-reserve.yaml`, wire the family's notes and state outputs and add its notes upload step.
+  4. In `.github/workflows/dispatch-grant-backfill.yaml`, wire the family's release notes and state outputs and add its notes upload step.
   5. Download that notes artifact in the workflow that publishes the family.
 
 - A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:

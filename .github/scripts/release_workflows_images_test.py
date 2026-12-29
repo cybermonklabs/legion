@@ -355,7 +355,8 @@ esac
         tag = f"legion-envoy-v{version}"
         world.tag(tag, world.source_sha)
         run = WorkflowRun(
-            "archive-publication", world, "release-envoy-listener.yaml", caller_workflow="release.yaml",
+            "archive-publication", world, "release-envoy-listener.yaml",
+            workflow_ref="example/project/.github/workflows/release.yaml@refs/heads/main",
             inputs={"version": version, "notes": True}, real_notes_jobs=("publish",),
             on_before_job={
                 "publish_indexes": lambda run: run.artifacts.update(artifacts),

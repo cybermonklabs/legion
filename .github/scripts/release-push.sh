@@ -688,7 +688,7 @@ unlisted_files() {
 }
 
 changelog_registration() {
-  printf '%s' 'Add a family with npm, patch_paths, paths and changelog (prefix and package) to .github/release-version-args.json, list its package in .github/changelog-packages, and track its .changie.yaml and CHANGELOG.md. In .github/workflows/release-plan-reserve.yaml, connect its job and workflow outputs and connect its notes upload to the publishing workflow.'
+  printf '%s' 'Add a family with npm, patch_paths, paths and changelog (prefix and package) to .github/release-version-args.json, list its package in .github/changelog-packages, and track its .changie.yaml and CHANGELOG.md. In .github/workflows/dispatch-grant-backfill.yaml, connect its job and workflow outputs and connect its notes upload to the publishing workflow.'
 }
 
 # unlisted_message <package-dir>...: what fold-orphans' ::error:: says about the

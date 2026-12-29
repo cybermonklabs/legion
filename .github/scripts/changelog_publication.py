@@ -8,7 +8,7 @@ from workflow_conditions import condition_text
 
 
 WORKFLOW_DIRECTORY = Path(".github/workflows")
-PLAN_WORKFLOW = "release-plan-reserve.yaml"
+PLAN_WORKFLOW = "dispatch-grant-backfill.yaml"
 PUBLISHER_WORKFLOWS = ("worker-image.yaml", "release-envoy-listener.yaml", "release-envoy-infra.yaml")
 
 
