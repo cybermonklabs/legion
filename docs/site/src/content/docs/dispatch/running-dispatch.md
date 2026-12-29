@@ -859,7 +859,7 @@ chosen is not counted.
 
 `envoy_dispatch_overload_refusals_total` counts each `EDIT_QUEUE_FULL` that the web server answers, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
 An answer counts once, however many of its parts were refused.
-`EDIT_QUEUE_FULL` is a conditional edit that found the queue of such edits on its document full.
+`EDIT_QUEUE_FULL` is a write that found too many others waiting for its issue, document or project, and the server sets no limit on them.
 A write of an approved Going row that waited 10 seconds for other writes of its issue, document or project gets the same code from the listener of its agent, which counts nothing here: `envoy_dispatch_owner_turn_wait_seconds` has it as `expired`, and the row then tries again.
 A series appears at the first refusal.
 

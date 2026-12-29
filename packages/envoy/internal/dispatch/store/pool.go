@@ -2184,9 +2184,8 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 
 // WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
 // transaction that writes none of the request's own work, and whose commit leaves the limit on the
-// request's waits for its turn in force (WithTurnRequest): the document rooms' conditional-edit queue takes its
-// bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
-// the request's write and a crash between the two must leave the key for the repeat to run rather
+// request's waits for its turn in force (WithTurnRequest). Where such a transaction commits before
+// the request's write, a crash between the two must leave the key for the repeat to run rather
 // than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
 // transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
 // of the request's write and no part of that write, so its transaction must not take the step

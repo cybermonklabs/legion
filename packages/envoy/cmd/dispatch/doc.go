@@ -659,9 +659,8 @@
 //     (docs/persistence.go, for its writers and a failed room's eviction through passRoomLock or
 //     writeCompaction), both transaction-level.
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
-//     project's copied asks (lockProjectCopies), a document's conditional edit queue
-//     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
-//     (lockSettlementFence).
+//     project's copied asks (lockProjectCopies) and a settlement's take of the document's revision
+//     fence row (lockSettlementFence).
 //   - In api: a conversation's artifacts, a project's and the deployment's issue dependencies, a
 //     root's spec terms, a person's marks, the row of the message a delivery is accepted on
 //     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
