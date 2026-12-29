@@ -111,11 +111,13 @@ A pod still preparing - reading the durable, waiting out a binding, settling bef
 The lease judges that signal once a round, for the holder's release and the standby's take alike ("Take-over" below).
 
 The lease's own connection takes the rules of the listener's other connections: it declares a link that goes silent lost two to three seconds in and reconnects (`bus.WithSilentCutDetection`), so a holder whose lease link alone is cut renews again within seconds (`dialLease`).
-When nats.go closes it for good, as it does after an nkey refused twice in a row, or the bucket is gone, the lease opens the bucket again, on a connection dialled again when the old one closed, and logs `listener lease bucket reopened` at INFO (`lease.bucketLost`, `lease.reopenBucket`).
+When the server ends its login, it redials at once, and it stays open however often the server refuses it (`bus.WithPromptReconnect`).
+When nats.go closes it for good, as it does on a server error that it does not know, or the bucket is gone, the lease opens the bucket again, on a connection dialled again when the old one closed, and logs `listener lease bucket reopened` at INFO (`lease.bucketLost`, `lease.reopenBucket`).
 A read answered with no responders, or a write with no stream, can mean a stream electing a leader as well as a gone one, so the lease first reads whether the stream is gone (`bus.KeyValue.StreamGone`) and opens nothing while it stands.
 A try that fails logs `listener lease bucket reopen failed; retrying` at WARN, at ERROR when the NATS grant refuses the bucket, and is tried again after 1 s, the wait doubling up to 30 s.
 A reopen, its dial included, runs under the lease's run, so a graceful stop's release ends it with no line logged.
-The start dials the connection again too when nats.go closes it for good while the start's open of the bucket is still failing, and waits a refusal of the credential out as it does a first dial's.
+The start dials the connection again too when nats.go closes it for good while the start's open of the bucket is still failing.
+A credential that the server refuses meanwhile leaves the connection open and redialling, and the start waits the refusal out as it does a first dial's.
 
 The receiver watches `bus.Client.ConnectionChanged` for its lifetime, independently of reconnect hooks.
 It takes the change channel before reading the current connection, so a replacement between those reads is not missed.
