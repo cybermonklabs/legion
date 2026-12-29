@@ -12,6 +12,7 @@ const REJECTED = "01234567-0000-4000-8000-000000000004";
 const COMMENT = "01234567-0000-4000-8000-000000000005";
 const OPEN = "01234567-0000-4000-8000-000000000006";
 const WITHDRAWN = "01234567-0000-4000-8000-000000000007";
+const CLOSED = "01234567-0000-4000-8000-000000000009";
 const PERSON = { kind: "user", id: "u-person" };
 const SESSION = { kind: "user", id: "u-person", act: { session: "s-architect" } };
 
@@ -87,6 +88,16 @@ const SECOND_PAGE = [
     text: "Which store keeps the rows?",
     under: "dispatch://DSP-1",
   }),
+  node("ask", CLOSED, ["issue", "DSP-1"], {
+    author: [PERSON],
+    text: "Which reader asked for this?",
+    resolution: {
+      kind: "resolved",
+      reason: "The log names the reader.\nNo one else asked.",
+      by: PERSON,
+      at: "2026-12-01T13:00:00Z",
+    },
+  }),
 ];
 
 const OUTLINE = [
@@ -118,6 +129,11 @@ const OUTLINE = [
   `  - [ask, open] dispatch://DSP-1/ask/${OPEN} by session s-architect`,
   "    | Which store keeps the rows?",
   "    under dispatch://DSP-1",
+  `  - [ask, closed] dispatch://DSP-1/ask/${CLOSED} by person u-person`,
+  "    | Which reader asked for this?",
+  "    closed, resolved, by person u-person at 2026-12-01T13:00:00Z",
+  "      | The log names the reader.",
+  "      | No one else asked.",
 ];
 
 type Page = (cursor: string | null, request: number) => Response;
@@ -208,7 +224,7 @@ test("dispatch read --view conversation prints every page as one outline of the 
   const run = await read(pages(() => false));
   expect(run.code, run.output).toBe(0);
   expect(run.sent).toEqual(["first", "page-2"]);
-  expect(run.output).toContain("Conversation tree of DSP-1: 7 nodes, read in 2 pages.");
+  expect(run.output).toContain("Conversation tree of DSP-1: 8 nodes, read in 2 pages.");
   expect(run.output).toContain(OUTLINE.join("\n"));
 });
 

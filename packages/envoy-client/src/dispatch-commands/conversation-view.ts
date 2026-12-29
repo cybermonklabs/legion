@@ -46,7 +46,10 @@ function atTime(at: string | null | undefined): string {
 }
 
 function stateOf(node: IssueTreeNode): string {
-  if (node.kind === "ask") return node.answer === undefined ? "open" : "answered";
+  if (node.kind === "ask") {
+    if (node.answer !== undefined) return "answered";
+    return node.resolution === undefined ? "open" : "closed";
+  }
   return NODE_STATES[node.state] ?? "";
 }
 
@@ -93,6 +96,12 @@ function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] 
     lines.push(
       `${pad}  answer by ${writer(node.answer.by)} at ${inline(node.answer.at)}${chose === "" ? "" : `, chose ${chose}`}`,
       ...quotedLines(node.answer.text, `${pad}    `)
+    );
+  }
+  if (node.resolution !== undefined) {
+    lines.push(
+      `${pad}  closed, ${inline(node.resolution.kind)}, by ${writer(node.resolution.by)} at ${inline(node.resolution.at)}`,
+      ...quotedLines(node.resolution.reason, `${pad}    `)
     );
   }
   return lines;
@@ -144,6 +153,7 @@ export async function conversationViewRead(
   const lines = [
     `Conversation tree of ${issueKey}: ${nodes.length} node${nodes.length === 1 ? "" : "s"}, read in ${pages.length} page${pages.length === 1 ? "" : "s"}.`,
     "Each node shows its kind, state, address and writer, and stands under the node it answers or is placed under. A proposed requirement or check waits for a person to accept it in the issue's Tree tab; a rejected one names the person who turned it down, and a withdrawn one the writer who took it back.",
+    "An ask is open only while nobody has answered it and nobody has closed it: an answered one carries its answer, and a closed one the kind of close, its writer and the reason, so count your open questions from the open ones alone.",
     `A line whose first sign after its indentation is \`${QUOTE}\` quotes what a writer wrote: the words of a node or an answer, or the value of a check's field. This command starts no line of its own with \`${QUOTE}\`, so such a line is never a state, a writer or a node of the tree. Chosen options and quotes from a document stand in double quotes.`,
     "`under` is the address a post was placed under.",
     ...(pages[0]?.may_write === false
