@@ -1162,7 +1162,7 @@ func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error
 }
 
 func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -1501,7 +1501,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	if read.routeStatus == "" {
 		var items []issueListItemV2
 		var total int
-		err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+		err := s.deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			text, err := read.text(false)
 			if err != nil {
 				return err
@@ -1548,10 +1548,8 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps, read.billingOwner)
 }
 
-var readOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-
 func (s *server) inReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, read)
+	return s.deps.Store.Pool.InSnapshot(ctx, read)
 }
 
 const plainReadWorkMem = "32MB"
@@ -1559,7 +1557,7 @@ const plainReadWorkMem = "32MB"
 const plainReadSettings = `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '` + plainReadWorkMem + `', true)`
 
 func (s *server) inPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+	return s.deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, plainReadSettings); err != nil {
 			return err
 		}
@@ -1748,7 +1746,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		var items []issueListItemV2
 		var through int64
 		var complete bool
-		err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+		err := s.deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			text, err := read.text(false)
 			if err != nil {
 				return err

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -362,12 +363,8 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	}
 }
 
-// Every transaction a search of the present opens, keyword or meaning, and a related-item check's,
-// is REPEATABLE READ and read only (beginSearchScan): its statements share one snapshot, and
-// Postgres refuses a write in it (SQLSTATE 25006). A search at a cut is read only as the
-// cut decorator opens every transaction at a cut. The control is a transaction the pool opens with no options,
-// which the same reads must see as READ COMMITTED and writable.
-// If this test fails because it is brittle, delete it.
+// TestASearchOfThePresentReadsOneReadOnlySnapshot checks both the Snapshot's statement refusal
+// and PostgreSQL's read-only enforcement for a sequence write whose text is a Read.
 func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -412,9 +409,13 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 			if scan.readOnly != "on" || scan.isolation != "repeatable read" {
 				return
 			}
-			_, err = tx.Exec(ctx, `update issues set title = title where false`)
+			var refused *store.SnapshotError
+			if _, err := tx.Exec(ctx, `update issues set title = title where false`); !errors.As(err, &refused) {
+				t.Errorf("a write in the transaction answered %v, want the Snapshot's refusal", err)
+			}
+			_, err = tx.Exec(ctx, `select nextval(pg_get_serial_sequence('events', 'id'))`)
 			if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
-				t.Errorf("a write in the transaction answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
+				t.Errorf("a write that its text does not show answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
 			}
 		})
 	}

@@ -84,8 +84,9 @@ func TestASnapshotRefusesEveryNonReadBeforeSendingIt(t *testing.T) {
 				}
 			}
 			trips.take()
-			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"projects"}, []string{"key"}, pgx.CopyFromRows(nil)); err == nil {
-				t.Error("CopyFrom was admitted")
+			var refused *SnapshotError
+			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"projects"}, []string{"key"}, pgx.CopyFromRows(nil)); !errors.As(err, &refused) || refused.Class != Copy {
+				t.Errorf("CopyFrom answered %v, want SnapshotError of Copy", err)
 			}
 			if sent := trips.take(); len(sent) != 0 {
 				t.Errorf("CopyFrom sent %q", sent)

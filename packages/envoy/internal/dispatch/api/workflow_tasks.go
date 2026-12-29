@@ -115,7 +115,7 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 	if err != nil {
 		return answer, err
 	}
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, key)
 		if err != nil {
 			return err
@@ -521,7 +521,7 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 		return err
 	}
 	ctx = taskDependencyContext(ctx, writer.callerProject)
-	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	return pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		if err := taskSourceScope(ctx, tx, writer, target.issue); err != nil {
 			return err
 		}
@@ -639,7 +639,7 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 		return err
 	}
 	repository := ""
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, write.issue)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil

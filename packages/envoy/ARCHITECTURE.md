@@ -116,9 +116,14 @@ The three share one module, which pins their dependency versions, and one image;
   For `GET /api/v1/references/questions`, opening statements share the transaction's begin round trip, and copy-source reads share its commit round trip; without pending copies, the transaction commits separately.
   A `store.ReadSnapshot` judges every opening, middle and closing batch before sending it, with the same Read-only statement and row-connection refusals as `store.Pool.Snapshot`.
   A streamed issue list retains its connection until its final display trees are shaped, then releases it before writing the last block; a page releases its connection before shaping its display trees.
-  `GET /api/v2/asks?source=` uses an ordinary read-only repeatable-read transaction.
+  `GET /api/v2/asks?source=` uses `store.Pool.Snapshot`.
   A direct document map without pending copies uses one statement and no explicit map transaction.
   Current caller grants are checked separately from revision equality, and the parsed-block cache holds no authorization result.
+
+- Document loads and compaction read through checked connections of their separate pools, without the shared pool's nested-acquire guard.
+  Their single reads refuse raw row connections, and a raw room-lock loan cannot contaminate a later judged read.
+  Compaction cleanup uses a fresh background transaction state, with no request commit steps.
+  Document-load and compaction idle bounds are armed in the same message as BEGIN.
 
 - Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
   A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable to the caller by project or conversation access before any saved frame is returned.

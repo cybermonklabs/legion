@@ -158,14 +158,12 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	return stamp, generation, loadTimedOut(err)
 }
 
-const beginStoredRead = "begin isolation level repeatable read read only; "
-
 func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
-	rooms, err := p.store.Pool.Rooms()
+	rooms, err := store.Separate(p.store.Pool.Rooms())
 	if err != nil {
 		return DocumentStamp{}, 0, err
 	}
-	tx, err := rooms.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, BeginQuery: beginStoredRead + store.AllowIdleSetting(coldReadTimeout)})
+	tx, err := rooms.Snapshot(ctx, coldReadTimeout)
 	if err != nil {
 		return DocumentStamp{}, 0, fmt.Errorf("begin document load: %w", err)
 	}
@@ -199,7 +197,7 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use fun
 }
 
 func (p *PgVersioned) Head(ctx context.Context, room string) (persistence.Version, error) {
-	rooms, err := p.store.Pool.Rooms()
+	rooms, err := store.Separate(p.store.Pool.Rooms())
 	if err != nil {
 		return 0, err
 	}
@@ -207,7 +205,7 @@ func (p *PgVersioned) Head(ctx context.Context, room string) (persistence.Versio
 }
 
 func (p *PgVersioned) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {
-	rooms, err := p.store.Pool.Rooms()
+	rooms, err := store.Separate(p.store.Pool.Rooms())
 	if err != nil {
 		return DocumentStamp{}, err
 	}
@@ -218,7 +216,7 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 	if len(rooms) == 0 {
 		return nil, nil
 	}
-	pool, err := p.store.Pool.Rooms()
+	pool, err := store.Separate(p.store.Pool.Rooms())
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +231,7 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 			return err
 		})
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx, 0)
 	if err != nil {
 		return nil, fmt.Errorf("read document stamp: %w", err)
 	}
@@ -476,7 +474,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 		return nil, nil
 	}
 	ctx = poolguard.WithTransactionTracking(ctx)
-	tx, err := p.pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := p.pool().Snapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin materialize document: %w", err)
 	}
@@ -776,7 +774,7 @@ func readHistoryHead(ctx context.Context, q store.Queryer, room string) (history
 }
 
 func (p *PgVersioned) historyHead(ctx context.Context, room string) (historyHead, error) {
-	rooms, err := p.store.Pool.Rooms()
+	rooms, err := store.Separate(p.store.Pool.Rooms())
 	if err != nil {
 		return historyHead{}, err
 	}

@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -25,7 +25,7 @@ func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases, in
 }
 
 func (s *Service) compactionSweepPass(ctx context.Context) {
-	pool, err := s.store.Pool.Compaction()
+	pool, err := store.Separate(s.store.Pool.Compaction())
 	if err != nil {
 		s.log().Error("dispatch: document compaction sweep", "error", err)
 		return
@@ -94,7 +94,7 @@ func (u unfoldableDocuments) log(s *Service) {
 	s.log().Info(logUnfoldable, "documents", u.documents, "rows", u.rows, "bytes", u.bytes)
 }
 
-func compactionCandidates(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
+func compactionCandidates(ctx context.Context, pool store.SeparatePool) ([]string, error) {
 	rows, err := pool.Query(ctx, `select artifact_id::text from doc_compaction_owed`)
 	if err != nil {
 		return nil, fmt.Errorf("list the documents to compact: %w", err)
@@ -108,7 +108,7 @@ func compactionCandidates(ctx context.Context, pool *pgxpool.Pool) ([]string, er
 
 const warnCompactionForget = "dispatch: take a document with nothing to fold off the compaction sweep's list"
 
-func forgetCompactionCandidate(ctx context.Context, pool *pgxpool.Pool, room string) (bool, error) {
+func forgetCompactionCandidate(ctx context.Context, pool store.SeparatePool, room string) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin forget the document's compaction entry: %w", err)

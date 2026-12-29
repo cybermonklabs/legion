@@ -441,6 +441,12 @@ Its savepoints keep those refusals.
 Its middle batches and rows have the same refusals.
 `TakeReadSnapshot` takes the checked connection first, `Begin` sends the opening batch, and `Commit` ends only the transaction.
 `Release` returns the connection, so a streamed issue list shapes its final display trees under its connection hold and gives the connection back before writing its final block.
+`InSnapshot` commits a read callback only when it succeeds.
+`ConnectSnapshots` owns a dedicated connection that exposes only Snapshot transactions.
+`Separate(pool.Rooms())` and `Separate(pool.Compaction())` give document work judged single reads, Snapshots and background transactions without the shared pool's nested-acquire guard.
+`SeparatePool.Snapshot` sends its idle bound in the begin message; zero keeps the session's bound.
+`SeparatePool.Acquire` marks its raw loan for retirement before any judged reuse, while ordinary reads and Snapshots reuse clean connections.
+`SeparatePool.Begin` inherits no request commit steps.
 
 `DECLARE` carries the class of its query, and `WITH HOLD` is a Write because it can run the query during commit; `FETCH`, `MOVE` and `CLOSE` are Read because the declaration already carried the query's effects.
 An unknown cursor form is a Write.

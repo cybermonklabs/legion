@@ -642,7 +642,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var threads *listedAskThreadRows
 	var asOf time.Time
 	ctx, trees := r.Context(), wantsDisplayTrees(r)
-	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := s.deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var b pgx.Batch
 		readSnapshotTime := func(row pgx.Row) error {
 			if err := row.Scan(&asOf); err != nil {

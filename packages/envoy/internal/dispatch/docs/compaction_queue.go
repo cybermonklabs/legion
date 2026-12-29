@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -51,7 +52,7 @@ type compactionCheck struct {
 }
 
 func (s *Service) checkCompaction(ctx context.Context, room string) (compactionCheck, error) {
-	pool, err := s.store.Pool.Compaction()
+	pool, err := store.Separate(s.store.Pool.Compaction())
 	if err != nil {
 		return compactionCheck{}, err
 	}

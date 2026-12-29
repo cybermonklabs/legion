@@ -46,7 +46,7 @@ func (s *server) prepareRunLaunch(write *runReportWrite) error {
 	var comparison *report.ReviewComparison
 	var reviewPlacement *report.Placement
 	var identity *workflowstore.ReviewPullIdentity
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var role, roleType, project string
 		err := tx.QueryRow(ctx, `select coalesce(task->>'role', ''), coalesce(task->>'type', ''), team_project
 			from workflow_task_attempts where issue_key = $1 and id = $2 and team_run = $3`, write.issue, write.run, team).

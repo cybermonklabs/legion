@@ -206,7 +206,7 @@ func (s *server) preparedPullBasis(ctx context.Context, writer issueWriter, issu
 	if err != nil {
 		return basis, "", err
 	}
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var project string
 		err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
 		if errors.Is(err, pgx.ErrNoRows) {

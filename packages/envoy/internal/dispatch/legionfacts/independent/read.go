@@ -116,21 +116,14 @@ type population struct {
 	asks []askTurn
 }
 
-// txBeginner lets a pool or connection open a read-only repeatable-read transaction
-// so every read in readPopulation sees one snapshot. A caller that already passes a
-// pgx.Tx does not implement BeginTx and runs every read inside its own transaction.
-type txBeginner interface {
-	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
-}
-
 // readPopulation reads the scope's issues and everything the rules below measure them with, as of
 // window.To, in one repeatable-read snapshot when db can begin a transaction.
 func readPopulation(ctx context.Context, db store.Queryer, scope Scope, window Window) (*population, error) {
 	q := db
 	var tx pgx.Tx
-	if beginner, ok := db.(txBeginner); ok {
+	if beginner, ok := db.(store.Snapshots); ok {
 		var err error
-		tx, err = beginner.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		tx, err = beginner.Snapshot(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("begin repeatable-read snapshot of %s: %w", scope.Project, err)
 		}

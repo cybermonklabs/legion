@@ -531,7 +531,7 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []di
 func (s *server) relatedKeywordSearch(
 	ctx context.Context, project string, picked relatedTerms, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}

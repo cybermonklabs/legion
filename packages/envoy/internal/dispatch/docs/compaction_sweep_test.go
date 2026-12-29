@@ -134,7 +134,7 @@ func TestTheCompactionSweepListsADocumentOnceAnAppendGivesItASecondRow(t *testin
 	appendUpdates(t, NewPgVersioned(database), one, newProofHistory(t, 202).write("Second.\n"))
 	requireOwed(t, database, "the documents of two and three rows and the one given its second", one, two, three)
 
-	pool, err := database.Pool.Compaction()
+	pool, err := store.Separate(database.Pool.Compaction())
 	if err != nil {
 		t.Fatalf("open the compaction pool: %v", err)
 	}

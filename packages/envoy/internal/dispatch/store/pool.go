@@ -176,7 +176,11 @@ func (c baseConn) hold(ctx context.Context) (*pgxpool.Conn, error) {
 }
 
 func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	conn, err := c.hold(ctx)
+	return queryOn(ctx, c.p.pgxFor(ctx), sql, args...)
+}
+
+func queryOn(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pgx.Rows, error) {
+	conn, err := checkedConn(ctx, pool)
 	if err != nil {
 		return failedRows(err), err
 	}
@@ -201,7 +205,11 @@ func (r *heldRows) Scan(dest ...any) error {
 }
 
 func (c baseConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	conn, err := c.hold(ctx)
+	return queryRowOn(ctx, c.p.pgxFor(ctx), sql, args...)
+}
+
+func queryRowOn(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) pgx.Row {
+	conn, err := checkedConn(ctx, pool)
 	if err != nil {
 		return errRow{err: err}
 	}
@@ -262,12 +270,9 @@ func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, er
 		return nil, err
 	}
 	state := &transactionState{beforeCommit: beforeCommitOf(ctx), readOnly: begin.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot}
-	class, err := state.admittedClass(options.Settings, nil)
+	begin, class, err := beginWithSettings(begin, state, options.Settings)
 	if err != nil {
 		return nil, err
-	}
-	if options.Settings != "" {
-		begin.BeginQuery = beginText(begin) + "; " + options.Settings
 	}
 	conn, err := c.acquireToBegin(ctx, options.AcquireBound)
 	if err != nil {
@@ -280,6 +285,14 @@ func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, er
 	state.release = poolguard.Hold(ctx)
 	state.record(options.Settings, class)
 	return tx, nil
+}
+
+func beginWithSettings(options pgx.TxOptions, state *transactionState, settings string) (pgx.TxOptions, Class, error) {
+	class, err := state.admittedClass(settings, nil)
+	if err == nil && settings != "" {
+		options.BeginQuery = beginText(options) + "; " + settings
+	}
+	return options, class, err
 }
 
 func (c baseConn) acquireToBegin(ctx, bound context.Context) (*pgxpool.Conn, error) {

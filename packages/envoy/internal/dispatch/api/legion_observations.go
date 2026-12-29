@@ -149,7 +149,7 @@ func readLegionObservations(ctx context.Context, q store.Queryer, count, page st
 }
 
 func readSeenLegionObservations(ctx context.Context, pool *store.Pool, project string, query legionObservationsQuery, window []any) ([]legionObservationItem, int, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return nil, 0, err
 	}

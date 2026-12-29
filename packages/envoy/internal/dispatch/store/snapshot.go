@@ -14,6 +14,11 @@ func newSnapshotState() *transactionState {
 	return &transactionState{readOnly: true, snapshot: true, release: func() {}, releaseConn: func() {}}
 }
 
+// Snapshots opens read-only repeatable-read transactions.
+type Snapshots interface {
+	Snapshot(ctx context.Context) (pgx.Tx, error)
+}
+
 // Snapshot opens a read-only repeatable-read transaction. It refuses non-Read statements,
 // settings that asof.Bind refuses, and changes of transaction_isolation before sending them.
 // Its savepoints keep those refusals.
@@ -23,6 +28,46 @@ func (p *Pool) Snapshot(ctx context.Context) (pgx.Tx, error) {
 	}
 	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: snapshotOptions, Snapshot: true})
 }
+
+// InSnapshot commits read's Snapshot when read succeeds, and rolls it back otherwise.
+func (p *Pool) InSnapshot(ctx context.Context, read func(pgx.Tx) error) error {
+	tx, err := p.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := read(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// SnapshotConn owns a dedicated connection that exposes only Snapshot transactions.
+type SnapshotConn struct{ conn *pgx.Conn }
+
+// ConnectSnapshots opens a dedicated connection for Snapshot reads.
+func ConnectSnapshots(ctx context.Context, databaseURL, applicationName string) (*SnapshotConn, error) {
+	conn, err := Connect(ctx, databaseURL, applicationName)
+	if err != nil {
+		return nil, err
+	}
+	return &SnapshotConn{conn: conn}, nil
+}
+
+// Snapshot opens a Snapshot on the dedicated connection.
+func (c *SnapshotConn) Snapshot(ctx context.Context) (pgx.Tx, error) {
+	if err := refuseTextSettings(c.conn); err != nil {
+		return nil, err
+	}
+	tx, err := c.conn.BeginTx(ctx, snapshotOptions)
+	if err != nil {
+		return nil, err
+	}
+	return newClassedTx(tx, newSnapshotState()), nil
+}
+
+// Close closes the dedicated connection.
+func (c *SnapshotConn) Close(ctx context.Context) error { return c.conn.Close(ctx) }
 
 // SnapshotError is a statement that a Snapshot refused before sending it.
 // Class Read identifies a forbidden setting or change of isolation.
