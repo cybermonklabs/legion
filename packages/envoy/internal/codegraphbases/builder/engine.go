@@ -346,7 +346,7 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 		if err := trace.Close(); err != nil {
 			return BuildOutput{}, err
 		}
-		cmd.Env = append(cmd.Env, "CODEGRAPH_TRACE_PARSE="+in.TracePath)
+		cmd.Env = append(cmd.Env, "CODEGRAPH_TRACE_PARSE="+in.TracePath, "CODEGRAPH_TRACE_PARSE_COMPLETE=1")
 	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	var runErr error
@@ -488,12 +488,18 @@ func CompressDatabase(ctx context.Context, databasePath, outputPath string) erro
 		return err
 	}
 	defer input.Close()
+	return writeCompressedFile(outputPath, func(out io.Writer) error {
+		return CompressDatabaseStream(ctx, input, out)
+	})
+}
+
+func writeCompressedFile(outputPath string, compress func(io.Writer) error) error {
 	out, err := os.CreateTemp(filepath.Dir(outputPath), ".compress-")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(out.Name())
-	err = CompressDatabaseStream(ctx, input, out)
+	err = compress(out)
 	if err := errors.Join(err, out.Close()); err != nil {
 		return err
 	}
