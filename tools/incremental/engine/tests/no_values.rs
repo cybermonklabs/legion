@@ -1,0 +1,196 @@
+//! A store and the lines for a reader hold no value of a variable or an argument, and no text of a run that failed.
+#![allow(missing_docs)]
+
+mod common;
+
+use common::{Closures, Scratch, done, file, unit, yes};
+use incremental::drive::{End, drive};
+use incremental::engine::Engine;
+use incremental::hidden::Key;
+use incremental::message::{Answer, Asked, Ended, Output, Question, Why};
+use incremental::say::because;
+use incremental::store::{Maker, key_in};
+use incremental::world::World;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A value that nothing else holds. The engine once showed the first twelve characters of a long one, so those count too.
+const VALUE: &str = "q7Zk9XwPb2Lm-and-the-rest-of-a-password";
+
+fn holds_value(bytes: &[u8]) -> bool {
+    bytes.windows(12).any(|part| part == &VALUE.as_bytes()[..12])
+}
+
+/// The files below this directory that hold the value.
+fn files_with_value(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut count = 0;
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                count += 1;
+                found.extend(holds_value(&fs::read(&path).unwrap()).then_some(path));
+            }
+        }
+    }
+    assert!(count > 2, "only {count} files were read");
+    found
+}
+
+fn variable(name: &str) -> Question {
+    Question::Variable(name.to_owned())
+}
+
+fn reason(end: &End) -> String {
+    match end {
+        End::Ran(why, _) | End::Failed(why, _) => because(why),
+        end => panic!("{end:?}"),
+    }
+}
+
+#[test]
+fn no_value_that_a_plug_in_tells_and_no_text_of_a_failure_goes_into_the_store() {
+    let scratch = Scratch::new();
+    let value = || Answer::Found(VALUE.to_owned());
+    let run = |name: &str| {
+        let mut ran = done(name, vec![Asked::Got(variable("NOT_SET_HERE"), value())]);
+        ran.asked.push(Asked::Said(variable("NOR_THIS_ONE"), value(), VALUE.to_owned()));
+        if name == "bad" {
+            (ran.ended, ran.word) = (Ended::Failed, Some(format!("the password {VALUE} is wrong")));
+        }
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit("bad"), unit("good")], |_, asked| yes(asked), run);
+    plugin.shared = vec![Asked::Got(variable("SHARED"), value())];
+    for _ in 0..2 {
+        let ends = scratch.drive(&mut plugin);
+        assert!(
+            matches!(&ends["bad"], End::Failed(_, word) if word.contains(VALUE)),
+            "the host still hears it: {ends:?}"
+        );
+        assert!(matches!(ends["good"], End::Ran(..)), "{ends:?}");
+        assert!(ends.values().all(|end| !holds_value(reason(end).as_bytes())), "{ends:?}");
+        assert_eq!(files_with_value(&scratch.store_dir()), [""; 0].map(PathBuf::from));
+    }
+    let again = scratch.drive(&mut plugin);
+    assert_eq!(reason(&again["good"]), r#"{"variable":"NOT_SET_HERE"} is no longer set"#);
+    // The search finds a value that may be there, since a unit made it.
+    let run = |name: &str| {
+        scratch.write("out", VALUE);
+        let mut ran = done(name, Vec::new());
+        ran.outputs.insert("out".to_owned(), Output::Path("out".into()));
+        ran.outputs.insert("text".to_owned(), Output::Text(VALUE.to_owned()));
+        ran
+    };
+    scratch.drive(&mut Closures::new(vec![unit("made")], |_, asked| yes(asked), run));
+    let found = files_with_value(&scratch.store_dir());
+    let is_in = |part: &str| found.iter().any(|path| path.starts_with(scratch.store_dir().join(part)));
+    assert!(is_in("objects") && is_in("records"), "{found:?}");
+}
+
+/// With the program, which finds the variables itself or hears of them from the recorder.
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn no_value_that_the_engine_finds_goes_into_the_store_or_to_a_reader() {
+    let scratch = Scratch::new();
+    let run = |value: &str, units: &[&str]| {
+        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
+        engine.args(["--watch", "--give", "DEMO_LEVEL", "--", env!("CARGO_BIN_EXE_marked-plugin")]).args(units);
+        let ran = engine.env("DEMO_LEVEL", value).output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        (String::from_utf8(ran.stdout).unwrap(), [ran.stderr, fs::read(scratch.path("used")).unwrap()].concat())
+    };
+    // It uses the variable and gives another thing. An argument has the value too.
+    let argument = format!("used=shell:: {VALUE}; test -n \"$DEMO_LEVEL\" && echo yes > used");
+    let used = "used=shell:test -n \"$DEMO_LEVEL\" && echo yes > used";
+    let longer = format!("{VALUE}2");
+    let mut said = String::new();
+    for (value, unit) in [(VALUE, used), (&longer, used), (&longer, &argument), (VALUE, &argument)] {
+        let (lines, rest) = run(value, &[unit]);
+        assert!(!holds_value(lines.as_bytes()) && !holds_value(&rest), "{lines}");
+        assert_eq!(files_with_value(&scratch.store_dir()), [""; 0].map(PathBuf::from));
+        said.push_str(&lines);
+    }
+    assert!(said.contains(r#"{"variable":"DEMO_LEVEL"} changed"#), "{said}");
+    assert!(said.contains(r#"{"arguments":null} changed"#), "{said}");
+    // The unit whose result is the value shows that the plug-in has it, and that the search finds it.
+    run(VALUE, &[used, "level=variable:DEMO_LEVEL"]);
+    assert_ne!(files_with_value(&scratch.store_dir()), [""; 0].map(PathBuf::from));
+}
+
+#[test]
+fn what_rests_on_a_variable_is_kept_with_the_same_key_alone() {
+    // Cargo sets the first for each test, and nobody says that it holds no secret.
+    let (secret, plain) = ("CARGO_MANIFEST_DIR", "PATH");
+    let scratch = Scratch::new();
+    let run = |name: &str| done(name, vec![Asked::Alone(variable(name))]);
+    let mut plugin = Closures::new(vec![unit(secret), unit(plain)], |_, asked| yes(asked), run);
+    let mut ends = |key: Option<u8>, named: &[&str]| {
+        let named = named.iter().map(|name| (*name).to_owned()).collect();
+        let world = World::new(scratch.path("")).hiding(key.and_then(|key| Key::new(&[key; 32])), named);
+        let mut engine = Engine::new(world, scratch.store(), Some(&mut plugin), Maker::default()).unwrap();
+        drive(&mut engine, &[], 4).unwrap()
+    };
+    let is_kept = |end: &End| matches!(end, End::Kept(_));
+    assert!(ends(Some(1), &[]).values().all(|end| !is_kept(end)));
+    assert!(ends(Some(1), &[]).values().all(is_kept));
+    let other = ends(Some(2), &[]);
+    assert!(is_kept(&other[plain]), "{other:?}");
+    let said = reason(&other[secret]);
+    assert!(said.contains(secret) && said.contains("another key"), "{said}");
+    // A host without a key has that of the store, which is there again in the next run.
+    assert!(!is_kept(&ends(None, &[])[secret]));
+    assert!(is_kept(&ends(None, &[])[secret]));
+    // What the host says holds no secret needs no key.
+    assert!(!is_kept(&ends(Some(1), &["CARGO_*"])[secret]));
+    assert!(is_kept(&ends(Some(3), &["CARGO_*"])[secret]));
+}
+
+#[test]
+fn a_store_has_one_key_that_nobody_else_may_read() {
+    let scratch = Scratch::new();
+    drop(scratch.store());
+    let dir = scratch.store_dir();
+    let keys: Vec<Key> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..16).map(|_| scope.spawn(|| key_in(&dir).unwrap())).collect();
+        all.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    assert!(keys.windows(2).all(|two| two[0] == two[1]), "each of the engines that come first has another one");
+    assert_eq!(fs::metadata(dir.join("key")).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::read_dir(dir.join("scratch")).unwrap().count(), 0, "nothing is left over");
+    // What is no key is replaced.
+    fs::write(dir.join("key"), "short").unwrap();
+    let key = key_in(&dir).unwrap();
+    assert!(key != keys[0] && key == key_in(&dir).unwrap());
+}
+
+#[test]
+fn after_a_run_that_failed_the_reason_is_what_changed_since_the_last_good_one() {
+    let scratch = Scratch::new();
+    scratch.write("in", "good");
+    let run = |name: &str| {
+        let mut ran = done(name, vec![Asked::Alone(file("in"))]);
+        if scratch.read("in") == "bad" {
+            (ran.ended, ran.word) = (Ended::Failed, Some("it is bad".to_owned()));
+        }
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    let changed = |end: &End| {
+        let (End::Ran(why, _) | End::Failed(why, _)) = end else { panic!("{end:?}") };
+        assert!(matches!(why, Why::Changed { question, .. } if *question == file("in")), "{why:?}");
+    };
+    assert_eq!(reason(&scratch.drive(&mut plugin)["u"]), "it has no record");
+    scratch.write("in", "bad");
+    changed(&scratch.drive(&mut plugin)["u"]);
+    changed(&scratch.drive(&mut plugin)["u"]);
+    scratch.write("in", "good");
+    assert!(matches!(scratch.drive(&mut plugin)["u"], End::Kept(_)), "the good run holds again");
+}

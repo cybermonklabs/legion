@@ -320,7 +320,7 @@ fn a_unit_that_failed_and_for_which_nothing_changed() {
     let mut plugin = Closures::new(vec![unit("u"), needs("v", &["u"])], |_, asked| yes(asked), run);
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    let why = Why::Excluded("it failed: skipped".to_owned());
+    let why = Why::Excluded("it failed".to_owned());
     assert_eq!(ends["u"], End::Failed(why, "skipped".to_owned()));
     assert!(matches!(ends["v"], End::CannotRun(_)));
 }

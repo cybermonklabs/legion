@@ -4,7 +4,7 @@
 //! [`recorder`] starts it under the general recorder, which says for each unit what its processes used.
 
 use crate::message::{Answer, Observer, Question};
-use crate::world::Stamps;
+use crate::world::{Stamps, digest};
 use crate::{Error, On, Result};
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -69,9 +69,10 @@ pub fn variables(environment: &[(OsString, OsString)]) -> Answer {
     Answer::Found(format!("{names:?}"))
 }
 
-/// The answer to [`Question::Arguments`] for what stands behind the program in its command.
+/// The answer to [`Question::Arguments`] for what stands behind the program in its command: a digest, since one can be a
+/// password.
 pub fn arguments(command: &[OsString]) -> Answer {
-    Answer::Found(format!("{:?}", command.get(1..).unwrap_or_default()))
+    Answer::Found(digest(format!("{:?}", command.get(1..).unwrap_or_default()).as_bytes()))
 }
 
 /// Whether one of these names this gap or this fact of the machine: by its kind (`host`), or by the start of its text

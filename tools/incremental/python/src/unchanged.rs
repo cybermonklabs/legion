@@ -6,13 +6,14 @@
 //! engine decides with the answers of then. Where anything is another thing, or a unit would not be kept, nobody is told
 //! anything, and the host starts as always.
 //!
-//! What the host read is for the host to say, and all of it: also its variables and arguments, which go in the key.
+//! What the host read is for the host to say, and all of it: also its variables and arguments ([`Asked::same`]).
 
 use incremental::drive::{Now, status};
 use incremental::engine::Engine;
+use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Do, Given, Handed, Question};
 use incremental::plugin::{Event, Plugin};
-use incremental::store::{Maker, Store};
+use incremental::store::{Maker, Store, key_in};
 use incremental::world::World;
 use incremental::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -24,14 +25,18 @@ use std::time::{Instant, SystemTime};
 /// What a run was asked in which nothing changed, and what its host answered.
 #[derive(Serialize, Deserialize)]
 pub struct Asked {
-    /// What has to be the same before anything is compared: the arguments and the variables of the host, say.
-    pub key: Vec<String>,
+    /// What has to be the same before anything is compared: the arguments and the variables of the host, say. The note has a
+    /// digest of them, as no value goes into it.
+    pub same: Vec<String>,
     pub store: PathBuf,
     pub root: PathBuf,
     pub wanted: Vec<String>,
     pub given: Vec<String>,
     pub accepted: Vec<String>,
     pub command: Vec<String>,
+    /// The variables that hold no secret ([`World::hiding`]).
+    #[serde(default)]
+    pub plain: Vec<String>,
     pub name: String,
     pub version: String,
     pub takes: usize,
@@ -102,18 +107,25 @@ impl Plugin for Noted<'_> {
     }
 }
 
-fn open(asked: &Asked) -> Result<(World, Store)> {
+/// The digest of what has to be the same.
+fn digest_of(same: &[String], key: &Key) -> Vec<String> {
+    vec![Hidden::new(key.clone(), Vec::new()).value("", &format!("{same:?}"))]
+}
+
+fn open(asked: &Asked, key: Key) -> Result<(World, Store)> {
     let command = asked.command.iter().map(OsString::from).collect();
     let world = World::new(asked.root.clone())
         .accepting(asked.accepted.clone())
-        .starting(Some(asked.given.clone()), command);
+        .starting(Some(asked.given.clone()), command)
+        .hiding(Some(key), asked.plain.clone());
     Ok((world, Store::open(&asked.store)?))
 }
 
 /// Notes this run. False where something that its host read since `then` can have changed.
 pub fn note(
     path: &Path,
-    asked: Asked,
+    mut asked: Asked,
+    key: Option<Key>,
     mut read: Vec<Question>,
     then: Instant,
     at: SystemTime,
@@ -125,7 +137,9 @@ pub fn note(
     }
     read.sort();
     read.dedup();
-    let (world, store) = open(&asked)?;
+    let key = key.map_or_else(|| key_in(&asked.store), Ok)?;
+    asked.same = digest_of(&asked.same, &key);
+    let (world, store) = open(&asked, key)?;
     let _lock = world.lock()?;
     let engine = Engine::new(world, store, None, Maker::default())?;
     engine.share_looks();
@@ -147,17 +161,21 @@ pub fn note(
 }
 
 /// What the run that made this note said, where each unit would be kept now too.
-pub fn unchanged(path: &Path, key: &[String]) -> Result<Option<String>> {
+pub fn unchanged(path: &Path, same: &[String], key: Option<Key>) -> Result<Option<String>> {
     let Ok(text) = std::fs::read(path) else {
         return Ok(None);
     };
     let Ok(Note { asked: note, read }) = serde_json::from_slice(&text) else {
         return Ok(None);
     };
-    if note.key != key {
+    if !note.store.is_dir() {
         return Ok(None);
     }
-    let (world, store) = open(&note)?;
+    let key = key.map_or_else(|| key_in(&note.store), Ok)?;
+    if note.same != digest_of(same, &key) {
+        return Ok(None);
+    }
+    let (world, store) = open(&note, key)?;
     let _lock = world.lock()?;
     let mut plugin = Noted {
         note: &note,
