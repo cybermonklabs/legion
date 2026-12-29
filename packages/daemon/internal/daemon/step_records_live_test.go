@@ -6,20 +6,115 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestStepRecordsLive(t *testing.T) {
+	t.Parallel()
+	t.Run("writer-refused", func(t *testing.T) {
+		t.Parallel()
+		l := &stepRecordsLive{stepRecordsRig: newHistoricalStepReader(t)}
+		l.writerRefused()
+	})
+	t.Run("read-by-issue", func(t *testing.T) {
+		t.Parallel()
+		l := newRetainedStepRecordsLive(t)
+		l.plan()
+		l.implement()
+		l.test()
+		l.review("CHANGES_REQUESTED", phase.Implementing)
+		l.implement()
+		l.test()
+		l.review("APPROVED", phase.Accepting)
+		l.accept()
+		l.retro()
+		l.awaitLaunch(l.token(claim.RoleMerger))
+		l.github.merged(l.number)
+		l.publishPullMerged()
+		l.waitPhase(phase.Done)
+		l.waitEndedSteps(time.Now(), "the completed walk", stepRecordsTen)
+		l.readByIssue()
+	})
+	t.Run("actual-launch-profiles", func(t *testing.T) {
+		t.Parallel()
+		newRetainedStepRecordsLive(t).actualLaunchProfiles()
+	})
+}
+
+func newRetainedStepRecordsLive(t *testing.T) *stepRecordsLive {
+	t.Helper()
+	root := liveCLICheckout(t)
+	proof := newLiveProofOn(t, workflowNATS(t))
+	board := startHandoffDispatch(t, root).scratchDispatch
+	github := newStepRecordsGitHub(t)
+	owner := seededOwnerStepsRig(t, proof, board, 1, config.Project{}, github)
+	r := owner.stepRecordsRig
+	spec := owner.specs[r.key]
+	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	var created createdIssue
+	if err := r.personRead("/api/v1/issues/"+r.key, &created); err != nil {
+		t.Fatal(err)
+	}
+	r.seed(created.Rank, created.LastSeq, spec)
+	github.open(claim.IssueBranch(r.key), r.number)
+	r.cfg.DispatchTokenFile = ""
+	r.boot()
+	l := &stepRecordsLive{stepRecordsRig: r, root: root, cliHome: t.TempDir()}
+	l.mintReader("step-records-reader")
+	return l
+}
+
+func (l *stepRecordsLive) review(state string, next phase.Phase) {
+	l.t.Helper()
+	reviewer := l.worker(claim.RoleReviewer)
+	reviewer.take()
+	reviewer.endTurn()
+	l.reviews++
+	payload, err := json.Marshal(map[string]string{
+		"action": "submitted", "kind": "review", "repo": liveRepo, "number": strconv.Itoa(l.number), "state": state,
+		"commit_id": stepRecordsHead, "head_sha": stepRecordsHead, "author": stepRecordsPerson, "body": "review",
+		"review_id": strconv.Itoa(l.number*10 + l.reviews), "submitted_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	subject := fmt.Sprintf("%s.pr.%d.review", intake.GitHubRepositoryPrefix(ghrepo.MustParse(liveRepo)), l.number)
+	l.publish(subject, "github", fmt.Sprintf("review-%d-%d", l.number, l.reviews), string(payload))
+	l.waitPhase(next)
+}
+
+func (l *stepRecordsLive) publishPullMerged() {
+	l.t.Helper()
+	payload, err := json.Marshal(map[string]string{
+		"action": "closed", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(l.number), "merged": "true",
+		"merge_commit_sha": "merge-" + stepRecordsHead, "head_sha": stepRecordsHead, "base_ref": "main",
+		"head_ref": claim.IssueBranch(l.key), "head_repo": liveRepo, "updated_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	subject := fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(ghrepo.MustParse(liveRepo)), l.number)
+	l.publish(subject, "github", fmt.Sprintf("pr-%d-merged", l.number), string(payload))
+}
 
 func (l *stepRecordsLive) actualLaunchProfiles() {
 	planner, first := l.plannerTakes()
@@ -174,28 +269,29 @@ func (l *stepRecordsLive) writerRefused() {
 			"started_at": startedAt,
 		}
 	}
-	status, answer := l.putStep(l.dispatch.token, id, write("ses_step_agent"))
-	if status != http.StatusForbidden || !strings.Contains(string(answer), steprecord.CodeWriter) {
-		t.Fatalf("PUT /api/v1/issues/%s/steps/%s as ses_step_agent = %d %s, want 403 %s", l.key, id, status, answer, steprecord.CodeWriter)
+	daemon := dispatch.DaemonSession(l.cfg.Project)
+	for _, actor := range []string{"ses_step_agent", daemon} {
+		status, answer := l.putStep(&http.Client{}, id, write(actor))
+		if status != http.StatusForbidden || !strings.Contains(string(answer), steprecord.CodeWriter) {
+			t.Fatalf("PUT /api/v1/issues/%s/steps/%s as %s = %d %s, want 403 %s", l.key, id, actor, status, answer, steprecord.CodeWriter)
+		}
+		if actor == daemon && (!strings.Contains(string(answer), daemon) || !strings.Contains(string(answer), "proves that session")) {
+			t.Fatalf("the shared credential as %s received %s, want the refusal to name the daemon session and require proof", daemon, answer)
+		}
+		if read, err := l.readSteps(); err != nil || l.holdsID(read, id) {
+			t.Fatalf("after the refused write as %s the steps of %s read %v (%v), want no record %s", actor, l.key, read, err, id)
+		}
+		l.note("shared bearer as %s: %d %s; the read holds no record %s", actor, status, strings.TrimSpace(string(answer)), id)
 	}
-	if read, err := l.readSteps(); err != nil || l.holdsID(read, id) {
-		t.Fatalf("after the refused write the steps of %s read %v (%v), want no record %s", l.key, read, err, id)
-	}
-	l.note("PUT /api/v1/issues/%s/steps/%s with the agent's bearer as ses_step_agent: %d %s; the read holds no record %s", l.key, id, status, strings.TrimSpace(string(answer)), id)
-
-	daemonToken, err := os.ReadFile(l.cfg.DispatchTokenFile)
-	if err != nil {
-		t.Fatalf("read the daemon's Dispatch token file: %v", err)
-	}
-	daemon := "legion-daemon:" + l.cfg.Project
-	status, answer = l.putStep(strings.TrimSpace(string(daemonToken)), id, write(daemon))
+	proved := &http.Client{Transport: signedScratchDaemonTransport(t, l.cfg.Project, nil)}
+	status, answer := l.putStep(proved, id, write(daemon))
 	if status != http.StatusOK {
-		t.Fatalf("control: the same PUT with the daemon's own credential as %s = %d %s, want 200", daemon, status, answer)
+		t.Fatalf("the same PUT with proof of %s = %d %s, want 200", daemon, status, answer)
 	}
 	if read, err := l.readSteps(); err != nil || !l.holdsID(read, id) {
-		t.Fatalf("control: after the daemon's write the steps of %s read %v (%v), want record %s", l.key, read, err, id)
+		t.Fatalf("after the proven daemon's write the steps of %s read %v (%v), want record %s", l.key, read, err, id)
 	}
-	l.note("control: the same body with the daemon's own credential as %s: %d; the read holds record %s", daemon, status, id)
+	l.note("the same PUT with proof of %s: %d; the read holds record %s", daemon, status, id)
 }
 
 func (l *stepRecordsLive) steps() (string, int) {
@@ -205,7 +301,11 @@ func (l *stepRecordsLive) steps() (string, int) {
 
 func (l *stepRecordsLive) cli(args ...string) (string, int) {
 	l.t.Helper()
-	out, code := l.personsShell().bun(nil, dispatchCLI(l.root), args...)
+	program := dispatchCLI(l.root)
+	if os.Getenv("LEGION_TEST_STEP_RECORDS_CLI") != "" {
+		program = dispatchBrokerBundle(l.t, "LEGION_TEST_STEP_RECORDS_CLI")
+	}
+	out, code := l.personsShell().bun(nil, program, args...)
 	return string(out.stdout) + string(out.stderr), code
 }
 
@@ -226,19 +326,29 @@ func (l *stepRecordsLive) stepsHoldTen(when string) (string, error) {
 	return out, holdsTen(printed)
 }
 
-func (l *stepRecordsLive) putStep(bearer, id string, body any) (int, []byte) {
+func (l *stepRecordsLive) putStep(client *http.Client, id string, body any) (int, []byte) {
 	l.t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPut, l.dispatch.base+"/api/v1/issues/"+l.key+"/steps/"+id, bytes.NewReader(encoded))
+	path := "/api/v1/issues/" + l.key + "/steps/" + id
+	request, err := http.NewRequestWithContext(l.t.Context(), http.MethodPut, l.dispatch.base+path, bytes.NewReader(encoded))
 	if err != nil {
 		l.t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+bearer)
-	return l.send(request)
+	request.Header.Set("Authorization", "Bearer "+l.dispatch.token)
+	response, err := client.Do(request)
+	if err != nil {
+		l.t.Fatalf("PUT %s: %v", path, err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		l.t.Fatalf("read PUT %s: %v", path, err)
+	}
+	return response.StatusCode, answer
 }
 
 func (l *stepRecordsLive) holdsID(read stepRecordsRead, id string) bool {

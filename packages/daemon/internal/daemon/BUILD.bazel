@@ -420,6 +420,31 @@ go_tagged_test(
 )
 
 # keep
+go_test_part(
+    name = "step_records_live_test",
+    size = "small",
+    timeout = "short",
+    of = "daemon_test",
+    args = ["-test.run", "^TestStepRecordsLive$", "-test.v"],
+    data = _DAEMON_TEST_DATA + ["//plugins/pi-dispatch:dispatch_cli_bundle"],
+    deadline = 60,
+    env = dict(_DAEMON_TEST_ENV, LEGION_TEST_STEP_RECORDS_CLI = "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)/dispatch.js"),
+    gotags = ["e2e"],
+    images = [],
+    race = "off",
+    services = [
+        "nats_jetstream_pool",
+        "postgres_dispatch",
+    ],
+    tools = [
+        "bun",
+        "git",
+        "jj",
+        "tmux",
+    ],
+)
+
+# keep
 go_tagged_inner(
     name = "rig_binary",
     of = "daemon_test",
