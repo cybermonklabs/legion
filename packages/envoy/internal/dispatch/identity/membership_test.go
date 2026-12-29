@@ -340,6 +340,40 @@ func TestALapsedMembershipTheIssuerCannotConfirmLogsItsCauseAndNoEmail(t *testin
 	}
 }
 
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestAnEndedSignInLogsNoCredentialOfTheIssuersRefusal(t *testing.T) {
+	const (
+		user     = "demouser7q"
+		password = "demopass9z-not-a-secret"
+		token    = "demotoken4k-not-a-secret"
+	)
+	for name, newRig := range map[string]func(*testing.T) *membershipRig{"the group rule": newMembershipRig, "the domain rule": newDomainMembershipRig} {
+		t.Run(name, func(t *testing.T) {
+			rig := newRig(t)
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			rig.issuer.RefuseToken(http.StatusBadRequest, map[string]string{
+				"error":             "invalid_grant",
+				"error_description": "no answer from https://" + user + ":" + password + "@directory.example.test/people?access_token=" + token,
+			})
+			rig.now = rig.now.Add(2 * time.Hour)
+			if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
+				t.Fatalf("Confirm when the issuer refuses the refresh token: err = %v, want ErrNoIdentity", err)
+			}
+			for _, want := range []string{"dispatch: sign-in ended", "invalid_grant", "(description not printed: it may hold a credential)"} {
+				if !strings.Contains(logged.String(), want) {
+					t.Errorf("the log does not hold %q:\n%s", want, logged.String())
+				}
+			}
+			for _, secret := range []string{user, password, token} {
+				if strings.Contains(logged.String(), secret) {
+					t.Errorf("the log holds %q:\n%s", secret, logged.String())
+				}
+			}
+		})
+	}
+}
+
 func TestMembershipEndsTheSessionWhenThePersonLeavesTheGroup(t *testing.T) {
 	rig := newMembershipRig(t)
 	rig.issuer.UpdateGrants(func(claims map[string]any) { claims["cognito:groups"] = []string{"other-group"} })
