@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
@@ -13,6 +14,7 @@ import {
   expectReplaced,
   noAnswer,
 } from "../../__tests__/kept-page";
+import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import type { ProjectAccess } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -37,7 +39,13 @@ test("Private project keeps the focus, and the page, when the read after it gets
     .mockReturnValueOnce(Promise.withResolvers<ProjectAccess>().promise)
     .mockRejectedValue(noAnswer());
   const answer = Promise.withResolvers<ProjectAccess>();
-  const putProjectAccess = spyOn(api, "putProjectAccess").mockReturnValue(answer.promise);
+  let sends = 0;
+  answerRequests(
+    http.put("/api/v2/projects/CORE/access", async () => {
+      sends += 1;
+      return Response.json(await answer.promise);
+    })
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
@@ -53,7 +61,7 @@ test("Private project keeps the focus, and the page, when the read after it gets
 
     act(() => pressed.focus());
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(putProjectAccess).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(sends).toBe(1));
     await act(async () => answer.resolve({ ...publicAccess, visibility: "private" }));
     await screen.findByText("Could not refresh the project access. Showing what was last loaded.");
     await afterFrameAndTasks();
@@ -64,7 +72,6 @@ test("Private project keeps the focus, and the page, when the read after it gets
     queryClient.clear();
     stopFocusFixup();
     getProjectAccess.mockRestore();
-    putProjectAccess.mockRestore();
   }
 });
 
@@ -73,6 +80,7 @@ test("the project's access keeps its controls, a typed address and the focus whe
   const stopFocusFixup = emulateChromiumFocusFixup();
   const getProjectAccess = spyOn(api, "getProjectAccess").mockResolvedValue(publicAccess);
   const queryClient = appQueryClient();
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "guest@example.com" }]);
   render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -81,13 +89,14 @@ test("the project's access keeps its controls, a typed address and the focus whe
     </MemoryRouter>
   );
   await screen.findByRole("switch", { name: "Private project" });
-  const box = await typeEmail(user, "Email to add");
+  const box = await searchPeople(user, "Add people");
+  await user.keyboard("bob@example.com");
   const getMe = spyOn(api, "getMe").mockRejectedValue(noAnswer());
   try {
     getProjectAccess.mockRejectedValue(noAnswer());
     await act(() => queryClient.invalidateQueries());
     await afterFrameAndTasks();
-    expectKept("the project access", box, "Email to add");
+    expectKept("the project access", box, "Search people");
     expect(box).toHaveValue("bob@example.com");
     expect(screen.getByRole("switch", { name: "Private project" })).not.toHaveAttribute(
       "aria-disabled"
@@ -106,21 +115,20 @@ test("the project's access keeps its controls, a typed address and the focus whe
     stopFocusFixup();
     getProjectAccess.mockRestore();
     getMe.mockRestore();
+    listUsers.mockRestore();
   }
 });
-
-const savedBefore = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
 
 const enterOn = async (user: UserEvent, control: HTMLElement) => {
   act(() => control.focus());
   await user.keyboard("{Enter}");
 };
 
-async function typeEmail(user: UserEvent, box: string): Promise<HTMLElement> {
-  const email = screen.getByRole("textbox", { name: box });
-  act(() => email.focus());
-  await user.keyboard("bob@example.com");
-  return email;
+async function searchPeople(user: UserEvent, trigger: string): Promise<HTMLElement> {
+  await enterOn(user, screen.getByRole("button", { name: trigger }));
+  const search = await screen.findByRole("combobox", { name: "Search people" });
+  act(() => search.focus());
+  return search;
 }
 
 async function confirmTransfer(user: UserEvent): Promise<void> {
@@ -132,29 +140,33 @@ async function confirmTransfer(user: UserEvent): Promise<void> {
 const ACCESS_PRESSES = {
   "Private project": (user: UserEvent) =>
     enterOn(user, screen.getByRole("switch", { name: "Private project" })),
-  "Enter in Email to add": async (user: UserEvent) =>
-    enterOn(user, await typeEmail(user, "Email to add")),
-  "Add person": async (user: UserEvent) => {
-    await typeEmail(user, "Email to add");
-    await enterOn(user, screen.getByRole("button", { name: "Add person" }));
+  "Enter on a typed address in Add people": async (user: UserEvent) => {
+    await searchPeople(user, "Add people");
+    await user.keyboard("bob@example.com{Enter}");
+  },
+  "a person picked in Add people": async (user: UserEvent) => {
+    await searchPeople(user, "Add people");
+    await user.click(await screen.findByRole("option", { name: "bob@example.com" }));
   },
   "Remove guest@example.com": (user: UserEvent) =>
     enterOn(user, screen.getByRole("button", { name: "Remove guest@example.com" })),
-  "Enter in New owner's email, confirmed,": async (user: UserEvent) => {
-    await enterOn(user, await typeEmail(user, "New owner's email"));
+  "Enter on a person in Choose new owner, confirmed,": async (user: UserEvent) => {
+    const search = await searchPeople(user, "Choose new owner");
+    await screen.findByRole("option", { name: "bob@example.com" });
+    await enterOn(user, search);
     await confirmTransfer(user);
   },
-  "Transfer ownership, confirmed,": async (user: UserEvent) => {
-    await typeEmail(user, "New owner's email");
-    await enterOn(user, screen.getByRole("button", { name: "Transfer ownership" }));
+  "a person picked in Choose new owner, confirmed,": async (user: UserEvent) => {
+    await searchPeople(user, "Choose new owner");
+    await user.click(await screen.findByRole("option", { name: "bob@example.com" }));
     await confirmTransfer(user);
   },
 } as const;
 
 const ACCESS_AFTER: Partial<Record<keyof typeof ACCESS_PRESSES, Partial<ProjectAccess>>> = {
   "Remove guest@example.com": { people: [] },
-  "Enter in New owner's email, confirmed,": { owner: "bob@example.com" },
-  "Transfer ownership, confirmed,": { owner: "bob@example.com" },
+  "Enter on a person in Choose new owner, confirmed,": { owner: "bob@example.com" },
+  "a person picked in Choose new owner, confirmed,": { owner: "bob@example.com" },
 };
 
 async function pressBeforeRefusal(
@@ -168,12 +180,18 @@ async function pressBeforeRefusal(
   const queryClient = appQueryClient();
   const read = Promise.withResolvers<ProjectAccess>();
   const getProjectAccess = spyOn(api, "getProjectAccess").mockResolvedValueOnce(publicAccess);
-  const written = Promise.withResolvers<ProjectAccess>();
-  const writes = [
-    spyOn(api, "putProjectAccess").mockReturnValue(written.promise),
-    spyOn(api, "addProjectAccessPerson").mockReturnValue(written.promise),
-    spyOn(api, "removeProjectAccessPerson").mockReturnValue(written.promise),
-  ];
+  const written = Promise.withResolvers<Response>();
+  let sends = 0;
+  const write = async () => {
+    sends += 1;
+    return written.promise;
+  };
+  answerRequests(
+    http.put("/api/v2/projects/CORE/access", write),
+    http.put("/api/v2/projects/CORE/access/persons/:email", write),
+    http.delete("/api/v2/projects/CORE/access/persons/:email", write)
+  );
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "bob@example.com" }]);
   try {
     render(
       <MemoryRouter>
@@ -194,15 +212,16 @@ async function pressBeforeRefusal(
     const before = getProjectAccess.mock.calls.length;
     getProjectAccess.mockReturnValue(read.promise);
     await ACCESS_PRESSES[name](user);
-    await waitFor(() =>
-      expect(writes.reduce((sent, { mock }) => sent + mock.calls.length, 0)).toBe(1)
-    );
+    await waitFor(() => expect(sends).toBe(1));
     await afterFrameAndTasks();
     await afterFrameAndTasks();
     expect(document.activeElement).not.toBe(document.body);
     await act(async () => {
-      if (answer === "saved before") written.reject(savedBefore);
-      else written.resolve({ ...publicAccess, ...ACCESS_AFTER[name] });
+      written.resolve(
+        answer === "saved before"
+          ? Response.json({ code: "KEY_COMMITTED", error: "already made" }, { status: 409 })
+          : Response.json({ ...publicAccess, ...ACCESS_AFTER[name] })
+      );
     });
     await waitFor(() => expect(getProjectAccess.mock.calls.length).toBeGreaterThan(before));
     await afterFrameAndTasks();
@@ -222,13 +241,13 @@ async function pressBeforeRefusal(
     await afterFrameAndTasks();
     expectNothingActsAtOnce();
     await user.keyboard(" ");
-    expect(writes.reduce((sent, { mock }) => sent + mock.calls.length, 0)).toBe(1);
+    expect(sends).toBe(1);
   } finally {
     cleanup();
     queryClient.clear();
     stopFocusFixup();
     getProjectAccess.mockRestore();
-    for (const write of writes) write.mockRestore();
+    listUsers.mockRestore();
   }
 }
 

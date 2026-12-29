@@ -258,7 +258,7 @@ const MAY_TAKES: Record<MayTakeKind, () => MayTake> = {
       press: async (user, pane) => {
         await menuItemFromKeys(user, pane, "Hand this question to…");
         const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-        const bob = await within(picker).findByRole("button", { name: /^bob\b/ });
+        const bob = await within(picker).findByRole("option", { name: /^bob\b/ });
         act(() => bob.focus());
         await user.keyboard("{Enter}");
         await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(1));
@@ -992,7 +992,7 @@ const REREAD_WRITES = {
     press: async (user, host) => {
       await menuItemFromKeys(user, host, "Hand this question to…");
       const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-      await pressFromKeys(user, await within(picker).findByRole("button", { name: /^bob\b/ }));
+      await pressFromKeys(user, await within(picker).findByRole("option", { name: /^bob\b/ }));
     },
     write: (landed, ask) =>
       answerAskHandOns().mockImplementation((_id, { asked_of }) => landed({ ...ask, asked_of })),
