@@ -1089,6 +1089,51 @@ test("a Codex child that fails while the main agent is idle shows failed when it
   }
 })
 
+test("a Codex child whose own rollout records a new turn and its clean end before the main agent records either shows running, then completed at its own end, and the main agent's later records keep that end", async () => {
+  const CHILD = "01a2befc-4974-7a41-bbf3-7a2b0c74e4f5"
+  const main = fixture("codex/work-0.174.0-followup.jsonl")
+  const child = fixture(`codex/work-0.174.0-followup/${CHILD}.jsonl`)
+  const rollout = await codexRollout(main.slice(0, 28), new Map([[CHILD, child.slice(0, 13)]]))
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    connection: nats,
+    followChild: (id, options) => followCodexChild(id, { ...options, pollMs: 20 }),
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+    transcriptSources: () => RECORDED_SOURCES,
+  })
+  const watched = await watchedCodex(nats)
+  const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+  const states = (): string[][] =>
+    workFrames(nats, CODEX_SESSION, watched).flatMap((frame) =>
+      frame.kind === "subagents" ? [subagentRows(frame.subagents)] : [],
+    )
+  try {
+    await follower.read()
+    await until("the list after the first read", () => states().length > 0)
+    await appendFile(childPath(rollout.codexHome, CHILD), `${child[13]}\n`)
+    await until("the child's own start", () => states().length > 1)
+    await appendFile(childPath(rollout.codexHome, CHILD), `${child.slice(14).join("\n")}\n`)
+    await until("the child's own end", () => states().length > 2)
+    await appendFile(rollout.path, `${main.slice(28).join("\n")}\n`)
+    await follower.read()
+    expect(states()).toEqual([
+      ["notes_checker completed 23:28:54.835"],
+      ["notes_checker running"],
+      ["notes_checker completed 23:28:56.381"],
+    ])
+    expect(
+      workFrames(nats, CODEX_SESSION, watched)
+        .filter(({ kind }) => kind === "subagents")
+        .map((frame) => frame.transcriptSources),
+    ).toEqual([RECORDED_SOURCES, RECORDED_SOURCES, RECORDED_SOURCES])
+  } finally {
+    follower.stop()
+    stream.stop()
+    await nats.close()
+  }
+})
+
 test("a watched Codex switch clears the old transcript's work before stating the next transcript", async () => {
   const first = await codexRollout(fixture("codex/work-0.174.0-collaboration.jsonl"))
   const second = await codexRollout(["{}"])
