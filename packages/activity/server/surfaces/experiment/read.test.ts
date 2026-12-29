@@ -130,6 +130,43 @@ describe("whether the window's tool time and model cost are read", () => {
   test("calls never read are not read for the window, named as not read yet rather than by host", () => {
     expect(costedHours(from, to, null, [fixtureHost])).toEqual({ state: "notRead", hosts: [] });
   });
+
+  test("a saved hourly read keeps whole hours but cannot answer a partial hour", () => {
+    using model = experimentModel();
+    model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+    costHour(model, measured, day.from, 13);
+    toolHour(model, measured, day.from);
+    const narrow = { from: day.from + 1, to: day.from + 2 };
+    const never = read(model, narrow);
+    prepared(model, experimentSurface, "g", day.to);
+    const whole = read(model, { from: day.from, to: day.from + hour });
+    const old = read(model, narrow);
+    expect([whole.cost?.usd, old.cost, old.tools.state]).toEqual([13, null, "notRead"]);
+    expect(old.tools.state !== "costed" && old.tools.reason).not.toEqual(
+      never.tools.state !== "costed" && never.tools.reason
+    );
+  });
+
+  test("the last timed call read's actual end limits coverage, including after a later failed refresh", () => {
+    using model = experimentModel();
+    const snapshotThrough = day.from + 20 * 60_000 + 123;
+    prepared(model, experimentSurface, "saved", day.from + hour, "fixture refresh failed");
+    model.db.run("INSERT INTO experiment_call_snapshot VALUES ('saved', ?)", [snapshotThrough]);
+    const window = { from: day.from, to: day.from + 45 * 60_000 };
+    const covered = read(model, { ...window, to: snapshotThrough });
+    const partial = read(model, window);
+    expect(partial.cost).toBeNull();
+    expect(partial.tools).toMatchObject({
+      state: "partial",
+      from: "2026-12-26T00:00:00.000Z",
+      through: "2026-12-26T00:20:00.123Z",
+    });
+    expect(covered.tools.state).toBe("costed");
+    expect(partial.sources.calls).toMatchObject({
+      observedAt: "2026-12-26T01:00:00.000Z",
+      reason: "fixture refresh failed",
+    });
+  });
 });
 
 describe("the agents' work and model cost for each delivered proof", () => {

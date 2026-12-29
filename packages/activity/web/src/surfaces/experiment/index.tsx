@@ -54,8 +54,16 @@ const mergesHeading = "Merges by day";
 const tableClasses = 12;
 const listLimit = 50;
 const numberCell = "px-2 py-1 text-end tabular-nums";
-const between = (from: string, to: string) =>
-  `${clock.format(new Date(from))} to ${clock.format(new Date(to))} UTC`;
+const windowClock = new Intl.DateTimeFormat("en-GB", {
+  ...clock.resolvedOptions(),
+  second: "2-digit",
+  fractionalSecondDigits: 3,
+});
+const windowTime = (bound: string) => {
+  const at = new Date(bound);
+  return (at.getTime() % 60_000 === 0 ? clock : windowClock).format(at);
+};
+const between = (from: string, to: string) => `${windowTime(from)} to ${windowTime(to)} UTC`;
 const sentence = (text: string) => (text.endsWith(".") ? text : `${text}.`);
 const why = (reason: string | null | undefined, known = false) =>
   reason

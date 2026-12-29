@@ -831,8 +831,8 @@ test("the page passes fixed bounds to both routes and uses the bounds from the i
       { path: "/api/experiment/list", ...fixed, hours: null },
       { path: "/api/experiment", from: null, to: null, hours: "24" },
     ]);
-    expect(summary).toContain("21 Dec, 19:19");
-    expect(summary).toContain("22 Dec, 01:09");
+    expect(summary).toContain("21 Dec, 19:19:00.123");
+    expect(summary).toContain("22 Dec, 01:09:00.456");
   } finally {
     fetchSpy.mockRestore();
   }

@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import { experimentIdOf, mergeFactsSurface } from "./merges";
-import { hourMs } from "./storage";
+import { scopedHourPieces } from "./scoped-hours";
 
 /**
  * The model's copy of the scoped merge facts read `v-experiment-merge-facts`, the view
@@ -147,7 +147,6 @@ export const mergeFactsSql = `/* experiment:merge-facts */
     until = {until:DateTime64(3, 'UTC')})`;
 
 const executionSeconds = 30;
-const pieceMs = 168 * hourMs;
 const readsAtOnce = 4;
 
 const whole = z
@@ -474,10 +473,9 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
 /**
  * Asks the scoped merge facts read (`mergeFactsSql`) for `project` and each experiment of the read
  * model that has an ID the read takes, as `experimentIdOf` gives it, and replaces the model's copy
- * with the answers. The cut's period, from its first whole hour to its last, is read in
- * consecutive pieces of at most 168 whole hours, each piece for each experiment, with at most four
- * reads at once. A read the store refuses, such as one of an object it does not have, fails the
- * step, so the surface keeps its last kept write and records the failure and its time.
+ * with the answers. Whole-hour pieces of at most 168 hours cover the cut's exact window, with
+ * one request per piece and experiment and at most four reads at once. A store refusal fails the
+ * step, so the surface keeps its last good write and records the failure and its time.
  */
 export function mergeFactsRefresh(store: StoreReader, project: string): RefreshStep {
   return {
@@ -489,12 +487,10 @@ export function mergeFactsRefresh(store: StoreReader, project: string): RefreshS
         )
         .all()
         .flatMap(({ id }) => experimentIdOf(db, id).experimentId ?? []);
-      const since = Math.floor(cut.from / hourMs) * hourMs;
-      const until = Math.floor(cut.to / hourMs) * hourMs;
-      const reads: { experimentId: string; since: number; until: number }[] = [];
-      for (const experimentId of ids)
-        for (let start = since; start < until; start += pieceMs)
-          reads.push({ experimentId, since: start, until: Math.min(start + pieceMs, until) });
+      const pieces = [...scopedHourPieces(cut.from, cut.to)];
+      const reads = ids.flatMap((experimentId) =>
+        pieces.map((piece) => ({ experimentId, ...piece }))
+      );
       const answers: Answer[] = [];
       const stop = new AbortController();
       const readSignal = AbortSignal.any([signal, stop.signal]);

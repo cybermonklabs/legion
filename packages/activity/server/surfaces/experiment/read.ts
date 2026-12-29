@@ -26,11 +26,12 @@ import {
   workNotMeasuredKnownSql,
   workNotMeasuredSql,
 } from "../../selection";
+import { costRowsSql, toolRowsSql } from "./call-window";
 import type { Experiment, ExperimentList } from "./contract";
 import { readGraded } from "./graded";
 import { readMerges, time } from "./merges";
 import { idleModelCostSql, messagesInWindowSql } from "./message-presence";
-import { experimentSurface, hourMs } from "./storage";
+import { experimentSurface, hourMs, timedCallsThrough } from "./storage";
 
 /** The Experiment surface's settings, each from its own variable; an empty variable is unset. */
 export interface ExperimentConfiguration {
@@ -49,16 +50,11 @@ function rounded(parts: TimeParts | null): TimeParts | null {
 }
 
 /**
- * Whether the tool time and model cost of the window [from, to), whose bounds are whole UTC
- * hours, are read: `costed` when the calls read holds every hour of it for every host of the
- * window's sessions; `partial` when it holds the hours from `from` only to `through`, because
- * earlier days are still loading or the calls were last read before the window's end; `notRead`
- * while it holds none, or while it holds no call of a host of the window's sessions. `hosts`
- * names those hosts, and is empty when the calls were never read, or when they hold a call of
- * every host and none of the window.
+ * Whether the calls read covers the window. It can hold only part of the window or miss calls
+ * for some hosts. A saved hourly read cannot answer a window that needs timed edge rows.
  */
 export type CostedHours =
-  | { state: "notRead"; hosts: readonly string[] }
+  | { state: "notRead"; hosts: readonly string[]; needsTimes?: true }
   | { state: "partial"; from: number; through: number }
   | { state: "costed" };
 
@@ -70,13 +66,19 @@ export function costedHours(
   from: number,
   to: number,
   preparation: SurfacePreparation | null,
-  unreadHosts: readonly string[]
+  unreadHosts: readonly string[],
+  timedThrough: number | null = null
 ): CostedHours {
   const observed = keptRead(preparation);
   if (preparation === null || observed === null) return { state: "notRead", hosts: [] };
   if (unreadHosts.length > 0) return { state: "notRead", hosts: unreadHosts };
-  const start = Math.max(from, Math.ceil((preparation.completeFrom ?? from) / hourMs) * hourMs);
-  const through = Math.min(to, observed);
+  if (timedThrough === null && (from % hourMs !== 0 || to % hourMs !== 0))
+    return { state: "notRead", hosts: [], needsTimes: true };
+  const completeFrom = preparation.completeFrom ?? from;
+  const coveredFrom =
+    timedThrough === null ? Math.ceil(completeFrom / hourMs) * hourMs : completeFrom;
+  const start = Math.max(from, coveredFrom);
+  const through = Math.min(to, timedThrough ?? observed);
   if (start <= from && through >= to) return { state: "costed" };
   return start < through
     ? { state: "partial", from: start, through }
@@ -179,8 +181,8 @@ export function callGapKind({
 }
 
 function hasModelCallSql(member: string, lower: "$from" | "$costFrom") {
-  return `EXISTS (SELECT 1 FROM experiment_cost_hours c WHERE c.host = ${member}.host
-    AND c.session_id = ${member}.session_id AND c.hour >= ${lower} AND c.hour < $to)`;
+  return `EXISTS (SELECT 1 FROM (${costRowsSql(lower)}) c WHERE c.host = ${member}.host
+    AND c.session_id = ${member}.session_id)`;
 }
 
 /** The cause for each selected session missing a required model call. */
@@ -201,8 +203,8 @@ export function* readMissingCallGaps(db: Database, ids: string, bindings: Bindin
     >(
       `${ids}, calls AS MATERIALIZED (
          SELECT i.host, i.session_id, i.role,
-           EXISTS (SELECT 1 FROM experiment_tool_hours t WHERE t.host = i.host
-             AND t.session_id = i.session_id AND t.hour >= $from AND t.hour < $to) AS tools,
+           EXISTS (SELECT 1 FROM (${toolRowsSql}) t WHERE t.host = i.host
+             AND t.session_id = i.session_id) AS tools,
            ${hasModelCallSql("i", "$costFrom")} AS modelBefore,
            ${hasModelCallSql("i", "$from")} AS model
          FROM ids i
@@ -258,6 +260,8 @@ function costGap(
 function callsReadReason(costed: Exclude<CostedHours, { state: "costed" }>): string {
   if (costed.state === "partial")
     return `Tool time and model cost are read only in part, from ${time(costed.from)} to ${time(costed.through)}, so they are not shown for this window.`;
+  if (costed.needsTimes)
+    return "The saved calls read has only whole-hour totals. It needs a refresh to give tool time and model cost for this window.";
   return costed.hosts.length > 0
     ? `Tool time and model cost are not shown: they miss ${missingHosts(costed.hosts)}.`
     : "Tool time and model cost are not read yet for this window.";
@@ -469,15 +473,16 @@ export function readExperiment(
     unread.add(host);
   }
   const unreadHosts = [...unread].sort();
-  const costed = costedHours(read.from, read.to, preparation, unreadHosts);
-  const callsRead = costedHours(read.from, read.to, preparation, []);
+  const timedThrough = timedCallsThrough(db, preparation?.generation);
+  const costed = costedHours(read.from, read.to, preparation, unreadHosts, timedThrough);
+  const callsRead = costedHours(read.from, read.to, preparation, [], timedThrough);
   const classRows =
     costed.state === "costed"
       ? db
           .query<{ role: string; class: string; ms: number; calls: number }, Bindings>(
             `${ids} SELECT i.role, t.class, sum(t.ms) AS ms, sum(t.calls) AS calls
-             FROM ids i JOIN experiment_tool_hours t ON t.host = i.host AND t.session_id = i.session_id
-             WHERE t.hour >= $from AND t.hour < $to GROUP BY i.role, t.class`
+             FROM ids i JOIN (${toolRowsSql}) t USING (host, session_id)
+             GROUP BY i.role, t.class`
           )
           .all(bindings)
       : [];
@@ -504,8 +509,8 @@ export function readExperiment(
         Bindings
       >(
         `${ids} SELECT i.host, i.session_id AS sessionId, i.role, sum(c.usd) AS usd, sum(c.unpriced) AS unpriced
-         FROM ids i JOIN experiment_cost_hours c ON c.host = i.host AND c.session_id = i.session_id
-         WHERE c.hour >= $from AND c.hour < $to GROUP BY i.host, i.session_id, i.role`
+         FROM ids i JOIN (${costRowsSql("$from")}) c USING (host, session_id)
+         GROUP BY i.host, i.session_id, i.role`
       )
       .all(bindings)) {
       costs.set(`${row.host}\u0000${row.sessionId}`, row.usd);
@@ -623,10 +628,10 @@ export function readExperiment(
     const byListed = new Map<string, { class: string; ms: number }[]>();
     for (const row of db
       .query<{ host: string; sessionId: string; class: string; ms: number }, Bindings>(
-        `SELECT host, session_id AS sessionId, class, sum(ms) AS ms FROM experiment_tool_hours
+        `SELECT host, session_id AS sessionId, class, sum(ms) AS ms FROM (${toolRowsSql})
          WHERE (host, session_id) IN (
              SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each($listed)
-           ) AND hour >= $from AND hour < $to
+           )
          GROUP BY host, session_id, class`
       )
       .all({
@@ -676,7 +681,7 @@ export function readExperiment(
       : { value: null, reason: costReason };
   const graded = readGraded();
 
-  // Sessions on the same hosts that belong to no experiment, over the same hours.
+  // Sessions on the same hosts that belong to no experiment, over the same window.
   let others: Experiment["others"] = null;
   if (costed.state === "costed") {
     const hosts = db
@@ -684,20 +689,19 @@ export function readExperiment(
       .all(bindings)
       .map(({ host }) => host);
     // A join against the members, which SQLite indexes on its own, not a row-value NOT IN.
-    const outside = (table: string, select: string, rest = "") =>
-      `SELECT ${select} FROM ${table} t
+    const outside = (rows: string, select: string, rest = "") =>
+      `SELECT ${select} FROM (${rows}) t
        LEFT JOIN members m ON m.host = t.host AND m.session_id = t.session_id
-       WHERE m.host IS NULL AND t.host IN (SELECT value FROM json_each($hosts))
-         AND t.hour >= $from AND t.hour < $to ${rest}`;
+       WHERE m.host IS NULL AND t.host IN (SELECT value FROM json_each($hosts)) ${rest}`;
     const members =
       "WITH members AS (SELECT DISTINCT host, session_id FROM experiment_memberships)";
     const outsideBindings = { hosts: JSON.stringify(hosts), from: read.from, to: read.to };
     const spent = db
       .query<{ sessions: number; usd: number; unpriced: number; uncosted: number }, Bindings>(
         `${members}, spent AS (
-           ${outside("experiment_cost_hours", "t.host, t.session_id, t.usd, t.unpriced")}
+           ${outside(costRowsSql("$from"), "t.host, t.session_id, t.usd, t.unpriced")}
          ), used AS (
-           ${outside("experiment_tool_hours", "DISTINCT t.host, t.session_id")}
+           ${outside(toolRowsSql, "DISTINCT t.host, t.session_id")}
          )
          SELECT
            (SELECT count(*) FROM (SELECT host, session_id FROM spent UNION SELECT host, session_id FROM used)) AS sessions,
@@ -720,7 +724,7 @@ export function readExperiment(
       tools: db
         .query<{ class: string; ms: number }, Bindings>(
           `${members} ${outside(
-            "experiment_tool_hours",
+            toolRowsSql,
             "t.class AS class, sum(t.ms) AS ms",
             "GROUP BY t.class ORDER BY ms DESC, t.class LIMIT 5"
           )}`

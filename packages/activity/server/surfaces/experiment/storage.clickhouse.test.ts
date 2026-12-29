@@ -188,6 +188,6 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     ]);
     const includesUnpriced = await item(model, { ...window, to: "2026-12-27T01:09:00.457Z" });
     expect(includesUnpriced.cost).toMatchObject({ usd: null, unpriced: 1, uncosted: 0 });
-    expect(includesUnpriced.perProof.usdReason).toBe(includesUnpriced.cost?.usdReason);
+    expect(includesUnpriced.perProof.usdReason).toBe(includesUnpriced.cost?.usdReason ?? null);
   }, 30_000);
 });

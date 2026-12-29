@@ -311,12 +311,10 @@ export const experimentSchema = z.strictObject({
     proofs: count.nullable(),
   }),
   /**
-   * Tool time by the pipeline's class of tool call, and model cost, over the window's hours (its
-   * bounds are whole UTC hours), with the state of the calls read: `costed` when it holds every
-   * hour of the window for every host of the window's sessions; `partial` when it holds only the
-   * hours `from` to `through`, so neither is shown; `notRead` while it holds none of the window,
-   * or holds no call of a host of the window's sessions. `cost` and `others` are null unless the
-   * state is `costed`.
+   * Tool time by the pipeline's class of tool call and model cost over the exact window.
+   * `costed` holds the full window for each host of its sessions. `partial` holds only the period
+   * `from` to `through`. `notRead` means the saved calls cannot answer the window or miss a host.
+   * `cost` and `others` are null unless the state is `costed`.
    */
   tools: z.discriminatedUnion("state", [
     z.strictObject({
@@ -401,7 +399,7 @@ export type Experiment = z.infer<typeof experimentSchema>;
 /**
  * One offset page of the experiments with a member session in the window, most sessions first,
  * then by ID, so pages of one data set do not overlap or skip. `total` is the number of such
- * experiments, exact; `limit` and `offset` are the page's, and `window` is the whole UTC hours
+ * experiments, exact. `limit` and `offset` are the page's, and `window` is the exact period
  * read. An item's `sessions` is the count of its member sessions that belong to it in the window,
  * the item read's `total.sessions`; it is null, with `sessionsReason`, while the data set holds
  * back new sessions for a later refresh, because any experiment may gain some of them.

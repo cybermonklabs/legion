@@ -58,7 +58,7 @@ describe("the merge facts step, through a recording store", () => {
     );
     const pieces: [string, string][] = [
       ["2026-12-19 06:00:00.000", "2026-12-26 06:00:00.000"],
-      ["2026-12-26 06:00:00.000", "2026-12-27 06:00:00.000"],
+      ["2026-12-26 06:00:00.000", "2026-12-27 07:00:00.000"],
     ];
     const asked = reads.map(({ sql, params }) => ({
       objects: [...new Set(sql.match(/\bevents\s*\.\s*\w+/gi))],
@@ -73,6 +73,53 @@ describe("the merge facts step, through a recording store", () => {
       )
     );
   });
+
+  test.each([
+    { tail: "complete", expected: [12, 13, 14], proofs: 3 },
+    { tail: "empty", expected: [], proofs: null },
+    { tail: "short", expected: [], proofs: null },
+    { tail: "refused", expected: [], proofs: null },
+  ])(
+    "reads a seven-day window starting at 19:09 with a $tail last piece",
+    async ({ tail, expected, proofs }) => {
+      const over = {
+        from: at("2026-12-19T19:09:00.123Z"),
+        to: at("2026-12-26T19:09:00.123Z"),
+        previous: null,
+      };
+      using db = model();
+      const { reads, store } = answering((params) => {
+        const since = String(params.since);
+        const until = String(params.until);
+        if (since === "2026-12-19 19:00:00.000")
+          return [
+            coverage({ coveredFrom: since, coveredUntil: until }),
+            mergeRow("before", 11, "2026-12-19 19:09:00.122"),
+            mergeRow("start", 12, "2026-12-19 19:09:00.123"),
+            mergeRow("before-split", 13, "2026-12-26 18:59:59.999"),
+          ];
+        if (tail === "refused") throw new Error("fixture refused the last piece");
+        if (tail === "empty") return [];
+        return [
+          coverage({
+            coveredFrom: since,
+            coveredUntil: tail === "short" ? "2026-12-26 19:09:00.122" : until,
+          }),
+          mergeRow("after-split", 14, "2026-12-26 19:00:00.000"),
+          mergeRow("end", 15, "2026-12-26 19:09:00.123"),
+        ];
+      });
+      await refreshed(db, store, { over });
+      expect(reads.map((entry) => [entry.params.since, entry.params.until])).toEqual([
+        ["2026-12-19 19:00:00.000", "2026-12-26 19:00:00.000"],
+        ["2026-12-26 19:00:00.000", "2026-12-26 20:00:00.000"],
+      ]);
+      const actual = readMerges(db, [experiment], over.from, over.to, "g1", project);
+      expect(numbers(actual.delivered)).toEqual([...expected]);
+      expect(actual.delivered.proofs).toBe(proofs);
+      expect(actual.delivered.reason).toEqual(proofs === null ? expect.any(String) : null);
+    }
+  );
 
   test("runs at most four reads at once", async () => {
     let open = 0;
@@ -245,7 +292,7 @@ describe("the merge facts step, through a recording store", () => {
         expect(whole.delivered).toMatchObject({ pulls: [], days: [], commits: [] });
         expect(whole.delivered.reason).toContain(experiment);
         expect(whole.source).toMatchObject(publication);
-        for (const part of [experiment, "26 Dec, 06:00 UTC", "27 Dec, 06:00 UTC"])
+        for (const part of [experiment, "26 Dec, 06:00 UTC", "27 Dec, 07:00 UTC"])
           expect(whole.source.reason).toContain(part);
         expect(whole.source.reason).not.toContain("19 Dec, 06:00 UTC");
         expect(first).toEqual(complete.first);
@@ -259,7 +306,7 @@ describe("the merge facts step, through a recording store", () => {
         {
           experimentId: experiment,
           since: at("2026-12-26T06:00:00Z"),
-          until: cut.to,
+          until: at("2026-12-27T07:00:00Z"),
           cause: "empty",
         },
       ]);
@@ -267,7 +314,7 @@ describe("the merge facts step, through a recording store", () => {
         {
           experimentId: experiment,
           since: at("2026-12-26T06:00:00Z"),
-          until: cut.to,
+          until: at("2026-12-27T07:00:00Z"),
           cause: "inconsistent",
         },
       ]);
@@ -462,7 +509,7 @@ describe("the merge facts step, through a recording store", () => {
       {
         experimentId: experiment,
         since: at("2026-12-26T06:00:00Z"),
-        until: cut.to,
+        until: at("2026-12-27T07:00:00Z"),
         cause: "empty",
       },
       {
@@ -474,7 +521,7 @@ describe("the merge facts step, through a recording store", () => {
     ]);
     const earlier = "19 Dec, 06:00 UTC";
     const boundary = "26 Dec, 06:00 UTC";
-    const later = "27 Dec, 06:00 UTC";
+    const later = "27 Dec, 07:00 UTC";
     for (const fact of [experiment, second, earlier, boundary, later])
       expect(source.reason).toContain(fact);
     for (const fact of [experiment, repo, "4001", earlier, boundary, later])
