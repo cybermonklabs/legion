@@ -26,6 +26,7 @@ NATS_MUTANT_PACKAGES=(
 	infra/core
 	infra/gcp
 	infra/barrierread
+	infra/census
 )
 NATS_DIR="${TMPDIR:-/tmp}/airlock-mutants"
 ORIGINAL="$NATS_DIR/original"
@@ -63,7 +64,7 @@ line in a policy-*.patch or requests-*.patch. The PASS line says which runs caug
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
 natslayout/verify, natscensus, internal/cipher/natscallout, internal/cipher/sessionpath,
 internal/cipher/api, internal/cipher/oauth, internal/cipherclient, natscred, internal/bus, infra/core,
-infra/gcp or infra/barrierread.
+infra/gcp, infra/barrierread or infra/census.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or
@@ -81,7 +82,9 @@ fails. A named test that passes, skips or does not run there is a hole; one with
 package or calloutd that does not build, leaves the mutant UNKNOWN. Once the patch is reversed,
 the copy must equal the unpatched one again. A package under ./infra/ is built from the copy's
 infra module; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
-ENVOY_TEST_BINARIES manifest.
+ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
+render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
+the script downloads; without either, a mutant that names such a test is UNKNOWN and the others run.
 
   --skip-database-mutants   choose not to run the requests-* and nats-session-path-* mutants when
                             BROKER_TEST_DATABASE_URL names no database: each is reported
@@ -507,6 +510,13 @@ nats_build() {
 		module="$module/infra"
 		target="./${package#./infra/}"
 		tags=()
+		if [[ "$package" == ./infra/gcp/ ]]; then
+			tags=(-tags natslive)
+			if [[ -z "${CLUSTERED_HUB_HELM:-}" ]] &&
+				bash "$REPO_DIR/scripts/fetch-ci-tool.sh" helm "$NATS_DIR/helm" >>"$log" 2>&1 </dev/null; then
+				export CLUSTERED_HUB_HELM="$NATS_DIR/helm"
+			fi
+		fi
 	fi
 	(cd "$module" && GOWORK=off go test "${tags[@]}" -c -o "$bin" "$target") >>"$log" 2>&1 </dev/null || return 2
 	if [[ ! -x "$bin" ]]; then
