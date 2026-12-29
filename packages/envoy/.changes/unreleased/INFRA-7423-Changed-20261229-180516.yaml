@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  More of the work that Dispatch repeats by itself waits for a busy issue or document without a database connection: the settling of check states, the sweep of deliveries that cannot be sent, the repair of the asks of closed issues, and the notices of people's edits let the writes go first. The outcome of a send, and the close of a deleted document's editor, take their place among the writes.
+time: 2026-12-29T18:05:16Z
+custom:
+  Issue: INFRA-7423
