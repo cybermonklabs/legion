@@ -433,6 +433,52 @@ impl<'a> Engine<'a> {
         Ok(facts.into_iter().all(|(question, was)| self.world.answer(question).is_some_and(|now| holds(was, &now))))
     }
 
+    /// A unit of this pass that may have another answer than the one there now for a path that goes up by `..`, with that path.
+    /// While a directory before the `..` is not there, the path leads nowhere, and a unit that puts something into that
+    /// directory makes it lead somewhere: the answer "nothing" rests on all that is below that directory. A unit of this pass
+    /// can have done that after the answer was found, also the unit itself, or the engine where it put an output back. Each
+    /// such unit is decided once more in another pass: the directory is there then ([`crate::drive`]). Only a pass in which
+    /// something was written can have made it, so nothing is looked at where none was.
+    pub fn went_up_early<'u>(&mut self, wrote: bool, units: impl Iterator<Item = &'u str>) -> Option<(String, String)> {
+        if !wrote {
+            return None;
+        }
+        self.world.moved();
+        let facts = &self.store.facts;
+        for unit in units {
+            let Some(record) = self.used(unit).or_else(|| self.store.records(unit).first().cloned()) else { continue };
+            let held = self.held.get(unit);
+            for note in record.notes.iter().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note)) {
+                let question = facts.questions.get(note.question);
+                let (Question::File(path)
+                | Question::Link(path)
+                | Question::Dir(path)
+                | Question::DirWithout(path, _)
+                | Question::OthersIn(path, _)
+                | Question::Tree(path)) = question
+                else {
+                    continue;
+                };
+                if !std::path::Path::new(path).components().any(|part| part == std::path::Component::ParentDir) {
+                    continue;
+                }
+                let now = self.world.answer(question);
+                // What it saw when it was decided, and where it ran, what it saw then can be what it was or what it is now.
+                let seen = held.and_then(|held| held.seen.get(&note.question));
+                let ran_unseen = held.is_some_and(|held| {
+                    held.ended && seen.is_none() && self.world.since(question, held.at, false) != Since::Same
+                });
+                if ran_unseen
+                    || now.as_ref() != Some(&note.answer)
+                    || seen.is_some_and(|seen| now.as_ref() != Some(seen))
+                {
+                    return Some((unit.to_owned(), path.clone()));
+                }
+            }
+        }
+        None
+    }
+
     /// Why the plug-in may answer from what is no longer so, where a unit of this run made something anew after the plug-in
     /// had read it ([`Engine::note_loaded`]). What nobody of the run made counts in the next run, as each edit after a look.
     pub fn made_anew(&mut self) -> Option<Early> {

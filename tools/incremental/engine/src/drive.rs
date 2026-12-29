@@ -53,10 +53,12 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// the project does not hold once they are ([`Engine::confirm_load`]): a keep that rests on the load stands only then. So
 /// they are where a unit made something anew that the load had read, and where the project can't be loaded again the run
 /// ends with an error ([`Engine::made_anew`]). And so they are once at most where an output that was put back changed the
-/// answer of a look that served on ([`Engine::confirm_looks`]). A unit that ran or was restored in an earlier pass and is
-/// kept in a later one is told as in the earlier one.
+/// answer of a look that served on ([`Engine::confirm_looks`]), and once where a unit of the pass may have got "nothing" for a
+/// path that goes up out of a directory that the pass made later ([`Engine::went_up_early`]); where that comes again, the run
+/// ends as one that read too early, and the host runs again. A unit that ran or was restored in an earlier pass and is kept in
+/// a later one is told as in the earlier one.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
-    let mut before = BTreeMap::new();
+    let (mut before, mut went_up) = (BTreeMap::new(), false);
     let ends = loop {
         let number = engine.store().withdrawn()?.number;
         let mut ends = Drive::new(engine, wanted, jobs).settle().inspect_err(|_| {
@@ -73,7 +75,20 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
         engine.close()?;
         if engine.confirm_load()? && is_confirmed && engine.store().withdrawn()?.number == number {
             match engine.made_anew() {
-                None => break ends,
+                None => {
+                    let wrote =
+                        ends.values().any(|end| matches!(end, End::Ran(..) | End::Restored(_) | End::Failed(..)));
+                    let units = ends.iter().filter(|(_, end)| end.is_good()).map(|(unit, _)| unit.as_str());
+                    match engine.went_up_early(wrote, units) {
+                        None => break ends,
+                        Some((unit, read)) if went_up => {
+                            let restored = ends.into_iter().filter(|(_, end)| matches!(end, End::Restored(_)));
+                            let restored = restored.map(|(unit, _)| unit).collect();
+                            return Err(Error::read_too_early(Early { unit, read, restored }));
+                        }
+                        Some(_) => went_up = true,
+                    }
+                }
                 Some(why) if !engine.loads_again(&why.to_string())? => {
                     let restored = ends.into_iter().filter(|(_, end)| matches!(end, End::Restored(_)));
                     return Err(Error::read_too_early(Early {

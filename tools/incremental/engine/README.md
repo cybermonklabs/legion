@@ -139,6 +139,9 @@ Your program lives until the engine ends, so it can keep workers warm between re
   The engine finds whose output that is, also where a unit of the run points the link elsewhere.
   It does not find it by a second name of the same file (a hard link) or by a mount.
   An output that is a link is that link; what it leads to belongs to no unit.
+  A path with `..` leads nowhere while a directory before the `..` is not there, and somewhere once a unit puts something into that directory.
+  Where a unit of the run got such an answer and the path leads elsewhere when the units are settled, the engine decides the units once more in the same run, and then runs that unit.
+  Where that comes again, the run ends as one that read too early: run it again.
 
 - `complete` says that nothing is missing from `asked`.
   Give a text instead of `true` to say what is missing, and the result is never used again.
