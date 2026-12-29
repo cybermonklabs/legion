@@ -26,6 +26,7 @@ go_library(
 go_test(
     name = "goingrun_test",
     srcs = [
+        "claim_steps_test.go",
         "conversations_test.go",
         "goingrun_test.go",
         "lock_waits_test.go",

@@ -28,6 +28,7 @@ const (
 	goingGrantTokenRevoked    = "TOKEN_REVOKED"
 	goingGrantTokenExpired    = "TOKEN_EXPIRED"
 	goingGrantMembershipEnded = "MEMBERSHIP_ENDED"
+	goingGrantSourceLost      = "SOURCE_LOST"
 )
 
 type goingGrantEnded struct {
@@ -46,6 +47,8 @@ func (e goingGrantEnded) Error() string {
 		return "TOKEN_EXPIRED: the agent token this run acts with has expired"
 	case goingGrantMembershipEnded:
 		return "MEMBERSHIP_ENDED: the person this run acts for may no longer use Dispatch"
+	case goingGrantSourceLost:
+		return "SOURCE_LOST: the person this run acts for can no longer see something it read"
 	}
 	return e.Reason + ": this run's grant no longer names its person"
 }

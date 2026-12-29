@@ -30,6 +30,7 @@ var (
 	GoingPlanMissing         = Condition{"going plan missing"}
 	GoingPlanReviewMalformed = Condition{"going plan review malformed"}
 	GoingPlanReviewChanged   = Condition{"going plan or authority changed"}
+	GoingPlanSourceUnseen    = Condition{"going plan approved after its person lost a source of it"}
 	GoingPlanSignInRequired  = Condition{"going review or reversal without the person's current sign-in"}
 	GoingReversalBeforeEnd   = Condition{"going reversal before the run ends"}
 	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.

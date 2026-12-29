@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -158,27 +160,102 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			return goingRunWithPlan{}, false
 		}
 	}
-	reply, err := goingrun.LastReply(ctx, pool, id)
-	if err == nil && (reply != "" || run.StopReason != nil) {
-		said := []string{reply}
-		if run.StopReason != nil {
-			said = append(said, *run.StopReason)
-		}
-		var reader *planBackend
-		var hides []bool
-		if reader, err = s.goingPlanReader(ctx, pool, caller); err == nil {
-			hides, err = reader.namesHidden(ctx, run.Words, said)
-		}
-		if err == nil && hides[0] {
-			reply = ""
-		}
-		if err == nil && len(hides) == 2 && hides[1] {
-			run.StopReason = nil
-		}
-	}
+	reply, plan, err := s.readableGoingWords(ctx, caller, &run, plan)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
 	}
 	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable}, true
+}
+
+func (s *server) readableGoingWords(ctx context.Context, caller model.Actor, run *goingrun.Run, plan *goingplan.Plan) (string, *goingplan.Plan, error) {
+	pool := s.deps.Store.Pool
+	replies, err := goingrun.Replies(ctx, pool, run.ID)
+	if err != nil || len(replies) == 0 && plan == nil && run.StopReason == nil {
+		return "", plan, err
+	}
+	sights, err := s.goingRunSights(ctx, caller, []string{run.ID})
+	if err != nil {
+		return "", nil, err
+	}
+	sight, said := sights[run.ID], slices.Clone(replies)
+	if run.StopReason != nil {
+		said = append(said, *run.StopReason)
+	}
+	reader, err := s.goingPlanReader(ctx, pool, caller)
+	if err != nil {
+		return "", nil, err
+	}
+	hides, err := reader.namesHidden(ctx, run.Words, said)
+	if err != nil {
+		return "", nil, err
+	}
+	if run.StopReason != nil && hides[len(replies)] {
+		run.StopReason = nil
+	}
+	if sight.hidden {
+		plan = planWithoutWords(plan)
+	}
+	if sight.listed && sight.hidden && len(replies) > 0 {
+		return goingWordsHidden, plan, nil
+	}
+	var told []string
+	for at, reply := range replies {
+		if sight.listed || !hides[at] {
+			told = append(told, reply)
+		}
+	}
+	return strings.Join(told, "\n\n"), plan, nil
+}
+
+func planWithoutWords(plan *goingplan.Plan) *goingplan.Plan {
+	if plan == nil {
+		return nil
+	}
+	without := *plan
+	without.Titles = nil
+	without.Rows = slices.Clone(plan.Rows)
+	for at := range without.Rows {
+		row := &without.Rows[at]
+		row.Arguments, row.Before, row.After = withoutWords(row.Arguments), withoutWords(row.Before), withoutWords(row.After)
+		if row.Reason != "" {
+			row.Reason = goingWordsHidden
+		}
+	}
+	return &without
+}
+
+var goingPlanNames = []string{
+	"issue", "project", "parent", "blocked_by", "advances", "ask", "artifact", "comment", "message", "id",
+	"status", "assignee", "kind", "route", "rank", "priority_from",
+}
+
+func withoutWords(written json.RawMessage) json.RawMessage {
+	var held any
+	if len(written) == 0 || json.Unmarshal(written, &held) != nil {
+		return nil
+	}
+	kept, err := json.Marshal(valueWithoutWords("", held))
+	if err != nil {
+		return nil
+	}
+	return kept
+}
+
+func valueWithoutWords(name string, value any) any {
+	switch value := value.(type) {
+	case string:
+		if !slices.Contains(goingPlanNames, name) {
+			return goingWordsHidden
+		}
+	case []any:
+		for at, each := range value {
+			value[at] = valueWithoutWords(name, each)
+		}
+	case map[string]any:
+		for field, each := range value {
+			value[field] = valueWithoutWords(field, each)
+		}
+	}
+	return value
 }

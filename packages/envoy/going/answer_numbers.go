@@ -71,3 +71,7 @@ func givesACount(text string, counts map[int64]bool) bool {
 	}
 	return false
 }
+
+// AnswerNumbers yields each whole number that text writes on its own: not a part of a key, a
+// date, a time or a version.
+func AnswerNumbers(text string) iter.Seq[int64] { return answerNumbers(text) }

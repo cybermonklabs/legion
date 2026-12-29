@@ -119,11 +119,21 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	if slices.Contains(hides, true) {
+	lost, err := s.hidesRunWords(r.Context(), reader.writer.actor, id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if slices.Contains(hides, true) || lost && !slices.EqualFunc(plan.Rows, planWithoutWords(&plan).Rows, sameRowWords) {
 		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}
 	return true
+}
+
+func sameRowWords(a, b goingplan.Row) bool {
+	return a.Reason == b.Reason && goingplan.SameValue(a.Arguments, b.Arguments) &&
+		goingplan.SameValue(a.Before, b.Before) && goingplan.SameValue(a.After, b.After)
 }
 
 func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -141,9 +151,14 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.GoingPlanReviewInput, "send the displayed plan and version with an approve or reject decision")
 		return
 	}
+	hidden, err := s.hidesRunWords(r.Context(), person, id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var plan *goingplan.Plan
-	err := s.withinReviewLimit(r.Context(), goingCallTime, func(ctx context.Context) (err error) {
-		plan, err = s.keepGoingReview(ctx, goingCallTime, id, person, signIn, input)
+	err = s.withinReviewLimit(r.Context(), goingCallTime, func(ctx context.Context) (err error) {
+		plan, err = s.keepGoingReview(ctx, goingCallTime, id, person, signIn, input, hidden)
 		return err
 	})
 	var refused goingplan.Refusal
@@ -156,6 +171,9 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 	default:
 		s.goingRunEvents.NotifyRunChanged(id)
+		if hidden {
+			plan = planWithoutWords(plan)
+		}
 		WriteJSON(w, http.StatusOK, plan)
 	}
 }
@@ -178,7 +196,7 @@ func (s *server) withinReviewLimit(ctx context.Context, limit time.Duration, rev
 		"the review ran past its limit of %s and was stopped before its commit, so nothing was written, and sending it again is safe", limit)
 }
 
-func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
+func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput, lost bool) (*goingplan.Plan, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -201,6 +219,10 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	}
 	if plan.Number != input.Plan || plan.Version != input.Version || plan.State != "waiting" || (state != "waiting" && state != "working") {
 		return nil, errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
+	}
+	if lost && input.Decision != "reject" {
+		return nil, errorf(apicode.GoingPlanSourceLost,
+			"you can no longer see something this plan was made from, so you cannot approve it; reject it, or ask again")
 	}
 	if input.Decision != "reject" && !s.worksRuns() {
 		return nil, errorf(apicode.GoingChangesOff, "this deployment carries out no command-bar changes now: it sets no decision "+

@@ -963,6 +963,11 @@ api.githubAgeInput kind none
 api.githubAgeInput person none
 api.githubAgeInput repository none
 api.goingCancelInput reason none
+api.goingLineInput context.block none
+api.goingLineInput context.issue issue
+api.goingLineInput context.path none
+api.goingLineInput context.project none
+api.goingLineInput words none
 api.goingReviewInput decision none
 api.goingReviewInput plan none
 api.goingReviewInput rows[].row none

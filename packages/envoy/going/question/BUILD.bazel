@@ -1,0 +1,52 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "question",
+    srcs = [
+        "answer.go",
+        "days.go",
+        "items.go",
+        "judge.go",
+        "line.go",
+        "links.go",
+        "listing.go",
+        "question.go",
+        "write.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/going/question",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_yuin_goldmark//ast",
+        "@com_github_yuin_goldmark//extension",
+        "@com_github_yuin_goldmark//parser",
+        "@com_github_yuin_goldmark//text",
+        "@com_github_yuin_goldmark//util",
+    ],
+)
+
+go_test(
+    name = "question_test",
+    size = "small",
+    srcs = [
+        "counts_test.go",
+        "files_test.go",
+        "kept_test.go",
+        "links_test.go",
+        "me_test.go",
+        "noanswer_test.go",
+        "question_test.go",
+        "spans_test.go",
+        "threads_test.go",
+    ],
+    embed = [":question"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
+)

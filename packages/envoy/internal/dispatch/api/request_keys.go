@@ -212,9 +212,10 @@ func (w *replayedRefusal) Unwrap() http.ResponseWriter { return w.ResponseWriter
 type resolvedCallerKey struct{}
 
 type resolvedCaller struct {
-	actor model.Actor
-	human bool
-	err   error
+	actor  model.Actor
+	human  bool
+	err    error
+	forRun bool
 }
 
 func resolvedActor(ctx context.Context) (model.Actor, bool) {

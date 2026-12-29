@@ -194,6 +194,15 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return denied("a required earlier row has not run")
 		}
 	}
+	if !goingplan.SameValue(row.Arguments, withoutWords(row.Arguments)) {
+		lost, err := a.s.hidesRunWords(ctx, goingVisibilityActor(caller.actor), request.Run)
+		if err != nil {
+			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+		if lost {
+			return skip("This change was not made: its words came from something you could no longer see.")
+		}
+	}
 	resolved, err := goingplan.ResolveCreates(row, created)
 	if err != nil {
 		return skip(err.Error())

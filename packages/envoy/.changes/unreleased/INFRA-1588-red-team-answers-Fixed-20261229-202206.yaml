@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Command bar: a deletion on a later page of events, and a session that ended, no longer withhold an answer; the replies of a message reach the answer, and a cut list of documents or handoffs is said.'
+time: 2026-12-29T20:22:06.000000Z
+custom:
+  Issue: INFRA-1588

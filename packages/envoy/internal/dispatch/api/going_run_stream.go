@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -321,6 +322,12 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
+	s.whileCallerResolves(func(check *http.Request) error {
+		return s.callerStillResolves(check.WithContext(context.WithValue(check.Context(), resolvedCallerKey{}, nil)))
+	}, nil, s.followGoingRunEvents)(w, r)
+}
+
+func (s *server) followGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return
@@ -356,6 +363,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer idle.Stop()
 	check := time.NewTicker(goingRunStreamCheck)
 	defer check.Stop()
+	told := false
 	pass := func() bool {
 		woken, done := s.goingRunEvents.wait(id)
 		defer done()
@@ -364,9 +372,17 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		if len(frames) > 0 {
-			readable, err := s.readableGoingFrames(r, caller, run.Words, frames)
+			readable, lost, err := s.readableGoingFrames(r, caller, run, frames)
 			if err != nil {
 				return false
+			}
+			tell := lost && !told
+			if tell {
+				if _, err := fmt.Fprintf(w, "event: %s\ndata: {\"blocks\":true}\n\nevent: %s\ndata: {\"text\":%q}\n\n",
+					question.FrameReplace, goingReplyFrame, goingWordsHidden); err != nil {
+					return false
+				}
+				told = true
 			}
 			for _, frame := range readable {
 				if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
@@ -374,7 +390,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			after = frames[len(frames)-1].Sequence
-			if len(readable) > 0 {
+			if tell || len(readable) > 0 {
 				if err := stream.Flush(); err != nil {
 					return false
 				}
@@ -405,31 +421,39 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, typed string, frames []goingrun.Frame) ([]goingrun.Frame, error) {
+func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, run goingrun.Run, frames []goingrun.Frame) ([]goingrun.Frame, bool, error) {
 	caller, err := s.goingStreamCaller(r, admitted)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	sights, err := s.listedRunSights(r.Context(), caller, []string{run.ID})
+	if err != nil {
+		return nil, false, err
+	}
+	sight := sights[run.ID]
 	reader, err := s.goingPlanReader(r.Context(), s.deps.Store.Pool, caller)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	texts := make([]string, len(frames))
 	for at, frame := range frames {
+		if sight.listed && frame.WordsThroughout() {
+			continue
+		}
 		if texts[at], err = goingFrameWords(frame.Data); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	hides, err := reader.namesHidden(r.Context(), typed, texts)
+	hides, err := reader.namesHidden(r.Context(), run.Words, texts)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	readable := make([]goingrun.Frame, 0, len(frames))
 	for at, frame := range frames {
-		if hides[at] {
+		if hides[at] || sight.hidden && frame.WordsThroughout() {
 			left, some, err := frame.Withheld()
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if !some {
 				continue
@@ -438,7 +462,7 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, type
 		}
 		readable = append(readable, frame)
 	}
-	return readable, nil
+	return readable, sight.hidden, nil
 }
 
 func (s *server) goingStreamCaller(r *http.Request, admitted model.Actor) (model.Actor, error) {
