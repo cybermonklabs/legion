@@ -1,9 +1,17 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 const scratch = temporaryDirectories("hookless-reset");
+const pgScratch = temporaryDirectories("hr", {
+  root: socketRoot("hookless-reset.test.ts's Postgres socket", (candidate) =>
+    socketPathRefusal(
+      join(candidate, "hr-XXXXXX", "dispatch-e2e-run-XXXXXX", "worker-0", ".s.PGSQL.5432")
+    )
+  ),
+});
 const directory = join(import.meta.dir, "..");
 
 function input(variable: string, runfileVariable: string): string {
@@ -17,8 +25,7 @@ function input(variable: string, runfileVariable: string): string {
 
 test("a hookless reset stops before SQL and restarts on the same port with the saved cookie", async () => {
   const root = scratch();
-  const tmp = join(root, "tmp");
-  mkdirSync(tmp);
+  const tmp = pgScratch();
   const server = input(
     "DISPATCH_E2E_HOOKLESS_SERVER_BIN",
     "BUN_RUNNER_RUNFILE_ONLY_HOOKLESS_SERVER"
