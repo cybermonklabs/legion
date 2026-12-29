@@ -356,6 +356,7 @@ import {
   REPLAY_STATE_ENTRY,
   replaySnapshot,
 } from "../src/missed-messages";
+import { ompToolDescriber } from "../src/omp-tool-kinds";
 import { opensAsk } from "../src/opens-ask";
 import { registrationProofStore } from "../src/registration-proof";
 import {
@@ -5356,14 +5357,22 @@ function installAgentStreamPublishers(
       pruneAgentStreams(vars.agentStreamControlSession);
       ring = new AgentStreamPublisher({
         now: () => Date.now(),
+        describeTools: ompToolDescriber({
+          branch: () => {
+            const manager = vars.activeSessionContext?.sessionManager;
+            return manager?.getSessionId() === session ? manager.getBranch?.() : undefined;
+          },
+        }),
         journalOrder: true,
         publish: (subject, payload) => publishOnConnection({ vars, subject, payload }),
         transcriptSources: () => transcriptSources.current(session),
-        failed: (error) =>
-          logger.warn("envoy: the agent stream could not order the whole transcript", {
-            error: messageFor(error),
-            sessionID: session,
-          }),
+        failed: (error, work) =>
+          logger.warn(
+            work === "starts"
+              ? "envoy: the agent stream could not send again the calls that started"
+              : "envoy: the agent stream could not order the whole transcript",
+            { error: messageFor(error), sessionID: session }
+          ),
       });
       agentStreamUserOrigins.set(ring, new UserTurnOrigins());
       agentStreams.set(session, ring);
@@ -6646,6 +6655,10 @@ function installAgentStream(
   });
   pi.on("message_update", async (event, context) => {
     recordAgentStreamMessage(event.message, true, eventSessionID(context), context, "update");
+  });
+  pi.on("tool_execution_start", async (event, context) => {
+    const session = eventSessionID(context);
+    agentStreams.get(session)?.toolStarted(agentStreamFramesSubject(session), event.toolCallId);
   });
 
   pi.on("message_end", async (event, context) => {
