@@ -1048,7 +1048,7 @@ impl Search {
         self.counts.runs += 1;
         let said = self.engine("run", words, jobs);
         self.judge(&said)?;
-        if starts_once() && said.code != Some(2) { self.settles(words, jobs) } else { Ok(()) }
+        if goes_on() && said.code != Some(2) { self.settles(words, jobs) } else { Ok(()) }
     }
 
     /// Where each unit starts once in a run, a run may leave a unit on what it read too early. The next ones start it, each
@@ -1599,6 +1599,12 @@ fn starts_once() -> bool {
     std::env::var_os("LOAD_SEARCH_STARTS_ONCE").is_some()
 }
 
+/// Whether each run is followed by others until one keeps all: with [`starts_once`], and with `LOAD_SEARCH_GOES_ON` for the
+/// same judge without it.
+fn goes_on() -> bool {
+    starts_once() || std::env::var_os("LOAD_SEARCH_GOES_ON").is_some()
+}
+
 fn number<T: FromStr>(name: &str, default: T) -> T {
     std::env::var(name).ok().and_then(|text| text.parse().ok()).unwrap_or(default)
 }
@@ -1928,7 +1934,8 @@ fn a_layer_of_the_old_process_does_not_hold_after_the_plugin_starts_anew() {
 
 /// Seeds from `LOAD_SEARCH_SEED` (1) on, until `LOAD_SEARCH_SECONDS` (3600) are over, or `LOAD_SEARCH_SEQUENCES` ran, in
 /// `LOAD_SEARCH_THREADS` (4) threads, with `LOAD_SEARCH_STEPS` (20) steps each. It stops at the first fault, and with
-/// `LOAD_SEARCH_GO_ON` set it goes on. With `LOAD_SEARCH_STARTS_ONCE` set each unit starts once in a run (`--starts-once`). One seed again: `LOAD_SEARCH_SEED=<seed> LOAD_SEARCH_SEQUENCES=1`.
+/// `LOAD_SEARCH_GO_ON` set it goes on. With `LOAD_SEARCH_STARTS_ONCE` set each unit starts once in a run (`--starts-once`), and each
+/// run is followed by others until one keeps all, as with `LOAD_SEARCH_GOES_ON` alone. One seed again: `LOAD_SEARCH_SEED=<seed> LOAD_SEARCH_SEQUENCES=1`.
 #[test]
 #[ignore = "it searches until LOAD_SEARCH_SECONDS are over: runs in a build Job"]
 fn a_search_for_a_keep_that_a_run_from_nothing_gives_otherwise() {
