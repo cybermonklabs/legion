@@ -461,6 +461,13 @@ export const WRITE_ROWS = {
       delivery: z.string(),
     })
   ),
+  recordMessageWritten: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordMessageWritten", () =>
+    writeObject({
+      message_id: z.string(),
+      body: z.string(),
+      delivery: z.string(),
+    })
+  ),
   acceptCommentDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptCommentDelivery", () =>
     writeObject({
       comment_id: z.string(),

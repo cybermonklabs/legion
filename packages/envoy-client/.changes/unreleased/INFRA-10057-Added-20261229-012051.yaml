@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `acceptMessageDelivery` takes `writeReceipt: "required"`, which promises the session's write
+  receipt, and `recordMessageWritten` sends it: `PUT /api/v2/messages/{id}/deliveries/{attempt}/state`
+  with `{"state": "written"}`. A server that predates receipts answers no `write_receipt`, so a
+  caller sends a receipt only where the accept answers `pending`.
+time: 2026-12-29T01:20:51Z
+custom:
+    Issue: INFRA-10057

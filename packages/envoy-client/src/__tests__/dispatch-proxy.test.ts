@@ -2274,6 +2274,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   sendRoute: "comment",
   acceptMessageDelivery: "api",
   acceptCommentDelivery: null,
+  recordMessageWritten: null,
   nameArtifactVersion: "api",
 };
 

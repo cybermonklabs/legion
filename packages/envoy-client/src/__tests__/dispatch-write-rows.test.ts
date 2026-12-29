@@ -590,6 +590,37 @@ test("accept sends optional timing as flat fields on the existing v1 request", a
   expect(sent).toEqual([{ actor, ...timing }, { actor }]);
 });
 
+test("an accept promises a write receipt only when asked, and reads the receipt it answers", async () => {
+  const route = "POST /api/v1/messages/{id}/deliveries/{attempt}/accept";
+  const sent: unknown[] = [];
+  const fetchImpl = keyedLayer(async (input: Request | string | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const body = (await request.json()) as Record<string, unknown>;
+    sent.push(body);
+    return Response.json(
+      routeAnswer(route, {
+        message_id: "message-1",
+        body: "Ship it.",
+        delivery: "steer",
+        ...(body.write_receipt === undefined
+          ? {}
+          : { write_receipt: "pending", write_receipt_at: "2026-12-03T04:05:06Z" }),
+      })
+    );
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  const promised = await client.acceptMessageDelivery("message-1", 1, {
+    actor,
+    writeReceipt: "required",
+  });
+  const unpromised = await client.acceptMessageDelivery("message-1", 1, { actor });
+
+  expect(sent).toEqual([{ actor, write_receipt: "required" }, { actor }]);
+  expect(promised.write_receipt).toBe("pending");
+  expect(unpromised.write_receipt ?? null).toBeNull();
+});
+
 describe("every keyed write reads Dispatch's declared answer as its row, by the key it names back", () => {
   // If this test fails because it is brittle, delete it.
   test("no row refuses a member it does not name, at any depth", () => {
