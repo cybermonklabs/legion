@@ -25,13 +25,6 @@ func ProjectSlim(event string, raw []byte) (string, error) {
 	return project(slimProjections, event, raw)
 }
 
-// Projects reports whether Project projects the bodies of event: whether a delivery of event has a
-// body copy.
-func Projects(event string) bool {
-	_, ok := bodyProjections[event]
-	return ok
-}
-
 func project(shapes map[string]projection, event string, raw []byte) (string, error) {
 	shape, ok := shapes[event]
 	if !ok {

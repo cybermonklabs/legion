@@ -238,9 +238,9 @@ readiness envelope carries `github_event` and GitHub's whole body as `github_bod
 
 The capped `payload` is unchanged. With the setting on, a `repository_ruleset` delivery from the
 readiness App also carries `github_event` and, as `github_body`, GitHub's ruleset body whole, on its
-`notifications.github.{owner}.{repo}.readiness` envelope. Other events do not add these fields,
-and a listener with the setting off adds them only to a body copy a redelivery owes (below). Go
-readers use `githubbody.Of` to check the body against the envelope's subject.
+`notifications.github.{owner}.{repo}.readiness` envelope. Other events, and listeners with the
+setting off, do not add these fields. Go readers use `githubbody.Of` to check the body against the
+envelope's subject.
 The separate CI copies do not use these fields.
 
 Each `pull_request`, `pull_request_review` and `push` delivery that carries these fields is
@@ -259,13 +259,10 @@ where the copy is within 8 KiB of the hub's limit, the hub refuses it as too lar
 delivery's own envelope went as the marker, so its reader knows to read the object from GitHub. The
 listener logs `github body copy omitted` (`copy=marker`) with the delivery, the topic, the marker's
 `body_bytes` and the reason when it stores a marker copy. A copy write that fails for any other
-cause than its size fails the delivery, so a redelivery can store the copy. A redelivery to a
-listener with the setting off stores it too: where the stream holds the delivery's own envelope
-with a `github_body` or the marker, the listener reads that envelope and publishes its copy as
-above, with the whole projection of the redelivered body; where the stream holds it with neither,
-it publishes no copy. An attempt whose copy the hub refuses even as the marker (its limit fell
-since the delivery's own envelope was stored) adds no copy, and the delivery still goes; a copy an
-earlier attempt stored stays. After the delivery's required work the listener logs
+cause than its size fails the delivery, so a redelivery can store the copy. An attempt whose copy
+the hub refuses even as the marker (its limit fell since the delivery's own envelope was stored)
+adds no copy, and the delivery still goes; a copy an earlier attempt stored stays. After the
+delivery's required work the listener logs
 `github body copy omitted` (`copy=left_out`) once, unless a bounded lookup finds a copy the stream
 already holds. That lookup reads the body subject only over the time of the attempt that stored the
 delivery's own envelope, widened by a minute on each side, for at most 5 seconds; a copy stored

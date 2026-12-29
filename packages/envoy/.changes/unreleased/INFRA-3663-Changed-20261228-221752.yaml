@@ -12,10 +12,7 @@ body: |-
   limit. The omission is shared across a delivery's own envelopes: once one goes as the marker, each
   one after it takes the same marker, even where its own cut would fit; the ones before it keep
   their cut body. An attempt whose copy the hub refuses even as the marker adds no copy; a copy an
-  earlier attempt stored stays. A redelivery to a listener with the setting off still publishes the
-  copy where the stream holds the delivery's own envelope with a body or the marker (an attempt with
-  the setting on stored it, and its copy failed): the whole projection of the redelivered body, or
-  the marker. A reader of more than the cut fields reads the copy.
+  earlier attempt stored stays. A reader of more than the cut fields reads the copy.
 time: 2026-12-28T22:17:52Z
 custom:
     Issue: INFRA-3663
