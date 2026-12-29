@@ -14,7 +14,7 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/stretchr/testify/require"
 )
@@ -38,17 +38,7 @@ func startFromScript(t *testing.T, script, configPath string, serverArgs []strin
 	natsserver.FlagSnapshot = nil
 	require.NoError(t, err)
 	opts.NoSigs, opts.Port = true, natsserver.RANDOM_PORT
-	s, err := natsserver.NewServer(opts)
-	require.NoError(t, err)
-	go s.Start()
-	t.Cleanup(func() {
-		s.Shutdown()
-		s.WaitForShutdown()
-	})
-	testwait.Until(t, "nats-server to accept connections", func() (bool, bool) {
-		ready := s.ReadyForConnections(time.Millisecond)
-		return ready, ready
-	})
+	s, _ := testnats.StartOptions(t, opts)
 	addr := s.MonitorAddr()
 	require.NotNil(t, addr, "nats-server serves no monitoring")
 	return addr

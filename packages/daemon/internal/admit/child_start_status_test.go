@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -41,13 +40,11 @@ func TestAReleasedChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
 
 	seedMirrorChild(t, pool, cfFirst, "todo", cfRoot)
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
+	tickWithChildAdmissions(t, pool, admission, "current-child", childAdmissionFixture{cfFirst, cfRoot, 9})
 
 	child := issue(t, pool, cfFirst)
-	if child.Phase != phase.Planning {
-		t.Fatalf("the released child = %#v, want it planning: its tree's gate is open and the cap has room", child)
-	}
-	if child.Status != "in_progress" {
-		t.Fatalf("the released child's recorded status = %q, want in_progress: the phase it stands in is the status it carries", child.Status)
+	if child.Status != "in_progress" || !holdsSlot(t, pool, cfFirst) || architectStarts(t, pool, cfFirst) != 1 {
+		t.Fatalf("the released child = %#v, want it in progress with its own slot and architect", child)
 	}
 	writes := statusWritesOf(t, pool, cfFirst)
 	if len(writes) != 1 || writes[0].Status != "in_progress" || writes[0].Kind != record.OrdinaryStatusRow {
@@ -69,10 +66,10 @@ func TestAChildPromotedByALaterPassTellsDispatchItIsInProgress(t *testing.T) {
 			waiting, statusWritesOf(t, pool, cfFirst))
 	}
 
-	applyFact(t, pool, quiet(t, 3), "tick-with-room", intake.ControllerTick{})
+	tickWithChildAdmissions(t, pool, quiet(t, 3), "tick-with-room", childAdmissionFixture{cfFirst, cfRoot, 9})
 	promoted := issue(t, pool, cfFirst)
-	if promoted.Phase != phase.Planning || promoted.Status != "in_progress" {
-		t.Fatalf("the child the later pass promoted = %#v, want it planning and in_progress", promoted)
+	if promoted.Status != "in_progress" || !holdsSlot(t, pool, cfFirst) || architectStarts(t, pool, cfFirst) != 1 {
+		t.Fatalf("the child the later pass promoted = %#v, want it in progress with its own slot and architect", promoted)
 	}
 	writes := statusWritesOf(t, pool, cfFirst)
 	if len(writes) != 1 || writes[0].Status != "in_progress" || writes[0].ObservedStatus != "todo" {
