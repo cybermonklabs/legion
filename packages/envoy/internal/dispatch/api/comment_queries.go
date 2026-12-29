@@ -620,11 +620,7 @@ func projectStatusComments(ctx context.Context, comments []model.Comment) {
 }
 
 func shownCommentBody(ctx context.Context, author model.Actor, body string) string {
-	viewer, held := viewerFrom(ctx)
-	if !held {
-		return body
-	}
-	return refs.ShownCommentBody(viewer, author, body)
+	return refs.ShownCommentBody(viewerFrom(ctx), author, body)
 }
 
 func (s *server) hydrateCommentDeliveriesAndReplies(

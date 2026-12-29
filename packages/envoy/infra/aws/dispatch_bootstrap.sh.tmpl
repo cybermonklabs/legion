@@ -18,27 +18,10 @@ SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database'
 \if :dispatch_owner_changed
 DO $$ BEGIN RAISE EXCEPTION 'Dispatch''s database is owned by another role: databaseUser cannot change once the database exists'; END $$;
 \endif
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT FROM pg_roles request_role JOIN pg_roles held_role
-      ON pg_has_role(request_role.oid, held_role.oid, 'SET')
-    WHERE request_role.rolname = 'dispatch_app'
-      AND (held_role.rolsuper OR held_role.rolcreaterole OR held_role.rolreplication OR held_role.rolbypassrls)
-  ) THEN
-    RAISE EXCEPTION 'The role dispatch_app holds SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS, itself or through a membership: remove it before Dispatch''s login is granted the role';
-  END IF;
-END
-$$;
 SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'dispatch_username', :'dispatch_password')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'dispatch_username') \gexec
 SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'dispatch_username', :'dispatch_password') \gexec
 SELECT format('GRANT %I TO CURRENT_USER', :'dispatch_username') \gexec
-SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS %s', role_name, inheritance)
-FROM (VALUES ('dispatch_app', 'NOINHERIT'), ('dispatch_row_limited', 'INHERIT')) AS request_roles (role_name, inheritance)
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) \gexec
-SELECT format('GRANT dispatch_app TO %I WITH SET TRUE, INHERIT FALSE', :'dispatch_username')
-WHERE NOT pg_has_role(:'dispatch_username', 'dispatch_app', 'SET') \gexec
 SELECT format('CREATE DATABASE %I OWNER %I', :'dispatch_database', :'dispatch_username')
 WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database') \gexec
 SELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'dispatch_database') \gexec

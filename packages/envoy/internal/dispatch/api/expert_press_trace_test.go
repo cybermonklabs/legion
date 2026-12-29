@@ -58,6 +58,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		viewerStatement              = 1
 		snapshotViewerStatements     = 4
 		snapshotViewerRoundTrips     = 2
+		coldLoadStatements           = 2
 	)
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             17 + timeoutBookkeepingStatements + 3*viewerStatement,
@@ -68,7 +69,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-comment":        36 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
 		expertPressSendName:          24 + 2*timeoutBookkeepingStatements + 3*viewerStatement,
 		expertPressBlockAnswer:       51 + 6*timeoutBookkeepingStatements + 4*viewerStatement,
-		expertPressBlockAnswerChange: 57 + 6*timeoutBookkeepingStatements + 4*viewerStatement,
+		expertPressBlockAnswerChange: 57 + 6*timeoutBookkeepingStatements + 4*viewerStatement + coldLoadStatements,
 		expertPressAskReply:          38 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
 		meInboxCookieList:            9 + 2*snapshotViewerStatements,
 		meInboxCookieListNoTrees:     9 + 2*snapshotViewerStatements,
@@ -84,7 +85,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-comment":        12,
 		expertPressSendName:          10,
 		expertPressBlockAnswer:       18,
-		expertPressBlockAnswerChange: 22,
+		expertPressBlockAnswerChange: 22 + coldLoadStatements,
 		expertPressAskReply:          13,
 		meInboxCookieList:            9 + 2*snapshotViewerRoundTrips,
 		meInboxCookieListNoTrees:     9 + 2*snapshotViewerRoundTrips,

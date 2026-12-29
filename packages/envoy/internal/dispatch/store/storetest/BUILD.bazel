@@ -28,6 +28,8 @@ go_library(
         "pipeline.go",
         "plans.go",
         "question_map_revisions.go",
+        "race_disabled.go",
+        "race_enabled.go",
         "request.go",
         "restore.go",
         "rollback.go",
