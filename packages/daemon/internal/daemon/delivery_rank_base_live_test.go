@@ -327,6 +327,7 @@ github_apps:
 			cleanup := exec.Command(tmuxPath, "-L", tmuxServer, "kill-server")
 			cleanup.Env = env
 			_ = cleanup.Run()
+			r.archived = false
 		})
 	}
 	t.Cleanup(stop)
@@ -346,6 +347,7 @@ github_apps:
 		t.Fatalf("archived daemon %s did not serve /healthz:\n%s", build.legion, logs.String())
 	}
 	r.d = &daemon{t: t, cfg: r.cfg, base: base, client: &http.Client{Timeout: 10 * time.Second}}
+	r.archived = true
 	p.note("archived %s start serves %s at %s on its own database", build.legion, r.cfg.Project, base)
 	t.Cleanup(func() {
 		if t.Failed() {
