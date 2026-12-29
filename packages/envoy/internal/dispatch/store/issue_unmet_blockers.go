@@ -1,5 +1,7 @@
 package store
 
+import "strings"
+
 // IssueBlockerFact is the fact issue_unmet_blockers (migration 20261225132501) judges for one
 // blocker: target is the alias of the blocker's issues row, delivery the alias of its delivery and
 // close evidence, and dependent the SQL of the key of the issue it blocks. Beside the blocker's
@@ -9,13 +11,37 @@ package store
 // and whether the issue it blocks delegates it, as its own child. IssueBlockerDeliveryJoin(target)
 // answers all of those for the row target.
 func IssueBlockerFact(target, delivery, dependent string) string {
-	return `jsonb_build_object(
-			'status', ` + target + `.status,
-			'close', ` + delivery + `.close_disposition,
-			'delegated', ` + target + `.parent_key = (` + dependent + `),
-			'integrations', ` + delivery + `.integrations,
-			'qualified', ` + delivery + `.qualified,
-			'owed', ` + delivery + `.owed)`
+	members := issueBlockerFactMembers(target, delivery, dependent)
+	pairs := make([]string, len(members))
+	for at, member := range members {
+		pairs[at] = "'" + member.name + "', " + member.value
+	}
+	return "jsonb_build_object(\n\t\t\t" + strings.Join(pairs, ",\n\t\t\t") + ")"
+}
+
+// IssueBlockerFactValues is the list of the values that IssueBlockerFact's members hold, in SQL. Two
+// blockers for which each of them is equal have equal facts, so issue_unmet_blockers judges them
+// alike, and a read of many links asks it once for each different list.
+func IssueBlockerFactValues(target, delivery, dependent string) string {
+	members := issueBlockerFactMembers(target, delivery, dependent)
+	values := make([]string, len(members))
+	for at, member := range members {
+		values[at] = member.value
+	}
+	return strings.Join(values, ", ")
+}
+
+type issueBlockerFactMember struct{ name, value string }
+
+func issueBlockerFactMembers(target, delivery, dependent string) []issueBlockerFactMember {
+	return []issueBlockerFactMember{
+		{"status", target + ".status"},
+		{"close", delivery + ".close_disposition"},
+		{"delegated", target + ".parent_key = (" + dependent + ")"},
+		{"integrations", delivery + ".integrations"},
+		{"qualified", delivery + ".qualified"},
+		{"owed", delivery + ".owed"},
+	}
 }
 
 // IssueBlockerDeliveryJoin joins the delivery and close evidence of the blocker whose issues row
@@ -56,16 +82,31 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 // to a close a reopen undid, and this answers none. issue_unmet_blockers holds what each means
 // for a waiter.
 func IssueBlockerDeliveryJoin(target string) string {
-	return issueBlockerDeliveryJoin(target, "true")
+	return ` left join lateral (` + issueBlockerDelivery(target) + `) ` + target + `_delivery on true`
 }
 
-// IssueBlockerDecisionJoin avoids scanning delivery tables while the decision uses only status.
+// IssueBlockerDecisionJoin is IssueBlockerDeliveryJoin where a blocker's delivery decides anything,
+// and joins nulls, reading no delivery table, while its status alone decides
+// (issue_planned_blocker_delivery_enabled).
+//
+// The delivery stands in an arm of a case because PostgreSQL drops an arm that a constant rules out
+// before it plans the subquery in it, and planning this one takes some milliseconds. As a join it is
+// planned each time, even under a condition that is false. The offset keeps the arm from being
+// copied into each of the four columns.
 func IssueBlockerDecisionJoin(target string) string {
-	return issueBlockerDeliveryJoin(target, "issue_planned_blocker_delivery_enabled()")
+	return ` left join lateral (
+			select (decision.delivery->>'integrations')::bigint as integrations, (decision.delivery->>'qualified')::bigint as qualified,
+			       (decision.delivery->>'owed')::bigint as owed, decision.delivery->>'close_disposition' as close_disposition
+			  from (
+			    select case when issue_planned_blocker_delivery_enabled() then (
+			      select to_jsonb(delivered) from (` + issueBlockerDelivery(target) + `) delivered
+			    ) end as delivery offset 0
+			  ) decision
+		) ` + target + `_delivery on true`
 }
 
-func issueBlockerDeliveryJoin(target, enabled string) string {
-	return ` left join lateral (
+func issueBlockerDelivery(target string) string {
+	return `
 			select count(*) filter (where delivery_slot.merging) as integrations,
 			       count(*) filter (where delivery_slot.merging and delivery_slot.delivered) as qualified,
 			       count(*) filter (where delivery_slot.merging and not delivery_slot.delivered or delivery_slot.unstamped)
@@ -111,8 +152,7 @@ func issueBlockerDeliveryJoin(target, enabled string) string {
 			      from workflow_task_slots delivery_planned
 			     where delivery_planned.issue_key = ` + target + `.key
 			  ) delivery_slot
-			  having ` + enabled + `
-		) ` + target + `_delivery on true`
+		`
 }
 
 func joinedTaskDeliveryOf(slot string) string {

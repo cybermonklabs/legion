@@ -469,6 +469,10 @@ const issueSummaryPrimaryArtifactJoin = `left join (
 		where a.is_primary
 	) spec on spec.issue_key = i.key`
 
+// pageBlockerTerms are the terms through which a read of many issues learns which of their blocked_by
+// links are unmet: page_blockers is the links, each with the number of its blocker's fact, and
+// unmet_facts the numbers whose fact issue_unmet_blockers leaves unmet. Thousands of links hold a
+// handful of different facts, so the rule is asked about those, in one call.
 func pageBlockerTerms(issueKeyIn string) string {
 	return `page_links as materialized (
 		select l.issue_key, l.target_key
@@ -479,17 +483,29 @@ func pageBlockerTerms(issueKeyIn string) string {
 		       t_delivery.integrations, t_delivery.qualified, t_delivery.owed, t_delivery.close_disposition
 		from issues t` + store.IssueBlockerDecisionJoin("t") + `
 		where t.key = any(array(select target_key from page_links))
+	), page_blockers as materialized (
+		select pl.issue_key, pl.target_key, pt.status, pt.parent_key, pt.integrations, pt.qualified, pt.owed, pt.close_disposition,
+		       dense_rank() over (order by ` + store.IssueBlockerFactValues("pt", "pt", "pl.issue_key") + `) as fact
+		from page_links pl
+		left join page_targets pt on pt.key = pl.target_key
+	), unmet_facts as materialized (
+		select unmet.fact::bigint as fact
+		from unnest(issue_unmet_blockers((
+			select jsonb_object_agg(pb.fact, ` + store.IssueBlockerFact("pb", "pb", "pb.issue_key") + `)
+			from (select distinct on (fact) * from page_blockers order by fact) pb
+		))) as unmet(fact)
 	)`
 }
 
 var issueSummaryBlockersJoin = `left join (
-		with ` + pageBlockerTerms(`l.issue_key in (select key from subjects)`) + `
-		select pl.issue_key, array_agg(pl.target_key order by pl.target_key) as keys,
-		       issue_unmet_blockers(jsonb_object_agg(pl.target_key, ` +
-	store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)) as unmet
-		from page_links pl
-		left join page_targets pt on pt.key = pl.target_key
-		group by pl.issue_key
+		with ` + pageBlockerTerms(`l.issue_key in (select key from subjects)`) + `, blockers_of as materialized (
+			select pb.issue_key, array_agg(pb.target_key order by pb.target_key) as keys,
+			       coalesce(array_agg(pb.target_key order by pb.target_key) filter (where u.fact is not null), '{}') as unmet
+			from page_blockers pb
+			left join unmet_facts u on u.fact = pb.fact
+			group by pb.issue_key
+		)
+		select issue_key, keys, unmet from blockers_of
 	) blockers on blockers.issue_key = i.key`
 
 func issueSummaryJoins(values listingValues, progress, moved string) string {
