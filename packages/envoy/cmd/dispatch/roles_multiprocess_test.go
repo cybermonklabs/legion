@@ -140,6 +140,9 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		if want := rolesBootJobs(setting.set); !slices.Equal(gotJobs, want) {
 			t.Errorf("DISPATCH_ROLES=%q jobs %q, want %q", setting.value, gotJobs, want)
 		}
+		if ran, want := p.logged(recipientsCatchUpBootLine), setting.set.Has(roles.API); ran != want {
+			t.Errorf("DISPATCH_ROLES=%q ran the recipients' catch-up pass before serving: %t, want %t", setting.value, ran, want)
+		}
 		id := roleProcessID(t, p)
 		for _, name := range rolePoolNames(t, setting.set, tags[i], id) {
 			allowed[name] = true
@@ -2082,7 +2085,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobCIReconcile, wait: 2 * time.Second, seed: (*workerAloneRig).seedCI, check: (*workerAloneRig).checkCI},
 	{job: jobCIVerify, unitTests: []string{
 		"TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest",
-		"TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits",
+		"TestTheVerifyLoopTakesItsLeaseAtEveryPassToListTheReadRequests",
 	}},
 	{job: jobMergeStateReads, seed: (*workerAloneRig).seedMergeState, check: (*workerAloneRig).checkMergeState},
 	{job: jobMergeWindowReconcile, unitTests: []string{
@@ -2138,7 +2141,6 @@ var workerAloneWork = []workerAloneRow{
 			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
-	{job: jobPrivateProjects, seed: (*workerAloneRig).seedPrivateProject, check: (*workerAloneRig).checkPrivateProject},
 }
 
 func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
@@ -2449,24 +2451,6 @@ func (r *workerAloneRig) waitWebhookTime(event, projection string) {
 	r.t.Helper()
 	sample := fmt.Sprintf("%s_count{event=%q,projection=%q}", delivery.WebhookProjectionMetric, event, projection)
 	r.waitFor("/metrics to serve "+sample, func() bool { return metricSample(r.t, scrapeMetrics(r.t, r.p), sample) > 0 })
-}
-
-func (r *workerAloneRig) seedPrivateProject() {
-	r.exec(`insert into people (email, member_kind) values ('olga@example.com', 'full') on conflict do nothing`)
-	r.exec(`insert into projects (key, name, default_assignee, owner, visibility)
-		values ('PRIV', 'Private', 'olga@example.com', 'olga@example.com', 'private')`)
-}
-
-func (r *workerAloneRig) checkPrivateProject() {
-	r.t.Helper()
-	kv, err := r.js.KeyValue(bus.PrivateProjectsBucket)
-	if err != nil {
-		r.t.Fatalf("open the private-projects bucket: %v", err)
-	}
-	r.waitFor("the private-projects bucket to hold PRIV", func() bool {
-		_, err := kv.Get("PRIV")
-		return err == nil
-	})
 }
 
 func (r *workerAloneRig) seedPush() {
