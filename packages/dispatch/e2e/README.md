@@ -1407,7 +1407,7 @@ and runs `playwright test --list` with the parts' config, project and custom rep
 `DISPATCH_E2E_LAYOUT_SHARD=1`. Listing loads every one of those modules and runs no test. The
 directory it writes is a runfile of each part. `e2e/layout-shard-run.sh` points `PWTEST_CACHE_DIR`
 at the part's writable copy of it, sets `PWTEST_CACHE_ROOT` to the root of the part's tree, and
-logs how many sources Playwright compiled that the directory did not hold.
+logs how many cache entries Playwright wrote: one for each source the directory did not hold.
 
 `patches/playwright@1.64.1.patch` makes the entries serve a tree at another path. With
 `PWTEST_CACHE_ROOT` set, Playwright keys the entry of a file under that directory by the file's

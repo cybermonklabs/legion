@@ -14,12 +14,23 @@ and compiles again any source that differs.
 """
 
 def _e2e_transform_cache_impl(ctx):
-    files = {}
+    sources = {}
+    generated = {}
     for file in ctx.files.srcs:
-        if not file.short_path.startswith("../"):
-            files[file.path] = file
-    listing = ctx.actions.declare_file(ctx.label.name + ".files")
-    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(files)]))
+        if file.short_path.startswith("../"):
+            continue
+        if file.is_source:
+            sources[file.path] = file
+        elif file.path == ctx.bin_dir.path + "/" + file.short_path:
+            generated[file.short_path] = file
+        else:
+            fail("%s: %s is built outside %s" % (ctx.label, file.path, ctx.bin_dir.path))
+    source_listing = ctx.actions.declare_file(ctx.label.name + ".sources")
+    ctx.actions.write(source_listing, "".join([path + "\n" for path in sorted(sources)]))
+    generated_listing = ctx.actions.declare_file(ctx.label.name + ".generated")
+    ctx.actions.write(generated_listing, "".join([path + "\n" for path in sorted(generated)]))
+    files = sources.values() + generated.values()
+    listing = [source_listing, generated_listing]
     output = ctx.actions.declare_directory(ctx.label.name)
     install = ctx.attr._install_archive[DefaultInfo]
     ctx.actions.run(
@@ -28,13 +39,15 @@ def _e2e_transform_cache_impl(ctx):
             ctx.file._node.path,
             ctx.file._publisher.path,
             ctx.file._install_archive.path,
-            listing.path,
+            source_listing.path,
+            generated_listing.path,
+            ctx.bin_dir.path,
             output.path,
             ctx.attr.directory or ctx.label.package,
             str(len(ctx.files.overlays)),
         ] + [overlay.path for overlay in ctx.files.overlays] + ctx.attr.playwright_args,
         inputs = depset(
-            [listing, ctx.file._node, ctx.file._publisher] + files.values() + ctx.files.overlays,
+            listing + [ctx.file._node, ctx.file._publisher] + files + ctx.files.overlays,
             transitive = [install.default_runfiles.files, install.files],
         ),
         outputs = [output],
