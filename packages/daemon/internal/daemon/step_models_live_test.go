@@ -654,6 +654,8 @@ const stepModelsWait = 30 * time.Second
 
 const stepModelsProbeInterval = time.Second
 
+const stepModelsOutboxSweep = time.Second
+
 var stepModelsTitles = map[string]string{
 	"A": "Alpha widget counts its clicks",
 	"B": "Second gadget drops stale caches",
@@ -959,6 +961,7 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	r.note("the run writes its evidence to %s", r.evidence)
 	r.note("probe_interval_seconds %d: the daemon finds a dead worker within a probe, so a relaunch after a stop would come within the %s the stop check watches; the wait for each stopped launch's retirement keeps its bound of %s",
 		int(stepModelsProbeInterval/time.Second), stepModelsLaunchWindow, stepModelsWait)
+	r.note("the daemon sweeps its outbox every %s: a stopped worker's end is queued with no wake of its lane, so it reaches Dispatch at the next sweep", stepModelsOutboxSweep)
 	for _, binary := range []string{omp, claudeCode} {
 		version, err := exec.Command(binary, "--version").Output()
 		if err != nil {
@@ -1350,7 +1353,7 @@ func (r *stepModelsLive) boot() {
 
 func (r *stepModelsLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
-	o.workflowTokens, o.githubAPI = r.tokens, r.githubAPI
+	o.workflowTokens, o.githubAPI, o.outboxSweep = r.tokens, r.githubAPI, stepModelsOutboxSweep
 	o.environ = append(os.Environ(),
 		toolEnv("claude")+"="+r.claude, toolEnv("bun")+"="+r.bun, claudePluginDirEnv+"="+r.pluginDir)
 	o.environ = append(o.environ, tmuxBootEnviron(r.cfg.StateDir)...)
