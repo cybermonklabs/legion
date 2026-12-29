@@ -93,6 +93,7 @@ type overflowAskerRooms struct {
 	share        chan struct{}
 	shareOnce    sync.Once
 	waitForShare bool
+	started      chan context.Context
 	ended        chan overflowRequestEnd
 }
 
@@ -112,6 +113,9 @@ func (r *overflowAskerRooms) Request(ctx context.Context, subject string, body [
 		case <-ctx.Done():
 			return envoybus.Replies{}, ctx.Err()
 		}
+	}
+	if owner {
+		r.started <- ctx
 	}
 	var answer ownerAnswer
 	replies, err := r.Transport.Request(shown, subject, body, bound, func(message envoybus.RoomMessage) bool {
@@ -152,7 +156,7 @@ func TestRoomQueryOverflowKeepsRebuildsAndLossVerdictsSafe(t *testing.T) {
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			fake := clocktest.New(time.Now())
-			asking := &overflowAskerRooms{Transport: roombus.Over(roomsA), ctx: ctx, share: make(chan struct{}), waitForShare: row.lostWrite, ended: make(chan overflowRequestEnd, 1)}
+			asking := &overflowAskerRooms{Transport: roombus.Over(roomsA), ctx: ctx, share: make(chan struct{}), waitForShare: row.lostWrite, started: make(chan context.Context, 1), ended: make(chan overflowRequestEnd, 1)}
 			deps := testServiceDeps(database)
 			deps.Rooms, deps.Clock, deps.TestHooks, deps.Settle = asking, fake, true, time.Hour
 			asker := newSeamService(t, deps)
@@ -287,18 +291,25 @@ func TestRoomQueryOverflowKeepsRebuildsAndLossVerdictsSafe(t *testing.T) {
 				result <- err
 			}()
 			question := testwait.Receive(t, "the caller's real NATS owner query", observed)
+			requestContext := testwait.Receive(t, "the real owner's request context", asking.started)
 			if question.Owner != owner.processID || question.Fence == 0 || question.Kind != map[bool]roombus.QueryKind{false: roombus.QueryHolds, true: roombus.QueryShare}[row.lostWrite] {
 				t.Fatalf("caller owner query = %+v", question)
 			}
 			mark()
 			if row.lostBelow {
 				requireDueAt(t, fake, "the caller's unanswered owner query", due)
+				if err := requestContext.Err(); err != nil {
+					t.Fatalf("the actual owner request ended before its query deadline: %v", err)
+				}
 				select {
 				case err := <-result:
 					t.Fatalf("caller ended before its query deadline: %v", err)
 				default:
 				}
 				fake.Advance(time.Nanosecond)
+				testwait.Eventually(t, "the actual owner request to reach its deadline", func() bool {
+					return errors.Is(requestContext.Err(), context.DeadlineExceeded)
+				})
 			}
 			got := testwait.Receive(t, "the real caller's overflow verdict", result)
 			end := testwait.Receive(t, "the real owner request's ending", asking.ended)
@@ -344,6 +355,10 @@ func TestRoomQueryOverflowKeepsRebuildsAndLossVerdictsSafe(t *testing.T) {
 			gate.release()
 			if row.lostWrite {
 				waitForLandedAppends(t, peer, room)
+				storedText := storedMarkdown(t, database, room)
+				if strings.Contains(storedText, "Alpha paragraph.") || strings.Contains(storedText, "Alpha paragraph edited.") {
+					t.Fatalf("the lost write or Bob's deleted paragraph survived in the stored text: %q", storedText)
+				}
 			}
 		})
 	}

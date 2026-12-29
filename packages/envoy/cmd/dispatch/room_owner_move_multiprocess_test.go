@@ -53,12 +53,12 @@ func TestAnOwnerMoveLosesNoAcknowledgedEdit(t *testing.T) {
 			if rowsBefore < 2 {
 				t.Fatalf("A folded only %d stored rows, want at least two", rowsBefore)
 			}
-			for range 10 {
-				traffic.finish(t, traffic.start(t, "before-move", false, 5), false)
+			for range 50 {
+				traffic.finish(t, traffic.start(t, "before-move", false, 1), false)
 			}
 			before := *traffic.phases["before-move"]
-			if before.acknowledged != [3]int{50, 50, 10} {
-				t.Fatalf("edits acknowledged while A's compaction was parked: %+v, want 50 from each browser and 10 from the agent", before)
+			if before.acknowledged != [3]int{50, 50, 50} {
+				t.Fatalf("edits acknowledged while A's compaction was parked: %+v, want 50 from each sender", before)
 			}
 			roomProofRequireCompactionPending(t, pair.a, compacted)
 			closingA := move == "sigterm"

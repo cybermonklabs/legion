@@ -411,7 +411,7 @@ func roomProofRequireUploadOwnerAnswer(t *testing.T, tap *roomTap, want roombus.
 	t.Helper()
 	var request capturedRoomMessage
 	var queryID string
-	for _, message := range tap.messages(t, want.Owner, string(roombus.KindOwner)) {
+	for _, message := range tap.captured(roomSubject(t, want.Owner, roombus.KindOwner)) {
 		var query roombus.Query
 		if err := json.Unmarshal(message.plain, &query); err != nil {
 			t.Fatalf("decode the upload's owner question: %v", err)

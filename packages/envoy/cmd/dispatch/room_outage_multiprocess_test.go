@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	ygsync "github.com/reearth/ygo/sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -121,6 +124,18 @@ func TestAnIdleBrowserReceivesAnEditWhileTheBusIsDown(t *testing.T) {
 		setProcessRoomFaults(t, process, processRoomFaults{DropLegacy: legacyRoomStateChannels})
 	}
 	requireProcessRoomsEqual(t, artifactID, pair.a, pair.b)
+	sentUpdates := func() int {
+		bob.mu.Lock()
+		defer bob.mu.Unlock()
+		count := 0
+		for _, frame := range bob.trace {
+			if frame.sent && frame.frame.kind == roomMessageSync && frame.frame.syncKind == ygsync.MsgUpdate {
+				count++
+			}
+		}
+		return count
+	}
+	bobUpdates := sentUpdates()
 	before := processRoomCounters(t, pair.b, artifactID)
 	pair.natsServer.Stop(t)
 	const marker = "outage-only-alice-types"
@@ -131,9 +146,15 @@ func TestAnIdleBrowserReceivesAnEditWhileTheBusIsDown(t *testing.T) {
 	if took > outageWithin {
 		t.Fatalf("Alice's edit reached idle Bob after %s with NATS down and settlements delayed, want within %s", took, outageWithin)
 	}
-	after := processRoomCounters(t, pair.b, artifactID)
-	if after.SweptHead <= before.SweptHead {
-		t.Fatalf("idle Bob received Alice's edit without a reread: swept head %d->%d", before.SweptHead, after.SweptHead)
+	after := testwait.Until(t, "Bob's completed reread to record its swept head", func() (docs.RoomCounters, bool) {
+		counters := processRoomCounters(t, pair.b, artifactID)
+		return counters, counters.SweptHead > before.SweptHead
+	})
+	if after.NotifiedHead != before.NotifiedHead {
+		t.Fatalf("a notification reached idle Bob: notified head %d->%d", before.NotifiedHead, after.NotifiedHead)
+	}
+	if got := sentUpdates(); got != bobUpdates {
+		t.Fatalf("Bob sent %d updates during the outage, want none", got-bobUpdates)
 	}
 	for name, browser := range map[string]*roomProofBrowser{"alice": alice, "bob": bob} {
 		roomProofCountMarkers(t, []string{marker}, renderDocument(browser.doc), "in "+name+"'s browser during the outage")
