@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -99,6 +100,15 @@ func keptDecisionCount(t *testing.T, r *outbox) int {
 		t.Fatal(err)
 	}
 	return parked
+}
+
+func (l *listenerStandIn) publishAt(t *testing.T, i int) listenerwire.PublishRequest {
+	t.Helper()
+	sent := l.publishes()
+	if len(sent) <= i {
+		t.Fatalf("the listener got %d publishes, want at least %d", len(sent), i+1)
+	}
+	return sent[i]
 }
 
 func seenEpoch(t *testing.T, runner *outbox, role string, epoch uint64) {

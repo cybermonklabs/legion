@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatscallout"
@@ -49,9 +50,11 @@ func newSignInRig(t *testing.T) *signInRig {
 		"daemon/-/-=" + tokenAccount, "daemon/-/*=" + signInWideAccount,
 		"role-service/-/*=" + signInRoleService, "listener/" + signInMachine + "/*=" + signInListener,
 	}, " "), readServiceToken, testnatscallout.DaemonProjects(tokenAccount, signInProject))
-	hub.Provision(t)
 	r := &signInRig{hub: hub, admin: hub.Admin(t)}
-	var err error
+	err := envoybustest.Provision(r.admin, 1)
+	if err != nil {
+		t.Fatalf("give the hub the buckets that a listener copies: %v", err)
+	}
 	if r.stream, err = jetstream.New(r.admin); err != nil {
 		t.Fatal(err)
 	}
