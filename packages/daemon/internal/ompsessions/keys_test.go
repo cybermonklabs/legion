@@ -391,6 +391,57 @@ func TestFindByIDLogsEachFileThatNamesTheSessionWhereTheIDTableListsSeveral(t *t
 			t.Errorf("FindByID logged %+v; want the picked file and the files read before the failure: %+v", got[0], want)
 		}
 	})
+
+	t.Run("a slow later header does not spend the caller's remaining deadline", func(t *testing.T) {
+		const id = "slow-diagnostic"
+		copies := threeCopies(t, id)
+		caller, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		atHeaderRead(t, 2, func(*pgx.Conn) {
+			lock, err := fixture.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lock.Rollback(context.Background()) })
+			if _, err := lock.Exec(ctx, "LOCK TABLE public.omp_session_files IN ACCESS EXCLUSIVE MODE"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		got := logs(t, caller, id, copies[0].Path)
+		if caller.Err() != nil {
+			t.Errorf("the diagnostic spent the caller's remaining deadline: %v", caller.Err())
+		}
+		if len(got) != 1 || !strings.Contains(got[0].Error, copies[1].Path) {
+			t.Fatalf("FindByID logged %+v; want the later header's timeout", got)
+		}
+		got[0].Error = ""
+		if want := (copiesLine{Level: "WARN", Session: id, SessionFile: copies[0].Path, Copies: copies[:1]}); !reflect.DeepEqual(got[0], want) {
+			t.Errorf("FindByID logged %+v; want the picked file without a changed answer: %+v", got[0], want)
+		}
+	})
+
+	t.Run("the text log of a pod quotes each path and names its file time", func(t *testing.T) {
+		const id = "printed"
+		copies := []loggedCopy{{file("two words", id), podSessionWritten + 1}, {file("older", id), podSessionWritten}}
+		for _, stored := range copies {
+			list(t, id, stored.Path, id, stored.MtimeMS)
+		}
+		var written bytes.Buffer
+		output, flags := log.Writer(), log.Flags()
+		defer func() {
+			log.SetOutput(output)
+			log.SetFlags(flags)
+		}()
+		log.SetOutput(&written)
+		if path, found, _, err := FindByID(ctx, conn, id); err != nil || !found || path != copies[0].Path {
+			t.Errorf("FindByID(%q) = %q, %t, %v; want %s", id, path, found, err, copies[0].Path)
+		}
+		for _, stored := range copies {
+			if want := strconv.Quote("{path:" + strconv.Quote(stored.Path) + " mtime_ms:" + strconv.FormatInt(stored.MtimeMS, 10) + "}"); !strings.Contains(written.String(), want[1:len(want)-1]) {
+				t.Errorf("the default logger wrote %s; want it to hold %s", written.String(), want)
+			}
+		}
+	})
 }
 
 func TestFindByIDReadsByNameWhereTheIDTableLeadsToNoFile(t *testing.T) {

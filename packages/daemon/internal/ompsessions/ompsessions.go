@@ -445,6 +445,10 @@ type storedFile struct {
 	MtimeMS int64  `json:"mtime_ms"`
 }
 
+func (f storedFile) String() string {
+	return fmt.Sprintf("{path:%q mtime_ms:%d}", f.Path, f.MtimeMS)
+}
+
 func fromFirstNaming(ctx context.Context, p pinned, key string, parts bool, candidates string, arguments ...any) ([]storedFile, error) {
 	rows, err := p.query(ctx, candidates, arguments...)
 	if err != nil {
@@ -476,6 +480,8 @@ func headerNames(ctx context.Context, p pinned, path, key string, parts bool) (b
 }
 
 func logCopies(ctx context.Context, conn *Conn, id, key string, parts bool, files []storedFile) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	copies := files[:1:1]
 	err := inTransaction(ctx, conn, true, func(p pinned) error {
 		copies = files[:1:1]

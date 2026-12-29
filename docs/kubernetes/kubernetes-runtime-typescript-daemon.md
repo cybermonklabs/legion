@@ -190,7 +190,7 @@ The launcher reads the newest row whose session header names the id: one that `o
 It reads the header of each from its first bytes, so a file that holds another session is passed over.
 Where the table is there and only the name finds the session, the launcher logs a warning with the id and the file.
 Where that table names several files whose headers name the id, the launcher logs one warning with the id, the path and the file time (`mtime_ms`) of each, and the file it picked.
-It reads the headers after the picked file's in a second transaction, so a header it cannot read changes no pick: the warning then holds the error and the files whose headers it read before the failure.
+It reads the headers after the picked file's in a second transaction, for at most two seconds, so a header it cannot read changes no pick and a slow one does not use up the start's other deadlines: the warning then holds the error and the files whose headers it read before the failure.
 It starts Oh My Pi with `--resume=<that row's path>`, which also resumes a session whose recorded directory no longer exists.
 A table that holds no such row is that session gone, and the claim forgets it and starts the fresh agent above in the same try.
 Where the session is found, the claim records its file again at the agent's registration.
