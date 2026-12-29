@@ -34,6 +34,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/yuin/goldmark"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -826,34 +827,55 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	}
 
 	path := "/api/v2/issues/" + issue
-	var line string
+	var line dispatchlog.Line
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
-		line = accessLogLine(served.String(), http.MethodGet, path)
-		return line != ""
+		var found bool
+		line, found = accessLogLine(served.String(), http.MethodGet, path)
+		return found
 	}) {
 		t.Fatalf("Dispatch logged no access line for GET %s:\n%s", path, served.String())
 	}
-	if got := jsonLogValue(line, "user_agent"); got != "legion-daemon/(devel)" {
-		t.Fatalf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line)
+	if err := checkScratchDispatchUserAgent(line); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func accessLogLine(output, method, path string) string {
-	for line := range strings.Lines(output) {
-		if jsonLogValue(line, "message") == "dispatch: request" && jsonLogValue(line, "method") == method && jsonLogValue(line, "path") == path {
-			return strings.TrimRight(line, "\n")
+func accessLogLine(output, method, path string) (dispatchlog.Line, bool) {
+	for _, line := range dispatchlog.ServerLines(output) {
+		gotMethod, _ := line.Field("method")
+		gotPath, _ := line.Field("path")
+		if line.Message == "dispatch: request" && gotMethod == method && gotPath == path {
+			return line, true
 		}
 	}
-	return ""
+	return dispatchlog.Line{}, false
 }
 
-func jsonLogValue(line, key string) string {
-	var members map[string]any
-	if json.Unmarshal([]byte(line), &members) != nil {
-		return ""
+func checkScratchDispatchUserAgent(line dispatchlog.Line) error {
+	if got, _ := line.Field("user_agent"); got != "legion-daemon/(devel)" {
+		return fmt.Errorf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line.Raw)
 	}
-	value, _ := members[key].(string)
-	return value
+	return nil
+}
+
+func scratchDispatchListening(output, addr string) bool {
+	for _, line := range dispatchlog.ServerLinesEitherForm(output) {
+		if got, _ := line.Field("addr"); line.Message == "dispatch: listening" && got == addr {
+			return true
+		}
+	}
+	return false
+}
+
+func scratchDispatchReady(output, addr, base string) bool {
+	if !scratchDispatchListening(output, addr) {
+		return false
+	}
+	if response, err := pollClient.Get(base + "/api/v1"); err == nil {
+		response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	}
+	return false
 }
 
 func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
@@ -1192,7 +1214,7 @@ func (d *scratchDispatch) start() {
 	if err := syscall.Listen(fd, syscall.SOMAXCONN); err != nil {
 		t.Fatalf("listen on scratch Dispatch's port %d: %v", d.port, err)
 	}
-	listening := fmt.Sprintf(`msg="dispatch: listening" addr=127.0.0.1:%d`, d.port)
+	listening := fmt.Sprintf("127.0.0.1:%d", d.port)
 	command := exec.Command(d.binary)
 	command.Dir = d.dir
 	for _, entry := range os.Environ() {
@@ -1239,16 +1261,7 @@ func (d *scratchDispatch) start() {
 			t.Fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
 		default:
 		}
-		if !strings.Contains(output.String(), listening) {
-			return false
-		}
-		if response, err := pollClient.Get(d.base + "/api/v1"); err == nil {
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return true
-			}
-		}
-		return false
+		return scratchDispatchReady(output.String(), listening, d.base)
 	}) {
 		t.Fatalf("scratch Dispatch did not become ready:\n%s", output.String())
 	}
