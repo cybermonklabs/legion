@@ -1,0 +1,6 @@
+component: Dispatch
+kind: Fixed
+body: >-
+  A command-bar answer keeps the agent that held an issue when its text was read among its protected sources, even if the claim is released or replaced before the sources are stored. Its saved answer requires both the agent's project and the project on that claim. While every project is public, an agent without a stored session does not prevent the answer or its replay.
+custom:
+  Issue: answer-claimant-sources

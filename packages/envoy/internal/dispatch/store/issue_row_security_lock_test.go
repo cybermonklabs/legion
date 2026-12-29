@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const issueRowSecurityMigration = "20261225194950_issue_row_security.up.sql"
+const issueRowSecurityMigration = "20261229080141_issue_row_security.up.sql"
 
 // The runner's own bound is an hour here, so only the migration's ends its wait for the held read. Control: without
 // its lock_timeout the second read gives up behind it.
@@ -30,8 +30,8 @@ func TestTheIssueRowSecurityMigrationHoldsNoReadBackForLong(t *testing.T) {
 			insert into public.issues (key, project_key) values ('kept', 'visible'), ('hidden', 'private');`)},
 	}
 	for _, name := range []string{
-		"20261225163000_request_roles.up.sql",
-		"20261225163001_viewer_functions.up.sql",
+		"20261229080131_request_roles.up.sql",
+		"20261229080132_viewer_functions.up.sql",
 	} {
 		body, err := migrationFiles.ReadFile("migrations/" + name)
 		if err != nil {
@@ -131,7 +131,7 @@ func TestTheIssueRowSecurityMigrationHoldsNoReadBackForLong(t *testing.T) {
 	if _, err := request.Exec(ctx, `insert into public.issues (key, project_key) values ('new-hidden', 'private')`); !ReadSQLState(err).Is("42501") {
 		t.Fatalf("the migrated policy must refuse a hidden-project write with SQLSTATE 42501: %v", err)
 	}
-	if got := schemaVersion(t, db); got != 20261225194950 {
-		t.Fatalf("schema version=%d, want 20261225194950", got)
+	if got := schemaVersion(t, db); got != 20261229080141 {
+		t.Fatalf("schema version=%d, want 20261229080141", got)
 	}
 }

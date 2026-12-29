@@ -20,9 +20,9 @@ func (j judgedEdge) covers(child string, edge RowSecurityParent) bool {
 
 var judgedEdges = []judgedEdge{
 	{
-		children: []string{"comment_list_marks", "comment_watermarks", "issue_component_members"},
+		children: []string{"comment_list_marks", "comment_watermarks"},
 		parents:  []string{"artifacts", "issues"},
-		why:      "the comment or the component choice that the row belongs to names the same document or issue by a foreign key",
+		why:      "the comment that the row belongs to names the same document or issue by a foreign key",
 	},
 	{
 		children: []string{"event_write_ids"},
