@@ -70,7 +70,7 @@ func TestAFeedSummaryNormalizesAndBoundsTheFirstLineWithoutChangingThePayload(t 
 
 func requireFeedRecipient(t *testing.T, rig *roleRig, event model.Event, state, holder string) {
 	t.Helper()
-	answer, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
+	answer, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
 	if err != nil {
 		t.Fatalf("select the feed's write recipients: %v", err)
 	}

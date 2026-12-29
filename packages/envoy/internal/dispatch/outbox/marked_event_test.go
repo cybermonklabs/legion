@@ -91,7 +91,7 @@ func requireNoRecipientLookup(t *testing.T, mark func(testing.TB, *store.Store, 
 		}
 	}
 
-	answers, err := SelectWriteDestinations(ctx, deps, ids)
+	answers, err := SelectWriteDestinations(ctx, t.Context, deps, ids)
 	if err != nil {
 		t.Fatalf("the write's recipients answer of the marked events: %v", err)
 	}
