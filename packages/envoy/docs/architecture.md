@@ -3321,7 +3321,7 @@ It ends in one of three ways:
 
 - The listener ends.
   The stop tries what is kept again at once, within its 10 s for the HTTP server (`stopHTTPGrace`) and before the NATS client drains.
-  Where the steps before it, such as the hand-back of the durable's messages, have used those 10 s, it tries none again and names each.
+  Where the steps before it, such as the hand-back of the durable's messages, have used those 10 s, it waits for no further try, and names and counts each report that is left.
 
 The keeper holds at most 10,000 reports and 32 MiB of them (`keptReportsMax`, `keptReportBytesMax`), counted as each report's whole message, the texts kept beside it and 1.5 KiB.
 A report holds copies of its own for those texts, and of a failed try at most 256 bytes of the error (`keptFailureBytes`), so it holds what it counts, but for the allocator rounding each text up.

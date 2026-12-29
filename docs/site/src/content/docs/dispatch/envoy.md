@@ -1913,9 +1913,9 @@ edge listener refuses it as it refuses the whole list; at the edge a session rea
 alone, with the topics of its token's projects alone, before the narrowing.
 
 Give the listener about 30 seconds to stop after `SIGTERM`.
-It stops taking requests, lets deliveries in progress finish, sends the reports it still keeps, then
-exits with a non-zero code so a restart policy brings it back.
-Each report that it could not send is named in its log.
+It stops taking requests, lets deliveries in progress finish, tries the reports that it still keeps in the time that is left, then exits with a non-zero code so a restart policy brings it back.
+Where no time is left, it may not try them again.
+Its log names each report that is left, and `envoy_listener_reports_dropped_total` counts it.
 
 ## Running Envoy on one machine
 

@@ -561,7 +561,7 @@ func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, o
 		ends: func(err error) {
 			logger.Error("listener state bucket open failed", bucket, slog.String("error", err.Error()))
 			opened.close()
-			os.Exit(1)
+			start.exit(1)
 		},
 		hooks: []startHook{notMade, withoutLease, credentialWait},
 	}
