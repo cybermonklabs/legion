@@ -204,6 +204,7 @@ _TEST_MEMBERSHIP = {
         "issue_list_statements",
         "issue_list_stream",
         "issue_list_totals",
+        "kept_document",
         "listener_sends",
         "listing_blocks",
         "norace",
@@ -290,6 +291,7 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
             _TEST_MEMBERSHIP["issue_list_stream"] +
+            _TEST_MEMBERSHIP["kept_document"] +
             _TEST_MEMBERSHIP["listener_sends"] +
             _TEST_MEMBERSHIP["listing_blocks"] +
             _TEST_MEMBERSHIP["on_request"] +
@@ -667,6 +669,7 @@ go_test_part(
         tags = _API_PART_TAGS,
     )
     for group in [
+        "kept_document",
         "reads_rest_on",
         "references_access",
         "references_access_backlinks",

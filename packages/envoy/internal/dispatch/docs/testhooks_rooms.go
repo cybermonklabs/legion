@@ -193,6 +193,16 @@ func (s *Service) HoldRoomLimit(full bool) error {
 	return nil
 }
 
+// CloseUnusedAfter runs one pass of the closer of unused documents as of step from now. To that pass
+// every unused document looks as old as step, one used a moment ago too.
+func (s *Service) CloseUnusedAfter(step time.Duration) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.srv.SweepIdleRooms(time.Now().Add(step))
+	return nil
+}
+
 func (s *Service) ConnectedActors(artifactID string) []model.Actor {
 	return s.connectedActors(artifactID)
 }
