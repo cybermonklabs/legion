@@ -101,8 +101,10 @@ export function placesHolding(page: Page, words: string): Promise<(string | null
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       if (!(node.textContent ?? "").includes(text)) continue;
-      const row = node.parentElement?.closest("[data-node-row]") ?? null;
-      places.push(row === null ? null : row.getAttribute("data-node-id"));
+      const place = node.parentElement?.closest("[data-node-row], [data-contents-entry]") ?? null;
+      places.push(
+        place?.getAttribute("data-contents-entry") ?? place?.getAttribute("data-node-id") ?? null
+      );
     }
     for (const field of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
       "input, textarea"

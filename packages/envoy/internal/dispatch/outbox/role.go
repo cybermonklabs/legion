@@ -1,6 +1,6 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7180
 package outbox
 
 import (
@@ -120,14 +120,19 @@ func eventRoleForward(eventType, role string, item contracts.Envelope, result ro
 // resolveRole resolves role's holder as the outbox reads it, within ctx: the role and session
 // buckets directly (Deps.RoleClaims, Deps.Sessions), and the holder judged by the state its own
 // last registration puts it in, with a holder that is not answering logged and its claim left
-// exactly as it is. It is the one resolution a batch's open (resolveRoleHolders) and the handover
-// behind a keep (handOverKept) share, so the liveness rule and that line are written once.
+// exactly as it is. A resolution a store missing beside ENVOY_STREAMS_OPERATOR_MADE=1 stops is
+// logged too, since its error names the store and the step that makes it. It is the one resolution
+// a batch's open (resolveRoleHolders) and the handover behind a keep (handOverKept) share, so the
+// liveness rule and those lines are written once.
 func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution, error) {
 	if deps.RoleClaims == nil || deps.Sessions == nil {
 		return roles.Resolution{}, errNoRoleReaders
 	}
 	resolution, err := roles.ResolveHolder(ctx, deps.RoleClaims, deps.Sessions, role)
-	if err == nil && resolution.State == roles.Lapsed {
+	switch {
+	case errors.Is(err, bus.ErrStreamNotMade), errors.Is(err, bus.ErrBucketMissing):
+		slog.Error("dispatch outbox: a role's holder cannot be read while a store it needs is missing", "role", role, "error", err)
+	case err == nil && resolution.State == roles.Lapsed:
 		slog.Info("dispatch outbox: a role's holder is not answering", "role", role,
 			"holder", resolution.Holder, "holder_state", resolution.HolderState,
 			"last_seen", resolution.LastSeen, "claim_released", false)
@@ -370,7 +375,11 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored
-		if now := deps.now(); err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
+		now := deps.now()
+		if err == nil {
+			deps.observeSend(sendRoleForward, eventCreatedAt(item), now)
+		}
+		if err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
 			err = fmt.Errorf("forward to %s: %w (resolved %s before the stream stored it)",
 				f.holder, roles.ErrForwardStoredTooLate, now.Sub(f.resolvedAt).Round(time.Second))
 		}
@@ -421,6 +430,7 @@ func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, it
 	go func() {
 		err := <-stored
 		if err == nil {
+			deps.observeSend(sendRoleKept, eventCreatedAt(item), deps.now())
 			err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed)
 		}
 		answer <- err

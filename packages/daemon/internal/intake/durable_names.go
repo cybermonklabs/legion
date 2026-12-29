@@ -58,6 +58,7 @@ type durableNames struct {
 	store     *pgstore.Store
 	pool      Pool
 	project   string
+	clock     Clock
 	logger    *slog.Logger
 	connect   func(ctx context.Context, name string) (*nats.Conn, error)
 	remade    *remadeFailures
@@ -92,7 +93,7 @@ func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec, rema
 	if err != nil {
 		return nil, err
 	}
-	d := &durableNames{naming: naming, store: store, pool: pool, project: spec.Project, logger: spec.Logger, connect: spec.Connect, remade: remade,
+	d := &durableNames{naming: naming, store: store, pool: pool, project: spec.Project, clock: spec.Clock, logger: spec.Logger, connect: spec.Connect, remade: remade,
 		own: own, toldOfGap: spec.toldOfGap, githubGap: spec.GitHubGap, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
 	d.names = consumernames.New(consumernames.Config{
 		Store:             store,
@@ -268,7 +269,7 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 		d.toldOfGap(logical)
 	}
 	if checkExistingGap && !created && d.githubGap != nil && logical == githubConsumerName(d.project) {
-		if err := recoverExistingGitHubGap(ctx, d.own, d.pool, logical, info, d.githubGap); err != nil {
+		if err := recoverExistingGitHubGap(ctx, d.clock, d.own, d.pool, logical, info, d.githubGap); err != nil {
 			return nil, d.failed(logical, sel, operationUpdate, err)
 		}
 	}
@@ -402,7 +403,6 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 			gap := start.Native == consumernames.NativeNew
 			if start.Seq > 0 && start.Native == "" {
 				stream, err := readNotificationStream(ctx, d.own)
-				eventline.APIError("durableNames.create", "STREAM.INFO", err)
 				if err != nil {
 					return nil, fmt.Errorf("read %s info before recreating the GitHub consumer: %w", notificationStream, err)
 				}
