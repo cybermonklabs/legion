@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ConsumerFrame } from "../consumer-delivery";
 import type { DispatchDelivery, RenderInboundResult } from "../delivery";
 import { readInboundCard } from "../inbound-card";
-import { type HandledIdentity, PersonIdentitySchema } from "./identity";
+import { digestOfWords, type HandledIdentity, PersonIdentitySchema } from "./identity";
 
 export function deliveryTarget(sessionId: string, delivery: DispatchDelivery): string {
   const { target } = delivery.replyFields;
@@ -60,8 +60,9 @@ export function frameIdentity(
       ? {
           sessionMail: true,
           sender: senderSession ?? source,
-          words:
-            readInboundCard(rendered.content)?.said ?? JSON.stringify([null, rendered.content]),
+          wordsDigest: digestOfWords(
+            readInboundCard(rendered.content)?.said ?? JSON.stringify([null, rendered.content])
+          ),
         }
       : {}),
     eventId:

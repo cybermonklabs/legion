@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto"
 import { type FSWatcher, type Stats, watch } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
-import { join } from "node:path"
+import { basename } from "node:path"
 import {
   type AgentStreamDeliveredMessage,
   agentStreamCardOrigin,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
+import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
-import type { TakenMessage } from "../taken-messages"
 import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"
 import {
   type CodexDeliveries,
@@ -16,7 +16,7 @@ import {
   type CodexQueuedDelivery,
   NO_DELIVERIES,
 } from "./codex-inbox"
-import { threadIdShape } from "./codex-thread-id"
+import { threadRollouts } from "./codex-rollouts"
 
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
@@ -35,7 +35,6 @@ export type CodexTranscriptEvent =
       readonly at: number
       readonly dispatchMessageId?: string
       readonly card?: Pick<AgentStreamDeliveredMessage, "notes" | "sender">
-      readonly take?: TakenMessage
       readonly texts?: readonly string[]
       readonly attachments?: readonly CodexLocalAttachment[]
     }
@@ -51,7 +50,6 @@ export type CodexTranscriptEvent =
       readonly content?: string
       readonly card?: true
       readonly paths?: readonly string[]
-      readonly take?: TakenMessage
       readonly at: number
     }
   | { readonly kind: "assistant"; readonly id: string; readonly text: string; readonly at: number }
@@ -258,7 +256,7 @@ function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTr
   return {
     at,
     card: true,
-    content: `${card?.words ?? words}${ending}`,
+    content: `${card?.words ?? withoutCardMark(words)}${ending}`,
     id,
     kind: "event",
     origin: agentStreamCardOrigin(card?.from),
@@ -333,8 +331,7 @@ function queuedEvent(
           at,
           cut === undefined ? "" : spilledEnding(cut.bytes, "[local path]"),
         )
-  const take = queued.take === undefined ? {} : { take: queued.take }
-  return row.kind === "user" ? { ...row, ...userInput(content), ...take } : { ...row, ...take }
+  return row.kind === "user" ? { ...row, ...userInput(content) } : row
 }
 
 function hookEvents(
@@ -1020,28 +1017,14 @@ function turnContextCwd(line: string): string | undefined {
   }
 }
 
-const foundTranscripts = new Map<string, string>()
-const missedTranscripts = new Map<string, number>()
-const TRANSCRIPT_MISS_MS = 30_000
+export const findTranscripts = threadRollouts
 
-export async function findTranscript(home: string, threadId: string): Promise<string | null> {
-  if (!threadIdShape(threadId)) return null
-  const key = `${home}\0${threadId}`
-  const known = foundTranscripts.get(key)
-  if (known !== undefined) return known
-  const missed = missedTranscripts.get(key)
-  if (missed !== undefined && Date.now() - missed < TRANSCRIPT_MISS_MS) return null
-  const glob = new Bun.Glob(`**/rollout-*-${threadId}.jsonl`)
-  const found: string[] = []
-  try {
-    for await (const file of glob.scan({ absolute: true, cwd: join(home, "sessions") })) {
-      found.push(file)
-    }
-  } catch {
-    return null
-  }
-  const newest = found.sort().at(-1)
-  if (newest !== undefined) foundTranscripts.set(key, newest)
-  else missedTranscripts.set(key, Date.now())
-  return newest ?? null
+export async function findTranscript(
+  home: string,
+  threadId: string,
+  named: string | null = null,
+): Promise<string | null> {
+  const written = await findTranscripts(home, threadId)
+  const unwritten = named !== null && !written.some((path) => basename(path) === basename(named))
+  return unwritten ? named : (written.at(-1) ?? null)
 }

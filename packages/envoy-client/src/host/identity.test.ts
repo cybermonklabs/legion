@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   decideDelivery,
+  digestOfWords,
   type HandledIdentity,
+  HandledIdentitySchema,
   heldAs,
   type PersonIdentity,
   repeats,
@@ -22,6 +24,14 @@ import { REPEAT_CASES } from "./repeat-cases";
 const repeatsForGood = (held: HandledIdentity, next: HandledIdentity): boolean =>
   repeats(heldAs(held, T0), next, T0 + 73 * HOUR);
 
+test("an identity takes no field under a wrong name, and a record keeps the fields of a later build", () => {
+  // @ts-expect-error Code that builds an identity gives only the fields that it names.
+  const mail: HandledIdentity = { sessionId: "recipient-a", source: "agent", words: "plain" };
+  // @ts-expect-error Code that builds a person's identity gives only the fields that it names.
+  const person: PersonIdentity = { ...PERSON.person, editedAt: "2026-12-27T12:01:00Z" };
+  expect(HandledIdentitySchema.parse({ ...mail, person })).toEqual({ ...mail, person });
+});
+
 describe("source-bound handled identities", () => {
   test("keeps source sender words and unrelated content-grouping events distinct", () => {
     const session: HandledIdentity = {
@@ -29,14 +39,21 @@ describe("source-bound handled identities", () => {
       source: "agent",
       eventId: "session-event",
       sender: "sender-a",
-      words: "Please review the exact words.\nKeep this line.",
+      wordsDigest: digestOfWords("Please review the exact words.\nKeep this line."),
     };
     const cases: readonly [HandledIdentity, HandledIdentity, boolean][] = [
       [session, { ...session }, true],
       [session, { ...session, sessionId: "recipient-b" }, false],
       [session, { ...session, source: "dispatch" }, false],
       [session, { ...session, sender: "sender-b" }, false],
-      [session, { ...session, words: "Please review the exact words. Keep this line." }, false],
+      [
+        session,
+        {
+          ...session,
+          wordsDigest: digestOfWords("Please review the exact words. Keep this line."),
+        },
+        false,
+      ],
       [session, { ...session, sender: undefined }, false],
       [{ ...session, sender: undefined }, { ...session, sender: undefined }, false],
       [
@@ -46,7 +63,12 @@ describe("source-bound handled identities", () => {
       ],
       [
         { ...session, source: "custom", sessionMail: true },
-        { ...session, source: "custom", sessionMail: true, words: "other words" },
+        {
+          ...session,
+          source: "custom",
+          sessionMail: true,
+          wordsDigest: digestOfWords("other words"),
+        },
         false,
       ],
       [

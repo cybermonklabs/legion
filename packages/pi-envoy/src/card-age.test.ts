@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger";
+import { ServerClock } from "@legion/envoy-client/server-clock";
 import type { HostModel } from "@legion/pi-shared/pi-types";
 import { CardAges, MATERIAL_WAIT_MS } from "./card-age";
 import { REPLAY_DELIVERED_ENTRY } from "./missed-messages";
-import { ServerClock } from "./server-clock";
 
 const SESSION = "ses_reader";
 const SENT = Date.parse("2026-10-31T06:27:17Z");
