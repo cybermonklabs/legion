@@ -930,22 +930,11 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			release = true
 		}
 	}
-	for _, send := range event.sends {
-		if send.dest.role != "" && (send.state == reached || send.state == refused) {
-			writeRoleSend(event.event, send.dest.role)
-		}
-	}
-	if release {
+	switch {
+	case release:
 		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
 		return result
-	}
-	for _, send := range event.sends {
-		if send.dest.role != "" && (send.state == failed || send.state == skipped) {
-			writeRoleSend(event.event, send.dest.role)
-		}
-	}
-	switch {
 	case len(failures) > 0:
 		switch cause := errors.Join(failures...); {
 		case len(holds) == len(failures):

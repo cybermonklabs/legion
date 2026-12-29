@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"os"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -65,13 +66,13 @@ func (startup *startupState) buildAppContext() bool {
 		}
 		if err != nil {
 			slog.Error("dispatch: run the parent status repair", "error", err)
-			startup.exit(1)
+			os.Exit(1)
 		}
 		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
 		releaseEnv.Events = startup.broker
 		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: give every project an owner", "error", err)
-			startup.exit(1)
+			os.Exit(1)
 		}
 	}
 	startup.appCtx = appCtx

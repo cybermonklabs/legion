@@ -56,8 +56,7 @@ func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t 
 			wrote, writer := make(chan error, 1), make(chan uint64, 1)
 			go func() {
 				writer <- goroutinetest.ID()
-				_, err := s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
-				wrote <- err
+				wrote <- s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
 				steps <- writeStep{returned: true}
 			}()
 			testwait.Receive(t, "the hold to withhold the write's read", held.Withheld())

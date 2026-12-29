@@ -16,7 +16,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -1026,7 +1025,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if c.spec.DispatchGap != nil {
 			c.spec.DispatchGap()
 		}
-		if ackMessage(c.spec.Logger, message, metadata) {
+		if ackMessage(c.spec.Logger, message) {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 		return true
@@ -1041,7 +1040,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			c.returnDispatchMessage(message, metadata)
 			return
 		}
-		if ackMessage(c.spec.Logger, message, metadata) {
+		if ackMessage(c.spec.Logger, message) {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 	}
@@ -1056,7 +1055,6 @@ func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetst
 		logMessage(c.spec.Logger, slog.LevelWarn, "intake: could not return a Dispatch notification to JetStream", message, "error", err)
 		return
 	}
-	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }
 
 type taskStreamGaps struct {
@@ -1237,5 +1235,4 @@ func (r consumerRun) returnTaskSource(message jetstream.Msg, metadata *jetstream
 		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return the retained event to JetStream", message, "error", err)
 		return
 	}
-	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }

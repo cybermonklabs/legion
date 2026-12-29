@@ -83,7 +83,7 @@ func recordCheck(s *Store, owner, repo, number, sha, checkName, checkRunID, url,
 		return err
 	}
 	return recordFor(fmt.Sprintf("Record of check %s (run %s, %s) on %s to return", checkName, checkRunID, status, Key(owner, repo, number, sha)), func() error {
-		return errorOf(s.Record(context.Background(), contracts.CIObservation{
+		return s.Record(context.Background(), contracts.CIObservation{
 			Owner:      owner,
 			Repo:       repo,
 			Number:     number,
@@ -94,12 +94,8 @@ func recordCheck(s *Store, owner, repo, number, sha, checkName, checkRunID, url,
 			Status:     status,
 			Conclusion: conclusion,
 			ObservedAt: observedAt,
-		}))
+		})
 	})
-}
-
-func errorOf(_ Decision, err error) error {
-	return err
 }
 
 func assertCheckRuns(t *testing.T, runs []CheckRunRef, want map[string]uint64) {
@@ -133,7 +129,7 @@ func maxCheckRunID(runs []CheckRunRef) uint64 {
 
 func recordSuite(s *Store, owner, repo, number, sha, suiteID, status, conclusion, appID, observedAt string) error {
 	return recordFor(fmt.Sprintf("RecordSuite of suite %s (%s) on %s to return", suiteID, status, Key(owner, repo, number, sha)), func() error {
-		return errorOf(s.RecordSuite(context.Background(), contracts.CIObservation{
+		return s.RecordSuite(context.Background(), contracts.CIObservation{
 			Owner:      owner,
 			Repo:       repo,
 			Number:     number,
@@ -143,7 +139,7 @@ func recordSuite(s *Store, owner, repo, number, sha, suiteID, status, conclusion
 			Status:     status,
 			Conclusion: conclusion,
 			ObservedAt: observedAt,
-		}))
+		})
 	})
 }
 

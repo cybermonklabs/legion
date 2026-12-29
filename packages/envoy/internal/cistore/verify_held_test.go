@@ -636,7 +636,7 @@ func newBucketRig(t *testing.T) *bucketRig {
 	for i := range 40 {
 		other := recordRunsCheck("lint", uint64(i+1), "queued", "", "2026-11-22T00:05:00Z")
 		other.SHA = "1111111111111111111111111111111111111111"
-		if _, err := r.s.Record(context.Background(), other); err != nil {
+		if err := r.s.Record(context.Background(), other); err != nil {
 			t.Fatalf("record another head: %v", err)
 		}
 	}

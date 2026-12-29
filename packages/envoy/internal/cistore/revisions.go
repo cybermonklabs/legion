@@ -17,7 +17,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -146,7 +145,6 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 		return fmt.Errorf("cistore: open the CI bucket %s: %w", bus.CIStateBucket, err)
 	}
 	state, err := kv.ReadStreamState(ctx)
-	eventline.APIError("RecordRevisions.watch", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("cistore: read the CI record stream: %w", err)
 	}
@@ -157,7 +155,7 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 		return fmt.Errorf("cistore: watch the CI records' revisions: %w", err)
 	}
 	defer func() {
-		eventline.APIError("RecordRevisions.watch", "CONSUMER.DELETE", watcher.Stop())
+		_ = watcher.Stop()
 		go bus.DrainWatcher(watcher)
 	}()
 	defer r.detach()
@@ -224,7 +222,6 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 
 func sameStream(ctx context.Context, kv bus.KeyValue, began bus.StreamState) (bus.StreamState, error) {
 	current, err := kv.ReadStreamState(ctx)
-	eventline.APIError("sameStream", "STREAM.INFO", err)
 	if err != nil {
 		return bus.StreamState{}, fmt.Errorf("cistore: confirm the CI record stream: %w", err)
 	}

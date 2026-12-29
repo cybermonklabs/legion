@@ -12,7 +12,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 )
 
 const defaultKeepInterval = 30 * time.Second
@@ -244,7 +243,6 @@ func (c *Client) awaitKeeper() {
 
 func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
 	served, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (servedStream, error) { return readServedStream(js, Stream) })
-	eventline.APIError("keepStream", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err
 	}

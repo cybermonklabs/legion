@@ -257,9 +257,12 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	}
 
 	signalled := process.Terminate(t)
-	process.WaitExit(t, "SIGTERM")
-	t.Logf("exited %v after SIGTERM", time.Since(signalled))
+	testwait.Quiet(t, "Dispatch's exit with the send still at the listener", process.Exited, time.Second,
+		"no state shows whether shutdown gives up on this held send; synctest cannot reach the child process, and releasing the listener, the only later action, ends the send")
 	releaseOnce()
+	t.Logf("the listener answered the send %v after SIGTERM", time.Since(signalled))
+	process.WaitExit(t, "the listener's answer")
+	t.Logf("exited %v after SIGTERM", time.Since(signalled))
 	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
 	}
@@ -1492,7 +1495,6 @@ type dispatchOptions struct {
 	WebDist         string
 	OwnProcessGroup bool
 	Without         []string
-	HeldStderr      *os.File
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1580,9 +1582,6 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	for name, value := range environment {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
-	if options.HeldStderr != nil {
-		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
-	}
 	if held != nil {
 		held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	}
@@ -1615,13 +1614,6 @@ const exitCauseLines = 5
 
 const dispatchOutputHeading = "Dispatch's output:"
 
-func untilTheBinaryGivesUp() (context.Context, context.CancelFunc) {
-	if end, bounded := testwait.MainGiveUpAt(); bounded {
-		return context.WithDeadline(context.Background(), end)
-	}
-	return context.Background(), func() {}
-}
-
 func (p *dispatchProcess) healthyOrGiveUp() error {
 	listening := p.listeningLine()
 	exited := func() bool {
@@ -1632,8 +1624,12 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 			return false
 		}
 	}
-	ctx, cancel := untilTheBinaryGivesUp()
-	defer cancel()
+	ctx := context.Background()
+	if deadline, bounded := testwait.MainGiveUpAt(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
 	var failed error
 	listened := false
 	var nextLook time.Time
@@ -1800,9 +1796,7 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
-	ctx, cancel := untilTheBinaryGivesUp()
-	defer cancel()
-	return p.trySendWithin(ctx, method, path, body, header)
+	return p.trySendWithin(context.Background(), method, path, body, header)
 }
 
 func (p *dispatchProcess) trySendWithin(ctx context.Context, method, path, body string, header http.Header) (httpAnswer, error) {

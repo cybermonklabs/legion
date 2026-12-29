@@ -9,7 +9,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 )
 
 const (
@@ -34,13 +33,7 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 		return nil, err
 	}
 	bucket := kv.Bucket()
-	message, err := js.GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key, opts...)
-	family := "DIRECT.GET"
-	if kv.owner != nil && kv.owner.streamMessageReads {
-		family = "STREAM.MSG.GET"
-	}
-	eventline.APIError("KeyValue.newestMessage", family, err)
-	return message, err
+	return js.GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key, opts...)
 }
 
 type leaderEntry struct {
@@ -182,9 +175,7 @@ func (kv KeyValue) GetRevisionFromLeader(ctx context.Context, key string, revisi
 		return reads.RevisionFromLeader(ctx, key, revision)
 	}
 	message, err := kv.leaderMessage(ctx, key, revision, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		message, err := js.GetMsg(stream, revision, opt)
-		eventline.APIError("KeyValue.GetRevisionFromLeader", "STREAM.MSG.GET", err)
-		return message, err
+		return js.GetMsg(stream, revision, opt)
 	})
 	if err != nil {
 		return nil, err
@@ -211,9 +202,7 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 		return reads.NewestFromLeader(ctx, key)
 	}
 	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		message, err := js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+key, opt)
-		eventline.APIError("KeyValue.NewestFromLeader", "STREAM.MSG.GET", err)
-		return message, err
+		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+key, opt)
 	})
 	if err != nil {
 		return nil, err
@@ -230,9 +219,7 @@ func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uin
 		return reads.LastRevisionFromLeader(ctx, keys)
 	}
 	message, err := kv.leaderMessage(ctx, keys, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		message, err := js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+keys, opt)
-		eventline.APIError("KeyValue.LastRevisionFromLeader", "STREAM.MSG.GET", err)
-		return message, err
+		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+keys, opt)
 	})
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return 0, nil

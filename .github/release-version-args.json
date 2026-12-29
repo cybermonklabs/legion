@@ -181,7 +181,6 @@
       "packages/envoy/consumernames/pgstore/",
       "packages/envoy/dispatchbody/",
       "packages/envoy/dispatchwire/report/",
-      "packages/envoy/eventline/",
       "packages/envoy/fileerr/",
       "packages/envoy/githubrate/",
       "packages/envoy/githubrateevents/",

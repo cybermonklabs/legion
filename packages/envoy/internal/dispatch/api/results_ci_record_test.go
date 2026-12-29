@@ -200,7 +200,7 @@ func recordListenerCIRuns(t *testing.T, rig *listenerCIRig, repo string, number 
 		if suite := ciRunSuiteOf(run); suite != 0 {
 			observation.SuiteID = strconv.FormatInt(suite, 10)
 		}
-		if _, err := rig.store.Record(testnats.Context(t), observation); err != nil {
+		if err := rig.store.Record(testnats.Context(t), observation); err != nil {
 			t.Fatalf("record %s#%d's check run %d: %v", repo, number, ciRunIDOf(run), err)
 		}
 	}
@@ -209,7 +209,7 @@ func recordListenerCIRuns(t *testing.T, rig *listenerCIRig, repo string, number 
 func foldListenerCIWorkflowRun(t *testing.T, rig *listenerCIRig, repo string, number int, sha string, run ciWorkflowRun) {
 	t.Helper()
 	owner, name, _ := strings.Cut(repo, "/")
-	if _, err := rig.store.RecordSuiteEvent(testnats.Context(t), contracts.SuiteEventObservation{Owner: owner, Repo: name,
+	if err := rig.store.RecordSuiteEvent(testnats.Context(t), contracts.SuiteEventObservation{Owner: owner, Repo: name,
 		Number: strconv.Itoa(number), SHA: sha, SuiteID: strconv.FormatInt(run.suite, 10), Event: run.event, Path: run.path,
 		RunID: strconv.FormatInt(run.runID, 10), Attempt: run.attempt, RunStartedAt: run.startedAt}); err != nil {
 		t.Fatalf("fold suite %d's workflow run into %s#%d's record: %v", run.suite, repo, number, err)

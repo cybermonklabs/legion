@@ -178,7 +178,7 @@ type workflowRuntime struct {
 	ownsTransport                                           bool
 }
 
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, quota *gitHubQuotaListener, beginStop func()) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -202,14 +202,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		events = newRateEvents(counter, st.Pool(), cfg.GitHubApps, cfg.Project, rates.listedScopes, log)
 	}
 	ownsTransport := owned != nil
-	var w *workflowRuntime
 	defer func() {
 		if opened != nil {
 			return
-		}
-		beginStop()
-		if w != nil {
-			w.stampRecordedBoot()
 		}
 		if owned != nil {
 			owned.Close()
@@ -232,7 +227,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
 	}
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
-	w = &workflowRuntime{
+	w := &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, closeState: client.ReadCloseState, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
 		failed:     make(chan error, 1),
@@ -322,6 +317,11 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err
 	}
+	defer func() {
+		if opened == nil {
+			w.stampRecordedBoot()
+		}
+	}()
 	if err := w.configureTaskWorkflow(cfg, client); err != nil {
 		return nil, err
 	}

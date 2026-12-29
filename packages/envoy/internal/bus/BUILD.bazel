@@ -109,7 +109,6 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/consumernames",
-        "//packages/envoy/eventline",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",

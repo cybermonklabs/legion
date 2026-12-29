@@ -396,12 +396,11 @@ func operatorCleanup(t testing.TB, pool *pgxpool.Pool, stream jetstream.Stream, 
 	if err != nil {
 		t.Fatalf("the naming of %s in %s: %v", logical, rigFamily(), err)
 	}
-	deleted, _, err := consumernames.New(consumernames.Config{
+	return consumernames.New(consumernames.Config{
 		Store: storeOf(t, rigFamily(), pool), Server: operatorServer{stream},
 		Prefix: naming.Prefix, Fixed: naming.Fixed, Metadata: naming.Metadata, CheckKey: naming.CheckKey, Owner: "the operator's cleanup",
 		Floor:       func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream },
 		StreamID:    func(context.Context) (string, error) { return "", nil },
 		CreateBound: createBound,
 	}).Cleanup(context.Background(), logical)
-	return deleted, err
 }
