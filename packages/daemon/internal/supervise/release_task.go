@@ -86,6 +86,10 @@ func (m *Machine) UnprovenLaunch(ctx context.Context) string {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "UnprovenLaunch"
+	return m.unprovenLaunch(ctx)
+}
+
+func (m *Machine) unprovenLaunch(ctx context.Context) string {
 	c := m.claim
 	if !c.UnfinishedLaunch() {
 		return ""
