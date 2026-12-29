@@ -591,6 +591,77 @@ describe("safe_url", () => {
       leaked: false,
     });
   });
+
+  test("safe_url exits 0 and prints one whole line for each URL that it gets alone", () => {
+    const password = `${fixtureSecret("postgres")}+canary`;
+    const encoded = encodeURIComponent(password);
+    const accepted = [
+      [`postgres://u:${password}@h:1/d`, "postgres://u@h:1/d"],
+      ["postgres://u@h:1/d", "postgres://u@h:1/d"],
+      [
+        `postgres://u:${password}?@127.0.0.1:5433/legion_test`,
+        "postgres://u@127.0.0.1:5433/legion_test",
+      ],
+      [
+        `postgres://u@127.0.0.1:5433/d?sslmode=disable&password=${encoded}&application_name=x`,
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable&application_name=x",
+      ],
+      [
+        `postgres://u:${password}@127.0.0.1:5433/d?password=${encoded}&sslmode=disable`,
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable",
+      ],
+      [
+        `postgres://u@127.0.0.1:5433/d?%70assword=${encoded}&sslmode=disable`,
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable",
+      ],
+      [
+        `postgresql://u%40name:${encoded}@[::1]:5433/d%2Fname?sslmode=require&password=${encoded}&application_name=rig%20test&connect_timeout=5`,
+        "postgresql://u%40name@[::1]:5433/d%2Fname?sslmode=require&application_name=rig%20test&connect_timeout=5",
+      ],
+      [
+        `postgres://127.0.0.1:5433/d?password=${encoded}/a&application_name=x@other.example`,
+        "postgres://127.0.0.1:5433/d?application_name=x@other.example",
+      ],
+      [`postgres://u?name:${encoded}@127.0.0.1:5433/d`, "postgres://u?name@127.0.0.1:5433/d"],
+    ].map(([url, printed]) => ({ url, printed, fault: "" }));
+    const refused = [
+      [`postgres://u:${encoded}@localhost:5432@10.1.2.3/db`, "a host holds a raw @"],
+      [
+        `postgresql://u@127.0.0.1:5433/d?sslpassword=${encoded}`,
+        "sslpassword cannot be passed separately from the URL",
+      ],
+      [
+        `postgresql://u@127.0.0.1:5433/d?%73slpassword=${encoded}`,
+        "sslpassword cannot be passed separately from the URL",
+      ],
+      [
+        `postgres://127.0.0.1?user=u&password=${encoded}@evil.example/d`,
+        "a raw ? before @ makes the user information ambiguous; encode it as %3F",
+      ],
+      [
+        `postgres://127.0.0.1?password=${encoded}/a&application_name=x@other.example`,
+        "removing its password changes its authority",
+      ],
+      [
+        `postgres://127.0.0.1? password =${encoded}/a&application_name=x@other.example`,
+        "removing its password changes its authority",
+      ],
+      [
+        `postgres://u:${encoded}@127.0.0.1/d?service=fixture`,
+        "a URL password and a service cannot be used together",
+      ],
+      [
+        `postgres://127.0.0.1/d?%73ervice=&password=${encoded}`,
+        "a URL password and a service cannot be used together",
+      ],
+    ].map(([url, fault]) => ({ url, printed: "<a Postgres URL pg-url.sh refuses>", fault }));
+    for (const { url, printed, fault } of [...accepted, ...refused])
+      expect(bash(`. ${JSON.stringify(pgUrl)}\n${fn("safe_url")}\nsafe_url "$1"`, [url])).toEqual({
+        code: 0,
+        stdout: `${printed}\n`,
+        stderr: fault && `-: refused a Postgres URL: ${fault} (the URL is not printed)\n`,
+      });
+  });
 });
 
 describe("pg_url_run", () => {
@@ -619,9 +690,10 @@ describe("pg_url_run", () => {
     expect(refusedByAll).toHaveLength(refused.length - 1);
     const left = split(refusedByAll.map(({ url }) => url));
     expect(left.stdout).toBe("<refused>\n".repeat(refusedByAll.length));
-    const faults = left.stderr.trimEnd().split("\n");
-    expect(faults.map((line) => line.replace(/^.*?: refused a Postgres URL: /, ""))).toEqual(
-      refusedByAll.map(({ fault }) => `${fault} (the URL is not printed)`)
+    expect(left.stderr.trimEnd().split("\n")).toEqual(
+      refusedByAll.map(
+        ({ fault }) => `-: refused a Postgres URL: ${fault} (the URL is not printed)`
+      )
     );
   });
 
