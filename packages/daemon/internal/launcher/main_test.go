@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -71,7 +72,16 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
-	os.Exit(testwait.Run(m))
+	code := testwait.Run(m)
+	// LC3 (INFRA-9347 scratch, not for merge): the shard's CPU, its own and its waited children's.
+	var self, kids syscall.Rusage
+	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &self)
+	_ = syscall.Getrusage(syscall.RUSAGE_CHILDREN, &kids)
+	sec := func(r syscall.Rusage) float64 {
+		return float64(r.Utime.Sec+r.Stime.Sec) + float64(r.Utime.Usec+r.Stime.Usec)/1e6
+	}
+	fmt.Printf("LC3SHARDCPU self %.3fs children %.3fs total %.3fs\n", sec(self), sec(kids), sec(self)+sec(kids))
+	os.Exit(code)
 }
 
 func listsOnly() bool {
