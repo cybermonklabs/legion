@@ -112,31 +112,24 @@
   The issue owner is the last part of `$GH_CONFIG_DIR`.
   Use the owner that these steps give both to write a hold and to read one.
   Until the wait ends, send no GitHub call with that owner's token.
-  Only the agent whose call GitHub refused may make one `gh api rate_limit` read in the wait.
-  Other agents in the pod make no `gh api rate_limit` read for that wait.
   The wait lasts at least 60 s from the answer.
   If the answer has a `Retry-After` header, the wait also lasts until that time.
-  If a budget shows 0 remaining, in the answer or in `gh api rate_limit`, the wait also lasts until its reset.
-  `gh api --include` prints the status and headers of an answer.
-  `gh api rate_limit` prints each budget's remaining calls and reset.
-  It shows only the budgets of the issue owner's installation.
-  Run it exactly as `gh api rate_limit`, with no other option.
-  It spends no hourly budget, but GitHub can count it toward a secondary limit.
+  If the answer shows `x-ratelimit-remaining: 0` and gives `x-ratelimit-reset`, wait until that reset too.
+  Use `gh api --include` to see the status and headers of the API calls you make.
+  The rate-limit headers describe the installation's shared budget.
+  To measure your own use, count the calls you make, including each page and resend.
   An answer that starts a wait, and whose own error message has the words `API rate limit` and `exceeded`, is a primary refusal.
-  After a primary refusal, read `gh api rate_limit` at once, also when no resend follows.
-  Skip that read after a call sent with another owner's token.
-  Make at most one `gh api rate_limit` read for a refused call, also if that read starts a wait.
-  If neither the answer nor that read shows a budget at 0 with its reset, the wait after a primary refusal lasts at least 60 min.
-  This holds also when the read fails, shows budget left, or is skipped.
-  A later `Retry-After` time or reset in the answer itself still sets a later end.
+  If a primary refusal gives no reset for an exhausted budget, wait at least 60 min.
+  Use the latest of the wait times that apply.
   The wait holds for every agent in your pod.
-  When you know the wait's end, after that `gh api rate_limit` read if you make one, write the end time once.
+  When you know the wait's end, write the end time once.
   Write it, in Unix seconds, to a new file in `${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/<owner>/`, with `<owner>` in lower case.
   Run `mkdir -p ${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/<owner>` first.
   Make the file with `mktemp` in `${TMPDIR:-/tmp}/gh-$(id -u)/`, write the time to it, then move it into `wait-until.d/<owner>/` under the same name.
   The wait for an owner lasts until the largest time in the files of `wait-until.d/<owner>/`, not the time in the newest file.
   An empty or missing `wait-until.d/<owner>/` means no wait for that owner.
-  Before each GitHub call other than the one `gh api rate_limit` read, read the largest time in `wait-until.d/<owner>/` for the owner whose token sends the call, in lower case.
+  Before each GitHub call, read the largest time in `wait-until.d/<owner>/` for the owner whose token sends the call.
+  Use the owner's name in lower case.
   While that time has not passed, wait until it, then read that directory again.
   If a file in `wait-until.d/<owner>/` holds anything other than a whole number of Unix seconds, such as a time in milliseconds (13 digits) or text, report its path and text one time, when you first find it: a subagent to its caller, and a role in the task's Dispatch thread.
   The report does not end or shorten the wait.
