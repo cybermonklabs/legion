@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
+import { DISPATCH_QUESTION_SUBJECT } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
   readLedgerLocation,
@@ -259,7 +260,7 @@ test.each(["current", "retired", "historical"] as const)(
         join(packetDir, "facts.json"),
         JSON.stringify({
           item: principles === "historical" ? { ...work, evidence_at: at } : work,
-          facts: { evidence: [] },
+          facts: { subject: DISPATCH_QUESTION_SUBJECT, evidence: [] },
           withheld: [],
         })
       );
@@ -279,7 +280,10 @@ test.each(["current", "retired", "historical"] as const)(
 import { createInterface } from "node:readline";
 for await (const line of createInterface({ input: process.stdin })) {
   const { id } = JSON.parse(line);
-  console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: ${JSON.stringify(revised)} }] } }));
+  const text = process.argv.includes("--no-tools")
+    ? '{"supported":true,"novel":true,"explains_revision":true}'
+    : ${JSON.stringify(revised)};
+  console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }));
   console.log(JSON.stringify({ type: "prompt_result", id, status: "completed" }));
 }`,
         { mode: 0o700 }
@@ -299,11 +303,22 @@ for await (const line of createInterface({ input: process.stdin })) {
         );
       const { changed_at } = loadConfig(rig.path);
       const configuredAt = Date.parse(changed_at);
+      await rig.target.append(
+        newEntry({
+          type: "round",
+          kind: "questions",
+          measurement: "historical",
+          session,
+          actor: session,
+          state: "met",
+          at: new Date(configuredAt - 3000).toISOString(),
+        })
+      );
       const round = await rig.target.append(
         newEntry({
           type: "round",
           kind: "questions",
-          project: work.project,
+          measurement: "shadow",
           session,
           actor: session,
           state: "met",
@@ -316,7 +331,6 @@ for await (const line of createInterface({ input: process.stdin })) {
         newEntry({
           type: "shadow_report",
           kind: "questions",
-          project: work.project,
           session,
           actor: session,
           round_id: round.id,
@@ -374,6 +388,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         },
       ]);
       expect(await Bun.file(join(directory, "omp.jsonl")).exists()).toBe(principles !== "retired");
+      expect(await Bun.file(join(directory, "fact-verification", "omp.jsonl")).exists()).toBe(
+        principles !== "retired"
+      );
     } finally {
       rmSync(rig.dir, { recursive: true, force: true });
     }

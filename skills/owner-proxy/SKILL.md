@@ -28,7 +28,7 @@ For a parent wake or an owner start, stop or status message, use `skill://owner-
 
 4. **Record the first verdict.** Apply the mandatory hold categories and any matching `always_ask` prose after the evidence read. A new authorization in a mandatory hold category goes to the owner even if a prior answer covers it. Apply the deployment rule in `skill://owner-proxy/references/acts.md` after checking holds. For the other kinds, use the facts and principles you have read to decide. Record `verdict_before` with the judged revision, evidence links and its SHA-256 hash. Confirm its read-back before opening the asker's argument or recommended option.
 
-5. **Record the final verdict.** Open the argument packet after confirming the first entry and hash. Change the verdict only if a fact absent from your first reading changes the result. Name and link that fact. Carry forward the first verdict, its hash and time, and the evidence for each verdict. Use one of these forms.
+5. **Record the final verdict.** Open the argument packet after confirming the first entry and hash. For a change, propose a fact and quote the exact passage that establishes it. The fact must be absent from the first reading and account for the change. Carry forward the first verdict, its hash and time, and the evidence for each verdict. Use one of these forms.
 
    | Verdict | Record |
    | --- | --- |

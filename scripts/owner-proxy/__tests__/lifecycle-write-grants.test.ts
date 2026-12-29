@@ -63,11 +63,22 @@ for (const [loss, kind, project] of [
       const writeSelf = (grants: object[], pending_requests: object[] = []) =>
         writeFileSync(self, JSON.stringify({ grants, pending_requests }));
       const ledger = openLedger(ledgerPath);
+      await ledger.append(
+        newEntry({
+          type: "round",
+          measurement: "historical",
+          kind,
+          actor: session,
+          session,
+          at: at(-4000),
+          state: "met",
+        })
+      );
       const round = await ledger.append(
         newEntry({
           type: "round",
           kind,
-          project,
+          measurement: "shadow",
           actor: session,
           session,
           at: at(-3000),
@@ -79,7 +90,6 @@ for (const [loss, kind, project] of [
         newEntry({
           type: "shadow_report",
           kind,
-          project,
           actor: session,
           session,
           at: at(-2000),
