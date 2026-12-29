@@ -19,7 +19,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -115,7 +117,7 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 	}
 }
 
-func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store, publisher *bus.Client) {
+func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store, publisher *envoybustest.Client) {
 	t.Helper()
 	f := g.broker
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -353,7 +355,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
 	consumer := func() (bound bool, acknowledged uint64) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return false, 0
 		}
@@ -387,7 +389,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	return process, github, database
 }
 
-func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client, number int, issue, ref, head string) uint64 {
+func publishWindowOffPullRequest(t *testing.T, publisher *envoybustest.Client, number int, issue, ref, head string) uint64 {
 	t.Helper()
 	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	suffix := ""
@@ -701,7 +703,7 @@ func (f *windowOffBrokerFixture) rollup(sha string, run int) string {
 		sha, fmt.Sprintf("check-%d", run), run, f.at, f.at, fmt.Sprintf("status-%d", run), f.at)
 }
 
-func (g *windowOffGitHub) publishBrokerReview(ctx context.Context, publisher *bus.Client) {
+func (g *windowOffGitHub) publishBrokerReview(ctx context.Context, publisher *envoybustest.Client) {
 	g.t.Helper()
 	f := g.broker
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
