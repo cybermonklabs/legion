@@ -431,7 +431,7 @@ func (tour *routeTour) goingRun(t *testing.T) string {
 func commandTourRun(ended bool) func(*testing.T) (*routeTour, tourRequest) {
 	return func(t *testing.T) (*routeTour, tourRequest) {
 		t.Helper()
-		w := newCommandWitness(t)
+		w := newHookedCommandWitness(t)
 		issue := createTestIssue(t, w.alice, commandWitnessProject, "Original tour title")
 		path, client := w.propose(t, "Rename the issue on the tour", e4Rename(t, issue, "Approved tour title"))
 		plan := w.readPlan(t, path)

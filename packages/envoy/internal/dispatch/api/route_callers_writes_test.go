@@ -19,18 +19,29 @@ type callerWrite func(t *testing.T, tour *routeTour) callerSend
 
 func callerWrites() map[string]callerRequest {
 	requests := map[string]callerRequest{}
-	add := func(mount string, write callerWrite) {
-		method, _, _ := strings.Cut(mount, " ")
-		if _, twice := requests[mount]; twice {
-			panic("callerWrites names " + mount + " twice")
-		}
+	for mount, write := range callerWriteSends() {
 		requests[mount] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			return w.writesBuild(m, func(t *testing.T) callerSend {
 				t.Helper()
-				send := write(t, w.tour)
-				send.method = method
-				return send
+				return write(t, w.tour)
 			})
+		}
+	}
+	return requests
+}
+
+func callerWriteSends() map[string]callerWrite {
+	writes := map[string]callerWrite{}
+	add := func(mount string, write callerWrite) {
+		method, _, _ := strings.Cut(mount, " ")
+		if _, twice := writes[mount]; twice {
+			panic("callerWriteSends names " + mount + " twice")
+		}
+		writes[mount] = func(t *testing.T, tour *routeTour) callerSend {
+			t.Helper()
+			send := write(t, tour)
+			send.method = method
+			return send
 		}
 	}
 	hook := func(mount string, write func(t *testing.T, tour *routeTour, pattern string) callerSend) {
@@ -504,7 +515,7 @@ func callerWrites() map[string]callerRequest {
 		return callerSend{target: "/api/v2/session-moves/consume", body: map[string]any{"session_id": tourSession,
 			"sandbox_uid": callerSessionMoveSandbox, "person": "alice"}}
 	})
-	return requests
+	return writes
 }
 
 const callerSessionMoveSandbox = "0b5c3a8e-1f2d-4c6b-9a7e-3d2f1e0c9b8a"
