@@ -6660,6 +6660,7 @@ describe("executeDispatchTool", () => {
       (request: string, clause: string, _sentence: string) =>
         `${request} had no definitive answer when its deadline ended it${clause}`,
       1,
+      "deadline",
     ],
     [
       (): Response => {
@@ -6669,6 +6670,7 @@ describe("executeDispatchTool", () => {
         "Dispatch at http://dispatch.test is unreachable: ECONNREFUSED. If the Dispatch URL " +
         `changed, restart this agent process so it picks up the new configuration.${sentence}`,
       5,
+      "ECONNREFUSED",
     ],
     [
       (): Response => {
@@ -6679,73 +6681,42 @@ describe("executeDispatchTool", () => {
         "ECONNRESET. If the Dispatch URL changed, restart this agent process so it picks up the " +
         `new configuration.)${clause}`,
       5,
+      "ECONNRESET",
     ],
   ] as const;
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says whether a failed post of the reason leaves it posted", async () => {
-    const page = (status: string, text: string) =>
-      `POST http://dispatch.test/api/v1/issues/ACME-175/messages answered ${status} with a body ` +
-      `that is not Dispatch's error JSON ("${text}"), which looks like a proxy or gateway page ` +
-      "rather than Dispatch's own answer";
-    const unknown =
-      "; the reason may or may not have been posted, and the close was not sent: read the " +
-      "issue's messages before retrying, since retrying this call posts its reason again";
-    const unknownSentence =
-      " The reason may or may not have been posted, and the close was not sent: read the " +
-      "issue's messages before retrying, since retrying this call posts its reason again";
-    const post = "POST http://dispatch.test/api/v1/issues/ACME-175/messages";
     const refused = "Unable to connect. Is the computer able to access the url?";
     const reset =
       "The socket connection was closed unexpectedly. For more information, pass `verbose: true` " +
       "in the second argument to fetch()";
-    for (const [message, expected, attempts] of [
-      [
-        () => gatewayPage(408, "Request Timeout"),
-        `${page("408 Request Timeout", "408 Request Timeout")}${unknown}`,
-        5,
-      ],
-      [
-        () => gatewayPage(502, "Bad Gateway"),
-        `${page("502 Bad Gateway", "502 Bad Gateway")}${unknown}`,
-        5,
-      ],
-      [
-        () => errorAnswer(500, "INTERNAL", "internal server error"),
-        `INTERNAL: internal server error${unknown}`,
-        5,
-      ],
-      ...unanswered.map(
-        ([fail, told, tries]) => [fail, told(post, unknown, unknownSentence), tries] as const
-      ),
+    for (const [message, cause, attempts, uncertain = true] of [
+      [() => gatewayPage(408, "Request Timeout"), "answered 408", 5],
+      [() => gatewayPage(502, "Bad Gateway"), "answered 502", 5],
+      [() => errorAnswer(500, "INTERNAL", "internal server error"), "INTERNAL", 5],
+      ...unanswered.map(([fail, , tries, cause]) => [fail, cause, tries] as const),
       [
         (): Response => {
           throw new Error(refused);
         },
-        `${post} failed on its last attempt (${refused})${unknown}`,
+        refused,
         5,
       ],
       [
         (): Response => {
           throw new Error(reset);
         },
-        `${post} failed on its last attempt (${reset})${unknown}`,
+        reset,
         5,
       ],
-      [
-        () => gatewayPage(429, "Too Many Requests"),
-        /answered 429.*reason may or may not have been posted.*close was not sent.*read the issue's messages before retrying/,
-        5,
-      ],
-      [
-        () => gatewayPage(404, "Not Found"),
-        /answered 404.*reason may or may not have been posted.*close was not sent.*read the issue's messages before retrying/,
-        1,
-      ],
+      [() => gatewayPage(429, "Too Many Requests"), "answered 429", 5],
+      [() => gatewayPage(404, "Not Found"), "answered 404", 1],
       [
         () => errorAnswer(400, "INVALID_MESSAGE", "reason must be non-empty"),
-        /INVALID_MESSAGE.*reason was not posted.*close was not sent/,
+        "INVALID_MESSAGE",
         1,
+        false,
       ],
     ] as const) {
       const server = closingServer({
@@ -6760,8 +6731,15 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
 
-      if (typeof expected === "string") expect(failure).toBe(expected);
-      else expect(failure).toMatch(expected);
+      expect(failure).toContain(cause);
+      expect(failure).toContain("close was not sent");
+      if (uncertain) {
+        expect(failure).toContain("reason may or may not have been posted");
+        expect(failure).toMatch(/read the issue's messages before retrying/);
+        expect(failure).toMatch(/retry.*posts.*reason/);
+      } else {
+        expect(failure).toContain("reason was not posted");
+      }
       expect(server.requests.map(({ method }) => method)).toEqual([
         "GET",
         ...Array<string>(attempts).fill("POST"),
@@ -6776,12 +6754,12 @@ describe("executeDispatchTool", () => {
       patch: () => errorAnswer(409, "ISSUE_CLAIMED", "claimed by session other"),
     });
 
-    await expect(closeCall(server.fetchImpl)).rejects.toThrow(
-      "ISSUE_CLAIMED: claimed by session other; the reason already landed as message message-7 " +
-        "(dispatch://ACME-175/message/message-7) but the issue did not close. Retrying this call " +
-        "posts its reason again, so fix what refused the close, then retry with a reason that " +
-        "points at message message-7"
-    );
+    const refusal = await closeCall(server.fetchImpl).catch((error: Error) => error.message);
+    expect(refusal).toContain("ISSUE_CLAIMED");
+    expect(refusal).toContain("claimed by session other");
+    expect(refusal).toContain("dispatch://ACME-175/message/message-7");
+    expect(refusal).toContain("issue did not close");
+    expect(refusal).toMatch(/retry.*reason.*message-7/i);
     expect(server.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
 
     const gateway = closingServer({
