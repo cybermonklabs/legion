@@ -58,12 +58,12 @@ type deliveryModelMessage struct {
 }
 
 type deliveryModelState struct {
-	At                        int
-	Events                    map[int]deliveryModelEvent
+	At                         int
+	Events                     map[int]deliveryModelEvent
 	Owed, ReadCopies, Flight   []orderModelCopy
 	StandIns, Settled, Refused []orderModelCopy
-	Stream                    []deliveryModelMessage
-	Kept, FailedHandover      []int
+	Stream                     []deliveryModelMessage
+	Kept, FailedHandover       []int
 }
 
 func readDeliveryModel(state modelreplay.State) (deliveryModelState, error) {

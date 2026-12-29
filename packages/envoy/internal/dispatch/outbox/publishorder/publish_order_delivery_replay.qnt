@@ -1,3 +1,14 @@
+module publish_order_delivery_ci {
+  import publish_order_delivery as M from "./publish_order_delivery"
+  action init = M::init
+  action step = M::step
+  val onlyCommitted = M::onlyCommitted
+  val once = M::once
+  val directOrder = M::directOrder
+  val sessionInOrder = M::sessionInOrder
+  val inOrder = M::inOrder
+}
+
 module publish_order_delivery_owners_replay {
   import publish_order_delivery as M from "./publish_order_delivery"
   var at: int

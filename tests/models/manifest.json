@@ -2983,6 +2983,11 @@
           "kind": "hold"
         },
         {
+          "name": "inOrder",
+          "kind": "violate",
+          "stage": "simulate"
+        },
+        {
           "name": "deliveryPathsAgree",
           "kind": "hold",
           "go_test": "delivery-replay"
@@ -3038,13 +3043,19 @@
           "simulate": {
             "seed": "0x717c",
             "samples": 300,
-            "steps": 40
+            "steps": 40,
+            "main": "publish_order_delivery_replay.qnt",
+            "module": "publish_order_delivery_ci",
+            "trace_module": "publish_order_delivery_kept_replay"
           }
         },
         "deep": {
           "simulate": {
             "samples": 20000,
-            "steps": 60
+            "steps": 60,
+            "main": "publish_order_delivery_replay.qnt",
+            "module": "publish_order_delivery_ci",
+            "trace_module": "publish_order_delivery_kept_replay"
           }
         }
       },

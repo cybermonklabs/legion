@@ -3,9 +3,9 @@ load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
-load("//bazel/sh:defs.bzl", "deadline_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":agentsession_targets.bzl", "AGENTSESSION_PART_IDS", "agentsession_targets")
+load(":publish_order_selection.bzl", "publish_order_selection")
 
 ci_tools_excerpt(
     name = "quint_pin_row",
@@ -359,34 +359,4 @@ filegroup(
 )
 
 # keep
-genquery(
-    name = "publish_order_ci_selected",
-    testonly = True,
-    expression = 'filter("^//packages/envoy/(cmd/listener:listener_publish_order_delivery_model_test|internal/dispatch/outbox:(formal_model_publish_order[^:]*|outbox_publish_order[^:]*))$", tests(rdeps(deps(set(//packages/envoy/internal/dispatch/outbox:publish_order_ci_checks //packages/envoy/cmd/listener:listener_publish_order_delivery_model_test)), //packages/envoy/internal/dispatch/outbox:publish_order_model)))',
-    scope = [
-        "//packages/envoy/cmd/listener:listener_publish_order_delivery_model_test",
-        "//packages/envoy/internal/dispatch/outbox:publish_order_ci_checks",
-    ],
-)
-
-# keep
-deadline_test(
-    name = "publish_order_ci_selection_test",
-    size = "small",
-    args = [
-        "--",
-        "python3",
-        "tests/models/check-publish-order-selection.py",
-        "tests/models/publish-order-ci-targets.txt",
-        "$${TEST_SRCDIR}/_main/$(rootpath :publish_order_ci_selected)",
-    ],
-    data = [
-        "check-publish-order-selection.py",
-        "publish-order-ci-targets.txt",
-        ":publish_order_ci_selected",
-        "//:bazel_pins",
-    ],
-    deadline = 10,
-    tags = ["block-network"],
-    src = "//bazel/sh:checkout.sh",
-)
+publish_order_selection()
