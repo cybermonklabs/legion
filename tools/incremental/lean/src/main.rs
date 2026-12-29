@@ -199,6 +199,7 @@ fn run(options: Options) -> Result<u8> {
 
 fn main() -> ExitCode {
     let began = Instant::now();
+    profile::begin();
     // Nobody else has a file open in this process.
     apart::set(Opens::Here);
     let done = options(std::env::args().skip(1)).and_then(run);
