@@ -1287,7 +1287,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				select 1 from duty_holds where name = $1 and holder = $2 and token_write = $21 and expires_at > now()
 			) as mine
 		), outcome as (
-			select o.*, o.state = 'published' and (h.mine or not o.batched) as marked
+			select o.*, o.state in ('published', 'backed_off') and (h.mine or not o.batched) as marked
 			from unnest($3::bigint[], $4::text[], $5::int[], $6::float8[], $7::timestamptz[], $8::text[], $11::bool[], $14::int[], $19::bool[])
 				as o(id, state, attempts, delay, until, failure, owed_known, owed_seq, batched)
 			cross join event_record_hold h
