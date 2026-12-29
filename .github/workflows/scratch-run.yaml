@@ -1,0 +1,38 @@
+name: Scratch run
+run-name: 'INFRA-8612 #part D · order-codex · ad1e3b9af1a1'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-gh-order-codex'
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'ad1e3b9af1a1d81ed6c969fb54cfd0611d5de45f'
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Run the commands
+        run: |
+          set +eo pipefail
+          bun install --frozen-lockfile --ignore-scripts >/tmp/install.log 2>&1 || exit 2
+          (cd packages/envoy-client && bun run build) >/tmp/build.log 2>&1 || exit 2
+          cd packages/claude-envoy; bun test --timeout=120000 --preload @legion/test-fixtures/row-deadline tests/zz-order.test.ts >/tmp/run.log 2>&1; s=$?
+          grep -E "^ZZ|^ *[0-9]+ (pass|fail)|^\(fail" /tmp/run.log | cut -c1-900; grep -B14 "^(fail)" /tmp/run.log | cut -c1-200 | head -n 90; exit $s
