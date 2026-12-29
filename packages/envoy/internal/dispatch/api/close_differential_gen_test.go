@@ -76,6 +76,8 @@ type diffEvent struct {
 type diffRecord struct {
 	repo, sha, name, conclusion string
 	number                      int
+	suite                       int64
+	event                       string
 }
 
 type diffRun struct {
@@ -87,7 +89,14 @@ type diffFlip struct {
 	number      int
 	head, merge string
 	moved       bool
+	returns     bool
 	afterPreRun bool
+}
+
+type diffTurn struct {
+	repo, branch, sha string
+	on                bool
+	afterPreRun       bool
 }
 
 type diffGraph struct {
@@ -108,6 +117,7 @@ type diffGraph struct {
 	records      []diffRecord
 	listings     map[string][]diffRun
 	flip         *diffFlip
+	turn         *diffTurn
 	late         *diffPull
 	commits      int
 }
@@ -128,6 +138,7 @@ func diffPick[T any](r *rand.Rand, values []T) T {
 
 func newDiffGraph(seed uint64, index, copy int) diffGraph {
 	r := rand.New(rand.NewPCG(seed, uint64(index)))
+	overlaps := rand.New(rand.NewPCG(seed, uint64(index)|1<<41))
 	g := &diffGraph{
 		seed: seed, index: index, copy: copy,
 		repo:   fmt.Sprintf("dfg%d-%04d/widgets", copy, index),
@@ -248,9 +259,16 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 	case flipping:
 		pull := diffPull{repo: g.repo, number: number, head: g.sha(), headRef: "legion/open-0", baseRef: g.trunk, state: "open", credit: diffSelf}
 		number++
+		g.flip = &diffFlip{number: pull.number, head: pull.head, merge: g.sha(), moved: r.IntN(2) == 0, afterPreRun: r.IntN(3) == 0}
+		if g.staged && overlaps.IntN(3) != 0 {
+			pull.head = own[overlaps.IntN(len(own))].head
+			g.flip.head = pull.head
+			if overlaps.IntN(2) == 0 {
+				pull.credit, g.flip.returns = diffOther, true
+			}
+		}
 		g.pulls = append(g.pulls, pull)
 		open = append(open, pull.head)
-		g.flip = &diffFlip{number: pull.number, head: pull.head, merge: g.sha(), moved: r.IntN(2) == 0, afterPreRun: r.IntN(3) == 0}
 	case r.IntN(4) == 0:
 		for o := range 1 + r.IntN(2) {
 			pull := diffPull{repo: g.repo, number: number, head: g.sha(), headRef: fmt.Sprintf("legion/open-%d", o), baseRef: g.trunk,
@@ -328,6 +346,38 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 			}
 		}
 	}
+	shareAcross := func(check string) {
+		shared := g.sha()
+		sides := []string{g.repo, g.linked}
+		if overlaps.IntN(2) == 0 {
+			sides[0], sides[1] = sides[1], sides[0]
+		}
+		failing := sides[overlaps.IntN(2)]
+		for _, repo := range sides {
+			verdict := "pass"
+			if repo == failing {
+				verdict = "fail"
+			}
+			g.results = append(g.results, diffResult{check: check, verdict: verdict, commit: shared, repo: repo})
+		}
+		ownOn, linkedOn := overlaps.IntN(4) != 0, overlaps.IntN(2) == 0
+		g.branches = append(g.branches, diffBranch{g.repo, g.trunk, shared, ownOn}, diffBranch{g.linked, linkedTrunk, shared, linkedOn})
+		for _, merge := range heldMerges {
+			if overlaps.IntN(4) != 0 {
+				g.holds = append(g.holds, diffHold{g.repo, shared, merge, true})
+			}
+		}
+		if overlaps.IntN(2) == 0 {
+			g.holds = append(g.holds, diffHold{g.linked, shared, linkedMerge, true})
+		}
+		g.turn = &diffTurn{repo: g.linked, branch: linkedTrunk, sha: shared, on: !linkedOn, afterPreRun: overlaps.IntN(2) == 0}
+		if overlaps.IntN(3) == 0 {
+			g.turn.repo, g.turn.branch, g.turn.on = g.repo, g.trunk, !ownOn
+		}
+		if g.flip != nil {
+			g.turn.afterPreRun = g.flip.afterPreRun
+		}
+	}
 	run := int64((copy*10000+index)*100 + 1)
 	list := func(head, job, conclusion string) {
 		if g.staged {
@@ -369,8 +419,22 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 			if r.IntN(2) == 0 {
 				flipped, kept = kept, flipped
 			}
-			list(g.flip.head, check.job, flipped)
+			if !slices.Contains(ownHeads, g.flip.head) {
+				list(g.flip.head, check.job, flipped)
+			}
 			for _, head := range ownHeads {
+				if head == g.flip.head {
+					for _, pull := range g.pulls {
+						if pull.repo != g.repo || pull.head != head {
+							continue
+						}
+						record := diffRecord{repo: g.repo, sha: head, name: check.job, conclusion: kept, number: pull.number, suite: run}
+						if pull.number == g.flip.number {
+							record.event = "workflow_dispatch"
+						}
+						g.records = append(g.records, record)
+					}
+				}
 				list(head, check.job, kept)
 			}
 		case check.ci:
@@ -434,6 +498,9 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 				}
 				g.results = append(g.results, result)
 			}
+			if linkedMerge != "" && g.turn == nil && overlaps.IntN(2) == 0 {
+				shareAcross(check.id)
+			}
 		}
 	}
 	if len(g.results) > 0 && r.IntN(3) == 0 {
@@ -472,8 +539,12 @@ func (g diffGraph) String() string {
 		fmt.Fprintf(&text, "  stored at the live read's second landing query of %s: %s\n", g.late.headRef, *g.late)
 	}
 	if g.flip != nil {
-		fmt.Fprintf(&text, "  between the views (after the pre-run %t): #%d at %s moved to another issue %t, else merged at %s\n",
-			g.flip.afterPreRun, g.flip.number, g.flip.head, g.flip.moved, g.flip.merge)
+		fmt.Fprintf(&text, "  between the views (after the pre-run %t): #%d at %s credited back to the issue %t, else moved to another issue %t, else merged at %s\n",
+			g.flip.afterPreRun, g.flip.number, g.flip.head, g.flip.returns, g.flip.moved, g.flip.merge)
+	}
+	if g.turn != nil {
+		fmt.Fprintf(&text, "  between the views (after the pre-run %t): branch_commits %s %s %s turns on_branch=%t\n",
+			g.turn.afterPreRun, g.turn.repo, g.turn.branch, g.turn.sha, g.turn.on)
 	}
 	for _, hold := range g.holds {
 		fmt.Fprintf(&text, "  commit_holds %s %s holds %q: %t\n", hold.repo, hold.commit, hold.merge, hold.holds)
@@ -493,7 +564,8 @@ func (g diffGraph) String() string {
 		}
 	}
 	for _, record := range g.records {
-		fmt.Fprintf(&text, "  listener record %s#%d@%s %s %s\n", record.repo, record.number, record.sha, record.name, record.conclusion)
+		fmt.Fprintf(&text, "  listener record %s#%d@%s %s %s suite %d event %q\n", record.repo, record.number, record.sha, record.name, record.conclusion,
+			record.suite, record.event)
 	}
 	return text.String()
 }
@@ -534,11 +606,33 @@ func (d *diffRecords) Head(_ context.Context, owner, repo, number, sha string) (
 func (d *diffRecords) put(record diffRecord) {
 	owner, repo, _ := strings.Cut(record.repo, "/")
 	number := strconv.Itoa(record.number)
+	key := record.repo + "#" + number + "@" + record.sha
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.states[record.repo+"#"+number+"@"+record.sha] = cistore.State{Owner: owner, Repo: repo, Number: number, SHA: record.sha,
-		Checks: map[string]cistore.Check{record.name: {Name: record.name, Status: "completed", Conclusion: record.conclusion,
-			ObservedAt: diffMergedAt.Format(time.RFC3339), AppID: "15368"}}}
+	state, held := d.states[key]
+	if !held {
+		state = cistore.State{Owner: owner, Repo: repo, Number: number, SHA: record.sha}
+	}
+	check := cistore.Check{Name: record.name, Status: "completed", Conclusion: record.conclusion,
+		ObservedAt: diffMergedAt.Format(time.RFC3339), AppID: "15368"}
+	state.Checks = maps.Clone(state.Checks)
+	if state.Checks == nil {
+		state.Checks = map[string]cistore.Check{}
+	}
+	if record.suite != 0 {
+		suite := strconv.FormatInt(record.suite, 10)
+		check.SuiteID = suite
+		if record.event != "" {
+			state.SuiteFacts = maps.Clone(state.SuiteFacts)
+			if state.SuiteFacts == nil {
+				state.SuiteFacts = map[string]cistore.SuiteFacts{}
+			}
+			state.SuiteFacts[suite] = cistore.SuiteFacts{Path: ciWorkflowPath, Event: record.event, RunID: suite,
+				Attempts: []cistore.Attempt{{Number: 1, StartedAt: ciSuiteStartedAt}}}
+		}
+	}
+	state.Checks[record.name] = check
+	d.states[key] = state
 }
 
 type diffListed struct {
@@ -770,7 +864,13 @@ func (rig diffRig) disarmLate(g diffGraph) {
 
 func (rig diffRig) flipOpen(t *testing.T, g diffGraph, built diffBuilt) {
 	t.Helper()
-	if g.flip.moved {
+	switch {
+	case g.flip.returns:
+		seedExec(t, rig.database, "another request credits a pull request at one of the issue's heads back to the issue", `
+			update pull_request_heads set issue_key = $3 where repo = $1 and number = $2
+		`, g.repo, g.flip.number, built.issue)
+		return
+	case g.flip.moved:
 		seedExec(t, rig.database, "another request credits an open pull request of the issue to another issue", `
 			update pull_request_heads set issue_key = $3 where repo = $1 and number = $2
 		`, g.repo, g.flip.number, built.other)
@@ -780,6 +880,11 @@ func (rig diffRig) flipOpen(t *testing.T, g diffGraph, built diffBuilt) {
 		update pull_request_heads set state = 'merged', merge_commit_sha = $3, merged_at = $4, attribution_rule = $5
 		where repo = $1 and number = $2
 	`, g.repo, g.flip.number, g.flip.merge, g.mergedAt(35), delivery.AttributionRuleVersion)
+}
+
+func (rig diffRig) turnBranch(t *testing.T, g diffGraph) {
+	t.Helper()
+	writeBranchAnswer(t, rig.database, g.turn.repo, g.turn.branch, g.turn.sha, g.turn.on)
 }
 
 func (rig diffRig) failCI(g diffGraph) {
