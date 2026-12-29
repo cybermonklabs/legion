@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -76,6 +78,130 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 				t.Errorf("control: with every current task finished the next change's x is not ready: %+v", x)
 			}
 		})
+	}
+}
+
+func TestAPersonReopensOnlyPendingWorkOfADeliveredChild(t *testing.T) {
+	t.Parallel()
+	f := newTaskSettlementFixture(t, joinedTask(),
+		map[string]any{"id": "x", "role": "implementer", "needs": []string{"join"}, "merges": false})
+	person := tourPerson("alice")
+	parent := decodeBody[model.Issue](t, wantStatus(t, "create the child's parent",
+		dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": legionProjectOf(f.issue.Key), "title": "Parent of the delivered work",
+			"labels": []string{"legion"}, "force": true,
+		}, "alice"), http.StatusCreated))
+	setIssueStatus(t, f.handler, parent.Key, "in_progress")
+	wantStatus(t, "attach the child to the open parent", f.call(t, http.MethodPatch, "", person,
+		map[string]any{"parent": parent.Key}), http.StatusOK)
+	approvedVersion := approveAdviceDocument(t, f.handler, f.issue.Document)
+
+	join := f.take(t, "join", f.team)
+	joiner := f.worker(t, "session-reopen-joiner")
+	binding := f.confirmAt(t, join, joiner, taskWorkflowHead)
+	receipt := f.reportFor(t, join, binding, joiner, report.Facts{
+		Summary: "Delivered the earlier change", Commit: taskWorkflowHead,
+		PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+	})
+	recordHistoricalDefectTestDelivery(t, f, taskWorkflowHead)
+	generated := generatedRoleSlots(f.workflow(t), "join", "x")
+	retroIndex := slices.IndexFunc(generated, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" })
+	if retroIndex < 0 || !generated[retroIndex].Ready {
+		t.Fatalf("fixture needs the delivered work's retro: %+v", generated)
+	}
+	retro := takeGeneratedRolesTask(t, f, generated[retroIndex])
+	retroWorker := f.worker(t, "session-reopen-retro")
+	f.reportFor(t, retro, f.confirmAt(t, retro, retroWorker, taskWorkflowHead), retroWorker,
+		report.Facts{Summary: "Reviewed the delivery"})
+	release := closeReportedTask(t, f, "join", join)
+	wantStatus(t, "release the delivered task after its exact launch ends", f.call(t, http.MethodPost,
+		"/tasks/join/release/open", f.daemon, report.TaskOpenInput{
+			TeamRun: f.team, ReleaseID: release.ReleaseID,
+			Ended: []report.LaunchEnd{{Attempt: join, Number: 1, BindingID: binding}},
+		}), http.StatusOK)
+
+	// Seed the historical close with x still pending.
+	seedExec(t, f.database, "the delivered child's historical close",
+		`update issues set status = 'done', closed_at = now() where key = $1`, f.issue.Key)
+	readParent := func() model.Issue {
+		t.Helper()
+		return decodeBody[model.Issue](t, wantStatus(t, "read the parent issue",
+			dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/issues/"+parent.Key, nil, "alice"), http.StatusOK))
+	}
+	readBranch := func() string {
+		t.Helper()
+		pull, err := workflowstore.ReadTaskPullHead(t.Context(), f.database.Pool, settlementRepo, settlementPull)
+		if err != nil || pull.State != "merged" || pull.Branch == "" {
+			t.Fatalf("read the earlier merge's branch: %+v, err=%v", pull, err)
+		}
+		return pull.Branch
+	}
+	requireApproval := func() {
+		t.Helper()
+		read := readApproval(t, f.handler, f.issue.Document)
+		if approvedVersion < 1 || read.Approval == nil || read.Approval.State != "approved" ||
+			read.Approval.Version == nil || *read.Approval.Version != approvedVersion ||
+			read.Approval.LatestVersion != approvedVersion {
+			t.Fatalf("spec %s approval = %s, want approved version %d", f.issue.Document, describeApproval(read), approvedVersion)
+		}
+	}
+	parentBefore, branch := readParent(), readBranch()
+	before, planID := f.workflowWithPlan(t)
+	delivered := taskAttemptIn(t, before, join)
+	if before.Open || parentBefore.Status != "in_progress" || parentBefore.ClosedAt != nil ||
+		!delivered.Delivered || delivered.Current || delivered.Report == nil || delivered.Report.ID != receipt.ID ||
+		len(delivered.Launches) != 1 || !delivered.Launches[0].Retired {
+		t.Fatalf("fixture needs a closed child with its released delivery and an open parent: child open=%t, delivery=%+v, parent=%+v",
+			before.Open, delivered, parentBefore)
+	}
+	if pending := taskSlotIn(t, before, "x"); pending.Ready || pending.LaunchReady || pending.Attempt != "" {
+		t.Fatalf("fixture needs a pending task on the closed child: %+v", pending)
+	}
+	requireApproval()
+
+	reopened := decodeBody[model.Issue](t, wantStatus(t, "the person reopens the child into todo", f.call(t, http.MethodPatch, "", person,
+		map[string]any{"status": "todo", "expected_sequence": issueLastSeq(t, f.database, f.issue.Key)}), http.StatusOK))
+	if reopened.Status != "todo" || reopened.ClosedAt != nil || reopened.Parent == nil || *reopened.Parent != parent.Key ||
+		reopened.PrimaryArtifactID != f.issue.Document {
+		t.Fatalf("reopened child must keep parent %s and spec %s: %+v", parent.Key, f.issue.Document, reopened)
+	}
+	if after := readParent(); after.Status != parentBefore.Status || after.ClosedAt != nil {
+		t.Fatalf("parent after reopening the child: status=%s closed_at=%v, want status=%s closed_at=nil",
+			after.Status, after.ClosedAt, parentBefore.Status)
+	}
+	requireApproval()
+	if after := readBranch(); after != branch {
+		t.Fatalf("the earlier delivery branch changed from %q to %q", branch, after)
+	}
+	after, reopenedPlan := f.workflowWithPlan(t)
+	if !after.Open || reopenedPlan != planID {
+		t.Fatalf("reopened workflow is open=%t with plan %s, want open with plan %s", after.Open, reopenedPlan, planID)
+	}
+	kept := taskAttemptIn(t, after, join)
+	if !kept.Delivered || kept.Current || !reflect.DeepEqual(kept.Report, delivered.Report) ||
+		!reflect.DeepEqual(kept.Launches, delivered.Launches) {
+		t.Fatalf("reopening changed the delivered attempt's receipt or launch: before=%+v after=%+v", delivered, kept)
+	}
+	var ready []string
+	for _, slot := range after.Tasks {
+		if slot.Ready || slot.LaunchReady {
+			ready = append(ready, slot.ID)
+		}
+	}
+	if !slices.Equal(ready, []string{"x"}) || taskSlotIn(t, after, "x").Attempt != "" {
+		t.Fatalf("reopening made tasks %v eligible, want only the pending task x", ready)
+	}
+	wantStatus(t, "refuse a second attempt for delivered work", f.call(t, http.MethodPost, "/tasks/join/take",
+		f.daemon, takeTaskBody(f.team, uuid.NewString(), taskSlotIn(t, after, "join").ReadinessRevision)), http.StatusConflict)
+	pending := f.take(t, "x", f.team)
+	final := f.workflow(t)
+	if taken := taskAttemptIn(t, final, pending); !slices.Equal(taken.Inputs, []workflowstore.AttemptInput{{Attempt: join}}) {
+		t.Fatalf("the pending task took inputs %v, want delivered attempt %s", taken.Inputs, join)
+	}
+	for _, attempt := range final.Attempts {
+		if attempt.Task == "join" && attempt.ID != join {
+			t.Fatalf("reopening created a replacement for delivered attempt %s: %+v", join, attempt)
+		}
 	}
 }
 
