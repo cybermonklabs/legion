@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { piEntries, piTag } from "./host-records-pi-rows";
+import { keptNotices, piEntries, piTag } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import type { Relay } from "./host-records-relay-wire";
 import {
@@ -335,16 +335,7 @@ export async function piLineStopsNothing(scenarios: PiScenarios, dir: string): P
         at: Date.parse(row.entry.timestamp),
         text: rowText(row),
       })),
-    async kept() {
-      const notices = piEntries(await host.journal()).flatMap(({ type, data }) =>
-        type === "custom" && typeof data?.id === "string" ? [data] : []
-      );
-      const handed = new Set(notices.flatMap(({ id, handed }) => (handed === true ? [id] : [])));
-      return notices
-        .filter(({ id, content }) => typeof content === "string" && !handed.has(id))
-        .map(({ content }) => content)
-        .join("\n");
-    },
+    kept: async () => keptNotices(await host.journal()),
     silence: (isSilent) => (isSilent ? host.control("read") : host.clearControl()),
     asked: async () =>
       jsonl(await host.file("events"))
