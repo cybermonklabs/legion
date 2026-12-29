@@ -211,8 +211,8 @@ func TestAServingModeMoveIsHandedBackPastItsDeliveries(t *testing.T) {
 	msg := &natsgo.Msg{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.7", Sub: &natsgo.Subscription{},
 		Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.1.1.1767225600000000000.0", bus.Stream, bus.DispatchDeliveryDurable, tuning.headWriteMaxDeliveries)}
 	moved := fmt.Errorf("%w: %w", errWindowNotRecorded, errWindowServingMoved)
-	if !in.windowNotRecorded(withDeliveryID(ctx, "delivery-moved"), msg, moved) {
-		t.Error("the serving-mode move was not handed back on its last delivery")
+	if end := in.windowNotRecorded(withDeliveryID(ctx, "delivery-moved"), msg, moved); end != deliverHandBack {
+		t.Errorf("the serving-mode move ended its last delivery with %v, want it handed back (%v)", end, deliverHandBack)
 	}
 	var owed int
 	if err := pool.QueryRow(ctx, `select count(*) from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
