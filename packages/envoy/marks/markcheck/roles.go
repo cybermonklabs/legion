@@ -1,6 +1,7 @@
 package markcheck
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -214,32 +215,26 @@ func (r *roles) judge(ctx context.Context, owner, session string) error {
 		return err
 	}
 	standing, mark := reading.Judge(nil)
-	next := native.Answer{ID: answer.ID, State: native.AnswerStateWaits, Since: time.Now()}
-	switch standing {
-	case marks.Absent, marks.Ended:
-		if stored.Data == nil {
-			return nil
-		}
+	isMissing := reading.Mark.Data == nil && !reading.Mark.IsUnreadable
+	id := cmp.Or(answer.ID, mark.ID)
+	switch {
+	case stored.Data != nil && reading.Ends(answer.ID):
 		return kvpublish.Delete(ctx, r.conn, at.subject(), stored.Seq)
-	case marks.Unknown:
-		if answer.State != native.AnswerStateNone {
-			return nil
-		}
-	case marks.Stands:
-		if answer.ID == mark.ID && answer.State == native.AnswerStateWaits {
-			return nil
-		}
-		doesWait, err := r.mailWaits(ctx, session)
-		if err != nil {
+	case answer.State == native.AnswerStateWaits, answer.ID == "" && standing != marks.Stands:
+		return nil
+	}
+	doesWait := standing == marks.Unknown && !isMissing
+	if !doesWait {
+		if doesWait, err = r.mailWaits(ctx, session); err != nil {
 			return err
 		}
-		next.ID = mark.ID
-		if !doesWait {
-			next.State, next.Since = native.AnswerStateNone, time.Time{}
-			if answer.ID == mark.ID && answer.State == native.AnswerStateNone {
-				return nil
-			}
-		}
+	}
+	next := native.Answer{ID: id, State: native.AnswerStateNone}
+	switch {
+	case doesWait:
+		next.State, next.Since = native.AnswerStateWaits, time.Now()
+	case answer.State == native.AnswerStateNone:
+		return nil
 	}
 	value, err := native.EncodeAnswer(next)
 	if err != nil {
@@ -260,9 +255,20 @@ func (r *roles) pass(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var failures []error
+	names := map[native.MarkKeyName]struct{}{}
 	for _, entry := range news.Entries {
-		failures = append(failures, r.judge(ctx, entry.Owner, entry.Session))
+		names[native.MarkKeyName{Owner: entry.Owner, Session: entry.Session}] = struct{}{}
+	}
+	prefix := key{rolesStore, ""}.subject()
+	answered, err := bus.ListSubjects(ctx, r.api, rolesStore, prefix+native.MarkKindRoles+".*.*")
+	failures := []error{err}
+	for _, subject := range answered {
+		if name, ok := native.ParseMarkKey(strings.TrimPrefix(subject, prefix)); ok {
+			names[native.MarkKeyName{Owner: name.Owner, Session: name.Session}] = struct{}{}
+		}
+	}
+	for name := range names {
+		failures = append(failures, r.judge(ctx, name.Owner, name.Session))
 	}
 	leases, err := r.leases(ctx)
 	failures = append(failures, err)

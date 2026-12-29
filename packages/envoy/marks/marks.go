@@ -4,7 +4,9 @@
 package marks
 
 import (
+	"encoding/hex"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -103,6 +105,49 @@ func Waits(newest, place, firstHeld Copy) bool {
 		}
 	}
 	return newest.Number > place.Number && newest.Number >= firstHeld.Number
+}
+
+// Ends reports whether what the store of marks holds under the key of a session ends the mark with id. complete and mark are
+// the stored values, or nil, and store is the identity of that store.
+//
+// Only an end that names id does, since no id is used twice. Everything else says nothing about it: another
+// mark or its end, or no value at all, which is also what servers show that have lost the last write of a key. So a service
+// keeps its answer to a mark until Ends says that the mark is over. Until then the mark counts as standing for that answer, and mail
+// that comes turns it to "mail waits". A mark with another id gets no answer meanwhile: its owner starts no suspend before
+// both answers to the last one are gone, and one that it writes again after a loss starts its agent without an answer.
+//
+// Where an operator says that the owner is gone (native.Complete.IsOwnerGone), each mark of that owner is over that
+// does not stand. A caller whose server cannot read the value of the key does not ask.
+func Ends(id, store string, complete, mark []byte) bool {
+	if mark != nil {
+		found, err := native.DecodeMark(mark)
+		if err != nil || found.State == native.MarkStateStands {
+			return false
+		}
+		if found.ID == id {
+			return true
+		}
+	}
+	return IsOwnerGoneIn(store, complete)
+}
+
+// IsOwnerGoneIn reports whether complete, the stored value or nil, says for this store that the owner never comes back.
+func IsOwnerGoneIn(store string, complete []byte) bool {
+	written, err := native.DecodeComplete(complete)
+	return err == nil && written.IsOwnerGone && store != "" && written.Store == store
+}
+
+// NewID returns the id of a new mark from random, which never fails. It is never native.UndecodableMarkID.
+func NewID(random io.Reader) string {
+	id := make([]byte, 16)
+	for {
+		if _, err := io.ReadFull(random, id); err != nil {
+			panic(fmt.Sprintf("marks: read a random id: %v", err))
+		}
+		if text := hex.EncodeToString(id); text != native.UndecodableMarkID {
+			return text
+		}
+	}
 }
 
 // Owners is the owners that set marks on a stack: the parsed value of ENVOY_MARK_OWNERS.

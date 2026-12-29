@@ -111,7 +111,7 @@ func (r rig) set(t *testing.T, session, id string) uint64 {
 
 func (r rig) complete(t *testing.T) {
 	t.Helper()
-	_, err := r.store.SetComplete(testwait.Context(t), r.read(t, ""))
+	_, err := r.store.SetOwnerGone(testwait.Context(t), r.read(t, ""))
 	require.NoError(t, err)
 }
 
@@ -152,8 +152,13 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		require.Equal(t, native.MarkEndOperator, mark.Reason)
 		require.Equal(t, first, mark.ID)
 		require.Empty(t, r.lifetime(t, "ses_a"))
-		_, err = r.store.End(ctx, r.read(t, "ses_b"), native.MarkEndOperator, time.Now())
+		_, err = r.store.End(ctx, r.read(t, "ses_b"), native.MarkEndSession, time.Now())
 		require.ErrorIs(t, err, markstore.ErrNoMark)
+		_, err = r.store.End(ctx, r.read(t, "ses_b"), native.MarkEndOperator, time.Now())
+		require.NoError(t, err)
+		standing, mark = r.standing(t, "ses_b")
+		require.Equal(t, marks.Ended, standing)
+		require.Equal(t, native.UndecodableMarkID, mark.ID, "the servers can have lost the mark that he means")
 	})
 
 	t.Run("a full store refuses a mark", func(t *testing.T) {
@@ -371,7 +376,7 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		beside, err := behind.Read(ctx, owner, "ses_b")
 		require.NoError(t, err)
 		require.False(t, beside.IsComplete())
-		_, err = behind.SetComplete(ctx, beside)
+		_, err = behind.SetOwnerGone(ctx, beside)
 		require.ErrorIs(t, err, bus.ErrUnreadableSubject)
 		_, err = behind.End(ctx, beside, native.MarkEndOperator, time.Now())
 		require.NoError(t, err, "an end needs no complete key")
@@ -388,7 +393,7 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		require.ErrorIs(t, err, bus.ErrUnreadableSubject, "an end of a mark that nobody has read")
 		_, err = behind.Set(ctx, hidden, standsAs(second))
 		require.ErrorIs(t, err, bus.ErrUnreadableSubject)
-		_, err = behind.SetComplete(ctx, beside)
+		_, err = behind.SetOwnerGone(ctx, beside)
 		require.ErrorIs(t, err, bus.ErrUnreadableSubject)
 		standing, _ = r.standing(t, "ses_a")
 		require.Equal(t, marks.Unknown, standing)

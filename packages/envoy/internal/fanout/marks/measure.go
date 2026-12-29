@@ -29,9 +29,7 @@ func (m *Marks) Measure() Measure {
 				all.Standing++
 				all.Oldest = earlier(all.Oldest, known.at)
 			}
-			if known.id == "" || known.id == known.waitsID {
-				all.WaitsSince = earlier(all.WaitsSince, known.waitsSince)
-			}
+			all.WaitsSince = earlier(all.WaitsSince, known.waitsSince)
 		}
 	}
 	return all

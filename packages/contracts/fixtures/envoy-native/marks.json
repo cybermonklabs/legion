@@ -215,12 +215,21 @@
           }
         },
         {
-          "name": "the largest complete",
-          "encoded": "{\"store\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}",
+          "name": "a complete for an owner that is gone",
+          "encoded": "{\"store\":\"4vJ9KF4x\",\"owner_gone\":true}",
           "decoded": {
-            "store": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+            "store": "4vJ9KF4x",
+            "owner_gone": true
+          }
+        },
+        {
+          "name": "the largest complete",
+          "encoded": "{\"store\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"owner_gone\":true}",
+          "decoded": {
+            "store": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+            "owner_gone": true
           },
-          "bytes": 76
+          "bytes": 94
         }
       ],
       "refused": [
@@ -232,7 +241,7 @@
         {
           "name": "an identity of 65 characters",
           "encoded": "{\"store\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}",
-          "names": "76"
+          "names": "store"
         },
         {
           "name": "no identity",
@@ -243,6 +252,21 @@
           "name": "an unknown field",
           "encoded": "{\"store\":\"a\",\"at\":\"2026-12-27T22:00:00Z\"}",
           "names": "at"
+        },
+        {
+          "name": "an owner that is not gone",
+          "encoded": "{\"store\":\"4vJ9KF4x\",\"owner_gone\":false}",
+          "names": "owner_gone"
+        },
+        {
+          "name": "an owner that is gone as a text",
+          "encoded": "{\"store\":\"4vJ9KF4x\",\"owner_gone\":\"true\"}",
+          "names": "owner_gone"
+        },
+        {
+          "name": "a value above the bound",
+          "encoded": "{\"store\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}",
+          "names": "94"
         }
       ]
     },

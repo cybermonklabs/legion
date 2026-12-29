@@ -29,19 +29,21 @@ const marksConnectUsage = `  --servers is the hub's NATS URLs, comma-separated.
 `
 
 const marksEndUsage = `usage: envoy-infra fanout marks end --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner> <session>...
-  ends the mark of each session named, whose owner does not end it: the session loses the roles that
-    the mark kept, and its owner starts its agent if it still runs. For each it prints the mark that
-    it read, writes the end on the condition that the mark is still that one, reads it back and
-    prints what the store holds. Where the store refuses the end, or the mark stands again by then,
-    it says that the session is still suspended: run it again. It goes on after one that fails, and
-    exits 1 then.
+  ends the suspend of each session named, whose owner does not end it: the session loses the roles
+    that its mark kept, and its owner starts its agent if it still runs. For each it prints the mark
+    that it read, writes the end on the condition that the mark is still that one, reads it back and
+    prints what the store holds. A session without a mark gets an end too, since the servers can have
+    lost the mark: its owner then takes the end for the suspend that its record holds. Where the store
+    refuses the end, or the mark stands again by then, it says that the session is still suspended: run
+    it again. It goes on after one that fails, and exits 1 then.
 ` + marksConnectUsage
 
 const marksCompleteUsage = `usage: envoy-infra fanout marks complete --owner-is-gone --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner>
   writes complete.<owner> for an owner that never comes back, after a loss of the store of marks.
     Until that key names the present store, every session of the owner keeps its roles, since nobody
-    knows which of them are suspended. Afterwards a session without a mark is one that is not. A mark
-    that stands goes on counting: the command prints each, for marks end.
+    knows which of them are suspended. Afterwards a session without a mark is one that is not, and
+    nothing tells of mail that waits for it. A mark that stands goes on counting: the command prints
+    each, for marks end. An owner that comes back all the same takes both back.
   --owner-is-gone is required: an owner that still runs writes the key itself, once its marks are
     right.
 ` + marksConnectUsage
@@ -111,7 +113,7 @@ func marksCommand(ctx context.Context, program, usageText string, words, args []
 }
 
 func connectMarks(servers, tokenFile, seedFile, inboxPrefix string) (*nats.Conn, error) {
-	options := []nats.Option{nats.Name("envoy-infra-marks"), nats.Timeout(10 * time.Second), nats.MaxReconnects(0), nats.ReconnectBufSize(-1)}
+	options := []nats.Option{nats.Name("envoy-infra-marks"), nats.Timeout(10 * time.Second), nats.NoReconnect(), nats.ReconnectBufSize(-1)}
 	if inboxPrefix == "" && tokenFile != "" {
 		inboxPrefix = natsgrant.OperatorInbox
 	}
@@ -146,15 +148,12 @@ func endMark(ctx context.Context, call marksCall, owner, session string) int {
 		return call.fail(fmt.Errorf("%w. Nothing was written: if %s is suspended, it still is", err, session))
 	}
 	fmt.Fprintf(call.stdout, "read: %s\n", describe(reading))
-	standing, _ := reading.Judge(marks.Owners{owner: {}})
-	switch {
-	case standing == marks.Ended:
+	if standing, _ := reading.Judge(marks.Owners{owner: {}}); standing == marks.Ended {
 		fmt.Fprintln(call.stdout, "nothing to end")
 		return 0
-	case standing == marks.Absent:
-		return call.fail(fmt.Errorf("%s has no mark under this owner", session))
-	case reading.Mark.Data == nil && !reading.Mark.IsUnreadable:
-		return call.fail(fmt.Errorf("%s has no mark in this store, and complete.%s does not name it: the owner writes its marks again when it starts, and marks complete is for an owner that is gone", session, owner))
+	}
+	if reading.Mark.Data == nil && !reading.Mark.IsUnreadable {
+		fmt.Fprintf(call.stderr, "%s: warning: %s has no mark under this owner. Its suspend is ended all the same, if its owner's record holds one: check both names\n", call.program, session)
 	}
 	if _, err := call.store.End(ctx, reading, native.MarkEndOperator, time.Now()); err != nil {
 		return refusedEnd(ctx, call, owner, session, err)
@@ -193,11 +192,11 @@ func writeComplete(ctx context.Context, call marksCall) int {
 	if len(entries) == 0 && reading.Complete.Data == nil && !reading.Complete.IsUnreadable {
 		fmt.Fprintf(call.stderr, "%s: warning: the store holds no key of %s. After a loss it holds none of any owner, but a wrong name shows the same: it has to be one of ENVOY_MARK_OWNERS\n", call.program, owner)
 	}
-	if reading.IsComplete() {
+	if reading.IsOwnerGone() {
 		fmt.Fprintln(call.stdout, "nothing to write")
 		return 0
 	}
-	if _, err := call.store.SetComplete(ctx, reading); err != nil {
+	if _, err := call.store.SetOwnerGone(ctx, reading); err != nil {
 		return call.fail(err)
 	}
 	return readBack(ctx, call, owner, "")
@@ -210,7 +209,7 @@ func readBack(ctx context.Context, call marksCall, owner, session string) int {
 	}
 	fmt.Fprintf(call.stdout, "the store holds: %s\n", describe(reading))
 	standing, _ := reading.Judge(marks.Owners{owner: {}})
-	if session == "" && reading.IsComplete() || session != "" && standing == marks.Ended {
+	if session == "" && reading.IsOwnerGone() || session != "" && standing == marks.Ended {
 		return 0
 	}
 	problem := "the write was taken, and the key does not read back as it was written: another write followed, or the server cannot read it"
@@ -223,6 +222,8 @@ func readBack(ctx context.Context, call marksCall, owner, session string) int {
 func describe(reading markstore.Reading) string {
 	if reading.Session == "" {
 		switch {
+		case reading.IsOwnerGone():
+			return fmt.Sprintf("complete.%s names this store, %s, for an owner that is gone", reading.Owner, reading.Store)
 		case reading.IsComplete():
 			return fmt.Sprintf("complete.%s names this store, %s", reading.Owner, reading.Store)
 		case reading.Complete.IsUnreadable:

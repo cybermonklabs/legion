@@ -3,7 +3,6 @@ package markstore
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -270,9 +269,7 @@ func (o *Owner) Set(ctx context.Context, store string, at Look, mark native.Mark
 func (o *Owner) End(ctx context.Context, at Look, reason string, when time.Time) (uint64, error) {
 	op := "end the mark of " + at.Key.Session + " under " + o.name
 	standing, mark := marks.Judge(nil, o.name, "", nil, at.Data)
-	id := make([]byte, 16)
-	_, _ = rand.Read(id)
-	ended, err := endOf(standing, mark, hex.EncodeToString(id), reason, when)
+	ended, err := endOf(standing, mark, marks.NewID(rand.Reader), reason, when)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
@@ -285,7 +282,7 @@ func (o *Owner) SetComplete(ctx context.Context, store string, at Look) (uint64,
 	if store == "" {
 		return 0, &Refused{Op: op, Err: ErrNoStore}
 	}
-	_, write, err := completeWrite(at.connection.conn, o.name, store)
+	_, write, err := completeWrite(at.connection.conn, o.name, native.Complete{Store: store})
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}

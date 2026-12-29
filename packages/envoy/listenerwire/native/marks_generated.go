@@ -85,7 +85,7 @@ const (
 // COMPLETE_MAX_BYTES and ANSWER_MAX_BYTES.
 const (
 	MarkMaxBytes     = 776
-	CompleteMaxBytes = 76
+	CompleteMaxBytes = 94
 	AnswerMaxBytes   = 134
 )
 

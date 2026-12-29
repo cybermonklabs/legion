@@ -66,12 +66,15 @@ type Marks struct {
 }
 
 type mark struct {
-	id          string
-	at          time.Time
-	stands      bool
-	isMissing   bool
+	id        string
+	at        time.Time
+	stands    bool
+	isMissing bool
+	// waitsID is the mark that was answered "mail waits", and waitsSince the time of that. The time stays with the suspension,
+	// also under another id. endedID is a mark that has ended and whose answer could not be removed: its time goes to none.
 	waitsID     string
 	waitsSince  time.Time
+	endedID     string
 	asks, asked uint64
 	waitsFor    Position
 	hasPassed   bool

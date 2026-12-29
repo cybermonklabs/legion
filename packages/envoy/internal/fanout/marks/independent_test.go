@@ -38,7 +38,7 @@ func TestEachResultNeedsItsOwnCallsAlone(t *testing.T) {
 		return []result{
 			{"mail waits", needs, func(r *rig) bool {
 				a := r.answer()
-				return a != nil && a.ID == r.standing().ID && a.State == native.AnswerStateWaits
+				return a != nil && a.State == native.AnswerStateWaits
 			}},
 			{"the wait is measured", needs, func(r *rig) bool { return !r.marks.Measure().WaitsSince.IsZero() }},
 		}
@@ -48,7 +48,7 @@ func TestEachResultNeedsItsOwnCallsAlone(t *testing.T) {
 		happens func(*rig)
 		results []result
 	}{
-		"mail":    {(*rig).arrives, waits(with()...)},
+		"mail":    {(*rig).arrives, waits(with("first held")...)},
 		"no list": {lists(marks.List{}), waits(with()...)},
 		"the listener serves": {func(r *rig) {
 			r.slice.mu.Lock()
@@ -69,8 +69,9 @@ func TestEachResultNeedsItsOwnCallsAlone(t *testing.T) {
 			r.store.put(session, next)
 			r.marks.MarkChanged(owner, session)
 		}, []result{
-			{"the new mark is counted, and no wait of the last one", []string{"mark"}, func(r *rig) bool {
-				return r.marks.Measure() == marks.Measure{Standing: 1, Oldest: now.Add(time.Hour)}
+			{"the new mark is counted, and the wait of the last one goes on", []string{"mark"}, func(r *rig) bool {
+				measured := r.marks.Measure()
+				return measured.Standing == 1 && measured.Oldest.Equal(now.Add(time.Hour)) && !measured.WaitsSince.IsZero() && measured.WaitsSince.Before(r.now.Add(time.Second))
 			}}}},
 	} {
 		for _, call := range calls {
@@ -81,9 +82,6 @@ func TestEachResultNeedsItsOwnCallsAlone(t *testing.T) {
 					if name == "mail, and then a new mark" {
 						r.arrives()
 						r.works()
-						r.slice.mu.Lock()
-						r.slice.record.Place.Number = r.slice.newest[session]
-						r.slice.mu.Unlock()
 					}
 					r.store.fail(map[string]string{"mark": "read", "end": "end"}[call], errNoLeader)
 					r.slice.fail(call, errNoLeader)

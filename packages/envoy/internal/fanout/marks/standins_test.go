@@ -296,17 +296,19 @@ type fakeStore struct {
 	*calls
 	values     map[name]markstore.Value
 	revision   uint64
+	losses     int
 	unreadable bool
 	// isRecovering says that the store was lost, and that its owner has not put its marks right yet.
 	isRecovering bool
+	isOwnerGone  bool
 }
 
 func (s *fakeStore) complete() markstore.Value {
-	names := "marks-1"
+	names := s.identity()
 	if s.isRecovering {
 		names = "marks-0"
 	}
-	value, err := native.EncodeComplete(native.Complete{Store: names})
+	value, err := native.EncodeComplete(native.Complete{Store: names, IsOwnerGone: s.isOwnerGone})
 	if err != nil {
 		panic(err)
 	}
@@ -318,7 +320,7 @@ func (s *fakeStore) loses() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	clear(s.values)
-	s.isRecovering = true
+	s.losses, s.revision, s.isRecovering = s.losses+1, 0, true
 }
 
 func (s *fakeStore) Read(ctx context.Context, owner, session string) (markstore.Reading, error) {
@@ -328,7 +330,7 @@ func (s *fakeStore) Read(ctx context.Context, owner, session string) (markstore.
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	reading := markstore.Reading{Owner: owner, Session: session, Store: "marks-1", Complete: s.complete(), Mark: s.values[name{Owner: owner, Session: session}]}
+	reading := markstore.Reading{Owner: owner, Session: session, Store: s.identity(), Complete: s.complete(), Mark: s.values[name{Owner: owner, Session: session}]}
 	if s.unreadable {
 		reading.Mark = markstore.Value{IsUnreadable: true}
 	}
@@ -343,6 +345,8 @@ func (s *fakeStore) End(ctx context.Context, at markstore.Reading, reason string
 	mark.State, mark.Reason, mark.At = native.MarkStateEnded, reason, when
 	return s.put(at.Session, mark), nil
 }
+
+func (s *fakeStore) identity() string { return fmt.Sprintf("marks-%d", s.losses+1) }
 
 func (s *fakeStore) put(session string, mark native.Mark) uint64 {
 	value, err := native.EncodeMark(mark)
@@ -463,6 +467,10 @@ func (r *rig) failsWith(err error) {
 	require.ErrorIs(r, errors.Join(r.takesFailures()...), err)
 }
 
+func (r *rig) ended(id string) native.Mark {
+	return native.Mark{State: native.MarkStateEnded, ID: id, At: now, Host: "h", Title: "T", Reason: native.MarkEndResumed}
+}
+
 func (r *rig) mark(id string) native.Mark {
 	return native.Mark{State: native.MarkStateStands, ID: id, At: now, Host: "h", Title: "T"}
 }
@@ -502,6 +510,16 @@ func (r *rig) none(id string, upTo uint64) *native.Answer {
 
 func (r *rig) waits(id string) *native.Answer {
 	return &native.Answer{ID: id, State: native.AnswerStateWaits, Since: r.now}
+}
+
+// next has the owner end the mark of its last suspend, and set the one of the next suspend once the answer is gone.
+func (r *rig) next(id string) {
+	r.Helper()
+	r.ends()
+	r.works()
+	require.Nil(r, r.answer())
+	r.set(id)
+	r.works()
 }
 
 func (r *rig) arrives() {

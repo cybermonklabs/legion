@@ -3,7 +3,6 @@ package markcheck
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,11 +78,7 @@ type world struct {
 
 const adminName = "admin"
 
-func newID() string {
-	id := make([]byte, 16)
-	_, _ = rand.Read(id)
-	return hex.EncodeToString(id)
-}
+func newID() string { return marks.NewID(rand.Reader) }
 
 type startCluster func(t testing.TB, n int, authorization, seed string) *testnats.Cluster
 

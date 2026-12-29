@@ -45,7 +45,7 @@ func TestAnAgentSleepsUntilMailWaitsAndItsMarkEndsOnceItRuns(t *testing.T) {
 		r.record.changes(marks.Agent.ReportBack)
 		require.NoError(r, r.loop.Look(r.Context(), session))
 		require.Equal(r, native.MarkEndResumed, r.mark().Reason)
-		require.True(r, r.record.get().IsAtRest())
+		r.rests()
 		require.Empty(r, r.failures)
 	})
 }
@@ -145,7 +145,7 @@ func TestAnOwedEndIsNotOverBecauseOneServerIsBehind(t *testing.T) {
 		require.False(r, r.record.get().IsAtRest())
 		r.after(marks.SecondLookAfter + time.Second)
 		require.Equal(r, native.MarkStateEnded, r.mark().State)
-		require.True(r, r.record.get().IsAtRest())
+		r.rests()
 	})
 	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
 		r.suspends()
@@ -154,10 +154,11 @@ func TestAnOwedEndIsNotOverBecauseOneServerIsBehind(t *testing.T) {
 		require.NoError(r, r.loop.Look(r.Context(), session))
 		r.after(marks.SecondLookAfter - time.Second)
 		require.False(r, r.record.get().IsAtRest())
+		id := r.record.get().MarkID
 		r.after(2 * time.Second)
-		require.True(r, r.record.get().IsAtRest())
 		require.Equal(r, native.MarkStateEnded, r.mark().State, "the store has taken an end where no mark was")
-		require.Equal(r, r.record.get().MarkID, r.mark().ID)
+		require.Equal(r, id, r.mark().ID)
+		r.rests()
 	})
 }
 
@@ -219,8 +220,7 @@ func TestAnAnswerAboutAnAgentAtRestEndsAMarkThatTheReaderDoesNotBring(t *testing
 			}, func(r *rig) {
 				r.after(markowner.PassEvery)
 				require.Equal(r, native.MarkStateStands, r.mark().State, "the reader left it out")
-				waits, err := native.EncodeAnswer(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)})
-				require.NoError(r, err)
+				waits := r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)})
 				r.news[kind] <- markstore.Look{Key: keyOf(kind, session), Found: marks.Found{Data: waits, Revision: 2}}
 				synctest.Wait()
 				require.Equal(r, native.MarkStateEnded, r.mark().State, name)
@@ -390,6 +390,7 @@ func TestAnOlderEndThatTheServersBringBackIsReplacedInTheNextPass(t *testing.T) 
 		require.NoError(r, r.loop.Look(r.Context(), session))
 		require.Equal(r, native.MarkStateEnded, r.mark().State)
 		ended := r.values[keyOf(native.MarkKindMark, session)]
+		r.rests()
 		r.freezes()
 		r.hub.mu.Lock()
 		require.Less(r, ended.Revision, r.values[keyOf(native.MarkKindMark, session)].Revision)
@@ -420,13 +421,16 @@ func (r *rig) stopsAfterTheWrite() (open string) {
 	return r.record.get().OpenID
 }
 
-func (r *rig) operatorEnds(id string) {
+func (r *rig) operatorEnds(id string) { r.Helper(); r.somebodyEnds(id, native.MarkEndOperator) }
+
+func (r *rig) somebodyEnds(id, reason string) {
 	r.Helper()
 	mark := r.mark()
-	mark.State, mark.Reason, mark.ID = native.MarkStateEnded, native.MarkEndOperator, id
+	mark.State, mark.Reason, mark.ID, mark.At = native.MarkStateEnded, reason, id, time.Now().UTC().Truncate(time.Millisecond)
 	data, err := native.EncodeMark(mark)
 	require.NoError(r, err)
 	r.puts(keyOf(native.MarkKindMark, session), data)
+	synctest.Wait()
 }
 
 func TestAnEndOfEitherMarkEndsTheSuspend(t *testing.T) {
@@ -469,16 +473,20 @@ func TestAnEndOfEitherMarkEndsTheSuspend(t *testing.T) {
 	})
 }
 
+// endsOnceTheAgentRuns asks that the owner's own end follows under id, and then one for each answer that names another mark.
 func (r *rig) endsOnceTheAgentRuns(id, when string) {
 	r.Helper()
-	require.Equal(r, native.MarkEndOperator, r.record.get().MarkEndedAs, when)
-	require.Equal(r, native.MarkStateEnded, r.mark().State, when)
+	ids := []string{id}
+	if answer, err := native.DecodeAnswer(r.record.get().Mail.Data); err == nil {
+		ids = append(ids, answer.ID)
+	}
+	require.True(r, r.record.get().MarkEndedAs == native.MarkEndOperator || slices.Contains(r.record.whys, "mark: ended: operator"), when)
 	r.record.changes(marks.Agent.ReportBack)
 	r.after(markowner.PassEvery + 2*marks.SecondLookAfter)
-	require.True(r, r.record.get().IsAtRest(), when)
+	r.rests()
 	require.Equal(r, native.MarkStateEnded, r.mark().State, when)
-	require.Equal(r, id, r.mark().ID, when)
-	require.Equal(r, native.MarkEndOperator, r.mark().Reason, when)
+	require.Equal(r, ids[len(ids)-1], r.mark().ID, when)
+	require.NotEqual(r, native.MarkEndOperator, r.mark().Reason, when)
 }
 
 func TestAMarkOpenedByAStaleLookNeitherAllowsCompleteNorHoldsItBack(t *testing.T) {
@@ -537,54 +545,97 @@ func TestAnAnswerToTheOpenMarkPutsItInForce(t *testing.T) {
 
 func TestTheReasonOfSomebodyElsesEndStaysWithItsMark(t *testing.T) {
 	t.Parallel()
-	ended := func(r *rig) (id string) {
+	for _, reason := range []string{native.MarkEndSession, native.MarkEndMoved} {
+		begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+			r.freezesByLooks()
+			mark := r.mark()
+			r.somebodyEnds(mark.ID, reason)
+			r.hub.mu.Lock()
+			r.forbidden = session
+			r.hub.mu.Unlock()
+			r.after(markowner.PassEvery)
+			r.record.changes(marks.Agent.ReportBack)
+			require.Error(r, r.loop.Look(r.Context(), session))
+			require.Equal(r, reason, r.record.get().MarkEndedAs, "the owner's own write has failed")
+			r.loses(native.MarkKindMark)
+			r.hub.mu.Lock()
+			r.forbidden = ""
+			r.hub.mu.Unlock()
+			r.after(markowner.PassEvery + 2*marks.SecondLookAfter)
+			require.Equal(r, []string{mark.ID, reason}, []string{r.mark().ID, r.mark().Reason}, "that end is gone, and the owner's own says the same")
+			r.rests()
+		})
+	}
+	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
 		r.freezesByLooks()
-		id = r.record.get().MarkID
-		r.operatorEnds(id)
+		r.somebodyEnds(r.mark().ID, native.MarkEndSession)
 		r.after(markowner.PassEvery)
-		require.Equal(r, native.MarkEndOperator, r.record.get().MarkEndedAs)
-		return id
-	}
-	atRest := func(r *rig) native.Mark {
-		r.Helper()
-		r.after(markowner.PassEvery + 2*marks.SecondLookAfter)
-		require.True(r, r.record.get().IsAtRest())
-		return r.mark()
-	}
-	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
-		id := ended(r)
-		r.record.changes(marks.Agent.Delete)
-		r.loses(native.MarkKindMark)
-		mark := atRest(r)
-		require.Equal(r, []string{id, native.MarkEndOperator}, []string{mark.ID, mark.Reason}, "the agent was deleted, and the end is gone")
-	})
-	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
-		ended(r)
 		r.record.changes(marks.Agent.ReportBack)
 		data, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now()})
 		require.NoError(r, err)
 		r.puts(keyOf(native.MarkKindMark, session), data)
-		mark := atRest(r)
-		require.Equal(r, []string{older, native.MarkEndResumed}, []string{mark.ID, mark.Reason}, "nobody else has ended that one")
+		require.NoError(r, r.loop.Look(r.Context(), session))
+		require.Equal(r, []string{older, native.MarkEndResumed}, []string{r.mark().ID, r.mark().Reason}, "nobody else has ended that one")
 	})
-	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
-		r.freezesByLooks()
-		id := r.record.get().MarkID
-		r.record.changes(marks.Agent.Start)
-		r.record.changes(marks.Agent.ReportBack)
-		r.operatorEnds(id)
+}
+
+// anOperatorEnds is a suspend that an operator ends, whose agent runs again, and what the store held at each step.
+func (r *rig) anOperatorEnds() (operators marks.Found) {
+	r.Helper()
+	r.freezes()
+	r.operatorEnds(r.mark().ID)
+	operators = r.hub.values[keyOf(native.MarkKindMark, session)]
+	r.after(markowner.PassEvery)
+	r.record.changes(marks.Agent.ReportBack)
+	require.NoError(r, r.loop.Look(r.Context(), session))
+	r.rests()
+	return operators
+}
+
+func TestAnOperatorsEndCountsOnceWhateverMarkItNames(t *testing.T) {
+	t.Parallel()
+	for name, id := range map[string]string{"an older mark that came back": older, "a mark that nobody can decode": native.UndecodableMarkID} {
+		begins(t, nil, func(r *rig) {
+			r.freezes()
+			slept := r.record.get().MarkID
+			r.operatorEnds(id)
+			require.Equal(r, marks.AgentStarting, r.record.get().State, name)
+			r.record.changes(marks.Agent.ReportBack)
+			require.NoError(r, r.loop.Look(r.Context(), session))
+			require.Equal(r, []string{slept, native.MarkEndResumed}, []string{r.mark().ID, r.mark().Reason}, name)
+			r.rests()
+		})
+	}
+	begins(t, nil, func(r *rig) {
+		operators := r.anOperatorEnds()
+		require.NotEqual(r, native.MarkEndOperator, r.mark().Reason)
+		r.freezes()
+		slept := r.record.get().MarkID
 		r.hub.mu.Lock()
-		r.forbidden = session
+		r.values[keyOf(native.MarkKindMark, session)] = operators
 		r.hub.mu.Unlock()
-		require.Error(r, r.loop.Look(r.Context(), session))
-		require.Equal(r, native.MarkEndOperator, r.record.get().MarkEndedAs, "the owner's own write has failed")
-		r.loses(native.MarkKindMark)
-		r.hub.mu.Lock()
-		r.forbidden = ""
-		r.hub.mu.Unlock()
-		mark := atRest(r)
-		require.Equal(r, []string{id, native.MarkEndOperator}, []string{mark.ID, mark.Reason})
+		r.after(markowner.PassEvery)
+		require.Equal(r, native.MarkStateStands, r.mark().State, "the servers have lost the owner's end and the mark after it")
+		require.NotEqual(r, slept, r.mark().ID)
 	})
+	begins(t, nil, func(r *rig) {
+		r.operatorEndsNothing()
+		require.NotEqual(r, []string{native.UndecodableMarkID, native.MarkEndOperator}, []string{r.mark().ID, r.mark().Reason}, "an agent at rest: the owner has answered")
+		require.True(r, r.record.get().IsAtRest())
+		require.False(r, r.record.get().OperatorEndedAt.IsZero())
+	})
+	begins(t, func(r *rig) { r.record.agents = map[string]marks.Agent{} }, func(r *rig) {
+		r.operatorEndsNothing()
+		require.Equal(r, native.MarkEndDeleted, r.mark().Reason, "a session that the owner does not know")
+	})
+}
+
+func (r *rig) operatorEndsNothing() {
+	r.Helper()
+	data, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: native.UndecodableMarkID, Reason: native.MarkEndOperator, At: time.Now().UTC().Truncate(time.Millisecond)})
+	require.NoError(r, err)
+	r.puts(keyOf(native.MarkKindMark, session), data)
+	synctest.Wait()
 }
 
 func TestAnOwnEndThatLandsWithoutAnAnswerPaysNoDebt(t *testing.T) {
@@ -602,7 +653,7 @@ func TestAnOwnEndThatLandsWithoutAnAnswerPaysNoDebt(t *testing.T) {
 		landed := r.hub.values[keyOf(native.MarkKindMark, session)]
 		require.False(r, r.record.get().IsAtRest(), "the key holds that end, and the store has not said that it took it from us")
 		require.NoError(r, r.loop.Look(r.Context(), session))
-		require.True(r, r.record.get().IsAtRest())
+		require.True(r, r.record.get().IsOver())
 		require.Less(r, landed.Revision, r.hub.values[keyOf(native.MarkKindMark, session)].Revision)
 	})
 }
@@ -635,8 +686,9 @@ func TestTheOwnersOwnEndFollowsThatOfSomebodyElseOnceTheAgentRuns(t *testing.T) 
 			require.True(r, r.record.get().IsAtRest())
 			require.Less(r, ended.Revision, r.hub.values[keyOf(native.MarkKindMark, session)].Revision)
 			require.Equal(r, native.MarkStateEnded, r.mark().State)
-			require.Equal(r, native.MarkEndOperator, r.mark().Reason)
+			require.Equal(r, native.MarkEndResumed, r.mark().Reason, "in the store the operator's word means an end that no owner has answered")
 			require.Equal(r, mark.ID, r.mark().ID)
+			require.Equal(r, mark.At, r.record.get().OperatorEndedAt)
 		})
 	}
 }
@@ -952,7 +1004,7 @@ func TestASaveThatLandsWithoutAnAnswerIsFoundInTheRow(t *testing.T) {
 		require.Empty(r, r.wrote(), "no mark is written on a save that may not stand")
 		r.after(markowner.PassEvery + 2*marks.SecondLookAfter)
 		require.Equal(r, native.MarkStateEnded, r.mark().State, "nobody else writes that mark, and the suspend is given up")
-		require.True(r, r.record.get().IsAtRest())
+		r.rests()
 		r.suspends()
 		require.Equal(r, r.record.get().MarkID, r.mark().ID)
 
@@ -1186,9 +1238,7 @@ func TestTheEndOfASuspendThatWasGivenUpHoldsNoWakeBack(t *testing.T) {
 			r.silent = func(key native.MarkKeyName) bool { return !isMute && key.Kind == native.MarkKindMark }
 			r.values[keyOf(native.MarkKindMark, "c0")] = marks.Found{Data: mark, Revision: 1}
 			r.hub.mu.Unlock()
-			refused, err := native.EncodeAnswer(native.Answer{ID: older, State: native.AnswerStateRefused, Reason: "not_owner"})
-			require.NoError(r, err)
-			r.puts(keyOf(native.MarkKindMail, "c0"), refused)
+			r.puts(keyOf(native.MarkKindMail, "c0"), r.encoded(native.Answer{ID: older, State: native.AnswerStateRefused, Reason: "not_owner"}))
 			r.after(0)
 			require.Equal(r, marks.AgentRunning, r.stateOf("c0"))
 			r.wakes("b0")
@@ -1281,9 +1331,7 @@ func TestTheNextPassBeginsWhereTheLastOneStopped(t *testing.T) {
 		r.isDeaf = true
 		r.silent = func(key native.MarkKeyName) bool { return key.Kind == native.MarkKindRoles && key.Session != "b99" }
 		r.hub.mu.Unlock()
-		waits, err := native.EncodeAnswer(native.Answer{ID: r.record.get().MarkID, State: native.AnswerStateWaits, Since: time.Now()})
-		require.NoError(r, err)
-		r.puts(keyOf(native.MarkKindRoles, "b99"), waits)
+		r.puts(keyOf(native.MarkKindRoles, "b99"), r.encoded(native.Answer{ID: r.record.get().MarkID, State: native.AnswerStateWaits, Since: time.Now()}))
 		r.after(4*markowner.PassEvery + time.Second)
 		require.Equal(r, marks.AgentStarting, r.stateOf("b99"))
 	})
@@ -1448,7 +1496,7 @@ func TestLooksForTheEndOfOneMarkSettleNoOther(t *testing.T) {
 		r.after(2 * time.Second)
 		require.False(r, r.record.get().IsAtRest(), "its mark stands")
 		r.after(markowner.PassEvery + 2*marks.SecondLookAfter)
-		require.True(r, r.record.get().IsAtRest())
+		r.rests()
 		require.Equal(r, native.MarkStateEnded, r.mark().State)
 	})
 }
@@ -1486,31 +1534,47 @@ func TestAnOldMarkThatTheReaderBringsLateStopsNoSuspend(t *testing.T) {
 	})
 }
 
-func TestAReaderIsToldOfFromItsSecondStandstillUntilItHasBroughtEverything(t *testing.T) {
+func TestAReaderIsToldOfFromItsThirdStandstillUntilItHasBroughtEverything(t *testing.T) {
 	t.Parallel()
 	at := func(number uint64) *markstore.Behind { return &markstore.Behind{Pending: 3, Delivered: number} }
+	const wait = markowner.PassEvery / 6
 	begins(t, func(r *rig) {
-		r.behind = []*markstore.Behind{at(4), at(9), nil, at(9), at(9), at(9), at(4), at(9), at(9), nil, nil, at(9)}
+		r.behind = []*markstore.Behind{at(9), at(9), at(9), at(9), at(4), at(9), nil, at(9), at(9), nil}
 	}, func(r *rig) {
 		r.freezesByLooks()
 		r.after(5 * time.Minute)
-		require.Equal(r, []uint64{9, 9, 4, 9, 9, caughtUp}, r.stalled, "what the reader brings again after each pass ends no report")
+		require.Equal(r, []uint64{9, 9, 4, 9, caughtUp}, r.stalled, "what the reader brings again after each pass ends no report")
 		require.Empty(r, r.failures)
 	})
 	brought, madeAgain := at(9), at(9)
 	brought.Brought, madeAgain.Created = 1, time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 	for name, next := range map[string]*markstore.Behind{"it has brought something to another process": brought, "it was made again": madeAgain} {
-		begins(t, func(r *rig) { r.behind = []*markstore.Behind{at(9), next, at(9), next} }, func(r *rig) {
+		begins(t, func(r *rig) { r.behind = []*markstore.Behind{at(9), at(9), next, next, at(9)} }, func(r *rig) {
 			r.after(5 * time.Minute)
 			require.Empty(r, r.stalled, name)
 		})
 	}
-	begins(t, func(r *rig) { r.behind = []*markstore.Behind{at(9), at(9), at(9)} }, func(r *rig) {
+	begins(t, func(r *rig) { r.behind = []*markstore.Behind{at(9), at(9), at(9), at(9)} }, func(r *rig) {
 		for range 2 {
-			r.after(markowner.PassEvery / 6)
+			r.after(wait)
 			r.news[native.MarkKindMark] <- markstore.Look{Key: keyOf(native.MarkKindMark, "b0")}
 			synctest.Wait()
 		}
 		require.Empty(r, r.stalled, "it brought something in between")
+	})
+	begins(t, func(r *rig) {
+		r.behind = []*markstore.Behind{nil, nil, nil, nil, at(9), at(9), at(9), at(9), at(9)}
+	}, func(r *rig) {
+		r.after(markowner.PassEvery + wait)
+		require.Empty(r, r.stalled, "this process has set it back after the second wait")
+		r.after(2 * wait)
+		require.Len(r, r.stalled, 1)
+	})
+	begins(t, func(r *rig) {
+		r.late = 2 * wait
+		r.behind = []*markstore.Behind{at(9), at(9), at(9)}
+	}, func(r *rig) {
+		r.after(5 * time.Minute)
+		require.Empty(r, r.stalled, "another process can have set it back three times")
 	})
 }

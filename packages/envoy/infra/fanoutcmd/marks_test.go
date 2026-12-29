@@ -110,9 +110,9 @@ func TestMarksEndEndsEachMarkAlsoAfterOneThatFails(t *testing.T) {
 	h.mark(t, "alpha", "ses_c", "22222222222222222222222222222222")
 	h.mark(t, "alpha", "ses_d", "33333333333333333333333333333333")
 
-	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a", "ses_b", "ses_c")
+	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a", "no.session", "ses_c")
 	require.Equal(t, 1, code)
-	require.Contains(t, stderr, "ses_b")
+	require.Contains(t, stderr, "no.session")
 	for _, session := range []string{"ses_a", "ses_c"} {
 		require.Contains(t, stdout, "the store holds: mark.alpha."+session+", ended at ")
 		standing, _ := h.standing(t, "alpha", session)
@@ -274,17 +274,15 @@ func TestMarksCompleteWarnsOfAnOwnerThatTheStoreDoesNotKnow(t *testing.T) {
 	require.Contains(t, stderr, "holds no key of alhpa")
 }
 
-func TestMarksEndRefusesASessionWithoutAMark(t *testing.T) {
+func TestMarksEndEndsTheSuspendOfASessionWhoseMarkIsLost(t *testing.T) {
 	h := startHub(t)
-	code, _, stderr := h.run(t, "end", "alpha", "ses_a")
-	require.Equal(t, 1, code)
-	require.Contains(t, stderr, "marks complete is for an owner that is gone")
-
-	code, _, stderr = h.run(t, "complete", "--owner-is-gone", "alpha")
+	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a")
 	require.Equal(t, 0, code, stderr)
-	code, _, stderr = h.run(t, "end", "alpha", "ses_a")
-	require.Equal(t, 1, code)
 	require.Contains(t, stderr, "ses_a has no mark under this owner")
+	require.Contains(t, stdout, "the store holds: mark.alpha.ses_a, ended at ")
+	standing, mark := h.standing(t, "alpha", "ses_a")
+	require.Equal(t, marks.Ended, standing)
+	require.Equal(t, []string{native.UndecodableMarkID, native.MarkEndOperator}, []string{mark.ID, mark.Reason})
 }
 
 func TestMarksCompleteFreesTheSessionsOfAnOwnerThatIsGone(t *testing.T) {
@@ -307,6 +305,9 @@ func TestMarksCompleteFreesTheSessionsOfAnOwnerThatIsGone(t *testing.T) {
 	require.Contains(t, stdout, "the store holds: complete.alpha names this store, the-store")
 	standing, _ = h.standing(t, "alpha", "ses_crashed")
 	require.Equal(t, marks.Absent, standing)
+	reading, err := h.store.Read(testwait.Context(t), "alpha", "ses_crashed")
+	require.NoError(t, err)
+	require.True(t, reading.Ends("33333333333333333333333333333333"), "its answer goes too")
 	standing, _ = h.standing(t, "alpha", "ses_a")
 	require.Equal(t, marks.Stands, standing)
 

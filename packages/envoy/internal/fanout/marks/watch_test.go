@@ -316,18 +316,16 @@ func TestASilentStoreIsAskedByTheWatchAlone(t *testing.T) {
 		r.arrives()
 		r.works()
 		require.Equal(r, r.waits(first), r.answer())
-		r.set(second)
+		r.store.put(session, r.ended(first))
+		r.marks.MarkChanged(owner, session)
 		r.works()
 		require.Zero(r, r.store.count("read"))
 
 		news.heals()
 		r.store.heals()
-		r.slice.mu.Lock()
-		r.slice.record.Place.Number = 8
-		r.slice.mu.Unlock()
 		r.passes(marks.AskEvery)
 		r.works()
-		require.Equal(r, r.none(second, 8), r.answer())
+		require.Nil(r, r.answer())
 	})
 }
 

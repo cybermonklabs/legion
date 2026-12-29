@@ -142,7 +142,10 @@ func (c *rigCase) runs(session string) {
 // isOver waits until the owner knows that the mark of session is over, and asks that it knew it by pass.
 func (c *rigCase) isOver(session string, pass int64) {
 	c.t.Helper()
-	testwait.Eventually(c.t, "the owner knows that the mark of "+session+" is over", func() bool { return c.owner.book.see(session).IsMarkOver })
+	testwait.Eventually(c.t, "the owner knows that the mark of "+session+" is over", func() bool {
+		e := c.owner.book.see(session)
+		return e.IsMarkOver || e.IsAtRest() && e.over >= e.started
+	})
 	require.LessOrEqual(c.t, c.owner.book.see(session).over, pass)
 }
 

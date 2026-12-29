@@ -130,17 +130,30 @@ func (m *Marks) next(order []class) (of Name, as class, idle <-chan struct{}) {
 	return Name{}, background, m.idle
 }
 
+// finish keeps a wake that is owed before all others until it is written. Anything else that has failed is tried again after what
+// is due, and a mark that nobody could read is read as a change. What came for a mark while it was worked on is due already, and
+// goes before others for what is owed since.
 func (m *Marks) finish(of Name, as class, found outcome) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.busy, of)
+	again := background
+	if found.owesWake {
+		again = wake
+	}
 	switch {
+	case found.isStale:
+		m.makeDue(of, max(again, min(as, change)))
 	case found.isUnread:
-		m.unread[of] = as
-	case found.err != nil && found.owesWake:
-		m.failed[of] = wake
+		m.unread[of] = max(again, min(as, change))
 	case found.err != nil:
-		m.failed[of] = background
+		m.failed[of] = again
+	}
+	for _, due := range m.due {
+		if _, isDue := due[of]; isDue {
+			m.makeDue(of, background)
+			break
+		}
 	}
 	m.signal()
 }

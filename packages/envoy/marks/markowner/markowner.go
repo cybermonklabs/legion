@@ -45,7 +45,9 @@
 //     out only over the connection of its look, which never comes back once it is closed (markstore.Connect), and the
 //     server closes each one within 15 minutes. So none arrives after the end has gone by its age.
 //
-// An answer about an agent at rest leads to a look at its mark. That is a second net, and nothing rests on it.
+// An answer about an agent at rest, or about a session that the owner does not know, leads to a look at its mark. One that
+// stands is ended. Where the key holds neither that nor the end of the answered mark, the owner writes that end: the
+// service keeps the answer until it finds one, since a missing mark can also be one that the servers have lost.
 //
 // # Side by side
 //

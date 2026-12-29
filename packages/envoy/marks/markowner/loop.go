@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -40,10 +39,11 @@ type Options struct {
 	// What another process of the owner did first is no failure. A pass that could not put every mark right after a
 	// loss of the store names the sessions, for complete stays unwritten until it can.
 	Passed, Failed func(error)
-	// Stalled is told of the owner's reader of the keys of kind that stands still: two waits in a row brought nothing,
-	// it had values to bring after both, and it brought none to any other process meanwhile. From then on it is told after
-	// each wait that brings nothing, and once with nil when the reader has nothing left to bring. A program raises an
-	// alarm on one that lasts.
+	// Stalled is told of the owner's reader of the keys of kind that stands still: three waits in a row within one pass
+	// brought nothing, it had values to bring after each, and it seems to have brought none to any other process
+	// meanwhile. From then on it is told after each wait that brings nothing, and once with nil when the reader has nothing
+	// left to bring. Beside one other process no healthy reader is told of. With more of them one can be, by
+	// chance, until the next wait that finds nothing left. A program raises an alarm on a report that lasts.
 	Stalled func(kind string, at *markstore.Behind)
 	// Unreadable is told of a mark that nobody can read. For a value that cannot be decoded that is at each look. A key
 	// that no server reads looks like a missing one, so there it is once the store has refused the write a second time, of
@@ -59,6 +59,8 @@ type Loop struct {
 	options Options
 
 	next map[string]string
+	// restarts counts how often this process has set the readers back.
+	restarts atomic.Int64
 
 	mu      sync.Mutex
 	store   string
@@ -246,7 +248,15 @@ func (l *Loop) inTurn(ctx context.Context, session string, act func() error) err
 	return act()
 }
 
+// unlessFirst leaves out what another process has done first, and keeps each other failure that is joined with it.
 func unlessFirst(err error) error {
+	if joined, isJoined := err.(interface{ Unwrap() []error }); isJoined {
+		var left []error
+		for _, one := range joined.Unwrap() {
+			left = append(left, unlessFirst(one))
+		}
+		return errors.Join(left...)
+	}
 	if errors.Is(err, ErrChanged) || errors.Is(err, markstore.ErrChanged) {
 		return nil
 	}
@@ -271,6 +281,7 @@ func (l *Loop) pass(ctx context.Context) error {
 			return l.looks(ctx, kind, session, nil, unanswered)
 		}))
 	}
+	l.restarts.Add(1)
 	return errors.Join(append(failures, l.keys.Restart(ctx))...)
 }
 
@@ -282,7 +293,7 @@ func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string
 		return l.looksAtEach(ctx, native.MarkKindMark, sessions, looks)
 	}
 	complete, err := l.keys.Look(ctx, native.MarkKindComplete, "")
-	if err != nil || marks.IsCompleteIn(store, complete.Data) {
+	if err != nil || marks.IsCompleteIn(store, complete.Data) && !marks.IsOwnerGoneIn(store, complete.Data) {
 		return errors.Join(err, l.looksAtEach(ctx, native.MarkKindMark, sessions, looks))
 	}
 	err = l.looksAtEach(ctx, native.MarkKindMark, sessions, func(session string, unanswered *silence) error {
@@ -352,17 +363,33 @@ func (l *Loop) putsRight(ctx context.Context, session string, unanswered *silenc
 	return nil
 }
 
+// A standstill is a series of waits that brought nothing, though the reader had values to bring. Two waits can find a healthy
+// reader in one and the same state: another process took what it brought, and has set it back since, which leaves no trace
+// in that state. Such a process does that once in each pass, and so at most twice within less than one. So a
+// series has standstillWaits equal states within one pass, and this process has not set the reader back in it.
 type standstill struct {
-	last   *markstore.Behind
-	isTold bool
+	last     *markstore.Behind
+	waits    int
+	began    time.Time
+	restarts int64
+	isTold   bool
 }
 
-func (l *Loop) follows(kind string, still *standstill, looks []markstore.Look, err error) error {
+const standstillWaits = 3
+
+func (l *Loop) follows(kind string, still *standstill, began time.Time, looks []markstore.Look, err error) error {
 	var behind *markstore.Behind
 	switch {
 	case errors.As(err, &behind):
-		still.isTold = still.isTold || behind.IsAt(still.last)
+		restarts := l.restarts.Load()
+		if !behind.IsAt(still.last) || restarts != still.restarts || time.Since(still.began) >= l.options.PassEvery {
+			still.waits, still.began, still.restarts = 0, began, restarts
+		}
 		still.last = behind
+		still.waits++
+		if still.waits == standstillWaits {
+			still.isTold = true
+		}
 		if still.isTold {
 			l.options.Stalled(kind, behind)
 		}
@@ -381,7 +408,7 @@ func (l *Loop) follows(kind string, still *standstill, looks []markstore.Look, e
 func (l *Loop) hears(ctx context.Context, kind string, still *standstill) error {
 	began := time.Now()
 	looks, err := l.keys.Changes(ctx, kind, l.options.PassEvery/6)
-	err = l.follows(kind, still, looks, err)
+	err = l.follows(kind, still, began, looks, err)
 	newest := map[string]seen{}
 	for _, look := range looks {
 		if look.Key.Kind == kind {
@@ -468,11 +495,85 @@ func (l *Loop) judgesOnce(ctx context.Context, look seen, before *note) error {
 			return err
 		}
 		return l.judgesOnce(ctx, look, nil)
-	case marks.ActLookAtMark:
-		return l.looksAtMark(ctx, look.Key.Session)
+	case marks.ActClear:
+		return l.hearsOfAnswer(ctx, look.Key.Session)
 	default:
 		return nil
 	}
+}
+
+// replies answers an operator's end over a session whose agent is at rest, or that the owner does not know.
+func (l *Loop) replies(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
+	ended, err := native.DecodeMark(look.Data)
+	if err != nil {
+		return err
+	}
+	if agent.OperatorEndedAt = ended.At; row != nil {
+		if err := row.Save(ctx, agent, ""); err != nil {
+			return err
+		}
+	}
+	if ended.ID == native.UndecodableMarkID {
+		ended.ID = marks.NewID(rand.Reader)
+	}
+	revision, err := l.keys.Set(ctx, store, look.Look, endUnder(ended.ID, row, reasonOf(row, agent, ended.ID)))
+	if err == nil {
+		l.wrote(look.Key.Session, store, revision)
+	}
+	return err
+}
+
+// hearsOfAnswer looks at the mark of an agent that runs and is owed no end, since an answer to it has come or gone.
+func (l *Loop) hearsOfAnswer(ctx context.Context, session string) error {
+	ctx, cancel := context.WithTimeout(ctx, endAtOnceWithin)
+	defer cancel()
+	look, err := l.finds(ctx, native.MarkKindMark, session)
+	if err != nil {
+		return err
+	}
+	row, agent, err := l.loads(ctx, session)
+	if store := l.storeNow(); err == nil && agent.IsAtRest() && agent.JudgeMark(store, look.Found, nil) == marks.ActNone {
+		return l.clears(ctx, row, agent, look, store)
+	}
+	return errors.Join(err, l.judges(ctx, look, nil))
+}
+
+// clears looks at both answers of an agent that runs and is owed no end, after a look that found no mark that stands. A
+// service keeps its answer, and tells of mail that waits, until it finds the end of the mark that the answer names: that
+// end can have gone, or a later mark have taken its place, before anybody read it. So the owner writes the end of
+// that mark. The key holds one end at a time, so the next one waits until the answer to this one has gone. An answer under
+// native.UndecodableMarkID is a placeholder of the role service, which removes it by itself.
+func (l *Loop) clears(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
+	session := look.Key.Session
+	var left []string
+	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
+		found, err := l.finds(ctx, kind, session)
+		if err != nil {
+			return err
+		}
+		if answer, err := native.DecodeAnswer(found.Data); err == nil && answer.ID != native.UndecodableMarkID {
+			left = append(left, answer.ID)
+		}
+	}
+	ended, _ := native.DecodeMark(look.Data)
+	switch {
+	case len(left) == 0 && !agent.IsOver():
+		return nil
+	case len(left) == 0:
+		return row.Save(ctx, agent.Rest(), "")
+	case store == "" || slices.Contains(left, ended.ID):
+		return nil
+	case agent.IsAtRest() && row != nil:
+		agent.MarkID, agent.IsMarkOver = left[0], true
+		if err := row.Save(ctx, agent, ""); err != nil {
+			return err
+		}
+	}
+	revision, err := l.keys.Set(ctx, store, look.Look, endUnder(left[0], row, reasonOf(row, agent, left[0])))
+	if err == nil {
+		l.wrote(session, store, revision)
+	}
+	return err
 }
 
 func (l *Loop) storeNow() string {
@@ -532,7 +633,7 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 		if agent.State == marks.AgentSuspending && l.isBehind(look, store) {
 			return nil
 		}
-	case marks.ActLookAgain, marks.ActOver:
+	case marks.ActLookAgain, marks.ActOver, marks.ActClear:
 	default:
 		l.forgetsRefusal(session)
 	}
@@ -554,7 +655,7 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 			return err
 		}
 		l.options.Unreadable(session)
-		agent.MarkStore = store
+		agent.UnmarkedIn = store
 		return l.starts(ctx, row, agent, look, "mark: missing, and the store refuses it")
 	case marks.ActEnded:
 		mark, err := native.DecodeMark(look.Data)
@@ -564,6 +665,10 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 		return l.starts(ctx, row, agent.Ended(mark), look, wordsOfMark(look.Look))
 	case marks.ActOver:
 		return l.closes(ctx, row, agent, look, store)
+	case marks.ActClear:
+		return l.clears(ctx, row, agent, look, store)
+	case marks.ActAnswer:
+		return l.replies(ctx, row, agent, look, store)
 	default:
 		return nil
 	}
@@ -578,7 +683,7 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	}
 	session := look.Key.Session
 	if !agent.HasOpenMark(store) {
-		agent.OpenID, agent.OpenStore = newID(), store
+		agent.OpenID, agent.OpenStore = marks.NewID(rand.Reader), store
 		agent.SuspendedAt = cmp.Or(agent.SuspendedAt, time.Now().UTC().Truncate(time.Millisecond))
 		if err := row.Save(ctx, agent, ""); err != nil {
 			return err
@@ -598,11 +703,12 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, 
 		return err
 	}
 	l.wrote(session, store, revision)
-	data, err := native.EncodeMark(mark)
-	if err != nil {
+	written := look.Look
+	written.Revision = revision
+	if written.Data, err = native.EncodeMark(mark); err != nil {
 		return err
 	}
-	return l.judgesMark(ctx, seen{markstore.Look{Key: look.Key, Found: marks.Found{Data: data, Revision: revision}}, time.Now()}, nil)
+	return l.judgesMark(ctx, seen{written, time.Now()}, nil)
 }
 
 func isStoreRefusal(err error) bool { return errors.Is(err, markstore.ErrChanged) }
@@ -631,9 +737,11 @@ func (l *Loop) forgetsRefusal(session string) {
 	delete(l.refused, session)
 }
 
+// reasonOf is the reason of the owner's own end. It takes over that of the session's end or a move. An operator's stays with
+// the operator's end: in the store it always means an end that no owner has answered.
 func reasonOf(row Row, agent marks.Agent, id string) string {
 	switch {
-	case agent.MarkEndedAs != "" && id == agent.MarkID:
+	case agent.MarkEndedAs != "" && agent.MarkEndedAs != native.MarkEndOperator && id == agent.MarkID:
 		return agent.MarkEndedAs
 	case row == nil || agent.IsDeleted:
 		return native.MarkEndDeleted
@@ -670,7 +778,7 @@ func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen
 		}
 		l.notesRefusal(session, agent.MarkID, store)
 	}
-	if found, noMark := native.DecodeMark(look.Data); noMark == nil && agent.MarkEndedAs == "" && agent.Names(found.ID) && found.State == native.MarkStateEnded {
+	if found, noMark := native.DecodeMark(look.Data); noMark == nil && agent.MarkEndedAs == "" && agent.IsEndedBy(found) {
 		return errors.Join(err, row.Save(ctx, agent.Ended(found), ""))
 	}
 	return err
@@ -686,11 +794,18 @@ func (l *Loop) isOver(ctx context.Context, row Row, agent marks.Agent, session, 
 }
 
 func endOf(row Row, agent marks.Agent, look markstore.Look) native.Mark {
-	host, title := row.Label()
-	end := native.Mark{State: native.MarkStateEnded, ID: agent.EndID(), At: time.Now(), Reason: reasonOf(row, agent, agent.EndID()),
-		Host: shown(host, native.MarkHostMaxBytes), Title: shown(title, native.MarkTitleMaxBytes)}
-	if found, err := native.DecodeMark(look.Data); err == nil && found.State == native.MarkStateEnded && agent.Names(found.ID) {
-		end, end.ID = found, agent.Ended(found).MarkID
+	found, err := native.DecodeMark(look.Data)
+	if err == nil && found.Reason != native.MarkEndOperator && agent.IsEndedBy(found) {
+		return found
+	}
+	return endUnder(agent.EndID(), row, reasonOf(row, agent, agent.EndID()))
+}
+
+func endUnder(id string, row Row, reason string) native.Mark {
+	end := native.Mark{State: native.MarkStateEnded, ID: id, At: time.Now(), Reason: reason}
+	if row != nil {
+		host, title := row.Label()
+		end.Host, end.Title = shown(host, native.MarkHostMaxBytes), shown(title, native.MarkTitleMaxBytes)
 	}
 	return end
 }
@@ -707,7 +822,7 @@ func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look seen
 	next, was := agent.Start(), row.Agent()
 	if next.State == was.State {
 		why = ""
-		if next.MarkEndedAs == was.MarkEndedAs && next.MarkStore == was.MarkStore && next.OpenID == was.OpenID {
+		if next.MarkEndedAs == was.MarkEndedAs && next.UnmarkedIn == was.UnmarkedIn && next.MarkStore == was.MarkStore && next.OpenID == was.OpenID {
 			return nil
 		}
 	}
@@ -750,12 +865,6 @@ func wordsOfMark(look markstore.Look) string {
 		return "mark: missing"
 	}
 	return "mark: ended: " + mark.Reason
-}
-
-func newID() string {
-	id := make([]byte, 16)
-	_, _ = rand.Read(id)
-	return hex.EncodeToString(id)
 }
 
 func shown(text string, limit int) string {

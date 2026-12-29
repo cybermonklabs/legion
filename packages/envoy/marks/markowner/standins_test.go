@@ -53,8 +53,12 @@ type hub struct {
 	restarts time.Duration
 	// behind is what each next wait for the marks that brings nothing says of their reader.
 	behind []*markstore.Behind
+	// late is how much longer than asked each wait takes.
+	late   time.Duration
 	writes []string
-	looked map[native.MarkKeyName]int
+	// keepsAnswers says that no service runs, so that each answer stays after the end of its mark.
+	keepsAnswers bool
+	looked       map[native.MarkKeyName]int
 
 	began    time.Time
 	acts     map[string]int
@@ -147,7 +151,7 @@ func (h *hub) Changes(ctx context.Context, kind string, wait time.Duration) ([]m
 			looks = append(looks, <-h.news[kind])
 		}
 		return looks, nil
-	case <-time.After(wait):
+	case <-time.After(wait + h.late):
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if kind != native.MarkKindMark || len(h.behind) == 0 {
@@ -189,10 +193,29 @@ func (h *hub) put(at markstore.Look, data []byte, words string) (uint64, error) 
 	h.revision++
 	found := marks.Found{Data: data, Revision: h.revision}
 	h.values[at.Key] = found
-	if !h.isDeaf && at.Key.Kind != native.MarkKindComplete {
-		h.news[at.Key.Kind] <- markstore.Look{Key: at.Key, Found: found}
+	h.brings(at.Key, found)
+	if mark, err := native.DecodeMark(data); err == nil && mark.State == native.MarkStateEnded && !h.keepsAnswers {
+		h.clears(at.Key, mark.ID)
 	}
-	return h.revision, nil
+	return found.Revision, nil
+}
+
+func (h *hub) brings(key native.MarkKeyName, found marks.Found) {
+	if !h.isDeaf && key.Kind != native.MarkKindComplete {
+		h.news[key.Kind] <- markstore.Look{Key: key, Found: found}
+	}
+}
+
+// clears has both services remove their answer to the mark with id, whose end they have found.
+func (h *hub) clears(of native.MarkKeyName, id string) {
+	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
+		of.Kind = kind
+		if answer, err := native.DecodeAnswer(h.values[of].Data); err == nil && answer.ID == id {
+			delete(h.values, of)
+			h.revision++
+			h.brings(of, marks.Found{Revision: h.revision})
+		}
+	}
 }
 
 func (h *hub) Set(ctx context.Context, store string, at markstore.Look, mark native.Mark) (uint64, error) {
@@ -463,9 +486,7 @@ func (r *rig) mark() native.Mark {
 
 func (r *rig) answers(kind string, answer native.Answer) {
 	r.Helper()
-	data, err := native.EncodeAnswer(answer)
-	require.NoError(r, err)
-	r.puts(keyOf(kind, session), data)
+	r.puts(keyOf(kind, session), r.encoded(answer))
 	synctest.Wait()
 }
 
@@ -478,12 +499,25 @@ func (r *rig) puts(key native.MarkKeyName, data []byte) {
 	require.NoError(r, err)
 }
 
+func (r *rig) encoded(answer native.Answer) []byte {
+	r.Helper()
+	data, err := native.EncodeAnswer(answer)
+	require.NoError(r, err)
+	return data
+}
+
+// rests asks that nothing is left of the last suspend by the end of the next pass.
+func (r *rig) rests() {
+	r.Helper()
+	r.after(markowner.PassEvery)
+	require.True(r, r.record.get().IsAtRest())
+	require.Empty(r, r.record.get().EndID())
+}
+
 func (r *rig) wakes(sessions ...string) {
 	r.Helper()
-	waits, err := native.EncodeAnswer(native.Answer{ID: r.record.get().MarkID, State: native.AnswerStateWaits, Since: time.Now()})
-	require.NoError(r, err)
 	for _, name := range sessions {
-		r.puts(keyOf(native.MarkKindMail, name), waits)
+		r.puts(keyOf(native.MarkKindMail, name), r.encoded(native.Answer{ID: r.record.get().MarkID, State: native.AnswerStateWaits, Since: time.Now()}))
 	}
 }
 
