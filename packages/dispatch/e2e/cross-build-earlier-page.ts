@@ -1,36 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { baseUrl } from "./api";
-import { openBuildBPage } from "./cross-build-page-capabilities";
-import { documentEditor, documentTransport, typeAtEnd } from "./editor";
-import { expectTimeout } from "./expect-timeout";
-import { type HeldRequests, holdRequests } from "./held-press";
-import { keptEditsPanel, type StoredEditRow, storedRows } from "./kept-edits";
-import { documentSockets } from "./proxy-client";
-import {
-  deleteWrittenDocument,
-  restoreWrittenDocument,
-  setDocumentDeleteFlag,
-  setSafeDeleteSwitches,
-  setTestDocumentMark,
-  storedText,
-  withStoredDocument,
-} from "./safe-delete";
-import { type APIResponse, type Browser, expect, type Page, type Request, test } from "./test";
-import { updateText, watchDocumentSockets } from "./witness/doc-wire";
-import { documentText, documentTextWithUpdates } from "./witness/shadow";
-import {
-  builds,
-  checkedStoredDocument,
-  note,
-  pollReading,
-  pinContext,
-  proxiedRequests,
-  savedEditDocuments,
-  socketsProxied,
-  splitContext,
-  unknown,
-} from "./cross-build-test-helpers";
+import { ageEarlierPageReads, EARLIER_LIST_STALE_AGE_MS } from "./cross-build-delete-flag";
 import {
   checkedStoredText,
   documentCloses,
@@ -52,7 +23,36 @@ import {
   watchCapability,
   witnessOldReplay,
 } from "./cross-build-document-admission";
-import { ageEarlierPageReads, EARLIER_LIST_STALE_AGE_MS } from "./cross-build-delete-flag";
+import { openBuildBPage } from "./cross-build-page-capabilities";
+import {
+  builds,
+  checkedStoredDocument,
+  note,
+  pinContext,
+  pollReading,
+  proxiedRequests,
+  savedEditDocuments,
+  socketsProxied,
+  splitContext,
+  unknown,
+} from "./cross-build-test-helpers";
+import { documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { expectTimeout } from "./expect-timeout";
+import { type HeldRequests, holdRequests } from "./held-press";
+import { keptEditsPanel, type StoredEditRow, storedRows } from "./kept-edits";
+import { documentSockets } from "./proxy-client";
+import {
+  deleteWrittenDocument,
+  restoreWrittenDocument,
+  setDocumentDeleteFlag,
+  setSafeDeleteSwitches,
+  setTestDocumentMark,
+  storedText,
+  withStoredDocument,
+} from "./safe-delete";
+import { type APIResponse, type Browser, expect, type Page, type Request, test } from "./test";
+import { updateText, watchDocumentSockets } from "./witness/doc-wire";
+import { documentText, documentTextWithUpdates } from "./witness/shadow";
 
 interface Typed {
   readonly accepted: string;

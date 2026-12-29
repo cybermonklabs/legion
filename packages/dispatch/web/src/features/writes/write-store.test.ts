@@ -3297,7 +3297,11 @@ test("a stopping write held for sign-out reports Dispatch's refusal without send
 
       writes.holdFor("alice");
       expect(writes.stop(late.id)).toBe(true);
-      expect(row(writes)).toMatchObject({ signingOutElsewhere: true, status: "late", stopping: true });
+      expect(row(writes)).toMatchObject({
+        signingOutElsewhere: true,
+        status: "late",
+        stopping: true,
+      });
       reply.reject(new ApiError(429, { code: "RATE_LIMITED", error: "slow down" }));
       await settle();
 

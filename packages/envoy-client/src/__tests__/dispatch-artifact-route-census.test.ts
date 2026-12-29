@@ -4,9 +4,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type CatalogueShape,
-  type Source,
   packages,
   routeOccurrences,
+  type Source,
   script,
 } from "./dispatch-artifact-route-scan";
 
