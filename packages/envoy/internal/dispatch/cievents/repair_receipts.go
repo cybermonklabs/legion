@@ -170,7 +170,8 @@ func lockRepairKeys(ctx context.Context, tx pgx.Tx, keys []repairKey) error {
 	slices.SortFunc(keys, repairKey.compare)
 	keys = slices.CompactFunc(keys, func(a, b repairKey) bool { return a.compare(b) == 0 })
 	for _, k := range keys {
-		if _, err := tx.Exec(ctx, `insert into ci_receipt_repairs (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key)
+		// The insert waits on another writer's insert of the same key as the lock below waits on its row.
+		if err := store.ExecLockWait(ctx, tx, `insert into ci_receipt_repairs (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key)
 			values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing`,
 			k.stream, k.epoch, k.repo, k.kind, k.id, k.context, k.attempt, k.head); err != nil {
 			return fmt.Errorf("cievents: create the repair row of %s %d of %s: %w", k.kind, k.id, k.repo, err)
