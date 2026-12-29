@@ -1,10 +1,14 @@
 package main
 
 import (
+	"log/slog"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -47,6 +51,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": value}, `DISPATCH_MEANING_VECTOR_ARMS="`+value+`" (expected on or off)`)
 		}
 	},
+	"DISPATCH_MEANING_SLOTS": func(t *testing.T) {
+		for value, want := range map[string]int{"": 0, " ": 0, "2": 2, " 8 ": 8} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_SLOTS": value})
+			if boot.MeaningSlots != want {
+				t.Errorf("DISPATCH_MEANING_SLOTS=%q: MeaningSlots = %d, want %d", value, boot.MeaningSlots, want)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.MeaningSlots != want {
+				t.Errorf("DISPATCH_MEANING_SLOTS=%q: the router is handed MeaningSlots = %d, want %d", value, options.MeaningSlots, want)
+			}
+		}
+		for _, value := range []string{"0", "1", "-4", "+4", "2.5", "four"} {
+			refusedWith(t, map[string]string{"DISPATCH_MEANING_SLOTS": value}, `DISPATCH_MEANING_SLOTS="`+value+`" (expected a whole number of at least 2`)
+		}
+	},
 	"DISPATCH_SEARCH_ADDED_ISSUES": func(t *testing.T) {
 		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_ADDED_ISSUES": value})
@@ -79,5 +97,42 @@ func TestTheBootRefusesTheHedgeBesideTheVectorArms(t *testing.T) {
 		if _, err := resolveBootConfig(bootEnvironment(overrides)); err != nil {
 			t.Errorf("control: resolveBootConfig(%v) refused the boot: %v, want it to boot", overrides, err)
 		}
+	}
+}
+
+func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
+	t.Parallel()
+	const slots, pool, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_ROLES"
+	fits := defaultSharedPoolSize / api.MeaningSlotConnections
+	over := strconv.Itoa(fits + 1)
+	enough := (fits + 1) * api.MeaningSlotConnections
+	defaults := api.DefaultMeaningSlots * api.MeaningSlotConnections
+	for _, row := range []struct {
+		name            string
+		env             map[string]string
+		refused, warned bool
+	}{
+		{name: "nothing set"},
+		{name: "the most slots the default pool serves", env: map[string]string{slots: strconv.Itoa(fits)}},
+		{name: "one slot more", env: map[string]string{slots: over}, refused: true},
+		{name: "one slot more in a pool of one connection too few", env: map[string]string{slots: over, pool: strconv.Itoa(enough - 1)}, refused: true},
+		{name: "one slot more in a pool that serves it", env: map[string]string{slots: over, pool: strconv.Itoa(enough)}},
+		{name: "one slot more in a process that searches nothing", env: map[string]string{slots: over, roles: "worker"}},
+		{name: "the default slots in a pool that serves them", env: map[string]string{pool: strconv.Itoa(defaults)}},
+		{name: "the default slots in a smaller pool", env: map[string]string{pool: strconv.Itoa(defaults - 1)}, warned: true},
+		{name: "the default slots in a smaller pool of a process that searches nothing", env: map[string]string{pool: strconv.Itoa(defaults - 1), roles: "worker"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logged := &logtest.Recorder{}
+			problems := settingProblems{logger: slog.New(logged)}
+			collectBootConfig(bootEnvironment(row.env), &problems)
+			if refused := problems.has(slots); refused != row.refused {
+				t.Errorf("%v: the boot refuses %s %t (%v), want %t", row.env, slots, refused, problems.first(), row.refused)
+			}
+			if warned := len(logged.Records()) == 1; warned != row.warned {
+				t.Errorf("%v: the boot logged %d lines, want a warning %t", row.env, len(logged.Records()), row.warned)
+			}
+		})
 	}
 }

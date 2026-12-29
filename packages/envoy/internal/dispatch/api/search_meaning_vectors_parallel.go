@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -249,13 +250,15 @@ type meaningQueue struct {
 	cancels []context.CancelFunc
 	wait    sync.WaitGroup
 
+	helpersHeld atomic.Int64
+
 	mu                      sync.Mutex
 	changed                 *sync.Cond
 	vector                  []float32
 	arguments               []any
 	readerSet, readerFailed bool
 	reader                  meaningRole
-	opening, opened         int
+	opening, asked, opened  int
 	built, ending, merged   bool
 	reachFailed             bool
 	shared, firstOwn        []*meaningItem
@@ -415,6 +418,9 @@ func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *qu
 	closed := func() bool { return q.ending || q.fatal != nil || (q.readerSet && q.reader == meaningConn0) }
 	q.mu.Lock()
 	shut := closed()
+	if !shut {
+		q.asked++
+	}
 	q.mu.Unlock()
 	if shut {
 		return 0, 0, nil, nil, false
@@ -425,12 +431,12 @@ func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *qu
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.opened++
 	if closed() {
 		release()
 		return 0, 0, nil, nil, false
 	}
 	q.held++
-	q.opened++
 	if !q.readerSet {
 		q.readerSet, q.reader, q.firstHeld = true, meaningFirstHelper, true
 		return meaningFirstHelper, q.opened, conn, release, true
@@ -446,7 +452,7 @@ func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (meaning
 		if err != nil {
 			return nil, nil, err
 		}
-		return tx, func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }, nil
+		return tx, q.timingHold(q.clock.Now(), func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }), nil
 	}
 	acquiring, stopAcquiring := context.WithTimeout(ctx, wait)
 	defer stopAcquiring()
@@ -454,6 +460,7 @@ func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (meaning
 	if err != nil {
 		return nil, nil, err
 	}
+	acquired := q.clock.Now()
 	hold := poolguard.Hold(ctx)
 	release := func() {
 		_, _ = conn.Exec(context.WithoutCancel(ctx), "rollback")
@@ -468,7 +475,14 @@ func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (meaning
 		release()
 		return nil, nil, err
 	}
-	return conn, release, nil
+	return conn, q.timingHold(acquired, release), nil
+}
+
+func (q *meaningQueue) timingHold(from time.Time, release func()) func() {
+	return func() {
+		release()
+		q.helpersHeld.Add(int64(q.clock.Now().Sub(from)))
+	}
 }
 
 func (q *meaningQueue) leave(role meaningRole) {
@@ -1303,6 +1317,16 @@ func (q *meaningQueue) recordRounds(trace *searchTrace, joined time.Time, outcom
 	if q.merged {
 		trace.recordPart(searchStepRound2, left.Sub(merged), outcome)
 	}
+}
+
+func (q *meaningQueue) recordHelpers(trace *searchTrace, outcome string) {
+	if trace == nil {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	trace.steps = append(trace.steps, searchStep{Name: searchStepHelpers, US: time.Duration(q.helpersHeld.Load()).Microseconds(),
+		Outcome: outcome, Helpers: &searchHelpers{Asked: q.asked, Opened: q.opened}})
 }
 
 var meaningGraphCheckSQL = func() map[string]string {

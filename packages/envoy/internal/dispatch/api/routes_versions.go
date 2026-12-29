@@ -343,6 +343,9 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
 		TargetsPathIssue: declaration.TargetsPathIssue, ProjectOf: projectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
+	if declaration.Describe != nil {
+		row.Description = declaration.Describe(s)
+	}
 	switch {
 	case declaration.HandlerKey != "":
 		row.Handler = s.deps.BoundHandlers[declaration.HandlerKey]

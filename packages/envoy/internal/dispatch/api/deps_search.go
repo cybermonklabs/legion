@@ -25,6 +25,7 @@ type searchDeps struct {
 	// meaning_vectors once its fill is done (cmd/dispatch: DISPATCH_MEANING_VECTOR_ARMS). Off, only
 	// a search of the present whose request asks for them runs them.
 	MeaningVectorArms bool
+	MeaningSlots      int
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -48,6 +49,7 @@ func newSearchDeps(input SearchDepsInput) searchDeps {
 		EmbedKeepWarmInterval: input.EmbedKeepWarmInterval,
 		EmbedKeepWarmIdentity: input.EmbedKeepWarmIdentity,
 		MeaningVectorArms:     input.MeaningVectorArms,
+		MeaningSlots:          input.MeaningSlots,
 		SearchHedgeAfter:      input.SearchHedgeAfter,
 		SearchAddedIssues:     input.SearchAddedIssues,
 		SearchItemsWorkerRuns: input.SearchItemsWorkerRuns,
@@ -67,6 +69,7 @@ type SearchDepsInput struct {
 	EmbedKeepWarmIdentity string
 	// MeaningVectorArms is DISPATCH_MEANING_VECTOR_ARMS. See Deps.MeaningVectorArms.
 	MeaningVectorArms bool
+	MeaningSlots      int
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool

@@ -492,6 +492,16 @@
 // (packages/envoy/infra/docs/gcp-dispatch-inputs.md, "Connection budget"). The dispatch_db_pool_*
 // series (Prometheus metrics, above) show the pools' use.
 //
+// # Meaning slots
+//
+// A process has DISPATCH_MEANING_SLOTS meaning slots, or api.DefaultMeaningSlots with it unset, and
+// the holder of one can have api.MeaningSlotConnections connections of the shared pool at once.
+// Where the slots could hold more than the pool's size (DISPATCH_POOL_SIZE_SHARED), a process whose
+// roles include api refuses to start and names the settings that are set. With
+// DISPATCH_MEANING_SLOTS unset it starts and logs one WARN line,
+// msg="dispatch: the default meaning slots can hold more connections than the shared pool has", with
+// slots, connections_per_slot and shared_pool.
+//
 // # Default statement timeout
 //
 // Every session of the server's database role starts with a 30-second statement_timeout

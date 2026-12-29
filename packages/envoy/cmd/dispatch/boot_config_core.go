@@ -139,6 +139,9 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	if boot.MeaningVectorArms && boot.SearchHedgeAfter > 0 {
 		problems.group("conflict", errHedgeBesideTheArms, "DISPATCH_SEARCH_HEDGE_AFTER", "DISPATCH_MEANING_VECTOR_ARMS")
 	}
+	boot.MeaningSlots, err = meaningSlots(env)
+	problems.invalid(meaningSlotsSetting, err)
+	checkMeaningSlotConnections(boot, problems)
 	boot.IssueStreamBound, err = issueStreamBound(env)
 	problems.invalid("DISPATCH_ISSUE_STREAM_BOUND", err)
 	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")

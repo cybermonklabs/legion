@@ -668,7 +668,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 			IdleUS: new(int64(math.MaxInt64)), Headers: headers, OtherHeaders: others}
 	}
 	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepEmbedWait,
-		searchStepCount, searchStepRound1, searchStepSlowestWalk, searchStepSlowestExact, searchStepRound2, searchStepPage, searchStepStatement,
+		searchStepCount, searchStepRound1, searchStepSlowestWalk, searchStepSlowestExact, searchStepRound2, searchStepPage, searchStepHelpers, searchStepStatement,
 		searchStepKeywordFallback, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
 		switch step {
 		case searchStepIndexes:
@@ -679,6 +679,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		case searchStepBM25Read:
 			trace.start(step).end(searchOutcomeTimedOut)
 			trace.steps[len(trace.steps)-1].Path = searchBM25Narrow.String()
+		case searchStepHelpers:
+			trace.start(step).end(searchOutcomeTimedOut)
+			trace.steps[len(trace.steps)-1].Helpers = &searchHelpers{Asked: math.MaxInt, Opened: math.MaxInt}
 		default:
 			trace.start(step).end(searchOutcomeTimedOut)
 		}
