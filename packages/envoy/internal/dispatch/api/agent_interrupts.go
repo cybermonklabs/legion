@@ -81,18 +81,12 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := outlivingTheClient(r)
-	sessionID, problem := interruptSessionID(r.PathValue("session_id"))
+	sessionID, problem := agentStreamSessionID(r.PathValue("session_id"))
+	if problem == "" && len(sessionID) != 36 {
+		problem = "session_id must be a session uuid"
+	}
 	if problem != "" {
 		writeError(w, r, apicode.SessionIDInput, problem)
-		return
-	}
-	allowed, err := s.mayRelaySession(ctx, r, sessionID, s.requestViewer)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !allowed {
-		writeAgentInterruptNoResponder(w, r)
 		return
 	}
 	input := v2Body[agentInterruptInput](r)
@@ -123,7 +117,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
 		cause = "no_responder"
-		writeAgentInterruptNoResponder(w, r)
+		writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", cause)
 		return
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
@@ -135,51 +129,27 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
-	var response agentInterruptResponse
-	if valid {
-		partialWriteRecipients(r.Context())
-		outcome = string(answer.Outcome)
-		response = agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
-		if answer.Outcome == agentstream.Stopped {
-			write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
-			defer cancelWrite()
-			var withdrawn []string
-			withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
-			recordError = err != nil
-			response.Withdrawn = &withdrawn
-		}
-	} else {
-		cause = "unreadable"
-	}
-	allowed, checkErr := s.mayRelaySession(ctx, r, sessionID, func(ctx context.Context) (model.Viewer, error) {
-		return s.resolveSocketViewer(ctx, s.requestReader(r))
-	})
-	if checkErr != nil {
-		s.writeHandlerError(w, r, checkErr)
-		return
-	}
-	if !allowed {
-		outcome, cause = "no_answer", "no_responder"
-		writeAgentInterruptNoResponder(w, r)
-		return
-	}
 	if !valid {
+		cause = "unreadable"
 		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		return
 	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	partialWriteRecipients(r.Context())
+	outcome = string(answer.Outcome)
+	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
+	if answer.Outcome == agentstream.Stopped {
+		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
+		defer cancelWrite()
+		var withdrawn []string
+		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
+		if err != nil {
+			recordError = true
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		response.Withdrawn = &withdrawn
 	}
 	WriteJSON(w, http.StatusOK, response)
-}
-
-func interruptSessionID(raw string) (sessionID, problem string) {
-	sessionID, problem = agentStreamSessionID(raw)
-	if problem == "" && len(sessionID) != 36 {
-		problem = "session_id must be a session uuid"
-	}
-	return sessionID, problem
 }
 
 // mayRelaySession reports whether the caller may read what the session answers. While nothing is restricted it reads no
@@ -202,50 +172,6 @@ func (s *server) interruptSessionReadable(ctx context.Context, r *http.Request, 
 	reader := s.requestReader(r)
 	reader.Viewer = &viewer
 	return s.socketReadsSession(socketReaderContext(ctx, reader), sessionID)
-}
-
-func isInterruptRoute(route apiRoute) bool {
-	return route.Method == http.MethodPost && route.Pattern == versionPrefix(route.Version)+"/agents/{session_id}/interrupts"
-}
-
-func (s *server) keyedInterruptSession(held heldRequestKey) (string, bool) {
-	if held.recovery != nil || held.sourceRelation != "" || held.sourceID != "" {
-		return "", false
-	}
-	route, request, found := s.legacyKeyedRoute(held)
-	if !found || !isInterruptRoute(route) {
-		return "", false
-	}
-	sessionID, problem := interruptSessionID(request.PathValue("session_id"))
-	return sessionID, problem == ""
-}
-
-func (s *server) authorizeStoredInterrupt(w http.ResponseWriter, r *http.Request, _ int, _ []byte) bool {
-	sessionID, problem := interruptSessionID(r.PathValue("session_id"))
-	if problem != "" {
-		return true
-	}
-	r, viewer, resolved, err := s.requestViewerOf(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return false
-	}
-	if resolved {
-		allowed, err := s.interruptSessionReadable(r.Context(), r, viewer, sessionID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-		if allowed {
-			return true
-		}
-	}
-	writeAgentInterruptNoResponder(w, r)
-	return false
-}
-
-func writeAgentInterruptNoResponder(w http.ResponseWriter, r *http.Request) {
-	writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", "no_responder")
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {

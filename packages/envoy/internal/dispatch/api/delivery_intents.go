@@ -25,22 +25,6 @@ type deliveryIntentInsert struct {
 	delivery      string
 	connectedOnly bool
 	dedupeID      string
-	projects      []string
-}
-
-// senderProjects is the list of a sending credential that its post's row does not record: the row holds the writer's
-// person, and the one project of a credential that is held to it. The list of any other credential, a personal token of
-// one project among them, goes on the post's first intents alone, since whoever tries the post again is not its writer.
-// It is empty, and not nil, for a credential that lists none: a null list says that nobody recorded one.
-func senderProjects(ctx context.Context) []string {
-	lazy, carried := requestViewerIn(ctx)
-	if !carried || lazy.caller.Project != nil {
-		return nil
-	}
-	if lazy.caller.Credential == nil || lazy.caller.Credential.Projects == nil {
-		return []string{}
-	}
-	return lazy.caller.Credential.Projects
 }
 
 func intentAddressee(target string) string {
@@ -92,7 +76,7 @@ func queueMentionAttempt(
 }
 
 func queueMentionIntents(
-	ctx context.Context, ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, ids *[]string,
+	ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, ids *[]string,
 ) error {
 	ownerKey := commentEventOwnerKey(comment)
 	return ledger.Queue(func(b *store.WriteBatch) error {
@@ -107,7 +91,6 @@ func queueMentionIntents(
 				reason:     model.IntentReasonMention,
 				delivery:   mention.Delivery,
 				dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
-				projects:   senderProjects(ctx),
 			}, ids)
 		}
 		return nil
@@ -116,16 +99,16 @@ func queueMentionIntents(
 
 func queueLatestEventDeliveryIntent(b *store.WriteBatch, intent deliveryIntentInsert, ids *[]string) {
 	b.Queue("insert delivery intent", `
-		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, writer_projects)
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
 		select
 			$1, $2, $3, $4, e.id, $5, e.seq,
-			$6, $7, $8, $9, $10, now(), $11
+			$6, $7, $8, $9, $10, now()
 		from events e
 		where e.id = `+store.LatestEventID+`
 		returning id::text
 	`,
 		intent.postKind, intent.postID, intent.target, intent.attempt, intent.eventOwner,
-		intent.addressee, intent.reason, intent.delivery, intent.connectedOnly, intent.dedupeID, intent.projects,
+		intent.addressee, intent.reason, intent.delivery, intent.connectedOnly, intent.dedupeID,
 	).QueryRow(func(row pgx.Row) error {
 		var id string
 		if err := row.Scan(&id); err != nil {

@@ -27,7 +27,6 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: v2AskIDs(),
 		Refusals: envoyListenerRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followerSessionTokenRefusal, followerSessionUnseenRefusal, followOfAnotherSessionRefusal,
-			sessionOutsideProjectRefusal,
 		),
 	}
 })

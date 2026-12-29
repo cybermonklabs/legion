@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -28,8 +27,6 @@ type messageRelay struct {
 	title           string
 	pending         pendingMessageDelivery
 	isConnectedOnly bool
-	// unseen is that the writer may not see what the message is addressed to, as this try read it.
-	unseen bool
 }
 
 func (m *messageRelay) load(ctx context.Context) (bool, error) {
@@ -52,25 +49,24 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var deleted, seen bool
+	var deleted bool
 	var heldUntil *time.Time
 	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		select `+messageDeliveryColumns+`,
 		       d.urgency, `+model.ConnectedOnlySQL+`,
 		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true),
-		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`,
-		       `+access.WriterSeesTargetSQL("messages", "d.message_id", "$3::text")+`
+		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`
 		from message_deliveries d
 		where d.message_id = $1 and d.attempt = $2
 		for update
-	`, intent.PostID, intent.Attempt, messageTarget(m.message.Target)), &m.urgency, &m.connectedOnly, &deleted, &heldUntil, &seen)
+	`, intent.PostID, intent.Attempt), &m.urgency, &m.connectedOnly, &deleted, &heldUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
 	}
 	if err != nil {
 		return relayAttemptState{}, err
 	}
-	m.read, m.unseen = attempt, !seen
+	m.read = attempt
 	if attempt.RequestedBy != nil {
 		m.actor = *attempt.RequestedBy
 	}
@@ -106,9 +102,6 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
 	route := messageTarget(m.message.Target)
-	if m.unseen {
-		return unseenTarget(route, m.read.Delivery)
-	}
 	if m.read.SessionID != "" {
 		route = "session:" + m.read.SessionID
 	}
@@ -128,6 +121,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 			failure: &failure, updateAttempt: true,
 		}, nil
 	}
+	m.title = resolved.title
 	pending, held, err := m.s.prepareMessageIntentSend(ctx, m.intent, m.message, resolved, claim, m.urgency, m.connectedOnly)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -137,12 +131,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 			claim: claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
 		}, nil
 	}
-	if pending.holderUnseen {
-		target := messageTarget(m.message.Target)
-		pending.resolved = resolvedMention(target, pending.resolved.Delivery, m.s.vacantRoleTarget(ctx, routeRole(target)))
-	}
-	pending.unseen = m.unseen
-	m.message, m.pending, m.title = pending.message, pending, pending.resolved.title
+	m.message, m.pending = pending.message, pending
 	m.isConnectedOnly = pending.connectedOnly || isSessionSwitch(m.message, pending.resolved.Delivery)
 	var directSend *listenerwire.DirectSend
 	if !m.isConnectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
@@ -174,9 +163,6 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 		m.pending.resolved.attemptSessionID, m.pending.resolved.title = outcome.reached, m.s.storedSessionTitle(ctx, outcome.reached)
 	}
 	m.title = m.pending.resolved.title
-	if m.unseen {
-		m.s.logUnseenTarget(m.post(), messageTarget(m.message.Target), m.intent.Attempt)
-	}
 	answer := relayAnswer{handOn: true}
 	if m.s.mayQueueForUnknownSession(m.message, m.pending, m.isConnectedOnly, outcome.failure) {
 		renewed, held, err := m.s.renewMessageIntentClaim(ctx, m.message, m.pending, m.intent.ID)
@@ -294,7 +280,7 @@ func (s *server) prepareMessageIntentSend(
 		urgency:       urgency,
 		connectedOnly: connectedOnly,
 	}
-	held, err := renewMessageIntentClaimTx(ctx, tx, message, intent.ID, &pending)
+	held, err := renewMessageIntentClaimTx(ctx, tx, message.ID, intent.ID, &pending)
 	if err != nil {
 		return pendingMessageDelivery{}, false, err
 	}
@@ -307,25 +293,22 @@ func (s *server) prepareMessageIntentSend(
 	return pending, true, nil
 }
 
-// The row names no session that the message's writer may not see, but for the one that its own target names. So the
-// row that comes back also tells the relay that the writer does not see the holder of a role.
 var messageIntentClaimSQL = intentClaimMirrorSQL("message_deliveries",
 	`,
-			    session_id = coalesce(nullif(session_id, ''), case when $5::text = 'session:' || $3::text or `+
-		access.WriterSeesSQL("messages", "message_deliveries.message_id", "$5::text", "$3::text")+` then $3::text else '' end)`,
+			    session_id = coalesce(nullif(session_id, ''), $3)`,
 	`message_id = $1 and attempt = $2 and state = 'pending' and `+intentClaimHeldHere("$4"),
 	"claimed_at, session_id", "$4")
 
 func renewMessageIntentClaimTx(
-	ctx context.Context, tx pgx.Tx, message model.Message, intentID string, pending *pendingMessageDelivery,
+	ctx context.Context, tx pgx.Tx, messageID, intentID string, pending *pendingMessageDelivery,
 ) (held bool, err error) {
-	if err := lockMessageAttemptTx(ctx, tx, message.ID, pending.attempt); err != nil {
+	if err := lockMessageAttemptTx(ctx, tx, messageID, pending.attempt); err != nil {
 		return false, err
 	}
 	var claimedAt time.Time
 	var sessionID string
 	err = tx.QueryRow(ctx, messageIntentClaimSQL,
-		message.ID, pending.attempt, pending.resolved.attemptSessionID, intentID, messageTarget(message.Target),
+		messageID, pending.attempt, pending.resolved.attemptSessionID, intentID,
 	).Scan(&claimedAt, &sessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -333,7 +316,6 @@ func renewMessageIntentClaimTx(
 	if err != nil {
 		return false, err
 	}
-	pending.holderUnseen = sessionID == "" && pending.resolved.attemptSessionID != ""
 	pending.claimedAt, pending.resolved.attemptSessionID = claimedAt, sessionID
 	return true, nil
 }
@@ -347,7 +329,7 @@ func (s *server) renewMessageIntentClaim(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	next := pending
-	held, err := renewMessageIntentClaimTx(ctx, tx, message, intentID, &next)
+	held, err := renewMessageIntentClaimTx(ctx, tx, message.ID, intentID, &next)
 	if err != nil || !held {
 		return pending, false, err
 	}

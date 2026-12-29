@@ -765,9 +765,7 @@ event, the role and how many times it was kept, and it shows in that issue's his
 notifies no route, so it is never itself sent to the role. Dispatch also posts a message on the
 issue, or on the issue of the document the event is about: one message for each role in each
 hour, posted when that hour ends, naming every event the role did not take on that issue in the
-hour. An event with content of a private project, or of one being made private, goes in a message
-of its own, which only a reader of that project sees. Dispatch writes the message itself, so it is
-not sent to the role either.
+hour. Dispatch writes the message itself, so it is not sent to the role either.
 
 ### What a restored session gets
 
