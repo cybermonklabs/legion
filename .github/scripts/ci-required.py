@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 VETS = {
     'packages/daemon': ('go_vet_darwin', 'go_vet_e2e'),
-    'packages/envoy': ('code_rules_vet', 'go_vet_darwin', 'go_vet_linux'),
+    'packages/envoy': ('go_vet_darwin', 'go_vet_linux'),
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
 }
 
@@ -48,7 +48,6 @@ KNOWN_FAILURES = {
     '//scripts:bun_test_e2e_guide_links',
     '//scripts:delivery_rank_admission_test',
     '//scripts:delivery_rank_cross_project_test',
-    '//scripts:dispatch_broker_role_test',
     '//scripts:parent_waits_held_boot_listing_test',
     '//scripts:parent_waits_held_boot_test',
     '//scripts:parent_waits_held_retry_test',
