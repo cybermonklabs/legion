@@ -29,7 +29,7 @@ const taskRetryStart = 90 * time.Second
 
 const taskRetryLegacyRestart = "api: a retry restarted a phase"
 
-const taskRetryStopHeld = "supervise: a person or the controller stopped this claim, and this start was written before the stop; it starts nothing"
+const taskRetryStopHeld = "outbox start at or before its claim's stop; finished without acting"
 
 const taskRetryRowWaits = "outbox row waits"
 
@@ -357,13 +357,22 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 		}
 		mark := r.mark()
 		r.rows.release(older)
-		refused := testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return len(r.linesAfter(mark, taskRetryStopHeld)) != 0 })
+		refusedRow := func() int {
+			count := 0
+			for _, line := range r.linesAfter(mark, taskRetryStopHeld) {
+				if row, ok := line["row"].(float64); ok && int64(row) == older && line["claim"] == string(r.token) {
+					count++
+				}
+			}
+			return count
+		}
+		refused := testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return refusedRow() != 0 && r.rowRan(older) })
 		after := r.claim(r.token)
 		if !refused || r.launches() != r.spawned || r.latest().Launch != r.took.Launch || after.State != supervise.StateQueued ||
 			!after.StopHolds() || after.Locator != nil || after.Pending == nil || after.Pending.ID != r.binding {
 			t.Fatalf("the retry row %d queued before the stop was not refused by the stop: the daemon logged that refusal %d times. %s; "+
 				"want the row refused, no runtime launch and the worker left queued with its stop holding and its delivery %s",
-				older, len(r.linesAfter(mark, taskRetryStopHeld)), r.say("after the older retry ran"), r.binding)
+				older, refusedRow(), r.say("after the older retry ran"), r.binding)
 		}
 
 		heldRead, releaseRead := r.front.hold(taskRetryWorkflowRead(r.issue))
