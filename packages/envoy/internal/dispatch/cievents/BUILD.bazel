@@ -60,6 +60,7 @@ go_test(
         "ci_lane_evidence_repair_test.go",
         "copy_token_test.go",
         "delivery_repo_test.go",
+        "gap_evidence_test.go",
         "helpers_test.go",
         "lanestart_test.go",
         "lock_test.go",
