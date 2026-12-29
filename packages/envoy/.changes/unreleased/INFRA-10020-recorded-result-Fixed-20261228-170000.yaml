@@ -3,6 +3,8 @@ body: |-
   The refusal of a result at an unknown commit no longer tells the caller whether a linked pull request that is hidden from them is open or merged. It reads as for a pull request that does not exist, and a repository that is closed to the caller reads as one that the App is not installed on.
   `POST /api/v1/issues/{key}/results`, its dry run and `POST /deploys` refuse the head commit of such a pull request as an unknown commit. The configured recorder of a deploy is exempt.
   Setting an architecture or a spec source (`PUT /projects/{key}/architecture-sources/{owner}/{repo}` in v1 and v2, `PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}`) answers `409 SOURCE_ACCESS` for a branch of such a pull request, as for a branch that does not exist. So it does for a branch whose name holds the key of an issue that is hidden from the caller, and a forward-merge read does the same. The default branch is exempt.
+  A result that Dispatch takes from CI (`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks`) leaves the output of a CI run out of `observed` where it names a pull request that the caller may not know, or an issue that is hidden from them. The conclusion and the address stay.
+  Once a project is private or being made so, or a member is limited, `POST /api/v2/issues/{key}/result-carries` answers `409 CHECK_CONTENDED` with `Retry-After` while Dispatch has not stored yet who may read the pass that it carries.
   Until Dispatch has read a newly linked pull request, a caller who does not see every project gets these answers for it too.
 time: 2026-12-28T17:00:00Z
 custom:

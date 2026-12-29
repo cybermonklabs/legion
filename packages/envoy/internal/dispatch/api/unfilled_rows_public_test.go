@@ -282,7 +282,7 @@ func TestADocumentListsItsMentionsOfWhatDoesNotExist(t *testing.T) {
 			}
 			hideAProject(t, database)
 			requireReferences(t, handler, document, "alice", listed)
-			requireReferences(t, handler, document, "bob", nil)
+			requireReferences(t, handler, document, "bob", listed)
 		})
 	}
 }

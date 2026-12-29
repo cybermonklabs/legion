@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -21,7 +20,7 @@ func pullRequestItemDecisionQuery(observed, projects, everyProject, open, bound 
 				or (c.unread and not (` + everyProject + `))
 				or (m.observed and not (` + open + `) and (not c.own_claimed or c.words_unread))
 				or (m.observed and c.words_unread and not (` + everyProject + `) and ` + namedUnseen + `) as hidden,
-			not m.observed and not (` + everyProject + `) and (exists (` + refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number") + `) or ` + namedUnseen + `) as unknown_kind,
+			not m.observed and not (` + everyProject + `) and (exists (` + itemLinksUnderEveryName("c.repo", "c.number") + `) or ` + namedUnseen + `) as unknown_kind,
 			m.projects
 		from metadata m
 	)
@@ -42,17 +41,25 @@ func pullRequestItemNamedSQL(observed, projects string) string {
 	)`
 }
 
-func pullRequestItemObserved(repo, number, heads, deliveries string) string {
-	return `(exists (select from public.pull_request_items i where i.repo = ` + repo + ` and i.number = ` + number + `)
-				or exists (select from ` + heads + ` h where lower(h.repo) = ` + repo + ` and h.number = ` + number + `)
-				or exists (select from ` + deliveries + ` d where lower(d.repo) = ` + repo + ` and d.number = ` + number + `))`
+// itemLinksUnderEveryName is the links that stand for one item, under any name of its repository.
+func itemLinksUnderEveryName(repo, number string) string {
+	return `select from public.github_item_link_keys(` + repo + `, ` + number + `)`
+}
+
+// itemObservedUnderEveryName is whether Dispatch holds a record of the pull request under any name of its repository.
+func itemObservedUnderEveryName(repo, number, heads, deliveries string) string {
+	return `exists (select from public.repository_names_of(` + repo + `) every(name)
+				where exists (select from public.pull_request_items i where i.repo = every.name and i.number = ` + number + `)
+					or exists (select from ` + heads + ` h where lower(h.repo) = every.name and h.number = ` + number + `)
+					or exists (select from ` + deliveries + ` d where lower(d.repo) = every.name and d.number = ` + number + `))`
 }
 
 // pull_request_item_current_claims is plpgsql so that a call with stored claims never starts the statement that works
 // them out. Every change of what that statement reads leaves a mark or the refreshed claims in its own transaction, so
 // stored claims without a mark are the claims. A row queued for its first read has none yet and says so by
 // item_claims_unread. A release that raises attributiontext.Version changes the statement but no stored row, so its
-// migration marks every item.
+// migration marks every item. A later mark leaves the stored claims in force: the rename that left it has settled each item
+// that it gave a claim which somebody may not see.
 //
 // pull_request_items_admission keeps one plan. Postgres would plan it anew for each array, which costs more than the
 // decision of a short list.
@@ -71,10 +78,10 @@ begin
 	return query select i.item_claim_issue_keys, i.item_claims_unread, i.item_own_claimed, i.item_words_unread, true
 		from public.pull_request_items i
 		where i.repo = p_repo and i.number = p_number and not i.item_claims_unread
-			and not exists (select from public.pull_request_item_claim_marks m where m.repo = i.repo and m.number = i.number);
+			and not exists (select from public.pull_request_item_claim_marks m where m.repo = i.repo and m.number = i.number and not m.later);
 	if not found then
 		return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread,
-			` + pullRequestItemObserved("p_repo", "p_number", "public.pull_request_heads", "public.delivery_pull_requests") + `
+			` + itemObservedUnderEveryName("p_repo", "p_number", "public.pull_request_heads", "public.delivery_pull_requests") + `
 		from public.pull_request_item_claims(p_repo, p_number) c;
 	end if;
 end $$;

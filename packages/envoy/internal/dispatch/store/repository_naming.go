@@ -25,12 +25,12 @@ func (l repositoryLink) tableIndex() tableIndex {
 	}
 }
 
-// issueProject is the project of the issue that key names. A key begins with the key of its project
+// IssueProject is the project of the issue that key names. A key begins with the key of its project
 // (issues_key_has_project_prefix), and each column that this reads is a foreign key of issues.
-func issueProject(key string) string { return "split_part(" + key + ", '-', 1)" }
+func IssueProject(key string) string { return "split_part(" + key + ", '-', 1)" }
 
-// gitHubRepositoryOfLink is the owner and the name in the address of a GitHub repository or of a page below it, or null.
-func gitHubRepositoryOfLink(url string) string {
+// GitHubRepositoryOfLink is the owner and the name in the address of a GitHub repository or of a page below it, or null.
+func GitHubRepositoryOfLink(url string) string {
 	return "substring(lower(" + url + `) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$')`
 }
 
@@ -52,28 +52,28 @@ var (
 	}
 	repositoryNamings = append(slices.Clone(repositoryOpenings),
 		repositoryLink{
-			rows: "public.pull_request_heads naming_head", project: issueProject("naming_head.issue_key"), repository: "lower(naming_head.repo)",
+			rows: "public.pull_request_heads naming_head", project: IssueProject("naming_head.issue_key"), repository: "lower(naming_head.repo)",
 			held: "naming_head.issue_key is not null", index: "pull_request_heads_repo_project", migration: "20261227134619",
 		},
 		repositoryLink{
-			rows: "public.pull_request_heads naming_head", project: issueProject("naming_head.issue_key"), repository: "lower(naming_head.read_via)",
+			rows: "public.pull_request_heads naming_head", project: IssueProject("naming_head.issue_key"), repository: "lower(naming_head.read_via)",
 			held:  "naming_head.issue_key is not null and naming_head.read_via is not null",
 			index: "pull_request_heads_read_via_project", migration: "20261227134620",
 		},
 		repositoryLink{
-			rows: "public.delivery_pull_requests naming_delivery", project: issueProject("naming_delivery.issue_key"), repository: "lower(naming_delivery.repo)",
+			rows: "public.delivery_pull_requests naming_delivery", project: IssueProject("naming_delivery.issue_key"), repository: "lower(naming_delivery.repo)",
 			held: "naming_delivery.issue_key is not null", index: "delivery_pull_requests_repo_project",
 		},
 		// A close and its head mostly spell the repository alike. The first lookup then spares the second, which reads each
 		// head of the repository.
 		repositoryLink{
-			rows: "public.pull_request_closes naming_close", project: issueProject("naming_close.issue_key"), repository: "lower(naming_close.repo)",
+			rows: "public.pull_request_closes naming_close", project: IssueProject("naming_close.issue_key"), repository: "lower(naming_close.repo)",
 			held: `naming_close.closed_at is null and naming_close.dropped_at is null
 			and (exists (select from public.pull_request_heads naming_head where naming_head.repo = naming_close.repo and naming_head.number = naming_close.number)
 				or exists (select from public.pull_request_heads naming_head where lower(naming_head.repo) = lower(naming_close.repo) and naming_head.number = naming_close.number))`,
 		},
 		repositoryLink{
-			rows: "public.check_results naming_result", project: issueProject("naming_result.check_issue_key"), repository: "lower(naming_result.commit_repo)",
+			rows: "public.check_results naming_result", project: IssueProject("naming_result.check_issue_key"), repository: "lower(naming_result.commit_repo)",
 			held: "naming_result.commit_repo is not null", index: "check_results_commit_repo_project", migration: "20261227134622",
 		},
 		repositoryLink{
@@ -99,8 +99,8 @@ var (
 			and not (naming_member ->> 'number')::int = any(naming_staging.told_members)`,
 		},
 		repositoryLink{
-			rows: "public.issue_external_links naming_link", project: issueProject("naming_link.issue_key"), repository: gitHubRepositoryOfLink("naming_link.url"),
-			held:  gitHubRepositoryOfLink("naming_link.url") + " is not null",
+			rows: "public.issue_external_links naming_link", project: IssueProject("naming_link.issue_key"), repository: GitHubRepositoryOfLink("naming_link.url"),
+			held:  GitHubRepositoryOfLink("naming_link.url") + " is not null",
 			index: "issue_external_links_repository_project", migration: "20261227134624",
 		},
 	)
@@ -227,6 +227,18 @@ func hiddenNamedRepositories(projects string) string {
 		select named.repository from named`
 }
 
+// hiddenOrRenamedRepositories adds to hiddenNamedRepositories each name of a repository whose rename is still being worked
+// off. A row under one of its names may be about a pull request that a hidden project names under another, and has no item
+// yet that says so.
+func hiddenOrRenamedRepositories(projects string) string {
+	return hiddenNamedRepositories(projects) + `
+		union
+		select every.name
+		from public.pull_request_item_claim_marks renamed
+		cross join lateral public.repository_names_of(renamed.repo) every (name)
+		where renamed.number = 0 and cardinality(` + hiddenProjectKeys + `) > 0`
+}
+
 func closedRepositories(projects string) string {
 	return namedByHidden(projects) + `
 		select named.repository from named
@@ -246,7 +258,7 @@ func repositoriesGiven(open, repositories string) string {
 // RowSecurityViewer that is no viewer of the transaction. projects is a SQL text[] and open a SQL boolean. The statement
 // must run as the owner of the tables.
 func HiddenNamedRepositoriesSQL(projects, open string) string {
-	return repositoriesGiven(open, hiddenNamedRepositories(projects))
+	return repositoriesGiven(open, hiddenOrRenamedRepositories(projects))
 }
 
 // ClosedRepositoriesSQL returns, as HiddenNamedRepositoriesSQL does, those that no project of projects opens.
@@ -257,16 +269,9 @@ func ClosedRepositoriesSQL(projects, open string) string {
 // viewerRepositoriesSQL renders the owner-run functions that answer both lists for the viewer of the transaction. The
 // first test leaves every arm unread for a viewer that neither concerns.
 func viewerRepositoriesSQL() string {
-	const projects = "select public.dispatch_viewer_projects()"
 	function := func(name, repositories string) string {
 		signature := "function public." + name + "()"
-		return "create " + signature + ` returns text[]
-language sql stable parallel safe security definer
-set search_path = pg_catalog, public, pg_temp
-as $$
-	select case when public.dispatch_viewer_open() and public.dispatch_privacy_active() then array(` + repositories + `
-	) else '{}'::text[] end
-$$;
+		return "create " + viewerRepositoriesFunction(name, repositories) + `
 revoke all on ` + signature + ` from public, dispatch_row_limited;
 do $$
 begin
@@ -278,8 +283,25 @@ $$;
 grant execute on ` + signature + ` to dispatch_app;
 `
 	}
-	return function(viewerHiddenNamedRepositories, hiddenNamedRepositories(projects)) +
-		function(viewerClosedRepositories, closedRepositories(projects))
+	return function(viewerHiddenNamedRepositories, hiddenNamedRepositories(viewerProjects)) +
+		function(viewerClosedRepositories, closedRepositories(viewerProjects))
+}
+
+const viewerProjects = "select public.dispatch_viewer_projects()"
+
+func viewerRepositoriesFunction(name, repositories string) string {
+	return "function public." + name + `() returns text[]
+language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+	select case when public.dispatch_viewer_open() and public.dispatch_privacy_active() then array(` + repositories + `
+	) else '{}'::text[] end
+$$;`
+}
+
+// ViewerHiddenNamedRepositoriesSQL replaces the function that viewerRepositoriesSQL made before there were kept names.
+func ViewerHiddenNamedRepositoriesSQL() string {
+	return "create or replace " + viewerRepositoriesFunction(viewerHiddenNamedRepositories, hiddenOrRenamedRepositories(viewerProjects)) + "\n"
 }
 
 func viewerRepositoriesDownSQL() string {

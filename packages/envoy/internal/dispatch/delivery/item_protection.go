@@ -171,15 +171,8 @@ func ListObservedUnreadPullRequests(ctx context.Context, pool *store.Pool, limit
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[PullRequestKey])
 }
 
-// itemRepositoryNames is the CTE names: $1 and each other stored name of the repository it leads to.
-const itemRepositoryNames = `repository_identities as materialized (` + store.RepositoryIdentitiesSQL + `
-	), names as materialized (
-		select $1::text as name
-		union
-		select other.name from repository_identities asked
-		join repository_identities other using (repository_id)
-		where asked.name = $1
-	)`
+// itemRepositoryNames is the CTE names: $1 and each other name of the repository it leads to.
+const itemRepositoryNames = `names as materialized (select name from public.repository_names_of($1) every(name))`
 
 const itemCommitQuery = `
 	with ` + itemRepositoryNames + `, heading (repo, number) as (
@@ -235,66 +228,53 @@ func readItemUsesWithAnswers(ctx context.Context, q store.Queryer, pulls []PullR
 		args = append(args, encoded)
 		relations = itemAnswerReadRelations + ", "
 		claimQuery = itemAnswerClaimQuery
-		observed = pullRequestItemObserved("c.repo", "c.number", "item_effective_heads", "item_effective_deliveries")
+		observed = itemObservedUnderEveryName("c.repo", "c.number", "item_effective_heads", "item_effective_deliveries")
 	}
 	projectParam := fmt.Sprintf("$%d::text[]", len(args)+1)
 	everyParam := fmt.Sprintf("$%d::boolean", len(args)+2)
 	openParam := fmt.Sprintf("$%d::boolean", len(args)+3)
 	args = append(args, projects, everyProject, open)
 	decision := pullRequestItemDecisionQuery(observed, projectParam, everyParam, openParam, "true")
-	rows, err := q.Query(ctx, `with recursive repository_identities as materialized (`+store.RepositoryIdentitiesSQL+`
-		), repository_names as materialized (
-			select asked.name as asked, other.name,
-				coalesce(other.name = (select lower(last.repository) from (`+store.RepositoryNameNowSQL("other.repository_id")+`) last), true) as present
-			from repository_identities asked
-			join repository_identities other on other.repository_id = asked.repository_id and other.name <> asked.name
+	// The claims of a pull request hold what every name of its repository says. A project that names the repository can
+	// withhold words that nobody read, and that is asked of the name now too, since GitHub answers from it.
+	rows, err := q.Query(ctx, `with recursive names_now as materialized (
+			select asked.name as asked, other.name
+			from public.github_repository_names asked
+			join public.github_repository_names other on other.repository_id = asked.repository_id and other.name <> asked.name and not other.former
+			where asked.name = any($1::text[]) and not asked.former
+				and coalesce(other.name = (select lower(last.repository) from (`+store.RepositoryNameNowSQL("other.repository_id")+`) last), true)
 		), item_listed as materialized (
-			select p.repo, p.number, p.place, true as present
+			select p.repo, p.number, p.place
 			from unnest($1::text[], $2::integer[]) with ordinality as p(repo, number, place)
 			union all
-			select other.name, p.number, p.place, other.present
+			select other.name, p.number, p.place
 			from unnest($1::text[], $2::integer[]) with ordinality as p(repo, number, place)
-			join repository_names other on other.asked = p.repo
+			join names_now other on other.asked = p.repo
 		), `+relations+`claims as materialized (
-			select p.repo, p.number, p.place, p.present, c.*
+			select p.repo, p.number, p.place, c.*
 			from item_listed p
 			cross join lateral `+claimQuery+` c
 		), `+pullRequestItemNamedSQL(observed, projectParam)+`
-		select c.place, c.words_unread, d.hidden,
-			case when d.unobserved_kind and not c.present then exists (`+refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number")+`) else d.unobserved_kind end,
-			d.target_project_keys, `+observed+`
+		select c.place, d.hidden, d.unobserved_kind, d.target_project_keys, `+observed+`
 		from claims c cross join lateral (`+decision+`) d`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of %d pull requests: %w", len(pulls), err)
 	}
 	uses := make([]PullRequestItemUse, len(pulls))
-	wordsRead, linkedElsewhere := make([]bool, len(pulls)), make([]bool, len(pulls))
 	var place int
-	var wordsUnread bool
 	var judged PullRequestItemUse
-	if _, err := pgx.ForEachRow(rows, []any{&place, &wordsUnread, &judged.Hidden, &judged.UnobservedKind, &judged.TargetProjectKeys, &judged.Observed}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&place, &judged.Hidden, &judged.UnobservedKind, &judged.TargetProjectKeys, &judged.Observed}, func() error {
 		use := &uses[place-1]
 		use.Hidden = use.Hidden || judged.Hidden
 		use.UnobservedKind = use.UnobservedKind || judged.UnobservedKind
 		use.Observed = use.Observed || judged.Observed
 		use.TargetProjectKeys = append(use.TargetProjectKeys, judged.TargetProjectKeys...)
-		wordsRead[place-1] = wordsRead[place-1] || judged.Observed && !wordsUnread
-		linkedElsewhere[place-1] = linkedElsewhere[place-1] || !judged.Observed && len(judged.TargetProjectKeys) != 0
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the claims of %d pull requests: %w", len(pulls), err)
 	}
 	for index := range uses {
 		use := &uses[index]
-		if use.Observed {
-			// What leaves the kind of an unstored number open withholds a stored pull request until its words are read.
-			use.Hidden = use.Hidden || use.UnobservedKind && !wordsRead[index]
-			use.UnobservedKind = false
-			// A linked pull request with unread words can name any project.
-			if linkedElsewhere[index] && !wordsRead[index] {
-				use.TargetProjectKeys = append(use.TargetProjectKeys, store.EveryProjectTarget)
-			}
-		}
 		if use.Hidden || use.UnobservedKind {
 			*use = PullRequestItemUse{GitHubItemUse: GitHubItemUse{Hidden: use.Hidden, UnobservedKind: !use.Hidden}}
 			continue

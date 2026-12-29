@@ -82,15 +82,13 @@ func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchPr
 
 type sourceRow struct{ table, id string }
 
-// sourceID is the one column that names a row of table. An undelivered note has no such column.
+// sourceID is the one column that names a row of table.
 func sourceID(table string) (column, kind string) {
 	switch table {
 	case "agent_sessions":
 		return "id", "text"
 	case "session_titles":
 		return "session_id", "text"
-	case "outbox_role_undelivered_notes":
-		return "", ""
 	default:
 		return "id", "uuid"
 	}

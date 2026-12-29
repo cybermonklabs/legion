@@ -27,7 +27,6 @@ func init() {
 			RowSecurityClasses[name] = table
 		}
 	}
-	liveMigrationRegistry = liveRowSecurityRegistry(RowSecurityClasses)
 	deliveryMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
 	activateDeliveryRowSecurity(RowSecurityClasses)
 	repositoryMappingMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)

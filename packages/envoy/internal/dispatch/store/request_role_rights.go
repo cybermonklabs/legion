@@ -30,12 +30,11 @@ $$`
 // servesRequests says of a table, c, that a policy for RequestRole has a rule other than false.
 const servesRequests = `exists (select from pg_catalog.pg_policy rule where rule.polrelid = c.oid and rule.polpermissive
 	and to_regrole('` + RequestRole + `')::oid = any(rule.polroles)
-	and 'false' <> any(array[pg_get_expr(rule.polqual, rule.polrelid), pg_get_expr(rule.polwithcheck, rule.polrelid)]))`
+	and false = any(array[public.dispatch_rule_is_false(rule.polqual), public.dispatch_rule_is_false(rule.polwithcheck)]))`
 
 // hiddenFromOpenRoleSQL finds the tables that show a request a row and OpenRole none.
 const hiddenFromOpenRoleSQL = `select coalesce(array_agg(c.relname::text order by c.relname), '{}') from pg_catalog.pg_class c
-	where to_regprocedure('public.dispatch_equal_request_roles()') is not null
-		and c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity
+	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity
 		and has_any_column_privilege(to_regrole('` + RequestRole + `')::oid, c.oid, 'SELECT')
 		and ` + servesRequests + `
 		and not exists (select from pg_catalog.pg_policy rule
@@ -53,10 +52,17 @@ func equalRequestRoles(ctx context.Context, tx pgx.Tx) error {
 // finishRequestRoles ends each run, also one with nothing to apply, so that it repairs a right that was given or taken by
 // hand. The run that makes OpenRole has no other call.
 func (s *Store) finishRequestRoles(ctx context.Context, locking pgmigrate.Locking) error {
-	return locking.RetryLockTimeouts(ctx, "the rights of "+OpenRole, func(ctx context.Context) error {
+	return locking.RetryTableLockTimeouts(ctx, "the runner's step on the rights of "+OpenRole, "pg_policy", func(ctx context.Context) error {
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if err := locking.Pin(ctx, tx); err != nil {
 				return fmt.Errorf("pin the runner's settings: %w", err)
+			}
+			var made bool
+			if err := tx.QueryRow(ctx, `select to_regprocedure('public.dispatch_equal_request_roles()') is not null`, pgx.QueryExecModeExec).Scan(&made); err != nil {
+				return fmt.Errorf("read whether the database makes the rights of %s equal: %w", OpenRole, err)
+			}
+			if !made {
+				return nil
 			}
 			if err := equalRequestRoles(ctx, tx); err != nil {
 				return err

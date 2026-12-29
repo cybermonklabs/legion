@@ -7,7 +7,6 @@ lock table "public"."delivery_pull_requests",
   "public"."pull_request_former_heads",
   "public"."pull_request_heads",
   "public"."pull_request_item_claim_marks",
-  "public"."pull_request_item_heads",
   "public"."pull_request_items"
   in share row exclusive mode nowait;
 create trigger pull_request_item_claim_marks_notify after insert on public.pull_request_item_claim_marks
@@ -42,8 +41,6 @@ create trigger issues_item_claims_update after update on public.issues referenci
     for each statement execute function public.issues_item_claims();
 create trigger projects_item_claims_update after update on public.projects referencing old table as old_rows new table as new_rows
     for each statement execute function public.projects_item_claims();
-create trigger pull_request_items_value_lock before insert on public.pull_request_items for each row execute function public.pull_request_items_value_lock();
-create trigger pull_request_item_heads_value_lock before insert on public.pull_request_item_heads for each row execute function public.pull_request_item_heads_value_lock();
 create trigger issues_value_lock before insert on public.issues for each row execute function public.issues_value_lock();
 create trigger issue_external_links_value_lock before insert on public.issue_external_links for each row execute function public.issue_external_links_value_lock();
 create trigger pull_request_items_first_unread_at

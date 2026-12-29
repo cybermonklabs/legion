@@ -108,7 +108,7 @@ func TestTheRepositoryListsAreTheNamesOfTheHiddenProjects(t *testing.T) {
 	}
 }
 
-// TestTheKeyOfAnIssueNamesItsProject holds what issueProject rests on for each column that it reads.
+// TestTheKeyOfAnIssueNamesItsProject holds what IssueProject rests on for each column that it reads.
 func TestTheKeyOfAnIssueNamesItsProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

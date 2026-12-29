@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -314,7 +315,7 @@ func deferredIndexVersion(version int) bool {
 	switch version {
 	case 20261221100612, 20261221120305, 20261221211037,
 		20261222175303, 20261222175305, 20261222175310,
-		20261225233023, 20261225233024:
+		20261225233023:
 		return true
 	}
 	return false
@@ -928,6 +929,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		if equalRoles && changesRights.MatchString(migration.SQL) {
 			if err := equalRequestRoles(ctx, tx); err != nil {
+				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					return &pgmigrate.LockTimeoutError{Migration: migration.Name, Timeout: s.lockTimeout(), Err: err}
+				}
 				return err
 			}
 		}

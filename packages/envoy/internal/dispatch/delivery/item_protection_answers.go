@@ -225,7 +225,7 @@ func itemAnswerRelations() string {
 		"'title', case when step.stamp then stored.title else excluded.title end",
 		"'url', case when step.stamp then stored.url else excluded.url end")
 	return `item_requested as materialized (
-    select distinct p.repo, p.number from item_listed p
+    select distinct every.name as repo, p.number from item_listed p cross join lateral public.repository_names_of(p.repo) every(name)
 ), item_answer_steps as materialized (
     select a.value->'head' as head, nullif(a.value->'evidence', 'null'::jsonb) as evidence,
         (a.value->>'stamp')::boolean as stamp, a.place,

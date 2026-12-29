@@ -27,8 +27,11 @@ type GitHubRepositoryObservation struct {
 
 // RecordGitHubRepositoryObservation keeps delivery evidence immutable and only extends the read
 // times of an identical REST fact; neither source writes grants or current-name state.
+//
+// An observation that renames a repository settles each pull request to which it gives a hidden claim, and waits for its
+// writers. A retry would find the same work, so the default statement timeout does not end it.
 func RecordGitHubRepositoryObservation(ctx context.Context, tx pgx.Tx, observation GitHubRepositoryObservation) (bool, error) {
-	tag, err := tx.Exec(ctx, `insert into github_repository_observations as o
+	tag, err := ExecLockWaitTag(ctx, tx, `insert into github_repository_observations as o
 		(source,source_key,repository_id,repository,previous_repository,queried_repository,action,visibility,observed_at,last_observed_at)
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
 		on conflict (source,source_key) do update

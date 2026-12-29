@@ -8,8 +8,12 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // roleDifferencesSQL compares what the two roles of a request may do, however each came to it, and the rights that a new
@@ -43,6 +47,11 @@ const roleDifferencesSQL = `
 	from pg_catalog.pg_default_acl made
 	where array(select acl.privilege_type from aclexplode(made.defaclacl) acl where acl.grantee = 'dispatch_app'::regrole order by 1)
 		<> array(select acl.privilege_type from aclexplode(made.defaclacl) acl where acl.grantee = 'dispatch_open'::regrole order by 1)`
+
+const (
+	equalRolesFunctionSQL = `select pg_get_functiondef('public.dispatch_equal_request_roles()'::regprocedure)`
+	servedRule            = `false = any(array[public.dispatch_rule_is_false(p.polqual), public.dispatch_rule_is_false(p.polwithcheck)])`
+)
 
 // keepRolesApart takes the work from the function that makes the rights equal, so that a run goes on without it.
 const keepRolesApart = `create or replace function public.dispatch_equal_request_roles() returns void language sql as 'select'`
@@ -191,15 +200,11 @@ func TestARightOnAClosedTableOpensItForNobody(t *testing.T) {
 		t.Errorf("after the run dispatch_open reads %d projects (%v), want each of them", rows, err)
 	}
 
-	var definition string
-	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.dispatch_equal_request_roles()'::regprocedure)`).Scan(&definition); err != nil {
-		t.Fatal(err)
-	}
-	const rule = "'false' <> any(array[pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)])"
-	if strings.Count(definition, rule) != 1 {
+	definition := readNames(t, database.Pool, equalRolesFunctionSQL)[0]
+	if strings.Count(definition, servedRule) != 1 {
 		t.Fatal("control: the function does not hold the condition that the test takes out")
 	}
-	everyTable := strings.Replace(definition, rule, "true", 1)
+	everyTable := strings.Replace(definition, servedRule, "true", 1)
 	if rows, err := rowsOf("key_fill_control", everyTable+`; select public.dispatch_equal_request_roles()`); !errors.Is(err, errRolledBack) || rows != 1 {
 		t.Errorf("control: without the condition dispatch_open reads %d rows of the closed table (%v), want 1", rows, err)
 	}
@@ -263,4 +268,104 @@ func TestARunNamesATableThatShowsTheOpenRoleNoRow(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "a request may read later_table, and no policy there admits dispatch_open") {
 		t.Errorf("the run returned %v, want an error that names later_table", err)
 	}
+}
+
+func holdRowSecurityTables(t *testing.T, database *Store) pgx.Tx {
+	t.Helper()
+	tables := readNames(t, database.Pool, `select oid::regclass::text from pg_class where relrowsecurity and relnamespace = 'public'::regnamespace`)
+	if len(tables) == 0 {
+		t.Fatal("no table has row security, so nothing is held")
+	}
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `lock table `+strings.Join(tables, ", ")+` in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	return holder
+}
+
+// TestARunWithNothingToChangeWaitsForNoTable: each start of a server ends in such a run, also beside a table that somebody
+// holds. The control reads the rules through pg_get_expr, which opens each table that has a policy.
+func TestARunWithNothingToChangeWaitsForNoTable(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name, rule string
+		waits      bool
+	}{
+		{name: "the rules as pg_policy stores them", rule: servedRule},
+		{name: "control: the rules as pg_get_expr writes them", waits: true,
+			rule: `'false' <> any(array[pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)])`},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			changeRow(t, database, strings.Replace(readNames(t, database.Pool, equalRolesFunctionSQL)[0], servedRule, run.rule, 1))
+			holdRowSecurityTables(t, database)
+			database.locking.Timeout, database.locking.RetryBudget = shortLockTimeout, time.Nanosecond
+			err := database.Migrate(t.Context())
+			if waited := ReadSQLState(err).Is(pgerrcode.LockNotAvailable); waited != run.waits || err != nil && !waited {
+				t.Errorf("the run beside the held tables ends with %v, want a lock timeout: %t", err, run.waits)
+			}
+		})
+	}
+}
+
+// TestTheRunnerWaitsForATableThatNeedsThePolicyOfTheOpenRole: a policy is made under a lock on its table, so a holder that
+// ends between two attempts must not end the run, neither at its end nor in the transaction of a migration.
+func TestTheRunnerWaitsForATableThatNeedsThePolicyOfTheOpenRole(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]func(*testing.T, *Store) error{
+		"at the end of a run": func(_ *testing.T, database *Store) error { return database.Migrate(context.Background()) },
+		"with a migration that takes a right": func(t *testing.T, database *Store) error {
+			return applyLaterFile(t, database, "20991231000001_later_right", `revoke insert on public.comments from dispatch_app`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			changeRow(t, database, `drop policy dispatch_open_role on public.issues`)
+			holder := holdRowSecurityTables(t, database)
+			fake := underLocking(database, shortLockTimeout)
+			pause := fake.Now().Add(retryPause(1))
+			ended := make(chan error, 1)
+			go func() { ended <- run(t, database) }()
+			testwait.UntilBeforeAnswer(t, "the runner's pause after its first attempt", "the run", ended, func() (bool, bool) {
+				paused := slices.ContainsFunc(fake.Armed(), pause.Equal)
+				return paused, paused
+			})
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			fake.Advance(retryPause(1))
+			if err := testwait.Receive(t, "the run to end once the table is free", ended); err != nil {
+				t.Fatalf("the run once the table is free: %v", err)
+			}
+			contentWant(t, database, `select count(*)::text from pg_policy where polrelid = 'public.issues'::regclass and polname = 'dispatch_open_role'`, "1")
+			if differences := readNames(t, database.Pool, roleDifferencesSQL); len(differences) != 0 {
+				t.Errorf("after the run: %s", strings.Join(differences, "; "))
+			}
+		})
+	}
+}
+
+// TestARuleThatIsFalseIsKnownWithoutItsTable compares the stored form with what pg_get_expr writes, for each policy of the
+// schema and for rules of other forms.
+func TestARuleThatIsFalseIsKnownWithoutItsTable(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, `create table public.later_rules (id integer);
+		create policy never on public.later_rules using (false) with check (false);
+		create policy never_by_cast on public.later_rules using ('f'::boolean);
+		create policy always on public.later_rules using (true) with check (true);
+		create policy never_true on public.later_rules using (1 = 2) with check (not true);
+		create policy writes on public.later_rules for insert with check (id = 1)`)
+	const counts = `select count(*) filter (where known) || ' false, ' || count(*) filter (where not known) || ' other, ' || count(*) filter (where known is distinct from written) || ' wrong'
+		from pg_policy p cross join lateral (values
+			(dispatch_rule_is_false(p.polqual), pg_get_expr(p.polqual, p.polrelid) = 'false'),
+			(dispatch_rule_is_false(p.polwithcheck), pg_get_expr(p.polwithcheck, p.polrelid) = 'false')) rule(known, written)`
+	contentWant(t, database, counts+` where p.polrelid = 'public.later_rules'::regclass`, "3 false, 5 other, 0 wrong")
+	contentWant(t, database, `select split_part(held, ', ', 3) from (`+counts+`) every(held)`, "0 wrong")
 }

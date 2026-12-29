@@ -68,10 +68,10 @@ const OwnerRecordsConfiguredDeploy OwnerRule = "record a deploy of the configure
 // learn of the deploy all the same. The writer's answer names none of these projects.
 const OwnerAppendsDeployWritten OwnerRule = "append a recorded deploy's event on each project that uses its repository"
 
-// OwnerFillsCopiedSources writes the keys of a row that a Going run copies words from, and of the rows that it takes
-// them from, before the key fill has reached them. A copy kept without them would stay readable after the project of
-// its source became private.
-const OwnerFillsCopiedSources OwnerRule = "give the sources of a run's copies their keys"
+// OwnerFillsCopiedSources writes the keys of a row that a Going run or a carried result copies words from, and of the
+// rows that it takes them from, before the key fill has reached them. A copy kept without them would stay readable after
+// the project of its source became private.
+const OwnerFillsCopiedSources OwnerRule = "give the sources of a copy their keys"
 
 // OwnerFindsCopiedProjects reads which of the names that a Going run copies are projects. To the caller a hidden project
 // looks like a name that no project has, and the copy would lose its protection.

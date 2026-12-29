@@ -56,6 +56,8 @@ func requireAgentMarkEventsReadBy(t *testing.T, served *server, viewer store.Vie
 func pinPastTheCheck(t *testing.T, served *server, login, session string) {
 	t.Helper()
 	caller, pinned := model.BrowserActor(login), true
+	// As the request's sign-in proves its person.
+	caller.Proven = true
 	ctx := served.requestContext(withRequestViewer(t.Context(), caller))
 	state, err := served.writeUserAgentState(ctx, caller, session, userAgentStateWrite{pinned: &pinned})
 	if err != nil || state.PinnedAt == nil {

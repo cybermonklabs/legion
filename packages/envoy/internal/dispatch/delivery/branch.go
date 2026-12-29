@@ -374,6 +374,16 @@ const recordBranchCommit = `
 		where not branch_commits.on_branch or excluded.on_branch
 	`
 
+// recordBranchTip records the commit that a repository's default branch ends at. merge_window_repositories holds the newest
+// one alone, and passes nothing on: by this row the merge groups that stand on the commit learn that it has landed, and it
+// stays known once the branch has moved on.
+const recordBranchTip = `
+		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
+		select lower(repo), default_branch, $3, true, clock_timestamp() from merge_window_repositories where repo = $1 and default_branch = $2
+		on conflict (repo, branch, sha) do update set on_branch = true, checked_at = excluded.checked_at
+		where not branch_commits.on_branch
+	`
+
 func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
 	if _, err := db.Exec(ctx, recordBranchCommit, repoFull, branch, sha, onBranch, now); err != nil {
 		return fmt.Errorf("record whether %s@%s is on %s: %w", repoFull, sha, branch, err)

@@ -27,7 +27,7 @@ func TestJoinedRowSecurityMigrationsMatchTheRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireRenderedMigrations(t, migrations, *updateJoinedRowSecurity, "-update-joined-row-security")
+	requireRenderedMigrations(t, append(migrations, ItemValueLockMigration()), *updateJoinedRowSecurity, "-update-joined-row-security")
 }
 
 func TestRepositoryRowSecurityMigrationsMatchTheRegistry(t *testing.T) {
@@ -155,11 +155,6 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	live, err := RowSecurityLiveMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	migrations = append(migrations, live...)
 	graph, err := RowSecurityGraphMigrations()
 	if err != nil {
 		t.Fatal(err)
@@ -412,7 +407,7 @@ func TestEveryStagesColumnsPrecedeTheJoinedStamps(t *testing.T) {
 	t.Parallel()
 	const stamp = "_row_security_stamp() returns trigger"
 	for stage, render := range map[string]func() ([]RowSecurityMigration, error){
-		"live": RowSecurityLiveMigrations, "graph": RowSecurityGraphMigrations,
+		"graph":              RowSecurityGraphMigrations,
 		"repository columns": RowSecurityRepositoryColumnMigrations, "repository events": RowSecurityRepositoryEventMigrations,
 	} {
 		migrations, err := render()
@@ -487,7 +482,7 @@ func TestGraphAndLiveStageLocksKeepHeldTablesAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version <= 20261225192310 || migration.Version > 20261225225141 {
+		if migration.Version <= 20261225192310 || migration.Version > 20261225225140 {
 			continue
 		}
 		t.Run(migration.Name, func(t *testing.T) {

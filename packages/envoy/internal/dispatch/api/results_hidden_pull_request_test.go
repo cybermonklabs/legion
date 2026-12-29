@@ -161,7 +161,9 @@ func TestARecordedResultTellsNothingOfAHiddenPullRequest(t *testing.T) {
 		{name: "(a) that names a hidden issue", repo: linkingOpenRepo, number: 12},
 		{name: "(b) whose words nobody has read", repo: linkingOpenRepo, number: 13},
 		{name: "(b) that Dispatch has never stored", repo: linkingOpenRepo, number: 14},
-		{name: "(c) of no issue, in a repository that the hidden project alone opens", repo: linkingClosedRepo, number: 15},
+		// The caller's own link names the repository, so only the source rule closes it (opensRepository), and that rule
+		// finds nothing closed in a transaction that carries no reader.
+		{name: "(c) that only the caller's own link names, in a repository that the hidden project alone opens", repo: linkingClosedRepo, number: 15},
 		{name: "(d) of the caller's issue that also names a hidden one", repo: linkingOpenRepo, number: 16},
 	}
 	for index := range cases {

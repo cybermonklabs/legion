@@ -643,10 +643,9 @@
 //     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
 //     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
 //     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
-//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the source events
-//     of an undelivered summary (validateUndeliveredMessageSources) and the Inbox's rows under its
-//     own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of them
-//     (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
+//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
+//     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
+//     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
@@ -658,7 +657,8 @@
 //     base, which a base move's mark holds to its commit (lockWindowBase), a commit's GitHub
 //     readiness check runs (lockReadinessChecks), and a repository's readiness policy, which a
 //     policy write holds exclusive and a readiness write holds shared (lockReadinessPolicy,
-//     lockReadinessPolicyShared). In mergebotstore: a repository's staging starts
+//     lockReadinessPolicyShared), and the merge groups that a read of the queue no longer finds there
+//     (readWindowQueue). In mergebotstore: a repository's staging starts
 //     (lockStagingStarts) and a staging half's pull requests (lockStagingPullRequests). In
 //     prioritystore: the priority order's rank allocation. In pushstore: the push waits' lock,
 //     which the sender's comparison and a subscription write take (LockWaits), and the
@@ -670,8 +670,6 @@
 //     session's first use, which waits for each open row that names the session (lockFirstUse); and
 //     a GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).
-//     Copied-source maintenance's item, message and parent rows use lockCopiedRows,
-//     lockCopiedMessages and lockCopiedRowSources.
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a

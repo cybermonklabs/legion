@@ -16,7 +16,7 @@ func RunItemClaimMarks(ctx context.Context, database *store.Store, wake <-chan s
 	c := clock.Real()
 	retry := duty.Backoff{First: time.Second, Max: time.Minute}
 	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, Clock: c, Pass: func(ctx context.Context) time.Time {
-		if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		if err := database.SettleEveryItemClaimMark(ctx); err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: pull request item repair marks remain for the worker's retry", "error", err)
 			}

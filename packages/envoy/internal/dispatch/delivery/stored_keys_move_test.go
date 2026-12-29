@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -49,7 +50,7 @@ insert into delivery_run_warnings (repo, run_id, job_names, apply_step) values (
 insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, recorded_by)
 	values ('acme/gadgets', 'web', '<commit>', now(), 'delivery_run', 1, '{}');
 insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
-	values ('acme/gadgets', '<commit>', 'gh-readonly-queue/main/pr-<number>-aa', 'x');
+	values ('acme/gadgets', '<commit>', 'refs/heads/gh-readonly-queue/main/pr-<number>-aa', 'x');
 insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits)
 	values ('acme/gadgets', '<staging>', '<group>', 'x', '[{"number":<number>,"lower":[]}]', '<commit>', '[]');
 insert into merge_bot_merges (repo, staging, action, layers) values ('acme/gadgets', '<staging>', 'merge', '[{"number":<number>}]');
@@ -575,18 +576,29 @@ var pushingCommit = crossingWriter{"the push", func(ctx context.Context, pool *s
 	})
 }}
 
-// crossing pushes to the pull request and queues it for a read of its words in two transactions at once. The one that
-// comes second waits until the other has written and only has to commit.
+// crossing pushes to the pull request and queues it for a read of its words in two transactions at once. A push that comes
+// second waits until the queued read has committed. A queued read that comes second gives up while the push is open, and is
+// asked for again once the push has ended.
 func crossing(queuedFirst bool) func(m *everyMove) {
 	return func(m *everyMove) {
 		m.t.Helper()
-		queue := crossingWriter{"the queued read", func(ctx context.Context, pool *store.Pool) error {
+		queue := func(ctx context.Context, pool *store.Pool) error {
 			return QueueObservedPullRequest(ctx, pool, gadgetsRepo, keyedPullRequest)
-		}}
+		}
 		if queuedFirst {
-			runCrossing(m.t, m.pool, queue, committing, pushingCommit)
-		} else {
-			runCrossing(m.t, m.pool, pushingCommit, committing, queue)
+			runCrossing(m.t, m.pool, crossingWriter{"the queued read", queue}, committing, pushingCommit)
+			return
+		}
+		var besideThePush error
+		runCrossing(m.t, m.pool, pushingCommit, committing, crossingWriter{"the queued read", func(ctx context.Context, pool *store.Pool) error {
+			besideThePush = queue(ctx, pool)
+			return nil
+		}})
+		if !store.ReadSQLState(besideThePush).Is(pgerrcode.LockNotAvailable) {
+			m.t.Fatalf("a queued read beside an open push ends with %v, want it refused", besideThePush)
+		}
+		if err := queue(m.ctx, m.pool); err != nil {
+			m.t.Fatalf("the queued read once the push has ended: %v", err)
 		}
 	}
 }
@@ -638,7 +650,8 @@ func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head str
 	settling(m)
 	emptyStoredKeys(t, m.ctx, m.pool)
 	head = readHead(t, m.ctx, m.pool, gadgetsRepo, keyedPullRequest).HeadSHA
-	// A stored commit that no record holds hides its rows too, so only the keys tell a lost record.
+	// A stored commit that no record holds hides its rows too, and so does a commit that nothing names. So each commit is
+	// read as one of the default branch, which only the pull request that holds it can hide.
 	readUnrecordedCommits(t, m.ctx, m.pool, "ci_check_runs", "ci_workflow_jobs")
 	for _, step := range append(steps, closing, settling) {
 		step(m)
@@ -647,6 +660,9 @@ func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head str
 	outsider := store.WithOwnerRules(store.WithViewer(m.ctx, store.Viewer{Person: "reader@example.com", Sees: []string{deliveryProject, "GDGT"}, Open: true}), "a stored delivery read", nil)
 	reads := func(commit string) bool {
 		t.Helper()
+		executing(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			select distinct lower(repo), 'main', '', '{}'::text[], now() from ci_check_runs on conflict do nothing`)(m)
+		executing(`insert into branch_commits (repo, branch, sha, on_branch) select distinct lower(repo), 'main', $1, true from ci_check_runs on conflict do nothing`, commit)(m)
 		executing(`update ci_check_runs set head_sha = $1`, commit)(m)
 		executing(`update ci_workflow_jobs set head_sha = $1`, commit)(m)
 		var role string

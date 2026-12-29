@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -633,6 +634,47 @@ func couldWriteAProjection(sql string) bool {
 		languages != len(readableLanguage.FindAllStringIndex(sql, -1))
 }
 
+const readDynamicSQLAgain = "Its digest in readDynamicSQL stands for a person's reading: read each statement that the text builds, " +
+	"make sure that none writes a row of a projected table, and store the new digest only then."
+
+// readDynamicSQL is each migration that runs text which inspectSQLForProjectionWrites cannot follow, with the digest of
+// the statements that a person read and what that text does. None of it writes a row of a projected table.
+var readDynamicSQL = map[string]struct{ sha256, runs string }{
+	"20261225193617_search_items_candidates.up.sql": {"d6dd63bea6477cd11ef493b4c33c7ec76c254354bca9cc0598ef5568ecfa47e4",
+		"one select from search_items, of parts that dispatch_search_items_statement holds, with the caller's values bound"},
+	"20261227064953_text_tree_partition_access.up.sql": {"7045d73003c69f2993caa63846e9a603fde4602f4f6a6ecfa85c573841204e83",
+		"the lock, row security, policies and rights of each partition of text_trees"},
+	"20261227064953_text_tree_partition_access.down.sql": {"abd968f106b3f4b015b70935d2a4eceeee43cf8749973f98a822d4cfe3fbcbe1",
+		"the row security, policies and rights that each partition of text_trees had before"},
+	"20261227084500_block_pointer_schema_targets.up.sql": {"b0229f1e613dc39601f4592478eea738a896f57c8d88b5f3016b3571aa926566",
+		"the stored definition of dispatch_kept_ask_counts_v1 with one of its selects replaced"},
+	"20261227084500_block_pointer_schema_targets.down.sql": {"fa8acd9c6fcb3ee4a7ac80d76bdfc5c6dc3eb549dc0c14f16ef9b39f8a47100f",
+		"the stored definition of dispatch_kept_ask_counts_v1 with that select put back"},
+	"20261227150000_search_builtin_candidates.up.sql": {"e0eb0acacdb6b5fc3e27323008c2d2fcd55657f85659b0dd61e8eccd20f1a426",
+		"one select around the statement of dispatch_search_items_statement, with the caller's values bound"},
+}
+
+var sqlCommentLine = regexp.MustCompile(`(?m)^[ \t]*--.*\n`)
+
+func dynamicSQLWasRead(name, sql string) bool {
+	read, listed := readDynamicSQL[name]
+	return listed && fmt.Sprintf("%x", sha256.Sum256([]byte(sqlCommentLine.ReplaceAllString(sql, "")))) == read.sha256
+}
+
+// readMigrationHolding is the migration whose text was read and holds the body of a stored function, or "".
+func readMigrationHolding(migrations fs.FS, body string) (string, error) {
+	for name := range readDynamicSQL {
+		sql, err := fs.ReadFile(migrations, "migrations/"+name)
+		if err != nil {
+			return "", err
+		}
+		if dynamicSQLWasRead(name, string(sql)) && strings.Contains(string(sql), body) {
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
 type sqlInspection struct {
 	report sqlProjectionReport
 	err    error
@@ -675,6 +717,7 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 		"20261221081302_text_trees_partitioned.down.sql: drop table public.%I",
 	}
 	var actualDynamic []string
+	needsReading := map[string]bool{}
 	var dynamicInventory []string
 	type migration struct{ name, sql string }
 	var suspects []migration
@@ -725,8 +768,27 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 			dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: %s (%s; %s)", name, dyn.kind, dyn.command, dyn.operand))
 			actualDynamic = append(actualDynamic, name+": "+dyn.command)
 		}
+		needsReading[name] = len(report.unresolved) != 0
+		read, listed := readDynamicSQL[name]
+		wasRead := dynamicSQLWasRead(name, suspect.sql)
+		if listed && !wasRead {
+			t.Errorf("migration %s has changed since it was read. %s", name, readDynamicSQLAgain)
+		}
 		for _, unresolved := range report.unresolved {
+			if wasRead {
+				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: %s (%s)", name, read.runs, unresolved))
+				continue
+			}
+			if name == openRoleFile && openRoleRuns(suspect.sql, unresolved) {
+				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: rights and policies of dispatch_open (%s)", name, unresolved))
+				continue
+			}
 			t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)
+		}
+	}
+	for name := range readDynamicSQL {
+		if !needsReading[name] {
+			t.Errorf("readDynamicSQL lists %s, which runs no text that the guard cannot follow", name)
 		}
 	}
 	if read == 0 || upCount == 0 || downCount == 0 {
@@ -844,7 +906,21 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: %s (%s)", kind, r.label, dyn.kind, dyn.command))
 				t.Errorf("%s %s unexpectedly holds dynamic DDL: %s", kind, r.label, dyn.command)
 			}
+			readIn := ""
+			if len(report.unresolved) != 0 {
+				if readIn, err = readMigrationHolding(store.Migrations(), r.prosrc); err != nil {
+					t.Errorf("look for the migration that holds %s %s: %v", kind, r.label, err)
+				}
+			}
 			for _, unresolved := range report.unresolved {
+				if readIn != "" {
+					dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: %s (%s)", kind, r.label, readDynamicSQL[readIn].runs, unresolved))
+					continue
+				}
+				if r.label == "dispatch_equal_request_roles()" && changesOnlyRequestRoles(r.defSQL) {
+					dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: rights and policies of dispatch_open", kind, r.label))
+					continue
+				}
 				t.Errorf("%s %s holds unresolved dynamic SQL: %s", kind, r.label, unresolved)
 			}
 		case r.language == "c" && r.extname != "" && r.probin != "" && r.prosrc != "":
@@ -1252,6 +1328,60 @@ end $$;`,
 	}
 }
 
+const openRoleFile = "20261225163006_open_role.up.sql"
+
+var (
+	formatConstant   = regexp.MustCompile(`(?i)\bformat\s*\(\s*'([^']*)'`)
+	requestRoleTexts = []string{" (%I)", "revoke all on %s from dispatch_open", "; grant %s on %s to dispatch_open",
+		"create policy dispatch_open_role on %s to dispatch_open using (true) with check (true)", "drop policy dispatch_open_role on %s"}
+	otherTextSource = regexp.MustCompile(`(?i):=|\binto\b`)
+	executedText    = regexp.MustCompile(`(?i)\bexecute\b[^;]*`)
+)
+
+func changesOnlyRequestRoles(definition string) bool {
+	var texts []string
+	for _, match := range formatConstant.FindAllStringSubmatch(definition, -1) {
+		texts = append(texts, match[1])
+	}
+	return slices.Equal(texts, requestRoleTexts) && !otherTextSource.MatchString(definition) &&
+		slices.Equal(executedText.FindAllString(definition, -1), []string{"execute change"})
+}
+
+func requestRolesFunction(migration string) string {
+	_, made, _ := strings.Cut(migration, "create function public.dispatch_equal_request_roles()")
+	definition, _, _ := strings.Cut(made, "$$;")
+	return definition
+}
+
+func openRoleRuns(migration, unresolved string) bool {
+	return unresolved == "execute: pg_catalog.format('revoke dispatch_app from dispatch_open granted by %s', held.grantor)" ||
+		unresolved == "execute: change" && changesOnlyRequestRoles(requestRolesFunction(migration))
+}
+
+func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
+	t.Parallel()
+	body, err := fs.ReadFile(store.Migrations(), "migrations/"+openRoleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := requestRolesFunction(string(body))
+	if !changesOnlyRequestRoles(definition) {
+		t.Fatalf("the function's own text is not known:\n%s", definition)
+	}
+	for _, control := range []struct{ name, old, replacement string }{
+		{"another statement", "'drop policy dispatch_open_role on %s'", "'delete from %s'"},
+		{"one more statement", "execute change;", "execute 'delete from comments'; execute change;"},
+		{"another source of the text", "execute change;", "change := 'delete from comments'; execute change;"},
+	} {
+		if strings.Count(definition, control.old) != 1 {
+			t.Fatalf("control: %s: the function does not hold %q once", control.name, control.old)
+		}
+		if changesOnlyRequestRoles(strings.Replace(definition, control.old, control.replacement, 1)) {
+			t.Errorf("control: %s is taken for a right or a policy", control.name)
+		}
+	}
+}
+
 func TestSQLProjectionGuardAccountsForDynamicOperands(t *testing.T) {
 	t.Parallel()
 	migrations := store.Migrations()
@@ -1310,5 +1440,56 @@ func TestSQLProjectionGuardAccountsForDynamicOperands(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// TestDynamicSQLCountsAsReadOnlyInTheTextThatWasRead: one more statement in a listed migration, the same text in another
+// migration, or another body of its function is text that nobody read. A comment is not a part of the text.
+func TestDynamicSQLCountsAsReadOnlyInTheTextThatWasRead(t *testing.T) {
+	t.Parallel()
+	const oneMore = "\ndo $$ begin execute 'delete from ' || quote_ident('comments'); end $$;"
+	runsText := regexp.MustCompile(`(?s)create function public\.(\w+)\(.*?\bas \$\$(.*?)\$\$`)
+	migrations := store.Migrations()
+	functions := 0
+	for name := range readDynamicSQL {
+		body, err := fs.ReadFile(migrations, "migrations/"+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql := string(body)
+		if !dynamicSQLWasRead(name, sql) {
+			t.Errorf("migration %s has changed since it was read. %s", name, readDynamicSQLAgain)
+		}
+		before, err := inspectSQLForProjectionWrites(sql)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		after, err := inspectSQLForProjectionWrites(sql + oneMore)
+		if err != nil || len(after.unresolved) != len(before.unresolved)+1 || dynamicSQLWasRead(name, sql+oneMore) {
+			t.Errorf("%s with one more statement holds %d unresolved texts (%v), before %d, and counts as read %t; want one more, unread",
+				name, len(after.unresolved), err, len(before.unresolved), dynamicSQLWasRead(name, sql+oneMore))
+		}
+		if !dynamicSQLWasRead(name, "-- Another comment.\n"+sql) {
+			t.Errorf("%s counts as unread once a comment line is added", name)
+		}
+		if dynamicSQLWasRead("20991231000000_"+name, sql) {
+			t.Errorf("the text of %s counts as read in another migration", name)
+		}
+		for _, function := range runsText.FindAllStringSubmatch(sql, -1) {
+			label, stored := function[1], function[2]
+			if !strings.Contains(stored, "execute") {
+				continue
+			}
+			functions++
+			if found, err := readMigrationHolding(migrations, stored); err != nil || found != name {
+				t.Errorf("the body of %s was read in %q (%v), want %s", label, found, err, name)
+			}
+			if found, err := readMigrationHolding(migrations, strings.Replace(stored, "execute", "execute 'select 1'; execute", 1)); err != nil || found != "" {
+				t.Errorf("another body of %s was read in %q (%v), want in none", label, found, err)
+			}
+		}
+	}
+	if functions == 0 {
+		t.Error("no listed migration holds a function that runs text, so no stored function was checked")
 	}
 }

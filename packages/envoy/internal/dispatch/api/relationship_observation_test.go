@@ -66,11 +66,11 @@ func relationshipObservedRequest(request *http.Request, observation *relationshi
 }
 
 type relationshipOwnerReads struct {
-	role, settings, groups, issueKeys, items, everyProject, answeredHeads string
+	role, settings, groups, issueKeys, items, everyProject, answeredHeads, results, retractions string
 }
 
 func (reads relationshipOwnerReads) statements() []string {
-	return []string{reads.settings, reads.groups, reads.issueKeys, reads.items, reads.everyProject, reads.answeredHeads}
+	return []string{reads.settings, reads.groups, reads.issueKeys, reads.items, reads.everyProject, reads.answeredHeads, reads.results, reads.retractions}
 }
 
 type relationshipOwnerStatement struct {
@@ -114,7 +114,7 @@ func relationshipDeclaredOwnerReads(t *testing.T, database *store.Store) relatio
 	t.Logf("independently measured fixture owner: %q", reads.role)
 	ctx := store.WithOwnerRules(t.Context(), "relationship owner-read statements", []store.OwnerRule{
 		delivery.OwnerManagesSessionGroups, store.OwnerFiltersIssueKeys, store.OwnerReadsRepositoryReferences,
-		store.OwnerReadsAccess, store.OwnerJudgesCheckStanding,
+		store.OwnerReadsAccess, store.OwnerJudgesCheckStanding, store.OwnerJudgesChecks,
 	})
 	capture := func(wantRule store.OwnerRule, read func(store.Queryer) error) string {
 		t.Helper()
@@ -151,6 +151,19 @@ func relationshipDeclaredOwnerReads(t *testing.T, database *store.Store) relatio
 			return delivery.AnsweredCommitPulls(ctx, q, []string{"owner-capture"}, time.Now())
 		})
 		return err
+	})
+	const noDocument = "00000000-0000-4000-8000-0000000000ff"
+	reads.results = capture(store.OwnerJudgesChecks, func(q store.Queryer) error {
+		return store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+			_, err := loadCheckResults(ctx, q, noDocument)
+			return err
+		})
+	})
+	reads.retractions = capture(store.OwnerJudgesChecks, func(q store.Queryer) error {
+		return store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+			_, err := loadCheckResultRetractions(ctx, q, noDocument)
+			return err
+		})
 	})
 	distinct := reads.statements()
 	slices.Sort(distinct)
@@ -232,6 +245,9 @@ func (o *relationshipSQLObservation) declaredError(route apiRoute, reads relatio
 				rule = store.OwnerJudgesCheckStanding
 			}
 			singleCall = false
+		case reads.results, reads.retractions:
+			// Every result decides whether a pass stands; hideUnseenResults then keeps those that the caller reads.
+			rule = store.OwnerJudgesChecks
 		}
 		wantRole := store.RequestRole
 		if rule != "" {

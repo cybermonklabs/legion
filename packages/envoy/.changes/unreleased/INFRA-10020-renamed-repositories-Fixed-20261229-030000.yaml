@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  With a private project, a pull request of a renamed repository is judged under every name that GitHub gave the repository. An issue of the private project that links it under one name now also hides the rows that Dispatch stores under another, and the pull requests that cite an issue which it links that way. Nothing changes while every project is public.
+time: 2026-12-29T03:00:00Z
+custom:
+  Issue: INFRA-10020

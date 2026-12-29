@@ -82,6 +82,11 @@ func TestTheHeadsOfAClosedAndReopenedPullRequestStayHidden(t *testing.T) {
 			t.Fatalf("write #%d as %s at minute %d: %v", number, state, minute, err)
 		}
 	}
+	// The words of both are read, or each would be hidden without a link.
+	rig.exec(t, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_head_repo, attribution_title_keys, attribution_title_only_keys,
+			attribution_body_trailer_keys, attribution_commit_keys, attribution_commit_trailer_keys, attribution_branch_keys, attribution_cited_issues)
+		select 'Acme/Shared', number, 'The work', 'https://github.com/Acme/Shared/pull/' || number, 'alice', 'acme/shared', '{}', '{}', '{}', '{}', '{}', '{}', '{}'
+		from unnest($1::integer[]) number`, []int{linked, unlinked})
 	for _, number := range []int{linked, unlinked} {
 		write(number, 0, former(number), "", "open", false)
 		write(number, 1, repositoryHeadSHA(number), former(number), "open", false)

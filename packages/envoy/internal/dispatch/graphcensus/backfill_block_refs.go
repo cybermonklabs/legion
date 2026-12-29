@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -115,9 +116,9 @@ const blockRefBatchTries = 5
 
 var blockRefBatchBackoff = retry.Backoff{Base: 100 * time.Millisecond, Cap: time.Second}
 
-// retryBlockRefBatch tries a batch that deadlocked again. A session that is placed in a project, and a conversation's file
-// with a new version, gives its new keys to the references that name it in no order, so no order in which a batch takes
-// them excludes a deadlock between the two.
+// retryBlockRefBatch tries a batch that deadlocked again. A batch locks what its references name before it takes them, and
+// a change of such an item's keys waits there. An item that is created only now has no row to lock, and its creation gives
+// its keys to the references that already name it in no order, so a batch can still deadlock with a creation.
 func retryBlockRefBatch(ctx context.Context, database *store.Store, batch []blockRefRow) (int64, error) {
 	for try := 1; ; try++ {
 		written, err := writeBlockRefBatch(ctx, database, batch)
@@ -146,6 +147,9 @@ func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []bloc
 		documents = append(documents, row.artifactID)
 	}
 	if err := lockBlockDocuments(ctx, tx, documents); err != nil {
+		return 0, err
+	}
+	if err := lockBlockRefSources(ctx, tx, batch); err != nil {
 		return 0, err
 	}
 	held, err := heldBlockRefRows(ctx, tx, batch)
@@ -193,6 +197,26 @@ func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []bloc
 		return 0, fmt.Errorf("commit a block reference batch: %w", err)
 	}
 	return int64(len(held)), nil
+}
+
+// lockBlockRefSources locks what the batch's references and their tuples name, before the batch takes a reference.
+func lockBlockRefSources(ctx context.Context, tx pgx.Tx, batch []blockRefRow) error {
+	var inputs store.GraphSourceLockInputs
+	for _, row := range batch {
+		document, err := uuid.Parse(row.artifactID)
+		if err != nil {
+			return fmt.Errorf("lock what the references of document %q name: %w", row.artifactID, err)
+		}
+		inputs.DocumentIDs = append(inputs.DocumentIDs, document)
+		inputs.DocumentToKinds = append(inputs.DocumentToKinds, row.toKind)
+		inputs.DocumentToIDs = append(inputs.DocumentToIDs, row.toID)
+		inputs.TupleFromKinds = append(inputs.TupleFromKinds, refs.BlockNodeKind)
+		inputs.TupleFromIDs = append(inputs.TupleFromIDs, row.address)
+		inputs.TupleKinds = append(inputs.TupleKinds, row.kind)
+		inputs.TupleToKinds = append(inputs.TupleToKinds, row.toKind)
+		inputs.TupleToIDs = append(inputs.TupleToIDs, row.toID)
+	}
+	return store.LockGraphSources(ctx, tx, store.OwnerWritesTextReferences, inputs)
 }
 
 func heldBlockRefRows(ctx context.Context, tx pgx.Tx, batch []blockRefRow) ([]blockRefRow, error) {

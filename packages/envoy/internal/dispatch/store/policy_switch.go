@@ -38,7 +38,9 @@ func LockRestriction(ctx context.Context, tx pgx.Tx) error {
 
 // RequireRowSecurity takes LockRestriction for tx and answers ErrRowSecurityNotReady while a request can still run
 // without the row policies: row security is off, turning it on is not finished, or a transaction is open that began
-// before it was seen to be on. tx itself counts as such a transaction.
+// before it was seen to be on. tx itself counts as such a transaction, and so does one whose start PostgreSQL does not
+// show this login or does not keep (track_activities). A start that is missing though the state is shown belongs to a
+// transaction that began or ended during the read.
 //
 // tx then shares the row of the switch until it ends. Turning row security off writes that row before it asks what is
 // hidden, so it waits for each write that shares it, whether or not that one holds LockRestriction too, and sees what it
@@ -124,8 +126,8 @@ func switchGaps(ctx context.Context, tx pgx.Tx) (since *time.Time, gaps []string
 
 // transactionsFromBeforeSQL names the open transactions that began at $1 or before it, of each login that may take a role
 // of the requests or works as the tables' owner. A request from before the switch works as OpenRole, whose logins need
-// not be members of RequestRole. PostgreSQL shows a start only to a role with the rights of that login, and one that is
-// null counts as before: a comparison alone would pass over it.
+// not be members of RequestRole. A start that is null counts as before unless its state is shown: a comparison alone
+// would pass over it.
 const transactionsFromBeforeSQL = `with in_transaction as materialized (
 	select pid from pg_locks where locktype = 'virtualxid'
 )
@@ -138,7 +140,7 @@ select array(
 			or pg_has_role(a.usesysid, '` + OpenRole + `', 'member')
 			or pg_has_role(a.usesysid, (select relowner from pg_class where oid = 'public.projects'::regclass), 'member'))
 		and (a.xact_start <= $1
-			or a.xact_start is null and a.state is distinct from 'idle' and a.pid in (select pid from in_transaction))
+			or a.xact_start is null and coalesce(a.state, 'disabled') = 'disabled' and a.pid in (select pid from in_transaction))
 	order by a.xact_start nulls first, a.pid
 )`
 

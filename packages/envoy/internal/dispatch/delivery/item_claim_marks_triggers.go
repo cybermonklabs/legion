@@ -31,7 +31,7 @@ func itemClaimRemovedHeadsSQL(removed string) string {
                 order by i.key
             ),
             'own_unread', n.words_unread and not n.own_decided and not (coalesce(h.attribution_complete, false) and h.issue_key is null
-                and not exists (` + refs.GitHubItemLinkIssueKeysSQL("n.repo", "h.number") + `)),
+                and not exists (` + itemLinksUnderEveryName("n.repo", "h.number") + `)),
             'own_words_unread', n.words_unread))
         from (
             select ` + itemClaimHeadColumns + `, h.read_via, h.attribution_complete
@@ -234,26 +234,35 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 -- The items are few at first, and a plan from then would read all of them for as long as a session keeps it.
 set plan_cache_mode = force_custom_plan as $$
 declare
+    v_gone text[];
+    v_made text[];
     v_urls text[];
     v_writes jsonb;
 begin
     if tg_op = 'INSERT' then
-        select array_agg(distinct lower(l.url)) into v_urls from new_rows l;
+        select array_agg(l.url) into v_made from new_rows l;
     elsif tg_op = 'DELETE' then
-        select array_agg(distinct lower(l.url)) into v_urls from old_rows l;
+        select array_agg(l.url) into v_gone from old_rows l;
     else
-        select array_agg(distinct lower(l.url)) into v_urls from (
-            (select issue_key, url from new_rows except select issue_key, url from old_rows)
-            union all
-            (select issue_key, url from old_rows except select issue_key, url from new_rows)
-        ) l;
+        select array_agg(l.url) into v_made from (select issue_key, url from new_rows except select issue_key, url from old_rows) l;
+        select array_agg(l.url) into v_gone from (select issue_key, url from old_rows except select issue_key, url from new_rows) l;
+    end if;
+    if v_gone is not null then
+        select array_agg(distinct address.url) into v_urls
+        from unnest(v_gone) gone(url) cross join lateral public.github_link_addresses_of(gone.url) address(url);
+        delete from public.github_link_targets t where t.url = any(v_gone);
+    end if;
+    if v_made is not null then
+        perform public.keep_github_link_targets(v_made);
+        select v_urls || array_agg(distinct address.url) into v_urls
+        from unnest(v_made) made(url) cross join lateral public.github_link_addresses_of(made.url) address(url);
     end if;
     with urls as materialized (
         select u.url, regexp_match(u.url, '` + refs.GitHubItemLinkPattern + `') as part from unnest(v_urls) u(url)
     ), affected (repo, number) as (
         select part[1] || '/' || part[2], part[3]::integer from urls where part is not null and length(part[3]) <= 9
         union
-        select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and i.cited_addresses && v_urls
+        select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && public.item_search_hashes(v_urls)
     )
     select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
     perform public.maintain_pull_request_item_claims(v_writes);
@@ -313,7 +322,7 @@ begin
         -- No row names an issue before it exists. Only words do, and a pull request without an item is judged by them at each read.
         select array_agg(i.key) into v_keys from new_rows i;
         select jsonb_agg(jsonb_build_object('repo', i.repo, 'number', i.number)) into v_writes
-        from public.pull_request_items i where i.unfound_issue_keys <> '{}' and i.unfound_issue_keys && v_keys;
+        from public.pull_request_items i where i.unfound_issue_keys <> '{}' and public.item_search_hashes(i.unfound_issue_keys) && public.item_search_hashes(v_keys);
         perform public.maintain_pull_request_item_claims(v_writes);
         return null;
     end if;
@@ -368,10 +377,8 @@ func itemClaimMarksTriggerDDL() string {
 			b.WriteString("\n    for each statement execute function public." + trigger.function + "();\n")
 		}
 	}
-	b.WriteString(store.ValueLockTriggerSQL("pull_request_items", "new.repo || '#' || new.number", "repo", "number"))
-	b.WriteString(store.ValueLockTriggerSQL("pull_request_item_heads", "new.head_sha", "repo", "number", "head_sha", "head_ref", "read_via"))
-	b.WriteString(store.ValueLockTriggerSQL("issues", "new.key", "key"))
-	b.WriteString(store.ValueLockTriggerSQL("issue_external_links", "lower(new.url)", "url"))
+	b.WriteString(store.ValueLockTriggerSQL("issues", "new.key", store.SaveLockWait, "key"))
+	b.WriteString(store.ValueLockTriggerSQL("issue_external_links", "lower(new.url)", store.SaveLockWait, "url"))
 	b.WriteString("create trigger pull_request_items_first_unread_at\n" +
 		"    before insert or update of item_claims_unread, item_words_unread, own_words_owed_head on public.pull_request_items\n" +
 		"    for each row execute function public.pull_request_items_first_unread_at();\n")
@@ -386,12 +393,8 @@ func itemClaimMarksTriggerDownSQL() string {
 		"drop trigger if exists pull_request_items_first_unread_at on public.pull_request_items;\n" +
 		"drop trigger if exists issue_external_links_value_lock on public.issue_external_links;\n" +
 		"drop trigger if exists issues_value_lock on public.issues;\n" +
-		"drop trigger if exists pull_request_item_heads_value_lock on public.pull_request_item_heads;\n" +
-		"drop trigger if exists pull_request_items_value_lock on public.pull_request_items;\n" +
 		"drop function if exists public.issue_external_links_value_lock();\n" +
-		"drop function if exists public.issues_value_lock();\n" +
-		"drop function if exists public.pull_request_item_heads_value_lock();\n" +
-		"drop function if exists public.pull_request_items_value_lock();\n")
+		"drop function if exists public.issues_value_lock();\n")
 	for _, trigger := range slices.Backward(itemClaimTriggers) {
 		for _, operation := range trigger.operations {
 			b.WriteString("drop trigger if exists " + trigger.function + "_" + operation + " on public." + trigger.table + ";\n")

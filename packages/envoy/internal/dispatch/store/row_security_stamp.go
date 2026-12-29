@@ -103,7 +103,6 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	body.WriteString("t := new;\n")
 	guardParent := l.stampGuardsParent(name)
 	readAt := body.Len()
-	body.WriteString(liveRowSecuritySourceGuard(name, table))
 	capture := ""
 	if pending := l.markedCopyPending(name, "new"); pending != "" {
 		body.WriteString("copy_pending := " + pending + ";\n")

@@ -427,7 +427,6 @@ func TestTheSharedStagesRenderTheSameWithTheItemClaims(t *testing.T) {
 	stages := map[string]func() (string, error){
 		"content":            RowSecurityContentSQL,
 		"graph":              RowSecurityGraphSQL,
-		"live":               RowSecurityLiveSQL,
 		"document revisions": RowSecurityDocumentRevisionsSQL,
 		"search maintenance": func() (string, error) { return RowSecurityClasses.stampSQL("search_coverage_issues") },
 		"issue sessions":     func() (string, error) { return RowSecurityIssueSessionsSQL(contentFinalRegistry()) },
