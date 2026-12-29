@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"iter"
 	"maps"
@@ -316,22 +317,43 @@ func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *repl
 		return nil
 	}
 	read := &replyBlockRead{ReplyBlock: *block, NamedDocument: model.NamedDocumentOf(block.Scope)}
+	excerpt, mode := replyBlockMarkdown(*block)
+	reader.textIn(mode, &read.TextTree, excerpt)
+	return read
+}
+
+func replyBlockMarkdown(block model.ReplyBlock) (string, pmdoc.DisplayMode) {
 	owner, excerpt := replyBlockOwner(block.Node), block.Text
 	if itemBodyBlock(owner) {
 		excerpt = pmdoc.PieceMarkdown(excerpt)
 	}
-	reader.textIn(texttrees.ModeOfKind(string(owner)), &read.TextTree, excerpt)
+	return excerpt, texttrees.ModeOfKind(string(owner))
+}
+
+type suggestionRead struct {
+	model.Suggestion
+	ReplaceWithTree displaymodel.DisplayTree `json:"replace_with_tree,omitempty"`
+}
+
+func newSuggestionRead(suggestion *model.Suggestion, reader *displayTreeReader) *suggestionRead {
+	if suggestion == nil {
+		return nil
+	}
+	read := &suggestionRead{Suggestion: *suggestion}
+	reader.body(&read.ReplaceWithTree, suggestion.ReplaceWith)
 	return read
 }
 
 type shapedComment struct {
 	model.Comment
 	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	Suggestion *suggestionRead          `json:"suggestion"`
 	ReplyBlock *replyBlockRead          `json:"reply_block"`
 	model.NamedDocument
 }
 
 func (c *shapedComment) shape(reader *displayTreeReader) {
+	c.Suggestion = newSuggestionRead(c.Comment.Suggestion, reader)
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
 	c.NamedDocument = model.NamedDocumentOf(c.Scope)
 	reader.body(&c.BodyTree, c.Comment.Body)
@@ -428,17 +450,17 @@ func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) displa
 	return read
 }
 
-func artifactReads(artifacts []model.Artifact, reader *displayTreeReader) []artifactRead {
-	return artifactReadsWithVersionCounts(artifacts, nil, reader)
+func artifactReads(ctx context.Context, artifacts []model.Artifact, reader *displayTreeReader) []artifactRead {
+	return artifactReadsWithVersionCounts(ctx, artifacts, nil, reader)
 }
 
-func artifactReadsWithVersionCounts(artifacts []model.Artifact, counts map[string]int, reader *displayTreeReader) []artifactRead {
+func artifactReadsWithVersionCounts(ctx context.Context, artifacts []model.Artifact, counts map[string]int, reader *displayTreeReader) []artifactRead {
 	if artifacts == nil {
 		return nil
 	}
 	reads := make([]artifactRead, len(artifacts))
 	for index := range artifacts {
-		reads[index].Artifact = artifacts[index]
+		reads[index].Artifact = visibleArtifactAttribution(ctx, artifacts[index])
 		if counts != nil {
 			count := counts[artifacts[index].ID]
 			reads[index].VersionCount = &count

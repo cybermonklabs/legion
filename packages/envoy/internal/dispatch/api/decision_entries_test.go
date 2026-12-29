@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -62,7 +63,7 @@ func shapedTargets(entry decisionEntry) []string {
 	return targets
 }
 
-func shapedLink(t *testing.T, entry decisionEntry, target string) model.DecisionLink {
+func shapedLink(t *testing.T, entry decisionEntry, target string) displaymodel.DecisionLink {
 	t.Helper()
 	for _, link := range entry.Shaped {
 		if link.To.ID == target {
@@ -70,10 +71,10 @@ func shapedLink(t *testing.T, entry decisionEntry, target string) model.Decision
 		}
 	}
 	t.Fatalf("the entry %s answers no link to %s; it answers %v", entryKey(entry), target, shapedTargets(entry))
-	return model.DecisionLink{}
+	return displaymodel.DecisionLink{}
 }
 
-func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) model.DecisionLink {
+func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) displaymodel.DecisionLink {
 	t.Helper()
 	for _, decision := range read.Decisions {
 		if decision.Ref != ref {
@@ -87,7 +88,7 @@ func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) m
 		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, asJSON(t, decision.Links))
 	}
 	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, asJSON(t, read.Decisions))
-	return model.DecisionLink{}
+	return displaymodel.DecisionLink{}
 }
 
 func agentUploadAs(t *testing.T, handler http.Handler, issueKey, name, content string, body map[string]any) {
@@ -875,25 +876,28 @@ func dispatchCLIEntry(t *testing.T) string {
 
 func runDispatchCLIAs(t *testing.T, url, session string, args ...string) cliRun {
 	t.Helper()
+	return runDispatchCLIWithCredential(t, url, session, t.TempDir(), []string{"DISPATCH_TOKEN=agent-token"}, args...)
+}
+
+func runDispatchCLIWithCredential(t *testing.T, url, session, home string, credentialEnv []string, args ...string) cliRun {
+	t.Helper()
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)
 	}
 	entry := dispatchCLIEntry(t)
-	home := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bun, append([]string{entry}, args...)...)
 	cmd.Dir = home
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,
 		"DISPATCH_STATE_DIR=" + home,
 		"DISPATCH_HOST=omp",
 		"DISPATCH_SESSION_ID=" + session,
 		"DISPATCH_URL=" + url,
-		"DISPATCH_TOKEN=agent-token",
-	}
+	}, credentialEnv...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()

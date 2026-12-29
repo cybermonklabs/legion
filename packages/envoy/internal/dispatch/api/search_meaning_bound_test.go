@@ -409,6 +409,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BOUND", title, "Routine upkeep notes.")
 	endSearchStatementsAt(t, served, 100*time.Millisecond)
+	served.searchFallbackBudget = pastTheRun
 	release := holdMeaningStatements(t, database)
 	answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q="+query))
 	release()
@@ -1333,6 +1334,25 @@ func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *s
 	return pid, answer
 }
 
+func endHeldMeaningStatement(t *testing.T, database *store.Store, trace *statementTrace, mark int,
+	meaning, keyword string, hedged bool, answered <-chan *httptest.ResponseRecorder,
+) {
+	t.Helper()
+	pid, early := statementWaitsOrSearchAnswers(t, database, trace, mark, meaning, answered)
+	if early != nil {
+		t.Fatalf("the search answered %d %s before its meaning statement waited on embeddings", early.Code, early.Body.String())
+	}
+	if hedged {
+		testwait.Until(t, "the keyword statement the hedge started to answer beside the held meaning statement", func() (string, bool) {
+			return "it has not answered", statementTraceAt(trace.recorded()[mark:], keyword, true) >= 0
+		})
+	}
+	var cancelled bool
+	if err := database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(pid)).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("cancel the meaning statement on backend %d: cancelled %t, %v", pid, cancelled, err)
+	}
+}
+
 func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder, answered <-chan *httptest.ResponseRecorder,
 	held time.Duration, release func(), what string,
 ) *httptest.ResponseRecorder {
@@ -1450,6 +1470,23 @@ func (s *statementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 	s.events = append(s.events, statementTraceEvent{ended: true, pid: started.pid, sql: started.sql, err: data.Err})
 	s.mu.Unlock()
 }
+
+// A statement sent in a pgx.Batch reaches the tracer only once its result is read, so it is
+// recorded as a start and an end together, and a hold or a bound on its text cannot apply.
+func (s *statementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (s *statementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	pid := conn.PgConn().PID()
+	s.mu.Lock()
+	s.events = append(s.events,
+		statementTraceEvent{pid: pid, sql: data.SQL},
+		statementTraceEvent{ended: true, pid: pid, sql: data.SQL, err: data.Err})
+	s.mu.Unlock()
+}
+
+func (s *statementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (s *statementTrace) holdStart(t *testing.T, sql string) *statementTraceHold {
 	t.Helper()

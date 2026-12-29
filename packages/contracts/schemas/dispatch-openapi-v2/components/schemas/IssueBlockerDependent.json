@@ -7,6 +7,18 @@
     "linked_at": {
       "format": "date-time",
       "type": "string"
+    },
+    "reference": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "via": {
+      "enum": [
+        "plan_needs"
+      ],
+      "type": "string"
     }
   },
   "required": [

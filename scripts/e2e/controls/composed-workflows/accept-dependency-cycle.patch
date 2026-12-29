@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/plan_dependencies.go
++++ b/packages/envoy/internal/dispatch/api/plan_dependencies.go
+@@ -220,7 +220,7 @@
+ 		}
+ 		path = append(path, label)
+ 	}
+-	return errorf(apicode.PlanInput, "would create a dependency cycle: %s", strings.Join(path, " → "))
++	return nil
+ }
+ 
+ func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []workflowstore.DependencyNode, goal workflowstore.DependencyNode) error {

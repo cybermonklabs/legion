@@ -208,18 +208,29 @@ func (s cutSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, er
 }
 
 // staleTurn is a claim registered on the previous plugin contract, in a turn, with the daemon on
-// the current contract and the claim's relaunch held for the turn's end.
+// the current contract and the claim's relaunch held for the turn's end. numbered is true when its
+// shim numbers its turn ends; false is a shim from before numbered turn ends.
 type staleTurn struct {
-	h       *harness
-	store   *stopRefusingStore
-	refused *refusedCalls
-	before  Claim
+	h        *harness
+	store    *stopRefusingStore
+	refused  *refusedCalls
+	before   Claim
+	numbered bool
+}
+
+// turnEnd is the turn end the claim's shim sends: numbered 1, or with no number from a shim from
+// before numbered turn ends.
+func (s staleTurn) turnEnd() StreamTurnEnd {
+	if s.numbered {
+		return StreamTurnEnd{Claim: s.h.token, Number: 1}
+	}
+	return StreamTurnEnd{Claim: s.h.token}
 }
 
 // staleClaimInATurn readies a claim registered on the previous plugin contract, starts a turn,
 // and moves the daemon to the current contract with the relaunch held for the turn's end, as a
 // boot of a newer daemon finds a released worker mid-turn.
-func staleClaimInATurn(t *testing.T) staleTurn {
+func staleClaimInATurn(t *testing.T, numbered bool) staleTurn {
 	t.Helper()
 	h := updateHarness(t, podUpdateContract-1)
 	store := &stopRefusingStore{memStore: h.store, stop: h.shutdown}
@@ -239,7 +250,7 @@ func staleClaimInATurn(t *testing.T) staleTurn {
 	if before.State != StateWorking || before.Locator == nil || before.Session == "" || before.PluginContract != podUpdateContract-1 {
 		t.Fatalf("the stored claim before the turn's end = %+v, want a working claim with a process and a session on contract %d", before, podUpdateContract-1)
 	}
-	return staleTurn{h: h, store: store, refused: refused, before: before}
+	return staleTurn{h: h, store: store, refused: refused, before: before, numbered: numbered}
 }
 
 // launches counts the starts of a process the runtime made since the call at index from.
@@ -254,9 +265,13 @@ func launches(h *harness, from int) []fake.Call {
 }
 
 // nextBoot builds the claim's machine again from its stored row under a new root context, with
-// the daemon on the current contract, and takes the claim up as a boot does.
-func (h *harness) nextBoot(t *testing.T) {
+// the daemon on the current contract, and takes the claim up as a boot does. A shim that numbers
+// its turn ends says so in its hello and then sends again its end the daemon did not acknowledge;
+// a shim from before numbered turn ends only says hello, and its agent answers that it is in no
+// turn.
+func (s staleTurn) nextBoot(t *testing.T) {
 	t.Helper()
+	h := s.h
 	h.settle(h.m)
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	t.Cleanup(h.cancel)
@@ -270,9 +285,16 @@ func (h *harness) nextBoot(t *testing.T) {
 	}
 	h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 	if h.state() == StateWorking {
-		h.conn.SetStreaming(false)
-		if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation()}); err != nil {
-			t.Fatalf("the reconnected shim's hello = %v, want nil: it says the turn is over", err)
+		if !s.numbered {
+			h.conn.SetStreaming(false)
+			if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation()}); err != nil {
+				t.Fatalf("the reconnected shim's hello = %v, want nil: it says the turn is over", err)
+			}
+		} else {
+			if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true}); err != nil {
+				t.Fatalf("the reconnected shim's hello = %v, want nil", err)
+			}
+			h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: h.generation()})
 		}
 	}
 	if p := h.claim().Pending; p != nil && !p.ConfirmedAt.IsZero() {
@@ -337,6 +359,11 @@ func wantRefusedCalls(t *testing.T, refused []fake.Call, stale Claim, relaunchBe
 
 func TestAStopAsAStaleClaimsTurnEndsStartsNoProcessAndTheNextBootRelaunchesItOnce(t *testing.T) {
 	t.Parallel()
+	t.Run("a shim that numbers its turn ends", func(t *testing.T) { staleTurnStops(t, true) })
+	t.Run("a shim from before numbered turn ends: the boot asks whether the turn still runs", func(t *testing.T) { staleTurnStops(t, false) })
+}
+
+func staleTurnStops(t *testing.T, numbered bool) {
 	for _, tc := range []struct {
 		name string
 		cut  func(s staleTurn)
@@ -355,12 +382,12 @@ func TestAStopAsAStaleClaimsTurnEndsStartsNoProcessAndTheNextBootRelaunchesItOnc
 			cut: func(s staleTurn) { s.store.cutAtGeneration = s.before.Generation + 1 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := staleClaimInATurn(t)
+			s := staleClaimInATurn(t, numbered)
 			h, before := s.h, s.before
 			from := len(h.rt.Calls())
 			tc.cut(s)
 
-			if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, context.Canceled) {
+			if err := h.handle(s.turnEnd()); !errors.Is(err, context.Canceled) {
 				t.Errorf("the turn end after the stop = %v, want it refused with context.Canceled", err)
 			}
 
@@ -394,19 +421,19 @@ func TestAStopAsAStaleClaimsTurnEndsStartsNoProcessAndTheNextBootRelaunchesItOnc
 				t.Errorf("logged %v, want no relaunch begun once the stop had begun", lines)
 			}
 
-			h.nextBoot(t)
+			s.nextBoot(t)
 
 			wantOneRelaunchOntoTheCurrentPlugin(t, h, from, before)
 		})
 	}
 
 	t.Run("the stop cut the relaunch short after it wrote its generation, leaving an unfinished launch", func(t *testing.T) {
-		s := staleClaimInATurn(t)
+		s := staleClaimInATurn(t, numbered)
 		h, before := s.h, s.before
 		h.m.deps.Specs = cutSpecs{Specs: h.m.deps.Specs, stop: h.shutdown}
 		from := len(h.rt.Calls())
 
-		if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, context.Canceled) {
+		if err := h.handle(s.turnEnd()); !errors.Is(err, context.Canceled) {
 			t.Errorf("the turn end after the cut = %v, want it refused with context.Canceled", err)
 		}
 
@@ -426,17 +453,17 @@ func TestAStopAsAStaleClaimsTurnEndsStartsNoProcessAndTheNextBootRelaunchesItOnc
 		}
 		wantRefusedCalls(t, s.refused.list(), before, false)
 
-		h.nextBoot(t)
+		s.nextBoot(t)
 
 		wantOneRelaunchOntoTheCurrentPlugin(t, h, from, before)
 	})
 
 	t.Run("control: with no stop the turn's end relaunches the claim once, in its kept session", func(t *testing.T) {
-		s := staleClaimInATurn(t)
+		s := staleClaimInATurn(t, numbered)
 		h, before := s.h, s.before
 		from := len(h.rt.Calls())
 
-		h.must(StreamTurnEnd{Claim: h.token})
+		h.must(s.turnEnd())
 
 		if h.ctx.Err() != nil {
 			t.Fatal("the daemon's root context ended in the control")
