@@ -124,6 +124,16 @@ def test_a_path_from_another_place_that_leads_into_the_root_counts(root: pathlib
     assert found == {"file": ["data.txt"]}
 
 
+@pytest.mark.parametrize("look", ["exists", "isfile", "islink", "realpath"])
+def test_a_look_at_a_path_outside_of_the_root_is_no_look_of_the_project(
+    look: str, root: pathlib.Path
+) -> None:
+    line = f"os.path.{look}('../elsewhere/that/is/no/file')"
+    (root / "project.py").write_text(f"import os\n{line}\n")
+    ((found, _),), missed = load(root)
+    assert (found, [one for one in missed if "C code" not in one]) == ({}, [])
+
+
 def test_a_root_that_is_a_link_is_the_place_where_it_leads(root: pathlib.Path) -> None:
     (root.parent / "led").symlink_to("project")
     (root / "project.py").write_text("import os\nopen(os.path.realpath('data.txt')).read()\n")

@@ -55,9 +55,10 @@ class Places:
             for path in (*_SYSTEM, sys.prefix, sys.base_prefix, *self.own)
             for place in (path, os.path.realpath(path))
         )
+        roots = self.root, os.path.join(os.path.realpath(root), "")
         for entry in entries:
             path = os.path.join(entry, "")
-            if not path.startswith(self.root) and not self.root.startswith(path):
+            if not path.startswith(roots) and not any(root.startswith(path) for root in roots):
                 found[path] = None
         self._installed = tuple(found)
         self._below = tuple(place for place in found if place.startswith(self.root))

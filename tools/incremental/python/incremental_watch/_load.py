@@ -64,7 +64,8 @@ class _Load:
         if not inside.startswith(self.under):
             if self._places.is_installed(inside):
                 return None
-            inside = os.path.join(os.path.realpath(path), "")
+            with _hooks.quiet():
+                inside = os.path.join(os.path.realpath(path), "")
             if not inside.startswith(self._real):
                 return None
             inside = self.under + inside[len(self._real) :]

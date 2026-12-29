@@ -1769,6 +1769,26 @@ def test_what_a_look_found_is_said_where_it_is_a_file_or_directory(
     assert (record["links"], record["got"].get("it")) == (["it"], said)
 
 
+def test_a_root_that_is_a_link_leads_to_no_library(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (root / "words.txt").write_text("some")
+    (root.parent / "led").symlink_to(root.name)
+    monkeypatch.syspath_prepend(root)
+    watch.begin(str(root.parent / "led"), str(root / ".scratch"))
+    open(root / "words.txt").close()
+    watch.pause()
+    assert watch.finish_stage()["files"] == [str(root / "words.txt")]
+
+
+def test_a_write_through_a_link_asks_for_nothing_on_the_way(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "link").symlink_to("made.txt")
+    record = stage(lambda: pathlib.Path("link").write_text("some"))
+    assert (record["links"], record["got"]) == (["link"], {})
+
+
 def test_what_took_the_place_of_what_a_look_found_is_not_said(
     root: pathlib.Path, stage: Finish
 ) -> None:

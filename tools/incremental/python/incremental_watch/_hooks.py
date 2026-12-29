@@ -360,7 +360,8 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             at = there(path, follow=False)
             if at is not None and stat.S_ISLNK(at.st_mode):  # it says which file is written
                 told.ask(path)
-                path = os.path.realpath(path)
+                with quiet():
+                    path = os.path.realpath(path)
                 at = there(path, follow=False)
             if (reason := _fails_for(path, flags, is_there=at is not None)) is not None:
                 told.ask(reason)
