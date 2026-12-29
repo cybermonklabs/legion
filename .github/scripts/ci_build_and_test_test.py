@@ -161,7 +161,7 @@ class RecorderTest(unittest.TestCase):
                                               BAZEL_EVENTS_test=events(summary("//:small", "PASSED")) if not status else "")
             self.assertEqual(ran.returncode, status, ran.stderr)
             self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
-            self.assertIn("--test_size_filters=small", (runner / "test.args").read_text().splitlines())
+            self.assertIn("--test_size_filters=small,medium,large,enormous", (runner / "test.args").read_text().splitlines())
             self.assertIn("--package_path=%workspace%", (runner / "test.args").read_text().splitlines())
         self.assertIn("--test_size_filters=small", (self.both / "test.args").read_text().splitlines())
 

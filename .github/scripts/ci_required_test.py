@@ -28,6 +28,7 @@ class RequiredTest(unittest.TestCase):
 set -eu
 printf "%s\n" "$@" > query
 case "$*" in
+    *'^(medium|large|enormous)$'*) if [ -f larger ]; then cat larger; else cat results; fi ;;
     *'attr(size,'*) cat results ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
     *) exit 2 ;;
@@ -117,6 +118,35 @@ sh_test rule //pkg/nested:unit
         self.assertIn('--package_path=%workspace%', query)
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
+
+    def test_a_package_whose_larger_tests_are_required_runs_them_beside_its_small_ones(self):
+        self.write('packages/daemon/internal/api/BUILD.bazel')
+        self.base = self.commit()
+        self.write('packages/daemon/internal/api/new.go')
+        head = self.commit()
+        build = 'source file //packages/daemon/internal/api:BUILD.bazel\n'
+        self.comparison(build + 'go_test rule //packages/daemon/internal/api:api_merge_order_test\n')
+        self.results(build + '''sh_test rule //packages/daemon/internal/api:api_test
+sh_test rule //packages/daemon/internal/api:api_test_shard_2
+sh_test rule //packages/daemon/internal/api:api_fixture
+''', {'//packages/daemon/internal/api:api_fixture': ['manual']}, path='larger')
+        result = self.select(head, build + 'go_test rule //packages/daemon/internal/api:api_merge_order_test\n')
+        self.assertEqual(['//packages/daemon/internal/api:api_merge_order_test', '//packages/daemon/internal/api:api_test',
+                          '//packages/daemon/internal/api:api_test_shard_2', '//packages/daemon:go_vet_darwin',
+                          '//packages/daemon:go_vet_e2e'], result.stdout.splitlines())
+        self.assertIn('Larger tests required for //packages/daemon/internal/api\n', result.stderr)
+        self.assertIn('attr(size, "^(medium|large|enormous)$"', (self.root / 'query').read_text())
+
+    def test_a_package_not_on_the_larger_list_keeps_its_larger_tests_out_of_the_required_selection(self):
+        self.write('pkg/new')
+        head = self.commit()
+        build = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(build)
+        self.results(build + 'sh_test rule //pkg:slow_test\n', path='larger')
+        result = self.select(head, build + 'sh_test rule //pkg:unit\n')
+        self.assertEqual(['//pkg:unit'], result.stdout.splitlines())
+        self.assertNotIn('Larger tests required', result.stderr)
+        self.assertIn('attr(size, "^small$"', (self.root / 'query').read_text())
 
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')

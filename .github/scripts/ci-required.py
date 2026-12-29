@@ -14,6 +14,10 @@ VETS = {
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
 }
 
+LARGER_REQUIRED = {
+    'packages/daemon/internal/api',
+}
+
 DEMOTION_EXCEPTIONS = set()
 
 KNOWN_FAILURES = {
@@ -169,6 +173,10 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, packages)
+        if larger := packages & LARGER_REQUIRED:
+            for package in sorted(larger):
+                print(f'Larger tests required for //{package}', file=sys.stderr)
+            labels |= query_labels(larger, 'larger')
         for label in sorted(labels & KNOWN_FAILURES):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
         labels -= KNOWN_FAILURES
