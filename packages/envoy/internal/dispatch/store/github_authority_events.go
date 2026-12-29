@@ -69,7 +69,7 @@ func EndGitHubAuthority(ctx context.Context, tx pgx.Tx, change GitHubAuthorityCh
 		}
 		tag, err := tx.Exec(ctx, `update github_connections set state = 'reconnect_required', access_token = null,
 			refresh_token = null, connection_generation = connection_generation + 1, updated_at = clock_timestamp()
-			where github_user_id = $1 and state <> 'unlinked' and ($2::timestamptz is null or linked_at is null or linked_at <= $2::timestamptz)`,
+			where github_user_id = $1 and state <> 'unlinked' and ($2::timestamptz is null or linked_at <= $2::timestamptz)`,
 			change.GitHubUserID, writtenBy)
 		if err != nil {
 			return ended, fmt.Errorf("end the GitHub connections of user %d: %w", change.GitHubUserID, err)

@@ -321,13 +321,6 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 		return fmt.Errorf("%w: begin its transaction: %w", errPushNotHandedOver, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if claimed, err := claimEffect(ctx, tx, effectPushHandOff); err != nil {
-		return fmt.Errorf("%w: claim its delivery: %w", errPushNotHandedOver, err)
-	} else if !claimed {
-		in.tuning.log.Info("dispatch delivery: a push's delivery was applied before",
-			"delivery_guid", deliveryIDOf(ctx), "repo", repo, "branch", branch)
-		return nil
-	}
 	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, tx, repo, branch, payload["after"], payload["head_subject"])
 	if err != nil {
 		return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
@@ -650,8 +643,8 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 // as far as ctx still has it; every delivery before it gives the transaction the whole budget. The
 // parked counter counts new rows in delivery_owed_envelopes, not acknowledgements.
 func (in *Intake) githubAuthorityHandBack(ctx context.Context, msg *natsgo.Msg, envelope *contracts.Envelope, cause error) bool {
-	delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
-	age, parkable, err := in.pastParkAge(ctx, envelope)
+	delivered, parkable := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
+	age, _, err := in.pastParkAge(ctx, envelope)
 	if err != nil {
 		in.tuning.log.Error("dispatch delivery: neither the stream nor the envelope says when a GitHub authority envelope was received, so it cannot be parked; handing the envelope back",
 			"subject", msg.Subject, "delivery_guid", envelope.SourceEventID, "delivery", delivered,
