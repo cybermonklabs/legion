@@ -440,8 +440,10 @@ export class DispatchWriteUnsettledError extends Error {
           : "an earlier attempt of the write may have reached Dispatch";
     if (last instanceof DispatchGatewayError) {
       answer = last.answer;
-      if (!resent || last.status < 300) {
+      if (last.status < 300 || (!resent && key === undefined)) {
         why = "the write may have reached Dispatch behind what answered it";
+      } else if (key !== undefined && last.mayHaveReachedDispatch) {
+        why = "an attempt of the write may have reached Dispatch";
       }
     } else if (last instanceof DispatchServiceError && last.code === IDEMPOTENCY_KEY_IN_FLIGHT) {
       answer = last.code;

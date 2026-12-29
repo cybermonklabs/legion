@@ -904,14 +904,22 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }, 30_000);
 
-  test("a 302 to a sign-in page is not followed, and is a refusal naming it", async () => {
+  test("a redirect after the origin writes a result leaves its outcome unsettled", async () => {
     useRowGuard(30_000);
     const seen = { posts: 0, pages: 0 };
+    const originStatuses: number[] = [];
     const proxy = Bun.serve({
       port: 0,
-      fetch(request) {
+      async fetch(request) {
         if (request.method === "POST") {
           seen.posts += 1;
+          const origin = await fetch(new URL(new URL(request.url).pathname, dispatchUrl), {
+            method: request.method,
+            headers: request.headers,
+            body: await request.text(),
+          });
+          originStatuses.push(origin.status);
+          await origin.text();
           return new Response(null, { status: 302, headers: { Location: "/login" } });
         }
         seen.pages += 1;
@@ -930,9 +938,11 @@ describe("dispatch result --project, as a CI job writes it", () => {
         posts: 1,
         pages: 0,
       });
-      expect(ran.stdout).toStartWith(
-        `HTTP_302: POST http://127.0.0.1:${proxy.port}/api/v1/projects/ACME/results answered 302`
-      );
+      expect(originStatuses).toEqual([201]);
+      expect(written.map(({ body }) => body)).toEqual([
+        { commit: SPEC_COMMIT, check: "p-1", verdict: "pass" },
+      ]);
+      expect(JSON.parse(ran.stdout)).toEqual({ write_outcome_unknown: "HTTP_302" });
     } finally {
       proxy.stop(true);
     }

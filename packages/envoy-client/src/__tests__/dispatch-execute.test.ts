@@ -498,16 +498,10 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("tells dispatch_message whether a gateway's answer may have reached Dispatch", async () => {
-    const gateway = ", which looks like a proxy or gateway page rather than Dispatch's own answer";
-    const unsettled =
-      " (the last of 5 attempts), and an attempt of the write may have reached Dispatch, so it " +
-      "may or may not have taken effect. Dispatch finishes an attempt it received whatever " +
-      "this command does, so read the write back before you send it again: a new command sends " +
-      "it under a new key.";
-    for (const [status, statusText, advice] of [
-      [408, "Request Timeout", unsettled],
-      [429, "Too Many Requests", ", so the write did not reach Dispatch, and a retry may succeed."],
-      [502, "Bad Gateway", unsettled],
+    for (const [status, statusText] of [
+      [408, "Request Timeout"],
+      [429, "Too Many Requests"],
+      [502, "Bad Gateway"],
     ] as const) {
       const fetchImpl = async () =>
         new Response(`<html><body><h1>${status} ${statusText}</h1></body></html>`, {
@@ -532,11 +526,12 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
 
-      expect(failure).toBe(
-        `POST http://dispatch.test/api/v1/issues/DSP-1/messages answered ${status} ${statusText} ` +
-          `with a body that is not Dispatch's error JSON ("${status} ${statusText}")${gateway}` +
-          advice
+      expect(failure).toContain(
+        `POST http://dispatch.test/api/v1/issues/DSP-1/messages answered ${status}`
       );
+      expect(failure).toContain("last of 5 attempts");
+      expect(failure).toMatch(/may have reached Dispatch.*read the write back.*new key/);
+      expect(failure).not.toContain("a retry may succeed");
     }
   });
 
@@ -6693,16 +6688,12 @@ describe("executeDispatchTool", () => {
       `POST http://dispatch.test/api/v1/issues/ACME-175/messages answered ${status} with a body ` +
       `that is not Dispatch's error JSON ("${text}"), which looks like a proxy or gateway page ` +
       "rather than Dispatch's own answer";
-    const answered = (status: string, text: string) =>
-      `HTTP_${status.slice(0, 3)}: ${page(status, text)}`;
     const unknown =
       "; the reason may or may not have been posted, and the close was not sent: read the " +
       "issue's messages before retrying, since retrying this call posts its reason again";
     const unknownSentence =
       " The reason may or may not have been posted, and the close was not sent: read the " +
       "issue's messages before retrying, since retrying this call posts its reason again";
-    const notPosted = "; the reason was not posted, so the close was not sent";
-    const retry = ", so the write did not reach Dispatch, and a retry may succeed";
     const post = "POST http://dispatch.test/api/v1/issues/ACME-175/messages";
     const refused = "Unable to connect. Is the computer able to access the url?";
     const reset =
@@ -6743,13 +6734,17 @@ describe("executeDispatchTool", () => {
       ],
       [
         () => gatewayPage(429, "Too Many Requests"),
-        `${answered("429 Too Many Requests", "429 Too Many Requests")}${retry}${notPosted}`,
+        /answered 429.*reason may or may not have been posted.*close was not sent.*read the issue's messages before retrying/,
         5,
       ],
       [
         () => gatewayPage(404, "Not Found"),
-        `${answered("404 Not Found", "404 Not Found")}, so a retry gets the same answer until the ` +
-          `Dispatch URL, or whatever answers in its place, is fixed${notPosted}`,
+        /answered 404.*reason may or may not have been posted.*close was not sent.*read the issue's messages before retrying/,
+        1,
+      ],
+      [
+        () => errorAnswer(400, "INVALID_MESSAGE", "reason must be non-empty"),
+        /INVALID_MESSAGE.*reason was not posted.*close was not sent/,
         1,
       ],
     ] as const) {
@@ -6765,7 +6760,8 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
 
-      expect(failure).toBe(expected);
+      if (typeof expected === "string") expect(failure).toBe(expected);
+      else expect(failure).toMatch(expected);
       expect(server.requests.map(({ method }) => method)).toEqual([
         "GET",
         ...Array<string>(attempts).fill("POST"),
@@ -6792,45 +6788,33 @@ describe("executeDispatchTool", () => {
       message: () => response({ id: "message-7", issue_key: "ACME-175" }),
       patch: () => gatewayPage(404, "Not Found"),
     });
-    await expect(closeCall(gateway.fetchImpl)).rejects.toThrow(
-      "HTTP_404: PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 404 Not Found with a " +
-        'body that is not Dispatch\'s error JSON ("404 Not Found"), which looks like a proxy or ' +
-        "gateway page rather than Dispatch's own answer, so a retry gets the same answer until the " +
-        "Dispatch URL, or whatever answers in its place, is fixed; the reason already landed as " +
-        "message message-7 (dispatch://ACME-175/message/message-7) but the issue did not close. " +
-        "Retrying this call posts its reason again, so fix what refused the close, then retry with " +
-        "a reason that points at message message-7"
+    const failure = await closeCall(gateway.fetchImpl).catch((error: Error) => error.message);
+    expect(failure).toContain("answered 404");
+    expect(failure).toContain("dispatch://ACME-175/message/message-7");
+    expect(failure).toMatch(
+      /close may or may not have taken effect.*read the issue's status before retrying/i
     );
+    expect(gateway.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
   });
 
   // If this test fails because it is brittle, delete it.
-  test("dispatch_issue_update says a gateway's 429 on the close left the issue open", async () => {
-    for (const [status, statusText] of [[429, "Too Many Requests"]] as const) {
-      const server = closingServer({
-        message: () => response({ id: "message-7", issue_key: "ACME-175" }),
-        patch: () => gatewayPage(status, statusText),
-      });
+  test("dispatch_issue_update asks the caller to check the close after a gateway's 429", async () => {
+    const server = closingServer({
+      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+      patch: () => gatewayPage(429, "Too Many Requests"),
+    });
 
-      const failure = await closeCall(server.fetchImpl).then(
-        () => "",
-        (error: Error) => error.message
-      );
-
-      expect(failure).toBe(
-        `HTTP_${status}: PATCH http://dispatch.test/api/v1/issues/ACME-175 answered ${status} ` +
-          `${statusText} with a body that is not Dispatch's error JSON ("${status} ${statusText}"), ` +
-          "which looks like a proxy or gateway page rather than Dispatch's own answer, so the write " +
-          "did not reach Dispatch, and a retry may succeed; the reason already landed as message " +
-          "message-7 (dispatch://ACME-175/message/message-7) but the issue did not close. " +
-          "Retrying this call posts its reason again, so retry with a reason that points at " +
-          "message message-7"
-      );
-      expect(server.requests.map(({ method }) => method)).toEqual([
-        "GET",
-        "POST",
-        ...Array<string>(5).fill("PATCH"),
-      ]);
-    }
+    const failure = await closeCall(server.fetchImpl).catch((error: Error) => error.message);
+    expect(failure).toContain("answered 429");
+    expect(failure).toContain("dispatch://ACME-175/message/message-7");
+    expect(failure).toMatch(
+      /close may or may not have taken effect.*read the issue's status before retrying/i
+    );
+    expect(server.requests.map(({ method }) => method)).toEqual([
+      "GET",
+      "POST",
+      ...Array<string>(5).fill("PATCH"),
+    ]);
   });
 
   // If this test fails because it is brittle, delete it.
