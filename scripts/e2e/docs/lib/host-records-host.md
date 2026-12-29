@@ -5,6 +5,7 @@
 `Rig` supplies isolated service URLs, executable/plugin paths, private DSN files and optional broker and NATS monitor URLs.
 
 Local starts use a private root and run-marked agent process.
+`recordsFile` is the path of the session's record file; its ending, `.ndjson` or `.jsonl`, is the one that the packed plugin names.
 `removeRoot` deletes that root, which holds the launcher's token; `Scenarios.close` calls it once every host on the root has stopped, after `kill` has copied the host's logs to the evidence directory.
 `startup/keeper-message`, `receipt-time/database-save` and the local `receipt-time/periodic-save-control` set `localKeeper` before `start`.
 It starts the production launcher on loopback with a private token and directory.

@@ -29,11 +29,14 @@ import {
 import { stopUnechoed } from "./host-records-claude-stop";
 import { storesNotesLate } from "./host-records-claude-version";
 import { waitingAtTheUpgrade } from "./host-records-claude-waiting";
+import { freeze, owned } from "./host-records-codex-process";
 import { cutCommand } from "./host-records-cut-command";
 import { Host, type Rig } from "./host-records-host";
+import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row";
 import type { Model } from "./host-records-model";
 import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
+import { oldLauncherSaves } from "./host-records-old-launcher";
 import { pastedCards } from "./host-records-pasted-cards";
 import {
   measureReceipts,
@@ -81,6 +84,7 @@ import { unreadLosses } from "./host-records-unread-losses";
 
 type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
 const NOTES_WRITTEN_MS = 5_000;
+const HANDED_OVER_MS = 3_000;
 const PODS_AT_ONCE = 2;
 const BY_BRIDGE = "-by-bridge";
 const PLUGIN_DIR_DATA = "plugins/data/claude-envoy-inline";
@@ -118,6 +122,7 @@ export class Scenarios {
       sharedRoot
     );
     this.hosts.push(host);
+    this.relay.recordFiles.push({ session: () => host.id, path: () => host.recordsPath() });
     return host;
   }
   async shown(host: Host, words: string, expected = 1): Promise<Json[]> {
@@ -146,6 +151,7 @@ export class Scenarios {
     );
   }
   async boundary(host: Host, operation: string, from: number, eventId?: string): Promise<Json> {
+    host.requireProofHook();
     return until(
       `the actual ${operation} production boundary`,
       async () =>
@@ -687,6 +693,7 @@ export class Scenarios {
   private async returned(host: Host): Promise<void> {
     await returnAndBack({
       relay: this.relay,
+      dir: host.dir,
       session: () => host.id,
       handle: async (label, from) => {
         const words = marker(label);
@@ -726,7 +733,7 @@ export class Scenarios {
       relay: this.relay,
       id: host.id,
       dir: host.dir,
-      recordsFile: join(host.root, "config", `envoy-host-records-${host.id}.jsonl`),
+      recordsFile: host.recordsFile(),
       tag,
       handle: (label) => handled(this, host, label),
       rows: async () => matching(await host.stored("transcript"), host.id, "").map(rowText),
@@ -737,6 +744,7 @@ export class Scenarios {
       asked: async (asked) =>
         jsonl(await host.file("events")).filter(({ operation }) => operation === asked).length,
       silence: (operation) => {
+        host.requireProofHook();
         if (operation === undefined) rmSync(control);
         else writeFileSync(control, JSON.stringify({ operation, action: "unavailable" }));
       },
@@ -747,8 +755,37 @@ export class Scenarios {
       capture: (label) => host.capture(label),
     };
   }
+  /** How a session behind the bridge is stopped at a row: its plugin is a process of its own, and stops before a busy Claude Code writes the row. */
+  private cutSession(host: Host): CutSession {
+    return {
+      relay: this.relay,
+      id: host.id,
+      dir: host.dir,
+      tries: 1,
+      stopAtTheRow: async (words, sort) => {
+        const busy = await startBusyTurn(this, host);
+        const delivery = await this.send(host, words, sort === "person");
+        await Bun.sleep(HANDED_OVER_MS);
+        const plugins = owned((environment) =>
+          environment.includes(`HOST_RECORDS_RUN=${host.run}`)
+        ).filter(({ argv }) => argv[1]?.endsWith("envoy-channel.js"));
+        assert.equal(plugins.length, 1, "The session has not one plugin process");
+        await freeze(plugins[0]!.pid);
+        this.model.release(busy);
+        await this.shown(host, words);
+        return delivery;
+      },
+      rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,
+      isRecorded: async (delivery) =>
+        completions(await host.stored("records"), delivery).length > 0,
+      kill: () => host.kill(),
+      start: () => host.start(true),
+      capture: (label) => host.capture(label),
+    };
+  }
   async receipt(host: Host, name: string, workload: ReceiptWorkload): Promise<void> {
     const control = name === "periodic-save-control";
+    host.requireProofHook();
     const p99 = await measureReceipts(this, host, workload, { quietOnly: control }, (topic) =>
       follow(this, host, topic)
     );
@@ -914,6 +951,9 @@ export class Scenarios {
         case "marked-card-fork":
           await this.loss(host, schedule.name);
           break;
+        case "kill-at-the-row":
+          await killedAtTheRow(this.cutSession(host));
+          break;
         case "burst-admission": {
           await this.burst(host);
           const terminalHost = this.host(join(host.dir, "terminal"), true);
@@ -930,6 +970,9 @@ export class Scenarios {
         case "new-session":
           if (host.placement === "pod") await this.follows(host, true);
           else await clearedSession(this, host);
+          break;
+        case "old-launcher-saves":
+          await oldLauncherSaves(this, host);
           break;
         case "old-pod-saves":
           await savedBetweenReads(this, host);
@@ -954,7 +997,7 @@ export class Scenarios {
           await host.kill();
           if (host.placement === "local") {
             appendFileSync(host.localTranscript(), "\n");
-            appendFileSync(join(host.root, "config", `envoy-host-records-${host.id}.jsonl`), "\n");
+            appendFileSync(host.recordsFile(), "\n");
           }
           await host.start(true);
           const again = marker("after-blank");

@@ -21,6 +21,7 @@ const {
   claude,
   claudeVersion,
   legion,
+  recordsFile,
 } = launch;
 const version = Bun.spawnSync([claude, "--version"], { env: process.env });
 const printed = new TextDecoder().decode(version.stdout).trim();
@@ -246,7 +247,7 @@ const server = Bun.serve({
         session,
         terminal,
         prompt: /for shortcuts|shift\+tab|❯/.test(output),
-        records: `${config}/envoy-host-records-${session}.jsonl`,
+        records: recordsFile,
       });
     }
     if (request.method === "POST" && url.pathname === "/prompt") {
@@ -326,7 +327,7 @@ const server = Bun.serve({
       const file = url.searchParams.get("name");
       const allowed: Record<string, string | undefined> = {
         transcript: transcript(),
-        records: `${config}/envoy-host-records-${session}.jsonl`,
+        records: recordsFile,
         events: `${root}/proof/events.jsonl`,
         keeperEvents: `${root}/proof/keeper-events.jsonl`,
         output: raw,

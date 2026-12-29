@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { offers, restart, tag } from "./host-records-claude-handled";
+import { restart, tag } from "./host-records-claude-handled";
 import type { Host } from "./host-records-host";
 import {
   eligible,
@@ -75,7 +75,6 @@ async function cutOff(scenarios: Scenarios, dir: string, end: End): Promise<void
   const unwatch = relay.watchTurns(host.id);
   try {
     const busy = isFirstTurn ? FIRST_PROMPT : await unansweredTurn(scenarios, host);
-    await offers(scenarios, host, "steer");
     const own = tag(`of-a-person-${end}`);
     const other = tag(`of-another-agent-${end}`);
     const { id } = await relay.person(host.id, own, "steer");

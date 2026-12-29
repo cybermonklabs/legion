@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import { type NatsConnection, headers as natsHeaders } from "@nats-io/nats-core";
@@ -16,12 +17,20 @@ export type ReceiptObserver = {
   reply(answer: Json): void;
   turn(row: Json): void;
 };
+interface RecordFile {
+  readonly session: () => string;
+  /** Undefined where the records are in the session database. */
+  readonly path: () => string | undefined;
+}
+
 export class Relay {
   readonly deliveries: Json[] = [];
   readonly replies: Json[] = [];
   readonly turns: Json[] = [];
   readonly gaps: Json[] = [];
   readonly replySubjects = new Set<string>();
+  /** Each session's local file of records, whose size is noted when the session says `done`. A session can get its id after its start. */
+  readonly recordFiles: RecordFile[] = [];
   failure?: Error;
   private directSeq = 900_000;
   private receiptObserver?: ReceiptObserver;
@@ -66,11 +75,12 @@ export class Relay {
             return;
           }
           if (!relay.receiptObserver && !relay.replySubjects.has(message.subject)) return;
-          const row = {
-            at: Date.now(),
-            subject: message.subject,
-            data: message.string(),
-          };
+          const data = message.string();
+          const recordBytes =
+            data === "done" && !relay.receiptObserver
+              ? relay.recordBytes(message.subject)
+              : undefined;
+          const row = { at: Date.now(), subject: message.subject, data, recordBytes };
           if (relay.receiptObserver) {
             relay.receiptObserver.reply(row);
             return;
@@ -100,6 +110,25 @@ export class Relay {
     });
     await relay.connection.flush();
     return relay;
+  }
+  private recordBytes(reply: string): number | undefined {
+    const session = this.deliveries.findLast((row) => row.reply === reply)?.session;
+    const file = this.recordFiles.findLast((each) => each.session() === session)?.path();
+    return file !== undefined && existsSync(file) ? statSync(file).size : undefined;
+  }
+  /** Fails unless the record was in the session's file when its `done` came. */
+  assertRecordedFirst(delivery: Json, recordId: string): void {
+    const records = this.recordFiles.findLast((each) => each.session() === delivery.session);
+    assert(records, `The driver does not know where session ${delivery.session} keeps its records`);
+    const file = records.path();
+    if (file === undefined) return;
+    const answer = this.answers(delivery).find(({ data }) => data === "done");
+    const saved = readFileSync(file);
+    const end = saved.indexOf(10, saved.indexOf(recordId)) + 1;
+    assert(
+      saved.includes(recordId) && end <= answer?.recordBytes,
+      `The relay was answered before the completion was in the file: it ended at ${end}, and the file had ${answer?.recordBytes} bytes`
+    );
   }
   observeReceipts(observer: ReceiptObserver): () => void {
     assert(this.receiptObserver === undefined, "A receipt observer is already active");
@@ -165,7 +194,20 @@ export class Relay {
       message: marker,
     });
   }
+  /** Waits until the listener lists the session as one that takes a person's messages in `mode`. A session that it does not list at all is not waited for. */
+  async offers(session: string, mode: string): Promise<void> {
+    await until(`the session to offer ${mode}`, async () => {
+      const response = await fetch(`${this.rig.listener}/v1/registry/${session}`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (response.status === 404) return true;
+      assert(response.ok, `GET /v1/registry/${session}: HTTP ${response.status}`);
+      const { capabilities } = (await response.json()) as Json;
+      return capabilities?.includes(mode) ? true : undefined;
+    });
+  }
   async person(session: string, body: string, mode = "steer"): Promise<Json> {
+    await this.offers(session, mode);
     const sent = await this.post(
       this.rig.dispatch,
       `/api/v1/agents/${session}/messages`,
@@ -382,7 +424,7 @@ export class Relay {
           if (String(error).includes("no message found")) return undefined;
           throw error;
         });
-      return last != null && last.string().includes(marker) ? true : undefined;
+      return last?.string().includes(marker) ? true : undefined;
     });
   }
   async deleteInterestRow(session: string): Promise<void> {

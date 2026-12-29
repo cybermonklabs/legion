@@ -50,8 +50,8 @@ export interface AnsweringSession {
         readonly askAgain: () => Promise<unknown>;
       }
     | undefined;
-  /** Whether the host has handed the message to a harness that shows it later, in a turn of its own. */
-  readonly handedOver?: (delivery: Json) => boolean;
+  /** Whether the host has handed the message with these words to a harness that shows it later, in a turn of its own. */
+  readonly handedOver?: (words: string) => boolean;
   /** How long the mail of three other sessions may take to show, where the host gives each message a turn of its own. */
   readonly ownTurnsMs?: number;
   readonly capture: (label: string) => Promise<void>;
@@ -332,14 +332,12 @@ async function whileAway(session: AnsweringSession, state: Away, mark: string): 
   const sentAt = Date.now();
   for (const words of later) await relay.agent(session.id, words, `host-records-${randomUUID()}`);
   const { handedOver } = session;
-  if (handedOver !== undefined) {
-    const deliveries = await Promise.all(later.map((words) => relay.delivery(session.id, words)));
+  if (handedOver !== undefined)
     await until(
       "the host to hand over the mail of three other sessions while the answer waits",
-      () => (deliveries.every(handedOver) ? true : undefined),
+      () => (later.every(handedOver) ? true : undefined),
       LATER_MAIL_MS
     );
-  }
   const handedMs = Date.now() - sentAt;
   const order = await until(
     "the mail of three other sessions to show while the answer waits",

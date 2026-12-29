@@ -5,7 +5,7 @@ It is independent of `Host` and supports shared app-server, `--no-daemon` and cu
 
 `prepareCodex(rig, baseCommit?)` installs the pinned CLI and packs the candidate plugin through the installer helper.
 An upgrade also requires the stack's installed `base-source` tree.
-The candidate manifest must forward `LEGION_HOST_RECORDS_PROOF_DIR`.
+A schedule that holds or refuses a step is refused unless the candidate manifest forwards `LEGION_HOST_RECORDS_PROOF_DIR`, which only a build with the control patch does.
 `CodexHost` takes that installation, the relay, scripted Responses model, evidence directory and optional parent host, NATS gate URL or session id of a pod.
 Its private home must be below a cache outside `/tmp` and `$TMPDIR`, where Codex permits helper links.
 Related fork hosts share the parent's home and queue watcher.

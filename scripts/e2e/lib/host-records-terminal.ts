@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { offers } from "./host-records-claude-handled";
 import { takesPromptsInATurn } from "./host-records-claude-version";
 import type { Host } from "./host-records-host";
 import {
@@ -23,8 +22,8 @@ const PIXEL =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 export async function startBusyTurn(scenarios: Scenarios, host: Host): Promise<string> {
-  const { model } = scenarios;
-  await offers(scenarios, host, "steer");
+  const { model, relay } = scenarios;
+  await relay.offers(host.id, "steer");
   const busy = `HOST-RECORDS-TERMINAL-BUSY-${randomUUID()}`;
   model.hold(busy);
   await host.prompt(busy);

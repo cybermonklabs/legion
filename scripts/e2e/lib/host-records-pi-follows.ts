@@ -121,6 +121,28 @@ const owedPosts = async (scenarios: PiScenarios, host: PiHost, roles: Roles): Pr
   await post(scenarios, host, roles.own, "owed-own"),
 ];
 
+/** Registers the stopped session as a process of an older release does, which keeps no records of what it follows. */
+async function registeredByAnOlderRelease(
+  scenarios: PiScenarios,
+  host: PiHost,
+  topics: readonly string[]
+): Promise<void> {
+  const instance = randomUUID();
+  await scenarios.relay.post(scenarios.rig.listener, "/v1/interests/subscribe", {
+    session_id: host.id,
+    dir: host.root,
+    topics: [`notifications.agent.${host.id}`, ...topics],
+    port: 0,
+    title: "",
+    driving: true,
+    self_subscribed: true,
+    delivery: { consumer: true, epoch: instance },
+    client_instance_id: instance,
+    plugin: "@sjawhar/pi-envoy",
+    plugin_version: "16.12.1",
+  });
+}
+
 export async function listenerOnlyTopic(scenarios: PiScenarios, dir: string): Promise<void> {
   const host = scenarios.pi(dir);
   await host.start();
@@ -129,16 +151,7 @@ export async function listenerOnlyTopic(scenarios: PiScenarios, dir: string): Pr
   await scenarios.follow(host, own);
   const owed: Post[] = [];
   await scenarios.restart(host, async () => {
-    const rows = await new Kvm(scenarios.relay.connection).open("envoy_interests");
-    const entry = await rows.get(host.id);
-    assert(entry, "The listener holds no row of the stopped session");
-    const row = entry.json<Json>();
-    assert(Array.isArray(row.topics), "The listener's row is not one plain record");
-    await rows.update(
-      host.id,
-      JSON.stringify({ ...row, topics: [...row.topics, listed] }),
-      entry.revision
-    );
+    await registeredByAnOlderRelease(scenarios, host, [own, listed]);
     await scenarios.awaitFollow(host.id, listed, true);
     owed.push(
       await post(scenarios, host, listed, "owed-listener-only"),

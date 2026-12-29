@@ -40,13 +40,7 @@ export function codexSessions(scenarios: CodexScenarios): OpenSession {
       },
       writer: async () => host.engine(),
       queuesNotices: true,
-      handedOver: ({ data }) =>
-        host
-          .events()
-          .some(
-            ({ operation, identity }) =>
-              operation === "hand-over" && identity.eventId === JSON.parse(data).event_id
-          ),
+      handedOver: (words) => host.queues.of(words).length > 0,
       ownTurnsMs: 45_000,
       capture: (label) => host.capture(label),
     };

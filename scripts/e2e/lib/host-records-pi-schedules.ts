@@ -13,6 +13,8 @@ import {
 } from "./host-records-pi-follows";
 import {
   burstNextStep,
+  databaseAnswersAgain,
+  killAtTheRow,
   laterAttempts,
   manyRecords,
   messageKinds,
@@ -46,6 +48,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "handled", name: "answer-not-taken", placement: ["local"] },
   { case: "handled", name: "answer-waits", placement: ["local"] },
   { case: "handled", name: "answer-behind-a-proxy", placement: ["local", "pod"] },
+  { case: "handled", name: "kill-at-the-row", placement: ["local"], run: killAtTheRow },
   { case: "handled", name: "burst-admission", placement: ["local"], run: burstNextStep },
   { case: "handled", name: "over-20000-records", placement: ["local"], run: manyRecords },
   { case: "handled", name: "source-collisions", placement: ["local"] },
@@ -56,6 +59,12 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "outage", name: "before-admission", placement: ["local"] },
   { case: "outage", name: "after-exposure", placement: ["local"] },
   { case: "outage", name: "database-stall", placement: ["local"], run: modelWaitsForLine },
+  {
+    case: "outage",
+    name: "database-answers-again",
+    placement: ["local"],
+    run: databaseAnswersAgain,
+  },
   {
     case: "upgrade",
     name: "legacy-takeover",

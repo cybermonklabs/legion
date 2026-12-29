@@ -5,7 +5,8 @@ import { type CodexHost, deleteRecords, marker } from "./host-records-codex-host
 import { signal } from "./host-records-codex-process";
 import { companionRows, type ShownRow, v7Time } from "./host-records-codex-rollout";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
-import { type Json, Process, record, until } from "./host-records-runtime";
+import { watchForRow } from "./host-records-kill-at-the-row";
+import { type Json, record, until } from "./host-records-runtime";
 
 const QUEUE_RUN_MS = 30_000;
 const QUEUE_LIMIT = 100;
@@ -125,27 +126,14 @@ async function killAtFirstRow(
   const newest = host.rollouts().at(-1)!;
   const codex = host.pluginProcesses()[0]?.parent;
   assert(codex, "No Codex process to stop");
-  const watcher = new Process(
-    [
-      process.execPath,
-      join(import.meta.dir, "host-records-codex-freeze.ts"),
-      newest.path,
-      String(newest.size),
-      words,
-      String(codex),
-    ],
-    join(host.dir, `first-row-${host.generation}`),
-    { PATH: process.env.PATH }
-  );
-  await until("the first-row watcher", () => watcher.rows.find((row) => row.ready));
-  await act();
-  await until("Codex to stop at the first row", () => {
-    assert(
-      watcher.child.exitCode === null || watcher.child.exitCode === 0,
-      "The first-row watcher failed"
-    );
-    return watcher.rows.find((row) => row.stopped);
+  const stopped = await watchForRow({
+    file: newest.path,
+    words,
+    pid: codex,
+    evidence: join(host.dir, `first-row-${host.generation}`),
   });
+  await act();
+  await stopped();
   const row = host.shown(words).at(-1);
   assert(row, "The stopped rollout holds no complete row");
   const missed = companionRows(host.rollouts(), words).some(
@@ -167,11 +155,7 @@ async function killAtFirstRow(
   return row;
 }
 
-async function recordedRow(
-  scenarios: CodexScenarios,
-  host: CodexHost,
-  messageId: string
-): Promise<Json> {
+async function recordedRow(host: CodexHost, messageId: string): Promise<Json> {
   const completion = await until(
     "the person's completion",
     () => {
@@ -205,13 +189,13 @@ export async function firstRowOnly(scenarios: CodexScenarios, dir: string): Prom
   );
   const first = await killAtFirstRow(equal, words, () => signal(codex, "SIGCONT"));
   await equal.resume();
-  const oldest = await recordedRow(scenarios, equal, older.id);
+  const oldest = await recordedRow(equal, older.id);
   assert.equal(
     oldest.startByte,
     first.start,
     "The first row was given to another run than the oldest"
   );
-  const second = await recordedRow(scenarios, equal, newer.id);
+  const second = await recordedRow(equal, newer.id);
   assert.notEqual(second.startByte, first.start, "One row was given to two runs");
   await equal.idle();
   record(join(equal.dir, "equal-runs.jsonl"), {
@@ -252,7 +236,7 @@ export async function firstRowOnly(scenarios: CodexScenarios, dir: string): Prom
   await killAtFirstRow(unknown, unknownWords, () => unknown.type(unknownWords));
   unknown.queues.freezeNext = 0;
   await unknown.resume();
-  await recordedRow(scenarios, unknown, unknownMessage.id);
+  await recordedRow(unknown, unknownMessage.id);
   await unknown.idle();
   assert.equal(
     unknown.shown(unknownWords).length,

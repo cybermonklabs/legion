@@ -17,6 +17,7 @@ A card or a notice that quotes the question is no such question.
 `command(uuid)` is a shell command that calls `/shell/<uuid>` here, and `ran` counts those calls.
 
 `hold(marker)` keeps a matching response open until `release(marker)` is called, and `hold(uuid)` also keeps the command of that UUID from its end.
+`holdShell(marker)` keeps only the shell command from its end, so a turn whose words name the command goes on.
 `holdAfterWork(marker)` holds a turn whose prompt names `marker` only once the model has called a tool in it, and `hasWorked` says that it is there.
 A held response has sent its text already; `holdSilently(marker)` keeps it back before its first event, for a turn that has no answer at all.
 `stop()` releases all holds and stops the server.

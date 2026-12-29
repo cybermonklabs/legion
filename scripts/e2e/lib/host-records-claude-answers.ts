@@ -1,5 +1,5 @@
 import type { OpenSession } from "./host-records-answers";
-import { handled, offers, restart, tag } from "./host-records-claude-handled";
+import { handled, restart, tag } from "./host-records-claude-handled";
 import { claudeProcess } from "./host-records-claude-stop";
 import { storesNotesLate } from "./host-records-claude-version";
 import { openDispatchGate } from "./host-records-dispatch-gate";
@@ -22,7 +22,7 @@ export function claudeSessions(scenarios: Scenarios, isByBridge: boolean): OpenS
         `---\ndescription: A command of the answer proof.\nallowed-tools: Bash\n---\n!\`${model.command(mark)}\`\n`;
     const linked = async (): Promise<void> => {
       await handled(scenarios, host, "answering-link");
-      if (asked === "question") await offers(scenarios, host, "btw");
+      if (asked === "question") await relay.offers(host.id, "btw");
     };
     await host.start();
     await linked();

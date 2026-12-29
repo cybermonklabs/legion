@@ -9,7 +9,9 @@ After a host's restart the next message then goes to that request, and the sessi
 It does not implement the listener or host's settlement rules.
 
 `agent`, `person`, `retryPerson`, `messageThread`, `commandOutcome` and `interrupt` call the isolated listener or scratch Dispatch APIs.
-`person` fails with Dispatch's reason when Dispatch did not send the message, for example to a session that does not offer the mode yet.
+`assertRecordedFirst` compares the end of a record with the size that the records' file had when the session's `done` came, so a host that answers before it writes fails; a session whose records are in the session database is not compared.
+`offers` waits until the listener lists the session as one that takes a person's messages in a mode, since Dispatch refuses a message in any other.
+`person` waits for that first, and fails with Dispatch's reason when Dispatch did not send the message.
 `commandOutcome` reads the list of what people wrote to the session, because a message's own thread does not hold a command's result.
 `heldTurn` answers the turn whose request the model holds: the newest running turn once no other turn frame has come for 1 s, since a start can run turns of its own first.
 It counts only frames since the host's last launch, because a killed process never reports the end of its turn.

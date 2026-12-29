@@ -15,6 +15,7 @@ import {
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import { podRun } from "./host-records-codex-pod";
+import { freeze, signal } from "./host-records-codex-process";
 import type { ShownRow } from "./host-records-codex-rollout";
 import {
   databaseRestore,
@@ -32,6 +33,7 @@ import {
   upgradedWithoutRecord,
 } from "./host-records-codex-transitions";
 import type { Rig } from "./host-records-host";
+import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row";
 import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
 import type { Relay } from "./host-records-relay-wire";
@@ -68,8 +70,7 @@ export function names(identity: Json | undefined, delivery: Json): boolean {
   return (
     identity.source !== "agent" ||
     ((identity.sender === undefined || identity.sender === envelope.source_session) &&
-      (identity.words === undefined ||
-        JSON.parse(identity.words).includes(envelope.payload_summary)))
+      (identity.words === undefined || identity.words === envelope.payload_summary))
   );
 }
 
@@ -109,7 +110,31 @@ export class CodexScenarios {
       podSession
     );
     this.hosts.push(host);
+    this.relay.recordFiles.push({ session: () => host.id, path: () => host.recordsPath });
     return host;
+  }
+  /** How a session is stopped at a row: Codex stands still until the message is in its queue and the plugin's own process is stopped. */
+  private cutSession(host: CodexHost): CutSession {
+    return {
+      relay: this.relay,
+      id: host.id,
+      dir: host.dir,
+      tries: 1,
+      stopAtTheRow: async (words, sort) => {
+        const codex = await host.freezeEngine();
+        const { delivery } = await this.send(host, words, sort);
+        await host.queues.ended(await host.queues.next(words));
+        for (const { pid } of host.pluginProcesses()) await freeze(pid);
+        signal(codex, "SIGCONT");
+        await this.shown(host, words);
+        return delivery;
+      },
+      rows: async (words) => host.shown(words).length,
+      isRecorded: async (delivery) => this.completions(host, delivery).length > 0,
+      kill: () => host.kill(),
+      start: () => host.resume(),
+      capture: (label) => host.capture(label),
+    };
   }
   async started(dir: string, mode: CodexMode = "no-daemon"): Promise<CodexHost> {
     const host = this.host(dir, mode);
@@ -171,8 +196,8 @@ export class CodexScenarios {
   ): Promise<Sent> {
     const sent = await this.send(host, words, sort, additions, text);
     await this.shown(host, words);
-    await this.committed(host, sent.delivery);
-    await this.relay.settled(host.id, words);
+    const completion = await this.committed(host, sent.delivery);
+    this.relay.assertRecordedFirst(await this.relay.settled(host.id, words), completion.id);
     await host.idle();
     return sent;
   }
@@ -197,6 +222,7 @@ export class CodexScenarios {
     await this.shown(host, words, expected);
   }
   async boundary(host: CodexHost, operation: string, from: number, delivery: Json): Promise<Json> {
+    host.requireProofHook();
     return until(
       `the host's ${operation} boundary`,
       () =>
@@ -756,6 +782,9 @@ export class CodexScenarios {
         case "handled/custom-endpoint":
           await this.inMode(dir, "custom");
           break;
+        case "handled/kill-at-the-row":
+          await killedAtTheRow(this.cutSession(await this.started(dir)));
+          break;
         case "handled/burst-admission":
           await this.burst(await this.started(dir));
           break;
@@ -783,7 +812,9 @@ export class CodexScenarios {
           break;
         case "handled/new-thread-interrupted":
         case "handled/new-thread-unloaded":
+        case "handled/new-thread-unloaded-shared":
         case "handled/new-thread-unloaded-queued":
+        case "handled/turn-interrupted":
         case "handled/pod-restart-and-kills":
         case "handled/pod-new-thread":
         case "handled/pod-new-thread-interrupted":
@@ -793,6 +824,7 @@ export class CodexScenarios {
         case "handled/pod-thread-unloaded-queued":
         case "handled/pod-thread-deleted":
         case "handled/pod-thread-archived":
+        case "handled/pod-turn-interrupted":
         case "handled/pod-thread-unreadable":
           await podRun(this, schedule.name, dir);
           break;

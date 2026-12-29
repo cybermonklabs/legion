@@ -50,14 +50,8 @@ async function rows(host: Host, words: string): Promise<number> {
 
 async function settled(scenarios: Scenarios, host: Host, delivery: Json): Promise<Json> {
   const completion = await scenarios.committed(host, delivery);
-  const answer = await scenarios.relay.done(delivery);
-  const saved = jsonl(await host.file("events")).find(
-    (event) => event.operation === "after-append" && event.recordIds?.includes(completion.id)
-  );
-  assert(
-    saved && saved.at <= answer.at,
-    "The relay was answered before the completion was durable"
-  );
+  await scenarios.relay.done(delivery);
+  scenarios.relay.assertRecordedFirst(delivery, completion.id);
   return completion;
 }
 
@@ -97,17 +91,6 @@ export async function handed(
   );
 }
 
-/** Waits until the listener lists the session as one that takes a person's messages in `mode`. */
-export async function offers(
-  { relay, rig }: Scenarios,
-  host: Host,
-  mode: "steer" | "btw"
-): Promise<void> {
-  await until(`the session to offer ${mode}`, async () => {
-    const entry = await relay.get(rig.listener, `/v1/registry/${host.id}`);
-    return entry.capabilities?.includes(mode) ? true : undefined;
-  });
-}
 /** Kills the host, runs `between`, and resumes the session without a hold. */
 export async function restart(
   host: Host,
@@ -150,7 +133,7 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
     ((await relay.messageThread(id)).replies ?? []).filter(
       (reply: Json) => reply.in_reply_to === id
     ).length;
-  const offered = (): Promise<void> => offers(scenarios, host, "btw");
+  const offered = (): Promise<void> => relay.offers(host.id, "btw");
   for (const cut of [
     {
       name: "before-question",

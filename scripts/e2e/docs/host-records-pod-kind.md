@@ -89,8 +89,9 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 - `upgrade`: `keeper-blank-line`, `cut-command`.
   The [cut command](lib/host-records-cut-command.md) starts on the base image, goes to the candidate, back while a command runs, and forward again.
 
-- `lost-record`: `record-deleted`, `quoted-native-line`, `unseen-post`, `old-pod-saves`.
+- `lost-record`: `record-deleted`, `quoted-native-line`, `unseen-post`, `old-pod-saves`, `old-launcher-saves`.
   `unseen-post` starts on the base image, which leaves its record on the old disk, and goes on with the candidate on a new one.
+  [`old-launcher-saves`](lib/host-records-old-launcher.md) lets the old pod write on after its replacement took the session, and needs no message records.
   `old-pod-saves` lets the old pod go on with a message while its replacement stands between its read of the conversation and its read of the records.
   The [session helper](lib/host-records-claude-sessions.md) describes both.
 

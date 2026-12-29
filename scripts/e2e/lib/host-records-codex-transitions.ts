@@ -181,6 +181,7 @@ export async function returned(scenarios: CodexScenarios, dir: string): Promise<
   await host.start(base);
   await returnAndBack({
     relay,
+    dir: host.dir,
     session: () => host.id,
     handle: async (label, from) => {
       const sent = await scenarios.send(host, marker(label), from === "person" ? "person" : "card");
