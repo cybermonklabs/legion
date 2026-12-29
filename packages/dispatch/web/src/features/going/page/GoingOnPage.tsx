@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import { askOpenRun } from "../open-ask";
@@ -10,12 +11,14 @@ import { forgetRun, keptChoices, keptRuns, subscribeKeptRuns } from "../plan-car
 import { useRun, useRunRead } from "../plan-card/useRun";
 import { chipKind, chipWord } from "./going-words";
 import { PagePlanBar } from "./PagePlanBar";
-import { setPagePlan, useDrawnOnPage } from "./page-plan";
+import { drawnOnPage, setPagePlan, useDrawnOnPage } from "./page-plan";
 import { RunChip } from "./RunChip";
 
 const NO_TICKS: Ticks = {};
 
 const BAR_PHASES: Readonly<Record<string, true>> = { landing: true, result: true, review: true };
+
+type DrewHere = { readonly named: string; readonly path: string } | undefined;
 
 function ticksOf(id: string | undefined, plan: ChangePlan | undefined): Ticks {
   const kept = keptChoices(id);
@@ -41,7 +44,7 @@ export function GoingOnPage({
   const live = useRun(barOpen ? undefined : id, login);
   const read = useRunRead(barOpen ? id : undefined);
   const run = live.run ?? read.run;
-  const plan = run?.plan;
+  const plan = run?.plan ?? undefined;
   useSyncExternalStore(subscribeKeptRuns, () => keptChoices(id));
   const ticks = ticksOf(id, plan);
   useEffect(() => {
@@ -49,10 +52,19 @@ export function GoingOnPage({
   }, [id, plan, ticks]);
   useEffect(() => () => setPagePlan(undefined), []);
   const drawn = useDrawnOnPage();
-  const drewHere = useRef<string | undefined>(undefined);
+  const { pathname } = useLocation();
+  const [drewHere, setDrewHere] = useState<DrewHere>(undefined);
   const named = id === undefined || plan === undefined ? undefined : `${id}:${plan.plan}`;
-  if (drawn.length > 0 && named !== undefined) drewHere.current = named;
-  const drewThis = named !== undefined && drewHere.current === named;
+  const inReview = live.phase === "review";
+  useEffect(() => {
+    setDrewHere((held) => {
+      if (drawnOnPage().length > 0 && named !== undefined) {
+        return held?.named === named && held.path === pathname ? held : { named, path: pathname };
+      }
+      return inReview ? undefined : held;
+    });
+  }, [drawn, inReview, named, pathname]);
+  const drewThis = named !== undefined && drewHere?.named === named && drewHere.path === pathname;
   if (barOpen || id === undefined || run === undefined) return null;
   if (plan !== undefined && drewThis && BAR_PHASES[live.phase] === true) {
     return (

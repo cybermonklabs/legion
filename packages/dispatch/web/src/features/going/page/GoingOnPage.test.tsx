@@ -2,7 +2,7 @@ import { afterEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { holdStreams } from "../../../__tests__/held-streams";
 import { api } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
@@ -78,11 +78,8 @@ function showPage({
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        {draws === undefined ? null : (
-          <PlanDrawingPage>
-            <PlannedChanges item={draws} />
-          </PlanDrawingPage>
-        )}
+        <Navigator />
+        {draws === undefined ? null : <FirstPage item={draws} />}
         <GoingOnPage barOpen={barOpen} onOpen={onOpen} />
       </QueryClientProvider>
     </MemoryRouter>
@@ -98,6 +95,22 @@ function showPage({
       queryClient.clear();
     },
   };
+}
+
+function FirstPage({ item }: { readonly item: string }): React.ReactNode {
+  if (useLocation().pathname !== "/") return null;
+  return (
+    <PlanDrawingPage>
+      <PlannedChanges item={item} />
+    </PlanDrawingPage>
+  );
+}
+
+let goTo: ((path: string) => void) | undefined;
+
+function Navigator(): null {
+  goTo = useNavigate();
+  return null;
 }
 
 function waitingPlan(): ChangePlan {
@@ -231,4 +244,21 @@ test("the page bar counts only the changes the person kept ticked", async () => 
   expect(screen.getByTestId("going-page-bar-drawn")).toHaveTextContent(
     "The one change is drawn on the page"
   );
+});
+
+test("a run whose plan the server has not made yet still shows its chip", async () => {
+  open = showPage({ run: { ...changeRun({}), plan: null } as unknown as ChangeRun });
+  expect(await chip()).toHaveAttribute("data-state", "working");
+});
+
+test("a page that draws none of the plan leaves it to the chip, however the page before drew it", async () => {
+  open = showPage({ draws: "DEMO-15", run: changeRun({ plan: waitingPlan() }) });
+  await waitFor(() => screen.getByTestId("going-page-bar"));
+  act(() => {
+    goTo?.("/agents");
+  });
+  await waitFor(() => {
+    expect(screen.queryByTestId("going-page-bar")).toBeNull();
+  });
+  expect(screen.getByTestId("going-chip")).toHaveAttribute("data-state", "approval");
 });

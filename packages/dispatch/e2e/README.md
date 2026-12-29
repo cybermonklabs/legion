@@ -140,7 +140,20 @@ cd packages/dispatch
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=chromium --project=iphone going-plan-card
 ```
 
-`//packages/dispatch:e2e_going_agent` runs it so in CI.
+`e2e/going-page-parts.e2e.ts` needs the same two switches. It is the page's side of the bar: a
+waiting plan drawn where its items stand (the issue list, the board, both issue pages, the
+Children tab and a document page), the page's own plan bar with its Approve and its Undo, and the
+chip that says how the run stands. Its rows that the planner cannot plan, a new child and a
+document's words, stand in for the server's answer to the run read with `page.route`, so the
+client's path is the real one. The rows navigate by pressing links, because the kept run is held
+in the page's memory: a reload loses it, and with it the chip and what the page drew.
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=chromium --project=iphone going-page-parts
+```
+
+`//packages/dispatch:e2e_going_agent` runs them so in CI.
 
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 The row publishes the evidence's `live` frames one at a time, then answers the reloaded view's replay with its `replay.frames`, each as the host sent it.
