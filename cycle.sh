@@ -8,7 +8,8 @@ H=$(tip $BRANCH); [ ${#H} = 40 ] || exit 0
 P=; [ -e $L/WITH-PAR ] && P=$(tip $PAR); [ "$P" = "$H" ] && P=
 E=$(grep "^$N " $L/EPOCH 2>/dev/null | cut -d' ' -f2); E=${E:-1}; T=$N-${H:0:8}; [ $E = 1 ] || T=$T-e$E
 WANT=$(cat $L/STAGES-$N 2>/dev/null || cat $L/STAGES)
-left=; for s in $WANT; do [ -e $S/$T-$s ] || left="$left $s"; done; [ -n "$left" ] || exit 0
+mark() { local again=$(grep "^$N $1 " $L/REDO 2>/dev/null | cut -d' ' -f3); echo "$S/$T-$1${again:+-again$again}"; }
+left=; for s in $WANT; do [ -e $(mark $s) ] || left="$left $s"; done; [ -n "$left" ] || exit 0
 q() { local db=$1; shift; psql "$(python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' $db)" -v ON_ERROR_STOP=1 -At "$@"; }
 dsn() { python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' z_kept_$N; }
 serve() { local name=$1 bin=$2 port=$3; (cd /work/tmp/base/$A && env Z_DB=z_kept_$N Z_PORT=$port ${4:-Z_X=1} ${5:-Z_Y=1} timeout 20000 /work/tmp/bins/$bin.test -test.v -test.timeout 0 -test.run '^TestTesterServe$' > $O/serve-$T-$name.log 2>&1) &
@@ -26,14 +27,14 @@ import sys
 p=sys.argv[1]; s=open(p).read(); a='x.embedding <=> $9::vector'; assert s.count(a)==2, s.count(a); open(p,'w').write(s.replace(a, '('+a+') + 0'))
 P
   fi
-  (cd /work/tmp/$side/packages/envoy && go test -tags testhooks -c -o /work/tmp/bins/$side.test $D/api/) || { echo "PROVES NOTHING: $side does not build"; return 1; }
+  (cd /work/tmp/$side/packages/envoy && go test -tags testhooks -c -o /work/tmp/bins/$side.test $D/api/ 2>&1 | head -20; exit ${PIPESTATUS[0]}) || { echo "PROVES NOTHING: $side does not build"; return 1; }
   echo "NAMED TREE $side: $sha merged with main $B: tree $t"; }
 migrate() { local tree=$1 dir=packages/envoy/internal/dispatch/store/migrations f; for f in $(comm -13 <(sort $S/built-migrations) <(ls /work/tmp/$tree/$dir | sort) | grep '\.up\.sql$'); do
     grep -qx "$f" $S/applied 2>/dev/null && continue; q z_kept_$N -f /work/tmp/$tree/$dir/$f > /dev/null && echo "$f" >> $S/applied && echo "NAMED migration $f of $tree is applied" || { echo "PROVES NOTHING: migration $f"; return 1; }; done; }
 current() { local now=$(tip $BRANCH); [ ${#now} != 40 ] || [ "$now" = "$H" ] || { echo "NAMED MOVED: $BRANCH stands at $now, so the round of $H ends"; exit 0; }; }
-stage() { local s=$1; case " $WANT " in *" $s "*) ;; *) return 0;; esac; [ -e $S/$T-$s ] && return 0; current; echo "NAMED STAGE $s of $T starts $(date -u +%T)"; local was=$rc; rc=0; do_$s; local c=$?
-  [ $c = 0 ] && [ $rc = 0 ] || { down 2>/dev/null; echo "PROVES NOTHING: stage $s of $T ended $c, rc $rc $(date -u +%T)"; touch $S/$T-$s; [ $s = trees ] || [ $s = load ] && exit 0; rc=1; return 1; }
-  touch $S/$T-$s; echo "NAMED STAGE $s of $T is done $(date -u +%T)"; rc=$was; }
+stage() { local s=$1; case " $WANT " in *" $s "*) ;; *) return 0;; esac; [ -e $(mark $s) ] && return 0; current; echo "NAMED STAGE $s of $T starts $(date -u +%T)"; local was=$rc; rc=0; do_$s; local c=$?
+  [ $c = 0 ] && [ $rc = 0 ] || { down 2>/dev/null; echo "PROVES NOTHING: stage $s of $T ended $c, rc $rc $(date -u +%T)"; touch $(mark $s); [ $s = trees ] || [ $s = load ] && exit 0; rc=1; return 1; }
+  touch $(mark $s); echo "NAMED STAGE $s of $T is done $(date -u +%T)"; rc=$was; }
 R=Z_REPLAY=$O/replay-$N.json
 do_trees() { true; }
 ready() { local mt mb was; git fetch -q --no-tags $URL refs/heads/main && mt=$(git rev-parse FETCH_HEAD); git fetch -q --no-tags $URL $H; mb=$(git merge-base $mt $H) || return 1; B=$M; git merge-base --is-ancestor $mb $M || B=$mb
@@ -69,6 +70,6 @@ do_matrix() { local p=$(tip $SMALL) c=$H t; [ ${#p} != 40 ] || { git fetch -q --
 do_lanes() { local k; twice rank 18203 || return 1; for k in 2 4; do lane $k $T-at$k ${PASSES:-3} rank=$(ports 18203); done; down; }
 do_slow() { decided rank 18203 $T-slow Z_SLOW_MEANING=1000; }
 do_eval() { :; }
-ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $S/$T-$s; done; exit 0; }
+ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 for s in load eight one same ask matrix lanes slow; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0
