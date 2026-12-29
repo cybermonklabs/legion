@@ -1,5 +1,3 @@
--- replaces: 0037_pod_carry_launcher.up.sql sha256:bdd3721402b7e470b9a633b359484aac89289a72c8380dc9edef9044dd8b3769
--- replaces: 0037_pod_carry_launcher.up.sql sha256:9382607793b735d7910f78bf00df2af1568a2d2a2eb231a7a5f868bc0e686f56
 -- packages/envoy/internal/broker/store/migrations/0037_pod_carry_launcher.up.sql
 -- A pod's grants follow the pair of its account and the token login that enrolled it, not its
 -- account alone (enroll.carryPrincipal, exchange.PodLaunchPrincipal; plan E's
