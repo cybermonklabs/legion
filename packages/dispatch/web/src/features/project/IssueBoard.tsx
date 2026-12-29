@@ -171,6 +171,7 @@ const BoardColumnView = memo(function BoardColumnView({
   });
   const cards = `${statusLabel(column.status)} cards`;
   const more = useReadButton({
+    pageReads: read.reading === "next-page",
     reads: [read.read],
     ref: end,
     start: () => void read.loadMore({ cancelRefetch: false }),

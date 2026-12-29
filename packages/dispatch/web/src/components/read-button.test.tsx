@@ -32,15 +32,26 @@ interface Shown {
   readonly reads: readonly ButtonRead[];
 }
 
+interface Reached {
+  readonly keys: string;
+  readonly pageReads: boolean;
+  readonly when: "before the read" | "while the read is out";
+}
+
 async function focusAfter(
   steps: readonly Step[],
-  { first = [IDLE], landing = false }: { first?: readonly ButtonRead[]; landing?: boolean } = {}
+  {
+    first = [IDLE],
+    landing = false,
+    reached,
+  }: { first?: readonly ButtonRead[]; landing?: boolean; reached?: Reached } = {}
 ): Promise<string> {
   let show: (next: Shown) => void = () => undefined;
   let starts = 0;
   function More({ reads }: { readonly reads: readonly ButtonRead[] }): ReactNode {
     const more = useReadButton({
       ...(landing ? { landing: () => document.getElementById("named") } : {}),
+      pageReads: reached?.pageReads,
       reads,
       start: () => {
         starts += 1;
@@ -73,13 +84,25 @@ async function focusAfter(
   try {
     const user = userOnFakeClock();
     const button = screen.getByRole("button", { name: "Show more" });
-    act(() => button.focus());
-    await user.keyboard("{Enter}");
-    await tick(10);
-    expect(button).toHaveAccessibleName("Loading…");
-    expect(button).toHaveAttribute("aria-disabled", "true");
-    await user.keyboard("{Enter}");
-    expect(starts, "a held button started a second read").toBe(1);
+    if (reached === undefined) {
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      await tick(10);
+      expect(button).toHaveAccessibleName("Loading…");
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Enter}");
+      expect(starts, "a held button started a second read").toBe(1);
+    } else {
+      const reach = async () => {
+        act(() => screen.getByRole("button", { name: "Row" }).focus());
+        await user.tab();
+        expect(button).toHaveFocus();
+      };
+      if (reached.when === "before the read") await reach();
+      act(() => show({ gone: false, reads: first.map(() => OUT) }));
+      if (reached.when === "while the read is out") await reach();
+      if (reached.keys !== "") await user.keyboard(reached.keys);
+    }
     for (const step of steps) {
       if ("after" in step) await tick(step.after, 1_000);
       else {
@@ -131,6 +154,26 @@ test("once a read has answered, what takes its button away later is not the read
     );
   }
 });
+
+test.each([
+  ["reached with Tab while its page reads", "Row", "while the read is out", true, ""],
+  ["reached with Tab before its page reads", "Row", "before the read", true, ""],
+  ["pressed while its page reads", "Row", "while the read is out", true, "{Enter}"],
+  [
+    "left again while its page reads",
+    "Named",
+    "while the read is out",
+    true,
+    "{Shift>}{Tab}{Tab}{/Shift}",
+  ],
+  ["reached with Tab during any other read", "the body", "while the read is out", false, ""],
+] as const)(
+  "a button %s, taken away by the answer, leaves the focus on %s",
+  async (_button, focused, when, pageReads, keys) => {
+    const steps = [{ after: ACTION_BOUND_MS * 2 }, { gone: [IDLE] }];
+    expect(await focusAfter(steps, { reached: { keys, pageReads, when } })).toBe(focused);
+  }
+);
 
 test("a button that leaves with its component by its own press hands the focus to its landing", async () => {
   expect(await focusAfter([{ gone: [IDLE] }], { landing: true })).toBe("Named");

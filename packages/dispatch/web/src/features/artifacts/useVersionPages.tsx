@@ -37,6 +37,7 @@ export function useVersionPages(
   const read = useReadState(queryKey);
   const failed = read.error !== undefined;
   const button = useReadButton({
+    pageReads: query.isFetchingNextPage,
     reads: [query],
     start: () =>
       void (failed && !query.isFetchNextPageError ? query.refetch() : query.fetchNextPage()),

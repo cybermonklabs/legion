@@ -16,6 +16,7 @@ import type { Version } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SpecToolbar } from "../issue/SpecToolbar";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { PANEL_ATTRIBUTE } from "../shell/keymap";
 import { ArtifactHeader } from "./ArtifactHeader";
 
 type VersionPage = Result<"/api/v2/artifacts/{id}/versions", "get">;
@@ -154,6 +155,30 @@ test.each(PICKERS)(
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(focusedName(trigger, "the list's trigger")).toBe("the list's trigger");
+  }
+);
+
+test.each(PICKERS)(
+  "in %s, Load older versions pressed while the end of the list reads the last versions gives the focus to the open list's search once they land",
+  async (_where, picker) => {
+    read.mockResolvedValue(NEWEST);
+    const { button, user } = await openVersions(picker, "Load older versions");
+    const answer = holdRead();
+    const panel = button.closest(`[${PANEL_ATTRIBUTE}]`);
+    if (panel === null) throw new Error("the open list has no panel");
+    act(() => {
+      panel.dispatchEvent(new Event("scroll"));
+    });
+    await waitFor(() => expect(button).toHaveTextContent("Loading versions…"));
+    expect(sent()).toBe(1);
+    await user.click(button);
+    expect(sent()).toBe(1);
+    expect(focusedName(button, "Load older versions")).toBe("Load older versions");
+
+    await answer(OLDEST);
+    expect(button).not.toBeInTheDocument();
+    const search = screen.getByRole("combobox", { name: "Search versions" });
+    expect(focusedName(search, "the list's search")).toBe("the list's search");
   }
 );
 

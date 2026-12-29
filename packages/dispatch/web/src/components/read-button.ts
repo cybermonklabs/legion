@@ -15,6 +15,7 @@ import type { ReadState } from "../api/page-error";
 import { FRAME_WAIT_MS } from "./after-components";
 import {
   ACTION_BOUND_MS,
+  armHeldControl,
   giveFocusBack,
   handFocusOn,
   pressOfWrite,
@@ -97,6 +98,7 @@ export function errorOf(reads: readonly ButtonRead[]): unknown {
 export function useReadButton({
   held = false,
   landing,
+  pageReads = false,
   reads,
   ref: outer,
   start,
@@ -104,6 +106,7 @@ export function useReadButton({
 }: {
   readonly held?: boolean;
   readonly landing?: () => HTMLElement | null | undefined;
+  readonly pageReads?: boolean;
   readonly reads: readonly ButtonRead[];
   readonly ref?: Ref<HTMLButtonElement> | undefined;
   readonly start: () => void;
@@ -139,6 +142,21 @@ export function useReadButton({
     else if (own.limit === undefined) end();
   }, [end, out, presses, waits]);
   useEffect(() => end, [end]);
+  const button = useRef<HTMLElement | null>(null);
+  const reachable = pageReads && out;
+  useEffect(() => {
+    const control = button.current;
+    if (!reachable || control === null) return;
+    const arm = () => {
+      if (press.current !== null) return;
+      armHeldControl(control);
+      const of = pressOfWrite();
+      press.current = { begun: true, end: pressWriteOut(of), of };
+    };
+    if (document.activeElement === control) arm();
+    control.addEventListener("focus", arm);
+    return () => control.removeEventListener("focus", arm);
+  }, [reachable]);
   const latest = useRef(landing);
   latest.current = landing;
   const latestReads = useRef(reads);
@@ -151,7 +169,9 @@ export function useReadButton({
     (control: HTMLElement | null) => {
       if (control === null) return undefined;
       const detach = attach(latestOuter.current, control);
+      button.current = control;
       return () => {
+        button.current = null;
         detach();
         const to = latest.current;
         if (to !== undefined && press.current !== null) handFocusOn(control, press.current.of, to);
