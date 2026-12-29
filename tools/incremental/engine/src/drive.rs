@@ -400,7 +400,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             self.is_late = true;
             return self.engine.let_go(&names);
         }
-        units.iter().for_each(|unit| drop(self.decided.insert(unit.unit.clone(), self.count)));
+        self.decided.extend(units.iter().map(|unit| (unit.unit.clone(), self.count)));
         let verdicts = self.engine.hold(&units)?;
         self.take(units.into_iter().zip(verdicts).collect(), Some(claimed))
     }
