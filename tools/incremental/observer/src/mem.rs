@@ -292,6 +292,28 @@ pub fn now() -> u64 {
     now.tv_sec.unsigned_abs() * ticks + now.tv_nsec.unsigned_abs() * ticks / 1_000_000_000
 }
 
+/// Whether a process has a terminal that can send signals to it. Also where it has ended and nobody can tell.
+pub fn has_terminal(pid: i32) -> bool {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let words = text.rfind(')').map(|at| text[at + 1..].split_ascii_whitespace());
+    words.and_then(|mut words| words.nth(4)).is_none_or(|terminal| terminal != "0")
+}
+
+/// The children of a process that have not ended. `None` where it has ended itself or has a second thread, or where the
+/// kernel does not tell. The kernel can leave one out where another one ends meanwhile.
+pub fn children(pid: i32) -> Option<Vec<i32>> {
+    if !threads(pid).eq([pid]) {
+        return None;
+    }
+    let list = || std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).ok();
+    let all: Vec<i32> = list()?.split_ascii_whitespace().filter_map(|child| child.parse().ok()).collect();
+    let alive = all.into_iter().filter(|child| !has_ended(*child)).collect();
+    // The kernel marks a child as ended and sends the signal under one lock, and it takes that lock to make this list. So
+    // once the list is made again, each child that was found to have ended has sent its signal.
+    list()?;
+    Some(alive)
+}
+
 /// Every process that is there now, with its parent and when it began.
 fn tree() -> HashMap<i32, (i32, u64)> {
     let names = std::fs::read_dir("/proc").into_iter().flatten();

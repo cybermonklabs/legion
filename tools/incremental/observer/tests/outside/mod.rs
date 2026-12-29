@@ -23,6 +23,28 @@ fn held(d: &std::path::Path) {
     hold(d, lock);
 }
 
+/// The ways in which a signal can come to a process, so that it can end a call there.
+pub const HEARD: [&str; 14] = [
+    "kill",
+    "tgkill",
+    "rt_sigqueueinfo",
+    "pidfd_send_signal",
+    "setitimer",
+    "ready",
+    "ready-by-another",
+    "child",
+    "child-by-another",
+    "child-by-clone3",
+    "child-stops",
+    "child-is-traced",
+    "parent-ends",
+    "terminal",
+];
+
+pub fn hears(from: &str) -> Case {
+    odd("a signal that comes in this way ended a call", &["hears", from], ended()).only_by("notify")
+}
+
 /// The number of SIGALRM.
 const ALARM: &str = "14";
 
@@ -183,6 +205,18 @@ pub fn cases() -> Vec<Case> {
     for signal in ["1", "2", "15", "40"] {
         all.push(odd("another signal that ended a call", &["ended", "0", signal], ended()).only_by("notify"));
     }
+    all.extend(HEARD.iter().map(|from| hears(from)));
+    // Who only has a handler gets no gap for the calls that another one loses beside it. SIGINT, as each Python has one, and
+    // SIGCHLD, as dash.
+    for (signal, after) in [("2", ""), ("17", ""), ("17", "after")] {
+        let looks = &["looks-beside", signal, after];
+        all.push(odd("looks beside one that loses calls", looks, Want::Same).only_by("notify"));
+    }
+    let line = format!(
+        "{} loses-until ended & at=0; while [ $at -lt 1500 ]; do [ -e a ]; at=$((at + 1)); done; : > ended; wait",
+        super::ODD
+    );
+    all.push(sh("a shell that looks beside one that loses calls", &line, Want::Same).only_by("notify"));
     for call in ["kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_send_signal"] {
         all.push(odd("a signal of a fault that is sent", &["sends", call], gap("signal: signal 11 was sent")));
     }

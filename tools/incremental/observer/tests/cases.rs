@@ -916,7 +916,12 @@ fn a_signal_that_ends_a_call_is_a_gap_each_time() {
     }
     let one =
         |then: &&str| odd("a signal that ended a call", &["ended", "0", "14", then], gap("signal: one ended a call"));
-    let all: Vec<Case> = ["", "exit_group"].iter().cycle().take(400).map(one).collect();
+    // And a shell that takes a file for absent since a child of it ended at that moment. It does not look again.
+    let line = "at=0; while [ $at -lt 4000 ]; do (:) & [ -e a ] && [ -e a ] && [ -e a ] || break; wait; at=$((at + 1)); done; echo $at";
+    let shell = |_| sh("a shell that says that a file is not there", line, gap("signal: one ended a call"));
+    let mut all: Vec<Case> = ["", "exit_group"].iter().cycle().take(400).map(one).collect();
+    all.extend((0..40).map(shell).map(|case| case.setup(old())));
+    all.extend(outside::HEARD.iter().flat_map(|from| (0..20).map(|_| outside::hears(from))));
     let (bad, _) = run_all(&all, &places(&all, "notify"), "notify", None, false);
     assert!(bad.is_empty(), "{} of {}: {:?}", bad.len(), all.len(), bad.first());
 }

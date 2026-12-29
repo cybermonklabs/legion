@@ -19,6 +19,7 @@ mod mem;
 mod net;
 mod notify;
 mod own;
+mod signal;
 mod span;
 mod trace;
 mod world;

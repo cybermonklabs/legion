@@ -91,6 +91,234 @@ unsafe fn ended(restarts: bool, signal: c_int, then: &str) {
     }
 }
 
+/// Whether a signal ended one of these many looks.
+unsafe fn is_ended(looks: usize) -> bool {
+    unsafe { (0..looks).any(|_| access(c"/".as_ptr(), F_OK) != 0 && *__errno_location() == EINTR) }
+}
+
+/// Makes a process that does this again and again, until the one that made it ends or kills it.
+unsafe fn beside(what: impl Fn()) -> i32 {
+    unsafe {
+        let made = fork();
+        if made == 0 {
+            let first = getppid();
+            while getppid() == first {
+                what();
+            }
+            _exit(0);
+        }
+        made
+    }
+}
+
+/// Looks at a path until a signal ended a look, which comes to it in this way. Says whether one did.
+unsafe fn hears(from: &str) {
+    unsafe {
+        let me = getpid();
+        let nap = || drop(usleep(100));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        let is_early = || std::time::Instant::now() < until;
+        let looks = || while !is_ended(50) && is_early() {};
+        // A child ends after a moment, with this signal for the one that made it.
+        let children = |make: &dyn Fn() -> i32| {
+            for round in 0.. {
+                let child = make();
+                if child == 0 {
+                    (0..round % 40).for_each(|_| drop(getppid()));
+                    _exit(0);
+                }
+                let was_ended = is_ended(12);
+                while waitpid(child, std::ptr::null_mut(), __WALL) < 0 {}
+                if was_ended || !is_early() {
+                    break;
+                }
+            }
+        };
+        match from {
+            "kill" | "tgkill" | "rt_sigqueueinfo" | "pidfd_send_signal" => {
+                handle(SIGUSR1, false);
+                let of = syscall(SYS_pidfd_open, me, 0);
+                let mut about: [i32; 32] = [0; 32];
+                about[2] = SI_QUEUE;
+                let child = beside(|| {
+                    match from {
+                        "kill" => syscall(SYS_kill, me, SIGUSR1),
+                        "tgkill" => syscall(SYS_tgkill, me, me, SIGUSR1),
+                        "rt_sigqueueinfo" => syscall(SYS_rt_sigqueueinfo, me, SIGUSR1, about.as_ptr()),
+                        _ => syscall(SYS_pidfd_send_signal, of, SIGUSR1, 0, 0),
+                    };
+                    nap();
+                });
+                looks();
+                kill(child, SIGKILL);
+            }
+            "setitimer" => {
+                handle(SIGALRM, false);
+                setitimer_real(300);
+                looks();
+            }
+            // The other end of a pipe has something, and says so by the usual signal or by one that was asked for.
+            "ready" | "ready-by-another" => {
+                let signal = if from == "ready" { SIGIO } else { SIGUSR2 };
+                handle(signal, false);
+                let mut pipe = [0i32; 2];
+                must(pipe2(pipe.as_mut_ptr(), O_NONBLOCK) as _, "pipe2");
+                fcntl(pipe[0], F_SETOWN, me);
+                if signal != SIGIO {
+                    must(fcntl(pipe[0], 10 /* F_SETSIG */, signal) as _, "F_SETSIG");
+                }
+                must(fcntl(pipe[0], F_SETFL, O_ASYNC | O_NONBLOCK) as _, "O_ASYNC");
+                let child = beside(|| {
+                    write(pipe[1], c".".as_ptr().cast(), 1);
+                    nap();
+                });
+                let mut bytes = [0u8; 4096];
+                while !is_ended(20) && is_early() {
+                    read(pipe[0], bytes.as_mut_ptr().cast(), 4096);
+                }
+                kill(child, SIGKILL);
+            }
+            "child" => {
+                handle(SIGCHLD, false);
+                children(&|| fork());
+            }
+            "child-by-another" => {
+                handle(SIGUSR2, false);
+                children(&|| syscall(SYS_clone, SIGUSR2, 0, 0, 0, 0) as i32);
+            }
+            "child-by-clone3" => {
+                handle(SIGUSR2, false);
+                let mut how = [0u64; 11];
+                how[4] = SIGUSR2 as u64;
+                children(&|| syscall(SYS_clone3, how.as_ptr(), 88) as i32);
+            }
+            // A child of it stops and goes on, and does not end.
+            "child-stops" => {
+                handle(SIGCHLD, false);
+                let child = beside(|| drop(raise(SIGSTOP)));
+                let other = beside(|| {
+                    kill(child, SIGCONT);
+                    nap();
+                });
+                looks();
+                kill(other, SIGKILL);
+                kill(child, SIGKILL);
+            }
+            "child-is-traced" => {
+                handle(SIGCHLD, false);
+                let child = fork();
+                if child == 0 {
+                    ptrace(PTRACE_TRACEME, 0, 0, 0);
+                    loop {
+                        raise(SIGUSR1);
+                    }
+                }
+                while !is_ended(5) && is_early() {
+                    if waitpid(child, std::ptr::null_mut(), WNOHANG) == child {
+                        ptrace(PTRACE_CONT, child, 0, 0);
+                    }
+                }
+                kill(child, SIGKILL);
+            }
+            "parent-ends" => {
+                must(prctl(PR_SET_CHILD_SUBREAPER, 1) as _, "PR_SET_CHILD_SUBREAPER");
+                for round in 0.. {
+                    let parent = fork();
+                    if parent == 0 {
+                        let above = getpid();
+                        if fork() == 0 {
+                            handle(SIGUSR2, false);
+                            prctl(PR_SET_PDEATHSIG, SIGUSR2);
+                            let mut was_ended = false;
+                            while !was_ended && getppid() == above {
+                                was_ended = is_ended(5);
+                            }
+                            _exit(was_ended as i32);
+                        }
+                        usleep(300 + round % 7 * 50);
+                        _exit(0);
+                    }
+                    let mut how = 0;
+                    let mut was_ended = false;
+                    while waitpid(-1, &raw mut how, 0) > 0 {
+                        was_ended |= WIFEXITED(how) && WEXITSTATUS(how) == 1;
+                    }
+                    if was_ended || !is_early() {
+                        break;
+                    }
+                }
+            }
+            // Somebody types Ctrl-C at its terminal.
+            "terminal" => {
+                let keys = must(posix_openpt(O_RDWR | O_NOCTTY) as _, "posix_openpt");
+                must(grantpt(keys) as _, "grantpt");
+                must(unlockpt(keys) as _, "unlockpt");
+                let name = CString::from(std::ffi::CStr::from_ptr(ptsname(keys)));
+                let child = fork();
+                if child == 0 {
+                    handle(SIGINT, false);
+                    setsid();
+                    must(open(name.as_ptr(), O_RDWR) as _, "its terminal");
+                    looks();
+                    _exit(0);
+                }
+                while waitpid(child, std::ptr::null_mut(), WNOHANG) == 0 {
+                    write(keys, c"\x03".as_ptr().cast(), 1);
+                    let mut bytes = [0u8; 256];
+                    let mut one = pollfd { fd: keys, events: POLLIN, revents: 0 };
+                    if poll(&raw mut one, 1, 0) == 1 {
+                        read(keys, bytes.as_mut_ptr().cast(), 256);
+                    }
+                    nap();
+                }
+            }
+            other => panic!("odd: no way to hear by {other}"),
+        }
+        println!("it ended by {from}");
+    }
+}
+
+/// Has a handler for this signal and looks at a path all the time, while a child of it loses calls that the kernel makes
+/// again. No such signal comes to it. With `after`, a child of it has ended before.
+unsafe fn looks_beside(signal: c_int, after: bool) {
+    unsafe {
+        handle(signal, false);
+        if after {
+            let child = fork();
+            if child == 0 {
+                _exit(0);
+            }
+            while waitpid(child, std::ptr::null_mut(), 0) < 0 {}
+        }
+        let mut ends = [0i32; 2];
+        must(pipe(ends.as_mut_ptr()) as _, "pipe");
+        let child = fork();
+        if child == 0 {
+            close(ends[1]);
+            handle(SIGALRM, true);
+            setitimer_real(300);
+            let mut end = pollfd { fd: ends[0], events: POLLIN, revents: 0 };
+            while poll(&raw mut end, 1, 0) == 0 {
+                (0..20).for_each(|_| drop(access(c"/".as_ptr(), F_OK)));
+            }
+            _exit(0);
+        }
+        close(ends[0]);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(400);
+        let mut was_ended = false;
+        while std::time::Instant::now() < until {
+            was_ended |= is_ended(20);
+        }
+        close(ends[1]);
+        while waitpid(child, std::ptr::null_mut(), 0) < 0 {}
+        println!("{was_ended}");
+    }
+}
+
+unsafe fn setitimer_real(every: i64) {
+    unsafe { must(syscall(SYS_setitimer, ITIMER_REAL, [0i64, every, 0, every].as_ptr(), 0), "setitimer") };
+}
+
 /// Answers the first line, and with the second one it makes one look, which signals try to end, and ends. No call of it
 /// stops but that look. It writes to `said` whether the look was ended. A signal comes with each byte of its input.
 ///
@@ -649,6 +877,14 @@ pub fn main() {
             println!("{}", Command::new(s(1)).args(&a[2..]).status().unwrap());
         },
         "loses" => unsafe { loses(s(1), s(2)) },
+        "hears" => unsafe { hears(s(1)) },
+        "looks-beside" => unsafe { looks_beside(s(1).parse().unwrap(), s(2) == "after") },
+        // Loses calls that the kernel makes again, until this path is there.
+        "loses-until" => unsafe {
+            handle(SIGALRM, true);
+            setitimer_real(300);
+            while access(c(s(1)).as_ptr(), F_OK) != 0 {}
+        },
         "getlk" | "lease" => unsafe {
             let f = must(open(c(s(1)).as_ptr(), O_RDWR) as _, "open");
             let mut lock: flock = std::mem::zeroed();

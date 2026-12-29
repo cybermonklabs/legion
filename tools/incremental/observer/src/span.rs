@@ -18,6 +18,7 @@
 //! for what a program uses for that alone ([`Spans::ready`]).
 
 use crate::mem;
+use crate::signal::{self, Signals};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -156,6 +157,16 @@ impl Program {
 struct Handles {
     began: u64,
     stack: u64,
+    /// The signals that it handles so, and those of the programs that the process was before.
+    signals: Signals,
+    before: Signals,
+}
+
+/// The children of a process at one moment: how many it had made by then, and which of them had not ended.
+#[derive(Clone)]
+struct Children {
+    made: usize,
+    alive: Vec<i32>,
 }
 
 /// A process in which a signal can end a call for good.
@@ -167,6 +178,9 @@ struct Caller {
     asked: u32,
     /// What said that it rests, and in which turn that was asked ([`Spans::turn`]).
     rests: Option<(u64, mem::Rest)>,
+    /// Its children at that call. Each that had ended by then had sent its signal before, and that signal ends no later
+    /// call. Nothing where that is not known.
+    children: Option<Children>,
     /// Whether every call is known that it made before it rested. So as long as it rests, no call that is lost is one
     /// of its own.
     is_sure: bool,
@@ -270,10 +284,10 @@ struct Line {
     above: Vec<Root>,
     /// Whose use it is what it does. That changes only at a mark or where a program starts, and then the line is forgotten.
     target: Option<usize>,
-    /// When its process began, and whether it has a handler after which the kernel does not make an interrupted call
-    /// again. Nobody asks for either before some process of the work has such a handler.
+    /// When its process began, and for which signals it has a handler after which the kernel does not make an interrupted
+    /// call again. Nobody asks for either before some process of the work has such a handler.
     began: u64,
-    is_endable: bool,
+    ends: Signals,
     /// A process in the chain asked for a program, and the kernel has not started it, or has refused it. So this line can be
     /// another one at the next look.
     is_open: bool,
@@ -309,6 +323,10 @@ pub struct Spans {
     /// one ever did.
     handlers: HashMap<i32, Handles>,
     is_handled: bool,
+    /// The signals that can have come to any process of the work, and those that can have come to one from a timer of its
+    /// own. That a child ended is not among them, since the kernel tells which children there are.
+    came: Signals,
+    timers: HashMap<i32, Signals>,
     /// The processes that set one after which the kernel does make it again, so that they lose calls and nothing is
     /// wrong.
     restarting: HashSet<i32>,
@@ -354,6 +372,8 @@ impl Spans {
             starting: HashMap::new(),
             handlers: HashMap::new(),
             is_handled: false,
+            came: signal::AT_ANY_TIME,
+            timers: HashMap::new(),
             restarting: HashSet::new(),
             callers: BTreeMap::new(),
             turn: 0,
@@ -386,7 +406,7 @@ impl Spans {
             At::Ready => self.ready(tid, &unit),
             At::Begin | At::End => self.begins_or_ends(tid, unit, at == At::Begin),
         }
-        self.let_go(|_| true);
+        self.let_go(self.turn, |_| true);
     }
 
     fn begins_or_ends(&mut self, tid: i32, unit: String, begins: bool) {
@@ -517,21 +537,46 @@ impl Spans {
         self.lines.clear();
     }
 
-    /// A process sets a handler after which the kernel does not make an interrupted call again. Says whether its
-    /// program had none.
-    pub fn handles(&mut self, tid: i32) -> bool {
+    /// A process sets a handler for this signal after which the kernel does not make an interrupted call again. Says whether
+    /// its program had none for it.
+    pub fn handles(&mut self, tid: i32, signal: u64) -> bool {
         let who = mem::group(tid);
         let Some((began, stack)) = mem::program(who) else { return false };
-        if self.handlers.get(&who).is_some_and(|had| (had.began, had.stack) == (began, stack)) {
-            return false;
+        let (mut signals, mut before) = (signal::only(signal), 0);
+        if let Some(had) = self.handlers.get(&who).filter(|had| had.began == began) {
+            if had.stack != stack {
+                before = had.before | had.signals;
+            } else if had.signals & signals == signals {
+                return false;
+            } else {
+                (signals, before) = (had.signals | signals, had.before);
+            }
         }
-        self.handlers.insert(who, Handles { began, stack });
+        self.handlers.insert(who, Handles { began, stack, signals, before });
+        if !self.is_handled && mem::has_terminal(self.first) {
+            self.comes(signal::OF_A_TERMINAL);
+        }
         self.is_handled = true;
         // Each line of it and of those below it says so from now on.
         self.lines.clear();
         let line = self.line(tid).clone();
         self.callers.insert((who, began), Caller { line, ..Caller::default() });
         true
+    }
+
+    /// These signals can come to any process of the work from now on.
+    pub fn comes(&mut self, signals: Signals) {
+        self.came |= signal::with_what_follows(signals);
+    }
+
+    /// A process has a timer that sends it one of these signals.
+    pub fn times(&mut self, tid: i32, signals: Signals) {
+        *self.timers.entry(mem::group(tid)).or_default() |= signals;
+    }
+
+    /// Whether a process has a timer that can end a wait.
+    pub fn has_timer(&self, tid: i32) -> bool {
+        self.timers.contains_key(&mem::group(tid))
     }
 
     /// A process sets a handler after which the kernel makes an interrupted call again.
@@ -563,9 +608,10 @@ impl Spans {
                 self.asks_whether_it_rests(*up, last);
             }
         }
-        let (root, is_endable) = ((who, line.began), line.is_endable);
+        let (root, is_endable) = ((who, line.began), line.ends != 0);
         if is_endable {
-            self.callers.insert(root, Caller { line, ..Caller::default() });
+            let children = if line.ends & signal::CHILD == 0 { None } else { self.children(root) };
+            self.callers.insert(root, Caller { line, children, ..Caller::default() });
         } else {
             // It is another program now, and every call is known that it made before.
             self.callers.remove(&root);
@@ -603,19 +649,59 @@ impl Spans {
             if self.has_unseen(up) {
                 self.find_callers();
             }
-            self.let_go(|line| line.chain[1..].contains(&up));
+            self.let_go(self.turn, |line| line.chain[1..].contains(&up));
         }
     }
 
-    /// Those of the callers in these lines that have ended are let go once it is known of each call whether it was
-    /// lost.
-    fn let_go(&mut self, is_one: impl Fn(&Line) -> bool) {
-        let ended = self.callers.iter().filter(|((who, began), one)| is_one(&one.line) && !mem::lives(*who, *began));
-        let ended: Vec<Root> = ended.map(|(who, _)| *who).collect();
+    /// The children of a process that makes a call, so that it can make no other one meanwhile.
+    fn children(&self, (who, began): Root) -> Option<Children> {
+        let made = self.forks.get(&who).map_or(0, Vec::len);
+        let had = self.callers.get(&(who, began)).and_then(|one| one.children.as_ref());
+        if made == 0 || had.is_some_and(|had| had.made == made && had.alive.is_empty()) {
+            return Some(Children { made, alive: Vec::new() });
+        }
+        mem::children(who).map(|alive| Children { made, alive })
+    }
+
+    /// Whether a signal can have come to this process since its last call that it has a handler for which ends a call.
+    fn can_have_got(&self, who: i32, one: &Caller) -> bool {
+        let came = self.came | self.timers.get(&who).copied().unwrap_or(0);
+        if one.line.ends & came != 0 {
+            return true;
+        }
+        let made = self.forks.get(&who).map_or(0, Vec::len);
+        if one.line.ends & signal::CHILD == 0 || made == 0 {
+            return false;
+        }
+        if self.reapers.contains(&who) {
+            return true;
+        }
+        let Some(had) = &one.children else { return true };
+        if had.made == made && had.alive.is_empty() {
+            return false;
+        }
+        // Each of those is still there, and beside them there are as many as it made since then.
+        let is_same = |now: Vec<i32>| {
+            had.alive.iter().all(|child| now.contains(child))
+                && now.len() - had.alive.len() == made.saturating_sub(had.made)
+        };
+        !mem::children(who).is_some_and(is_same)
+    }
+
+    /// Those of the callers in these lines that have ended are let go once it is known of each call from before this turn
+    /// whether it was lost.
+    fn let_go(&mut self, turn: u64, is_one: impl Fn(&Line) -> bool) {
+        let is_told = |who: &Root| self.leave.iter().any(|(_, one)| one == who);
+        let ended = self
+            .callers
+            .iter()
+            .filter(|(who, one)| is_one(&one.line) && !is_told(who) && !mem::lives(who.0, who.1))
+            .map(|(who, _)| *who);
+        let ended: Vec<Root> = ended.collect();
         if ended.iter().any(|(who, _)| self.has_unseen(*who)) {
             self.find_callers();
         }
-        self.leave.extend(ended.into_iter().map(|who| (self.turn, who)));
+        self.leave.extend(ended.into_iter().map(|who| (turn, who)));
     }
 
     /// Whether this process can have made one that never made a call.
@@ -630,50 +716,57 @@ impl Spans {
         let all = mem::below(self.first).into_iter().chain([self.first]).chain(mem::orphans());
         for pid in all {
             let line = self.line(pid).clone();
-            if line.is_endable {
+            if line.ends != 0 {
                 self.callers.entry((pid, line.began)).or_insert_with(|| Caller { line, ..Caller::default() });
             }
         }
     }
 
-    /// Whether the process at the begin of this chain has a handler after which the kernel does not make an
+    /// For which signals the process at the begin of this chain has a handler after which the kernel does not make an
     /// interrupted call again. With each process comes which program it is now. A new program has none, and a fork has
     /// all that the process had which made it.
-    fn is_endable(&self, chain: &[(i32, Option<(u64, u64)>)]) -> bool {
+    fn ends(&self, chain: &[(i32, Option<(u64, u64)>)]) -> Signals {
         let mut child: Option<Option<u64>> = None;
         for (who, now) in chain {
             // It may only have taken in the child, and then who made that has ended.
             if child.is_some() && self.reapers.contains(who) {
-                return true;
+                return signal::ALL;
             }
             let set = self.handlers.get(who).filter(|set| now.is_none_or(|(began, _)| began == set.began));
             // A child from before the process became this program has what the process had before.
             let is_older = |asked: u64| child.is_some_and(|child| child.is_none_or(|began| began <= asked));
             let program = self.programs.get(who).filter(|one| one.has_started(*now));
             let is_its_own = set.is_some_and(|set| now.is_none_or(|(_, stack)| stack == set.stack));
-            if is_its_own || (set.is_some() && program.is_none_or(|one| is_older(one.asked))) {
-                return true;
+            if let Some(set) = set
+                && (is_its_own || program.is_none_or(|one| is_older(one.asked)))
+            {
+                // A child has those of the program that made it, and that can be one from before.
+                return if child.is_none() && is_its_own { set.signals } else { set.signals | set.before };
             }
             if program.map_or(*who == self.first, |one| !is_older(one.asked)) {
-                return false;
+                return 0;
             }
             child = Some(now.map(|(began, _)| began));
         }
         // Nothing tells of an orphan who made it.
-        true
+        signal::ALL
     }
 
     /// Whose use a call can have been that a signal ended for good and that nobody saw.
     pub fn losers(&mut self) -> Vec<usize> {
         let mut callers = std::mem::take(&mut self.callers);
-        let mut found = Vec::new();
+        let (mut found, mut roots) = (Vec::new(), HashSet::new());
         for ((who, _), one) in &mut callers {
-            if !one.is_sure || !one.rests.as_ref().is_some_and(|(_, rest)| rest.goes_on()) {
+            let rests = one.is_sure && one.rests.as_ref().is_some_and(|(_, rest)| rest.goes_on());
+            if !rests && self.can_have_got(*who, one) {
                 (one.asked, one.rests, one.is_sure) = (0, None, false);
                 found.push(self.find_target(&one.line, *who));
+                roots.insert(*who);
             }
         }
         self.callers = callers;
+        // The call that brought this news can have been made before one of them ended.
+        self.let_go(self.turn + 1, |line| line.chain.first().is_some_and(|who| roots.contains(who)));
         found.sort_unstable();
         found.dedup();
         found
@@ -748,7 +841,7 @@ impl Spans {
             && let Some((who, now)) = all.first()
         {
             line.began = now.map_or(0, |(began, _)| began);
-            line.is_endable = self.is_endable(&all);
+            line.ends = self.ends(&all);
             // It asked for a program, and that has not started or nobody can tell.
             line.is_open = self.programs.get(who).is_some_and(|one| {
                 now.is_none_or(|(began, stack)| stack == 0 || (began, stack) == (one.began, one.stack))
@@ -962,7 +1055,8 @@ mod tests {
         let (one, other) = (all[0], all[1]);
         let mut spans = Spans::new(None, false, "process".to_owned());
         spans.begins(top);
-        assert!(spans.handles(top) && !spans.handles(top), "it is told once");
+        let any = libc::SIGIO as u64; // it can come at any time
+        assert!(spans.handles(top, any) && !spans.handles(top, any), "it is told once");
         [one, other].iter().for_each(|who| spans.restarts(*who));
         let sure = |spans: &Spans| spans.callers.iter().find(|((who, _), _)| *who == top).map(|(_, one)| one.is_sure);
 
@@ -988,7 +1082,7 @@ mod tests {
         unsafe { libc::kill(one, libc::SIGKILL) };
         assert!(is_soon(&|| mem::is_dead(one)), "it ended");
         spans.calls(top);
-        spans.let_go(|_| true);
+        spans.let_go(spans.turn, |_| true);
         spans.calls(other);
         assert!(has(&spans), "this call can have waited since before the end");
         spans.calls(other);
