@@ -773,6 +773,8 @@ const (
 
 const deliveryPluginContractFloorVersion = 20261223101324
 
+const claimNativeTaskStartBindingVersion = 20261228153527
+
 const coreAgentWaitVersion = 20261217084907
 
 const (
