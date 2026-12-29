@@ -37,6 +37,8 @@ export interface ParsedClaudeRecordRow {
   readonly at?: number
   readonly noteAt?: number
   readonly isPost?: true
+  /** An input that can be a person's words: no card, no note and no prompt that quotes a message. */
+  readonly mayBePost?: true
   readonly quotes?: readonly QuotedMessage[]
 }
 
@@ -82,6 +84,8 @@ export function parseClaudeRecordRow(
   const isOwnNote = isOwn && written.isNote && Number.isFinite(at)
   const isPost = postWords !== undefined || (isOwn && isAsUser)
   const quotes = isOwn && content !== text ? quotedMessages(content) : []
+  const isNamed = identity !== undefined || marks !== undefined || quotes.length > 0
+  const mayBePost = isPost || !(written.isNote || isNamed)
   return {
     uuid,
     inputUuid,
@@ -91,8 +95,17 @@ export function parseClaudeRecordRow(
     ...(Number.isFinite(at) ? { at } : {}),
     ...(isOwnNote ? { noteAt: at } : {}),
     ...(isPost ? { isPost } : {}),
+    ...(mayBePost ? { mayBePost } : {}),
     ...(quotes.length === 0 ? {} : { quotes }),
   }
+}
+
+function wordlessInputTime(value: unknown, sessionId: string): number | undefined {
+  if (!object(value) || value["sessionId"] !== sessionId) return undefined
+  const { attachment, timestamp } = value
+  if (!object(attachment) || attachment["type"] !== "queued_command") return undefined
+  const at = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
+  return Number.isFinite(at) ? at : Infinity
 }
 
 export interface ClaudeRecordRow extends ParsedClaudeRecordRow {
@@ -110,6 +123,8 @@ export interface ClaudeRecordSnapshot {
   readonly journal: JournalIdentity
   readonly fileId: string
   readonly rows: readonly ClaudeRecordRow[]
+  /** The times of the inputs whose words are not known. A line that cannot be read has no end. */
+  readonly unread: readonly number[]
 }
 export interface ClaudeRecordRows {
   read(): Promise<HostRead<ClaudeRecordSnapshot>>
@@ -134,6 +149,7 @@ interface Cached {
   readonly journal: JournalIdentity
   readonly rows: ClaudeRecordRow[]
   readonly complete: number
+  readonly unread: readonly number[]
   readonly tail: Buffer
   readonly hash: Hash
   readonly anchors: readonly Anchor[]
@@ -357,6 +373,7 @@ export function createClaudeRecordRows(options: {
         const rows = incremental ? previous.rows : []
         const updates: ClaudeRecordRow[] = []
         let complete = incremental ? previous.complete : 0
+        const unread = incremental ? [...previous.unread] : []
         let tail: Buffer
         if (unchanged && incremental) tail = previous.tail
         else {
@@ -375,8 +392,11 @@ export function createClaudeRecordRows(options: {
               parsed = JSON.parse(body.toString("utf8"))
             } catch {
               parsed = undefined
+              unread.push(Infinity)
             }
             const row = parseClaudeRecordRow(parsed, binding.sessionId)
+            const wordlessAt = wordlessInputTime(parsed, binding.sessionId)
+            if (row === undefined && wordlessAt !== undefined) unread.push(wordlessAt)
             if (row !== undefined)
               updates.push({
                 ...row,
@@ -440,9 +460,12 @@ export function createClaudeRecordRows(options: {
             digest: hash.copy().digest("hex"),
           })
         for (const row of updates) rows.push(row)
-        cache = { stamp, fileId, journal, rows, complete, tail, hash, anchors }
+        cache = { stamp, fileId, journal, rows, complete, unread, tail, hash, anchors }
         lastJournal = journal
-        return { kind: "found", value: { journal, fileId, rows } }
+        return {
+          kind: "found",
+          value: { journal, fileId, rows, unread: tail.length === 0 ? unread : [...unread, Infinity] },
+        }
       } finally {
         await file.close()
       }
