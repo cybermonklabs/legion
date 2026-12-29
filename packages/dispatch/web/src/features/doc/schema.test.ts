@@ -91,7 +91,7 @@ test("the compiled manifest creates the image's link and link title from 26, and
     linkTitle: { creatable_since: 26, since: 26 },
   });
   expect(schemaCreatable(compiledBlockSchema)).toBe(version);
-  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(25);
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(18);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -154,7 +154,7 @@ test("the compiled manifest creates the image's link and link title from 26, and
     ]),
   ].map((element) => versionsOf(element).creatable);
   expect(creatableVersions.filter((creates) => creates > version)).toEqual(
-    Array.from({ length: 27 }, () => 27)
+    Array.from({ length: 32 }, () => 27)
   );
   const beforeDefectWriting = { ...compiledBlockSchema, version: 23 };
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
@@ -277,11 +277,11 @@ test("the creatable version of each manifest pmdoc holds SchemaCreatable to is G
   );
   expect(Object.keys(staged).sort()).toEqual(["link", "linkTitle"]);
   expect(schemaCreatable(compiledBlockSchema)).toBe(26);
-  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(25);
-  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, staged))).toBe(25);
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(18);
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, staged))).toBe(18);
 });
 
-test("the writer can create task attestations and defect references with other task fields staged", () => {
+test("the reader stages the five task attributes for schema 27", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   expect(task?.attributes.pull_request).toMatchObject({
     kind: "string",
@@ -293,7 +293,7 @@ test("the writer can create task attestations and defect references with other t
     scope: "document",
     targets: ["plan_task"],
     since: 20,
-    creatable_since: 25,
+    creatable_since: 27,
   });
   expect(task?.attributes.workspace).toEqual({
     kind: "enum",
@@ -304,11 +304,11 @@ test("the writer can create task attestations and defect references with other t
   expect(task?.attributes.fixes_defect).toEqual({
     kind: "string",
     since: 24,
-    creatable_since: 25,
+    creatable_since: 27,
   });
   expect(schemaCreatable({ ...compiledBlockSchema, version: 20 })).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(18);
-  expect(schemaCreatable({ ...compiledBlockSchema, version: 25 })).toBe(25);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 25 })).toBe(18);
   expect(schemaCreatable(compiledBlockSchema)).toBe(26);
 });
 

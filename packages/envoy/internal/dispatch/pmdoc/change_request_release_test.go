@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -14,33 +15,35 @@ const (
 	roleTask   = ":::plan_task{#build role=\"builder\"}\nBuild it.\n:::\n"
 )
 
-// TestThisBuildCreatesTheDefectReferenceAndTheTaskForm pins what this build of schema version 26
-// does with plan_task.fixes_defect, read from 24 and created from 25, and with role, agent and
-// model, read and created from 25: version 24 (#13831's build) does not know those three
-// (TestAServerOfAnEarlierVersionRefusesADocumentHoldingAFieldItDoesNotKnow). The image's link, read
-// and created from 26, makes this build's SchemaCreatable 26.
-func TestThisBuildCreatesTheDefectReferenceAndTheTaskForm(t *testing.T) {
+func TestThisBuildReadsTheDefectReferenceAndTaskFormBeforeCreatingThem(t *testing.T) {
 	t.Parallel()
 	if version, creatable := SchemaVersion(), SchemaCreatable(); version != 26 || creatable != 26 {
 		t.Errorf("this build serves schema version %d, creatable %d, want 26, 26", version, creatable)
 	}
-	written, err := ParseForWrite(defectTask, nil)
-	if err != nil {
-		t.Errorf("write a task with a defect reference: %v", err)
-	} else if version := DocumentSince(written); version != 24 {
-		t.Errorf("a task with a defect reference declares schema version %d, want 24", version)
-	}
-	if written, err := ParseForWrite(roleTask, nil); err != nil {
-		t.Errorf("write a task with a role: %v", err)
-	} else if version := DocumentSince(written); version != 25 {
-		t.Errorf("a task with a role declares schema version %d, want 25", version)
+	for _, row := range []struct {
+		document string
+		version  int
+	}{
+		{defectTask, 24},
+		{roleTask, 25},
+	} {
+		tree, err := Parse(row.document)
+		if err != nil {
+			t.Fatalf("read an existing task %q: %v", row.document, err)
+		}
+		if version := DocumentSince(tree); version != row.version {
+			t.Errorf("a task %q declares schema version %d, want %d", row.document, version, row.version)
+		}
+		if _, err := ParseForWrite(row.document, nil); !errors.Is(err, ErrSchema) {
+			t.Errorf("create a task %q: got %v, want schema refusal", row.document, err)
+		}
 	}
 	for name, want := range map[string]BlockElementVersions{
-		"fixes_defect": {Since: 24, CreatableSince: 25},
-		"role":         {Since: 25, CreatableSince: 25},
-		"agent":        {Since: 25, CreatableSince: 25},
-		"model":        {Since: 25, CreatableSince: 25},
-		"attests":      {Since: 20, CreatableSince: 25},
+		"fixes_defect": {Since: 24, CreatableSince: 27},
+		"role":         {Since: 25, CreatableSince: 27},
+		"agent":        {Since: 25, CreatableSince: 27},
+		"model":        {Since: 25, CreatableSince: 27},
+		"attests":      {Since: 20, CreatableSince: 27},
 		"pull_request": {Since: 20, CreatableSince: 27},
 		"workspace":    {Since: 22, CreatableSince: 27},
 	} {
@@ -62,6 +65,56 @@ func TestThisBuildCreatesTheDefectReferenceAndTheTaskForm(t *testing.T) {
 	}
 	if _, err := ParseForWrite(task, nil); !errors.Is(err, ErrSchema) {
 		t.Errorf("create the staged pull-request attribute: got %v, want schema refusal", err)
+	}
+}
+
+//nolint:paralleltest // Earlier and later writers install their manifest in this test process.
+func TestAWriterCreatesEachStagedTaskAttributeOnlyAtVersion27(t *testing.T) {
+	for _, version := range []int{25, 26, 27} {
+		t.Run(fmt.Sprintf("schema_%d", version), func(t *testing.T) {
+			if version != BuiltSchemaVersion() {
+				raw, err := ManifestAsOfForTest(version)
+				if err != nil {
+					t.Fatal(err)
+				}
+				restore, err := UseManifestForTest(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer restore()
+			}
+			if got := SchemaVersion(); got != version {
+				t.Fatalf("writer schema is %d, want %d", got, version)
+			}
+			for _, field := range []struct {
+				name, value string
+				since       int
+			}{
+				{"attests", "dispatch://ACME-1/artifact/plan-md#b-build", 20},
+				{"fixes_defect", "13e783d2-b3d5-43cd-ba1d-a0f2c0fe434c", 24},
+				{"role", "builder", 25},
+				{"agent", "builder", 25},
+				{"model", "sonnet", 25},
+			} {
+				t.Run(field.name, func(t *testing.T) {
+					markdown := fmt.Sprintf(":::plan_task{#task %s=%q}\nDo it.\n:::\n", field.name, field.value)
+					tree, err := Parse(markdown)
+					if err != nil || DocumentSince(tree) != field.since {
+						t.Fatalf("read %s in schema %d: since %d, error %v; want %d", field.name, version, DocumentSince(tree), err, field.since)
+					}
+					written, err := ParseForWrite(markdown, nil)
+					if version < 27 {
+						if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), field.name) {
+							t.Errorf("create %s in schema %d: got %v, want a schema refusal naming the attribute", field.name, version, err)
+						}
+						return
+					}
+					if err != nil || DocumentSince(written) != field.since {
+						t.Errorf("create %s in schema %d: since %d, error %v; want %d", field.name, version, DocumentSince(written), err, field.since)
+					}
+				})
+			}
+		})
 	}
 }
 

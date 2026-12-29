@@ -98,7 +98,7 @@ func TestImplicitProducerKeepsItsOwnMergeWithAnExplicitNonmergingReview(t *testi
 func TestCustomPlanWithoutReviewStillNeedsAnIndependentPassToMerge(t *testing.T) {
 	f := newTaskSettlementFixture(t)
 	const planText = ":::plan_task{#work role=\"implementer\"}\nImplement the change.\n:::\n"
-	doc := uploadVersionsTo(t, f.handler, f.issue.Key, "plan.md", planText)
+	doc := seedPlanWithStagedAttributes(t, f.handler, f.issue.Key, "plan.md", planText).ID
 	wantStatus(t, "select the architect's plan", f.call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.daemon, map[string]any{
 		"source": "owner", "generation": 1, "artifact_id": doc, "version": 1,
 		"tasks": []map[string]any{{"id": "work", "role": "implementer"}},

@@ -97,6 +97,9 @@ type servedBlockSchema struct {
 	Types   []struct {
 		Name           string `json:"name"`
 		CreatableSince int    `json:"creatable_since"`
+		Attributes     map[string]struct {
+			CreatableSince int `json:"creatable_since"`
+		} `json:"attributes"`
 	} `json:"types"`
 }
 

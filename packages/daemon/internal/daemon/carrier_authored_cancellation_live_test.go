@@ -23,8 +23,8 @@ func TestCarrierAuthoredPlanCancellationStoresItsReasonInDispatch(t *testing.T) 
 	issue := rig.create(asSession, "Carry an authored cancellation disposition", map[string]any{"labels": []string{"legion"}})
 	grant := rig.admit(issue.Key)
 	rig.ready(issue.Key)
-	artifact := rig.uploadDocument(issue.Key, "plan.md", ":::plan_task{#keep role=\"implementer\" merges=\"false\"}\nKeep the implementation.\n:::\n\n"+
-		":::plan_task{#drop role=\"implementer\" merges=\"false\"}\nBuild the duplicate fixture.\n:::\n")
+	artifact := rig.uploadDocument(issue.Key, "plan.md", taskForm(t, rig.baseURL, issue.Key, ":::plan_task{#keep role=\"implementer\" merges=\"false\"}\nKeep the implementation.\n:::\n\n"+
+		":::plan_task{#drop role=\"implementer\" merges=\"false\"}\nBuild the duplicate fixture.\n:::\n"))
 	if answer := rig.givePlan(issue.Key, artifact, grant); answer.status != http.StatusOK {
 		t.Fatalf("select the original plan: %d %+v", answer.status, answer.failure)
 	}

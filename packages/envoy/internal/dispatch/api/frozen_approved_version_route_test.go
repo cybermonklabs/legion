@@ -47,7 +47,7 @@ func frozenSpecV3(t *testing.T, requestV3 bool) {
 	approveVersion(t, rig.handler, rig.issue.Document, "alice", 2)
 	version(3, "The reader accepts three records in a request.")
 	citation := "dispatch://" + rig.issue.Key + "/spec#b-limit@v3"
-	plan := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md",
+	plan := seedPlanWithStagedAttributes(t, rig.handler, rig.issue.Key, "plan.md",
 		fmt.Sprintf(":::plan_task{#work role=\"implementer\" serves=%q}\nImplement the requirement at %s.\n:::\n", citation, citation))
 	awaitSettled(t, rig.database, plan.ID)
 	selected := decodeBody[model.PlanRecord](t, wantStatus(t, "select the authored plan that cites Spec v3",

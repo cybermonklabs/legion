@@ -16,9 +16,10 @@ body: |-
   read-only.
   Every element staged for version 26 is creatable from version 27 instead: `plan_task`'s
   `pull_request` and `workspace`, a `needs` into the issue tree, the `component` and `conclusion`
-  blocks and the change request's attributes.
-  Migration `20261229064000_graph_supertags_linked_images` makes both moves in the store; its down file
-  puts both back.
+  blocks and the change request's attributes. So are `plan_task`'s `attests`, `fixes_defect`, `role`,
+  `agent` and `model`: a document that holds one keeps it, and one that newly writes it is refused.
+  Migration `20261229064000_graph_supertags_linked_images` makes the version's moves in the store,
+  and `20261229081757_graph_supertags_stage_task_attributes` those of these five; each down file puts its own back.
 time: 2026-12-28T18:36:05Z
 custom:
   Issue: linked-images
