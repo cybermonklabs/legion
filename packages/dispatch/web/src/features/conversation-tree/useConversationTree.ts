@@ -1,6 +1,7 @@
-import { type InfiniteData, useInfiniteQuery } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { type InfiniteData, useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 
+import { ApiError } from "../../api/client";
 import {
   type ConversationNode,
   type ConversationPage,
@@ -10,42 +11,72 @@ import {
 
 export const TREE_REFRESH_MS = 15_000;
 
+export const CURSOR_RESTARTS = 3;
+
+export type ConversationPages = InfiniteData<ConversationPage, string | null>;
+
 export interface ConversationTreeRead {
   readonly nodes: readonly ConversationNode[];
   readonly first: ConversationPage | undefined;
   readonly loading: boolean;
   readonly error: Error | null;
-  readonly morePages: boolean;
+  readonly retrying: boolean;
+  retry(): void;
+}
+
+function cursorRefused(error: unknown, cursor: string | null): boolean {
+  return (
+    cursor !== null &&
+    error instanceof ApiError &&
+    error.status === 400 &&
+    error.code === "INVALID_QUERY"
+  );
+}
+
+export async function readWholeTree(
+  issueKey: string,
+  signal: AbortSignal
+): Promise<ConversationPages> {
+  for (let restarts = 0; ; restarts += 1) {
+    const pages: ConversationPage[] = [];
+    const pageParams: (string | null)[] = [];
+    let cursor: string | null = null;
+    try {
+      do {
+        const page = await readConversationPage(issueKey, cursor, signal);
+        pages.push(page);
+        pageParams.push(cursor);
+        cursor = page.cursor ?? null;
+      } while (cursor !== null);
+      return { pageParams, pages };
+    } catch (error) {
+      if (!cursorRefused(error, cursor) || restarts >= CURSOR_RESTARTS) throw error;
+    }
+  }
 }
 
 export function conversationTreeQuery(issueKey: string) {
   return {
-    getNextPageParam: (last: ConversationPage) => last.cursor,
-    initialPageParam: null as string | null,
-    queryFn: ({ pageParam, signal }: { pageParam: string | null; signal: AbortSignal }) =>
-      readConversationPage(issueKey, pageParam, signal),
+    queryFn: ({ signal }: { signal: AbortSignal }) => readWholeTree(issueKey, signal),
     queryKey: conversationTreeKey(issueKey),
   };
 }
 
 export function useConversationTree(issueKey: string, visible: boolean): ConversationTreeRead {
-  const read = useInfiniteQuery({
+  const read = useQuery({
     ...conversationTreeQuery(issueKey),
     refetchInterval: visible ? TREE_REFRESH_MS : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: visible ? "always" : false,
   });
-  const { fetchNextPage, hasNextPage, isFetchingNextPage, isError } = read;
-  useEffect(() => {
-    if (hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage();
-  }, [fetchNextPage, hasNextPage, isError, isFetchingNextPage]);
-  const data: InfiniteData<ConversationPage, unknown> | undefined = read.data;
+  const { data, refetch } = read;
   const nodes = useMemo(() => data?.pages.flatMap((page) => page.nodes) ?? [], [data]);
   return {
     error: read.error,
     first: data?.pages[0],
     loading: read.isPending,
-    morePages: hasNextPage,
     nodes,
+    retry: () => void refetch(),
+    retrying: read.isFetching,
   };
 }

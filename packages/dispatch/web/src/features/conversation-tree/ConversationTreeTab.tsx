@@ -270,7 +270,14 @@ export default function ConversationTreeTab({
   };
 
   if (read.error !== null && read.nodes.length === 0) {
-    return <QueryError error={read.error} message={TREE_WORDS.failed} />;
+    return (
+      <QueryError
+        error={read.error}
+        message={TREE_WORDS.failed}
+        onRetry={read.retry}
+        retrying={read.retrying}
+      />
+    );
   }
   if (read.loading) return null;
   const tabStop = selected !== null && tree.rows.has(selected) ? selected : shown[0];
