@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -143,7 +143,7 @@
+ 			return verdict{refused: &ChangeRefused{Code: code, Why: why, Changed: stands}, ends: r.Transfer != "" && endsTheMove(code, transfer.here)}, nil
+ 		}
+ 		if r.From == FromAny {
+-			return verdict{changed: Changed{Path: r.To, Link: next.Link}, stores: true}, s.setLink(ctx, tx, r.Session, next.Link, found, newest)
++			return verdict{changed: Changed{Path: r.To, Link: next.Link}, }, s.setLink(ctx, tx, r.Session, next.Link, found, newest)
+ 		}
+ 		changed, err := s.record(ctx, tx, r, next)
+ 		return verdict{changed: changed, stores: true}, err
