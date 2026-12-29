@@ -20,12 +20,14 @@ from release_workflows_test import (
     check_test_image_tags,
     check_worker_notice_bazel,
     check_worker_notice_recipes,
+    eval_expr,
     expected_effects,
     load_workflow,
     oci_bytes,
     planned_calls,
     rendered,
     string,
+    truthy,
     version_args,
 )
 
@@ -305,7 +307,7 @@ esac
         expected_assets = {}
         for row in matrix:
             arch = row["arch"]
-            ctx = {"env": {"RELEASE_SHA": sha}, "matrix": {"arch": arch}}
+            ctx = {"env": {"RELEASE_SHA": sha}, "matrix": row, "github": {"event_name": "push"}}
             env = os.environ | {"PATH": f"{go.parent}:{os.environ['PATH']}", "GO_CALLS": str(calls), "SMOKE_CALLS": str(smoke)} | {
                 name: string(rendered(value, ctx)) for name, value in build["env"].items()
             }
@@ -320,9 +322,13 @@ esac
                 self.assertIn(f"'%s %s\\n' {arch} ", tar.extractfile("merge-bot-check").read().decode())
                 self.assertEqual(tar.extractfile("THIRD_PARTY_NOTICES").read(), b"notices of ./cmd/merge-bot-check\n")
             content = archive.read_bytes()
-            artifacts[name] = {archive.name: content}
+            _, upload_runs = eval_expr(upload.get("if", "success()"), ctx)
+            if truthy(upload_runs):
+                artifacts[name] = {archive.name: content}
             expected_assets[archive.name] = content
-        self.assertEqual(len(artifacts), 2)
+        self.assertCountEqual(artifacts, [
+            "legion-envoy-merge-bot-check-amd64", "legion-envoy-merge-bot-check-arm64",
+        ])
         for row, line in zip(matrix, calls.read_text().splitlines()):
             self.assertTrue(line.startswith(f"linux {row['arch']} 0 build "))
             self.assertIn(f"buildversion.commit={sha}", line)
@@ -360,7 +366,7 @@ esac
         self.assertEqual((run.ledger("gh-release-create"), receipt.is_file()),
                          ([("gh-release-create", tag)], True), run.ledger("failure"))
         self.assertEqual(receipt.read_bytes(), notes)
-        self.assertEqual(run.results["publish"]["result"], "success", run.ledger("failure"))
+        self.assert_publish_steps(run, "publish", "Publish the Listener archives and Dispatch grant")
         [uploaded] = [row[2:] for row in run.ledger("assets") if row[1] == tag]
         self.assertCountEqual(uploaded, [f"assets/{name}" for name in (*expected_assets, "SHA256SUMS")])
         assets = run.root / f"events.{tag}.assets"

@@ -733,6 +733,7 @@ class WorkflowRun:
         self.events.touch()
         self.planned.touch()
         self.artifacts, self.saved_calls, self.job_results = {}, {}, {}
+        self.step_results = {}
         rows = []
         for family, (prefix, version, previous, _, has_npm) in FAMILIES.items():
             if family in unplanned:
@@ -839,6 +840,7 @@ class WorkflowRun:
                             ctx |= {"env": env, "matrix": {"target": target}, "strategy": {"job-index": index},
                                     "workflow_file": workflow}
                         outcomes.append(self.run_steps(leg, job_id, job, ctx, kind))
+                        self.step_results[leg] = ctx["steps"]
                     result = {"result": "failure" if "failure" in outcomes else "success",
                               "outputs": {key: string(rendered(value, ctx)) for key, value in (job.get("outputs") or {}).items()}}
                 if scoped in self.on_after_job:
@@ -1634,14 +1636,26 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
 
     def assert_infra_notes(self, run, planned):
         notes = (run.root / "events.envoy-infra-v66.7.8.md").read_bytes()
-        heading, guide, listener, body = notes.split(b"\n\n", 3)
-        self.assertEqual(heading, b"## Before you apply")
-        self.assertIn(f"/blob/{run.sha}/packages/envoy/infra/docs/aws-event-store.md#".encode(), guide)
-        self.assertIn(b"/releases?q=legion-envoy", listener)
-        changelog, separator, provider = body.rpartition(b"## AWS provider\n\n")
-        self.assertTrue(separator)
-        self.assertEqual(changelog, planned + (b"\n" if planned else b""))
-        self.assertRegex(provider, rb"\A[^\n]+/releases/tag/" + re.escape(PROVIDER_TAG.encode()) + rb"\)\.\n\Z")
+        repo = "https://github.com/example/project"
+        before_apply = (
+            "## Before you apply\n\n"
+            "Run `pulumi preview`: it shows whether the apply replaces the instance of the AWS event store. "
+            "A replacement stops every read of the store for some minutes, and so does a rollback that replaces the instance again. "
+            f"See [how a replacement goes]({repo}/blob/{run.sha}/packages/envoy/infra/docs/aws-event-store.md"
+            "#replacing-the-instance-and-removing-the-store).\n\n"
+            "The notes of the `legion-envoy-v` releases say what else changes for an operator. "
+            f"[This search]({repo}/releases?q=legion-envoy) lists the newest ones among those of other packages.\n\n"
+        ).encode()
+        provider = (
+            "## AWS provider\n\n"
+            f"Use the [AWS provider version {PROVIDER_VERSION}]({repo}/releases/tag/{PROVIDER_TAG}).\n"
+        ).encode()
+        self.assertEqual(notes, before_apply + (planned + b"\n" if planned else b"") + provider)
+
+    def assert_publish_steps(self, run, job, *steps):
+        self.assertEqual(run.job_results[job]["result"], "success", (job, run.ledger("failure")))
+        self.assertEqual({step: run.step_results[job][step]["outcome"] for step in steps},
+                         dict.fromkeys(steps, "success"), (job, run.ledger("failure")))
 
 
 class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
@@ -1863,6 +1877,11 @@ families=$reversed
         run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
         self.assertCountEqual(run.ledger("gh-release-create"),
                               [("gh-release-create", frozen[family]["tag"]) for family in in_plan_order])
+        self.assert_publish_steps(run, "publish/publish", "pi_envoy", "pi_legion", "pi_dispatch",
+                                  "Publish the Claude and Codex Envoy release")
+        self.assert_publish_steps(run, "publish/publish_worker", "legion_release")
+        self.assert_publish_steps(run, "envoy_publish/publish", "Publish the Listener archives and Dispatch grant")
+        self.assert_publish_steps(run, "infra_publish/publish", "Publish the Pulumi component")
         image = "ghcr.io/cybermonklabs/legion/ci"
         self.assertEqual(run.ledger("inspect"), [("inspect", f"docker://{image}:postgres-fixture-sha-{run.sha}"),
                                                   ("inspect", f"docker://{image}@{POSTGRES_DIGEST}")])
@@ -1870,6 +1889,7 @@ families=$reversed
         self.assertEqual(run.ledger("replaced"), [])
         self.assertEqual({job for job, result in run.results.items() if result["result"] == "skipped"},
                          {"worker_image_test", "envoy_image_test", "postgres_fixture_test", "loadtest_image_build"})
+        self.assertEqual({job for job, result in run.results.items() if result["result"] == "failure"}, set())
         self.assertTrue({"legion-envoy-amd64", "legion-envoy-merge-bot-check-amd64"} <= set(run.artifacts))
         self.assertEqual(world.tag_commit(PROVIDER_TAG), world.base_sha)
         self.assertNotEqual(world.base_sha, run.sha)
@@ -1968,6 +1988,10 @@ families=$reversed
                 if not command:
                     self.assertEqual(published.read_bytes(), planned)
                     self.assertIn(("release", tag), run.ledger("release"))
+                    self.assert_publish_steps(run, "publish/publish", "pi_envoy", "pi_legion")
+                    self.assertCountEqual(run.ledger("gh-release-create"), [
+                        ("gh-release-create", tag), ("gh-release-create", "pi-legion-v44.5.6"),
+                    ])
                     continue
                 actual = hashlib.sha256(substituted).hexdigest()
                 expected = hashlib.sha256(planned).hexdigest()
@@ -1977,6 +2001,10 @@ families=$reversed
                                  published.read_bytes() if published.exists() else run.ledger("failure"))
                 self.assertFalse(published.exists())
                 self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
+                steps = run.step_results["publish/publish"]
+                self.assertEqual(steps["pi_envoy"]["outcome"], "failure")
+                self.assertEqual(steps["pi_legion"]["outcome"], "success")
+                self.assertEqual(run.ledger("gh-release-create"), [("gh-release-create", "pi-legion-v44.5.6")])
                 failures = run.ledger("failure")
                 self.assertEqual(len(failures), 1, failures)
                 self.assertEqual(failures[0][1:3], ("publish/publish", "pi_envoy"))
