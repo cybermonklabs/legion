@@ -6,8 +6,9 @@
 --
 -- The listener writes one line where each send enters, so one of its lines is one send, by its
 -- lifetime id and line number, which a copy that repeats the line repeats too. Dispatch's outbox
--- writes the line of a role route on each pass that settles it, so its sends are its pairs of
--- event id and role route, each counted once whatever passes wrote it, at its first line.
+-- writes the line of a role route on each pass that settles it, and where a batch first holds it,
+-- so its sends are its pairs of event id and role route, each counted once whatever passes wrote
+-- it, at its first line.
 
 SET TimeZone = 'UTC';
 
