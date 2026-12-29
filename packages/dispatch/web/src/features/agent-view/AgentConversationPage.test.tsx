@@ -3566,10 +3566,18 @@ const QUEUED_SEND =
 const ACCEPTED_SEND = "Accepted by this session (Send), not yet confirmed in its conversation";
 const SEND_AGAIN_RUNS_TWICE = "Sending it again may run it twice.";
 const ACCEPTED_FIELDS = { accepted_as: "user_turn", accepted_at: SEND_ACCEPTED_AT } as const;
+const UNKNOWN_READ = `Dispatch does not know whether the agent read this message. ${SEND_AGAIN_RUNS_TWICE}`;
+const CLOSED_BEFORE_SEEN = `The session reported that it closed before the agent saw this message. ${SEND_AGAIN_RUNS_TWICE}`;
 
-test("a Send whose attempt waits for the stopped session says it is queued, live and after a reload", async () => {
+test("a Send whose attempt waits for a stopped session says it is queued once the session is not listed, live and after a reload", async () => {
   const body = "Start an agent on the cache costs";
-  const { history, row, view } = await steerBeforeLater("queued-send", body, { state: "queued" });
+  const { history, read, row, stored, view } = await steerBeforeLater("queued-send", body, {
+    state: "queued",
+  });
+  await view.storeThread([read], stored + 1_000);
+  expect(within(row).queryByText(QUEUED_SEND)).not.toBeInTheDocument();
+
+  await nextRegistryRead(view, []);
   expect(await within(row).findByText(QUEUED_SEND)).toBeInTheDocument();
   expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
   expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
@@ -3591,7 +3599,41 @@ test("a Send its session accepted says it is not yet confirmed until a row of th
   expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
 });
 
-test("a page that did not watch an accepted Send since it was sent claims nothing about its accept", async () => {
+test("a row that carries a Send's id in other words ends the Send's accepted line", async () => {
+  const id = "carried-send";
+  const body = "Start an agent on the cache costs";
+  const { row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+  const accepted = await within(row).findByText(ACCEPTED_SEND);
+
+  view.frame(userFrame(2, stored + 2_000, "The session's own words for it", id));
+  await screen.findByText("The session's own words for it");
+  await waitFor(() => expect(accepted).not.toBeInTheDocument());
+});
+
+test("a Send its session accepted and then refused shows the session's answer, not the accept", async () => {
+  const body = "Start an agent on the cache costs";
+  const { row } = await steerBeforeLater("refused-send", body, {
+    ...ACCEPTED_FIELDS,
+    error: "The session refused the turn",
+    state: "failed",
+  });
+  expect(
+    await within(row).findByText("The session answered: The session refused the turn")
+  ).toBeInTheDocument();
+  expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+});
+
+test("an accepted Send claims nothing about the agent's read while the live list cannot be read", async () => {
+  const body = "Start an agent on the cache costs";
+  const { row, view } = await steerBeforeLater("list-down", body, ACCEPTED_FIELDS);
+  await within(row).findByText(ACCEPTED_SEND);
+
+  await nextRegistryRead(view, new Error("The live list did not answer"));
+  expect(within(row).getByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+});
+
+test("a page that did not watch an accepted Send since it was sent claims nothing about its accept while its session is listed", async () => {
   const id = "unwatched-send";
   const body = "Start an agent on the cache costs";
   const { history, row, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
@@ -3603,6 +3645,17 @@ test("a page that did not watch an accepted Send since it was sent claims nothin
   expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
 });
 
+test("any page says Dispatch does not know whether the agent read an accepted Send once its session is not listed", async () => {
+  const id = "unwatched-unknown";
+  const body = "Start an agent on the cache costs";
+  const { history, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+
+  await nextRegistryRead(view, []);
+  reloadWith(view, [history]);
+  expect(await screen.findByText(UNKNOWN_READ)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+});
+
 test("a Send its session accepted, once the session leaves the live list with nothing stored, says Dispatch does not know whether the agent read it and Send again posts a new message", async () => {
   const body = "Start an agent on the cache costs";
   const { createAgentMessage, held, row, view } = await steerBeforeLater(
@@ -3612,13 +3665,15 @@ test("a Send its session accepted, once the session leaves the live list with no
   );
   await within(row).findByText(ACCEPTED_SEND);
   await nextRegistryRead(view, []);
-  expect(
-    await within(row).findByText(
-      `Dispatch does not know whether the agent read this message. ${SEND_AGAIN_RUNS_TWICE}`
-    )
-  ).toBeInTheDocument();
+  expect(await within(row).findByText(UNKNOWN_READ)).toBeInTheDocument();
   expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
 
+  await nextRegistryRead(view, [agent]);
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+
+  await nextRegistryRead(view, []);
+  await within(row).findByText(UNKNOWN_READ);
   await userEvent.setup().click(within(row).getByRole("button", { name: "Send again" }));
   await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(2));
   expect(createAgentMessage.mock.calls[1]?.[1].body).toBe(body);
@@ -3627,23 +3682,28 @@ test("a Send its session accepted, once the session leaves the live list with no
   expect(held).toHaveLength(2);
 });
 
-test("a Send the session answered with the moved reply says the session closed before the agent saw it and offers Send again", async () => {
+test("a Send the session answered with the moved reply, once the session is not listed, says the session reported it closed before the agent saw it and offers Send again until a row carries it", async () => {
   const id = "moved-send";
   const body = "Start an agent on the cache costs";
-  const { read, row, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+  const { read, row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
   const moved = sessionReply(id, MOVED_ACCEPTED_SEND_REPLY);
   const deliveries = (read.message.deliveries ?? []).map((tried) => ({
     ...tried,
     reply_id: moved.id,
   }));
   await view.storeThread([{ message: { ...read.message, deliveries }, replies: [moved] }]);
-  expect(
-    await within(row).findByText(
-      `The session closed before the agent saw this message. ${SEND_AGAIN_RUNS_TWICE}`
-    )
-  ).toBeInTheDocument();
+  await screen.findByText(MOVED_ACCEPTED_SEND_REPLY);
+  expect(within(row).queryByText(CLOSED_BEFORE_SEEN)).not.toBeInTheDocument();
+  expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+
+  await nextRegistryRead(view, []);
+  const closed = await within(row).findByText(CLOSED_BEFORE_SEEN);
   expect(within(row).getByRole("button", { name: "Send again" })).toBeInTheDocument();
   expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+
+  view.frame(userFrame(2, stored + 2_000, body, id));
+  await waitFor(() => expect(closed).not.toBeInTheDocument());
+  expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
 });
 
 const ARCHITECT = {

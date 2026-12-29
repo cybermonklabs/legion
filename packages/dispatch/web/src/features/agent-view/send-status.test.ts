@@ -1,0 +1,185 @@
+import { expect, test } from "bun:test";
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
+
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import type { Message, MessageDelivery } from "../../api/types";
+import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { type SendStatusContext, sendStatusMarks } from "./send-status";
+
+const SESSION = "planner-session";
+const SENT = "2026-09-27T21:16:16.100Z";
+const NOW = Date.parse(SENT) + 5_000;
+const BODY = "Start an agent on the cache costs";
+
+const QUEUED =
+  "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
+const KEPT =
+  "Kept for role:reviewer: the role's next session gets it if one takes the role within one hour";
+const ACCEPTED = "Accepted by this session (Send), not yet confirmed in its conversation";
+const RUNS_TWICE = "Sending it again may run it twice.";
+const UNKNOWN = `Dispatch does not know whether the agent read this message. ${RUNS_TWICE}`;
+const CLOSED = `The session reported that it closed before the agent saw this message. ${RUNS_TWICE}`;
+const REFUSED = "The session answered: The session refused the turn";
+
+const accepted = { accepted_as: "user_turn", accepted_at: SENT } as const;
+
+function attempt(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
+  return {
+    ...messageDeliveryFields(),
+    attempt: 1,
+    created_at: SENT,
+    delivery: "steer",
+    envelope_id: "envelope-send",
+    error: null,
+    message_id: "send",
+    reply_id: null,
+    session_id: SESSION,
+    state: "sent",
+    ...overrides,
+  };
+}
+
+function stored(id: string, body: string, overrides: Partial<Message> = {}): Message {
+  return {
+    author: { id: "reader", kind: "user" },
+    body,
+    broadcast_id: null,
+    created_at: SENT,
+    deliveries: [],
+    ...messageCorrectionFields(),
+    id,
+    in_reply_to: null,
+    issue_key: null,
+    reply_block: null,
+    target: `session:${SESSION}`,
+    ...overrides,
+  };
+}
+
+const moved = stored("moved", MOVED_ACCEPTED_SEND_REPLY, {
+  author: { id: SESSION, kind: "session" },
+  in_reply_to: "send",
+});
+const ordinary = stored("ordinary", "Done: it is at /dash.", {
+  author: { id: SESSION, kind: "session" },
+  in_reply_to: "send",
+});
+
+const watchedListed: SendStatusContext = {
+  listed: true,
+  now: NOW,
+  sessionId: SESSION,
+  storedById: new Map([
+    [moved.id, moved],
+    [ordinary.id, ordinary],
+  ]),
+  watched: true,
+};
+
+function line(
+  deliveries: MessageDelivery[],
+  context: Partial<SendStatusContext> = {},
+  overrides: Partial<Message> = {}
+) {
+  return sendStatusMarks(stored("send", BODY, { deliveries, ...overrides }), {
+    ...watchedListed,
+    ...context,
+  });
+}
+
+test.each([
+  ["no attempt", [], {}, {}],
+  ["an attempt no session accepted", [attempt()], {}, {}],
+  ["a queued attempt while the session is listed", [attempt({ state: "queued" })], {}, {}],
+  [
+    "a queued attempt once the session is not listed",
+    [attempt({ state: "queued" })],
+    { listed: false },
+    { sendStatus: QUEUED },
+  ],
+  [
+    "a queued attempt while the list is not read",
+    [attempt({ state: "queued" })],
+    { listed: undefined, watched: false },
+    { sendStatus: QUEUED },
+  ],
+  [
+    "a queued attempt past Dispatch's duplicate window",
+    [attempt({ state: "queued" })],
+    { listed: false, now: Date.parse(SENT) + DELIVERY_DUPLICATE_WINDOW_MS },
+    {},
+  ],
+  [
+    "an attempt kept for a role nobody holds",
+    [attempt({ session_id: "", state: "queued" })],
+    { listed: false },
+    { sendStatus: KEPT },
+  ],
+  ["an accept on the page that sent it", [attempt(accepted)], {}, { sendStatus: ACCEPTED }],
+  ["an accept on another page", [attempt(accepted)], { watched: false }, {}],
+  [
+    "an accept on the page that sent it while the list is not read",
+    [attempt(accepted)],
+    { listed: undefined },
+    { sendStatus: ACCEPTED },
+  ],
+  [
+    "an accept once the session is not listed, on any page",
+    [attempt(accepted)],
+    { listed: false, watched: false },
+    { sendAgainBody: BODY, sendStatus: UNKNOWN },
+  ],
+  [
+    "an accept the session then refused",
+    [attempt({ ...accepted, error: "The session refused the turn", state: "failed" })],
+    { listed: false },
+    { sendStatus: REFUSED },
+  ],
+  [
+    "an accept the listener timed out on after the session took it",
+    [attempt({ ...accepted, envelope_id: null, error: "no receipt", state: "failed" })],
+    {},
+    { sendStatus: ACCEPTED },
+  ],
+  ["an accept the session answered", [attempt({ ...accepted, reply_id: ordinary.id })], {}, {}],
+  [
+    "an accept the session answered once it is not listed",
+    [attempt({ ...accepted, reply_id: ordinary.id })],
+    { listed: false },
+    {},
+  ],
+  [
+    "an accept answered with the moved reply while the session is listed",
+    [attempt({ ...accepted, reply_id: moved.id })],
+    {},
+    {},
+  ],
+  [
+    "an accept answered with the moved reply once the session is not listed, on any page",
+    [attempt({ ...accepted, reply_id: moved.id })],
+    { listed: false, watched: false },
+    { sendAgainBody: BODY, sendStatus: CLOSED },
+  ],
+  ["a Stop's withdrawal", [attempt({ ...accepted, withdrawn_at: SENT })], { listed: false }, {}],
+  [
+    "an accept by another session",
+    [attempt({ ...accepted, session_id: "reviewer-session" })],
+    { listed: false },
+    {},
+  ],
+] as const)(
+  "a Send with %s gets its line from stored state alone",
+  (_, deliveries, context, expected) => {
+    const target = deliveries.some((tried) => tried.session_id === "")
+      ? "role:reviewer"
+      : `session:${SESSION}`;
+    expect(line([...deliveries], context, { target })).toEqual(expected);
+  }
+);
+
+test("a queued attempt that names no session yet, sent to this session, says this session is stopped", () => {
+  expect(line([attempt({ session_id: "", state: "queued" })], { listed: false })).toEqual({
+    sendStatus: QUEUED,
+  });
+});

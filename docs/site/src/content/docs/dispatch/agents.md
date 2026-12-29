@@ -497,11 +497,17 @@ If a different row holds focus, it keeps focus.
 - **Not run** means a stop removed a queued message before the session ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode.
+
 - A message that waits for a stopped session reads **Queued**: the session gets it if it runs again within 72 hours.
-- In the page that sent it, a message the session accepted as its own turn reads that the session accepted it and that it is not yet confirmed in its conversation, until a row of the conversation carries it.
-  Dispatch keeps no record that the agent read it, so the line stays until such a row arrives.
-  If the session is no longer in the live session list, the line says that Dispatch does not know whether the agent read the message, with **Send again**, since sending it again may run it twice.
-  If the session answered that it closed before the agent saw the message, the line says so, with the same warning and **Send again**.
+  The line shows while the session is not in the live session list, and for 72 hours after Dispatch tried to deliver the message.
+  A message kept for a role that no session holds reads **Kept for** that role instead.
+
+- In the page that sent it, a message the session accepted as its own turn reads that the session accepted it and that it is not yet confirmed in its conversation.
+  Another page, or this page after a reload, does not show this line, since the rows that carry the message may not be loaded there.
+  If the session is no longer in the live session list, any page says that Dispatch does not know whether the agent read the message, with **Send again**, since sending it again may run it twice.
+  If the session accepted the message and then answered with an error, the line shows that answer.
+  If the session reported that it closed before the agent saw the message, and the session is no longer in the live session list, the line says so, with the same warning and **Send again**.
+  Each of these lines goes once a row of the conversation carries the message.
 - Each message you sent that Dispatch has not made yet shows as its own turn at the end of the
   thread: **Sending…**, then, past 30 seconds, **Still sending** with **Stop trying**. A refused or
   stopped one shows the reason with **Retry** and **Discard**. Once Dispatch makes it, the stored

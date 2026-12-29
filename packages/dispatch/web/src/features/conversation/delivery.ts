@@ -140,7 +140,7 @@ export function takenLater(row: TargetAttempt, rows: readonly TargetAttempt[]): 
 
 const unlessRestarted = "unless the session restarted since it was sent";
 
-function insideDuplicateWindow(createdAt: string, now: number): boolean {
+export function insideDuplicateWindow(createdAt: string, now: number): boolean {
   const age = now - Date.parse(createdAt);
   return Number.isFinite(age) && age < DELIVERY_DUPLICATE_WINDOW_MS;
 }
@@ -177,14 +177,17 @@ export function acceptedParts(session: AgentPart, mode: MessageDeliveryMode): Ag
   ];
 }
 
-export const acceptedTurnText =
-  "Accepted as a turn of the live conversation, not yet confirmed in it.";
+const acceptedTurn = "Accepted as a turn of the live conversation";
+
+export const acceptedTurnText = `${acceptedTurn}, not yet confirmed in it.`;
+
+export const answeredTurnText = `${acceptedTurn}.`;
 
 const runsTwice = "Sending it again may run it twice.";
 
 export const unknownReadText = `Dispatch does not know whether the agent read this message. ${runsTwice}`;
 
-export const closedBeforeSeenText = `The session closed before the agent saw this message. ${runsTwice}`;
+export const closedBeforeSeenText = `The session reported that it closed before the agent saw this message. ${runsTwice}`;
 
 export const keptForRoleWait =
   "the role's next session gets it if one takes the role within one hour";

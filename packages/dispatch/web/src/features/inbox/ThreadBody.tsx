@@ -42,7 +42,12 @@ import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
-import { acceptedTurnText, deliveryMode, noDeliveryLine } from "../conversation/delivery";
+import {
+  acceptedTurnText,
+  answeredTurnText,
+  deliveryMode,
+  noDeliveryLine,
+} from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { HeldUntilNear } from "../conversation/held-until-near";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
@@ -630,9 +635,11 @@ function AskThreadBody({
 const ENDED_SESSION_LINE = "Not in the live session list — it may have ended.";
 
 function LiveTurnNote({
+  answered,
   sessionId,
   withdrawn,
 }: {
+  answered: boolean;
   sessionId: string;
   withdrawn: boolean;
 }): ReactNode {
@@ -641,7 +648,9 @@ function LiveTurnNote({
       {withdrawn ? (
         <span data-testid="agent-reply-withdrawn">A stop withdrew this message before it ran.</span>
       ) : (
-        <span data-testid="agent-reply-accepted">{acceptedTurnText}</span>
+        <span data-testid="agent-reply-accepted">
+          {answered ? answeredTurnText : acceptedTurnText}
+        </span>
       )}
       <WorkspaceLink
         className={`${linkText} ${linkHoverText}`}
@@ -687,13 +696,22 @@ function AgentThreadBody({
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
+  const replies = read?.replies ?? NO_REPLIES;
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
     const accepted = message.deliveries?.some((attempt) => attempt.accepted_as === "user_turn");
+    const answered =
+      message.deliveries?.some((attempt) => attempt.reply_id != null) === true ||
+      replies.some(
+        (reply) =>
+          reply.in_reply_to === message.id &&
+          reply.author.kind === "session" &&
+          reply.author.id === sessionId
+      );
     return messageTurn(
       message,
       withdrawn || accepted ? (
-        <LiveTurnNote sessionId={sessionId} withdrawn={withdrawn} />
+        <LiveTurnNote answered={answered} sessionId={sessionId} withdrawn={withdrawn} />
       ) : undefined
     );
   };

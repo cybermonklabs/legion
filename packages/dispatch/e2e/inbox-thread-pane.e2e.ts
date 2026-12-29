@@ -19,6 +19,7 @@ import {
   listMyReplies,
   markThreadRead,
   putAgentState,
+  replyToMessageDelivery,
 } from "./api";
 import { inboxPane } from "./inbox-pane";
 import {
@@ -378,7 +379,7 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
   }
 });
 
-test("a reply the session takes as its own turn says so and links the live view", async ({
+test("a reply the session takes as its own turn says it is not yet confirmed until the session answers it, and links the live view", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -411,6 +412,17 @@ test("a reply the session takes as its own turn says so and links the live view"
     await expect(turn.getByRole("link", { name: "Live view" })).toHaveAttribute(
       "href",
       `/agents/${THREAD_SESSION.session_id}/live`
+    );
+
+    await replyToMessageDelivery(
+      followUp.id,
+      { attempt: 1, body: "Holding the mirror." },
+      sessionActor()
+    );
+    await page.reload();
+    await selectRow(page, agentRowId(root));
+    await expect(turn.getByTestId("agent-reply-accepted")).toHaveText(
+      "Accepted as a turn of the live conversation."
     );
   } finally {
     await alice.close();
