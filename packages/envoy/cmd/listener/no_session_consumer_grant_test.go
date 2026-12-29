@@ -114,7 +114,7 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	logger := harness.config.logger
 	client, delivery := startGrantedListener(t, cfg, logger)
 	delivery.now = now
-	private := privateProjectsFor(cfg, client, logger, func(string) (string, bool) { return "", false })
+	private := privateProjectsFor(cfg, false, client, logger, func(string) (string, bool) { return "", false })
 	if private != nil {
 		private.now = now
 		private.refresh(testwait.Context(t))
