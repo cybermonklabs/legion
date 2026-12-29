@@ -29,6 +29,10 @@ If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1 and 
 The daemon starts your process again in a new pod, in this same session, after the daemon starts again. The daemon holds your next task until then. Do not start new work now.`, at, round)
 }
 
+func (m *Machine) CutStartShort(why string) bool {
+	return m.stopStart(why, nil)
+}
+
 func (m *Machine) ReleaseAnswered(ctx context.Context, round string, generation uint64, session string, answered func()) error {
 	m.mu.Lock()
 	defer m.unlock()

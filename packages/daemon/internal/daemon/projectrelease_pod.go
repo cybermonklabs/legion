@@ -494,6 +494,7 @@ func (r *projectReleaser) leave(ctx context.Context, run *releaseRun, pod *relea
 			others = append(others, v.Token)
 		}
 	}
+	r.cutStartsShort(run, held, "the project release leaves its pod: "+kept)
 	var unended []string
 	err := r.inTaskIssueOrder(ctx, pod.sandbox.Issue, func(ctx context.Context) error {
 		var closed closedProjectTasks
