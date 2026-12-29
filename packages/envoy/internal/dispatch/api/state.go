@@ -327,13 +327,14 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (userAgentState, error) {
-	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return lockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), marksAlone)
-	})
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return userAgentState{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), marksAlone); err != nil {
+		return userAgentState{}, err
+	}
 	announce, err := s.writeUserAgentStateIn(ctx, tx, actor, sessionID, write)
 	if err != nil {
 		return userAgentState{}, err
