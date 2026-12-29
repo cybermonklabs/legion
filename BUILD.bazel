@@ -818,7 +818,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/workflows/worker-image.yaml",
     "//packages/claude-envoy:.changie.yaml",
     "//packages/claude-envoy:package.json",
-    "//packages/pi-envoy:.changie.yaml",
+    "//packages/pi-envoy:changelog",
     "//packages/pi-envoy:package.json",
     "//plugins/pi-cipher:.changie.yaml",
     "//plugins/pi-cipher:package.json",

@@ -253,11 +253,17 @@ def _ensure_stage(stage_families=None):
 
 
 def _run_decision(test_case, work, baseline_tgz, pkg_dir, npm_name, pre_build):
-    """Run release-pack-decision.sh --previous-tarball and return its output."""
-    cmd = ["bash", str(PACK_SCRIPT)]
+    """Run release-pack-decision.sh --previous-tarball and return its output.
+
+    Uses the staged copy's script so BASH_SOURCE-derived root points at
+    the staged work tree, not the original checkout.  pkg_dir must be
+    relative (e.g. "packages/pi-envoy").
+    """
+    script = str(work / ".github/scripts/release-pack-decision.sh")
+    cmd = ["bash", script]
     if pre_build:
         cmd.extend(["--pre-build", pre_build])
-    cmd.extend(["--previous-tarball", str(baseline_tgz), str(pkg_dir), npm_name])
+    cmd.extend(["--previous-tarball", str(baseline_tgz), pkg_dir, npm_name])
     result = subprocess.run(
         cmd, capture_output=True, text=True, cwd=str(work), timeout=180)
     test_case.assertEqual(result.returncode, 0,
@@ -307,7 +313,7 @@ class _IdentityTestBase:
             with self.subTest(family=family):
                 decision = _run_decision(
                     self, work, baselines[family],
-                    work / pkg_dir, npm_name, pre_build)
+                    pkg_dir, npm_name, pre_build)
                 self.assertEqual(decision, "unchanged",
                                  f"{family} should be unchanged when content is identical")
 
@@ -359,7 +365,7 @@ class _MutationTestBase:
             for family, pkg_dir, npm_name, pre_build in staged:
                 decision = _run_decision(
                     self, work, baselines[family],
-                    work / pkg_dir, npm_name, pre_build)
+                    pkg_dir, npm_name, pre_build)
                 if decision == "changed":
                     actual_changed.add(family)
             expected_in_staged = mutation["expected_changed"] & self.STAGE_FAMILIES
