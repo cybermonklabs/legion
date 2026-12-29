@@ -11,5 +11,5 @@
 -	case config.NATSCaptureRead:
 +	case config.NATSCaptureRead, config.NATSSessionMove:
  		return natsgrant.CaptureRead()
- 	case config.NATSProbe:
- 		return natsgrant.HoldProbe()
+ 	case config.NATSAuditRead:
+ 		return natsgrant.AuditRead()
