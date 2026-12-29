@@ -300,7 +300,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		given := moveStarts{key: key, role: role, starting: moveStarting(c.state), after: starts[key], launches: launches[key],
 			heldThrough: rd.heldThrough,
 			behind:      key == idleRigKey(m.silent.key, string(m.silent.role)) && rd.entryTask != "", entryTask: rd.entryTask}
-		if held, retried := rd.retried[token]; retried {
+		if held, retried := rd.retried[token]; retried && held.launch == nil {
 			given.held = &held
 		} else {
 			given.resume = m.resumeTask(t, c.issue)
@@ -543,19 +543,19 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			rd := m.release(t, "first", []idleRigIssue{m.silent, m.turn}, func(rd *moveRelease) {
 				m.deliverNotice(t)
 				m.deliverRoleMessage(t)
-				rd.entryTask = m.raiseEntry(t, m.silent)
+				m.raiseEntry(t, m.silent)
 			})
 			m.checkMove(t, rd, true)
 			m.checkCutShort(t, rd, m.unstarted, false)
 			m.checkCutShort(t, rd, m.restarting, true)
-			m.awaitHeldStart(t, rd)
+			m.awaitNoEntryStart(t, rd)
 			m.awaitHeldMessage(t)
 			r.stopDaemon()
 			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {
 				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", due, m.clean.key)
 			}
-			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 1 {
-				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one held by the release", due, m.silent.key)
+			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 0 {
+				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want none: the task path, not a start row, gives a task worker its work", due, m.silent.key)
 			}
 			for _, cut := range []idleRigIssue{m.unstarted, m.restarting} {
 				token := r.token(cut)
@@ -564,6 +564,9 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 				switch {
 				case len(rows) == 0 && !retried:
 					t.Logf("the outbox holds no start row of %s, whose launch the first release cut short, as the daemon stopped: the boot relaunches it", cut.key)
+					continue
+				case len(rows) == 0 && byRetry.launch != nil:
+					t.Logf("the outbox holds no start row of %s as the daemon stopped: its retry gave it the task launch %+v, which the first release cut short before any process started, and the boot launches its task again", cut.key, *byRetry.launch)
 					continue
 				case len(rows) != 1 || rows[0].request.Op != "start" || rows[0].request.Role != cut.role || retried && rows[0].id != byRetry.id:
 					t.Fatalf("the outbox holds the rows %+v for %s as the daemon stopped, want the one start of its %s whose launch the release cut short", rows, cut.key, cut.role)

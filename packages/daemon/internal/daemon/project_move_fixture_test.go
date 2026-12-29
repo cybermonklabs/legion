@@ -414,7 +414,7 @@ func (m *projectMove) runningRoles(issue idleRigIssue, claims map[claim.Token]mo
 	return running
 }
 
-func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) string {
+func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) {
 	t.Helper()
 	r := m.rig
 	ctx := context.Background()
@@ -437,7 +437,6 @@ func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) string {
 	if status != http.StatusOK {
 		t.Fatalf("%s's %s asking claims/task after its entry was raised = %d %s, want 200", issue.key, issue.role, status, body)
 	}
-	return task
 }
 
 type moveRelease struct {
