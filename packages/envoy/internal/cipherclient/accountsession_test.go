@@ -2,12 +2,19 @@ package cipherclient
 
 import (
 	"context"
+	"encoding/base64"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http/httpproxy"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
@@ -44,6 +51,47 @@ func TestAnAccountSessionRefusesAPlainHTTPBrokerOnTheNetwork(t *testing.T) {
 		} else {
 			require.NoError(t, err, broker)
 		}
+	}
+}
+
+func TestAnHTTPLocalhostInCapitalsIsRefusedBeforeHTTPProxyGetsACredential(t *testing.T) {
+	t.Parallel()
+	const address = "http://LOCALHOST:8443"
+	for _, row := range []struct {
+		name, refusal string
+		send          func(t *testing.T, client *http.Client) error
+	}{
+		{"an account session's broker", "http on a loopback host", func(t *testing.T, client *http.Client) error {
+			token := filepath.Join(t.TempDir(), "token")
+			require.NoError(t, os.WriteFile(token, []byte("eyJhbGciOiJSUzI1NiJ9."+
+				base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"system:serviceaccount:example:example","kubernetes.io":{"pod":{"uid":"example-uid"}}}`))+".c2ln"), 0o600))
+			session, err := NewAccountSession(AccountSessionConfig{Broker: cipheraddr.New(address), HTTP: client, Reason: "r",
+				PodToken: ProjectedToken{Path: token}, PodService: "example-service"})
+			if err == nil {
+				_, err = session.AirlockGrant(t.Context(), "PROFILE_A")
+			}
+			return err
+		}},
+		{"the URL GitHub Actions gives", "http to 127.0.0.1, ::1 or localhost", func(t *testing.T, client *http.Client) error {
+			identity := &GitHubActionsIdentity{RequestURL: address + "/idtoken", RequestToken: actionsRequestToken, Audience: "https://broker.example", HTTP: client}
+			_, _, err := identity.Token(t.Context())
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var received atomic.Int64
+			proxy := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				received.Add(1)
+				w.WriteHeader(http.StatusBadGateway)
+			})
+			proxyFor := (&httpproxy.Config{HTTPProxy: proxy}).ProxyFunc()
+			transport := ownTransport(t)
+			transport.Proxy = func(r *http.Request) (*url.URL, error) { return proxyFor(r.URL) }
+			err := row.send(t, &http.Client{Transport: transport})
+			require.Zero(t, received.Load(), "HTTP_PROXY received a request meant for a loopback host")
+			require.ErrorContains(t, err, row.refusal)
+		})
 	}
 }
 
