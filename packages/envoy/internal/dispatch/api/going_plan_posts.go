@@ -10,9 +10,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type goingPostArguments map[string]any
@@ -46,7 +49,15 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 			return goingplan.Words{}, err
 		}
 		body := args.text("body")
-		return goingplan.Words{Item: issue.Key, Issue: issue.Key, Fields: []string{"comment"}, After: map[string]string{"body": body},
+		after := map[string]any{"body": body}
+		reaches, err := b.commentReaches(ctx, body)
+		if err != nil {
+			return goingplan.Words{}, err
+		}
+		if len(reaches) != 0 {
+			after["reaches"], after["delivery"] = reaches, "steer"
+		}
+		return goingplan.Words{Item: issue.Key, Issue: issue.Key, Fields: []string{"comment"}, After: after,
 			Call: goingplan.Call{Method: http.MethodPost, Path: "/api/v2/issues/" + url.PathEscape(issue.Key) + "/comments",
 				Body: goingValue(map[string]string{"body": body})}}, nil
 	case "dispatch_send_to_agent":
@@ -54,6 +65,9 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 			return goingplan.Words{}, err
 		}
 		session, body, mode := strings.TrimSpace(args.text("session")), args.text("body"), args.text("delivery")
+		if args.text("issue") == "" && b.viewer.Restricted {
+			return goingplan.Words{}, goingplan.Refusal{Reason: "a restricted member sends a message to an agent only on an issue"}
+		}
 		titles, err := delivery.ResolveSessionTitles(ctx, b.q, []string{session})
 		if err != nil {
 			return goingplan.Words{}, err
@@ -80,6 +94,36 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 	}
 }
 
+// commentReaches names the agents and roles a comment's dispatch links send it to, as the comment
+// route reads them, each session by its title where it has one.
+func (b *planBackend) commentReaches(ctx context.Context, body string) ([]string, error) {
+	var parties commentParties
+	if unroutable, found := readBodyParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyReferences(body, b.server.deps.Origins)); found {
+		return nil, goingplan.Refusal{Reason: "the comment links to " + unroutable + ", which no agent or role receives"}
+	}
+	if len(parties.targets) > maxCommentMentions {
+		return nil, goingplan.Refusal{Reason: fmt.Sprintf("a comment reaches at most %d agents and roles", maxCommentMentions)}
+	}
+	var sessions []string
+	for _, target := range parties.targets {
+		if id, session := strings.CutPrefix(target, "session:"); session {
+			sessions = append(sessions, id)
+		}
+	}
+	titles, err := delivery.ResolveSessionTitles(ctx, b.q, sessions)
+	if err != nil {
+		return nil, err
+	}
+	reaches := make([]string, 0, len(parties.targets))
+	for _, target := range parties.targets {
+		if title := titles[strings.TrimPrefix(target, "session:")]; title != "" {
+			target = title + " (" + target + ")"
+		}
+		reaches = append(reaches, target)
+	}
+	return reaches, nil
+}
+
 func goingPost(class goingtools.WriteClass) bool {
 	return class == goingtools.Text || class == goingtools.Send
 }
@@ -87,7 +131,11 @@ func goingPost(class goingtools.WriteClass) bool {
 func goingPostUndo(effect *goingplan.Effect, line *goingplan.UndoLine) (goingplan.Call, bool) {
 	switch effect.Kind {
 	case "comment":
-		line.Fields = append(line.Fields, undoneGoingField("comment"))
+		field := undoneGoingField("comment")
+		if len(effect.Delivered) != 0 {
+			field.Message = "deleted; " + strings.Join(effect.Delivered, ", ") + " had already been sent it"
+		}
+		line.Fields = append(line.Fields, field)
 		return goingplan.Call{Method: http.MethodDelete, Path: "/api/v2/comments/" + url.PathEscape(effect.Comment)}, true
 	default:
 		return goingplan.Call{}, false
@@ -103,12 +151,17 @@ func (m *goingRouteMutation) keepMessage(ctx context.Context, tx pgx.Tx, issue, 
 	return m.keep(ctx, tx, nil, http.StatusCreated)
 }
 
-func (m *goingRouteMutation) deletePost(ctx context.Context, tx pgx.Tx, id string) (func(context.Context, pgx.Tx) error, error) {
+// deletePost checks, under the comment's lock, that an Undo deletes the comment its row posted
+// and that no one edited it since, which keeps it.
+func (m *goingRouteMutation) deletePost(ctx context.Context, tx pgx.Tx, comment model.Comment) (func(context.Context, pgx.Tx) error, error) {
 	if m == nil {
 		return nil, nil
 	}
-	if m.deletes == "" || m.deletes != id {
+	if m.deletes == "" || m.deletes != comment.ID {
 		return nil, errGoingMutation
+	}
+	if comment.EditedAt != nil {
+		return nil, errorf(apicode.IssueChanged, "the comment was edited after the run")
 	}
 	if err := m.prepareIssueWrite(ctx, tx); err != nil {
 		return nil, err

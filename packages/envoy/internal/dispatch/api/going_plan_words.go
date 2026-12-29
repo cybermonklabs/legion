@@ -80,7 +80,7 @@ func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 		if landing.Plan != plan.Number || landing.Row >= len(plan.Rows) {
 			continue
 		}
-		plan.Rows[landing.Row].Result = goingRowResult(plan.Rows[landing.Row], landing.Reversal)
+		plan.Rows[landing.Row].Result = goingRowResult(plan.Rows[landing.Row], landing.Effect, landing.Reversal)
 		if landing.Effect == nil || landing.Effect.Kind != "create" {
 			continue
 		}
@@ -112,15 +112,17 @@ func (b *planBackend) visibleTitles(ctx context.Context, keys []string) (map[str
 	return titles, rows.Err()
 }
 
-func goingRowResult(row goingplan.Row, reversal *goingplan.UndoLine) string {
+func goingRowResult(row goingplan.Row, effect *goingplan.Effect, reversal *goingplan.UndoLine) string {
 	switch {
 	case row.State != "done":
 		return ""
 	case row.Class == goingtools.Send:
 		return "sent_not_undone"
-	case reversal != nil && slices.ContainsFunc(reversal.Fields, func(field goingplan.UndoField) bool { return field.OK }):
-		return "undone"
-	default:
+	case reversal == nil || !slices.ContainsFunc(reversal.Fields, func(field goingplan.UndoField) bool { return field.OK }):
 		return ""
+	case effect != nil && len(effect.Delivered) != 0:
+		return "undone_delivered"
+	default:
+		return "undone"
 	}
 }

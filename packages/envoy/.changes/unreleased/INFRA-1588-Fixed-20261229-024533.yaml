@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A comment in a command-bar plan names the agents and roles that its links reach. After Undo, the row says that they were already sent the comment. Undo keeps a comment that someone edited after the run. A restricted member can message an agent only on an issue."
+time: 2026-12-29T02:45:33Z
+custom:
+  Issue: INFRA-1588

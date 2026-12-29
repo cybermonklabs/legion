@@ -49,6 +49,7 @@
     "result": {
       "enum": [
         "undone",
+        "undone_delivered",
         "sent_not_undone"
       ],
       "type": "string"
