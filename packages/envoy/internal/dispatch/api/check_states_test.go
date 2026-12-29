@@ -63,7 +63,7 @@ var checkStatesWithCI = checkStatesTwoChecks + "\n" +
 
 var checkStatesTestSchedule = checkStatesSchedule{
 	minGap: 50 * time.Millisecond, retry: 30 * time.Second, retryMax: 10 * time.Minute,
-	batch: 20, rounds: 5,
+	batch: 20, rounds: 5, part: checkStatesProduction.part,
 }
 
 type gitHubTrap struct {
