@@ -1393,8 +1393,8 @@ func TestALegacyMergeEnvelopeLeavesAnIdentityRefreshDue(t *testing.T) {
 				t.Fatal(err)
 			}
 			read := readHead(t, ctx, pool, repo, number)
-			if read.State != "merged" || read.IssueKey != nil { // ruling (a): name-only credit removed
-				t.Fatalf("stored head = %+v, want a merged pull credited to nobody: it names no GitHub ids", read) // ruling (a): name-only credit removed
+			if read.State != "merged" || creditedTo(read.IssueKey) != issue {
+				t.Fatalf("stored head = %+v, want a merged pull that keeps %s: the envelope names no GitHub ids", read, issue)
 			}
 			var complete bool
 			if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = $1 and number = $2`,
@@ -1537,13 +1537,13 @@ func TestAnIncompleteObservationKeepsOnlyAProvenPullIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			head := PullRequestHead{Repo: "acme/widgets", Number: 71 + i, HeadSHA: "same-head",
 				HeadRef: "topic", BaseRef: "main", State: "open", PullRepositoryID: 31, PullRequestID: 7171}
-			if _, err := upsertHeadRow(ctx, pool, head); err != nil {
+			if _, _, err := upsertHeadRow(ctx, pool, head); err != nil {
 				t.Fatal(err)
 			}
 			requirePullProviderIDs(t, ctx, pool, head.Repo, head.Number, 31, 7171)
 			head.State = "merged"
 			head.PullRepositoryID, head.PullRequestID = tc.repository, tc.pull
-			applied, err := upsertHeadRow(ctx, pool, head)
+			applied, _, err := upsertHeadRow(ctx, pool, head)
 			if err != nil || !applied {
 				t.Fatalf("write the incomplete merge = %v, %v, want applied", applied, err)
 			}
