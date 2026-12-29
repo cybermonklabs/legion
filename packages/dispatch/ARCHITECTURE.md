@@ -44,6 +44,9 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
 
+- Choosing a person: a button or field whose work is to choose a person draws `components/PeoplePicker.tsx`, so every page offers the same list, shows an address in whole, and takes no person's address in a field of its own.
+  An "@" in a text, a table's own filters, which offer what stands in its rows, and the owner of a priority, which names a controller or a tree more often than a person, are not such fields.
+
 - Timestamp order: `compareTimestamps` (`lib/timestamps.ts`), since the server's fractions vary in width, which text sorts wrongly, and `Date.parse` drops microseconds.
 
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
