@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -879,4 +881,164 @@ func TestASubjectNamesTheSessionWhoseOwnSubjectItIs(t *testing.T) {
 			t.Errorf("SessionOfSubject(%q) = %q, %v; want %q, %v", row.subject, session, ok, row.session, row.ok)
 		}
 	}
+}
+
+// Each read of the catch-up pass costs its own range, however many persons' events were published
+// before: the first page and the next look up the batch's events, the page past the last publish
+// none, and the read of the unpublished events the outstanding ones, each once by its id through
+// the primary keys of events and event_delivery_state (looksUpItsOwnEvents). The statements are
+// those a pass sent, explained as they ran under the plan for their values and under the generic
+// one, with the planner's own settings, after two batches of published events and after eight. The
+// pass itself writes each event's row once and leaves its cursor at the last publish, which the
+// fixture gives the lowest id.
+func TestEachCatchUpReadLooksUpTheEventsOfItsOwnRangeAlone(t *testing.T) {
+	t.Parallel()
+	const batch, unpublished = store.RecipientsCatchUpBatchForTest, 40
+	for _, history := range []int{2 * batch, 8 * batch} {
+		t.Run(fmt.Sprintf("after %d published events", history), func(t *testing.T) {
+			t.Parallel()
+			database := catchUpDatabase(t)
+			ctx := t.Context()
+			published := publishedInReverse(t, database, history, "comment.created", 0, "session-a")
+			backedOff := backedOffComments(t, database, unpublished, "session-a")
+			if _, err := database.Pool.Exec(ctx, `analyze events, event_delivery_state, event_delivery_queue, event_delivery_publications`); err != nil {
+				t.Fatalf("analyze events and delivery state: %v", err)
+			}
+			statements := &storetest.StatementArgsRecorder{}
+			pass := passOn(t, storetest.TracedStore(t, database, statements))
+			if pass.Read != int64(history) || pass.Written != int64(history+unpublished) {
+				t.Fatalf("the pass read %d published events and wrote %d rows; want the %d published read and a row for each of them and of the %d unpublished",
+					pass.Read, pass.Written, history, unpublished)
+			}
+			requireEachPublishedRow(t, database, published, "session-a")
+			requireEachPublishedRow(t, database, backedOff, "session-a")
+			requireCursorAt(t, database, published[history-1])
+			pages := statements.Matching("from event_delivery_published")
+			outstanding := statements.Matching("from event_delivery_outstanding")
+			if len(pages) != history/batch+1 || len(outstanding) != 1 {
+				t.Fatalf("the pass read %d pages of published events and the unpublished ones %d times; want %d pages, the last one empty, and one read",
+					len(pages), len(outstanding), history/batch+1)
+			}
+			reads := []struct {
+				name      string
+				statement explaintest.Statement
+				own       int
+			}{
+				{"the first page", explaintest.Statement(pages[0]), batch},
+				{"the next page", explaintest.Statement(pages[1]), batch},
+				{"the unpublished events", explaintest.Statement(outstanding[0]), unpublished},
+				{"the page past the last publish", explaintest.Statement(pages[len(pages)-1]), 0},
+			}
+			for _, read := range reads {
+				for _, mode := range explaintest.PlanCacheModes {
+					subject := fmt.Sprintf("the read of %s under %s", read.name, mode)
+					looksUpItsOwnEvents(t, explaintest.ExplainBuffered(t, ctx, database.Pool, read.statement, mode, "json"), subject, read.own)
+				}
+			}
+		})
+	}
+}
+
+// A batch counts the events of the types the pass is asked for alone: with one more message than a
+// batch holds, published turn about with as many comments, a pass over messages reads every message
+// in two pages, writes a row for each and none for a comment, published or not, and leaves its
+// cursor at the last message. A page cut to the batch's size before its events' types are read
+// would hold messages for half of it, and so end the pass there.
+func TestACatchUpBatchCountsTheEventsOfItsTypesAlone(t *testing.T) {
+	t.Parallel()
+	const asked = store.RecipientsCatchUpBatchForTest + 1
+	database := catchUpDatabase(t)
+	comments := publishedInReverse(t, database, asked, "comment.created", 0, "session-a")
+	messages := publishedInReverse(t, database, asked, "message.created", time.Second, "session-a")
+	comments = append(comments, backedOffComments(t, database, 1, "session-a")...)
+	overMessages := func(what string, want int64) {
+		t.Helper()
+		pass, err := database.CatchUpRecipients(t.Context(), "('message.created')")
+		if err != nil {
+			t.Fatalf("%s over messages: %v", what, err)
+		}
+		if pass.Read != want || pass.Written != want {
+			t.Fatalf("%s over messages read %d events and wrote %d rows; want %d of each", what, pass.Read, pass.Written, want)
+		}
+	}
+	overMessages("the first pass", asked)
+	requireEachPublishedRow(t, database, messages, "session-a")
+	if rows := storetest.ReadRecipientRows(t, database, comments); len(rows) != 0 {
+		t.Fatalf("the pass over messages wrote rows for %d comments; want none", len(rows))
+	}
+	requireCursorAt(t, database, messages[asked-1])
+	overMessages("the next pass", 0)
+}
+
+func looksUpItsOwnEvents(t testing.TB, plan json.RawMessage, subject string, own int) {
+	t.Helper()
+	keys := map[string]string{"events": "events_pkey", "event_delivery_state": "event_delivery_state_pkey"}
+	read := map[string]float64{}
+	for _, scan := range explaintest.ScanReads(t, plan) {
+		if scan.Node.Loops == 0 {
+			continue
+		}
+		read[scan.Relation] += scan.RowsRead
+		key, keyed := keys[scan.Relation]
+		if keyed && (scan.Node.Index != key || !explaintest.CondNamesFirstKey(scan.Node.IndexCond, "id")) {
+			t.Errorf("%s: %s under `%s`, want each row looked up by its id through %s:\n%s", subject, scan, scan.Node.IndexCond, key, plan)
+		}
+	}
+	for relation := range keys {
+		if read[relation] != float64(own) {
+			t.Errorf("%s reads %.0f rows of %s, want the %d of its own range:\n%s", subject, read[relation], relation, own, plan)
+		}
+	}
+	if publications := read["event_delivery_publications"]; publications > float64(own) {
+		t.Errorf("%s reads %.0f publications, want at most the %d of its own range:\n%s", subject, publications, own, plan)
+	}
+}
+
+func requireCursorAt(t *testing.T, database *store.Store, want int64) {
+	t.Helper()
+	at, eventID := catchUpCursor(t, database)
+	if eventID == nil {
+		t.Fatalf("the pass left no cursor; want it at the last publish it read, event %d", want)
+	}
+	if *eventID != want {
+		t.Fatalf("the cursor is at event %d, published at %s; want it at the last publish the pass read, event %d", *eventID, at, want)
+	}
+}
+
+func publishedInReverse(t *testing.T, database *store.Store, count int, eventType string, earlier time.Duration, session string) []int64 {
+	t.Helper()
+	var ids []int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		with appended as (
+			insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations)
+			select 0, $2::text, '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()::text), false,
+			       publish.at, publish.at, array[$4::text]
+			  from generate_series(1, $1::int) n
+			  cross join lateral (select now() - interval '1 hour' - make_interval(secs => $3::float8) - n * interval '2 seconds' as at) publish
+			 order by n
+			returning id, published_at
+		)
+		select array_agg(id order by published_at, id) from appended
+	`, count, eventType, earlier.Seconds(), contracts.LegacyAgentSubject(session)).Scan(&ids); err != nil {
+		t.Fatalf("insert %d %s events published to %s, the first of them last: %v", count, eventType, session, err)
+	}
+	return ids
+}
+
+func backedOffComments(t *testing.T, database *store.Store, count int, session string) []int64 {
+	t.Helper()
+	var ids []int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		with appended as (
+			insert into events (seq, type, actor, payload, notify, next_attempt_at, published_destinations)
+			select 0, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()::text), false,
+			       now() + interval '1 hour', array[$2::text]
+			  from generate_series(1, $1::int)
+			returning id
+		)
+		select array_agg(id order by id) from appended
+	`, count, contracts.LegacyAgentSubject(session)).Scan(&ids); err != nil {
+		t.Fatalf("insert %d unpublished comments backed off after they reached %s: %v", count, session, err)
+	}
+	return ids
 }

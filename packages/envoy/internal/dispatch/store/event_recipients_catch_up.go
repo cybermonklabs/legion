@@ -81,6 +81,11 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // start the read saw stays above it. Last, one statement writes the rows of every unpublished
 // person's event of those types whose published_destinations hold a session subject, as an older
 // outbox records the destinations of an event it backs off, and moves no cursor.
+//
+// Each of the two reads goes from its own list, the published events in range or the outstanding
+// ones, and looks each one's event up by its id in a lateral that ends in offset 0. Without that
+// end the planner joins the two, takes the persons' events for few, and can start from every one
+// there is, again for each batch.
 func (s *Store) CatchUpRecipients(ctx context.Context, personWordsTypesSQL string) (CatchUp, error) {
 	s.recipientsCatchUp.mu.Lock()
 	defer s.recipientsCatchUp.mu.Unlock()
@@ -172,7 +177,8 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 	query := `
 		select p.id, case when isfinite(p.created_at) then p.created_at end, p.published_at, e.published_destinations
 		  from event_delivery_published p
-		  join event_delivery e on e.id = p.id
+		  cross join lateral (select one.actor, one.type, one.published_destinations
+		                        from event_delivery one where one.id = p.id offset 0) e
 		 where e.actor->>'kind' = 'user' and e.type in ` + read.types + ` and p.published_at is not null
 		   and p.published_at < $1`
 	args := []any{read.tm, read.size}
@@ -277,9 +283,10 @@ func (s *Store) lockRecipientsCatchUp(ctx context.Context) (pgx.Tx, error) {
 
 func (s *Store) catchUpUnpublished(ctx context.Context, types string) (int64, error) {
 	rows, err := s.Pool.Query(ctx, `
-		select e.id, case when isfinite(e.created_at) then e.created_at end, e.published_destinations
+		select q.id, case when isfinite(e.created_at) then e.created_at end, e.published_destinations
 		  from event_delivery_outstanding q
-		  join event_delivery e on e.id = q.id
+		  cross join lateral (select one.created_at, one.published_at, one.payload, one.actor, one.type, one.published_destinations
+		                        from event_delivery one where one.id = q.id offset 0) e
 		 where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
 		   and e.actor->>'kind' = 'user' and e.type in `+types+`
 		   and exists (select from unnest(e.published_destinations) d, unnest($1::text[]) p where starts_with(d, p))
