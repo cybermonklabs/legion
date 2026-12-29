@@ -25,10 +25,13 @@ func EnsureProjectOwners(ctx context.Context, pool *store.Pool, fallback string,
 			}
 			for _, key := range ownerless {
 				var committed func()
-				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-					var err error
-					committed, err = give(ctx, tx, key, fallback)
-					return err
+				if err := pool.InBackground(ctx, store.BackgroundStep{
+					Name: "project-owners", Subject: key, Hold: -1, OutsidePlaces: true,
+					Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+						committed, err = give(ctx, tx, key, fallback)
+						return err
+					},
+					Work: func(context.Context, pgx.Tx) error { return nil },
 				}); err != nil {
 					return fmt.Errorf("give project %s to the person DISPATCH_PROJECT_OWNER_FALLBACK names: %w", key, err)
 				}
