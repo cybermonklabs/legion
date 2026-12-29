@@ -51,7 +51,6 @@ KNOWN_FAILURES = {
     '//packages/daemon/internal/runtime/sandbox:sandbox_retained_role_init_test',
     '//packages/daemon/internal/runtime/sandbox:sandbox_test',
     '//packages/daemon/internal/runtime/sandbox:sandbox_test_shard_2',
-    '//packages/dispatch:e2e_cross_build_previous_store',
     '//packages/dispatch:stub_recordings_test',
     '//packages/envoy-client:bun_test_dispatch',
     '//packages/envoy/checks/subject-order:subject_order_test',
