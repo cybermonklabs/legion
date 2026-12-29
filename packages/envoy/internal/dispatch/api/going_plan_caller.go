@@ -243,6 +243,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return err
 		}
 		current, refused := a.authorizeCallOn(ctx, tx, request, true)
+		if refused != nil && refused.Code == agentwire.CodeSignInUnavailable {
+			return identity.ErrSignInUnavailable
+		}
 		if refused != nil {
 			return refused
 		}

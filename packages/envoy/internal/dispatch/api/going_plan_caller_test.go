@@ -248,44 +248,93 @@ func TestCommandBarClosesAnIssueOnceItsParentHoldsStill(t *testing.T) {
 	w.requireClosedOnce(t, path, child)
 }
 
-func TestCommandBarWritesAnApprovedChangeOnceTheApproversMembershipIsConfirmedAgain(t *testing.T) {
-	t.Parallel()
-	w := newCommandWitness(t)
-	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
-	path := w.approveTokenClose(t, issue)
+var approverStarts = []struct {
+	name    string
+	approve func(w commandWitness, t *testing.T, issue string) string
+}{
+	{"a run started with a personal token", commandWitness.approveTokenClose},
+	{"a run started in the browser", commandWitness.approveClose},
+}
+
+func (w commandWitness) lapseMembershipInWrites(t *testing.T, writes int) {
+	t.Helper()
 	seedExec(t, w.db, "count the lapses", `create sequence lapsed_confirmations`)
-	seedExec(t, w.db, "make the lapse", `create function lapse_confirmation() returns trigger language plpgsql as $$
+	seedExec(t, w.db, "make the lapse", fmt.Sprintf(`create function lapse_confirmation() returns trigger language plpgsql as $$
 		begin
-			if nextval('lapsed_confirmations') <= 1 then
-				update people set confirmed_at = now() - interval '2 hours' where email = '`+commandWitnessAlice+`';
+			if nextval('lapsed_confirmations') <= %d then
+				update people set confirmed_at = now() - interval '2 hours' where email = '%s';
 			end if;
 			return new;
-		end $$`)
-	seedExec(t, w.db, "lapse the approver's membership inside the first write", `create trigger lapse_confirmation after update of status on issues
+		end $$`, writes, commandWitnessAlice))
+	seedExec(t, w.db, "lapse the approver's membership inside the writes", `create trigger lapse_confirmation after update of status on issues
 		for each row execute function lapse_confirmation()`)
-	answers := w.recordWrites()
-	w.plannerCarriesOut(t, time.Hour)
-	w.requireClosedOnce(t, path, issue)
-	if told := answers(); len(told) != 2 || told[0] != "503 "+apicode.SigninUnavailable.Name() || told[1] != "200 " {
-		t.Fatalf("the route answered %q, want 503 %s and then 200", told, apicode.SigninUnavailable.Name())
+}
+
+func TestCommandBarWritesAnApprovedChangeOnceTheApproversMembershipIsConfirmedAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range approverStarts {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+			path := tc.approve(w, t, issue)
+			w.lapseMembershipInWrites(t, 1)
+			answers := w.recordWrites()
+			w.plannerCarriesOut(t, time.Hour)
+			w.requireClosedOnce(t, path, issue)
+			if told := answers(); len(told) != 2 || told[0] != "503 "+apicode.SigninUnavailable.Name() || told[1] != "200 " {
+				t.Fatalf("the route answered %q, want 503 %s and then 200", told, apicode.SigninUnavailable.Name())
+			}
+		})
+	}
+}
+
+func TestCommandBarLeavesAChangeApprovedWhenTheApproversMembershipCannotBeConfirmedInsideItsLastTry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range approverStarts {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+			path := tc.approve(w, t, issue)
+			before := w.issues(t)
+			seedExec(t, w.db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, commandBarRuns+"/"))
+			w.lapseMembershipInWrites(t, 2)
+			answers := w.recordWrites()
+			w.plannerCarriesOut(t, 0)
+			refused := "503 " + apicode.SigninUnavailable.Name()
+			w.requireStillApproved(t, path, before, refused)
+			if told := answers(); len(told) != 2 || told[0] != refused || told[1] != refused {
+				t.Fatalf("the route answered %q, want %s on both tries", told, refused)
+			}
+		})
 	}
 }
 
 func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		inside bool
+		name    string
+		inside  bool
+		browser bool
 	}{
-		{"before the write", false},
-		{"inside the write's transaction", true},
+		{"before the write", false, false},
+		{"inside the write's transaction", true, false},
+		{"before the write of a run started in the browser", false, true},
+		{"inside the write's transaction of a run started in the browser", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx, w := t.Context(), newCommandWitness(t)
 			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
-			path := w.approveTokenClose(t, issue)
+			path := ""
+			if tc.browser {
+				path = w.approveClose(t, issue)
+			} else {
+				path = w.approveTokenClose(t, issue)
+			}
 			before := w.issues(t)
+			answers := w.recordWrites()
 			end := func() {
 				t.Helper()
 				if err := w.server.deps.Identity.(identity.CookieIdentity).Sessions.RevokeSessions(ctx, commandWitnessAlice); err != nil {
@@ -322,9 +371,16 @@ func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 				from going_runs r where r.id = $1::uuid`, strings.TrimPrefix(path, commandBarRuns+"/")).Scan(&state, &reason, &row, &landings); err != nil {
 				t.Fatal(err)
 			}
-			if state != "failed" || !strings.HasPrefix(reason, agentwire.CodeWriteNotApproved) || row != "approved" || landings != 0 {
-				t.Fatalf("the run is %s %q, its change %s with %d landings; want it failed %s, the change unwritten",
-					state, reason, row, landings, agentwire.CodeWriteNotApproved)
+			wantState, wantReason := "failed", agentwire.CodeWriteNotApproved
+			if tc.browser {
+				wantState, wantReason = "stopped", goingGrantSessionEnded
+			}
+			if state != wantState || !strings.HasPrefix(reason, wantReason) || row != "approved" || landings != 0 {
+				t.Fatalf("the run is %s %q, its change %s with %d landings; want it %s %s, the change unwritten",
+					state, reason, row, landings, wantState, wantReason)
+			}
+			if told := answers(); slices.Contains(told, "503 "+apicode.SigninUnavailable.Name()) {
+				t.Fatalf("the route answered %q; an ended sign-in is no sign-in that could not be confirmed", told)
 			}
 		})
 	}
