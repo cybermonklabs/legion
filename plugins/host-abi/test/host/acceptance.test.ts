@@ -149,6 +149,7 @@ describe("build inputs", () => {
   });
 
   test("getPeerCredentials works on this platform", async () => {
+    const supported = process.platform === "linux" || process.platform === "darwin";
     const sockDir = mkdtempSync(join(tmpdir(), "peercred-test-"));
     const sockPath = join(sockDir, "test.sock");
 
@@ -160,27 +161,42 @@ describe("build inputs", () => {
     const clientSock = createConnection(sockPath);
     const serverConn = await connPromise;
 
-    const handle: unknown = (serverConn as unknown as Record<string, unknown>)._handle;
-    const serverFd =
-      handle !== null &&
-      typeof handle === "object" &&
-      "fd" in (handle as Record<string, unknown>) &&
-      typeof (handle as Record<string, unknown>).fd === "number"
-        ? ((handle as Record<string, unknown>).fd as number)
-        : undefined;
+    try {
+      const sock: unknown = serverConn;
+      const fd =
+        sock !== null &&
+        typeof sock === "object" &&
+        "_handle" in (sock as Record<string, unknown>) &&
+        (sock as Record<string, unknown>)._handle !== null &&
+        typeof (sock as Record<string, unknown>)._handle === "object" &&
+        "fd" in ((sock as Record<string, unknown>)._handle as Record<string, unknown>) &&
+        typeof ((sock as Record<string, unknown>)._handle as Record<string, unknown>).fd ===
+          "number"
+          ? (((sock as Record<string, unknown>)._handle as Record<string, unknown>).fd as number)
+          : -1;
 
-    if (serverFd !== undefined) {
-      const creds = getPeerCredentials(serverFd);
-      if (creds !== undefined) {
-        expect(creds.pid).toBe(process.pid);
-        expect(creds.uid).toBe(process.getuid?.());
-        expect(typeof creds.gid).toBe("number");
+      if (supported) {
+        expect(fd).toBeGreaterThanOrEqual(0);
       }
-    }
 
-    clientSock.end();
-    serverConn.end();
-    srv.close();
+      if (fd >= 0) {
+        const creds = getPeerCredentials(fd);
+        if (supported) {
+          expect(creds).toBeDefined();
+        }
+        if (creds !== undefined) {
+          expect(creds.pid).toBe(process.pid);
+          const uid = process.getuid ? process.getuid() : undefined;
+          expect(uid).toBeDefined();
+          expect(creds.uid).toBe(uid);
+          expect(typeof creds.gid).toBe("number");
+        }
+      }
+    } finally {
+      clientSock.end();
+      serverConn.end();
+      srv.close();
+    }
   });
 });
 
@@ -281,7 +297,10 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
 
     claudeStdoutDrain = new Response(claudeProc.stdout as ReadableStream).text();
     claudeStderrDrain = new Response(claudeProc.stderr as ReadableStream).text();
-    claudeProc.stdin.end();
+    const stdinWriter = claudeProc.stdin;
+    if (stdinWriter && typeof stdinWriter === "object" && "end" in stdinWriter) {
+      stdinWriter.end();
+    }
 
     const ac = new AbortController();
     claudeProc.exited.then(() => ac.abort());
