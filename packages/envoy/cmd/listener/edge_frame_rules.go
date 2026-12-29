@@ -192,7 +192,7 @@ func (r *edgeRules) role(text frameprojects.Text) (judged bool) {
 			r.need(project)
 		}
 	}
-	if _, lane := roleframe.RoleOfTopic(text.Topic); !lane {
+	if _, lane := roleframe.RoleOfTopic(text.Topic); !lane && !r.scope.topicIsFormersOwn() {
 		rest, agent := strings.CutPrefix(text.Topic, contracts.AgentTopicPrefix)
 		project, target, scoped := strings.Cut(rest, ".")
 		if !scoped {
