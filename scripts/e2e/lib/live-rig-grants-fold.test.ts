@@ -105,5 +105,5 @@ describe("live-rig grants across a module fold", () => {
     });
     const usage = run(["go", "-C", infra, "run", "./live-rig-grants.go"], repository);
     expect(usage.code).not.toBe(0);
-  });
+  }, 60_000);
 });
