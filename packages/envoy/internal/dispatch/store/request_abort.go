@@ -264,6 +264,18 @@ func (c *cancelConn) Close() error {
 	return c.closeErr
 }
 
+// Commit commits tx on ctx, and once ctx has ended canceled, rolls it back as Rollback does and
+// answers ctx's error: pgx refuses to send a commit on an ended context and closes the connection for
+// its open transaction, so a statement that ended with its result as its client left would cost the
+// connection that its cancel left usable.
+func Commit(ctx context.Context, tx pgx.Tx) error {
+	if ctx.Err() == context.Canceled {
+		_ = Rollback(ctx, tx)
+		return ctx.Err()
+	}
+	return tx.Commit(ctx)
+}
+
 // Rollback rolls tx back on ctx, and once ctx has ended canceled, on a context of its own with
 // ctx's values, bounded by AbortedStatementBound: pgx closes a connection whose rollback fails, as
 // one on an ended context does, and a rollback the database answers keeps it. It answers pgx's

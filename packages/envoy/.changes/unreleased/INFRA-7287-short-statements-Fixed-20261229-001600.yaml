@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   A client that leaves during a short statement no longer costs Dispatch a pooled connection. The server keeps the connection once the statement has ended, on the server's cancel or with its own result, and the database has closed the cancel's own connection, both within the abort bound (3 s). Before, it kept the connection only where the statement ended on the cancel. Where the cancel's connection is refused, reset before the database closed it, or still open at the bound, the statement's connection closes, as before.
+  A document's load, or a write, whose last statement before its commit ended with its own result as the client left rolls back and keeps its connection too.
 time: 2026-12-29T00:16:00Z
 custom:
   Issue: INFRA-7287
