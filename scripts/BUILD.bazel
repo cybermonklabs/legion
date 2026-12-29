@@ -8,6 +8,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
 load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
+load(":architecture-guides.bzl", "architecture_guide_files")
 
 live_proofs()
 
@@ -393,7 +394,7 @@ _BROKER_PROOFS = {
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
         },
         services = [
-            "postgres",
+            "postgres_dispatch",
             "nats_jetstream",
         ],
         test = ":e2e/dispatch-broker.sh",
@@ -616,6 +617,11 @@ bun_test(
     script = None,
 )
 
+architecture_guide_files(
+    name = "architecture_guides",
+    srcs = ["//:tree"],
+)
+
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     size = "small",
@@ -625,6 +631,7 @@ bun_test(
         "e2e/README.md",
         "markdown-tree.ts",
         "semantic-line-breaks.ts",
+        ":architecture_guides",
         ":e2e_files",
         "//:architecture_tree",
         "//:reads_scripts_guides",
@@ -747,11 +754,14 @@ exports_files(
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
         "//plugins/pi-dispatch:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
 exports_files(
     [
+        "e2e/approved-version-news.sh",
+        "e2e/broker-boot-recovery.sh",
         "e2e/daemon-go-job.sh",
         "e2e/daemon-go-job.yaml",
     ],
@@ -765,7 +775,10 @@ exports_files(
 
 exports_files(
     ["daemon-contract-order.sh"],
-    visibility = ["//:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )
 
 exports_files(
@@ -797,12 +810,12 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
-        "//packages/daemon/internal/prompts:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
