@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -21,7 +22,8 @@ const (
 )
 
 // A test seeds PP-2's beside PP-1's, so a read
-// that loses its index to a scan of artifact_versions whole reads twice the versions.
+// that loses its index to a scan of artifact_versions whole reads twice the versions. The triggers it
+// turns off write only tables that the write's statement does not read, and take most of the insert.
 func seedLargeSpec(t *testing.T, database *store.Store, issue string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -32,6 +34,17 @@ func seedLargeSpec(t *testing.T, database *store.Store, issue string) string {
 		returning id::text
 	`, issue).Scan(&spec); err != nil {
 		t.Fatalf("create %s's spec: %v", issue, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		alter table artifact_versions
+			disable trigger artifact_versions_document_search,
+			disable trigger artifact_versions_question_revisions_written,
+			disable trigger search_coverage_artifact_versions_rows,
+			disable trigger artifact_versions_refs_forms_owed,
+			disable trigger artifact_versions_refs_grammar_owed,
+			disable trigger artifact_versions_block_index_owed
+	`); err != nil {
+		t.Fatalf("disable the triggers that index %s's versions: %v", issue, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
@@ -53,7 +66,7 @@ func seedLargeSpec(t *testing.T, database *store.Store, issue string) string {
 // visibility map between two readings.
 func settleStatistics(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, `
 		vacuum analyze issues, artifacts, artifact_versions, comments, comment_thread_follows, comment_mentions, events
 	`); err != nil {
 		t.Fatalf("vacuum and analyze the seeded tables: %v", err)
