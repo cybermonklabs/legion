@@ -70,7 +70,8 @@ class RunnerTest(unittest.TestCase):
             (200, {"results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
                                 "rank": 2.25, "snippet": "private result text"},
                                {"id": DOC, "kind": "document", "owner": {"project": "ACME"},
-                                "rank": 0.75, "block_id": "b-parcel"}], "took_ms": 15, "degraded": "no vectors"}),
+                                "rank": 0.75, "block_id": "b-parcel"}], "took_ms": 15, "degraded": "no vectors",
+                    "rerank_fallback": "timed_out"}),
             (200, {"results": [], "took_ms": 9}),
         ]
         clock = FakeClock()
@@ -100,12 +101,13 @@ class RunnerTest(unittest.TestCase):
             {"kind": "issue", "id": "ACME-1", "owner": "ACME-1", "rank": 1, "score": 2.25, "block_id": None},
             {"kind": "document", "id": DOC, "owner": "ACME", "rank": 2, "score": 0.75, "block_id": "b-parcel"},
         ])
-        for request, status, took, degraded, error in zip(
+        for request, status, took, degraded, fallback, error in zip(
             first["requests"] + second["requests"], (500, 200, 200), (None, 15, 9),
-            (None, "no vectors", None), ("HTTPError 500", None, None), strict=True,
+            (None, "no vectors", None), (None, "timed_out", None), ("HTTPError 500", None, None), strict=True,
         ):
             self.assertEqual(request, {"at": request["at"], "wall_ms": request["wall_ms"], "status": status,
-                                       "took_ms": took, "degraded": degraded, "error": error})
+                                       "took_ms": took, "degraded": degraded, "rerank_fallback": fallback,
+                                       "error": error})
             self.assertIs(type(request["wall_ms"]), float)
             self.assertGreaterEqual(request["wall_ms"], 0)
             self.assert_utc(request["at"])
@@ -140,6 +142,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(after, before)
 
         self.assertEqual(after.per_query["Q1"]["nDCG@10"], 1.0)
+        self.assertEqual((after.degraded, after.rerank_fallback), (1, 1))
 
     def test_v3_run_saves_supported_query_ids_and_only_a_checked_block_reference(self):
         ids = ["A001", "P003", "0123456789abcdef0123456789abcdef",
@@ -159,10 +162,10 @@ class RunnerTest(unittest.TestCase):
     def test_v3_capture_keeps_only_checked_headers_and_request_values(self):
         write_rows(self.set_path, {"meta": {"version": 3}}, self.a)
         marker = "synthetic private capture wording"
-        for field in ("label", "settings", "degraded", "took_ms"):
+        for field in ("label", "settings", "degraded", "rerank_fallback", "took_ms"):
             with self.subTest(field=field):
                 body = {"results": [{"id": "ACME-1", "kind": "issue"}],
-                        "degraded": "meaning_timeout", "took_ms": 12}
+                        "degraded": "meaning_timeout", "rerank_fallback": "timed_out", "took_ms": 12}
                 if field in body:
                     body[field] = marker
                 self.server.answers = [(200, body)]
@@ -176,6 +179,7 @@ class RunnerTest(unittest.TestCase):
                 receipt = saved.lines[0]["requests"][0]
                 self.assertEqual(receipt["took_ms"], None if field == "took_ms" else 12)
                 self.assertEqual(receipt["degraded"], True if field == "degraded" else "meaning_timeout")
+                self.assertEqual(receipt["rerank_fallback"], True if field == "rerank_fallback" else "timed_out")
 
     def test_a_redirect_is_recorded_and_not_followed(self):
         write_rows(self.set_path, self.meta, self.a)
