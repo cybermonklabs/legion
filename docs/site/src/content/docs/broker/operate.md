@@ -2175,6 +2175,13 @@ are: a hold is the registration's only where the binding names that holder, whic
 registration writes from this release on. A binding an earlier release registered names none
 until its registrar registers the same generation and key again, which holds the name with no
 expiry itself; until then no pass gives its hold back its lack of an expiry.
+A pass whose own settings fix the name for another account does not take it while the binding is
+live, whatever has become of the hold: not a hold that has lapsed, and not a name whose hold the
+sweep deleted. It leaves the name and logs `broker: the token exchange left a session name the
+configuration fixes with its holder until the entry claims it`, with the holder it read and an
+empty `holder` where no hold row is left. A binding that names no holder is left alone too, since
+it cannot say the name is that account's. Settings that move a session name from the pilot to
+another account therefore take effect only after the pilot's binding ends.
 While the binding is live, a
 broker that cannot tell whom the hold's holder acts for refuses a pane registration under the
 pilot's session that the route's earlier checks let through with

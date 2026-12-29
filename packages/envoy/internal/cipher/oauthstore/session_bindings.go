@@ -362,8 +362,11 @@ func (s *Store) PairedWith(principal string) []string {
 }
 
 // ReserveSessions holds each session name reserved maps to its principal with no expiry, unless
-// another principal holds it live, and answers the names it left that it read as held, with the
-// holders it read. It gives every other hold with no expiry a SessionRetention expiry, so a name
+// another principal holds it live, or a live actor binding of the name names another holder than
+// the principal it is reserved for, a binding that names none among them: a registration took such
+// a name for its own holder, and no settings may take it away while that binding is live, however
+// the hold itself stands, lapsed or deleted by the sweep. It answers the names it left, with the
+// holder it read for each, "" for a name whose hold row is gone. It gives every other hold with no expiry a SessionRetention expiry, so a name
 // an earlier configuration fixed lapses in time, but not a hold of a session a live actor binding
 // holds: the binding's registration made that hold, and a replica whose settings do not name the
 // actor pilot, during a rollout of those settings, must not shorten it. For the same reason it
@@ -425,13 +428,16 @@ func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string)
 						and actor.holder = oauth_session_bindings.principal)
 		), held as (
 			insert into oauth_session_bindings (session, principal, expires_at)
-			select session, principal, `+heldByConfiguration+` from unnest($1::text[], $2::text[]) as r (session, principal)
+			select r.session, r.principal, `+heldByConfiguration+` from unnest($1::text[], $2::text[]) as r (session, principal)
+			where not exists (select 1 from oauth_actor_bindings actor
+				where actor.session = r.session and actor.ended_at is null and actor.holder is distinct from r.principal)
 			on conflict (session) do update set principal = excluded.principal, expires_at = excluded.expires_at, pane = false
 			where oauth_session_bindings.principal = excluded.principal or oauth_session_bindings.expires_at <= now()
 			returning session
 		)
-		select session, principal from oauth_session_bindings
-		where session = any($1) and session not in (select session from held)`,
+		select r.session, coalesce(hold.principal, '') from unnest($1::text[]) as r (session)
+		left join oauth_session_bindings hold on hold.session = r.session
+		where r.session not in (select session from held)`,
 		sessions, principals, time.Now().Add(SessionRetention), locked)
 	if err != nil {
 		return nil, fmt.Errorf("reserve the session names the configuration fixes: %w", err)

@@ -2,10 +2,13 @@ package oauthstore_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -240,5 +243,76 @@ func TestTheHolderMigrationNamesNoHolderForARowAnEarlierReleaseWrote(t *testing.
 	var rowsRead int
 	if err := pool.QueryRow(ctx, `select count(*) from oauth_actor_bindings`).Scan(&rowsRead); err != nil || rowsRead != 6 {
 		t.Fatalf("the migration left %d bindings (%v); want the 6 the test wrote, so the read above read them", rowsRead, err)
+	}
+}
+
+// TestAReservationLeavesANameALiveBindingHoldsForAnother reserves, for another principal, a name
+// whose live actor binding took it for the pilot. The hold the registration made has lapsed, or
+// the sweep deleted it, so the reservation's held arm could take the row. It must not: the
+// binding is live, and a name a registration holds is not the settings' to give away. A binding
+// that names no holder, as an earlier release wrote, does not say the name is the reserving
+// principal's either, so it is left as well. The pass takes the name where the binding names the
+// principal it reserves for, and where the binding has ended.
+func TestAReservationLeavesANameALiveBindingHoldsForAnother(t *testing.T) {
+	ctx := context.Background()
+	s, pool := newStore(t)
+	const pilot, reserving = accountPrincipal, "account:system:serviceaccount:example-ns:example-reserved"
+	for _, row := range []struct {
+		name, session, holder string
+		ended, swept, taken   bool
+	}{
+		{name: "a lapsed hold under a live binding of another holder", session: "lapsed-under-binding", holder: pilot},
+		{name: "a hold the sweep deleted under a live binding of another holder", session: "swept-under-binding", holder: pilot, swept: true},
+		{name: "a lapsed hold under a live binding that names no holder", session: "lapsed-under-legacy-binding", holder: ""},
+		{name: "a lapsed hold under a live binding of the reserving principal", session: "lapsed-under-own-binding", holder: reserving, taken: true},
+		{name: "a lapsed hold under an ended binding", session: "lapsed-under-ended-binding", holder: pilot, ended: true, taken: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var holder *string
+			if row.holder != "" {
+				holder = &row.holder
+			}
+			if _, err := pool.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, holder, ended_at)
+				values (gen_random_uuid(), $1, 'actor-uid', 1, $2, 'example-session', 'key-thumbprint', 'ada@example.com', 'named', '{ACME}', $3, case when $4 then now() else null end)`,
+				row.session, registrarA, holder, row.ended); err != nil {
+				t.Fatalf("write the binding of %s: %v", row.session, err)
+			}
+			if !row.swept {
+				if _, err := pool.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, now() - interval '1 second')`,
+					row.session, pilot); err != nil {
+					t.Fatalf("write the lapsed hold of %s: %v", row.session, err)
+				}
+			}
+			left, err := s.ReserveSessions(ctx, map[string]string{row.session: reserving})
+			if err != nil {
+				t.Fatalf("the reservation pass: %v", err)
+			}
+			var principal string
+			var forever bool
+			err = pool.QueryRow(ctx, `select principal, expires_at = 'infinity'::timestamptz from oauth_session_bindings where session = $1`, row.session).Scan(&principal, &forever)
+			if row.taken {
+				if err != nil || principal != reserving || !forever {
+					t.Fatalf("after the pass %s is held by %q with no expiry = %t (%v); want %s with no expiry", row.session, principal, forever, err, reserving)
+				}
+				if _, reported := left[row.session]; reported {
+					t.Errorf("the pass answered %s as left with %q, and it took the name", row.session, left[row.session])
+				}
+				return
+			}
+			if row.swept {
+				if !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatalf("after the pass %s is held by %q with no expiry = %t (%v); want no hold row at all", row.session, principal, forever, err)
+				}
+			} else if err != nil || principal != pilot || forever {
+				t.Fatalf("after the pass %s is held by %q with no expiry = %t (%v); want %s with its lapsed expiry", row.session, principal, forever, err, pilot)
+			}
+			want := pilot
+			if row.swept {
+				want = ""
+			}
+			if holder, reported := left[row.session]; !reported || holder != want {
+				t.Errorf("the pass answered %s left with %q (read %t); want it left with %q, so the broker logs that it did not take the name", row.session, holder, reported, want)
+			}
+		})
 	}
 }
