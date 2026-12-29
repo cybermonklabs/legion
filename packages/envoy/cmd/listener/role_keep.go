@@ -833,8 +833,8 @@ const (
 	roleKeepLaneBusy
 	roleKeepHolderMoved
 	roleKeepCopyWaits
-	roleKeepAwaitsWalk
 	roleKeepDrainFailed
+	roleKeepAwaitsWalk
 )
 
 type roleKeepDrainResult struct {
