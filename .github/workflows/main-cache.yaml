@@ -637,7 +637,7 @@ jobs:
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
           # Bazel can outlive the step above, and the clean-up below can make it report false failures.
           # So the record of a stopped command counts only the events that are in its file now.
-          for events in test-build bep build; do
+          for events in test-build bep go-work-sum-bep build; do
             stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
           done
           df -B1 /

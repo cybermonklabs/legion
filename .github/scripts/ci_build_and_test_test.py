@@ -48,6 +48,9 @@ FAILED = events(summary("//:small", "FAILED"))
 BUILT, TESTED = ("test-build", "//:broken", "FAILED_TO_BUILD"), ("test", "//:small", "FAILED")
 FIRST_BUILD = ("build", "exited", 1, "complete", [BUILT], FIRST_ERROR)
 LAST_BUILD = ("build", "exited", 0, "complete", [], None)
+GUARD = "//bazel/go:check_go_work_sum"
+UNSUMMED = events(summary(GUARD, "FAILED"))
+CHECKED = "guard", GUARD, "FAILED"
 BOTH = dict(BAZEL_EXIT_test_build="1", BAZEL_EVENTS_test_build=BROKEN, BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED)
 
 
@@ -144,13 +147,13 @@ class RecorderTest(unittest.TestCase):
         return cls.bash(script, runner, **given)
 
     @classmethod
-    def build_and_test(cls, name, before="", deadline=3590, full=(), **given):
+    def build_and_test(cls, name, before="", deadline=3590, full=(), targets=("//:small",), **given):
         runner = cls.temp / name
         state = runner / "ci-build-and-test"
         state.mkdir(parents=True)
         for path in full:
             (state / path).symlink_to("/dev/full")
-        (runner / "affected-targets.txt").write_text("//:small\n")
+        (runner / "affected-targets.txt").write_text("".join(f"{target}\n" for target in targets))
         return runner, cls.step("Build and test", runner, ("ci_bazel_prepare 3590", f"ci_bazel_prepare {deadline}"),
                                 unwritten_files_left_empty(before), **given)
 
@@ -265,6 +268,30 @@ class RecorderTest(unittest.TestCase):
                 self.assertEqual(self.record(runner), {
                     "ci-failed-targets-test-build": ("build", "timed_out", None, "incomplete", [], None),
                     "ci-failed-targets": not_started, "ci-failed-targets-build": not_started})
+
+    def test_a_failed_go_workspace_check_has_its_own_record_and_the_tests_record_names_it(self):
+        failed = dict(BAZEL_EXIT_guard="3", BAZEL_EVENTS_guard=UNSUMMED)
+        guard = ("test", "exited", 3, "complete", [CHECKED], None)
+        for name, given, step_exit, want in (
+            ("it alone fails", failed, 3,
+             {"ci-failed-targets": ("test", "exited", 0, "complete", [CHECKED], None), "ci-failed-targets-guard": guard,
+              "ci-failed-targets-build": LAST_BUILD}),
+            ("the first build and the tests failed before it", dict(BOTH, **failed), 1,
+             {"ci-failed-targets": ("test", "exited", 3, "complete", [BUILT, TESTED, CHECKED], FIRST_ERROR),
+              "ci-failed-targets-test-build": FIRST_BUILD, "ci-failed-targets-guard": guard, "ci-failed-targets-build": LAST_BUILD}),
+            ("the disk is full as it ends", dict(failed, BAZEL_FULL_DISK="guard"), 3,
+             {"ci-failed-targets": ("test", "exited", 0, "complete", [CHECKED], None),
+              "ci-failed-targets-guard": ("test", "interrupted", None, "incomplete", [CHECKED], None),
+              "ci-failed-targets-build": LAST_BUILD}),
+            ("the deadline stops it", dict(BAZEL_EXIT_guard="124"), 124,
+             {"ci-failed-targets": ("test", "exited", 0, "complete", [], None),
+              "ci-failed-targets-guard": ("test", "timed_out", 124, "incomplete", [], None),
+              "ci-failed-targets-build": (None, "not_started", None, "missing", [], None)}),
+        ):
+            with self.subTest(name):
+                runner, ran = self.build_and_test(f"guard, {name}", targets=("//:small", GUARD), **given)
+                self.assertEqual(ran.returncode, step_exit, ran.stderr)
+                self.assertEqual(self.record(runner), want)
 
     def test_a_step_whose_output_is_closed_fails_although_bazel_does_not_start(self):
         runner, ran = self.build_and_test("closed output", "exec >&-; ")

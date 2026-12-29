@@ -4,6 +4,7 @@ On a GitHub pull request, `ci` builds what the affected small tests need, runs t
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
 If a pull request's first build did not pass, `test-build.json` holds its records.
+If a pull request affects `//bazel/go:check_go_work_sum`, `ci` runs that test in a command of its own after the small tests, and `go-work-sum-bep.json` holds its records.
 On any other run, after a build that let no test start, `bep.json` holds the build's records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
@@ -28,6 +29,8 @@ Download `bazel-bep` from the run and read `ci-failed-targets.json` for the test
 If a pull request's first build did not pass, `ci-failed-targets-test-build.json` describes it, and `ci-failed-targets.json` also names its failures.
 `bazel test` builds a failed part again.
 If that second attempt succeeds, the job still fails, and the target's row has the phase `test-build`.
+If `ci` started the command for `//bazel/go:check_go_work_sum`, `ci-failed-targets-guard.json` describes it, and `ci-failed-targets.json` also names its failures, with the phase `guard`.
+So `ci-failed-targets.json` can name a failure although its own `exit_code` is 0.
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
@@ -54,7 +57,7 @@ If the job did not save the file's size at that moment, no event counts.
 `events_read` is false if no event of the file counts: then an empty list does not say that nothing failed.
 
 `failed_targets` lists confirmed `test_failure` and `build_failure` rows by label, configuration and Bazel status.
-The `phase` of a row is `test-build` for a pull request's first build, `test` or `build`.
+The `phase` of a row is `test-build` for a pull request's first build, `test`, `guard` or `build`.
 A build failure that `bazel test` repeats has one row, with the phase `test`.
 A pull request's job writes its records after the tests and again at its end.
 If the second write cannot read the whole event file of a command, because it was cut or removed, it keeps the failed targets and the first error that the first write named for that command.
