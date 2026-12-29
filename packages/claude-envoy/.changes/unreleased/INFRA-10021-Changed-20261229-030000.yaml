@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A Claude Code session that `legion claude-bridge` starts in a Legion pane now says `none` where it
+  begins, and no longer `incomplete`: the bridge writes only a user's turns into the session's
+  `--input-format stream-json`. Another program's session with that option stays `incomplete`.
+time: 2026-12-29T03:00:00Z
+custom:
+  Issue: INFRA-10021

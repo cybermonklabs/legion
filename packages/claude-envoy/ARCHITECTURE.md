@@ -170,6 +170,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A command line speaks for the first session of its process alone.
   Each later start of its transcript is judged by the same options, with `--resume`, `--continue` and `--fork-session` beside them: these go on with a list that already says where the transcript comes from, and a compaction shows the arguments that its process was launched with.
   `--resume` with a file goes on under the id that the file's rows name, and the model then answers from the words of the file, which the transcript of that id does not show, so it proves nothing.
+  In a Legion pane it is also one that `legion claude-bridge` starts the session with: the bridge writes only a user's turns into `--input-format stream-json`, where another program can write an assistant's answers.
+  `LEGION_CLAUDE_SESSION_ID` names the pane's session, so a `claude` that an agent starts in the pane is judged as any other.
   A machine without `/proc` shows the command line only through `ps`, without its quotes: such a line can prove that nothing in it opens a conversation, but never which session a fork copies.
   A word of the prompt looks like an option there, so for a later start a line that names a `.jsonl` file proves nothing, whatever else it holds.
   Linux before 4.2 gives no more than 4096 bytes of a command line, so a line of that length can be cut off and proves nothing.
@@ -206,11 +208,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
   - The background copy that `/fork` makes in Claude Code 2.1.358, whose process shows no session.
 
-  - A Claude Code session with `--input-format stream-json`, which a program drives, as the Agent SDK and a Legion pane do: that input also takes answers of an assistant.
+  - A Claude Code session with `--input-format stream-json`, which a program other than a Legion pane's bridge drives, as the Agent SDK does: that input also takes answers of an assistant.
 
   - A Claude Code session into which `/teleport` pulled a cloud session.
 
-  - A Claude Code session that the daemon restored in a new pod: the launcher's session store keeps the transcript and not the file beside it (`packages/daemon/internal/launcher/claude.go`).
+  - A Claude Code session of a Legion pod from before the launcher kept the list beside its transcript (`packages/daemon/internal/launcher/claude.go`).
 
   - A Codex thread of a release before 0.155.0 or of a pre-release, one that a client resumes with a history of its own, one that `thread/revert` cut back, and one that starts with the source `clear`.
     One Codex process serves several threads, so nothing shows which of them a cleared one follows.
