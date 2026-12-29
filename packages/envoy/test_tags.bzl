@@ -33,11 +33,11 @@ _TESTHOOKS = {
     "packages/envoy/internal/dispatch/texttreefill": True,
     "packages/envoy/internal/dispatch/texttrees": True,
 } | {
-    "packages/envoy/cmd/dispatch": False,
-    "packages/envoy/cmd/listener": False,
-    "packages/envoy/internal/bus": False,
-    "packages/envoy/internal/session": False,
-    "packages/envoy/loadtest": False,
+    "packages/envoy/cmd/dispatch": True,
+    "packages/envoy/cmd/listener": True,
+    "packages/envoy/internal/bus": True,
+    "packages/envoy/internal/session": True,
+    "packages/envoy/loadtest": True,
 }
 
 def envoy_test_tags(package):
