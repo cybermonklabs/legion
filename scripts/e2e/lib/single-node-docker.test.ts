@@ -115,6 +115,7 @@ test("image inspection cannot authorize a build with a NUL in its result kind", 
       `#!/bin/bash
 code=0
 ${shellQuote(python)} "$@" || code=$?
+[ "$1" = -S ] && shift
 if [ "$code" = 1 ] && [ "$5 $6 $7" = 'docker image inspect' ]; then
   printf 'v1 %s ${kind} complete ${status} yes\\n' "\${3##*/}" >"$3/result"
 fi
