@@ -47,6 +47,7 @@ const NOTIFIED_ENDS = new Map<string, AgentStreamSubagentState>([
 ])
 
 const NOTIFICATION_OPEN = "<task-notification>"
+const NOTIFICATION_CLOSE = "</task-notification>"
 const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/m
 const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/m
 const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
@@ -384,7 +385,8 @@ export class ClaudeWork {
             : this.#resumes.get(named)
       const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
       if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
-      const notice = createHash("sha256").update(notification).digest("base64")
+      const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
+      const notice = createHash("sha256").update(element).digest("base64")
       const news = named === undefined ? queued : !this.#notices.has(notice)
       if (news) {
         if (named !== undefined) rememberBounded(this.#notices, notice, WORK_ROWS_MAX)
