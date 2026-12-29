@@ -882,9 +882,11 @@ go_test(
 
 # gazelle:exclude copy_complete_test.go
 # gazelle:exclude copy_guard_test.go
+# gazelle:exclude copy_image_migrated_test.go
 # gazelle:exclude recall_guard_test.go
 # gazelle:exclude copy_refusals_test.go
 # gazelle:exclude copy_remap_test.go
+# gazelle:exclude copy_schema_contract_test.go
 # keep
 go_test(
     name = "loadtest_copy_complete_test",
@@ -892,8 +894,10 @@ go_test(
     srcs = [
         "copy_complete_test.go",
         "copy_guard_test.go",
+        "copy_image_migrated_test.go",
         "copy_refusals_test.go",
         "copy_remap_test.go",
+        "copy_schema_contract_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "recall_guard_test.go",
