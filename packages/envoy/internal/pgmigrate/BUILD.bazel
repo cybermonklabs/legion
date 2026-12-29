@@ -9,7 +9,6 @@ go_library(
         "edits.go",
         "identity.go",
         "index_session.go",
-        "landed.go",
         "lock.go",
         "nontransactional.go",
         "operating_limits.go",
