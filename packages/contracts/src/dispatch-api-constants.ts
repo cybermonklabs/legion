@@ -458,7 +458,8 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
- * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
+ * asks again after. Neither it nor a 5xx, 401, 408 or 429 is stored, so the next attempt runs the
+ * request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
  * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` that has called
  * its model keeps its 5xx answer, so a repeat receives that answer or the definition it committed,

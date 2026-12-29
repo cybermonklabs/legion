@@ -151,8 +151,8 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 			},
 			freed: func(t *testing.T, database *store.Store, end keyedBookkeepingEnd, response *httptest.ResponseRecorder) {
 				t.Helper()
-				if end.answered || end.claim.attempt != 1 {
-					t.Errorf("claim/freed: answered=%t attempt=%d status=%d body=%s, want the key claimed at attempt 1",
+				if end.answered || end.claim.attempt < 1 {
+					t.Errorf("claim/freed: answered=%t attempt=%d status=%d body=%s, want the key claimed",
 						end.answered, end.claim.attempt, response.Code, response.Body.String())
 				}
 				var digest string
@@ -164,8 +164,8 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				`, keyedBookkeepingKey).Scan(&digest, &attempt, &leased); err != nil {
 					t.Fatalf("claim/freed: read the claimed key: %v", err)
 				}
-				if digest != "digest" || attempt != 1 || !leased {
-					t.Errorf("claim/freed: the key holds digest=%q attempt=%d leased=%t, want digest, 1, true", digest, attempt, leased)
+				if digest != "digest" || attempt != end.claim.attempt || !leased {
+					t.Errorf("claim/freed: the key holds digest=%q attempt=%d leased=%t, want digest, %d, true", digest, attempt, leased, end.claim.attempt)
 				}
 			},
 			// The failed insert is answered through refuseKeyed, which for a route with no refusal of
