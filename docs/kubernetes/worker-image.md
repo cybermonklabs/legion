@@ -495,7 +495,7 @@ USER=legion
 ```
 
 Copy `LEGION_LEAK_CHECK_TAG` from the distribution image's configuration and install the matching Gitleaks binary at `PUBLIC_LEAK_CHECK_GITLEAKS`.
-The daemon reads `LEGION_OMP_PATH` from the image when it starts its worker probe.
+`legion probe-image` reads `LEGION_OMP_PATH` from the probe container's environment.
 
 The `legion-dist-inventory` artifact on the release run lists every packaged file and link in `dist-files.txt`.
 The distribution does not carry cloud SDKs, build toolchains, browsers, CodeGraph, or a home directory.
