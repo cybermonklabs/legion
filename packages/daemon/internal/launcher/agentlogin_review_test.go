@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -64,7 +63,7 @@ func TestReviewNewEnrollmentWhileOldRefusalIsPending(t *testing.T) {
 		default:
 			close(entered)
 			<-release
-			return exec.Command("/bin/sh", "-c", "exit 76").Run()
+			return exitedRoleCommand(roleCommand{Argv: []string{"agent-secrets"}}, shimwire.LauncherExit{Code: 76})
 		}
 	}}
 	r.login.logf = func(format string, args ...any) {
