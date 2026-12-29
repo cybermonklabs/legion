@@ -8,7 +8,8 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 
 The live proof of role-holder publication with real role sessions: after each start of a role and each end of a claim, Dispatch's whole set of an issue's role sessions by session (`GET /api/v2/issues/<key>/role-holder-session-set`) names each session that holds a role, and no other.
 One issue can hold two live claims of one role at once, the phase claim and the task claim the task workflow starts for the role's step, and the one-session-per-role `GET /api/v1/issues/<key>/role-holders` answers the fold of the set, so the fold cannot name such a live set.
-Each step compares the whole set with what the daemon's own operator listing says is live for the issue at that moment, and reads the fold against the set it folds: for each role the set names, the holder whose claim works the role's step, else the one recorded last, and no other session. Every failed comparison prints `CHECK FAILED:`; the run ends non-zero naming every one.
+Each step compares the whole set with what the daemon's own operator listing says is live for the issue at that moment, and reads the fold against the set it folds: for each role the set names, the holder whose claim works the role's step, else the one recorded last, and no other session.
+Every failed comparison prints `CHECK FAILED:`; the run ends non-zero naming every one.
 
 Every role session is a real `omp --mode rpc` under the real `legion worker-shim`, started by the package's local runtime (`internal/daemon/localruntime_live_test.go`), with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own.
 The plugin registers each session and reports it ready over the daemon's own routes, as in production.
