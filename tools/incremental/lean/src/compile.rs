@@ -175,6 +175,37 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
     Ok(Compiled { failed: None, outputs, asked, keys, missing, took_ms: millis(start) })
 }
 
+/// Writes the setup file of the module at `node` where Lake keeps it (`ir/<module>.setup.json`), for a module whose
+/// outputs were put back. Lake writes that file with each compile, and `lake build` from nothing therefore leaves one
+/// for every module; outputs that come from the store bring none, and the file of an earlier compile in this directory
+/// is of the source that compiled then, not of the one these outputs are of: after an edit that is taken back, the
+/// source goes A, B, A, the outputs of A come back, and the file is still of B's compile. The text is the one that a
+/// compile of this module gives `lean` (`--setup`).
+///
+/// No store can hold the file: it names the files of the directory it was written in, so the one of another checkout
+/// would be wrong here. A module that compiled wrote its own, and one that was kept has the file of the compile or of
+/// the putting back that left its outputs here, so neither is asked for.
+///
+/// A file that holds this text already is left alone, so that nothing is written where nothing changed. It says why
+/// there is none where the module's setup can not be told, and writes nothing then.
+pub fn write_setup(project: &Project, graph: &Graph, node: usize) -> std::result::Result<(), String> {
+    let me = graph.nodes.get(node).ok_or_else(|| format!("there is no module {node}"))?;
+    let at = me.module.ok_or_else(|| format!("{} is a module of the toolchain", me.name))?;
+    let module = &project.modules[at];
+    let lib = project.lib(module);
+    let file = Files::of(lib, module).setup;
+    let mut setup = Setup::of(project, graph, node)?;
+    setup.libs = loaded(project, graph, node)?.into_iter().map(|(load, _)| load).collect();
+    let text = setup.text();
+    if std::fs::read_to_string(&file).is_ok_and(|then| then == text) {
+        return Ok(());
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    std::fs::write(&file, text).map_err(|error| format!("{}: {error}", file.display()))
+}
+
 fn on(path: &Path, error: impl std::fmt::Display) -> Error {
     Error::new(format!("{}: {error}", path.display()))
 }

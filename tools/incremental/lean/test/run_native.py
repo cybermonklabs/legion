@@ -158,11 +158,15 @@ class Builds:
         # the last line of `leanplug` about each unit
         self.said = {}
         toolchain = pathlib.Path(options.toolchain).resolve()
-        self.env = {name: value for name, value in os.environ.items() if name != "LAKE_CACHE_DIR"} | {
-            "PATH": f"{toolchain}/bin:{os.environ.get('PATH', '/usr/bin:/bin')}",
-            "LAKE_ARTIFACT_CACHE": "false",
-            "LAKESIDE": str(self.bin / "lakeside"),
-        }
+        # the short list of `run_edits.settings`: a build of a trial gets no other variable of the session, so that
+        # nothing of the session gets into its store
+        self.env = run_edits.settings(
+            HOME=str(self.work),
+            PATH=f"{toolchain}/bin:/usr/local/bin:/usr/bin:/bin",
+            LEAN_SYSROOT=str(toolchain),
+            LAKE_ARTIFACT_CACHE="false",
+            LAKESIDE=str(self.bin / "lakeside"),
+        )
         # variables of one project's builds, beside those
         self.extra = {}
 
@@ -507,6 +511,35 @@ def reads(builds, cases, number):
     return number
 
 
+def taken_back(builds, cases, number):
+    """An edit that is taken back: the source goes A, B, A, so the outputs of A are put back out of the store, over
+    those of B. All has to be as after a build from nothing of A, the setup file of each module that was put back
+    among it: that file is of the source that compiled, and the one lying there is B's."""
+    source, ours, lake = "source-taken-back", f"ours-{number}", f"lake-{number}"
+    shutil.rmtree(builds.work / source, ignore_errors=True)
+    shutil.copytree(HERE / "loads/import", builds.work / source, symlinks=True, ignore=shutil.ignore_patterns(".lake"))
+    for who in (ours, lake):
+        shutil.copytree(builds.work / source, builds.work / who, symlinks=True)
+    away = ("M.lean", "import D\n", "-- no import of D\n")
+    back = ("M.lean", "-- no import of D\n", "import D\n")
+    for at, change in (("a", None), ("b", away), ("back", back)):
+        if change is not None:
+            builds.edit(change, source, ours, lake)
+        builds.lake(f"{number}-{at}", lake, check=False)
+        ends, _ = builds.leanplug(f"{number}-{at}", ours, check=False)
+    put_back = restored(ends)
+    print(f"   put back: {', '.join(put_back) or 'none'}; ran: {', '.join(ran(ends)) or 'nothing'}")
+    for unit in put_back:
+        print(f"   {builds.said.get(unit, unit)[:200]}")
+    same = against_nothing(builds, cases, number, ours, lake, ends)
+    if not put_back:
+        print("   UNKNOWN: nothing was put back, so the case says nothing about a setup file that is put back")
+    holds = None if same is None or not put_back else same
+    cases.say(number, "import: an edit taken back, and all as from nothing, the setup file of what came back too", holds)
+    builds.drop(ours, lake, source)
+    return number + 1
+
+
 def make_control(repo, rev, out):
     """Builds `leanplug` from the sources of `rev`, without the line that says what native code a module compile loads."""
     src = out / "src"
@@ -539,7 +572,7 @@ def main():
     if options.only_reads:
         builds, cases = Builds(options, None), Cases()
         builds.start()
-        last = reads(builds, cases, FIRST_READ)
+        last = taken_back(builds, cases, reads(builds, cases, FIRST_READ))
         good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - FIRST_READ
         print(f"all: {cases.verdicts}")
         return 0 if good else 1
@@ -666,7 +699,7 @@ def main():
 
     last = loads(builds, cases, 9)
     assert last == FIRST_READ, f"the cases of reads/ begin at {last}"
-    last = reads(builds, cases, last)
+    last = taken_back(builds, cases, reads(builds, cases, last))
     good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - 1
     print(f"all: {cases.verdicts}")
     return 0 if good else 1
