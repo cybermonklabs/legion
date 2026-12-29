@@ -136,6 +136,11 @@ const FOUND: readonly (readonly [string, string, string])[] = [
     "the limits: receipt {} cannot be read",
   ],
   [
+    "sends a receipt for a message that the host refuses",
+    "start with waiting mail/as it stands",
+    "no loss: a receipt ends a3",
+  ],
+  [
     "sends no receipt",
     "start with waiting mail/as it stands",
     "each on its own: the end of a1 has waited",

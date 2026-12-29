@@ -185,7 +185,7 @@ export interface Role {
   readonly letGoBy: number;
   readonly letsGo: number;
   readonly hasLetGo: number;
-  readonly endsBy: number;
+  readonly backAt: number;
   readonly questions: readonly Question[];
   readonly offSince: number | undefined;
   readonly silent: Standstill | undefined;
@@ -214,7 +214,7 @@ export function newRole(inputs: RoleInputs): Role {
     letGoBy: 0,
     letsGo: 0,
     hasLetGo: 0,
-    endsBy: 0,
+    backAt: Number.NEGATIVE_INFINITY,
     questions: [],
     offSince: undefined,
     silent: undefined,
@@ -233,7 +233,11 @@ export function hasEnded(role: Role, now: number): boolean {
   if (end === undefined) return false;
   const isOver = isWanted(lease) || isGivenBack(lease);
   if (isOver && (isSettled(role) || (now >= end.host && mail.endings.length === 0))) return true;
-  return now >= end.receipts && !hasMoreToSay(role, now);
+  return now >= receiptsBy(role, end) && !hasMoreToSay(role, now);
+}
+
+function receiptsBy({ backAt }: Role, { receipts, last }: EndTimes): number {
+  return Math.max(receipts, (backAt + last) / 2);
 }
 
 function hasMoreToSay({ lease, mail, endWaits }: Role, now: number): boolean {
@@ -326,12 +330,12 @@ class Step {
         break;
       case "up":
         this.#comesBack();
-        this.#set({ lease: connected(this.#role.lease, now), endsBy: now + ENDS_FIRST_MS });
+        this.#set({ lease: connected(this.#role.lease, now), backAt: now });
         break;
       case "rights":
         this.#recallAll();
         this.#comesBack();
-        this.#set({ lease: rightsChanged(this.#role.lease, now), endsBy: now + ENDS_FIRST_MS });
+        this.#set({ lease: rightsChanged(this.#role.lease, now), backAt: now });
         break;
       case "no-rights":
         this.#set({ up: false, barred: true });
@@ -544,8 +548,10 @@ class Step {
     const { questions } = this.#role;
     for (const { by } of questions) this.#due.push(by);
     const end = this.#role.inputs.end();
-    if (end !== undefined)
-      this.#due.push(...[end.host, end.receipts].filter((at) => at > this.#now));
+    if (end !== undefined) {
+      const bounds = [end.host, receiptsBy(this.#role, end)];
+      this.#due.push(...bounds.filter((at) => at > this.#now));
+    }
     const at = this.#due.length === 0 ? {} : { at: Math.min(...this.#due) };
     return { role: this.#role, acts: this.#acts, ...at };
   }
@@ -604,15 +610,16 @@ class Step {
   }
 
   #beside(): Beside {
-    const { mail, letGoBy, endsBy, inputs } = this.#role;
+    const { mail, letGoBy, backAt, inputs } = this.#role;
     const isOwing = mail.endings.length > 0;
     const end = inputs.end();
-    const { host, receipts } = end ?? { host: NEVER_ENDS, receipts: NEVER_ENDS };
+    const host = end?.host ?? NEVER_ENDS;
+    const receipts = end === undefined ? NEVER_ENDS : receiptsBy(this.#role, end);
     const goesBy = Math.min(letGoBy, isOwing ? receipts : host);
     return {
       isClear: isSettled(this.#role),
       isOwing,
-      lateAt: isOwing ? Math.max(goesBy, Math.min(endsBy, receipts)) : goesBy,
+      lateAt: isOwing ? Math.max(goesBy, Math.min(backAt + ENDS_FIRST_MS, receipts)) : goesBy,
       ...(end && { askEvery: end.askEvery }),
     };
   }

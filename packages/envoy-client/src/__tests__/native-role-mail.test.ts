@@ -907,6 +907,17 @@ describe("the program's end", () => {
     expect(rig.since()).not.toContain("reviewer held");
   });
 
+  test("rule 16: a role that the host still wants brings no question at the end, where nothing is owed", async () => {
+    const rig = new Rig().holds();
+    rig.mail.down();
+    rig.mail.up();
+    rig.beats.at(-1)?.answer({ result: "stands" });
+    rig.since();
+    void rig.mail.close(5 * SECOND);
+    await rig.wait(100);
+    expect(rig.since()).toEqual(["end"]);
+  });
+
   test("a second close can only shorten the end", async () => {
     for (const [first, second, over] of [
       [10_000, 1_000, 1_100],
@@ -949,4 +960,114 @@ describe("the program's end", () => {
     await rig.wait(20 * SECOND);
     expect(await taken).toBe("taken");
   });
+});
+
+describe("rule 15: when the host hears taken", () => {
+  const WAITS = { result: "unavailable", retry_after_ms: MINUTE } as const;
+  const NOBODY = { result: "no_lease" } as const;
+  const ours = (epoch: bigint) => {
+    const holder = {
+      session: "s1",
+      client_instance_id: "p1",
+      holder_state: "live",
+      last_seen: null,
+      handed_back: false,
+    } as const;
+    return { result: "lease", holder, holder_epoch: epoch } as const;
+  };
+  const claimed = async (...answers: readonly RoleAnswer[]) => {
+    const rig = new Rig();
+    rig.mail.want(REVIEWER);
+    rig.mail.up();
+    rig.beats.at(-1)?.answer({ result: "stands" });
+    for (const answer of answers) {
+      rig.answer("claim", answer);
+      if (answer !== answers.at(-1)) await rig.wait(SECOND);
+    }
+    await rig.wait(100);
+    const said: string[] = [];
+    void rig.mail.release(REVIEWER, "release").then((word) => said.push(word));
+    await rig.wait(0);
+    rig.since();
+    return { rig, said };
+  };
+
+  test("a look that went out less than 5 seconds after the claim settles nothing, though it is answered later", async () => {
+    const { rig, said } = await claimed(WAITS);
+    await rig.wait(4_950);
+    rig.answer("read", NOBODY);
+    await rig.wait(0);
+    expect([said, rig.since()]).toEqual([[], ["read reviewer"]]);
+    rig.answer("read", NOBODY);
+    await rig.wait(0);
+    expect(said).toEqual(["taken"]);
+  });
+
+  test("nor does one that finds nobody at once: the next goes 5 seconds after the claim", async () => {
+    const { rig, said } = await claimed(WAITS);
+    rig.answer("read", NOBODY);
+    await rig.wait(4_899);
+    expect([said, rig.since()]).toEqual([[], []]);
+    await rig.wait(1);
+    expect([said, rig.since()]).toEqual([[], ["read reviewer"]]);
+    rig.answer("read", NOBODY);
+    await rig.wait(0);
+    expect(said).toEqual(["taken"]);
+  });
+
+  test("a look that names a new epoch settles the only claim, and not one of two", async () => {
+    for (const [answers, isAtOnce] of [
+      [[WAITS], true],
+      [[{ ...WAITS, retry_after_ms: SECOND }, WAITS], false],
+    ] as const) {
+      const { rig, said } = await claimed(...answers);
+      rig.answer("read", ours(1n));
+      await rig.wait(0);
+      expect(rig.since()).toEqual(["release reviewer"]);
+      rig.answer("release", DONE);
+      await rig.wait(SECOND);
+      expect([answers.length, said]).toEqual([answers.length, isAtOnce ? ["taken"] : []]);
+      if (isAtOnce) continue;
+      rig.answer("read", NOBODY);
+      await rig.wait(5 * SECOND);
+      rig.answer("read", NOBODY);
+      await rig.wait(0);
+      expect(said).toEqual(["taken"]);
+    }
+  });
+
+  test("an answer that comes after the rights have changed settles nothing", async () => {
+    const { rig, said } = await claimed();
+    rig.mail.rights();
+    rig.answer("claim", { result: "refused", reason: "not_allowed" });
+    rig.answer("read", NOBODY);
+    await rig.wait(4_800);
+    expect(said).toEqual([]);
+    await rig.wait(100);
+    rig.answer("read", NOBODY);
+    await rig.wait(0);
+    expect(said).toEqual(["taken"]);
+  });
+});
+
+test("E5, fifth play: a claim that never went out does not hold up the end", async () => {
+  for (const withinMs of [SECOND, 5 * SECOND, MINUTE]) {
+    const rig = new Rig();
+    const over: number[] = [];
+    const start = rig.clock.now();
+    rig.onTell = () => {
+      rig.onTell = () => {};
+      rig.mail.rights();
+      void rig.mail.release(REVIEWER, "release");
+      void rig.mail.close(withinMs).then(() => over.push(rig.clock.now() - start));
+    };
+    rig.holds();
+    rig.answer("release", DONE);
+    for (let turn = 0; turn < 3; turn += 1) {
+      for (const { end, answer } of rig.beats) answer({ result: end ? "ended" : "stands" });
+      await rig.wait(10);
+    }
+    expect([withinMs, over.length]).toEqual([withinMs, 1]);
+    expect(rig.sent.filter(({ request }) => request.verb === "claim")).toHaveLength(1);
+  }
 });

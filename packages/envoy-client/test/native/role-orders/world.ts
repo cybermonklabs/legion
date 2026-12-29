@@ -48,6 +48,7 @@ const OTHER_EVENTS = [
   "beat",
   "time",
   "a second",
+  "the last share",
   "claim answer lost",
   "receipt answer lost",
   "release answer lost",
@@ -131,6 +132,10 @@ export class OrderWorld {
 
   get faults(): readonly string[] {
     return this.judge.faults;
+  }
+
+  get isActLeft(): boolean {
+    return this.#inside !== undefined;
   }
 
   play(event: OrderEvent): boolean {
@@ -384,6 +389,10 @@ export class OrderWorld {
       case "a second":
         this.#advance(this.#now + 1_000);
         return true;
+      case "the last share":
+        if (this.#until === undefined || this.#now >= this.#until.receipts) return false;
+        this.#advance(this.#until.receipts + 10);
+        return this.#overAt === undefined;
       case "claim told to wait long":
         return this.#putOff("claim", LONG_NAMED_MS);
       case "old claim arrives": {
@@ -534,7 +543,6 @@ export class OrderWorld {
 
   #run(): void {
     const { calls } = this;
-    this.#inside = undefined;
     this.#arePagesSlow = false;
     const until = this.#now + REST_MS;
     let beatAt = this.#now + HEARTBEAT_MS;

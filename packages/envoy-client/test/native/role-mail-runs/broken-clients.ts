@@ -45,6 +45,12 @@ export const BROKEN_CLIENTS: Record<string, Breaks> = {
         answer
       ),
   }),
+  "sends a receipt for a message that the host refuses": (out) => ({
+    call: (verb, rights, body, answer) => {
+      if (verb === "refuse") out.call("receipt", rights, without(body, "reason"), answer);
+      else out.call(verb, rights, body, answer);
+    },
+  }),
   "sends receipts that cannot be read": (out) => ({
     call: (verb, rights, body, answer) =>
       out.call(verb, rights, verb === "receipt" ? "{}" : body, answer),

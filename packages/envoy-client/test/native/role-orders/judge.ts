@@ -10,6 +10,7 @@ const RECEIPTS_FIRST_MS = 10_000;
 const TOLD_AT_LAST_MS = 5 * 60_000;
 const LOOKS_MS = 12 * 60_000;
 const YOUNG_MS = 10_000;
+const FIRST_PENDING_MS = 6_000;
 
 export interface Word {
   kind: "want" | "take" | RoleReleaseMode;
@@ -51,6 +52,9 @@ export class RoleJudge {
   refusedAt: number | undefined;
   handedOver: { readonly mode: RoleReleaseMode; readonly word: number } | undefined;
   isHeard = false;
+  pendingAt: number | undefined;
+  isPending = false;
+  hasLookedLast = false;
   moves = 0;
   lastRead = 0;
   spoke = 0;
@@ -124,6 +128,7 @@ export class RoleJudge {
     if (kind === "want" || kind === "take") return;
     this.mode = kind;
     this.handedOver = { mode: kind, word: this.words };
+    this.isPending = false;
     this.isHeard = false;
     this.claimOwedAt = undefined;
   }
@@ -142,6 +147,9 @@ export class RoleJudge {
         break;
       case "read":
         this.reads += 1;
+        if (this.hasLookedLast && !this.isHeard && this.question === undefined) {
+          this.fail("the looks go on after one that went out after the 12 minutes is answered");
+        }
         if (this.look?.at === now && this.look.moves === this.moves) {
           this.fail("the same look goes again at once, and nothing has moved");
         }
@@ -191,6 +199,8 @@ export class RoleJudge {
     }
     if (word !== undefined) word.claims += 1;
     this.claimedAt = now;
+    this.hasLookedLast = false;
+    this.pendingAt = undefined;
     this.claimOwedAt ??= now;
   }
 
@@ -255,6 +265,7 @@ export class RoleJudge {
     }
     if (verb === "read") {
       const isDefinite = answer.result !== "unavailable";
+      if (isDefinite && flight.sentAt - this.claimedAt >= LOOKS_MS) this.hasLookedLast = true;
       this.look = isDefinite ? { at: now, moves: this.readMoves.get(flight.id) ?? 0 } : undefined;
     } else {
       const isSecond = isRefusal && this.isRefused && flight.id < this.lastRead;
@@ -311,8 +322,10 @@ export class RoleJudge {
   hears(notice: RoleNotice, now: number): void {
     if (notice.kind === "silent") {
       this.silentAt = now;
-      if (this.isRefused)
+      const isDone = this.#calls.all.every((flight) => flight.isSettled || !asksWho(flight));
+      if (this.isRefused && isDone) {
         this.fail("the host hears silent for a role that its rights do not reach");
+      }
     }
     if (notice.kind === "silent" || notice.kind === "answers" || notice.kind === "newer") return;
     const { kind } = notice;
@@ -325,6 +338,8 @@ export class RoleJudge {
       this.fail("the host hears twice that the role is lost");
     }
     this.isHeard = kind === "held";
+    this.pendingAt = kind === "pending" && !this.isPending ? now : undefined;
+    this.isPending = kind === "pending";
     this.told = { kind, holder };
     const { word } = this;
     if (kind !== "lost" || word === undefined) return;
@@ -343,7 +358,8 @@ export class RoleJudge {
     if (question?.ask !== ask) return;
     this.question = undefined;
     const isUnasked = this.reads === question.reads && !question.wasBusy;
-    if (!isKnown && isUnasked && !this.isNamed("read", now)) {
+    const canAsk = this.upAt !== Number.POSITIVE_INFINITY && this.endedAt === undefined;
+    if (!isKnown && isUnasked && canAsk && !this.isNamed("read", now)) {
       this.fail("the host's question gets no read");
     }
   }
@@ -362,9 +378,7 @@ export class RoleJudge {
     const busy = this.#calls.busyUntil();
     const named = (verb: Verb) => this.named.get(verb) ?? 0;
     if (this.isWish) {
-      const isReleasing = this.#calls
-        .of("release")
-        .some((flight) => flight.isOpen && !flight.isSettled);
+      const isReleasing = this.#calls.of("release").some(({ isSettled }) => !isSettled);
       const from = Math.max(
         word.at,
         busy,
@@ -377,7 +391,11 @@ export class RoleJudge {
       if (isWaiting && from + CLAIM_WITHIN_MS < next) {
         this.fail("the host's wish waits, and no claim goes for it");
       }
-      const { claimOwedAt } = this;
+      const { claimOwedAt, pendingAt } = this;
+      const first = Math.max((pendingAt ?? 0) + FIRST_PENDING_MS, busy, this.upAt, named("claim"));
+      if (pendingAt !== undefined && word.isEnded && first < next) {
+        this.fail("the first claim of a pending role waits too long");
+      }
       const isUnsaid = claimOwedAt !== undefined && this.silentAt < claimOwedAt;
       if (isUnsaid && claimOwedAt + TOLD_AT_LAST_MS < next) {
         this.fail("a claim has had no answer for five minutes, and the host has not heard it");

@@ -914,7 +914,13 @@ describe("the host's request", () => {
     const desk = new Desk().start().silent("release");
     desk.lease = giveUp(desk.lease, desk.now, "release");
     desk.run().lease = giveUp(desk.lease, desk.now, "hand_back");
-    expect(desk.repeat().since().at(-1)).toBe("hand_back 1");
+    const isBusy = { ...CLEAR, isClear: false };
+    expect(nextOf(desk.lease, desk.now, isBusy)).toEqual({ at: desk.now + 5 * SECOND });
+    expect(nextOf(desk.lease, desk.now + 5 * SECOND, isBusy).call).toEqual({
+      verb: "release",
+      epoch: 1n,
+      mode: "hand_back",
+    });
   });
 
   test("E3: a claim of a held role that has no answer gives way to the host's release", () => {

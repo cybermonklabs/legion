@@ -866,7 +866,7 @@
       ]
     },
     {
-      "name": "the same, and the host lets the role go",
+      "name": "a slow claim wins after the leases are lost, and the host lets the role go",
       "events": [
         "want",
         "time",
@@ -919,6 +919,35 @@
         "ends",
         "rights go",
         "rights come"
+      ]
+    },
+    {
+      "name": "the connection comes back only in the share of the end",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "connection breaks",
+        "release",
+        "ends",
+        "the last share",
+        "connection"
+      ]
+    },
+    {
+      "name": "the same, and the claim before the break has won another epoch unheard",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "connection",
+        "leases are lost",
+        "claim arrives",
+        "connection breaks",
+        "release",
+        "ends",
+        "the last share",
+        "connection"
       ]
     }
   ]

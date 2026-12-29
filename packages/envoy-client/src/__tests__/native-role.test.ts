@@ -467,14 +467,14 @@ describe("a lost connection", () => {
   test("P5: the end of the rights is no answer, and the time without them is no silence", () => {
     const told = new Rig()
       .holds()
-      .on({ kind: "beat" })
+      .on({ kind: "who", ask: 1 })
       .wait(3 * MINUTE);
     expect(told.since()).toContain("told silent");
     expect(told.on({ kind: "no-rights" }).wait(MINUTE).since()).toEqual([]);
     const lease = { result: "lease", holder: HOLDER, holder_epoch: 7n } as const;
     told.on({ kind: "rights" }).answer("read", lease).answer("catchup", page([]));
     expect(told.since()).toContain("told answers");
-    const quiet = new Rig().holds().on({ kind: "beat" }).wait(MINUTE);
+    const quiet = new Rig().holds().on({ kind: "who", ask: 1 }).wait(MINUTE);
     quiet
       .on({ kind: "no-rights" })
       .wait(5 * MINUTE)
@@ -1216,11 +1216,20 @@ describe("E3's seventh run: a release while the session holds an epoch that it d
           .answer("receipt", { result: "superseded" }),
       wait: 5 * SECOND,
     },
+    "a read is open, and the claim is told to wait meanwhile": {
+      before: (rig) =>
+        claimOut(rig)
+          .wait(4 * SECOND)
+          .on({ kind: "who", ask: 2 })
+          .wait(SECOND)
+          .answer("claim", NO_ANSWER),
+      wait: 0,
+    },
     "a read of the mail beside the claim on a new connection is answered superseded": {
       before: sideBySide,
       wait: 0,
     },
-    "so too, and no read is answered before the host hears that the role is gone": {
+    "so too, no read is answered in time, and the look of the next heartbeat finds the hold": {
       before: (rig) => sideBySide(rig).wait(5 * SECOND),
       wait: 90 * SECOND,
     },
@@ -1235,7 +1244,9 @@ describe("E3's seventh run: a release while the session holds an epoch that it d
           if (when === "before the release") rig.word("m1", word);
           rig.on(RELEASE);
           if (when === "after it") rig.word("m1", word);
-          rig.wait(wait).since();
+          rig.wait(wait);
+          if (wait === 90 * SECOND) rig.on({ kind: "beat" });
+          rig.since();
           rig.answer("read", mine(8n));
           if (when === "after the read") rig.word("m1", word);
           rig.word("m2", "handled");
@@ -1522,19 +1533,25 @@ describe("K22: a claim that is told to wait 30 minutes, and has won all the same
     expect(rig.answer("read", mine(8n)).since()).toContain("holder lease");
   });
 
+  const lookedFor = (ms: number) => {
+    const rig = new Rig().holds().on({ kind: "let-go", mode: "release" }).answer("release", DONE);
+    rig.on({ kind: "beat" }).wait(ms).since();
+    return rig.on({ kind: "want" });
+  };
+
   test("a new claim goes once an open look is answered, and after 5 seconds at the latest", () => {
-    for (const isAnswered of [true, false]) {
-      const rig = new Rig().holds().on({ kind: "let-go", mode: "release" });
-      rig
-        .answer("release", DONE)
-        .on({ kind: "beat" })
-        .wait(5 * SECOND)
-        .on({ kind: "want" });
-      rig.since();
-      if (isAnswered) rig.answer("read", { result: "no_lease" });
-      else rig.wait(5 * SECOND);
-      expect(rig.since()).toContain("claim soft");
-    }
+    const answered = lookedFor(SECOND);
+    expect(answered.since()).toEqual([]);
+    expect(answered.answer("read", { result: "no_lease" }).since()).toEqual(["claim soft"]);
+    const open = lookedFor(SECOND);
+    expect(open.wait(3_999).since()).toEqual([]);
+    expect(open.wait(1).since()).toContain("claim soft");
+  });
+
+  test("a new claim goes at once while the look waits for its next try", () => {
+    const rig = lookedFor(11 * SECOND);
+    expect(rig.timesOf("read")).toEqual([0, 5 * SECOND]);
+    expect(rig.since()).toEqual(["claim soft"]);
   });
 });
 
@@ -1603,6 +1620,16 @@ describe("an answer that comes late or out of order", () => {
     expect(seen).toContain("release 7");
     expect(seen).not.toContain("told held");
     expect(seen.filter((what) => what.startsWith("catchup"))).toEqual([]);
+  });
+
+  test("K5: a hand-back from before the present claim says nothing of its release", () => {
+    const rig = new Rig().on({ kind: "up" }).on({ kind: "let-go", mode: "hand_back" });
+    rig.on({ kind: "want" }).answer("claim", HELD).answer("catchup", page([]));
+    rig.on({ kind: "rights" }).answer("claim", REFUSED);
+    expect(rig.since()).toContain("release 7");
+    rig.on({ kind: "rights" });
+    const goes = rig.since().filter((what) => /^(release|hand_back)/.test(what));
+    expect(goes).toEqual(["release 7"]);
   });
 
   test("A1: under rights that are back the host hears held before the next message", () => {
@@ -1725,5 +1752,66 @@ describe("an answer that comes late or out of order", () => {
       }
     }
     expect(rig.timesOf("claim").length).toBeLessThan(6);
+  });
+});
+
+describe("a claim of ours that won unheard", () => {
+  test("rule 12: the host lets the role go after the claim was told to wait: a read goes at once", () => {
+    const rig = new Rig().holds(1).on({ kind: "beat" }).answer("read", { result: "no_lease" });
+    rig.word("m1", "handled").answer("claim", NO_ANSWER).since();
+    rig.on({ kind: "let-go", mode: "release" });
+    expect(rig.since()).toEqual(["read"]);
+    expect(rig.role.hasLetGo).toBeLessThan(rig.role.letsGo);
+    expect(rig.answer("read", mine(8n)).since()).toEqual(["receipt 8 m1"]);
+    expect(rig.answer("receipt", DONE).since()).toEqual(["release 8"]);
+    rig.answer("release", DONE);
+    expect(rig.role.hasLetGo).toBe(rig.role.letsGo);
+  });
+
+  test("rule 8: what is owed goes under the new epoch after the release of the old is superseded", () => {
+    const rig = new Rig().holds(1).word("m1", "handled").on({ kind: "down" }).on({ kind: "up" });
+    rig.on({ kind: "let-go", mode: "release" }).wait(10 * SECOND);
+    expect(rig.since()).toContain("release 7");
+    expect(rig.answer("release", { result: "superseded" }).since()).toEqual(["read"]);
+    expect(rig.answer("read", mine(8n)).since()).toEqual(["receipt 8 m1"]);
+    expect(rig.answer("receipt", DONE).since()).toEqual(["release 8"]);
+  });
+});
+
+test("K14: a claim that wins after the word lost goes by release, also after an earlier hand-back", () => {
+  const rig = new Rig().holds().on({ kind: "let-go", mode: "hand_back" });
+  rig.answer("release", NO_ANSWER).on({ kind: "want" }).answer("claim", NO_ANSWER);
+  rig.on({ kind: "beat" }).answer("read", {
+    result: "lease",
+    holder: holder("s2"),
+    holder_epoch: 8n,
+  });
+  rig.wait(MINUTE).answer("claim", refused("s2"));
+  expect(rig.since()).toContain("told lost");
+  rig.on({ kind: "beat" }).answer("read", mine(9n));
+  expect(rig.wait(5 * SECOND).since()).toContain("release 9");
+});
+
+describe("section 2: a role that is let go and wanted again while the connection is down", () => {
+  const wantedAgain = () => {
+    const rig = new Rig().holds().on({ kind: "down" }).on({ kind: "let-go", mode: "release" });
+    expect(rig.on({ kind: "want" }).since()).toEqual(["told held"]);
+    expect(rig.wait(MINUTE).since()).toEqual([]);
+    expect(rig.on({ kind: "up" }).since()).toEqual(["claim soft", "catchup 7 after 0"]);
+    return rig;
+  };
+
+  test("is still ours after the break, and its mail comes by the page of the new connection", () => {
+    const rig = wantedAgain()
+      .answer("claim", HELD)
+      .answer("catchup", page([2]));
+    expect(rig.since()).toEqual(["give m2"]);
+  });
+
+  test("is another session's by then, and the host hears that it is lost", () => {
+    const rig = wantedAgain()
+      .answer("claim", refused("s2"))
+      .answer("catchup", { result: "superseded" });
+    expect(rig.since()).toEqual(["told lost"]);
   });
 });

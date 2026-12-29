@@ -29,6 +29,11 @@ const STARTS: readonly Order[] = [
   [...HANDLED, "other takes", "take blind", "receipt served", "release"],
   [...HELD, "connection", "leases are lost", "claim arrives", "push"],
   ["earlier process holds", ...HELD],
+  [...HELD, "connection breaks"],
+  [...HANDLED, "connection breaks", "release"],
+  [...HELD, "put off", "release", "release told to wait"],
+  [...HANDLED, "connection", "release", "ends", "time"],
+  [...HELD, "rights go", "claim served"],
 ];
 
 export interface OrderSearch {
@@ -48,6 +53,7 @@ function worldAt(library: OrderLibrary, order: Order): OrderWorld {
 export function playOrder(library: OrderLibrary, order: Order): readonly string[] {
   const world = worldAt(library, order);
   world.rest();
+  if (world.isActLeft) throw new Error(`the act inside a word never ran in ${order.join(", ")}`);
   return world.faults;
 }
 
@@ -73,6 +79,9 @@ export function searchOrders(library: OrderLibrary, depth: number): OrderSearch 
         const world = worldAt(library, order);
         if (!world.play(event)) continue;
         orders += 1;
+        for (const fault of world.faults) {
+          if (!found.has(fault)) found.set(fault, [...order, event]);
+        }
         const key = world.key();
         if (seen.has(key)) continue;
         seen.add(key);
