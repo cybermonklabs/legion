@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -583,11 +584,92 @@ func TestAWriterOutsideTheQueueAndWritersInItAllFinish(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+func TestAWriterThatNeedsABusyRowHoldsNothingBetweenItsTries(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-rows", defaultTurnLimits)
+	const row = `select from turn_rows where id = 1 for update`
+	if _, err := database.Pool.Exec(t.Context(), `create table turn_rows as select 1 as id`); err != nil {
+		t.Fatal(err)
+	}
+	other, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Rollback(context.Background()) })
+	if _, err := LockRows(t.Context(), other, row); err != nil {
+		t.Fatalf("lock the row in the other process: %v", err)
+	}
+	var tries, locked atomic.Int64
+	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
+		if err := LockOwner(ctx, tx, issues[0]); err != nil {
+			return err
+		}
+		tries.Add(1)
+		tag, err := LockRows(ctx, tx, row)
+		locked.Store(tag.RowsAffected())
+		return err
+	})
+	testwait.Eventually(t, "the writer to try twice", func() bool { return tries.Load() >= 2 })
+	if err := LockOwner(testwait.Context(t), other, issues[0]); err != nil {
+		t.Fatalf("the row's holder takes the issue that the writer waits with: %v", err)
+	}
+	if err := other.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireTurnCommit(t, process.granted(writer, "the writer"))
+	if locked.Load() != 1 {
+		t.Errorf("the writer locked %d rows, want 1", locked.Load())
+	}
+	process.requireNobodyLeft()
+}
+
+func TestAWriterInLineTakesEachOtherLockWhereItsOpeningAsksForIt(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(2)
+	process := newTurnProcess(t, database, "turn-order", defaultTurnLimits)
+	project := ProjectOwner("TRN")
+	links := AdvisoryLock{Key: "hashtextextended('turn-test-z:' || $1 || ':' || $2, 0)", Arg: "one", Second: "two"}
+	settings := AdvisoryLock{Key: "hashtext('turn-test-a'), 0"}
+	rank := AdvisoryLock{Key: "hashtext('turn-test-0:' || $1)", Arg: "TRN"}
+	release := holdOutside(t, database, project)
+	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
+		return errors.Join(
+			LockAdvisory(ctx, tx, links),
+			LockAdvisoryShared(ctx, tx, settings),
+			LockOwner(ctx, tx, issues[1]),
+			LockAdvisory(ctx, tx, rank),
+			LockOwner(ctx, tx, issues[0]),
+			LockOwner(ctx, tx, project),
+		)
+	})
+	process.awaitCounts("the writer in line", turnCounts{inLine: 1})
+	release()
+	tx := process.granted(writer, "the writer")
+	var stood []string
+	for _, want := range process.pool.turns.knownInOrder(turnOf(tx).writer.turn) {
+		stood = append(stood, fmt.Sprint(want.lock.name(), " ", want.mode == turnShared))
+	}
+	want := []string{
+		turnLock{advisory: links}.name() + " false", turnLock{advisory: settings}.name() + " true",
+		issues[0].LockKey() + " false", issues[1].LockKey() + " false",
+		turnLock{advisory: rank}.name() + " false", project.LockKey() + " false",
+	}
+	if !slices.Equal(stood, want) {
+		t.Errorf("the writer stood in line for\n%s\nwant\n%s", strings.Join(stood, "\n"), strings.Join(want, "\n"))
+	}
+	requireTurnCommit(t, tx)
+	process.requireNobodyLeft()
+}
+
 func TestSharedWritersOfAnOwnerWorkBesideEachOther(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
 	process := newTurnProcess(t, database, "turn-shared", defaultTurnLimits)
-	share := func(ctx context.Context, tx pgx.Tx) error { return LockOwnersShared(ctx, tx, issues[0]) }
+	settings := AdvisoryLock{Key: "hashtext('turn-test-settings'), 0"}
+	share := func(ctx context.Context, tx pgx.Tx) error {
+		return errors.Join(LockAdvisoryShared(ctx, tx, settings), LockOwnersShared(ctx, tx, issues[0]))
+	}
 	release := holdOutside(t, database, issues[0])
 	first := process.start(turnRequestContext(t), "the first shared writer", share)
 	process.awaitCounts("the first shared writer in line", turnCounts{inLine: 1})
