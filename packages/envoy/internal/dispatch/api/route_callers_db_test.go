@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -145,6 +146,37 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 		}
 	}
 	return "", callerReply{}, false
+}
+
+const passObserved = "pass (e): a request that resolves a credential or runs an access gate is observed once, under the credential it presents, and no other is observed"
+
+func init() {
+	callerRuleChecks.observed = callerObserved
+	callerRuleChecks.passes = append(callerRuleChecks.passes, passObserved)
+}
+
+func callerObserved(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, send func() callerReply) callerReply {
+	t.Helper()
+	before := authCounts(t, w.registry)
+	reply := send()
+	want := w.observedAs(mount, kind)
+	if moved := authMoved(before, authCounts(t, w.registry)); !maps.Equal(moved, want) {
+		run.fail(passObserved, "%s sent as %s was observed %v, want %v", mount.name(), kind.id, moved, want)
+	} else {
+		run.count(passObserved, fmt.Sprintf("observed %v", want))
+	}
+	return reply
+}
+
+func (w *callerWorld) observedAs(mount callerMount, kind capturedCaller) map[authCredential]int64 {
+	credential := kind.credential
+	if !mount.socket && mount.route.Caller.Kind == callerNone && !slices.Contains([]authCredential{authPersonalToken, authBrokerToken, authServiceToken}, credential) {
+		return map[authCredential]int64{}
+	}
+	if _, behindProxy := w.deps.Identity.(identity.IAPIdentity); credential == authIAP && !behindProxy {
+		credential = authNone
+	}
+	return map[authCredential]int64{credential: 1}
 }
 
 var readsOfANamedNode = []string{"GET /api/v1/references", "GET /api/v2/references", "GET /api/v1/lenses", "GET /api/v2/lenses"}

@@ -32,13 +32,14 @@ The three share one module, which pins their dependency versions, and one image;
   After a repository's first run, it reads pull request facts from the event store alone.
 
 - The audit reader (`cmd/audit-reader`, `internal/auditreader`) runs apart from the servers and stores nothing: it subscribes to the hub's JetStream audit events under a callout kind of its own and writes a line for each answer to a stream's create, update, delete or restore, with who asked and whether that client is one of the makers its deployment lists.
+  It also writes one for each other request that the hub answers with "stream not found", with the store and who asked for it, since a server that asks once for a store that nobody made says nothing more; a `STREAM.MSG.GET` and an answer with no subject give none.
   The hub keeps no audit event, so an event published while the reader is away is lost.
   From its first whole minute of reading on, a span in which a running reader did not read shows in a gap line, a heartbeat that counts nothing, or an omitted coverage heartbeat whose failed connection fence is logged, within the two limits its README names:
   seconds at a gap's start, after a new subscription or at a handover for a running reader, and at most the 10 seconds at the end of a killed or stopped reader's last counted minute.
   Before that minute, in the minute in which a reader dies and while no process runs, a span shows only as missing heartbeats.
   Three losses inside the hub show in no line and lie outside both limits: the events that a broken route between two servers hides, one that a route or a server's publication queue still holds when the reader's subscription ends, unless another of its subscriptions receives it, and one that is lost with that route or server.
-  Its lines are an interface under a schema name, which a deployment's alert policies and checks match: `cmd/audit-reader/README.md` is their one description, and a change of a key changes the name.
-  `internal/jsaudit` says which audit events answer a write of a stream, for any reader of those events.
+  Its lines are an interface under a schema name, which a deployment's alert policies and checks match: `cmd/audit-reader/README.md` is their one description, a change of a kind's keys changes the name, and a new kind keeps it, so whoever reads the lines selects by kind.
+  `internal/jsaudit` says which audit events answer a write of a stream and which name a stream that the hub lacks, for any reader of those events.
   Its harness links nats-server and stays out of the image.
 
 - A coverage heartbeat accounts the messages that preceded a PONG of the current connection, asked for after the minute, and those of a connection that a handover retired; an independent close before retirement writes its genuine gap instead, before the heartbeat where that gap starts before the minute ends.
@@ -177,11 +178,26 @@ The three share one module, which pins their dependency versions, and one image;
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
   Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry.
+  A write's late body and an open socket or event stream resolve the credential again only to stop once it has ended, and take no caller from that answer.
   A v1 agent upload establishes its body's actor before a key can release a kept or recovered success; unrelated form errors do not replace independently established admission.
   An ordinary parser failure keeps the keyed layer's claim, failure storage and replay rules, but never grants actor admission or executes an upload.
   Ordinary and discarded inspection share complete request Content-Type, ordinary multipart byte and count eligibility, typed JSON and storable-text validity before establishing an actor, so a key's state cannot change that validity boundary.
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
   Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle (`internal/dispatch/api/artifact_upload_multipart.md`).
+
+- Each read that decides what a request's caller sees or what its credential covers runs on that request's timer (`internal/dispatch/api/auth_series.go`), but for the reads that the description of `envoy_dispatch_auth_duration_seconds` in `cmd/dispatch/doc.go` leaves out.
+  No other work runs on it.
+  Dispatch's limit on that time is judged from the series the timer feeds, `envoy_dispatch_auth_duration_seconds`, so a gate that is not timed, a wait that is, or a request nothing observes makes the judgement false.
+  A timer stops before an answer is written, since the answer can wait for the client, and each request is observed once, under the credential the server acted on.
+  The packages that `api` imports cannot import it, so the request's context carries the timer to them: `access.Resolve` runs on it, and `access.Span` opens it for a gate in one of them.
+
+- A credential that has ended stops what it opened within ten seconds: a socket, an event stream, and a write whose body is still arriving.
+  A request's caller is resolved before its body is read, and no limit is set on how long a client takes to send one, so an answer given once would let a revoked credential write for as long as its holder kept a body open.
+  Every write of the route table asks again in the body its handler reads (`internal/dispatch/api/body_drain.go`), but for a command bar change that its person approved, which carries no credential and whose transaction checks that person's grant.
+  A body asks at the bytes that come a second or more after its last question, and a socket's checks run each second beside its frames.
+  An event stream sends its header before the first read that a frame comes from, and after that asks, writes and flushes each frame with nothing between, since the credential can end during any wait (`sendFrame`; a draft's stream reads and asks before each of its frames).
+  A new event stream, and a route outside the table that reads a body, has to ask for itself (`callerStillResolves`, `routes/rum.go`).
+  What was admitted whole and in time runs on: a download, a listing from one snapshot, a run already started.
 
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.
@@ -590,6 +606,23 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
+- An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that nobody takes the session's roles and its list of topics stays.
+  `marks` holds the rules on what a reader concludes from the store of marks, `envoy_session_marks`.
+  `marks/markstore` reads and writes that store for a program that may read it at its leader, which an owner may not: such a read reaches the keys of every owner.
+  Neither is internal, since an owner is another program and uses the rules.
+  `mark.<owner>.<session>` says that the agent is suspended, or that its suspend has ended, and `complete.<owner>` names the store in which all marks of that owner are right.
+  The owner writes both.
+  Fan-out ends a mark when its session has ended or has moved.
+  An operator ends one, or writes `complete`, for an owner that does not do it itself (`envoy-infra fanout marks`).
+  Each writer of an answer to a mark keeps it in its own store: fan-out in `envoy_fanout`, and the role service beside its suspended roles.
+
+- The store of marks has no backup: after a loss it starts empty under a new `envoy_stream_id`, and the owners write their marks again from their own records.
+  Until `complete.<owner>` names the present store, a missing mark is unknown, and an unknown mark counts as standing: a session that keeps a role too long can be freed, and a role that another session took from a sleeping agent cannot be given back.
+  A mark that a release cannot decode, or that the server cannot return, is unknown too.
+  `ENVOY_MARK_OWNERS` names the owners for which this holds, so the sessions of every other owner wait for nothing.
+
+- `tests/models/suspended-marks` is the model of the marks' protocol: it holds the order of each read and write that `marks/markstore` leaves to its callers.
+
 - `internal/rolemailruns` plays the shared fault runs for role mail (`packages/contracts/fixtures/envoy-native/role-mail-runs.json`) on any client that implements its `Client`, against a model of the role service and of the host, on a virtual clock.
   Its own tests play a third of them on a sample client.
   They also give the sample one defect at a time, and the judge has to find each by the check that is for it, so a judge that sees nothing fails too.
@@ -670,9 +703,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
   No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
 
-- The mark stores `envoy_session_marks` and `envoy_session_ends` sit in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of their API, acknowledgement, flow-control or key routes.
-  At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
-  No layout step creates either store.
+- The mark store `envoy_session_marks` sits in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of its API, acknowledgement, flow-control or key routes.
+  At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
+  No layout step creates it, and `topology.Declared` does not hold its row, `topology.SessionMarks`, since the caller gives that row the store's identity and the owners.
 
 - The search word counts (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, one count for every reader of the project, and rest on three facts.
   A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document; a rule that hides a row of a project from some of its readers makes the counts wrong for those readers.

@@ -684,7 +684,7 @@ type definitionStreamRecorder struct {
 
 func (w *definitionStreamRecorder) Flush() {
 	w.ResponseRecorder.Flush()
-	if w.onFirstFrame != nil {
+	if w.onFirstFrame != nil && w.Body.Len() > 0 {
 		after := w.onFirstFrame
 		w.onFirstFrame = nil
 		after()

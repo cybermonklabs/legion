@@ -36,7 +36,7 @@ func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := newCookieCommandWitness(t, storetest.Open(t), true)
+			w := newCookieCommandWitness(t, testServerOptions{store: storetest.Open(t), testHooks: true})
 			issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
 			path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
 			plan := w.readPlan(t, path)

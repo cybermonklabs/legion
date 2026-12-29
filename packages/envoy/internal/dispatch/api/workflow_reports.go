@@ -513,7 +513,10 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, replayID 
 		return
 	}
 	var project string
-	if err := pool.QueryRow(ctx, `select project_key from issues where key = $1`, target.issue).Scan(&project); err != nil {
+	stop := authTimeOf(ctx).span()
+	err = pool.QueryRow(ctx, `select project_key from issues where key = $1`, target.issue).Scan(&project)
+	stop()
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = errorf(apicode.IssueNotFound, "issue not found")
 		}

@@ -388,7 +388,7 @@ func TestADocumentSocketOpenedByItsCookieClosesOnceTheCookieEnds(t *testing.T) {
 // (decideDocumentSocketCaller), since its proof is spent: on a request whose upgrade decided no
 // caller, a token the broker still holds live is refused. The control asks the broker alone
 // (callerStillResolves), which keeps the token.
-func TestADocumentSocketHeartbeatRefusesABrokerTokenNoAdmissionRecorded(t *testing.T) {
+func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
@@ -587,11 +587,11 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 			rig.logins.looked.Store(0)
 
 			next := opened.Add(time.Duration(socket.liveChecks+1) * heartbeat)
-			socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(heartbeat), next, heartbeat, func() bool { isOpen, _ := open(); return isOpen }, socket.name)
+			socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(heartbeat), next, heartbeat, open, socket.name)
 			serves(t)
 
 			rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-			socketChecksResolve(t, rig.served, fake, rig.verifierClock, next, lapsed, heartbeat, func() bool { isOpen, _ := open(); return isOpen }, socket.name)
+			socketChecksResolve(t, rig.served, fake, rig.verifierClock, next, lapsed, heartbeat, open, socket.name)
 			socketClosesAtNext(t, rig.verifierClock, lapsed, socket.name, open)
 			refused(t)
 			if introspections := rig.broker.Count() - asked; introspections != 1 {
@@ -621,7 +621,7 @@ func TestADocumentSocketsHeartbeatPresentsNoSpentProof(t *testing.T) {
 	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
 
 	open := documentSocketOpen(peer)
-	socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(heartbeat), opened.Add(5*heartbeat), heartbeat, func() bool { isOpen, _ := open(); return isOpen }, "the document socket")
+	socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(heartbeat), opened.Add(5*heartbeat), heartbeat, open, "the document socket")
 	peer.barrier(t)
 }
 

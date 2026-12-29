@@ -36,7 +36,9 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			handler(w, r)
 			return
 		}
+		stop := authTimeOf(r.Context()).span()
 		hide, err := hides(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r, viewer)
+		stop()
 		switch {
 		case err != nil:
 			s.writeHandlerError(w, r, err)
@@ -75,6 +77,7 @@ func issueMissingOrUnseen(ctx context.Context, q queryer, r *http.Request, viewe
 }
 
 func readAskSeen(ctx context.Context, q queryer, id string, viewer model.Viewer) (bool, bool, error) {
+	defer authTimeOf(ctx).span()()
 	return scanSeen(q.QueryRow(ctx, seenAskStatement, id, access.VisibilityArgument(viewer)), "the ask "+id)
 }
 
@@ -191,6 +194,7 @@ func (s *server) unseenAsks(ctx context.Context, asks []string) ([]string, error
 	if err != nil || access.SeesEveryRow(viewer) {
 		return nil, err
 	}
+	defer authTimeOf(ctx).span()()
 	rows, err := s.deps.Store.Pool.Query(asof.WithoutCut(ctx), unseenAsksStatement, asks, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which asks a request names its caller does not see: %w", err)

@@ -5,9 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -340,12 +340,17 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	after := goingResumeFrom(r)
+	r = observeAndClearAuthTime(r)
+	var answer *goingAnswerTree
+	read := after
+	if wantsDisplayTrees(r) {
+		answer, read = &goingAnswerTree{}, 0
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	stream := http.NewResponseController(w)
-	if err := stream.Flush(); err != nil {
+	if err := http.NewResponseController(w).Flush(); err != nil {
 		return
 	}
 
@@ -361,10 +366,18 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
-		frames, state, err := s.readGoingStream(ctx, id, after)
+		frames, state, err := s.readGoingStream(ctx, id, read)
 		if err != nil || ctx.Err() != nil {
 			return
 		}
+		if len(frames) != 0 {
+			read = frames[len(frames)-1].Sequence
+		}
+		if err := answer.streamed(frames); err != nil {
+			slog.Warn("dispatch going: read an answer for its tree", "request", id, "error", err)
+			return
+		}
+		frames = slices.DeleteFunc(frames, func(frame goingEvent) bool { return frame.Sequence <= after })
 		if !state.Withdrawn && len(frames) != 0 {
 			visible, err := s.canReplayShortCard(ctx, id, actor)
 			if err != nil {
@@ -372,28 +385,25 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			}
 			state.Withdrawn = !visible
 		}
+		if s.callerStillResolves(r) != nil {
+			return
+		}
 		if state.Withdrawn {
 			ending, err := s.goingWithdrawal(ctx, id, state)
 			if err != nil {
 				slog.Warn("dispatch going: end a withdrawn run", "request", id, "error", err)
 				return
 			}
-			if after < ending.Sequence && writeGoingFrame(w, ending) == nil {
-				_ = stream.Flush()
+			if after < ending.Sequence {
+				s.sendGoingFrame(w, r, ending)
 			}
 			return
 		}
 		for _, frame := range frames {
-			if err := writeGoingFrame(w, frame); err != nil {
+			if !s.sendGoingFrame(w, r, frame) || frame.Event.Terminal() {
 				return
 			}
 			after = frame.Sequence
-			if err := stream.Flush(); err != nil {
-				return
-			}
-			if frame.Event.Terminal() {
-				return
-			}
 		}
 		switch {
 		case state.Terminal > 0:
@@ -421,13 +431,11 @@ func goingResumeFrom(r *http.Request) int {
 	return resume
 }
 
-func writeGoingFrame(w http.ResponseWriter, frame goingEvent) error {
+const goingFrameLines = "id: %d\nevent: %s\ndata: %s\n\n"
+
+func (s *server) sendGoingFrame(w http.ResponseWriter, r *http.Request, frame goingEvent) bool {
 	data, err := json.Marshal(frame.Event.Data)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Event.Name, data)
-	return err
+	return err == nil && s.sendFrame(w, r, goingFrameLines, frame.Sequence, frame.Event.Name, data)
 }
 
 func writeGoingRequestNotFound(w http.ResponseWriter, r *http.Request) {

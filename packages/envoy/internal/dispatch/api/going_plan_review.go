@@ -52,16 +52,11 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 		return "", nil, false
 	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
-	if _, err := goingrun.Read(ctx, pool, id, model.CanonicalLogin(person.ID)); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeGoingRunNotFound(w, r)
-		} else {
-			s.writeHandlerError(w, r, err)
-		}
+	if !s.requireOwnGoingRun(w, r, id, model.CanonicalLogin(person.ID)) {
 		return "", nil, false
 	}
 	if signIn.kind == goingGrantSignIn {
-		if err := s.goingSignInStands(ctx, pool, signIn, true, currentGoingMembership); err != nil {
+		if err := s.ownGoingSignInStands(ctx, pool, signIn); err != nil {
 			var ended goingGrantEnded
 			if errors.As(err, &ended) {
 				writeError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
@@ -268,9 +263,14 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	return &next, nil
 }
 
+func (s *server) ownGoingSignInStands(ctx context.Context, q queryer, signIn goingGrant) error {
+	defer authTimeOf(ctx).span()()
+	return s.goingSignInStands(ctx, q, signIn, true, currentGoingMembership)
+}
+
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
 	if grant.kind == goingGrantSignIn {
-		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership); err != nil {
+		if err := s.ownGoingSignInStands(ctx, q, grant); err != nil {
 			return errorf(apicode.GoingPlanChanged, "your sign-in ended")
 		}
 	}

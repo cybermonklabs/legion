@@ -33,32 +33,41 @@ type commandWitness struct {
 
 func newCommandWitness(t *testing.T) commandWitness {
 	t.Helper()
-	return newCookieCommandWitness(t, storetest.Open(t), false)
+	return newCookieCommandWitness(t, testServerOptions{store: storetest.Open(t)})
 }
 
-func newCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) commandWitness {
+func newCookieCommandWitness(t *testing.T, options testServerOptions) commandWitness {
 	t.Helper()
+	db := options.store
 	people := peoplestore.NewPgPeopleStore(db.Pool, testSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
-	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: db, testHooks: testHooks, identity: identity.CookieIdentity{
-		SigningKey: testSigningKey, Sessions: sessions,
+	options.identity = identity.CookieIdentity{
+		SigningKey: testSigningKey, Sessions: sessions, Principals: people,
 		Membership: &identity.Membership{People: people},
-	}})
+	}
+	mux, _, _, served := newRegisteredTestServer(t, options)
 	signIn := func(login string) (*http.Cookie, http.Handler) {
 		t.Helper()
-		if err := people.SignIn(t.Context(), login, "fixture-refresh-token", login); err != nil {
+		run, err := people.SignInPrincipal(t.Context(), login, "fixture-refresh-token", login, auth.Principal{Issuer: "https://issuer.example", Subject: login})
+		if err != nil {
 			t.Fatal(err)
 		}
 		generation, err := sessions.EnsureSession(t.Context(), login)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, testSigningKey, false))
+		session, principal := auth.IssuePrincipalSession(login, generation, run, testSigningKey, false)
+		cookie, err := http.ParseSetCookie(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding, err := http.ParseSetCookie(principal)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return cookie, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.AddCookie(cookie)
+			r.AddCookie(binding)
 			mux.ServeHTTP(w, r.WithContext(t.Context()))
 		})
 	}

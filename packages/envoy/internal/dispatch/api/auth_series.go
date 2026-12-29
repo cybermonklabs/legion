@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -34,7 +35,7 @@ func registerAuthSeconds(registry *metrics.Registry) *metrics.Histogram {
 		return nil
 	}
 	return registry.NewHistogram(authSecondsMetric,
-		"Time each request, and each socket upgrade, spent resolving its credential and in the limited-token and scope gates, summed over every place it did so and never counting its handler's work between them, by the credential it presented: cookie, iap, header, personal_token, broker_token, shared_token, service_token or none.",
+		"Time each request, and each socket upgrade, spent resolving its credential and deciding what its caller sees and what its credential covers. Work done side by side counts once, for the time it took together. Left out: the handler's other work, rules on who may make one change to a record, waits on GitHub with the statements of the recheck they are part of, reads and writes inside an agent's run, an open socket's later checks, a stream's polls, the function that decides a transaction's role, and access conditions inside a statement that reads content, the database's row policies among them, with the grants it resolves itself, as in GET /api/v1/inbox, GET /api/v1/asks/open and POST /api/v2/me/push-subscriptions. By the credential it presented: cookie, iap, header, personal_token, broker_token, shared_token, service_token or none.",
 		authSecondsBuckets)
 }
 
@@ -46,6 +47,7 @@ type authTime struct {
 	spent      time.Duration
 	credential authCredential
 	observed   bool
+	idle       chan struct{}
 }
 
 type authTimeKey struct{}
@@ -55,16 +57,33 @@ func authTimeOf(ctx context.Context) *authTime {
 	return timed
 }
 
+func withoutAuthTime(ctx context.Context) context.Context {
+	return context.WithValue(ctx, authTimeKey{}, (*authTime)(nil))
+}
+
+func observeAndClearAuthTime(r *http.Request) *http.Request {
+	authTimeOf(r.Context()).observe()
+	return r.WithContext(withoutAuthTime(r.Context()))
+}
+
+func (t *authTime) span() (stop func()) {
+	t.start()
+	return t.stop
+}
+
 func (t *authTime) start() {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.observed {
+		return
+	}
 	if t.open == 0 {
 		t.opened = time.Now()
 	}
 	t.open++
-	t.mu.Unlock()
 }
 
 func (t *authTime) stop() {
@@ -72,10 +91,32 @@ func (t *authTime) stop() {
 		return
 	}
 	t.mu.Lock()
-	if t.open--; t.open == 0 {
-		t.spent += time.Since(t.opened)
+	defer t.mu.Unlock()
+	if t.observed {
+		return
 	}
-	t.mu.Unlock()
+	if t.open--; t.open > 0 {
+		return
+	}
+	t.spent += time.Since(t.opened)
+	if t.idle != nil {
+		close(t.idle)
+		t.idle = nil
+	}
+}
+
+func (t *authTime) join() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for !t.observed && t.open > 0 {
+		if t.idle == nil {
+			t.idle = make(chan struct{})
+		}
+		idle := t.idle
+		t.mu.Unlock()
+		<-idle
+		t.mu.Lock()
+	}
 }
 
 func (t *authTime) name(presented credentialKind, signIn identity.Identity, r *http.Request) {
@@ -98,6 +139,10 @@ func (t *authTime) observe() {
 		t.mu.Unlock()
 		return
 	}
+	if t.open > 0 {
+		t.spent += time.Since(t.opened)
+		t.open = 0
+	}
 	t.observed = true
 	spent, credential := t.spent, t.credential
 	t.mu.Unlock()
@@ -109,9 +154,19 @@ func (s *server) timeAuth(next http.HandlerFunc) http.HandlerFunc {
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, carried := r.Context().Value(authTimeKey{}).(*authTime); carried {
+			next(w, r)
+			return
+		}
 		timed := &authTime{seconds: s.authSeconds}
 		defer timed.observe()
-		next(w, r.WithContext(context.WithValue(r.Context(), authTimeKey{}, timed)))
+		ctx := access.WithSpan(context.WithValue(r.Context(), authTimeKey{}, timed),
+			func(ctx context.Context) func() { return authTimeOf(ctx).span() })
+		ctx, end := context.WithCancel(ctx)
+		defer end()
+		next(w, r.WithContext(ctx))
+		end()
+		timed.join()
 	}
 }
 
@@ -150,6 +205,20 @@ func presentedAs(presented bool, credential authCredential) authCredential {
 		return authNone
 	}
 	return credential
+}
+
+// NameCredential names the credential r presents to a server of deps on r's timer, with the time it
+// took to read its kind, so that a refusal of its kind, before anything resolves it, is observed.
+func NameCredential(deps *Deps, r *http.Request) {
+	presented, _ := presentedCredential(deps, r)
+	authTimeOf(r.Context()).name(presented, deps.Identity, r)
+}
+
+// TimePrincipal reads whether the browser sign-in of r still stands for email, and the account it
+// names, on r's timer.
+func TimePrincipal(principals identity.PrincipalIdentity, r *http.Request, email string) (auth.Principal, bool, error) {
+	defer authTimeOf(r.Context()).span()()
+	return principals.Principal(r, email)
 }
 
 func TimeSignIn(signIn identity.Identity, r *http.Request) (string, error) {

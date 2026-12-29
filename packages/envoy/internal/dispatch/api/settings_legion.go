@@ -72,7 +72,11 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionBound := !human && credentialProvesSession(caller)
-	legacyBody := legacyDaemonDeleteBody(r, caller, human)
+	legacyBody, err := legacyDaemonDeleteBody(r, caller, human)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var input actorInput
 	if !human && !sessionBound && !s.decodeOptionalJSON(w, r, &input) {
 		return
@@ -104,30 +108,29 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func legacyDaemonDeleteBody(r *http.Request, caller model.Actor, human bool) bool {
+func legacyDaemonDeleteBody(r *http.Request, caller model.Actor, human bool) (bool, error) {
 	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
-		return false
+		return false, nil
 	}
+	if human && r.ContentLength > 0 {
+		return true, nil
+	}
+	if !human && !credentialProvesSession(caller) {
+		return false, nil
+	}
+	reads := maxJSONRequestBytes + 1
 	if human {
-		if r.ContentLength > 0 {
-			return true
-		}
-		var first [1]byte
-		n, err := io.ReadFull(r.Body, first[:])
-		return n > 0 || (err != nil && !errors.Is(err, io.EOF))
+		reads = 1
 	}
-	if !credentialProvesSession(caller) {
-		return false
+	body, err := io.ReadAll(io.LimitReader(r.Body, reads))
+	if err != nil {
+		return false, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes+1))
-	if err != nil || len(body) > int(maxJSONRequestBytes) {
-		return true
-	}
-	if len(body) == 0 {
-		return false
+	if human || len(body) == 0 || len(body) > int(maxJSONRequestBytes) {
+		return len(body) > 0, nil
 	}
 	var supplied actorInput
-	return json.Unmarshal(body, &supplied) != nil || supplied.Actor == nil || !supplied.Actor.SameAs(caller)
+	return json.Unmarshal(body, &supplied) != nil || supplied.Actor == nil || !supplied.Actor.SameAs(caller), nil
 }
 
 func (s *server) legionProject(w http.ResponseWriter, r *http.Request) (string, bool) {

@@ -111,35 +111,28 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		if s.refusedBySocketCheck(w, r) {
 			return
 		}
-		reader.handOff.at = s.clock().Now()
-		close(reader.handOff.done)
-		socket.ServeHTTP(w, r.WithContext(ctx))
+		r = observeAndClearAuthTime(r.WithContext(ctx))
+		reader.handOff <- s.clock().Now()
+		socket.ServeHTTP(w, r)
 	}
-}
-
-func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
-	ended := socketCheckEndOf(r)
-	if ended == nil {
-		return false
-	}
-	s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
-	return true
 }
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
-	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
-	if err == nil && project == "" {
-		return true
+	reads, err := s.callerReadsRoom(r.Context(), reader, room)
+	if err != nil {
+		s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 	}
-	if err == nil {
-		var reads bool
-		if reads, err = s.callerReads(r.Context(), reader, project); err == nil {
-			return reads
-		}
+	return reads
+}
+
+func (s *server) callerReadsRoom(ctx context.Context, caller model.Actor, room string) (bool, error) {
+	defer authTimeOf(ctx).span()()
+	project, _, err := artifactProject(ctx, s.deps.Store.Pool, room)
+	if err != nil || project == "" {
+		return err == nil, err
 	}
-	s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
-	return false
+	return s.callerReads(ctx, caller, project)
 }
 
 func canonicalUUID(value string) bool {
@@ -180,6 +173,7 @@ func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[s
 	if len(documents) == 0 {
 		return nil, nil
 	}
+	defer authTimeOf(ctx).span()()
 	ctx = asof.WithoutCut(ctx)
 	rows, err := s.deps.Store.Pool.Query(ctx, documentProjectsByID, documents)
 	if err != nil {

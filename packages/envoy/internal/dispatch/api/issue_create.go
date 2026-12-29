@@ -622,6 +622,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 // (lockIssueDependencyWrite), and this read is the final check. A parent of a private project
 // that the credential does not name answers parentNotFound too, as a parent that does not exist.
 func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (string, *string, error) {
+	defer authTimeOf(ctx).span()()
 	var project string
 	var assignee *string
 	var private bool
