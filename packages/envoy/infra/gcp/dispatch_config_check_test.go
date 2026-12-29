@@ -86,8 +86,8 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 				a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 			}), []string{"DISPATCH_LEGION_STATE_TOKEN_DIR", "DISPATCH_LEGION_STATE_TOKEN_URLS"}},
 			{"connection budget", func() *gcp.DispatchArgs {
-				budget := exampleConnectionBudget(6*perPod, 0)
-				budget.MaxConnections = 3 + 6*perPod + 3
+				budget := exampleConnectionBudget(7*perPod, 0)
+				budget.MaxConnections = 3 + 7*perPod + 3
 				return connectionBudgetArgs(2, false, budget)
 			}, []string{"DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"}},
 			{"role entries with every pool size", dispatchRoleArgsWithEveryPoolSize, append([]string{"DISPATCH_ROLES"}, dispatchPoolSettingNames()...)},
