@@ -115,6 +115,7 @@ type searchBeginStatement struct {
 	conn          *pgx.Conn
 	sql           string
 	txStatus      byte
+	stringMode    string
 	batched       bool
 	route, method bool
 	answered      bool
@@ -140,9 +141,13 @@ type searchBeginTrace struct {
 	seen []*searchBeginStatement
 }
 
-func (s *searchBeginTrace) record(ctx context.Context, conn *pgx.Conn, sql string, batched bool) *searchBeginStatement {
-	statement := &searchBeginStatement{conn: conn, sql: sql, txStatus: conn.PgConn().TxStatus(), batched: batched,
-		route: ctx.Value(routeSearchRead{}) != nil, method: ctx.Value(methodSearchRead{}) != nil}
+func (s *searchBeginTrace) record(ctx context.Context, conn *pgx.Conn, sql string, batched bool, stringMode string) *searchBeginStatement {
+	backend := conn.PgConn()
+	statement := &searchBeginStatement{
+		conn: conn, sql: sql, txStatus: backend.TxStatus(), batched: batched,
+		stringMode: stringMode,
+		route:      ctx.Value(routeSearchRead{}) != nil, method: ctx.Value(methodSearchRead{}) != nil,
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seen = append(s.seen, statement)
@@ -156,7 +161,8 @@ func (s *searchBeginTrace) answer(statement *searchBeginStatement, sql string, e
 }
 
 func (s *searchBeginTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, searchBeginStatementKey{}, s.record(ctx, conn, data.SQL, false))
+	mode := conn.PgConn().ParameterStatus("standard_conforming_strings")
+	return context.WithValue(ctx, searchBeginStatementKey{}, s.record(ctx, conn, data.SQL, false, mode))
 }
 
 func (s *searchBeginTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -167,8 +173,15 @@ func (s *searchBeginTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 
 func (s *searchBeginTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	batch := &searchBeginBatch{}
+	mode := ""
+	if data.Batch.Len() == 1 && !slices.ContainsFunc(data.Batch.QueuedQueries[0].Arguments, func(argument any) bool {
+		_, rewritesSQL := argument.(pgx.QueryRewriter)
+		return rewritesSQL
+	}) {
+		mode = conn.PgConn().ParameterStatus("standard_conforming_strings")
+	}
 	for _, queued := range data.Batch.QueuedQueries {
-		batch.queued = append(batch.queued, s.record(ctx, conn, queued.SQL, true))
+		batch.queued = append(batch.queued, s.record(ctx, conn, queued.SQL, true, mode))
 	}
 	return context.WithValue(ctx, searchBeginBatchKey{}, batch)
 }
@@ -240,11 +253,14 @@ func openingOf(t *testing.T, seen []searchBeginStatement, at int, name string) s
 		t.Fatalf("UNKNOWN: the transaction the route ran %s in was opened by %q, which the route did not send on its own context outside a batch",
 			name, seen[opener].sql)
 	}
+	requireSearchStringMode(t, name, seen[opener])
+	requireSearchStringMode(t, name, statement)
 	opening := searchOpening{begin: seen[opener].sql}
 	for _, between := range seen[opener+1 : at] {
 		if between.conn != statement.conn {
 			continue
 		}
+		requireSearchStringMode(t, name, between)
 		if endsOrSetsATransaction(between.sql) {
 			t.Fatalf("the route sent %q after its BEGIN %q and before %s, so that BEGIN is not shown to be the one %s ran under",
 				between.sql, seen[opener].sql, name, name)
@@ -254,9 +270,25 @@ func openingOf(t *testing.T, seen []searchBeginStatement, at int, name string) s
 	return opening
 }
 
+func requireSearchStringMode(t *testing.T, name string, statement searchBeginStatement) {
+	t.Helper()
+	if statement.batched && statement.stringMode == "" {
+		t.Fatalf("UNKNOWN: a batch before %s had unobserved per-statement string modes", name)
+	}
+	switch statement.stringMode {
+	case "on":
+	case "off":
+		t.Fatalf("the transaction of %s sent %q with standard_conforming_strings=off on its PostgreSQL connection",
+			name, statement.sql)
+	default:
+		t.Fatalf("UNKNOWN: the PostgreSQL connection of %s reported standard_conforming_strings=%q when sending %q",
+			name, statement.stringMode, statement.sql)
+	}
+}
+
 var transactionBoundaries = []string{"begin", "start", "commit", "end", "abort"}
 
-var transactionModeSettings = []string{"transaction_isolation", "transaction_deferrable"}
+var searchSnapshotSettings = []string{"transaction_isolation", "transaction_deferrable", "standard_conforming_strings"}
 
 func endsOrSetsATransaction(sql string) bool {
 	if pgmigrate.LeavesReadOnly(sql) != "" {
@@ -278,7 +310,7 @@ func endsOrSetsATransaction(sql string) bool {
 		case first && slices.Contains(transactionBoundaries, word),
 			opener == "prepare" && word == "transaction",
 			opener == "set" && token.Kind == pgmigrate.TokenQuoted && !named,
-			opener == "set" && slices.Contains(transactionModeSettings, strings.ToLower(name)):
+			opener == "set" && slices.Contains(searchSnapshotSettings, strings.ToLower(name)):
 			return true
 		case opener == "set" && (word == "session" || word == "local"):
 			continue
@@ -308,8 +340,11 @@ func (s *searchBeginTrace) methodOpening(t *testing.T, method string, begin func
 	var begins []searchBeginStatement
 	var after []string
 	for _, statement := range s.statements()[from:opened] {
+		if !statement.method || statement.conn != conn {
+			continue
+		}
+		requireSearchStringMode(t, method, statement)
 		switch {
-		case !statement.method || statement.conn != conn:
 		case searchTransactionBegins(statement.sql):
 			begins = append(begins, statement)
 		case len(begins) > 0:
@@ -362,11 +397,10 @@ func searchStatementUnknown(parameters searchParameters, response *httptest.Resp
 }
 
 // The check that no statement between a route's BEGIN and its search statement ends that
-// transaction or changes one of its modes (isolation level, read only or deferrable) finds each
-// statement that does, read as Postgres reads it, and passes the statements the search's own
-// transactions send between the two. default_transaction_isolation and
-// default_transaction_deferrable change only later transactions, so the check passes them.
-// A Unicode-escaped setting name may name a mode the lexer cannot identify.
+// transaction, changes one of its modes (isolation level, read only or deferrable) or changes the
+// string mode finds those statements with standard_conforming_strings on. The search's own
+// transaction settings pass. default_transaction_isolation and default_transaction_deferrable change
+// only later transactions. A Unicode-escaped setting name may name a mode the lexer cannot identify.
 func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -387,6 +421,8 @@ func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) 
 		{"set local default_transaction_deferrable to on", false},
 		{"select 'set transaction_isolation = 1'", false},
 		{`select 1 as U&"transaction\005Fisolation"`, false},
+		{`set local "statement_timeout" = 1000`, false},
+		{`set search_path = U&"x"`, false},
 		{"rollback", true},
 		{"commit; begin isolation level repeatable read read write", true},
 		{"/* retry */ commit and chain", true},
@@ -409,6 +445,8 @@ func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) 
 		{"set transaction_deferrable = on", true},
 		{"set local transaction_deferrable to on", true},
 		{`set session "TRANSACTION_DEFERRABLE" = on`, true},
+		{"set local standard_conforming_strings = off", true},
+		{`select 1; set session "standard_conforming_strings" to on`, true},
 		{"select 1; commit", true},
 		{"select 1; prepare transaction 'p'", true},
 		{"select 1; set local transaction_deferrable to on", true},
