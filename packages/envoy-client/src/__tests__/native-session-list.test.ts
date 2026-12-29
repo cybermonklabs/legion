@@ -428,7 +428,13 @@ test("FO4: a changed list below its own base asks the host for the whole list wi
     .run();
   saveAll(rig);
   expect(rig.last("list").request).toMatchObject({
-    request: { start: true, whole: false, base: { log_id: "l1", list_seq: 12n }, add: [] },
+    request: {
+      start: false,
+      whole: false,
+      base: { log_id: "l1", list_seq: 12n },
+      add: ["T"],
+      remove: ["U"],
+    },
   });
 });
 
