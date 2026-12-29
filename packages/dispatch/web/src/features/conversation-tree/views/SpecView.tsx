@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { firstLine, type TreeRow } from "../assemble";
+import { firstLineIn, type TreeRow } from "../assemble";
 import { furtherSources, specGroups, stands } from "./tree-views";
 import {
   Byline,
@@ -37,7 +37,7 @@ function Source({ row }: { readonly row: TreeRow }): ReactNode {
           className={`mb-1 text-xs ${stands(tree, asked) ? "text-page-quiet" : STRUCK}`}
           data-view-asked={asked.id}
         >
-          {firstLine(asked.text, 200)}
+          {firstLineIn(tree, asked.text, 200)}
         </div>
       )}
       <SaidWords quiet row={row} size="source" />
@@ -51,7 +51,7 @@ function Informed({ id }: { readonly id: string }): ReactNode {
   const { tree } = useView();
   const row = tree.rows.get(id);
   if (row === undefined) return null;
-  const words = row.chosen.length > 0 ? row.chosen.join(", ") : firstLine(row.text, 120);
+  const words = row.chosen.length > 0 ? row.chosen.join(", ") : firstLineIn(tree, row.text, 120);
   return (
     <div className="truncate text-xs text-page-quiet" data-view-informed={id}>
       <OpenLink className={INLINE_LINK} id={id} label={VIEW_WORDS.open(words)}>

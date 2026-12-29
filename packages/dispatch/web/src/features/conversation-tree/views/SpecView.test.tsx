@@ -213,6 +213,28 @@ test("a further source with no choice is one line of its first words, and its wh
   }
 });
 
+test("a further source whose words link to a row of the tree reads that row's words, not its address, on its line and in its link's name", () => {
+  const nodes = viewNodes().map((node) =>
+    node.id === VIEW_IDS.constraint
+      ? { ...node, text: `Same rule as dispatch://requirement/${VIEW_IDS.r2}` }
+      : node
+  );
+  const view = drawView("spec", { nodes });
+  try {
+    const informed = view.part("data-view-informed", VIEW_ROWS.constraint);
+    expect(words(informed)).toContain(
+      "Same rule as The Spec shows beside each requirement the person's words that caused it."
+    );
+    expect(words(informed)).not.toContain("dispatch://");
+    const link = informed.querySelector(`a[data-view-open="${VIEW_ROWS.constraint}"]`);
+    expect(link?.getAttribute("aria-label") ?? "").not.toContain("dispatch://");
+    const bullet = view.part("data-view-requirement", VIEW_ROWS.r3);
+    expect(bullet.innerHTML).not.toContain("dispatch://requirement/");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a waiting requirement is marked as waiting and an accepted one is not", () => {
   const view = drawView("spec");
   try {

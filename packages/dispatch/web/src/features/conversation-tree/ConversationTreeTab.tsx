@@ -29,7 +29,7 @@ import {
   askedBy,
   assembleTree,
   closedOf,
-  firstLine,
+  firstLineIn,
   hereOf,
   isOpenQuestion,
   isProposalKind,
@@ -660,7 +660,7 @@ export default function ConversationTreeTab({
       const row = tree.rows.get(id);
       if (row?.address === undefined) continue;
       if (row.kind !== "requirement" && row.kind !== "check") continue;
-      words.set(row.address, firstLine(row.text, REF_PICKER_TEXT_MAX));
+      words.set(row.address, firstLineIn(tree, row.text, REF_PICKER_TEXT_MAX));
     }
     return words;
   }, [tree]);
@@ -678,7 +678,7 @@ export default function ConversationTreeTab({
             detail: TREE_WORDS.kinds[row.kind],
             id: `ref-picker-node-${row.address}`,
             kind: row.kind,
-            label: firstLine(row.text, REF_PICKER_TEXT_MAX),
+            label: firstLineIn(tree, row.text, REF_PICKER_TEXT_MAX),
             reference: row.address,
           },
         ];
@@ -1090,7 +1090,7 @@ export default function ConversationTreeTab({
       const id = tree.byAddress.get(address);
       const served = id === undefined ? undefined : tree.rows.get(id);
       if (served === undefined || served.id === row.parent) return [];
-      return [{ id: served.id, words: firstLine(served.text, 60) }];
+      return [{ id: served.id, words: firstLineIn(tree, served.text, 60) }];
     });
   const siblingsOf = new Map<string | null, string[]>();
   for (const item of items) {
@@ -1182,7 +1182,7 @@ export default function ConversationTreeTab({
                       >
                         {zoom === null
                           ? ""
-                          : firstLine(tree.rows.get(zoom)?.text ?? "", 40) ||
+                          : firstLineIn(tree, tree.rows.get(zoom)?.text ?? "", 40) ||
                             TREE_WORDS.kinds[tree.rows.get(zoom)?.kind ?? "post"]}
                       </span>
                     </nav>

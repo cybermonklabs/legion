@@ -1,4 +1,4 @@
-import { type AssembledTree, firstLine } from "./assemble";
+import { type AssembledTree, firstLineIn } from "./assemble";
 import type { DrawnItem } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
@@ -34,7 +34,7 @@ export function zoomAbove(tree: AssembledTree, zoom: string): string | null {
 function crumbWords(tree: AssembledTree, id: string): string {
   const row = tree.rows.get(id);
   if (row === undefined) return "";
-  const words = firstLine(row.text, 40);
+  const words = firstLineIn(tree, row.text, 40);
   return words === "" ? TREE_WORDS.kinds[row.kind] : words;
 }
 

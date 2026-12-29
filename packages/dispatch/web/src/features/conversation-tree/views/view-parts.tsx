@@ -5,7 +5,7 @@ import { Timestamp } from "../../../components/list/age";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../../refs/text-references";
-import { type AssembledTree, firstLine, isProposalKind, type TreeRow } from "../assemble";
+import { type AssembledTree, firstLineIn, isProposalKind, type TreeRow } from "../assemble";
 import { BULLET, rowDomId } from "../TreeRow";
 import { NodeActor } from "../tree-names";
 import { stands } from "./tree-views";
@@ -139,12 +139,13 @@ export function Item({
   readonly row: TreeRow;
   readonly children: ReactNode;
 } & Readonly<Record<`data-view-${string}`, string>>): ReactNode {
+  const { tree } = useView();
   return (
     <div className="grid min-w-0 grid-cols-[20px_minmax(0,1fr)] gap-x-1" {...part}>
       <OpenLink
         className="grid h-[22px] w-5 place-items-center rounded-full hover:bg-page-guide"
         id={row.id}
-        label={VIEW_WORDS.open(firstLine(row.text || row.chosen.join(", "), 60))}
+        label={VIEW_WORDS.open(firstLineIn(tree, row.text || row.chosen.join(", "), 60))}
       >
         <BulletMark
           hollow={isProposalKind(row.kind) && row.state === "proposed"}
