@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// commentWrittenInput is the body of PUT /comments/{id}/deliveries/{attempt}/state with the state
-// written: the session that took the attempt, in actor, reports the post saved in its conversation.
 type commentWrittenInput struct {
 	State string       `json:"state"`
 	Actor *model.Actor `json:"actor"`
@@ -23,9 +21,6 @@ type commentWrittenInput struct {
 
 const writeReceiptRequired = "required"
 
-// writeReceiptPromise reads a take's write_receipt: true for required, which promises the
-// session's write receipt, and false for a member left out or null, which promises none. Any other
-// value is refused 400 WRITE_RECEIPT_INPUT, and ok is false.
 func writeReceiptPromise(w http.ResponseWriter, r *http.Request, member *string) (promise, ok bool) {
 	switch {
 	case member == nil:
@@ -38,8 +33,6 @@ func writeReceiptPromise(w http.ResponseWriter, r *http.Request, member *string)
 	return false, false
 }
 
-// missingCommentAttempt answers an attempt the post in the path does not have: 404
-// COMMENT_NOT_FOUND at /api/v1 and 404 DELIVERY_NOT_FOUND at /api/v2.
 func missingCommentAttempt(w http.ResponseWriter, r *http.Request) func() {
 	return func() {
 		message := fmt.Sprintf("comment %s has no delivery attempt %s", r.PathValue("id"), r.PathValue("attempt"))
@@ -51,12 +44,6 @@ func missingCommentAttempt(w http.ResponseWriter, r *http.Request) func() {
 	}
 }
 
-// recordCommentWritten is the session's write receipt for the attempt in the path: the session
-// that took the attempt reports that the post's row is saved in its conversation, never only that
-// its host took it. It moves write_receipt to written by the one rule (model.WriteReceiptStepSQL),
-// whether or not the take promised a receipt, and appends comment.written. A receipt the attempt
-// already holds answers the attempt and writes nothing. Of a post's attempts with the path's
-// number, it reads the one the caller took, else the one written to the caller.
 func (s *server) recordCommentWritten(w http.ResponseWriter, r *http.Request, input commentWrittenInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {

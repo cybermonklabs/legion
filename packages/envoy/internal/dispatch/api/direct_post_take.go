@@ -19,10 +19,8 @@ import (
 
 // commentTakeInput is the body of PUT /comments/{id}/deliveries/{attempt}/state: the state
 // accepted, the session in actor, the token the listener recorded with the attempt's first
-// handoff to that session (first_handling), the plugin's timing fields, left unparsed so a bad
-// sample refuses no take, as the message accept takes them (acceptDeliveryInput), and
-// write_receipt, required where the session promises to report the post saved in its
-// conversation (writeReceiptPromise).
+// handoff to that session (first_handling), and the plugin's timing fields, left unparsed so a bad
+// sample refuses no take, as the message accept takes them (acceptDeliveryInput).
 type commentTakeInput struct {
 	State                   string          `json:"state"`
 	Actor                   *model.Actor    `json:"actor"`
@@ -96,8 +94,7 @@ const acceptCommentByAuthor = `coalesce(
 // The attempt it already accepted for the same session answers the attempt
 // and writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and
 // DELIVERY_NOT_FOUND at /api/v2. It writes accepted_at as the transaction's now(), the time its
-// comment.accepted event takes, so a read at a cut dates both alike. The state written is the
-// session's write receipt (recordCommentWritten).
+// comment.accepted event takes, so a read at a cut dates both alike.
 func (s *server) takeCommentDelivery(w http.ResponseWriter, r *http.Request) {
 	if written, ok := v2BodyArm(r).(commentWrittenInput); ok {
 		s.recordCommentWritten(w, r, written)

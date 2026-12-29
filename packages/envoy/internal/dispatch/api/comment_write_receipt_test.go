@@ -27,18 +27,14 @@ func receiptOf(attempt receiptAttempt) string {
 	return *attempt.WriteReceipt
 }
 
-// reportWritten is session's write receipt, under the shared agent token, for attempt of post at
-// version.
 func (rig *directPostRig) reportWritten(t *testing.T, version, post string, attempt int, session string) *httptest.ResponseRecorder {
 	t.Helper()
 	return bearerRequest(t, rig.handler, http.MethodPut, fmt.Sprintf("/api/%s/comments/%s/deliveries/%d/state", version, post, attempt),
 		map[string]any{"state": "written", "actor": sessionActorOf(session)})
 }
 
-// promised is the take's extra member that promises a write receipt.
 var promised = map[string]any{"write_receipt": "required"}
 
-// readAttempt is attempt 1 of post as alice reads the post.
 func (rig *directPostRig) readAttempt(t *testing.T, post string) receiptAttempt {
 	t.Helper()
 	read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/comments/"+post, nil, "alice")

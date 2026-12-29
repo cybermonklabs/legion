@@ -327,10 +327,6 @@ func commentsShadow(cut string) string {
 //   - command_outcome and command_outcome_at: the row's for an attempt so dated, once the
 //     transaction that recorded the outcome is at or before the cut.
 //   - queues_unknown_session: the immutable delivery rule written when the attempt is inserted.
-//   - write_receipt and write_receipt_at: the row's once the write that stored the present value
-//     (write_receipt_at, its transaction's now()) is at or before the cut, and null before it. The
-//     row keeps the time of its present value alone, so a cut between a promising take and the
-//     session's receipt reads null, unknown, where the attempt was pending then.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
