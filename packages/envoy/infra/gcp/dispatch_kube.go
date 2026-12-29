@@ -783,6 +783,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.meaningSlots != nil {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_SLOTS", strconv.Itoa(*s.meaningSlots)))
 	}
+	if s.keywordHelperConnections != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_KEYWORD_HELPER_CONNECTIONS", strconv.Itoa(*s.keywordHelperConnections)))
+	}
 	if s.meaningPrewarmScope != nil {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_PREWARM_SCOPE", *s.meaningPrewarmScope))
 	}
