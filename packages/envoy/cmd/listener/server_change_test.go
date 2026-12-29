@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,16 +68,30 @@ var serverChangeKinds = [kindCount]struct{ name, topic string }{
 
 type soakMessage struct {
 	kind, number int
-	sentAt       time.Time
+	queuedAt     time.Time
+	writtenAt    []time.Time
 	done         chan struct{}
 	failure      string
 }
 
+func (m *soakMessage) writtenBetween(from, to time.Time) bool {
+	return slices.ContainsFunc(m.writtenAt, func(at time.Time) bool {
+		return !at.Before(from) && at.Before(to)
+	})
+}
+
 type soakFrame struct {
-	kind, number int
-	envelope     contracts.Envelope
-	subject      string
-	at           time.Time
+	kind, number  int
+	envelope      contracts.Envelope
+	subject       string
+	sequence      uint64
+	at            time.Time
+	donePublished bool
+}
+
+func (frame soakFrame) completedReplayOf(held *soakFrame, reconnected time.Time) bool {
+	return frame.donePublished && frame.kind == held.kind && frame.number == held.number &&
+		frame.sequence == held.sequence && frame.at.After(reconnected)
 }
 
 type soakOutage struct {
@@ -89,6 +104,7 @@ type soakDisruption struct {
 	target         string
 	outage         soakOutage
 	registersAgain bool
+	heldFrame      *soakFrame
 }
 
 type serverChangeSoak struct {
@@ -115,6 +131,8 @@ type serverChangeSoak struct {
 	mu               sync.Mutex
 	messages         []*soakMessage
 	frames           []soakFrame
+	holdNext         chan soakFrame
+	heldFrame        *soakFrame
 	strays           []string
 	outages          []soakOutage
 	disruptions      []soakDisruption
@@ -294,7 +312,7 @@ func (s *serverChangeSoak) postListenerUntilAccepted(t *testing.T, what, path st
 	bound := listenerWaitBound(t)
 	deadline := time.Now().Add(bound)
 	for {
-		status, answer, err := s.call(s.holder.port, http.MethodPost, path, json.RawMessage(body), listenerWaitBound(t))
+		status, answer, err := s.call(s.holder.port, http.MethodPost, path, json.RawMessage(body), listenerWaitBound(t), nil)
 		if err == nil && status == http.StatusOK {
 			return
 		}
@@ -348,18 +366,27 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 		s.mu.Unlock()
 		return
 	}
+	sequence, _ := strconv.ParseUint(msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
+	index, held := s.record(envelope, subject, msg.Reply, sequence, at)
+	if held {
+		return
+	}
 	for _, reply := range []string{bus.RelayReplyReceived, bus.RelayReplyDone} {
 		if err := msg.Respond([]byte(reply)); err != nil {
 			s.mu.Lock()
 			s.replyFailures = append(s.replyFailures, fmt.Sprintf("%s to %s on %s: %v", reply, envelope.EventID, subject, err))
 			s.mu.Unlock()
-			break
+			return
 		}
 	}
-	s.record(envelope, subject, at)
+	if index >= 0 {
+		s.mu.Lock()
+		s.frames[index].donePublished = true
+		s.mu.Unlock()
+	}
 }
 
-func (s *serverChangeSoak) record(envelope contracts.Envelope, subject string, at time.Time) {
+func (s *serverChangeSoak) record(envelope contracts.Envelope, subject, reply string, sequence uint64, at time.Time) (index int, held bool) {
 	kind := slices.IndexFunc(serverChangeKinds[:], func(k struct{ name, topic string }) bool { return k.topic == envelope.Topic })
 	fields := strings.Fields(envelope.PayloadSummary)
 	number := -1
@@ -372,9 +399,18 @@ func (s *serverChangeSoak) record(envelope contracts.Envelope, subject string, a
 	defer s.mu.Unlock()
 	if number < 0 {
 		s.strays = append(s.strays, fmt.Sprintf("frame of %s with topic %q and text %q", subject, envelope.Topic, envelope.PayloadSummary))
-		return
+		return -1, false
 	}
-	s.frames = append(s.frames, soakFrame{kind: kind, number: number, envelope: envelope, subject: subject, at: at})
+	frame := soakFrame{kind: kind, number: number, envelope: envelope, subject: subject, sequence: sequence, at: at}
+	if s.holdNext != nil && kind != kindRole && sequence != 0 && reply != "" && !slices.ContainsFunc(s.frames, func(seen soakFrame) bool {
+		return seen.kind == kind && seen.number == number
+	}) {
+		s.heldFrame = &frame
+		s.holdNext <- frame
+		s.holdNext = nil
+	}
+	s.frames = append(s.frames, frame)
+	return len(s.frames) - 1, s.heldFrame != nil && s.heldFrame.kind == kind && s.heldFrame.number == number
 }
 
 func (s *serverChangeSoak) onDrop(at time.Time) {
@@ -392,6 +428,7 @@ func (s *serverChangeSoak) onReconnect(at time.Time, server string) {
 	if n := len(s.outages); n > 0 && s.outages[n-1].reconnected.IsZero() {
 		s.outages[n-1].reconnected = at
 		s.outages[n-1].server = server
+		s.heldFrame = nil
 	}
 	s.mu.Unlock()
 	select {
@@ -478,42 +515,87 @@ func consumerDrained(info *natsgo.ConsumerInfo) bool {
 	return !defaultState && info.NumPending == 0 && info.NumAckPending == 0
 }
 
-func (s *serverChangeSoak) awaitUnacknowledged(t *testing.T, dropped time.Time) {
+func (s *serverChangeSoak) registrationConsumer(t *testing.T) error {
 	t.Helper()
 	consumer, _ := bus.SessionConsumerName(serverChangeSession)
-	testwait.Until(t, "a message stored in the outage, and one that the session was sent and did not acknowledge", func() (string, bool) {
-		if !s.storedSince(dropped) {
-			return "none stored since the drop", false
+	_, err := s.js.ConsumerInfo(bus.Stream, consumer, natsgo.MaxWait(serverChangeConsumerRead))
+	if errors.Is(err, natsgo.ErrConsumerNotFound) && !s.consumerMissingBeforeRegistration {
+		t.Errorf("the stand-in's consumer %s was missing before re-registration: %v", consumer, err)
+		s.consumerMissingBeforeRegistration = true
+	}
+	return err
+}
+
+func (s *serverChangeSoak) holdFrameBeforeDrop(t *testing.T) *soakFrame {
+	t.Helper()
+	next := make(chan soakFrame, 1)
+	s.mu.Lock()
+	s.holdNext = next
+	s.mu.Unlock()
+	held := testwait.Until(t, "the stand-in to receive and hold a new frame before the drop", func() (*soakFrame, bool) {
+		select {
+		case frame := <-next:
+			return &frame, true
+		default:
 		}
-		info, err := s.js.ConsumerInfo(bus.Stream, consumer, natsgo.MaxWait(serverChangeConsumerRead))
-		if errors.Is(err, natsgo.ErrConsumerNotFound) {
-			t.Errorf("the stand-in's consumer %s was missing before re-registration: %v", consumer, err)
-			s.consumerMissingBeforeRegistration = true
-			return err.Error(), true
+		return nil, errors.Is(s.registrationConsumer(t), natsgo.ErrConsumerNotFound)
+	})
+	if held == nil {
+		s.mu.Lock()
+		s.holdNext, s.heldFrame = nil, nil
+		s.mu.Unlock()
+	}
+	return held
+}
+
+func (s *serverChangeSoak) awaitUnacknowledged(t *testing.T, dropped time.Time, held *soakFrame) {
+	t.Helper()
+	evidence := testwait.Until(t, "a distinct message stored unseen during the outage before re-registration", func() (string, bool) {
+		if s.storedUnseenSince(dropped) == nil {
+			return "no stored message the stand-in has not seen since the drop", false
+		}
+		err := s.registrationConsumer(t)
+		if s.consumerMissingBeforeRegistration {
+			return "the stand-in's consumer was missing", true
 		}
 		if err != nil {
 			return err.Error(), false
 		}
-		return fmt.Sprintf("%d not acknowledged", info.NumAckPending), info.NumAckPending > 0
+		unseen := s.storedUnseenSince(dropped)
+		if unseen == nil {
+			return "the stand-in saw the stored message while reading the consumer", false
+		}
+		return fmt.Sprintf("stored and unseen %s %d, stand-in withheld all replies for %s %d at stream sequence %d",
+			serverChangeKinds[unseen.kind].name, unseen.number, serverChangeKinds[held.kind].name, held.number, held.sequence), true
 	})
+	if !s.consumerMissingBeforeRegistration {
+		t.Logf("before re-registration: %s", evidence)
+	}
 }
 
-func (s *serverChangeSoak) storedSince(from time.Time) bool {
+func (s *serverChangeSoak) storedUnseenSince(from time.Time) *soakMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.ContainsFunc(s.messages, func(message *soakMessage) bool {
+	for _, message := range s.messages {
+		if message.kind == kindRole || !message.queuedAt.After(from) || len(message.writtenAt) == 0 {
+			continue
+		}
 		select {
 		case <-message.done:
-			return message.failure == "" && message.sentAt.After(from)
+			if message.failure == "" && !slices.ContainsFunc(s.frames, func(frame soakFrame) bool {
+				return frame.kind == message.kind && frame.number == message.number
+			}) {
+				return message
+			}
 		default:
-			return false
 		}
-	})
+	}
+	return nil
 }
 
 func (s *serverChangeSoak) registerAgain() {
 	for {
-		status, body, err := s.call(s.holder.port, http.MethodPost, "/v1/interests/subscribe", json.RawMessage(s.registration), serverChangeAttemptTimeout)
+		status, body, err := s.call(s.holder.port, http.MethodPost, "/v1/interests/subscribe", json.RawMessage(s.registration), serverChangeAttemptTimeout, nil)
 		if err == nil && status == http.StatusOK {
 			answeredAt, connected := time.Now(), s.standIn.IsConnected()
 			s.mu.Lock()
@@ -537,7 +619,7 @@ func (s *serverChangeSoak) sendEvery(kind int, stop <-chan struct{}) {
 	ticker := time.NewTicker(serverChangeSendInterval)
 	defer ticker.Stop()
 	for number := 1; ; number++ {
-		message := &soakMessage{kind: kind, number: number, sentAt: time.Now(), done: make(chan struct{})}
+		message := &soakMessage{kind: kind, number: number, queuedAt: time.Now(), done: make(chan struct{})}
 		s.mu.Lock()
 		s.messages = append(s.messages, message)
 		s.mu.Unlock()
@@ -561,8 +643,13 @@ func (s *serverChangeSoak) publish(message *soakMessage) {
 		"message":         fmt.Sprintf("server-change %s %d", kind.name, message.number),
 		"idempotency_key": uuid.NewString(),
 	}
+	wrote := func(at time.Time) {
+		s.mu.Lock()
+		message.writtenAt = append(message.writtenAt, at)
+		s.mu.Unlock()
+	}
 	for attempt := 1; attempt <= 2; attempt++ {
-		status, answer, err := s.call(s.via.port, http.MethodPost, "/v1/messages/publish", body, serverChangeAttemptTimeout)
+		status, answer, err := s.call(s.via.port, http.MethodPost, "/v1/messages/publish", body, serverChangeAttemptTimeout, wrote)
 		switch {
 		case err == nil && status == http.StatusOK:
 			message.failure = ""
@@ -581,7 +668,7 @@ func (s *serverChangeSoak) publish(message *soakMessage) {
 	}
 }
 
-func (s *serverChangeSoak) call(port int, method, path string, body any, timeout time.Duration) (int, []byte, error) {
+func (s *serverChangeSoak) call(port int, method, path string, body any, timeout time.Duration, wrote func(time.Time)) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -592,6 +679,15 @@ func (s *serverChangeSoak) call(port int, method, path string, body any, timeout
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if wrote != nil {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					wrote(time.Now())
+				}
+			},
+		})
+	}
 	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(port)+path, reader)
 	if err != nil {
 		return 0, nil, err
@@ -628,7 +724,7 @@ func (s *serverChangeSoak) quietSending(t *testing.T, settledThrough int) int {
 	s.quiet = append(s.quiet, [2]time.Time{from, to})
 	var window []*soakMessage
 	for _, message := range s.messages {
-		if !message.sentAt.Before(from) && message.sentAt.Before(to) {
+		if message.writtenBetween(from, to) {
 			window = append(window, message)
 		}
 	}
@@ -662,6 +758,10 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	server := s.cluster.Servers[member]
 	drain(s.dropped)
 	drain(s.reconnected)
+	var held *soakFrame
+	if registersAgain {
+		held = s.holdFrameBeforeDrop(t)
+	}
 	for _, gate := range s.gates {
 		gate.Close()
 	}
@@ -690,7 +790,10 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 		t.Fatalf("the stand-in's connection to %s did not drop within %s of its %s", target, serverChangeRecovery, kind)
 	}
 	if registersAgain {
-		s.awaitUnacknowledged(t, dropped)
+		if held != nil && !held.at.Before(dropped) {
+			t.Fatalf("the frame at stream sequence %d arrived at %s, want it received before the stand-in dropped at %s", held.sequence, held.at, dropped)
+		}
+		s.awaitUnacknowledged(t, dropped, held)
 		t.Logf("the session registers again %s after its connection dropped", time.Since(dropped).Round(time.Millisecond))
 		go s.registerAgain()
 	}
@@ -720,6 +823,7 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	outage := s.outages[len(s.outages)-1]
 	s.disruptions = append(s.disruptions, soakDisruption{
 		kind: kind, target: target, outage: outage, registersAgain: registersAgain,
+		heldFrame: held,
 	})
 	s.mu.Unlock()
 	if !outage.dropped.Equal(dropped) || outage.reconnected.IsZero() || outage.server != after {
@@ -825,7 +929,7 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 			if len(got) > 0 {
 				receivedCount++
 				repeats += len(got) - 1
-				longest = max(longest, got[0].at.Sub(message.sentAt))
+				longest = max(longest, got[0].at.Sub(message.queuedAt))
 			}
 			if message.failure == "" && !received(message) {
 				missing = append(missing, strconv.Itoa(message.number))
@@ -840,7 +944,7 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 					message.number, first.EventID, first.DedupeKey, repeat.envelope.EventID, repeat.envelope.DedupeKey, repeat.subject))
 			}
 		}
-		t.Logf("%s: sent %d, received %d, errored %d, repeats %d, longest delay send to first receipt %s",
+		t.Logf("%s: sent %d, received %d, errored %d, repeats %d, longest delay from queue to first receipt %s",
 			name, sent, receivedCount, errored, repeats, longest.Round(time.Millisecond))
 		if len(missing) > 0 {
 			t.Errorf("assertion 1 (no message missing silently): %s messages %s were answered 200 and never received", name, strings.Join(missing, ", "))
@@ -856,6 +960,16 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 		if disruption.outage.server == "" || disruption.outage.server == disruption.target {
 			t.Errorf("assertion 3 (the run did what it claims): after the %s of %s the stand-in reconnected to %q, not another server", disruption.kind, disruption.target, disruption.outage.server)
 		}
+		if held := disruption.heldFrame; held != nil {
+			redelivered := slices.ContainsFunc(copies[messageID{held.kind, held.number}], func(frame soakFrame) bool {
+				return frame.completedReplayOf(held, disruption.outage.reconnected)
+			})
+			if redelivered {
+				t.Logf("the frame held at stream sequence %d arrived again after reconnect and published Done", held.sequence)
+			} else {
+				t.Errorf("assertion 3 (the run did what it claims): no replay of the frame held at stream sequence %d published Done after reconnect", held.sequence)
+			}
+		}
 	}
 	for _, kind := range []string{"lame duck", "kill"} {
 		if kinds[kind] < serverChangeDisruptionsOfEachKind {
@@ -863,9 +977,11 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 		}
 	}
 	sentBetween := func(kind int, from, to time.Time) []*soakMessage {
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		var sent []*soakMessage
 		for _, message := range messages {
-			if message.kind == kind && !message.sentAt.Before(from) && message.sentAt.Before(to) {
+			if message.kind == kind && message.writtenBetween(from, to) {
 				sent = append(sent, message)
 			}
 		}
@@ -884,6 +1000,7 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 	for n, window := range quiet {
 		for kind := range kindCount {
 			sent := sentBetween(kind, window[0], window[1])
+			t.Logf("%d %s messages sent in quiet window %d", len(sent), serverChangeKinds[kind].name, n+1)
 			if len(sent) == 0 {
 				t.Errorf("assertion 4 (liveness): no %s message was sent in quiet window %d", serverChangeKinds[kind].name, n+1)
 			}
