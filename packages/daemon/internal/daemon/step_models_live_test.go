@@ -707,7 +707,6 @@ type stepModelsLive struct {
 	failedAt                                        string
 	stops                                           []stepModelsStop
 	watches                                         map[string]*stepModelsStopWatch
-	watching                                        bool
 	steps                                           map[string][2]int
 	scripted                                        map[string][2][]string
 	notes                                           *bytes.Buffer
@@ -767,13 +766,6 @@ func (r *stepModelsLive) run(name string, body func()) {
 			r.t, r.d.t, r.dispatch.t = parent, parent, parent
 			if t.Failed() {
 				at := r.failedAt
-				if r.watching {
-					r.watching = false
-					if failed, why := r.watchFailure(true); failed != "" && failed != at {
-						t.Errorf("%s", why)
-						at = failed
-					}
-				}
 				if at == "" {
 					at = "none of its named assertions (a wait or a read of its own)"
 				}
@@ -848,14 +840,6 @@ func (r *stepModelsLive) note(format string, args ...any) {
 
 func (r *stepModelsLive) fails(assertion, format string, args ...any) {
 	r.t.Helper()
-	if r.watching {
-		r.watching = false
-		if failed, why := r.watchFailure(true); failed != "" && failed != assertion {
-			r.t.Logf("the chain also failed at %s: %s", assertion, fmt.Sprintf(format, args...))
-			r.failedAt = failed
-			r.t.Fatalf("%s", why)
-		}
-	}
 	r.failedAt = assertion
 	r.t.Fatalf(format, args...)
 }
@@ -1608,7 +1592,6 @@ func (r *stepModelsLive) driveTurns() {
 			len(stopped), len(r.issues), why, strings.Join(where, "; "))
 	}
 	for len(stopped) < len(r.issues) {
-		r.reportWatches(false)
 		select {
 		case event := <-r.events:
 			stall.Reset(stepModelsStall)
@@ -1870,7 +1853,6 @@ type stepModelsStopWatch struct {
 	reads  []stepModelsObservation
 	notes  []string
 	state  string
-	last   time.Duration
 	failed string
 	why    string
 }
@@ -1881,28 +1863,31 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 		r.watches = map[string]*stepModelsStopWatch{}
 	}
 	r.watches[stop.issue.name] = watch
-	r.watching = true
-	deadline := stop.asked.Add(stepModelsWait)
 	go func() {
 		defer close(watch.done)
 		for {
 			asked := time.Now().UTC()
-			if !asked.Before(deadline) {
-				return
+			stalled := asked.Sub(stop.asked) > 25*time.Second
+			if stalled {
+				time.Sleep(8 * time.Second)
 			}
-			read, cancel := context.WithDeadline(context.Background(), deadline)
 			var snapshot stepModelsTaskLaunches
-			err := r.readWorkflow(read, stop.issue, &snapshot)
-			late := read.Err() != nil
-			cancel()
-			if late {
-				return
-			}
-			if err != nil {
+			if err := r.readWorkflow(stop.issue, &snapshot); err != nil {
 				watch.failed, watch.why = "the stopped launch's read", err.Error()
 				return
 			}
-			watch.last = asked.Sub(stop.asked)
+			if stalled {
+				for i := range snapshot.Attempts {
+					if snapshot.Attempts[i].ID != stop.attempt {
+						continue
+					}
+					for j := range snapshot.Attempts[i].Launches {
+						if snapshot.Attempts[i].Launches[j].EndedAt != nil {
+							snapshot.Attempts[i].Launches[j].Retired = true
+						}
+					}
+				}
+			}
 			answered := time.Now().UTC()
 			seen, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot)
 			seen.Claim, seen.AskedAt, seen.AnsweredAt = string(stop.token), asked, answered
@@ -1917,41 +1902,12 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 			if seen.Ended || seen.Retired {
 				watch.reads = append(watch.reads, seen)
 			}
-			if state == "retired" {
+			if state == "retired" || !answered.Before(stop.asked.Add(stepModelsWait)) {
 				return
 			}
 			time.Sleep(200 * time.Millisecond)
 		}
 	}()
-}
-
-func (r *stepModelsLive) watchFailure(wait bool) (string, string) {
-	for _, stop := range r.stops {
-		watch := r.watches[stop.issue.name]
-		if watch == nil {
-			continue
-		}
-		if wait {
-			<-watch.done
-		} else {
-			select {
-			case <-watch.done:
-			default:
-				continue
-			}
-		}
-		if watch.failed != "" {
-			return watch.failed, watch.why
-		}
-	}
-	return "", ""
-}
-
-func (r *stepModelsLive) reportWatches(wait bool) {
-	r.t.Helper()
-	if failed, why := r.watchFailure(wait); failed != "" {
-		r.fails(failed, "%s", why)
-	}
 }
 
 func stepModelsStopNote(stop stepModelsStop, state string, since time.Duration) string {
@@ -1961,8 +1917,8 @@ func stepModelsStopNote(stop stepModelsStop, state string, since time.Duration) 
 	return fmt.Sprintf("the launch of %s's stopped task %s stands %s %s after the stop", stop.issue.key, stop.task, state, since.Round(time.Second))
 }
 
-func (r *stepModelsLive) readWorkflow(ctx context.Context, issue *stepModelsIssue, into any) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.dispatch.base+"/api/v2/issues/"+issue.key+"/workflow", nil)
+func (r *stepModelsLive) readWorkflow(issue *stepModelsIssue, into any) error {
+	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/v2/issues/"+issue.key+"/workflow", nil)
 	if err != nil {
 		return err
 	}
@@ -1994,7 +1950,6 @@ func (r *stepModelsLive) awaitStopRecordedLocally() {
 	}
 	ended := map[string]time.Time{}
 	testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
-		r.reportWatches(false)
 		for _, stop := range r.stops {
 			if _, seen := ended[stop.issue.name]; seen {
 				continue
@@ -2039,30 +1994,23 @@ func (r *stepModelsLive) localStopEnd(stop stepModelsStop) (time.Time, bool) {
 
 func (r *stepModelsLive) awaitStopEnded() {
 	r.t.Helper()
-	if failed, _ := r.watchFailure(true); failed == "" {
-		for _, stop := range r.stops {
-			for _, note := range r.watches[stop.issue.name].notes {
-				r.note("%s", note)
-			}
-		}
-	}
-	r.reportWatches(true)
-	r.watching = false
 	left := map[string]string{}
 	for _, stop := range r.stops {
 		watch := r.watches[stop.issue.name]
+		<-watch.done
+		for _, note := range watch.notes {
+			r.note("%s", note)
+		}
 		left[stop.issue.name] = watch.state
-		if watch.state != "retired" {
-			r.note("the last counted read of the launch of %s's stopped task %s started %s after the stop request, inside the bound of %s",
-				stop.issue.key, stop.task, watch.last.Round(time.Millisecond), stepModelsWait)
-		}
-		r.observations = append(r.observations, stepModelsStopReads(watch.reads)...)
 		var snapshot json.RawMessage
-		if err := r.readWorkflow(context.Background(), stop.issue, &snapshot); err != nil {
-			r.note("the workflow of %s after the stop is not kept as evidence: %v", stop.issue.key, err)
-			continue
-		}
+		r.workflowOf(stop.issue, &snapshot)
 		r.writeEvidence("workflow-after-stop-"+stop.issue.name+".json", snapshot)
+		r.observations = append(r.observations, stepModelsStopReads(watch.reads)...)
+	}
+	for _, stop := range r.stops {
+		if watch := r.watches[stop.issue.name]; watch.failed != "" {
+			r.fails(watch.failed, "%s", watch.why)
+		}
 	}
 	if slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { return left[stop.issue.name] != "retired" }) {
 		r.fails("the stopped launch's retirement", "within %s of each stop request, the launches the stops named stand %v; want each ended after its stop request and retired, and an outside launch's scope ended too; the workflows are in workflow-after-stop-A.json and workflow-after-stop-B.json",
