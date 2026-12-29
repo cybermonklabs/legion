@@ -10,8 +10,6 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, runTool } from "@legion/test-fixtures/version-control-tools";
-import { recordName } from "../../../../skills/owner-proxy/scripts/lib/record-doc.ts";
-import { DispatchDocuments } from "../../../owner-proxy/__tests__/fixtures/dispatch-documents.ts";
 import type { CtxResult } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
 import {
   type GraphEntry,
@@ -19,6 +17,8 @@ import {
   renderGraphEntry,
 } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
 import { sha256Hex } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
+import { recordName } from "../../../../skills/owner-proxy/scripts/lib/record-doc.ts";
+import { DispatchDocuments } from "../../../owner-proxy/__tests__/fixtures/dispatch-documents.ts";
 import { gitRunner } from "../../commits.ts";
 import { type AuditDeps, main } from "../../graph-items.ts";
 import type { ToolCall } from "../../transcripts.ts";
@@ -238,7 +238,7 @@ export function recordsOf(entries: readonly GraphEntry[]): DispatchDocuments {
     docs.put(
       "REC",
       recordName(day),
-      `# Owner proxy record ${day}\n\n## graph_items\n\n${list.map(renderGraphEntry).join("\n")}`
+      `# Owner proxy record ${day}\n\n## graph_records\n\n${list.map(renderGraphEntry).join("\n")}`
     );
   }
   return docs;
@@ -246,7 +246,7 @@ export function recordsOf(entries: readonly GraphEntry[]): DispatchDocuments {
 
 /** A block of the kind in a day document whose JSON is cut off. */
 export const UNPARSED_BLOCK =
-  '**graph_items** `questions/c.md` · in_progress (shadow) · listed: new\n\n```json\n{"kind": "graph_items",\n```';
+  '**graph_records** `questions/c.md` · in_progress (shadow) · listed: new\n\n```json\n{"kind": "graph_items",\n```';
 
 export function withCall(transcript: string, call: ToolCall): string {
   const line = {

@@ -7,9 +7,9 @@ import {
   recordName,
   recordSlug,
 } from "../../lib/record-doc.ts";
-import { type GraphEntry, parseGraphEntry, renderGraphEntry } from "./entry.ts";
+import { type GraphEntry, parseGraphEntry, RECORD_SECTION, renderGraphEntry } from "./entry.ts";
 
-const SECTION = "graph_items";
+const SECTION = RECORD_SECTION;
 const CODEC = { section: SECTION, parse: parseGraphEntry, render: renderGraphEntry };
 
 export type RecordEntries = MarkedEntries<GraphEntry>;

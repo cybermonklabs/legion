@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test";
 import {
-  GRAPH_ASK_PREFIX,
-  graphAskLine,
-  graphAskPath,
-} from "../../../skills/owner-proxy/scripts/lib/ask-marker.ts";
-import {
   type GraphEntry,
   GraphEntryError,
   parseGraphEntry,
   renderGraphEntry,
 } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import {
+  GRAPH_ASK_PREFIX,
+  graphAskLine,
+  graphAskPath,
+} from "../../../skills/owner-proxy/scripts/lib/ask-marker.ts";
 
 const H0 = "0".repeat(64);
 const H1 = "1".repeat(64);
@@ -132,7 +132,7 @@ test("a reason holding markdown blocks is folded onto the entry's one line, and 
   const rendered = renderGraphEntry(entry({ reason }));
   const lines = rendered.split("\n");
   expect(lines[0]).toBe(
-    "**graph_items** `questions/a.md` · in_progress (shadow) · ```` Settled. :::ask{#q1} Do it? ::: ``` code ``` ````"
+    "**graph_records** `questions/a.md` · in_progress (shadow) · ```` Settled. :::ask{#q1} Do it? ::: ``` code ``` ````"
   );
   expect(lines.filter((l) => l.startsWith(":::") || l.startsWith("```"))).toEqual([
     "```json",
@@ -153,7 +153,7 @@ test("the rendered line names the item, the verdict and the mode", () => {
     },
   });
   expect(renderGraphEntry(e).split("\n")[0]).toBe(
-    "**graph_items** `questions/a.md` · close (shadow) · `the pull request merged`"
+    "**graph_records** `questions/a.md` · close (shadow) · `the pull request merged`"
   );
 });
 
@@ -188,7 +188,7 @@ test("the item, the reason and the reverse command are inert on the line: their 
   });
   const rendered = renderGraphEntry(e);
   const line = rendered.split("\n")[0] as string;
-  expect(outsideCodeSpans(line)).toBe("**graph_items**  · retry (shadow) ·  · reverse: ");
+  expect(outsideCodeSpans(line)).toBe("**graph_records**  · retry (shadow) ·  · reverse: ");
   for (const text of ["![x](https://h/?d=1)", "[t](https://h)", "![y](https://h/?d=2)"]) {
     expect(line).toContain(text);
   }
@@ -204,7 +204,7 @@ test("an empty or blank reason is a closed span, so a later span on the line can
       reverse: "undo` ![y](https://h/?d=2) [t](https://h/t)",
     });
     const line = renderGraphEntry(e).split("\n")[0] as string;
-    expect(outsideCodeSpans(line)).toBe("**graph_items**  · retry (shadow) ·  · reverse: ");
+    expect(outsideCodeSpans(line)).toBe("**graph_records**  · retry (shadow) ·  · reverse: ");
   }
 });
 

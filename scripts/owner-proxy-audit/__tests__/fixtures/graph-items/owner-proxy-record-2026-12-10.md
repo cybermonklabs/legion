@@ -4,9 +4,9 @@
 
 **code_owner_reviews** `acme/app#4` · approve (shadow) · The change touches only tests.
 
-## graph_items
+## graph_records
 
-**graph_items** `questions/a.md` · in_progress (shadow) · listed: new
+**graph_records** `questions/a.md` · in_progress (shadow) · listed: new
 
 ```json
 {
@@ -31,7 +31,7 @@
 }
 ```
 
-**graph_items** `questions/b.md` · in_progress (shadow) · listed: new
+**graph_records** `questions/b.md` · in_progress (shadow) · listed: new
 
 ```json
 {
@@ -56,7 +56,7 @@
 }
 ```
 
-**graph_items** `questions/a.md` · close (shadow) · The pull request merged.
+**graph_records** `questions/a.md` · close (shadow) · The pull request merged.
 
 ```json
 {
@@ -91,7 +91,7 @@
 }
 ```
 
-**graph_items** `questions/b.md` · ask (shadow) · Only the owner can renew.
+**graph_records** `questions/b.md` · ask (shadow) · Only the owner can renew.
 
 ```json
 {
@@ -134,7 +134,7 @@
 }
 ```
 
-**graph_items** `questions/a.md` · in_progress (decide) · listed: new
+**graph_records** `questions/a.md` · in_progress (decide) · listed: new
 
 ```json
 {
@@ -159,7 +159,7 @@
 }
 ```
 
-**graph_items** `questions/a.md` · close (decide) · The pull request merged.
+**graph_records** `questions/a.md` · close (decide) · The pull request merged.
 
 ```json
 {
@@ -194,7 +194,7 @@
 }
 ```
 
-**graph_items** `questions/b.md` · ask (decide) · Only the owner can renew.
+**graph_records** `questions/b.md` · ask (decide) · Only the owner can renew.
 
 ```json
 {

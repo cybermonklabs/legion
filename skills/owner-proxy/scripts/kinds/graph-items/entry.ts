@@ -138,6 +138,9 @@ export function parseGraphEntry(value: unknown): GraphEntry {
   };
 }
 
+// The kind's own records, apart from the engine's `## graph_items` entries.
+export const RECORD_SECTION = "graph_records";
+
 export function renderGraphEntry(entry: GraphEntry): string {
   let tag = `${entry.verdict ?? entry.state} (${entry.mode}) · ${codeSpan(entry.reason)}`;
   if (entry.reverse !== null) tag += ` · reverse: ${codeSpan(entry.reverse)}`;
@@ -145,7 +148,7 @@ export function renderGraphEntry(entry: GraphEntry): string {
     entry.state === "unknown"
       ? `Write not confirmed: the record should read sha256 ${entry.sha_expected}.`
       : undefined;
-  return markedEntry(entry.kind, entry.item, tag, entry, note);
+  return markedEntry(RECORD_SECTION, entry.item, tag, entry, note);
 }
 
 export function latestEntries(

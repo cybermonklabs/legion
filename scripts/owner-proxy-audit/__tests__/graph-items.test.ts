@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { recordSlug } from "../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 import { sha256Hex } from "../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
+import { recordSlug } from "../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 import { DispatchDocuments } from "../../owner-proxy/__tests__/fixtures/dispatch-documents.ts";
 import {
   A0,
@@ -39,7 +39,7 @@ test("check-shadow fails naming a path with no verdict", async () => {
 
 test("check-shadow with no entries is unknown, never pass", async () => {
   const records = new DispatchDocuments();
-  records.put("REC", RECORD, "# Owner proxy record 2026-12-10\n\n## graph_items\n");
+  records.put("REC", RECORD, "# Owner proxy record 2026-12-10\n\n## graph_records\n");
   const r = await run(shadowArgs(writeRuns({}), writeSnapshot()), { records });
   expect(r.output).toContain("check-shadow: UNKNOWN");
   expect(r.output).toContain(
@@ -66,7 +66,7 @@ test("check-decide fails on an act outside the four", async () => {
     "REC",
     recordSlug("2026-12-10"),
     "end",
-    `**graph_items** \`questions/a.md\` · delete (decide) · x\n\n\`\`\`json\n${JSON.stringify(outside, null, 2)}\n\`\`\``
+    `**graph_records** \`questions/a.md\` · delete (decide) · x\n\n\`\`\`json\n${JSON.stringify(outside, null, 2)}\n\`\`\``
   );
   const r = await run(decideArgs(allReads()), { records });
   expect(r.output).toMatch(

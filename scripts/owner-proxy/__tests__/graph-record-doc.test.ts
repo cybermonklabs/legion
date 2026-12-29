@@ -1,9 +1,21 @@
 import { expect, test } from "bun:test";
-import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
-import { type RecordDeps, recordName, recordSlug } from "../../../skills/owner-proxy/scripts/lib/record-doc.ts";
-import { type GraphEntry, parseGraphEntry, renderGraphEntry } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import {
+  type GraphEntry,
+  parseGraphEntry,
+  renderGraphEntry,
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
 import { sha256Hex } from "../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
-import { appendRecordEntry, readDayRecord, readRecordEntries } from "../../../skills/owner-proxy/scripts/kinds/graph-items/record.ts";
+import {
+  appendRecordEntry,
+  readDayRecord,
+  readRecordEntries,
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/record.ts";
+import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import {
+  type RecordDeps,
+  recordName,
+  recordSlug,
+} from "../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 import { DispatchDocuments } from "./fixtures/dispatch-documents.ts";
 
 const DAY = "2026-12-10";
@@ -47,7 +59,7 @@ const CLOSED = entry({
   reason: "The counterparty's later message settles it.",
 });
 
-const OTHERS = `# Owner proxy record ${DAY}\n\n## graph_items\n\n## code_owner_reviews\n\n**code_owner_reviews** \`acme/app#4\` · approve (shadow) · The change touches only tests.\n`;
+const OTHERS = `# Owner proxy record ${DAY}\n\n## graph_records\n\n## code_owner_reviews\n\n**code_owner_reviews** \`acme/app#4\` · approve (shadow) · The change touches only tests.\n`;
 
 function depsOf(docs: DispatchDocuments): RecordDeps {
   return {
@@ -70,9 +82,9 @@ test("a missing day document is created once, and a second writer's create is re
     `dispatch artifact --project REC --name ${NAME}`,
   ]);
   const made = docs.markdown("REC", SLUG) ?? "";
-  expect(made.startsWith(`# Owner proxy record ${DAY}\n\n## graph_items\n\n**graph_items**`)).toBe(
-    true
-  );
+  expect(
+    made.startsWith(`# Owner proxy record ${DAY}\n\n## graph_records\n\n**graph_records**`)
+  ).toBe(true);
   expect(readRecordEntries(made)).toEqual({ entries: [LISTED, CLOSED], bad: [] });
 
   const raced = new DispatchDocuments();
@@ -105,8 +117,10 @@ test("another writer's version in between reads again and appends once", async (
   const markdown = docs.markdown("REC", SLUG) ?? "";
   expect(readRecordEntries(markdown).entries).toEqual([LISTED]);
   const section = markdown.indexOf("## code_owner_reviews");
-  expect(markdown.indexOf("**graph_items**")).toBeGreaterThan(markdown.indexOf("## graph_items"));
-  expect(markdown.indexOf("**graph_items**")).toBeLessThan(section);
+  expect(markdown.indexOf("**graph_records**")).toBeGreaterThan(
+    markdown.indexOf("## graph_records")
+  );
+  expect(markdown.indexOf("**graph_records**")).toBeLessThan(section);
   expect(markdown.slice(section)).toContain("`acme/app#4` · approve");
   expect(markdown.slice(section)).toContain("`acme/app#5` · ask");
   expect(edits(docs)).toHaveLength(2);
@@ -190,7 +204,7 @@ test("a document with no section of the kind gets its heading with the first ent
   expect(await appendRecordEntry(depsOf(docs), "REC", CLOSED)).toEqual({ ok: true, sends: 1 });
   const markdown = docs.markdown("REC", SLUG) ?? "";
   expect(markdown.startsWith(theirs.trimEnd())).toBe(true);
-  expect(markdown.match(/^## graph_items$/gm)).toHaveLength(1);
+  expect(markdown.match(/^## graph_records$/gm)).toHaveLength(1);
   expect(readRecordEntries(markdown).entries).toEqual([LISTED, CLOSED]);
 });
 
@@ -199,12 +213,12 @@ test("a graph entry follows the right heading after multibyte text", async () =>
   docs.put(
     "REC",
     NAME,
-    "# Owner proxy record\n\nNotes from Montréal\n\n## graph_items\n\n## code_owner_reviews\n\nReview notes\n"
+    "# Owner proxy record\n\nNotes from Montréal\n\n## graph_records\n\n## code_owner_reviews\n\nReview notes\n"
   );
   expect(await appendRecordEntry(depsOf(docs), "REC", LISTED)).toEqual({ ok: true, sends: 1 });
 
   const markdown = docs.markdown("REC", SLUG) ?? "";
-  expect(markdown).toMatch(/^## graph_items\n\n\*\*graph_items\*\* .*$/m);
+  expect(markdown).toMatch(/^## graph_records\n\n\*\*graph_records\*\* .*$/m);
   expect(markdown).toEndWith("## code_owner_reviews\n\nReview notes\n");
 });
 
@@ -241,10 +255,10 @@ test.each([
   async (_, outer, nested) => {
     const [line, fence] = renderGraphEntry(LISTED).trimEnd().split("\n\n") as [string, string];
     const theirs = "**code_owner_reviews** `acme/app#4` · approve (shadow)";
-    const markdown = `# Owner proxy record ${DAY}\n\n## graph_items\n\n${line}\n\n${fence}\n\n${outer}\n\n## code_owner_reviews\n\n${theirs}\n`;
+    const markdown = `# Owner proxy record ${DAY}\n\n## graph_records\n\n${line}\n\n${fence}\n\n${outer}\n\n## code_owner_reviews\n\n${theirs}\n`;
     const blocks = listedBlocks(markdown, [
       ["heading", `# Owner proxy record ${DAY}`],
-      ["heading", "## graph_items"],
+      ["heading", "## graph_records"],
       ["paragraph", line],
       ["code_block", fence],
       [outer.startsWith(">") ? "blockquote" : "bullet_list", outer],
@@ -275,42 +289,42 @@ test.each([
 );
 
 test("a block after the kind's line that is not an entry is named, never read as no entry", () => {
-  const text = `# Owner proxy record ${DAY}\n\n## graph_items\n\n**graph_items** \`questions/a.md\` · in_progress (shadow)\n\n\`\`\`json\n{"kind": "graph_items", "id": "x"\n\`\`\`\n`;
+  const text = `# Owner proxy record ${DAY}\n\n## graph_records\n\n**graph_records** \`questions/a.md\` · in_progress (shadow)\n\n\`\`\`json\n{"kind": "graph_items", "id": "x"\n\`\`\`\n`;
   const read = readRecordEntries(text);
   expect(read.entries).toEqual([]);
   expect(read.bad).toEqual([
     { line: 7, raw: null, why: expect.stringContaining("the block is not JSON") },
   ]);
   const missing = readRecordEntries(
-    `## graph_items\n\n**graph_items** \`questions/a.md\` · in_progress (shadow)\n`
+    `## graph_records\n\n**graph_records** \`questions/a.md\` · in_progress (shadow)\n`
   );
   expect(missing.bad).toEqual([
-    { line: 3, raw: null, why: "no json block follows the **graph_items** line" },
+    { line: 3, raw: null, why: "no json block follows the **graph_records** line" },
   ]);
 });
 
 test("a fence that is not json after the kind's line is no entry, whatever it holds", () => {
-  const text = `## graph_items\n\n**graph_items** \`questions/a.md\` · close (shadow)\n\n\`\`\`text\n${JSON.stringify(CLOSED)}\n\`\`\`\n`;
+  const text = `## graph_records\n\n**graph_records** \`questions/a.md\` · close (shadow)\n\n\`\`\`text\n${JSON.stringify(CLOSED)}\n\`\`\`\n`;
   expect(readRecordEntries(text)).toEqual({
     entries: [],
-    bad: [{ line: 3, raw: null, why: "no json block follows the **graph_items** line" }],
+    bad: [{ line: 3, raw: null, why: "no json block follows the **graph_records** line" }],
   });
   expect(readRecordEntries(text.replace("```text", "```json")).entries).toEqual([CLOSED]);
 });
 
 test("a kind line in another writer's section is not the kind's, and its block is no entry", () => {
-  const text = `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(LISTED)}\n## code_owner_reviews\n\n${renderGraphEntry(CLOSED)}`;
+  const text = `# Owner proxy record ${DAY}\n\n## graph_records\n\n${renderGraphEntry(LISTED)}\n## code_owner_reviews\n\n${renderGraphEntry(CLOSED)}`;
   expect(readRecordEntries(text)).toEqual({ entries: [LISTED], bad: [] });
   expect(
-    readRecordEntries(text.replace("## code_owner_reviews", "## graph_items")).entries
+    readRecordEntries(text.replace("## code_owner_reviews", "## graph_records")).entries
   ).toEqual([LISTED, CLOSED]);
 });
 
 test("an entry is written as one line of JSON, and an indented entry reads as well", () => {
   const rendered = renderGraphEntry(CLOSED);
   expect(rendered.split("```json\n")[1]?.split("\n```")[0]).toBe(JSON.stringify(CLOSED));
-  const indented = `**graph_items** \`questions/a.md\` · in_progress (shadow)\n\n\`\`\`json\n${JSON.stringify(LISTED, null, 2)}\n\`\`\`\n`;
-  expect(readRecordEntries(`## graph_items\n\n${indented}\n${rendered}`)).toEqual({
+  const indented = `**graph_records** \`questions/a.md\` · in_progress (shadow)\n\n\`\`\`json\n${JSON.stringify(LISTED, null, 2)}\n\`\`\`\n`;
+  expect(readRecordEntries(`## graph_records\n\n${indented}\n${rendered}`)).toEqual({
     entries: [LISTED, CLOSED],
     bad: [],
   });
@@ -356,7 +370,7 @@ test("an artifact under the day's slug whose kind is not doc is not read as the 
   docs.put(
     "REC",
     NAME,
-    `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(LISTED)}`
+    `# Owner proxy record ${DAY}\n\n## graph_records\n\n${renderGraphEntry(LISTED)}`
   );
   const metaPath = `/api/v1/projects/REC/artifacts/${SLUG}`;
   const kinded = (kind: string): RecordDeps => {
