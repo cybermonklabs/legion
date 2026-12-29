@@ -691,10 +691,49 @@ func TestAListingByRouteStatusStartsItsBoundBeforeItAsksForTheSessions(t *testin
 // Scale test: api_issue_list_stream_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 func TestAStreamedListingReadsTheListOnce(t *testing.T) {
+	streamedListingAtCancellationShare(t, 0)
+}
+
+func TestAStreamedListingReadsTheListOnceWithTenPercentCancelled(t *testing.T) {
+	streamedListingAtCancellationShare(t, 10)
+}
+
+func TestAStreamedListingReadsTheListOnceWithQuarterCancelled(t *testing.T) {
+	streamedListingAtCancellationShare(t, 25)
+}
+
+func TestAStreamedListingReadsTheListOnceWithHalfCancelled(t *testing.T) {
+	streamedListingAtCancellationShare(t, 50)
+}
+
+func streamedListingAtCancellationShare(t *testing.T, percent int) {
+	t.Helper()
 	t.Parallel()
 	for _, n := range requireIssueListScales(t) {
 		t.Run(fmt.Sprintf("scale-%d", n), func(t *testing.T) {
 			rawDB, corpus := openScaleCorpus(t, n)
+			if _, err := rawDB.Pool.Exec(t.Context(), `
+				update events e set payload = e.payload || '{"close":{"disposition":"cancelled"}}'::jsonb
+				where e.payload #>> '{close,disposition}' is distinct from 'cancelled' and e.id in (
+					select (select c.id from events c where c.issue_key = i.key and c.type = 'issue.closed' order by c.seq desc limit 1)
+					from issues i where i.status = 'done' and (hashtext(i.key) & 1023) < $1::int * 1024 / 100
+				)`, percent); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rawDB.Pool.Exec(t.Context(), "vacuum (analyze) events"); err != nil {
+				t.Fatal(err)
+			}
+			var cancelled, closes, done int
+			if err := rawDB.Pool.QueryRow(t.Context(), `
+				select count(*) filter (where payload #>> '{close,disposition}' = 'cancelled'), count(*),
+				       (select count(*) from issues where status = 'done')
+				from events where type = 'issue.closed'`).Scan(&cancelled, &closes, &done); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("CANCELLATION_SHARE percent=%d issues=%d done=%d close_events=%d cancelled_close_events=%d", percent, n, done, closes, cancelled)
+			if percent == 0 && cancelled != 0 || percent > 0 && cancelled == 0 {
+				t.Fatalf("cancellation seed: percent=%d cancelled=%d", percent, cancelled)
+			}
 			sent := &storetest.SentStatements{}
 			sentDB := storetest.SentStore(t, rawDB, sent)
 			trace := &speedTrace{}

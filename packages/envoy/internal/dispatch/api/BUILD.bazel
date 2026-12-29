@@ -1135,14 +1135,21 @@ go_test_part(
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["issue_list_stream"]),
+        anchored([
+            "TestAStreamedListingReadsTheListOnce",
+            "TestAStreamedListingReadsTheListOnceWithTenPercentCancelled",
+            "TestAStreamedListingReadsTheListOnceWithQuarterCancelled",
+            "TestAStreamedListingReadsTheListOnceWithHalfCancelled",
+        ]),
+        "-test.parallel",
+        "1",
     ],
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 300,
     env = dict(
         _API_ENV,
         DISPATCH_API_ISSUE_LIST_CORPORA = "scale",
-        DISPATCH_ISSUE_LIST_LARGE_SCALE = "30000",
+        DISPATCH_ISSUE_LIST_LARGE_SCALE = "75580",
         DISPATCH_ISSUE_LIST_SCALE_TESTS = "1",
     ),
     shared = True,
