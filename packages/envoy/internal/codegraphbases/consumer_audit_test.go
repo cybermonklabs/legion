@@ -571,12 +571,23 @@ func TestFetchKeepsWithdrawalForInstalledBaseWithInvalidDatabaseMode(t *testing.
 		t.Fatal("mirror fixture needs distinct object versions for both payloads")
 	}
 	prepareFixtureIndex(t, mirror, fixture, mirrorEntry)
+	supplier.putJSON(objectTestIndexName(), Index{Engine: fixture.engine})
+	supplierStart, mirrorStart := len(supplier.history()), len(mirror.history())
+	result, err = fetch()
+	if err != nil || result != (Prepared{Generation: generation, Store: store}) {
+		t.Fatalf("verified supplier index with a mirror-only offer = %+v, %v, want reuse of the installed generation", result, err)
+	}
+	if !slices.Contains(supplier.history()[supplierStart:], indexRequest) ||
+		!slices.Contains(mirror.history()[mirrorStart:], indexRequest) || baseMediaReads.Load() != 2 {
+		t.Fatal("mirror reuse must read both indexes without downloading either payload again")
+	}
 	unavailable.Store(true)
 	result, err = fetch()
-	if err != nil || result.Generation != generation || result.Store != store || result.DownloadedBytes != 0 {
-		t.Fatalf("stale mirror control before withdrawal = %+v, %v, want reuse of the installed generation", result, err)
+	if result != (Prepared{}) || err == nil || !strings.Contains(err.Error(), "supplying bucket unavailable") {
+		t.Fatalf("mirror reuse with an unavailable installed supplier = %+v, %v, want the supplier read failure", result, err)
 	}
 	unavailable.Store(false)
+	prepareFixtureIndex(t, supplier, fixture, fixture.entry)
 
 	db := filepath.Join(base, "codegraph.db")
 	if err := os.Chmod(db, 0600); err != nil {
@@ -588,7 +599,7 @@ func TestFetchKeepsWithdrawalForInstalledBaseWithInvalidDatabaseMode(t *testing.
 	}); err != nil {
 		t.Fatalf("publish supplier withdrawal: %v", err)
 	}
-	supplierStart := len(supplier.history())
+	supplierStart = len(supplier.history())
 	result, err = fetch()
 	if !errors.Is(err, ErrBaseMissing) || result.Generation != "" {
 		t.Errorf("Fetch with supplier withdrawal = %+v, %v, want ErrBaseMissing and no generation", result, err)
@@ -608,7 +619,7 @@ func TestFetchKeepsWithdrawalForInstalledBaseWithInvalidDatabaseMode(t *testing.
 	}
 	assertPrepareContractBase(t, base, fixture)
 	unavailable.Store(true)
-	mirrorStart := len(mirror.history())
+	mirrorStart = len(mirror.history())
 	mediaStart := baseMediaReads.Load()
 	result, err = fetch()
 	if !errors.Is(err, ErrBaseMissing) || result.Generation != "" {
