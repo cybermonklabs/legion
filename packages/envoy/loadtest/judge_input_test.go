@@ -1035,3 +1035,30 @@ func TestDisturbedPodsSayWhatTheRunCouldNotRead(t *testing.T) {
 		t.Errorf("the section of an empty record is %q, want %q", got, want)
 	}
 }
+
+func TestStoredRunNeverCallsTheServersCommitTheHarnessCommit(t *testing.T) {
+	dir := t.TempDir()
+	meta := metaFile{BuildCommit: strings.Repeat("a", 40)}
+	r := runIdentity(dir, meta, summary{}, winStart, winEnd)
+	if r.HarnessCommit != "" {
+		t.Fatalf("old run reports harness commit %q from the server's build_commit", r.HarnessCommit)
+	}
+	metaJSON, err := json.Marshal(r)
+	if err != nil || !strings.Contains(string(metaJSON), "harness_identity_unread") {
+		t.Fatalf("absent harness identity is not reported as absent: %s (%v)", metaJSON, err)
+	}
+	var m metaFile
+	image := "example.invalid/loadtest@sha256:" + strings.Repeat("c", 64)
+	commit := strings.Repeat("b", 40)
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{"build_commit":%q,"harness_commit":%q,"harness_image_ref":%q}`, meta.BuildCommit, commit, image)), &m); err != nil {
+		t.Fatal(err)
+	}
+	r = runIdentity(dir, m, summary{}, winStart, winEnd)
+	b, err := json.Marshal(r)
+	if err != nil || r.HarnessCommit != commit || !strings.Contains(string(b), image) {
+		t.Fatalf("recorded harness identity is lost: %s (%v)", b, err)
+	}
+	if md := renderReportMarkdown(report{Run: r}); !strings.Contains(md, image) || !strings.Contains(md, commit) {
+		t.Fatalf("REPORT.md omits the harness identity: %s", md)
+	}
+}

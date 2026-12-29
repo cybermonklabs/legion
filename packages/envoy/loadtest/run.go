@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -82,6 +83,7 @@ type runConfig struct {
 	natsConns                        int
 	heapSamples                      bool
 	buildCommit                      string
+	harnessCommit, harnessImageRef   string
 	buildDirty                       bool
 	serverCPUs, generatorCPUs        string
 	serverCPUCount                   int
@@ -320,6 +322,8 @@ Other environment:
 	loopFactor := fs.Float64("loop-factor", 0, fmt.Sprintf("the load factor of its series' grid that this step stands at, recorded in summary.json as config.loop_factor: loadgen curves draws the step's curve at it (0 leaves the factor to the step's own rates, requests/s ÷ %d or events/s ÷ %d, which is the cluster series' baseline)", clusterBaselineRPS, clusterBaselineEPS))
 	generatorRole := fs.String("generator-role", "", "the cgroup.json role of the machine that runs this generator (vm-<host>, as loadgen vm-sample names a VM's own series), recorded in summary.json as config.generator_role: loadgen curves voids a step whose generator was starved, and the application VMs report a vm- role too, so no name can be guessed")
 	buildCommit := fs.String("build-commit", "", "commit Dispatch was built from, for meta.json")
+	harnessCommit := fs.String("harness-commit", os.Getenv("LOADTEST_CLUSTER_COMMIT"), "the source commit stamped into the load-test image at build time; absent stays absent")
+	harnessImage := fs.String("harness-image-ref", os.Getenv("LOADTEST_IMAGE_REF"), "the load-test image reference with its sha256 digest, recorded by run-job")
 	buildDirty := fs.Bool("build-dirty", false, "the build's tree had uncommitted changes, for meta.json")
 	boxBusyBefore := fs.Float64("box-busy-before", -1, "the box's busy fraction read before Dispatch started (loadgen box-busy); default: read it now")
 	boxBusyGate := fs.String("box-busy-gate", "", "the readings of the box's busy fraction that run-step.sh's quiet-box gate took before the step (loadgen box-busy), comma separated, the last the one the step started on; default: no gate ran")
@@ -347,6 +351,9 @@ Other environment:
 
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *harnessImage != "" && !campaignDigestRef(*harnessImage) {
+		return fmt.Errorf("-harness-image-ref %q must be REF@sha256:<64 hex digits>", *harnessImage)
 	}
 	given := map[string]bool{}
 	var replayOnly []string
@@ -717,6 +724,7 @@ Other environment:
 		heapSamples: *heapSamples, unitStarts: *unitStarts, unitLife: *unitLife,
 		loopListeners: loopEndpoints, driverTopics: *driverTopics, receiptDeadline: *receiptDeadline,
 		buildCommit: *buildCommit, buildDirty: *buildDirty, boxBusyBefore: *boxBusyBefore, busyGate: gate,
+		harnessCommit: *harnessCommit, harnessImageRef: *harnessImage,
 		serverCPUs: serverCPUs, serverCPUCount: serverCPUCount, generatorCPUs: os.Getenv("LOADTEST_GENERATOR_CPUS"),
 		xactInterval:     *xactInterval,
 		editors:          editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
@@ -950,6 +958,8 @@ type metaFile struct {
 	PostgresVersionError string            `json:"postgres_version_error,omitempty"`
 	BuildCommit          string            `json:"build_commit"`
 	BuildDirty           bool              `json:"build_dirty"`
+	HarnessCommit        string            `json:"harness_commit"`
+	HarnessImageRef      string            `json:"harness_image_ref"`
 	DispatchCommit       string            `json:"dispatch_commit"`
 	DispatchBinarySHA256 string            `json:"dispatch_binary_sha256"`
 	DispatchBuild        json.RawMessage   `json:"dispatch_build,omitempty"`
@@ -2456,6 +2466,22 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 		Step: cfg.name, Args: cfg.args, Nproc: runtime.NumCPU(), BuildCommit: cfg.buildCommit, BuildDirty: cfg.buildDirty,
 		Stack: cfg.ep.stack, PGDirect: cfg.ep.pgDirect, EnvoyRTT: cfg.ep.envoyRTT, AllowForeign: cfg.allowForeign, PIDs: cfg.ep.pids,
 		ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
+		HarnessCommit: cfg.harnessCommit, HarnessImageRef: cfg.harnessImageRef,
+	}
+	if m.HarnessCommit == "" {
+		m.HarnessCommit = os.Getenv("LOADTEST_CLUSTER_COMMIT")
+	}
+	if m.HarnessImageRef == "" {
+		m.HarnessImageRef = os.Getenv("LOADTEST_IMAGE_REF")
+	}
+	if m.HarnessCommit == "" {
+		if info, ok := debug.ReadBuildInfo(); ok {
+			for _, setting := range info.Settings {
+				if setting.Key == "vcs.revision" {
+					m.HarnessCommit = setting.Value
+				}
+			}
+		}
 	}
 	if b, err := os.ReadFile("/proc/cpuinfo"); err == nil {
 		for line := range strings.SplitSeq(string(b), "\n") {
