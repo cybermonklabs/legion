@@ -17,9 +17,9 @@ Match the message whole, because the previous-shared-token warning starts with t
 `commit` names the build that served the request, so the lines of two builds that serve at one time can be told apart.
 It is empty for a build with no commit stamp.
 
-`horizon_wait_ms` is how long a read waited for a safe horizon of the event log.
-It counts the reads of the event log and of a session's answers, the references read `since` an event, and the issue lists read `changed_after` one.
-Every other request writes `0`, also a live socket, whose first subscription after a start can wait for the horizon too.
+`horizon_wait_ms` is the time that the request's reads waited for a safe horizon of the event log, added together.
+Reads that one request runs side by side each add their own wait, so it can pass `elapsed_ms`.
+It leaves out the wait of a live socket, whose first subscription after a start can wait for the horizon too.
 It overlaps `db_ms` and `db_wait_ms`, so do not add the three: a request that starts an observation of the horizon counts that observation's statements and its wait for a connection there too, and a request that joins one does not.
 
 To see what made that wait long, read the `dispatch: event horizon lag behind the head` lines of the same process and the same seconds, with `horizon=events`:
