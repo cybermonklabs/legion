@@ -73,7 +73,6 @@ import {
 import {
   type CommandScope,
   createCommandScope,
-  type ShellCommandOutcome,
   type ShellHostAdapter,
 } from "@legion/envoy-client/shell-host"
 import { postSlackReply } from "@legion/envoy-client/slack-post"
@@ -301,17 +300,20 @@ export function sessionCapabilities(session: {
 }
 
 /**
- * Creates the `shellCommand` callback that the channel router uses to run
- * commands through a command scope.  Extracted so the same composition is
- * shared between production and its integration test.
+ * Creates a channel user-turn router with shell command support baked in.
+ * Both production and its integration test call this function so the
+ * `shellCommand` wiring has a single definition site.
  */
-export function channelShellCommand(
+export function createChannelRouter(
   scope: CommandScope,
   adapter: ShellHostAdapter,
-  sessionId: () => string,
-): (command: string, line: string, messageId: string) => Promise<ShellCommandOutcome> {
-  return (command, line, messageId) =>
-    scope.executeCommand(adapter, sessionId(), command, line, { messageId })
+  options: Omit<ClaudeUserTurnRouterOptions, "shellCommand">,
+): UserTurnRouter {
+  return createUserTurnRouter({
+    ...options,
+    shellCommand: (command, line, messageId) =>
+      scope.executeCommand(adapter, options.sessionId(), command, line, { messageId }),
+  })
 }
 
 interface ChannelNotificationOf<Take, Block> {
@@ -4257,7 +4259,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     tell: TellSession,
   ): UserTurnRouter => {
     const adapter = shellAdapter()
-    const options: ClaudeUserTurnRouterOptions = {
+    return createChannelRouter(commandScope, adapter, {
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
@@ -4273,7 +4275,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
       reply,
       session: claude,
       sessionId: () => identity.id,
-      shellCommand: channelShellCommand(commandScope, adapter, () => identity.id),
       state,
       taken,
       tell,
@@ -4286,8 +4287,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
               return inbox.notification(input)
             },
           }),
-    }
-    return createUserTurnRouter(options)
+    })
   }
 
   let connection: ChannelConnection | undefined

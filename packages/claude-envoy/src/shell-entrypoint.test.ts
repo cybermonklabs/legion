@@ -48,7 +48,7 @@ import {
   createClaudeShellAdapter,
   runClaudeShellCommand,
 } from "./shell-adapter"
-import { channelShellCommand } from "./envoy-channel-server"
+import { createChannelRouter } from "./envoy-channel-server"
 
 function scratch(): string {
   return mkdtempSync(join(tmpdir(), "shell-entry-"))
@@ -2794,7 +2794,7 @@ describe("router shellCommand wiring control", () => {
     return renderInbound(raw, SESSION, DIRECT)
   }
 
-  test("with channelShellCommand wired: shell delivery returns acceptedKind command", async () => {
+  test("createChannelRouter wires shellCommand: shell delivery returns command_outcome ran", async () => {
     const scope = createCommandScope()
     const st: ClaudeShellState = {
       sessionId: () => SESSION,
@@ -2804,8 +2804,35 @@ describe("router shellCommand wiring control", () => {
       workingDirectory: () => directory,
     }
     const adapter = createClaudeShellAdapter(st)
-    const shellCommand = channelShellCommand(scope, adapter, () => SESSION)
-    const { router, replies } = minimalRouter(shellCommand)
+    const link = {
+      connected: () => true,
+      request: async () => ({ text: "" }) as never,
+    }
+    const session = modSession({ link, warn: () => undefined })
+    const stateFile = userTurnStateFile(directory, SESSION)
+    const state = userTurnState(stateFile, { handled: [], commands: [], rows: [] })
+    const replies: Array<{ body?: string; command_outcome?: string }> = []
+    const router = createChannelRouter(scope, adapter, {
+      ...NO_TRANSCRIPT,
+      taken: async () => undefined,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => ({
+            message_id: MESSAGE_ID,
+            body: "!printf router_control",
+            delivery: "steer",
+          }),
+        }) as never,
+      effortPicked: () => undefined,
+      refreshSettings: () => undefined,
+      reply: async (_delivery, result) => {
+        replies.push(result)
+      },
+      session,
+      sessionId: () => SESSION,
+      state,
+      warn: () => undefined,
+    })
     const rendered = shellDelivery()
     const prepared = await router.prepare(
       rendered,
