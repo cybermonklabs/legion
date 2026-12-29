@@ -250,7 +250,7 @@ export function PendingWritesIndicator(): ReactNode {
       {named.length === 0 ? null : (
         <section
           aria-label="Each pending change"
-          className={`max-h-48 overflow-y-auto xl:any-pointer-coarse:py-2 ${out.length === 0 ? "" : "mt-2"}`}
+          className={`-m-1 max-h-50 overflow-y-auto p-1 xl:any-pointer-coarse:py-2 ${out.length === 0 ? "" : "mt-1"}`}
         >
           <ul className="space-y-1 xl:any-pointer-coarse:space-y-3">
             {named.map((row) => {
