@@ -226,6 +226,24 @@ describe("host-abi server and client", () => {
   });
 });
 
+test("startHostAbiServer creates the pointer file parent directory when it does not exist", async () => {
+  const root = mkdtempSync(join(tmpdir(), "host-abi-pointer-"));
+  const pointerFile = join(root, "nested", "sub", "host-abi.pointer");
+  const server = await startHostAbiServer({
+    hostPid: readPpid(),
+    pointerFile,
+  });
+  try {
+    const { readFileSync } = require("node:fs");
+    const content = readFileSync(pointerFile, "utf8");
+    expect(content).toBe(server.socketPath);
+  } finally {
+    await server.stop();
+    const { rmSync } = require("node:fs");
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 function readPpid(): number {
   const { readPpid: rp } = require("./peer-check");
   return rp(process.pid) ?? process.ppid;

@@ -131,8 +131,6 @@ function validateEvent(
   return undefined;
 }
 
-// --- Dispatch tool command allowlist ---
-
 interface DispatchToolCommand {
   readonly process: string | null;
   readonly signIn: string | null;
@@ -312,8 +310,6 @@ function dispatchToolRefusal(args: readonly string[]): string | undefined {
   return undefined;
 }
 
-// --- Dispatch command environment ---
-
 const DISPATCH_TOOL_PATHS: Readonly<Record<string, boolean>> = {
   AGENT_SECRETS_DEVICE_LOGIN_FILE: true,
   AGENT_SECRETS_KEY_DIR: true,
@@ -418,8 +414,6 @@ function runDispatchCommand(
   return promise;
 }
 
-// --- Transcript lookup for dispatch tool cwd ---
-
 const foundTranscripts = new Map<string, string | null>();
 
 async function findTranscript(home: string, threadId: string): Promise<string | null> {
@@ -483,8 +477,6 @@ function latestTurnCwd(transcriptPath: string | null): string | undefined {
   return undefined;
 }
 
-// --- Host-abi session lookup ---
-
 interface ThreadInfo {
   readonly sessionId: string;
   readonly codexHome: string;
@@ -515,8 +507,6 @@ async function lookupThread(
     throw error;
   }
 }
-
-// --- Server entry point ---
 
 function dispatchToolDefinition() {
   return {
@@ -575,7 +565,6 @@ async function runDispatchTool(
     };
   }
 
-  // Look up the thread's session via host-abi
   const info = await lookupThread(abiClient, thread);
 
   if (signal.aborted) {
@@ -607,8 +596,6 @@ async function runDispatchTool(
   );
   return { text: `${output}${output.endsWith("\n") || output === "" ? "" : "\n"}[exit ${code}]` };
 }
-
-// --- Main server ---
 
 async function serve(): Promise<void> {
   const abiClient = hostAbiClient();
@@ -644,7 +631,6 @@ async function serve(): Promise<void> {
       if (typeof tid === "string" && /^[0-9A-Za-z-]+$/.test(tid)) thread = tid;
     }
 
-    // Verify codex-envoy is reachable via host-abi
     const reachable = await envoyReachable(abiClient, thread ?? "unknown");
     if (!reachable) {
       return {
@@ -674,19 +660,6 @@ async function serve(): Promise<void> {
   process.stdin.once("end", () => process.exit(0));
   await server.connect(new StdioServerTransport());
 
-  // Subscribe to host-abi person-turn events.  Dispatch owns the person-
-  // turn policy: it runs acceptUserTurn from pi-shared/accept-user-turn
-  // against each PersonTurnEvent from the Envoy plugin.
-  //
-  // The subscriber receives PersonTurnEvent data, reconstructs a
-  // RenderInboundResult via renderFromEvent, calls acceptUserTurn (which
-  // calls Dispatch's HTTP API), and returns a PersonTurnDisposition.
-  //
-  // The thread identity comes from the marker file (LEGION_CODEX_THREAD_FILE)
-  // for managed agents, or from CODEX_THREAD_ID for ordinary sessions.
-  //
-  // On session teardown, the connection closes and the host-abi server
-  // sees SUBSCRIBER_DISCONNECTED.
   const handled = new Set<string>();
 
   const connectAndSubscribe = async (threadId: string): Promise<void> => {
@@ -701,8 +674,6 @@ async function serve(): Promise<void> {
           return { id: event.id, accepted: false, result: validationError };
         }
 
-        // Reconstruct a RenderInboundResult from the PersonTurnEvent
-        // and run the full acceptance policy.
         const personEvent = data as unknown as PersonTurnEvent;
         const rendered = renderFromEvent(personEvent);
 
@@ -713,9 +684,6 @@ async function serve(): Promise<void> {
               ? {
                   storedAt: personEvent.frame.storedAt,
                   receivedAtMonotonicMs: personEvent.frame.receivedAtMonotonicMs,
-                  // claimFirstHandling cannot cross process boundaries.
-                  // The subscriber creates its own proof key inside
-                  // acceptUserTurn when no claim function is provided.
                 }
               : undefined,
           handled: (key) => handled.has(key),
@@ -724,11 +692,7 @@ async function serve(): Promise<void> {
           },
           dispatch: (ms) => createDispatchClient(threadId, ms),
           actorId: threadId,
-          checkRecipient: () => {
-            // Session identity does not change inside the MCP server
-            // process.  In the envoy channel-server, this checks that
-            // the channel recipient has not moved to another conversation.
-          },
+          checkRecipient: () => {},
           warn: (refusal: UserTurnRefusal) => {
             const { delivery, reason } = refusal;
             process.stderr.write(
@@ -738,8 +702,6 @@ async function serve(): Promise<void> {
         });
 
         if (result === undefined) {
-          // isUserTurnCandidate returned false, or the HTTP accept was
-          // refused.  The warn callback already recorded the refusal.
           return {
             id: event.id,
             accepted: false,
@@ -787,7 +749,6 @@ async function serve(): Promise<void> {
   // biome-ignore-end lint/complexity/useLiteralKeys: see above.
 
   if (markerFile !== undefined) {
-    // Managed agent: try reading the marker now; if absent, watch for it.
     const tryReadMarker = (): string | undefined => {
       try {
         const raw = readFileSync(markerFile, "utf8");
@@ -802,8 +763,6 @@ async function serve(): Promise<void> {
     if (threadId !== undefined) {
       await connectAndSubscribe(threadId);
     } else {
-      // Watch the marker file.  When the Go daemon writes it, connect
-      // and stop watching.  This replaces the bounded 5x200ms retry.
       watchFile(markerFile, { interval: 100 }, () => {
         const id = tryReadMarker();
         if (id !== undefined) {
@@ -813,12 +772,8 @@ async function serve(): Promise<void> {
       });
     }
   } else if (threadEnv !== undefined) {
-    // Ordinary session: the thread identity is in the environment.
     await connectAndSubscribe(threadEnv);
   }
-  // If neither marker nor CODEX_THREAD_ID is set, no subscription.
-  // The dispatch plugin still serves the dispatch tool but does not
-  // receive person-turn events through host-abi.
 
   // Keep alive until stdin closes
   const { promise } = Promise.withResolvers<void>();
