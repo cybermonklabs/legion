@@ -18,6 +18,7 @@ import os
 import stat
 import sys
 import time
+import types
 from collections.abc import Collection
 from typing import Any
 
@@ -54,8 +55,8 @@ class _Load:
         self.was_relative = False
         self.scratch: str | None = None
         self.notes: str | None = None
-        self._until = until
-        self._own = own
+        self.began_in: set[types.FrameType] = set()  # the host's calls that go on around it
+        self._own = (until, *own)
         self._libraries: dict[str, bool | None] = {}  # None for code that is of neither
 
     def note(self, kind: str, path: str, *, is_python: bool = True) -> None:
@@ -87,17 +88,17 @@ class _Load:
         None where the host asks for itself, or a library that it calls does. Where the host only
         runs a module for an import, as Python's own loader does, or imports one, it asks nothing."""
         found, is_for_project, is_import, is_over = set[str](), False, False, False
-        frame = sys._getframe(2)
-        while frame is not None and not is_over:
+        frame: types.FrameType | None = sys._getframe(2)
+        while frame is not None and not (is_over := frame in self.began_in):
             name = frame.f_code.co_filename
-            if name == self._until or name.startswith(self._own):
-                while name == self._until or name.startswith(self._own):
-                    is_over |= name == self._until
-                    frame = None if frame is None else frame.f_back
-                    name = "" if frame is None else frame.f_code.co_filename
-                if name.startswith(_hooks.IMPORTS):
-                    is_over = False
-                elif not is_import:
+            if name.startswith(self._own):
+                while name.startswith(self._own):
+                    frame = frame.f_back
+                    if frame is None or frame in self.began_in:
+                        name = ""
+                        break
+                    name = frame.f_code.co_filename
+                if not (name.startswith(_hooks.IMPORTS) or is_import):
                     found.clear()
                 continue
             if name not in self._libraries:
@@ -151,6 +152,8 @@ class _Load:
 
     def found(self, path: str, what: int) -> None: ...
     def make(self, path: str) -> None: ...
+    def has_made(self, path: str) -> bool:
+        return False
 
     def remove(self, path: str) -> None:
         at = there(path, follow=False)
@@ -192,9 +195,9 @@ def load_begins(
     library: str | None = None,
     scratch: str | None = None,
 ) -> None:
-    """Forgets the load before, and notes from now on what is read below `root`. `until` is the
-    source file of the host whose code imports the project, and `own` has the directories of the
-    host's code. With `library`, the library that `write_library` wrote, C code is heard too, and
+    """Forgets the load before, and notes from now on what is read below `root`. The host calls it
+    in the thread that loads the project: its own calls that go on now ask nothing for the project.
+    `until` is a source file of the host's code, and `own` has the directories with more of it. With `library`, the library that `write_library` wrote, C code is heard too, and
     `scratch` is a directory for its notes."""
     global _load, _held
     own = tuple(os.path.join(path, "") for path in own)
@@ -217,6 +220,11 @@ def load_goes_on() -> None:
     if _load is None:
         raise RuntimeError("no load has begun")
     _hooks.listener = _load
+    frame: types.FrameType | None = sys._getframe()
+    while frame is not None:
+        if frame.f_code.co_filename.startswith(_load._own):
+            _load.began_in.add(frame)
+        frame = frame.f_back
     if _held is not None and _load.scratch is not None and _load.notes is None:
         try:
             _load.notes = _held.begin(_load.scratch)
@@ -232,6 +240,7 @@ def load_is_over() -> None:
         _hooks.listener = None
         if replaced := _hooks.replaced():
             _missed[_hooks.REPLACED.format(replaced)] = None
+    _load.began_in.clear()
     _end_notes(_load)
     _load.names_of_modules()
     if (_held is None or _load.scratch is None) and (unheard := _c_code.unheard()):

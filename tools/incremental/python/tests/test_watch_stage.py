@@ -437,6 +437,7 @@ def test_the_names_of_a_directory_that_it_moved_away_are_not_its_own(
 ) -> None:
     (root / "notes").mkdir()
     (root / "notes/own.txt").write_text("old")
+    os.utime(root / "notes", (1, 1))  # or it could be of the stage
 
     def work() -> None:
         os.listdir("notes")
@@ -444,7 +445,7 @@ def test_the_names_of_a_directory_that_it_moved_away_are_not_its_own(
         os.mkdir("notes")
         (root / "notes/own.txt").write_text("new")
 
-    assert used(stage(work)) == {"dirs": ["notes"]}
+    assert used(stage(work)) == {"dirs": ["notes"], "left": ["notes"]}
 
 
 @pytest.mark.parametrize(
@@ -1209,6 +1210,45 @@ def test_where_a_module_of_python_itself_was_looked_for_first(root: pathlib.Path
         (root / name).write_text("")
     assert watch.modules_like_pythons(str(root)) == ["colorsys.py", "json", "random.so"]
     assert watch.modules_like_pythons(str(root / "gone")) == []
+
+
+def test_who_writes_many_files_into_its_own_directory_tells_of_it_once(
+    stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As `os.makedirs(..., exist_ok=True)` does before each file."""
+    told = list[str]()
+    for name in ("ask", "read", "make", "found"):
+        real = getattr(_stage.Seen, name)
+
+        def hears(
+            self: _stage.Seen,
+            path: str,
+            *given: int,
+            real: Callable[..., None] = real,
+            name: str = name,
+        ) -> None:
+            if path.endswith("/made"):
+                told.append(name)
+            real(self, path, *given)
+
+        monkeypatch.setattr(_stage.Seen, name, hears)
+
+    def work() -> None:
+        for number in range(3):
+            os.makedirs("made", exist_ok=True)
+            assert os.path.isdir("made")
+            open(f"made/{number}.txt", "w").close()
+
+    record = stage(work)
+    assert told.count("make") == 1
+    assert told[told.index("make") + 1 :] == []
+    assert (record["links"], record["dirs"], record["files"]) == ([], [], [])
+
+
+def test_a_directory_that_was_there_counts_however_often_it_is_made(stage: Finish) -> None:
+    os.mkdir("there")
+    record = stage(lambda: [os.makedirs("there", exist_ok=True) for _ in range(2)])
+    assert record["links"] == ["there"]
 
 
 def test_a_directory_with_no_code_stands_for_no_module_of_python_itself(
