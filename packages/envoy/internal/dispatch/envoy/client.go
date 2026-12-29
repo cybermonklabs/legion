@@ -1,7 +1,8 @@
 // Package envoy is Dispatch's client for the Envoy listener's HTTP control API
 // (cmd/listener/api.go). Every body it sends and every answer it reads is the listener's own
 // type (listenerwire), never a copy of one. It also holds Dispatch's sender to Envoy's role service
-// (RoleSender), the one place that uses the names of that service's contract.
+// (RoleSender) and its reader of who holds a role there (RoleReader), the one place that uses the names
+// of that service's contract.
 package envoy
 
 import (
@@ -198,6 +199,8 @@ const (
 // listenerwire.SessionInfo for a registry read or the list (sessionOf) and listenerwire.RoleHolder
 // for a role lookup (Role), and keeps what Dispatch uses of them. Its JSON names are Dispatch's:
 // its route roster stores the rows (api/issue_route_status.go) and GET /api/v1/agents answers them.
+// HolderEpoch is not among them: it is the epoch under which Role found the session, 0 where the
+// listener named the holder.
 type Session struct {
 	SessionID    string                  `json:"session_id"`
 	Title        string                  `json:"title"`
@@ -210,6 +213,7 @@ type Session struct {
 	Capabilities []string                `json:"capabilities"`
 	LastSeen     int64                   `json:"last_seen"`
 	State        string                  `json:"state"`
+	HolderEpoch  uint64                  `json:"-"`
 }
 
 func (s *Session) normalize(sessionID string) {
@@ -293,6 +297,7 @@ type Client struct {
 	clock        clock.Clock
 	callDeadline clock.Deadline
 	logger       *slog.Logger
+	roleHolders  RoleHolders
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -448,6 +453,12 @@ func WithGoogleIdentity(audience string) Option {
 // WithLogger names the logger the client writes its lines to, slog.Default() when none is named.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *Client) { c.logger = logger }
+}
+
+// WithRoleHolders makes Role ask holders in place of the listener. Its Session then holds what holders
+// says and nothing of the session's own registration, so no title and no capabilities.
+func WithRoleHolders(holders RoleHolders) Option {
+	return func(c *Client) { c.roleHolders = holders }
 }
 
 // New returns a client for an Envoy listener's HTTP control API. Unless WithHTTPClient names an
@@ -824,7 +835,20 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 // having no holder: that holder is read through the session route, which answers an unresponsive
 // record like any other, so the delivery still resolves to it and its frame is stored until it
 // answers again (lapsedRoleHolder).
+//
+// A client with WithRoleHolders asks no listener here, and its errors are those of RoleHolders.
 func (c *Client) Role(ctx context.Context, role string) (Session, error) {
+	if c.roleHolders != nil {
+		held, err := c.roleHolders.Holder(ctx, role)
+		if err != nil {
+			return Session{}, err
+		}
+		holder := Session{
+			SessionID: held.SessionID, Roles: []string{role}, LastSeen: held.LastSeen, State: held.State, HolderEpoch: held.Epoch,
+		}
+		holder.normalize(held.SessionID)
+		return holder, nil
+	}
 	route := "/v1/roles/" + url.PathEscape(role)
 	response, err := c.get(ctx, route, includeUnresponsive)
 	if err != nil {

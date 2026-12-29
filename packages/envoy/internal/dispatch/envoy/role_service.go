@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/micro"
@@ -28,12 +27,13 @@ const (
 )
 
 // RoleCaller is Dispatch as a caller of the role service: the subject that it asks on, the prefix that
-// each answer comes under, and the authority that it states with each send.
+// each answer comes under, and the authority that it states with each send and each read.
 type RoleCaller struct {
 	MachineID   string
 	Subject     string
 	ReplyPrefix string
 	authority   native.RoleRequestAuthority
+	stated      string
 }
 
 // NewRoleCaller is the Dispatch of machineID. It refuses an id that no subject of the role service can
@@ -51,9 +51,13 @@ func NewRoleCaller(machineID string) (RoleCaller, error) {
 	if err != nil {
 		return RoleCaller{}, err
 	}
+	authority := native.RoleRequestAuthority{Scope: &scope}
+	stated, err := native.EncodeRoleRequestAuthority(authority)
+	if err != nil {
+		return RoleCaller{}, err
+	}
 	return RoleCaller{
-		MachineID: machineID, Subject: subject, ReplyPrefix: replies,
-		authority: native.RoleRequestAuthority{Scope: &scope},
+		MachineID: machineID, Subject: subject, ReplyPrefix: replies, authority: authority, stated: string(stated),
 	}, nil
 }
 
@@ -182,9 +186,8 @@ func (s *RoleSender) answered(message roleMessage, reply envoybus.RoleServiceAns
 }
 
 func readRoleAnswer(reply envoybus.RoleServiceAnswer) (answer rolesend.Answer, words string) {
-	if code := reply.Headers[micro.ErrorCodeHeader]; len(code) > 0 {
-		words = fmt.Sprintf("the role service answered %s: %s", code[0], strings.Join(reply.Headers[micro.ErrorHeader], ", "))
-		status, err := strconv.Atoi(code[0])
+	if words, failed := roleServiceError(reply); failed {
+		status, err := strconv.Atoi(reply.Headers[micro.ErrorCodeHeader][0])
 		if err != nil {
 			return maybeStored, words
 		}
@@ -196,7 +199,7 @@ func readRoleAnswer(reply envoybus.RoleServiceAnswer) (answer rolesend.Answer, w
 	}
 	answer = rolesend.Answer{Outcome: rolesend.Unavailable, EventID: sent.EventID, Reason: sent.Reason}
 	if sent.Holder != nil {
-		answer.Holder = sent.Holder.Session
+		answer.Holder, answer.HolderEpoch = sent.Holder.Session, sent.Holder.HolderEpoch
 	}
 	switch sent.Outcome {
 	case native.RoleSendOutcomeDelivered:

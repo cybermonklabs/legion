@@ -33,7 +33,7 @@ type pendingEvent struct {
 	failureLog   string
 	record       *recordIssue
 	asksUnfollow bool
-	roleTriedFor map[string]float64
+	roleSends    map[string]roleSends
 	readAt       time.Time
 }
 
@@ -115,7 +115,7 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `, ` + roleTriedForSQL + `
+	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `, ` + roleSendsSQL + `
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -199,7 +199,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&recordProject,
 			&item.marked,
 			&recorded,
-			&item.roleTriedFor,
+			&item.roleSends,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"
