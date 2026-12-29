@@ -32,7 +32,10 @@ type sightFixture struct {
 	hiddenHandoff             string
 	walkValues, seenValues    map[string]string
 	walkMarkers               []string
-	hiddenNoLonger            func(t *testing.T)
+	hiddenTexts               []string
+	// alsoRead is one more id for each of these patterns.
+	alsoRead       map[string]string
+	hiddenNoLonger func(t *testing.T)
 }
 
 const sightHiddenSession = "session-of-HIDDEN-0001"
@@ -60,6 +63,10 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 	`, sightHiddenSession).Scan(&fixture.hiddenFile); err != nil {
 		t.Fatalf("store HIDDEN's session's file: %v", err)
 	}
+	seedExec(t, rig.database, "store the version of HIDDEN's session's file", `
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		select $1::uuid, 1, png, 'image/png', length(png), encode(sha256(png), 'hex'), jsonb_build_array(jsonb_build_object('kind', 'session', 'id', $2::text))
+		from (values ('\x89504e470d0a1a0a'::bytea)) file (png)`, fixture.hiddenFile, sightHiddenSession)
 	for _, place := range []struct {
 		project string
 		values  map[string]string
