@@ -978,7 +978,7 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
 			t.Fatalf("the schema holds no table %s to compare with", pair.priority)
 		}
-		columns := workflow.columns
+		columns := withoutWriterColumns(workflow.columns)
 		if pair.extra != "" {
 			if !slices.Contains(columns, pair.extra) {
 				t.Errorf("%s carries no %q among\n%v", pair.workflow, pair.extra, columns)
@@ -1276,6 +1276,14 @@ func tableShape(t *testing.T, pool *store.Pool, table string) shape {
 			order by indexname
 		`),
 	}
+}
+
+// withoutWriterColumns leaves out who wrote a workflow node and for whom, which a priority node does not keep.
+func withoutWriterColumns(columns []string) []string {
+	return slices.DeleteFunc(columns, func(column string) bool {
+		name, _, _ := strings.Cut(column, " ")
+		return strings.HasPrefix(name, "writer_") || name == "recipient_project"
+	})
 }
 
 func valueTuples(t *testing.T, pool *store.Pool, id, attribute string) int {
