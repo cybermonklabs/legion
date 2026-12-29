@@ -18,6 +18,8 @@ const (
 	fullOldSilent = 4 * time.Second
 	// fullOldConsumer is one name for all, so that a reader that starts finds what one before it has left behind.
 	fullOldConsumer = "full-old"
+
+	fullOldBehind = 5
 )
 
 // errFullNoRight says that another reader of old copies has been given the right to read.
@@ -36,9 +38,11 @@ type fullConsumer struct {
 	// read is the number of the last copy that came, first the one with which the mailbox began when the consumer was made,
 	// and missing a number that a consumer has left out.
 	read, first, missing uint64
+
+	behind int
 }
 
-// bringTo has the consumer read from the number from on. It alone knows how that is done, and makes the consumer anew.
+// The trial recreates its one-copy consumer; the product moves its three-copy consumer to another server.
 func (f *fullConsumer) bringTo(ctx context.Context, from uint64) error {
 	wait, stop := context.WithTimeout(ctx, 2*fullAnswerWithin)
 	defer stop()
@@ -75,6 +79,21 @@ func (f *fullConsumer) bringTo(ctx context.Context, from uint64) error {
 
 func (f *fullConsumer) began() uint64 { return f.first }
 
+// A server can lack minutes of mail after NATS calls it current.
+func (f *fullConsumer) ends(ctx context.Context, through, until uint64) (uint64, error) {
+	wait, stop := context.WithTimeout(ctx, fullAnswerWithin)
+	defer stop()
+	_, last, err := f.bounds(wait)
+	if err != nil {
+		return through, err
+	}
+	if f.behind++; last > through && f.behind <= fullOldBehind {
+		return through, fmt.Errorf("the consumer ends at copy %d, and the mailbox at %d", through, last)
+	}
+	f.behind = 0
+	return until, nil
+}
+
 // copies reads count copies at most from the number from on, and says up to which number it has looked. Where nothing lies
 // behind them that is until, the last one that somebody waits for.
 //
@@ -85,6 +104,12 @@ func (f *fullConsumer) copies(ctx context.Context, from, until uint64, count int
 	through = from - 1
 	if f.on == nil || f.read != through {
 		if err := f.bringTo(ctx, from); err != nil {
+			return nil, through, err
+		}
+		if f.on.CachedInfo().NumPending == 0 {
+			// It would bring nothing, and say so only after fullOldSilent.
+			f.on = nil
+			through, err = f.ends(ctx, through, until)
 			return nil, through, err
 		}
 	}
@@ -132,10 +157,12 @@ func (f *fullConsumer) copies(ctx context.Context, from, until uint64, count int
 			return nil, through, errors.New("the consumer brings nothing")
 		}
 	}
-	f.on = on
-	if pending == 0 {
-		through = max(through, until)
+	if pending == 0 && through < until {
+		if through, err = f.ends(ctx, through, until); err != nil {
+			return copies, through, err
+		}
 	}
+	f.on, f.behind = on, 0
 	return copies, through, nil
 }
 

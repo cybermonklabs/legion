@@ -3,6 +3,7 @@
 package loadrun
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -75,6 +76,9 @@ type fullPlay struct {
 	said       []fullPlaySaid
 	alerts     []string
 
+	lacks    func() uint64
+	lacking  uint64
+	consumer fullConsumer
 	// at is the number that the consumer brings next, and made counts how often it was brought to another one. starts is where
 	// each way up began, and read counts the numbers that were read. loads is how often each block was read from the disk;
 	// the server still has the recent ones.
@@ -111,6 +115,8 @@ func newFullPlay(t *testing.T, most, sessions int) *fullPlay {
 		lost: map[int][]uint64{}, beside: map[int][]uint64{}, waits: map[int]int{}, loads: map[uint64]int{},
 	}
 	p.mail = newFullOldMail(most, fullOldAhead, fullOldNear, func(sid, what string) { p.alerts = append(p.alerts, sid+": "+what) })
+	p.lacks = func() uint64 { return 0 }
+	p.consumer.bounds = func(context.Context) (uint64, uint64, error) { return p.first, uint64(len(p.own)) - 1, nil }
 	return p
 }
 
@@ -358,12 +364,12 @@ func (p *fullPlay) goesUp() {
 		}
 		if p.at != work.from {
 			p.made++
-			p.at = work.from
+			p.at, p.lacking = work.from, p.lacks()
 			p.up -= fullPlayNew
 			p.making += fullPlayNew
 		}
 		var reads []fullOldRead
-		last, through, count := uint64(len(p.own))-1, work.from-1, 0
+		last, through, count := uint64(len(p.own))-1-p.lacking, work.from-1, 0
 		for number := max(work.from, p.first); number <= last && count < work.count; number++ {
 			through = number
 			count++
@@ -377,8 +383,15 @@ func (p *fullPlay) goesUp() {
 				reads = append(reads, fullOldRead{int(p.own[number]), fullText{Number: number, Before: p.before[number]}})
 			}
 		}
-		if p.at = through + 1; through >= last || last < work.from {
-			through = max(through, work.until)
+		if p.at = through + 1; through < work.until && (through >= last || last < work.from) {
+			var err error
+			if through, err = p.consumer.ends(p.t.Context(), through, work.until); err != nil {
+				p.at = 0
+				p.up -= fullOldTick
+				p.making += fullOldTick
+			}
+		} else {
+			p.consumer.behind = 0
 		}
 		p.read += count
 		if p.meanwhile != nil {
@@ -983,6 +996,68 @@ func TestFullPlayChanges(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestFullPlayBehind(t *testing.T) {
+	const missed = fullPlayHour / 2
+	for _, row := range []struct {
+		name  string
+		store func(p *fullPlay)
+	}{
+		{"four hours", func(p *fullPlay) { p.deal(4*fullPlayHour, 0) }},
+		{"an hour, and one session in twenty was quiet for long before", fullPlayQuiet},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			p := newFullPlay(t, 4*fullPlayGiB, fullPlaySessions)
+			row.store(p)
+			p.atOnce()
+			server := rand.New(rand.NewPCG(1, 7))
+			p.lacks = func() uint64 {
+				if server.IntN(3) == 0 {
+					return missed
+				}
+				return 0
+			}
+			longest := p.play(fullPlayWithin)
+			t.Logf("each session has its copies at most %.0f s after its return; %d ways up", longest.Seconds(), p.mail.ways)
+			t.Log(p.spent())
+			if p.gets != 0 || len(p.lost) != 0 || len(p.alerts) != 0 {
+				t.Errorf("the leader is asked for %d copies, %d sessions are told of a loss, and the alerts are %v", p.gets, len(p.lost), p.alerts)
+			}
+		})
+	}
+}
+
+func fullPlayQuiet(p *fullPlay) {
+	quiet := func(session int) bool { return session%20 == 7 }
+	for session := range p.numbers {
+		if quiet(session) {
+			p.store(session, false)
+		}
+	}
+	p.fill(17_000_000)
+	for session := range p.numbers {
+		if !quiet(session) {
+			p.store(session, false)
+		}
+	}
+	for i := range fullPlayHour {
+		session := p.random.IntN(fullPlaySessions)
+		for quiet(session) {
+			session = p.random.IntN(fullPlaySessions)
+		}
+		p.store(session, false)
+		if late := 7 + 20*((i/200)%(fullPlaySessions/20)); i > fullPlayHour*2/5 && i%200 == 0 && len(p.numbers[late]) < 3 {
+			p.store(late, false)
+		}
+	}
+	for session, all := range p.numbers {
+		if quiet(session) && len(all) < 2 {
+			p.store(session, false)
+			all = p.numbers[session]
+		}
+		p.place[session], p.numbers[session] = all[0], all[1:]
 	}
 }
 

@@ -5,6 +5,7 @@ package loadrun
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -160,6 +161,40 @@ func TestFullConsumerReads(t *testing.T) {
 	}
 }
 
+func TestFullConsumerBehind(t *testing.T) {
+	nc := fullRulesConn(t, fullRulesServer(t, true))
+	c := fullConfigOf(0.004, 1, 1)
+	js := fullRulesStreams(t, nc, c)
+	fullChainOf(t, js, c, 100)
+	rows := newFullRows(t.TempDir(), "rules")
+	defer rows.close()
+	var right atomic.Bool
+	right.Store(true)
+	f := fullConsumerOf(nc, c, rows, &right)
+	f.bounds = func(context.Context) (uint64, uint64, error) { return 1, 200, nil }
+	for _, from := range []uint64{51, 101} {
+		began := time.Now()
+		copies, through, err := f.copies(t.Context(), from, 150, 100)
+		if want := int(101 - from); err == nil || len(copies) != want || through != 100 || time.Since(began) > fullOldSilent/2 {
+			t.Errorf("on a server that ends at copy 100 the reader brings %d copies from %d on, want %d, and takes all up to %d for read after %s: %v", len(copies), from, want, through, time.Since(began), err)
+		}
+	}
+	fullChainOf(t, js, c, 100)
+	if copies, through, err := f.copies(t.Context(), 101, 150, 50); err != nil || len(copies) != 50 || through != 150 {
+		t.Errorf("once the server has them the reader brings %d copies up to %d, want 50 up to 150: %v", len(copies), through, err)
+	}
+	f.bounds = func(context.Context) (uint64, uint64, error) { return 1, 300, nil }
+	calls, through := 0, uint64(200)
+	for err := error(nil); through == 200 && calls <= 2*fullOldBehind; calls++ {
+		if _, through, err = f.copies(t.Context(), 201, 250, 50); (err == nil) != (through == 250) {
+			t.Errorf("the reader takes all up to %d for read: %v", through, err)
+		}
+	}
+	if through != 250 || calls != fullOldBehind+1 {
+		t.Errorf("behind numbers that no server has the reader comes to %d after %d consumers, want 250 after %d", through, calls, fullOldBehind+1)
+	}
+}
+
 // TestFullConsumerUnread has a copy that cannot be read, since it names none before it. The reader leaves it out with an
 // alert, has a new consumer when it comes to it, and goes through the mailbox twice.
 func TestFullConsumerUnread(t *testing.T) {
@@ -201,6 +236,56 @@ func TestFullConsumerUnread(t *testing.T) {
 	must(0, fullEachRow(rows.dir, "alerts", func(string, fullCells) { alerts++ }))
 	if alerts != 2 {
 		t.Errorf("%d alerts, want one for each time", alerts)
+	}
+}
+
+func TestFullConsumerReturns(t *testing.T) {
+	const missed, wanted = 100_000, 1000
+	c := fullConfigOf(0.004, 1, 1)
+	r := startFullRun(t, c, t.TempDir())
+	r.openRows("returns")
+	info, err := r.info(plainMail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leader := slices.Index([]string{plainMember(0), plainMember(1), plainMember(2)}, info.Cluster.Leader)
+	nc := must(natsgo.Connect(fmt.Sprintf("nats://127.0.0.1:%d", r.cluster.client[leader]), plainOptions("reader")...))
+	defer nc.Close()
+	js := must(jetstream.New(nc))
+	var right atomic.Bool
+	right.Store(true)
+	f := fullConsumerOf(nc, c, r.currentRows(), &right)
+	last, behind, away := info.State.LastSeq, 0, (leader+1)%3
+	for round := 0; round < 5 && behind == 0; round++ {
+		r.cluster.running()[away].stop(t)
+		for range missed / wanted {
+			for range wanted {
+				msg := natsgo.NewMsg(fullSubject(c.name(3), "aa"))
+				msg.Header.Set(fullFromHeader, fullFrom("log", last+1))
+				msg.Header.Set(fullBeforeHeader, strconv.FormatUint(last, 10))
+				msg.Data = fullBody(last+1, time.Now(), c.CopyBytes)
+				must(js.PublishMsgAsync(msg))
+				last++
+			}
+			select {
+			case <-js.PublishAsyncComplete():
+			case <-time.After(time.Minute):
+				t.Fatal("the two other servers store nothing")
+			}
+		}
+		r.cluster.startMember(t, away)
+		for came, read := time.Now(), false; time.Since(came) < 10*time.Second && !(read && behind != 0); {
+			f.on = nil
+			copies, through, err := f.copies(t.Context(), last-2*wanted+1, last-wanted, wanted)
+			if read = err == nil; read && uint64(len(copies)) != through-(last-2*wanted) {
+				t.Fatalf("%s after a server is back the reader brings %d copies from %d on, and takes all up to %d for read", time.Since(came), len(copies), last-2*wanted+1, through)
+			}
+			behind = max(behind, f.behind)
+		}
+	}
+	t.Logf("%d consumers in a row lay on the server that did not have the copies yet", behind)
+	if behind == 0 {
+		t.Error("no consumer came to lie on the server that was behind, so this shows nothing")
 	}
 }
 
