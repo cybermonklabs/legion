@@ -2084,21 +2084,26 @@ function InboxBody({
       (into) => fromRow?.contains(into) === true || paneRef.current?.contains(into) === true
     );
     keepPlace(answered);
-    setChanging((current) => ({
-      askId: answered.id,
-      open: true,
-      // Numbered past every press a card has spent, so a press after leaving Done and coming
-      // back still owes its form (`changeSpent` outlives `changing`).
-      press: Math.max(current?.press ?? 0, changeSpent.current) + 1,
-      takeFocus: () =>
-        changeWatch.take() !== undefined &&
-        (document.activeElement === pressed ||
-          focusIsLoose(fromRow) ||
-          focusIsLoose(
-            regionRef.current?.querySelector(`[data-answer-card="${CSS.escape(answered.id)}"]`) ??
-              paneRef.current
-          )),
-    }));
+    setChanging((current) => {
+      if (current?.askId === answered.id && current.open && !changeOwed(current.press)) {
+        return current;
+      }
+      return {
+        askId: answered.id,
+        open: true,
+        // Numbered past every press a card has spent, so a press after leaving Done and coming
+        // back still owes its form (`changeSpent` outlives `changing`).
+        press: Math.max(current?.press ?? 0, changeSpent.current) + 1,
+        takeFocus: () =>
+          changeWatch.take() !== undefined &&
+          (document.activeElement === pressed ||
+            focusIsLoose(fromRow) ||
+            focusIsLoose(
+              regionRef.current?.querySelector(`[data-answer-card="${CSS.escape(answered.id)}"]`) ??
+                paneRef.current
+            )),
+      };
+    });
     if (pane) openRow(rowId({ answered, kind: "answered" }));
   };
   const changeOwed = useCallback((press: number) => press > changeSpent.current, []);

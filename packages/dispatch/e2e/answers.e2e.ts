@@ -59,6 +59,25 @@ async function expectFocusedAskTurn(page: Page, id: string): Promise<void> {
   await expect(turn).toBeInViewport();
 }
 
+// SLOW(>=2s): an ask asked and answered through the server, then Done opened and its change
+// form pressed twice.
+test("a second Change answer keeps the words typed into the open form", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Change answer twice" });
+  const ask = await createAsk(issue.key, { question: "What shall we do?" }, session);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "Ship it." });
+
+  await page.goto(DONE);
+  const card = await pressChangeAnswer(page, ask.id);
+  const box = card.getByLabel("Your answer");
+  await expect(box).toHaveValue("Ship it.");
+  await box.fill("Second thoughts");
+
+  await pressChangeAnswer(page, ask.id);
+  await expect(card.getByLabel("Your answer")).toHaveValue("Second thoughts");
+  await expect(card.getByRole("button", { exact: true, name: "Save answer" })).toBeVisible();
+});
+
 // SLOW(>=2s): Seed 51 recorded answers through the server to cross the real page boundary.
 test("Show more keeps the focus while the next page of answers is read", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });

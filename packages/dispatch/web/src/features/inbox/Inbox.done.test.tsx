@@ -563,6 +563,30 @@ test("after leaving Done and coming back, the first Change answer opens its form
   }
 });
 
+test("a second Change answer on an open form keeps the words typed into it", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  changeReads();
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
+    const change = () => within(row("ask-1")).getByRole("button", { name: "Change answer" });
+    await user.click(change());
+    const pane = await screen.findByTestId("inbox-pane");
+    const box = await within(pane).findByLabelText("Your answer");
+    await user.clear(box);
+    await user.type(box, "Second thoughts");
+
+    await user.click(change());
+    await waitFor(() =>
+      expect(within(pane).getByLabelText("Your answer")).toHaveValue("Second thoughts")
+    );
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
 test("a Change answer whose ask is still being read leaves the focus where the reader moved it", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
