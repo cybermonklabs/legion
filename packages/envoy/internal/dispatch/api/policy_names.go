@@ -57,6 +57,7 @@ type (
 )
 
 const (
+<<<<<<< 79d7529882f1501814cd567dbac2ef610e45a49f
 	//go:fix inline
 	callerUndeclared = CallerUndeclared
 	//go:fix inline
@@ -86,6 +87,38 @@ const (
 	//go:fix inline
 	callerFollower = CallerFollower
 	//go:fix inline
+||||||| b1c8237ab11
+	callerUndeclared              = CallerUndeclared
+	callerNone                    = CallerNone
+	callerSignedIn                = CallerSignedIn
+	callerBearer                  = CallerBearer
+	callerBrowser                 = CallerBrowser
+	callerPerson                  = CallerPerson
+	callerPersonApprove           = CallerPersonApprove
+	callerOwnSession              = CallerOwnSession
+	callerLegionDaemon            = CallerLegionDaemon
+	callerRoleHolderDaemon        = CallerRoleHolderDaemon
+	callerNoticeDaemon            = CallerNoticeDaemon
+	callerResultsToken            = CallerResultsToken
+	callerAuthor                  = CallerAuthor
+	callerFollower                = CallerFollower
+=======
+	callerUndeclared              = CallerUndeclared
+	callerNone                    = CallerNone
+	callerSignedIn                = CallerSignedIn
+	callerBearer                  = CallerBearer
+	callerBrowser                 = CallerBrowser
+	callerPerson                  = CallerPerson
+	callerPersonApprove           = CallerPersonApprove
+	callerOwnSession              = CallerOwnSession
+	callerLegionDaemon            = CallerLegionDaemon
+	callerFenceRaiser             = CallerFenceRaiser
+	callerRoleHolderDaemon        = CallerRoleHolderDaemon
+	callerNoticeDaemon            = CallerNoticeDaemon
+	callerResultsToken            = CallerResultsToken
+	callerAuthor                  = CallerAuthor
+	callerFollower                = CallerFollower
+>>>>>>> 4b9a742018685e181a508329c3322148e4649ef7
 	callerProjectRepositoryReader = CallerProjectRepositoryReader
 	//go:fix inline
 	callerAccessAccount = CallerAccessAccount
