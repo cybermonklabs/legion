@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -178,7 +179,10 @@ func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
 		return resp, roster.lookups.Load() - before
 	}
 
-	for _, form := range []string{"", "&continuation=true", "&route_status=live", "&route_status=live&continuation=true"} {
+	for _, form := range []string{
+		"", "&continuation=true", "&route_status=live", "&route_status=live&continuation=true",
+		"&include=steps", "&include=steps&continuation=true", "&include=steps&route_status=live", "&include=steps&route_status=live&continuation=true",
+	} {
 		t.Run("limit=5"+form, func(t *testing.T) {
 			for _, pair := range []struct{ hidden, missing string }{
 				{"ref=" + hidden, "ref=" + missing},
@@ -187,13 +191,13 @@ func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
 				{"key=" + seen + "&ref=" + hidden, "key=" + seen + "&ref=" + missing},
 			} {
 				got, lookups := read(t, corpus.Outsider, "limit=5&"+pair.hidden+form)
-				want, _ := read(t, corpus.Outsider, "limit=5&"+pair.missing+form)
+				want, missed := read(t, corpus.Outsider, "limit=5&"+pair.missing+form)
 				page := decodeV2IssueListPage(t, got)
 				if len(page.Items) != 0 || page.Total == nil || *page.Total != 0 || got.Body.String() != want.Body.String() {
 					t.Errorf("%s answers\n%s\nwant an empty page of total 0, as %s answers:\n%s", pair.hidden, got.Body, pair.missing, want.Body)
 				}
-				if lookups != 0 {
-					t.Errorf("%s asked the listener %d times, want no call, which would tell it from %s by its time", pair.hidden, lookups, pair.missing)
+				if lookups != missed || lookups != 0 && !strings.Contains(form, "include=steps") {
+					t.Errorf("%s asked the listener %d times and %s %d times, want the same number, and no call without include=steps: a call more would tell the two apart by their time", pair.hidden, lookups, pair.missing, missed)
 				}
 			}
 			for _, of := range []struct {

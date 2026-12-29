@@ -1489,6 +1489,7 @@ func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
+	keys = slices.DeleteFunc(keys, func(key string) bool { return !viewerReads(viewer, legionProjectOf(key)) })
 	if read.keys != nil {
 		keys = intersectKeySlices(read.keys, keys)
 	}
