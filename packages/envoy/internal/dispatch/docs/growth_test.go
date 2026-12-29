@@ -331,3 +331,53 @@ func TestAWriteThatItsTitlesReferencesTakePastTheBoundIsRefused(t *testing.T) {
 		t.Errorf("the upload = %v, want it refused with its size, %d bytes", err, pmdoc.MaxDocumentBytes+1)
 	}
 }
+
+func TestAWritePastTwiceTheBoundIsRefusedAsTooLarge(t *testing.T) {
+	t.Parallel()
+	const before = "Before.\n"
+	words := strings.TrimSpace(strings.Repeat("word ", 2*pmdoc.MaxDocumentBytes/5+1))
+	code := "```\n" + strings.Repeat("0123456\n", 2*pmdoc.MaxDocumentBytes/8) + "```\n"
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	requireTooLarge := func(t *testing.T, err error, before string) {
+		t.Helper()
+		want := fmt.Sprintf("a markdown document is at most 1 MiB (1048576 bytes), and this change would make the document's markdown more than 2097152 bytes (it was %d); shorten the change, or split the document", len(before))
+		if !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), want) {
+			t.Errorf("got %.400v, want ErrDocumentTooLarge saying %q", err, want)
+		}
+	}
+	t.Run("an upload", func(t *testing.T) {
+		t.Parallel()
+		_, err := SeedRendering(code)
+		requireTooLarge(t, err, "")
+	})
+	for name, write := range map[string]func(*Service, string) error{
+		"a replacement": func(service *Service, artifactID string) error {
+			_, err := joinedReplaceText(service, artifactID, code, alice)
+			return err
+		},
+		"an insert": func(service *Service, artifactID string) error {
+			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "Before.", Markdown: code}}, alice, nil)
+			return err
+		},
+		"a replaced phrase": func(service *Service, artifactID string) error {
+			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Before", With: words}}, alice, nil)
+			return err
+		},
+		"an accepted suggestion": func(service *Service, artifactID string) error {
+			if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: alice}, "Before", nil); err != nil {
+				return err
+			}
+			return joinedAcceptSuggestion(service, artifactID, "s1", words, alice)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			seedServiceText(t, service, artifactID, before)
+			requireTooLarge(t, write(service, artifactID), before)
+			if held, err := service.Text(context.Background(), artifactID); err != nil || held != before {
+				t.Errorf("after the refusal the document holds %.60q: %v, want %q", held, err, before)
+			}
+		})
+	}
+}

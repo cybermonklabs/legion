@@ -165,7 +165,7 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	return withWrittenReadBack(doc)
+	return withWrittenReadBack(live, doc)
 }
 
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
@@ -174,11 +174,11 @@ func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) 
 		return nil, WrittenReadBack{}, err
 	}
 	EnsureBlockIDs(doc)
-	return withWrittenReadBack(settledWithoutDefinitions(doc, definitions.found))
+	return withWrittenReadBack(nil, settledWithoutDefinitions(doc, definitions.found))
 }
 
-func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
-	read, misread, refused, err := documentMisread(doc)
+func withWrittenReadBack(before, doc *Node) (*Node, WrittenReadBack, error) {
+	read, misread, refused, err := documentMisread(before, doc)
 	if err := refuseMisread(misread, refused, err); err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -658,7 +658,17 @@ type BlockReadBack struct {
 }
 
 func ReadBackBlock(block *Node) BlockReadBack {
-	doc, back, err := readBlockAlone(block)
+	return readBackBlock(block, func(alone *Node) (*renderer, error) { return render(alone, 0) })
+}
+
+// ReadBackWrittenBlock is ReadBackBlock of a block of the document that a write makes of before, held to the
+// length that write is held to.
+func ReadBackWrittenBlock(before, block *Node) BlockReadBack {
+	return readBackBlock(block, func(alone *Node) (*renderer, error) { return renderWrite(before, alone, 0, true, false) })
+}
+
+func readBackBlock(block *Node, render func(*Node) (*renderer, error)) BlockReadBack {
+	doc, back, err := readBlockAlone(block, render)
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
@@ -672,13 +682,13 @@ func ReadBackBlock(block *Node) BlockReadBack {
 	return read
 }
 
-func readBlockAlone(block *Node) (alone, back *Node, err error) {
+func readBlockAlone(block *Node, render func(*Node) (*renderer, error)) (alone, back *Node, err error) {
 	alone = readAlone(block)
-	markdown, err := renderSpanless(alone)
+	r, err := render(alone)
 	if err != nil {
 		return alone, nil, err
 	}
-	if back, err = ParseRendering(markdown); err != nil {
+	if back, err = ParseRendering(r.b.String()); err != nil {
 		return alone, nil, renderedNesting(block, err)
 	}
 	return alone, back, nil

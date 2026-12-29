@@ -50,7 +50,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 			return nil, acceptSpliceRefusal(err)
 		}
 	}
-	backs := blockReadBacks{}
+	backs := newBlockReadBacks(tree)
 	if code {
 		if err := refuseAcceptedCodeThatReshapes(valid, next, found, at, with, backs); err != nil {
 			return nil, err
@@ -125,11 +125,11 @@ func insideAsk(at pmdoc.TextblockAt) bool {
 	return false
 }
 
-func refuseUnreadableAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
-	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.read)
+func refuseUnreadableAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs *blockReadBacks) error {
+	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.reads)
 }
 
-func refuseReshapedAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
+func refuseReshapedAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs *blockReadBacks) error {
 	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.shape)
 }
 
@@ -226,7 +226,7 @@ func acceptSpliceRefusal(err error) error {
 	return err
 }
 
-func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, with string, backs blockReadBacks) error {
+func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, with string, backs *blockReadBacks) error {
 	broken, reshaped, err := replacementBroke(before.Node(), after, found, backs.shape)
 	if err != nil || reshaped == nil {
 		return err
@@ -283,19 +283,26 @@ func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
 	return max(m.first, m.last+len(after.Children)-m.blocks)
 }
 
-type blockReadBacks map[*pmdoc.Node]pmdoc.BlockReadBack
+type blockReadBacks struct {
+	before *pmdoc.Node
+	read   map[*pmdoc.Node]pmdoc.BlockReadBack
+}
 
-func (backs blockReadBacks) read(block *pmdoc.Node) error { return backs.of(block).Read }
+func newBlockReadBacks(before *pmdoc.Node) *blockReadBacks {
+	return &blockReadBacks{before: before, read: map[*pmdoc.Node]pmdoc.BlockReadBack{}}
+}
 
-func (backs blockReadBacks) shape(block *pmdoc.Node) error { return backs.of(block).Shape }
+func (backs *blockReadBacks) reads(block *pmdoc.Node) error { return backs.of(block).Read }
 
-func (backs blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
-	if back, read := backs[block]; read {
+func (backs *blockReadBacks) shape(block *pmdoc.Node) error { return backs.of(block).Shape }
+
+func (backs *blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
+	if back, read := backs.read[block]; read {
 		return back
 	}
-	back := pmdoc.ReadBackBlock(block)
+	back := pmdoc.ReadBackWrittenBlock(backs.before, block)
 	countBlockReadBack()
-	backs[block] = back
+	backs.read[block] = back
 	return back
 }
 

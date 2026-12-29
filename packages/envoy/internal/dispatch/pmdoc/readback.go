@@ -85,6 +85,15 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 	return readStored(doc, r.b.String())
 }
 
+func readBackWrite(before, doc *Node, spanCells int) (*Node, error) {
+	r, err := renderWrite(before, doc, spanCells, true, false)
+	if err != nil {
+		return nil, err
+	}
+	written, err := readStored(doc, r.b.String())
+	return written.Tree, err
+}
+
 func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
 	back, err := ParseRendering(markdown)
 	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
@@ -96,7 +105,7 @@ func NewMisread(before, after *Node) (string, error) {
 }
 
 func newMisread(before, after *Node, spanCells int) (misread, error) {
-	backAfter, err := readBack(after, spanCells)
+	backAfter, err := readBackWrite(before, after, spanCells)
 	if err != nil && !errors.Is(err, ErrSchema) {
 		return misread{}, err
 	}
@@ -135,8 +144,8 @@ func refusedMisread(refused error) misread {
 	return misread{kind: RefusalClass(refused), reason: refused.Error()}
 }
 
-func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	r, err := render(doc, maxSpanCells)
+func documentMisread(before, doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
+	r, err := renderWrite(before, doc, maxSpanCells, true, false)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
@@ -150,7 +159,7 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 type sameMisread struct{ id, differs string }
 
 func RefuseMisreadDocument(doc *Node) error {
-	_, misread, refused, err := documentMisread(doc)
+	_, misread, refused, err := documentMisread(nil, doc)
 	return refuseMisread(misread, refused, err)
 }
 
@@ -295,7 +304,7 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		out.Children = kept
 		last -= dropped
 	}
-	back, err := ReadBack(out)
+	back, err := readBackWrite(before, out, maxSpanCells)
 	if err != nil {
 		return out
 	}

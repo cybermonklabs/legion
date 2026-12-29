@@ -134,6 +134,7 @@ go_library(
         "walk.go",
         "whole_addresses.go",
         "work.go",
+        "write_bound.go",
     ],
     embedsrcs = [
         "schema/block-node-types.json",
@@ -325,6 +326,7 @@ go_test(
         "web_fixtures_test.go",
         "whole_addresses_test.go",
         "workspace_attribute_test.go",
+        "write_bound_test.go",
         "writer_spelling_test.go",
         "ytext_ranges_test.go",
     ],
