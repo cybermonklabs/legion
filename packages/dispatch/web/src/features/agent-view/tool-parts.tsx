@@ -27,11 +27,7 @@ import type { ToolFields, ToolThreadPart } from "./conversation";
 import { readNativeQuestion } from "./native-question";
 
 export type ToolPartProps = ToolCallMessagePartProps &
-  Pick<ToolThreadPart, "ended" | "images" | "title" | "tool">;
-
-type RowFacts = Pick<ToolFields, "endedAt" | "startedAt" | "status"> & {
-  readonly kind?: AgentStreamToolKind;
-};
+  Pick<ToolThreadPart, "images" | "title" | "tool">;
 
 interface SlotProps {
   readonly part: ToolPartProps;
@@ -52,7 +48,7 @@ export const TOOL_RESULT_NAME = "Tool call result";
 
 const preClasses = `max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
-function useRunningTime(tool: RowFacts): string | undefined {
+function useRunningTime(tool: ToolFields): string | undefined {
   const running = tool.status === "in_progress" && tool.startedAt !== undefined;
   const now = useNow(running);
   return spanWords(tool.startedAt, tool.endedAt ?? (running ? now : undefined));
@@ -96,7 +92,7 @@ function ToolRow({
   facts?: readonly string[];
   part: ToolPartProps;
   title: string;
-  tool: RowFacts;
+  tool: ToolFields;
 }): ReactNode {
   const look = TOOL_STATUS_LOOKS[tool.status];
   const duration = useRunningTime(tool);
@@ -266,7 +262,7 @@ function SearchPart({ part, tool }: SlotProps): ReactNode {
       ? []
       : [
           fact(`for ${call.query}`, call.query),
-          ...(call.path === undefined ? [] : [fact(`in ${call.path}`)]),
+          ...(call.path === undefined ? [] : [fact(`in ${call.path}`, call.path)]),
         ];
   return <OutputRow facts={facts} named={call?.query} part={part} tool={tool} />;
 }
@@ -278,10 +274,6 @@ function FetchPart({ part, tool }: SlotProps): ReactNode {
     ...(call?.query === undefined ? [] : [fact(`for ${call.query}`, call.query)]),
   ];
   return <OutputRow facts={facts} named={call?.url ?? call?.query} part={part} tool={tool} />;
-}
-
-function OtherPart({ part, tool }: SlotProps): ReactNode {
-  return <OutputRow part={part} tool={tool} />;
 }
 
 export const QUESTION_TITLE = "Question from the agent";
@@ -331,7 +323,7 @@ const TOOL_SLOTS: Partial<Record<AgentStreamToolKind, (props: SlotProps) => Reac
   edit: EditPart,
   execute: ExecutePart,
   fetch: FetchPart,
-  other: OtherPart,
+  other: PlainPart,
   question: QuestionPart,
   read: ReadPart,
   search: SearchPart,
@@ -339,10 +331,11 @@ const TOOL_SLOTS: Partial<Record<AgentStreamToolKind, (props: SlotProps) => Reac
 
 export const ThreadTakesReplies = createContext(true);
 
-function KindlessPart({ part }: { part: ToolPartProps }): ReactNode {
+function PlainPart({ part, tool }: SlotProps): ReactNode {
   const replies = useContext(ThreadTakesReplies);
   const asking = useAuiState(
     (state) =>
+      !tool.kindSent &&
       part.toolName === "ask" &&
       part.result === undefined &&
       state.message.status?.type !== "running"
@@ -351,13 +344,16 @@ function KindlessPart({ part }: { part: ToolPartProps }): ReactNode {
     () => (asking ? readNativeQuestion(part.argsText) : undefined),
     [asking, part.argsText]
   );
-  const status: AgentStreamToolStatus =
-    part.result === undefined
-      ? "in_progress"
-      : (part.ended ?? (part.isError === true ? "failed" : "completed"));
-  if (question !== undefined) {
-    return (
-      <ToolRow defaultOpen part={part} title={QUESTION_TITLE} tool={{ status }}>
+  return (
+    <ToolRow
+      defaultOpen={question !== undefined}
+      part={part}
+      title={question === undefined ? (part.title ?? part.toolName) : QUESTION_TITLE}
+      tool={tool}
+    >
+      {question === undefined ? (
+        <PlainOutput text={outputOf(part)} />
+      ) : (
         <div className="space-y-2" data-testid="agent-native-question">
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question}</p>
           <p className={`text-xs ${textSecondaryOnCanvas}`}>
@@ -373,19 +369,16 @@ function KindlessPart({ part }: { part: ToolPartProps }): ReactNode {
             )}
           </p>
         </div>
-      </ToolRow>
-    );
-  }
-  return (
-    <ToolRow part={part} title={part.title ?? part.toolName} tool={{ status }}>
-      <PlainOutput text={outputOf(part)} />
+      )}
     </ToolRow>
   );
 }
 
 export function ToolPart(part: ToolPartProps): ReactNode {
-  const { tool } = part;
-  if (tool === undefined) return <KindlessPart part={part} />;
-  const Slot = TOOL_SLOTS[tool.kind] ?? OtherPart;
+  const tool = part.tool ?? {
+    kindSent: false,
+    status: part.result === undefined ? "in_progress" : part.isError ? "failed" : "completed",
+  };
+  const Slot = (tool.kind === undefined ? undefined : TOOL_SLOTS[tool.kind]) ?? PlainPart;
   return <Slot part={part} tool={tool} />;
 }

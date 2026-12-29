@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from "bun:test";
 import {
   AssistantRuntimeProvider,
   type ThreadMessageLike,
@@ -346,8 +346,12 @@ function facts(row: HTMLElement): string[] {
     .map((fact) => fact.textContent ?? "");
 }
 
+function press(): ReturnType<typeof userEvent.setup> {
+  return userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+}
+
 async function opened(row: HTMLElement): Promise<HTMLElement> {
-  await userEvent.setup().click(within(row).getByTestId("agent-tool-header"));
+  await press().click(within(row).getByTestId("agent-tool-header"));
   return within(row).getByTestId("agent-tool-body");
 }
 
@@ -369,251 +373,356 @@ const READ: CallPart = {
   view: { kind: "read", limit: 20, line: 40, path: "src/parser.ts" },
 };
 
-test("a read's row names what it reads, and opens to the file, the lines it asked for and what it read", async () => {
-  draw([
-    callFrame(1, [
-      READ,
-      { ...READ, toolCallId: "from", view: { kind: "read", line: 7, path: "notes.md" } },
-      {
-        ...READ,
-        title: undefined,
-        toolCallId: "first",
-        view: { kind: "read", limit: 1, path: "a.md" },
-      },
-    ]),
-    resultFrame(2, {
-      endedAt: 2_000,
-      isError: false,
-      output: "40 const header = rows[0];",
-      status: "completed",
-      toolCallId: "read-1",
-    }),
-  ]);
-  const [row, from, first] = rowsOf(3) as [HTMLElement, HTMLElement, HTMLElement];
-  expect(row.dataset.kind).toBe("read");
-  expect(
-    within(row).getByTestId("agent-tool-header").querySelector('[data-kind-mark="read"]')
-  ).toBeTruthy();
-  expect(header(row)).toEqual(["Read the parser's header code", "done", "1s"]);
-  const body = await opened(row);
-  expect(facts(row)).toEqual(["src/parser.ts", "lines 40 to 59"]);
-  expect(within(body).getByTestId("agent-tool-result").textContent).toBe(
-    "40 const header = rows[0];"
-  );
-  expect(row.textContent).not.toContain(RAW_ONLY);
-  await opened(from);
-  expect(facts(from)).toEqual(["notes.md", "from line 7"]);
-  expect(header(first)[0]).toBe("a.md");
-  await opened(first);
-  expect(facts(first)).toEqual(["first 1 line"]);
-});
+describe("rows drawn through tool-fallback, on a stopped clock", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(6_000);
+  });
 
-test("a search's row opens to what it looks for and where, and a fetch's row to its address and its query", async () => {
-  draw([
-    callFrame(1, [
-      {
-        ...READ,
-        kind: "search",
-        title: "Find readOrder",
-        toolCallId: "search-1",
-        view: { kind: "search", path: "src", query: "readOrder" },
-      },
-      {
-        ...READ,
-        kind: "search",
-        title: undefined,
-        toolCallId: "search-2",
-        view: { kind: "search", query: "FIXED" },
-      },
-      {
-        ...READ,
-        kind: "fetch",
-        title: "Fetch the CSV notes",
-        toolCallId: "fetch-1",
-        view: { kind: "fetch", query: "header rows", url: "https://example.com/csv" },
-      },
-      {
-        ...READ,
-        kind: "fetch",
-        title: undefined,
-        toolCallId: "fetch-2",
-        view: { kind: "fetch", query: "csv header order" },
-      },
-    ]),
-    resultFrame(2, { isError: true, output: "404", status: "failed", toolCallId: "fetch-1" }),
-  ]);
-  const [search, bare, fetch, query] = rowsOf(4) as [
-    HTMLElement,
-    HTMLElement,
-    HTMLElement,
-    HTMLElement,
-  ];
-  expect([search, bare, fetch, query].map((row) => row.dataset.kind)).toEqual([
-    "search",
-    "search",
-    "fetch",
-    "fetch",
-  ]);
-  await opened(search);
-  expect(facts(search)).toEqual(["for readOrder", "in src"]);
-  expect(header(bare)[0]).toBe("FIXED");
-  await opened(bare);
-  expect(facts(bare)).toEqual([]);
-  expect(header(fetch)).toEqual(["Fetch the CSV notes", "failed"]);
-  await opened(fetch);
-  expect(facts(fetch)).toEqual(["https://example.com/csv", "for header rows"]);
-  expect(header(query)[0]).toBe("csv header order");
-});
+  afterEach(realClock);
 
-test("an other call's row reads its title, else its tool's name, and opens to what it returned", async () => {
-  draw([
-    callFrame(1, [
-      { ...READ, kind: "other", title: "Find the callers", toolCallId: "other-1", view: undefined },
-      {
-        ...READ,
-        kind: "other",
-        startedAt: undefined,
-        title: undefined,
-        toolCallId: "other-2",
-        toolName: "lsp",
-        view: undefined,
-      },
-    ]),
-    resultFrame(2, { endedAt: 4_000, isError: false, output: "2 callers", toolCallId: "other-1" }),
-  ]);
-  const [titled, named] = rowsOf(2) as [HTMLElement, HTMLElement];
-  expect(header(titled)).toEqual(["Find the callers", "done", "3s"]);
-  expect(header(named)).toEqual(["lsp", "running"]);
-  const body = await opened(titled);
-  expect(within(body).getByTestId("agent-tool-result").textContent).toBe("2 callers");
-  expect(titled.textContent).not.toContain(RAW_ONLY);
-});
+  test("a read's row names what it reads, and opens to the file, the lines it asked for and what it read", async () => {
+    draw([
+      callFrame(1, [
+        READ,
+        { ...READ, toolCallId: "from", view: { kind: "read", line: 7, path: "notes.md" } },
+        {
+          ...READ,
+          title: undefined,
+          toolCallId: "first",
+          view: { kind: "read", limit: 1, path: "a.md" },
+        },
+      ]),
+      resultFrame(2, {
+        endedAt: 2_000,
+        isError: false,
+        output: "40 const header = rows[0];",
+        status: "completed",
+        toolCallId: "read-1",
+      }),
+    ]);
+    const [row, from, first] = rowsOf(3) as [HTMLElement, HTMLElement, HTMLElement];
+    expect(row.dataset.kind).toBe("read");
+    expect(
+      within(row).getByTestId("agent-tool-header").querySelector('[data-kind-mark="read"]')
+    ).toBeTruthy();
+    expect(header(row)).toEqual(["Read the parser's header code", "done", "1s"]);
+    const body = await opened(row);
+    expect(facts(row)).toEqual(["src/parser.ts", "lines 40 to 59"]);
+    expect(within(body).getByTestId("agent-tool-result").textContent).toBe(
+      "40 const header = rows[0];"
+    );
+    expect(row.textContent).not.toContain(RAW_ONLY);
+    await opened(from);
+    expect(facts(from)).toEqual(["notes.md", "from line 7"]);
+    expect(header(first)[0]).toBe("a.md");
+    await opened(first);
+    expect(facts(first)).toEqual(["first 1 line"]);
+  });
 
-const QUESTION: CallPart = {
-  argsText: JSON.stringify({ question: `Which order wins? ${RAW_ONLY}` }),
-  kind: "question",
-  status: "pending",
-  toolCallId: "question-1",
-  toolName: "ask",
-  type: "tool-call",
-  view: {
+  test("a search's row opens to what it looks for and where, and a fetch's row to its address and its query", async () => {
+    draw([
+      callFrame(1, [
+        {
+          ...READ,
+          kind: "search",
+          title: "Find readOrder",
+          toolCallId: "search-1",
+          view: { kind: "search", path: "src", query: "readOrder" },
+        },
+        {
+          ...READ,
+          kind: "search",
+          title: undefined,
+          toolCallId: "search-2",
+          view: { kind: "search", query: "FIXED" },
+        },
+        {
+          ...READ,
+          kind: "fetch",
+          title: "Fetch the CSV notes",
+          toolCallId: "fetch-1",
+          view: { kind: "fetch", query: "header rows", url: "https://example.com/csv" },
+        },
+        {
+          ...READ,
+          kind: "fetch",
+          title: undefined,
+          toolCallId: "fetch-2",
+          view: { kind: "fetch", query: "csv header order" },
+        },
+      ]),
+      resultFrame(2, { isError: true, output: "404", status: "failed", toolCallId: "fetch-1" }),
+    ]);
+    const [search, bare, fetch, query] = rowsOf(4) as [
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+    ];
+    expect([search, bare, fetch, query].map((row) => row.dataset.kind)).toEqual([
+      "search",
+      "search",
+      "fetch",
+      "fetch",
+    ]);
+    await opened(search);
+    expect(facts(search)).toEqual(["for readOrder", "in src"]);
+    expect(header(bare)[0]).toBe("FIXED");
+    await opened(bare);
+    expect(facts(bare)).toEqual([]);
+    expect(header(fetch)).toEqual(["Fetch the CSV notes", "failed"]);
+    await opened(fetch);
+    expect(facts(fetch)).toEqual(["https://example.com/csv", "for header rows"]);
+    expect(header(query)[0]).toBe("csv header order");
+  });
+
+  test("a search titled by its path names the path once", async () => {
+    draw([
+      callFrame(1, [
+        {
+          ...READ,
+          kind: "search",
+          title: "src",
+          toolCallId: "search-1",
+          view: { kind: "search", path: "src", query: "readOrder" },
+        },
+      ]),
+    ]);
+    const [row] = rowsOf(1) as [HTMLElement];
+    await opened(row);
+    expect(facts(row)).toEqual(["for readOrder"]);
+  });
+
+  test("an other call's row reads its title, else its tool's name, and opens to what it returned", async () => {
+    draw([
+      callFrame(1, [
+        {
+          ...READ,
+          kind: "other",
+          title: "Find the callers",
+          toolCallId: "other-1",
+          view: undefined,
+        },
+        {
+          ...READ,
+          kind: "other",
+          startedAt: undefined,
+          title: undefined,
+          toolCallId: "other-2",
+          toolName: "lsp",
+          view: undefined,
+        },
+      ]),
+      resultFrame(2, {
+        endedAt: 4_000,
+        isError: false,
+        output: "2 callers",
+        toolCallId: "other-1",
+      }),
+    ]);
+    const [titled, named] = rowsOf(2) as [HTMLElement, HTMLElement];
+    expect(header(titled)).toEqual(["Find the callers", "done", "3s"]);
+    expect(header(named)).toEqual(["lsp", "running"]);
+    const body = await opened(titled);
+    expect(within(body).getByTestId("agent-tool-result").textContent).toBe("2 callers");
+    expect(titled.textContent).not.toContain(RAW_ONLY);
+  });
+
+  const QUESTION: CallPart = {
+    argsText: JSON.stringify({ question: `Which order wins? ${RAW_ONLY}` }),
     kind: "question",
-    more: [
-      { choices: ["Yes", "No"], multiple: false, question: "Keep the old flag?" },
-      { choices: ["Tests", "Docs"], multiple: true, omitted: 3, question: "What else?" },
-    ],
-    omitted: 2,
-    question: {
-      choices: ["File order", "Header order"],
-      omitted: 1,
-      question: "Which order wins?",
-    },
-  },
-};
-
-test("a question's row shows its words and choices while it waits, with what was left out of each list, and folds once answered", async () => {
-  const view = draw([callFrame(1, [QUESTION])]);
-  const row = screen.getByTestId("agent-tool-call");
-  expect(row.dataset.kind).toBe("question");
-  expect(header(row)).toEqual(["Question from the agent", "pending"]);
-  expect(
-    within(row)
-      .getAllByTestId("agent-question")
-      .map((question) => question.textContent)
-  ).toEqual([
-    "Which order wins?File orderHeader order1 more choice not shown",
-    "Keep the old flag?Choose oneYesNo",
-    "What else?Choose one or moreTestsDocs3 more choices not shown",
-  ]);
-  expect(within(row).getByText("2 more questions not shown")).toBeTruthy();
-  expect(row.textContent).not.toContain(RAW_ONLY);
-
-  redraw(view, [
-    callFrame(1, [QUESTION]),
-    resultFrame(2, { isError: false, output: "Header order", toolCallId: "question-1" }),
-  ]);
-  expect(header(row)).toEqual(["Question from the agent", "done"]);
-  expect(within(row).queryByTestId("agent-question")).toBeNull();
-  await opened(row);
-  expect(within(row).getAllByTestId("agent-question")).toHaveLength(3);
-  expect(within(row).getByTestId("agent-tool-result").textContent).toBe("Header order");
-});
-
-test("a call with no kind draws the same row with its title, else its tool's name, its state from its result, and its result behind a press", async () => {
-  draw([
-    callFrame(1, [
-      {
-        ...BASH,
-        kind: undefined,
-        startedAt: undefined,
-        status: undefined,
-        toolCallId: "older",
-        view: undefined,
+    status: "pending",
+    toolCallId: "question-1",
+    toolName: "ask",
+    type: "tool-call",
+    view: {
+      kind: "question",
+      more: [
+        { choices: ["Yes", "No"], multiple: false, question: "Keep the old flag?" },
+        { choices: ["Tests", "Docs"], multiple: true, omitted: 3, question: "What else?" },
+      ],
+      omitted: 2,
+      question: {
+        choices: ["File order", "Header order"],
+        omitted: 1,
+        question: "Which order wins?",
       },
-      { argsText: "{}", toolCallId: "named", toolName: "grep_legacy", type: "tool-call" },
-      { argsText: "{}", toolCallId: "stopped", toolName: "grep_legacy", type: "tool-call" },
-      { argsText: "{}", toolCallId: "broken", toolName: "grep_legacy", type: "tool-call" },
-    ]),
-    resultFrame(2, { isError: false, output: "3 matches", toolCallId: "named" }),
-    resultFrame(3, { isError: false, output: "", status: "incomplete", toolCallId: "stopped" }),
-    resultFrame(4, { isError: true, output: "no such file", toolCallId: "broken" }),
-  ]);
-  const rows = rowsOf(4);
-  expect(rows.map(header)).toEqual([
-    ["Run the parser tests", "running"],
-    ["grep_legacy", "done"],
-    ["grep_legacy", "incomplete"],
-    ["grep_legacy", "failed"],
-  ]);
-  expect(rows.map((row) => row.dataset.kind)).toEqual([undefined, undefined, undefined, undefined]);
-  const named = rows[1] as HTMLElement;
-  const body = await opened(named);
-  expect(within(body).getByTestId("agent-tool-result").textContent).toBe("3 matches");
-  expect(named.textContent).not.toContain("{}");
-  await userEvent.setup().click(within(named).getByRole("button", { name: "raw" }));
-  expect(named.textContent).toContain("{}");
-});
+    },
+  };
 
-const ASK: CallPart = {
-  argsText: JSON.stringify({
-    html: '<form><p>Which order wins?</p><label><input type="radio" name="order" value="header">Header order</label></form>',
-  }),
-  toolCallId: "ask-1",
-  toolName: "ask",
-  type: "tool-call",
-};
+  test("a question's row shows its words and choices while it waits, with what was left out of each list, and folds once answered", async () => {
+    const view = draw([callFrame(1, [QUESTION])]);
+    const row = screen.getByTestId("agent-tool-call");
+    expect(row.dataset.kind).toBe("question");
+    expect(header(row)).toEqual(["Question from the agent", "pending"]);
+    expect(
+      within(row)
+        .getAllByTestId("agent-question")
+        .map((question) => question.textContent)
+    ).toEqual([
+      "Which order wins?File orderHeader order1 more choice not shown",
+      "Keep the old flag?Choose oneYesNo",
+      "What else?Choose one or moreTestsDocs3 more choices not shown",
+    ]);
+    expect(within(row).getByText("2 more questions not shown")).toBeTruthy();
+    expect(row.textContent).not.toContain(RAW_ONLY);
 
-test("an older plugin's ask with no kind and no result draws as a question from its arguments with the steer notice, and once answered as any call with no kind", async () => {
-  const view = draw([callFrame(1, [ASK])]);
-  const row = screen.getByTestId("agent-tool-call");
-  expect(header(row)).toEqual(["Question from the agent", "running"]);
-  const question = within(row).getByTestId("agent-native-question");
-  expect(question.textContent).toContain("Which order wins?");
-  expect(question.textContent).toContain("Header order");
-  expect(question.textContent).toContain("Delivery mode set to Send");
+    redraw(view, [
+      callFrame(1, [QUESTION]),
+      resultFrame(2, { isError: false, output: "Header order", toolCallId: "question-1" }),
+    ]);
+    expect(header(row)).toEqual(["Question from the agent", "done"]);
+    expect(within(row).queryByTestId("agent-question")).toBeNull();
+    await opened(row);
+    expect(within(row).getAllByTestId("agent-question")).toHaveLength(3);
+    expect(within(row).getByTestId("agent-tool-result").textContent).toBe("Header order");
+  });
 
-  redraw(view, [
-    callFrame(1, [ASK]),
-    resultFrame(2, { isError: false, output: "User chose: Header order", toolCallId: "ask-1" }),
-  ]);
-  expect(header(row)).toEqual(["ask", "done"]);
-  expect(within(row).queryByTestId("agent-native-question")).toBeNull();
-  const body = await opened(row);
-  expect(within(body).getByTestId("agent-tool-result").textContent).toBe(
-    "User chose: Header order"
-  );
-});
+  test("a question that a person folded and opened again stays open once answered", async () => {
+    const view = draw([callFrame(1, [QUESTION])]);
+    const row = screen.getByTestId("agent-tool-call");
+    const toggle = within(row).getByTestId("agent-tool-header");
+    await press().click(toggle);
+    expect(within(row).queryByTestId("agent-question")).toBeNull();
+    await press().click(toggle);
+    redraw(view, [
+      callFrame(1, [QUESTION]),
+      resultFrame(2, { isError: false, output: "Header order", toolCallId: "question-1" }),
+    ]);
+    expect(header(row)).toEqual(["Question from the agent", "done"]);
+    expect(within(row).getAllByTestId("agent-question")).toHaveLength(3);
+  });
 
-test("on a page that takes no replies, an older plugin's ask says it is answered only where the session runs", () => {
-  render(
-    <ThreadTakesReplies.Provider value={false}>
-      <Harness
-        messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, [callFrame(1, [ASK])]))}
-      />
-    </ThreadTakesReplies.Provider>
-  );
-  const question = screen.getByTestId("agent-native-question");
-  expect(question.textContent).toContain("Which order wins?");
-  expect(question.textContent).toContain("This question is answered only where the session runs.");
-  expect(question.textContent).not.toContain("Delivery mode");
+  test("a call with no kind draws the same row with its title, else its tool's name, its state from its result, and its result behind a press", async () => {
+    draw([
+      callFrame(1, [
+        {
+          ...BASH,
+          kind: undefined,
+          startedAt: undefined,
+          status: undefined,
+          toolCallId: "older",
+          view: undefined,
+        },
+        { argsText: "{}", toolCallId: "named", toolName: "grep_legacy", type: "tool-call" },
+        { argsText: "{}", toolCallId: "stopped", toolName: "grep_legacy", type: "tool-call" },
+        { argsText: "{}", toolCallId: "broken", toolName: "grep_legacy", type: "tool-call" },
+      ]),
+      resultFrame(2, { isError: false, output: "3 matches", toolCallId: "named" }),
+      resultFrame(3, { isError: false, output: "", status: "incomplete", toolCallId: "stopped" }),
+      resultFrame(4, { isError: true, output: "no such file", toolCallId: "broken" }),
+    ]);
+    const rows = rowsOf(4);
+    expect(rows.map(header)).toEqual([
+      ["Run the parser tests", "running"],
+      ["grep_legacy", "done"],
+      ["grep_legacy", "incomplete"],
+      ["grep_legacy", "failed"],
+    ]);
+    expect(rows.map((row) => row.dataset.kind)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    const named = rows[1] as HTMLElement;
+    const body = await opened(named);
+    expect(within(body).getByTestId("agent-tool-result").textContent).toBe("3 matches");
+    expect(named.textContent).not.toContain("{}");
+    await press().click(within(named).getByRole("button", { name: "raw" }));
+    expect(named.textContent).toContain("{}");
+  });
+
+  test("a call with no kind reads the status and times its plugin sends, and its running time counts", async () => {
+    const view = draw([
+      callFrame(1, [
+        {
+          argsText: "{}",
+          status: "pending",
+          toolCallId: "waits",
+          toolName: "grep_legacy",
+          type: "tool-call",
+        },
+        {
+          argsText: "{}",
+          startedAt: 1_000,
+          status: "in_progress",
+          toolCallId: "runs",
+          toolName: "grep_legacy",
+          type: "tool-call",
+        },
+        {
+          argsText: "{}",
+          startedAt: 1_000,
+          toolCallId: "ends",
+          toolName: "grep_legacy",
+          type: "tool-call",
+        },
+      ]),
+      resultFrame(2, { endedAt: 4_000, isError: false, output: "3 matches", toolCallId: "ends" }),
+    ]);
+    expect(rowsOf(3).map(header)).toEqual([
+      ["grep_legacy", "pending"],
+      ["grep_legacy", "running", "5s"],
+      ["grep_legacy", "done", "3s"],
+    ]);
+    await tick(2_000);
+    expect(rowsOf(3).map(header)[1]).toEqual(["grep_legacy", "running", "7s"]);
+    view.unmount();
+  });
+
+  const ASK: CallPart = {
+    argsText: JSON.stringify({
+      html: '<form><p>Which order wins?</p><label><input type="radio" name="order" value="header">Header order</label></form>',
+    }),
+    toolCallId: "ask-1",
+    toolName: "ask",
+    type: "tool-call",
+  };
+
+  test("an ask that names a kind this view does not know draws as a call, never reading its arguments", () => {
+    draw([callFrame(1, [{ ...ASK, kind: "survey" } as unknown as CallPart])]);
+    const row = screen.getByTestId("agent-tool-call");
+    expect(header(row)).toEqual(["ask", "running"]);
+    expect(within(row).queryByTestId("agent-native-question")).toBeNull();
+    expect(row.textContent).not.toContain("Which order wins?");
+  });
+
+  test("an older plugin's ask with no kind and no result draws as a question from its arguments with the steer notice, and once answered as any call with no kind", async () => {
+    const view = draw([callFrame(1, [ASK])]);
+    const row = screen.getByTestId("agent-tool-call");
+    expect(header(row)).toEqual(["Question from the agent", "running"]);
+    const question = within(row).getByTestId("agent-native-question");
+    expect(question.textContent).toContain("Which order wins?");
+    expect(question.textContent).toContain("Header order");
+    expect(question.textContent).toContain("Delivery mode set to Send");
+
+    redraw(view, [
+      callFrame(1, [ASK]),
+      resultFrame(2, { isError: false, output: "User chose: Header order", toolCallId: "ask-1" }),
+    ]);
+    expect(header(row)).toEqual(["ask", "done"]);
+    expect(within(row).queryByTestId("agent-native-question")).toBeNull();
+    const body = await opened(row);
+    expect(within(body).getByTestId("agent-tool-result").textContent).toBe(
+      "User chose: Header order"
+    );
+  });
+
+  test("on a page that takes no replies, an older plugin's ask says it is answered only where the session runs", () => {
+    render(
+      <ThreadTakesReplies.Provider value={false}>
+        <Harness
+          messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, [callFrame(1, [ASK])]))}
+        />
+      </ThreadTakesReplies.Provider>
+    );
+    const question = screen.getByTestId("agent-native-question");
+    expect(question.textContent).toContain("Which order wins?");
+    expect(question.textContent).toContain(
+      "This question is answered only where the session runs."
+    );
+    expect(question.textContent).not.toContain("Delivery mode");
+  });
 });
