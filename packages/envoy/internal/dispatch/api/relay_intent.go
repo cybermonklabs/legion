@@ -33,9 +33,19 @@ var (
 
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
-) (model.IntentOutcome, error) {
+) (relayed model.IntentOutcome, err error) {
+	sendMade := false
+	defer func() {
+		switch {
+		case sendMade:
+		case err != nil:
+			err = model.RelayUnsent(err)
+		default:
+			relayed.Unsent = true
+		}
+	}()
 	ctx = store.OnRelayPool(ctx)
-	outcome, err := s.tryIntent(ctx, intent, turn, fence)
+	outcome, err := s.tryIntent(ctx, intent, turn, fence, &sendMade)
 	if err == nil || !intent.GivesUp() || !isUndecodable(err) {
 		return outcome, err
 	}
@@ -61,7 +71,7 @@ func isUndecodable(err error) bool {
 }
 
 func (s *server) tryIntent(
-	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence, sendMade *bool,
 ) (model.IntentOutcome, error) {
 	attempt := s.relayedAttemptOf(intent)
 	settle := func(in relaySettle) (model.IntentOutcome, error) {
@@ -145,6 +155,7 @@ func (s *server) tryIntent(
 	}
 	send.deadline = fence.Deadline
 	outcome := s.sendResolvedDelivery(ctx, send)
+	*sendMade = outcome.sendMade
 	if outcome.leftUnsent() {
 		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
 			return model.IntentOutcome{}, undoErr
@@ -177,6 +188,7 @@ func (s *server) tryIntent(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
+	*sendMade = *sendMade || answer.outcome.sendMade
 	if answer.secondarySend {
 		answer.outcome.observeDelivered(fence)
 	}
