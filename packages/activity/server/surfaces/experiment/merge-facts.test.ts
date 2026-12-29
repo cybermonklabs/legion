@@ -805,6 +805,102 @@ describe("the merge facts step, through a recording store", () => {
     }
   );
 
+  test.each([false, true])(
+    "two measures sharing a registration and repository cover and count the same merge, reverse: %s",
+    async (reverse) => {
+      const path = "Sample/Read.lean";
+      const rows = ["correctness", "performance"].flatMap((measure) => {
+        const evidence = {
+          measure,
+          evidence: "declarations_complete",
+          files: [
+            {
+              ...proofDrop[0],
+              old_path: path,
+              new_path: path,
+              declarations: [
+                { side: "before", kind: "theorem", name: "Sample.read", count: 1 },
+                { side: "after", kind: "theorem", name: "Sample.read", count: 0 },
+              ],
+            },
+          ],
+        };
+        return [
+          coverage({ measure }),
+          mergeRow("shared-merge", 31, "2026-12-25 10:00:00.000", evidence),
+          { ...commitRow("shared-push", "direct", "2026-12-25 12:00:00.000"), ...evidence },
+        ];
+      });
+      using db = model();
+      const { store } = answering({ [experiment]: reverse ? rows.toReversed() : rows });
+      const delivered = await refreshed(db, store);
+      expect(counts(delivered)).toEqual({ merges: 1, proofs: 1, unknown: 0 });
+      const changedPaths = [{ path, reason: null }];
+      expect(delivered.pulls).toMatchObject([{ sha: "shared-merge", kind: "proof", changedPaths }]);
+      expect(delivered.commits).toMatchObject([
+        { sha: "shared-push", kind: "proof", changedPaths },
+      ]);
+    }
+  );
+
+  test("reads the provider's file tuples and keeps the unread file reason", async () => {
+    const path = "Sample/Read.lean";
+    const { store } = answering({
+      [experiment]: [
+        coverage(),
+        mergeRow("tuple", 31, "2026-12-25 10:00:00.000", {
+          evidence: "declarations_complete",
+          files: [
+            [
+              path,
+              path,
+              "modified",
+              1,
+              0,
+              1,
+              [
+                ["before", "theorem", "Sample.read", 1],
+                ["after", "theorem", "Sample.read", 0],
+              ],
+              "",
+            ],
+          ],
+        }),
+        mergeRow("unread", 32, "2026-12-25 11:00:00.000", {
+          evidence: "declarations_incomplete",
+          files: [[path, path, "modified", null, null, 0, [], "source refused"]],
+        }),
+      ],
+    });
+    using db = model();
+    const delivered = await refreshed(db, store);
+    expect(counts(delivered)).toEqual({ merges: 2, proofs: null, unknown: 1 });
+    expect(delivered.pulls).toMatchObject([
+      { sha: "tuple", kind: "proof", changedPaths: [{ path, reason: null }] },
+      { sha: "unread", kind: "unknown", changedPaths: [{ path, reason: "source refused" }] },
+    ]);
+  });
+
+  test("the provider's nullable push attribution leaves a proof-touching push unresolved", async () => {
+    const push = commitRow("possibly-merged", "direct", "2026-12-25 12:00:00.000");
+    const { store } = answering({
+      [experiment]: [
+        coverage(),
+        mergeRow("known-merge", 31, "2026-12-25 10:00:00.000"),
+        push,
+        {
+          ...push,
+          prState: null,
+        },
+      ],
+    });
+    using db = model();
+    const delivered = await refreshed(db, store);
+    expect(counts(delivered)).toEqual({ merges: 1, proofs: null, unknown: 0 });
+    expect(delivered.commits).toEqual([]);
+    expect(readMerges(db, [experiment], from, to, "g1", project).gaps.unresolved).toBe(1);
+  });
+
   test.each([
     { times: ["2026-12-25 12:00:00.000", null], at: "2026-12-25T12:00:00.000Z" },
     { times: [null, "2026-12-25 12:00:00.000"], at: "2026-12-25T12:00:00.000Z" },

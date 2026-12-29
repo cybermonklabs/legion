@@ -202,6 +202,47 @@ const declaration = z.union([
     .transform(([side, kind, name, count]) => ({ side, kind, name, count })),
 ]);
 
+const mergeFile = z
+  .preprocess(
+    (value) => {
+      if (!Array.isArray(value) || value.length < 6 || value.length > 8) return value;
+      const [
+        old_path,
+        new_path,
+        status,
+        before_count,
+        after_count,
+        complete,
+        declarations,
+        reason,
+      ] = value;
+      return {
+        old_path,
+        new_path,
+        status,
+        before_count,
+        after_count,
+        complete,
+        declarations,
+        reason,
+      };
+    },
+    z.object({
+      old_path: z.string(),
+      new_path: z.string(),
+      status: z.string().min(1),
+      before_count: whole.pipe(z.int().nonnegative()).nullable(),
+      after_count: whole.pipe(z.int().nonnegative()).nullable(),
+      complete: whole.pipe(z.union([z.literal(0), z.literal(1)])),
+      declarations: z.array(declaration).nullish(),
+      reason: z.string().optional(),
+    })
+  )
+  .transform((file) => ({
+    ...file,
+    hasProofDeclaration: file.declarations?.some(isProofDeclaration) ?? false,
+  }));
+
 const factRow = z.object({
   kind: z.enum(["coverage", "merge", "commit"]),
   project: z.string(),
@@ -229,37 +270,14 @@ const factRow = z.object({
   mergedAt: instant.nullable().optional(),
   committedAt: instant.nullable().optional(),
   evidence: text,
-  files: z
-    .array(
-      z
-        .object({
-          old_path: z.string(),
-          new_path: z.string(),
-          status: z.string().min(1),
-          before_count: whole.pipe(z.int().nonnegative()).nullable(),
-          after_count: whole.pipe(z.int().nonnegative()).nullable(),
-          complete: whole.pipe(z.union([z.literal(0), z.literal(1)])),
-          declarations: z.array(declaration).nullish(),
-          reason: z.string().optional(),
-        })
-        .transform((file) => ({
-          ...file,
-          hasProofDeclaration: file.declarations?.some(isProofDeclaration) ?? false,
-        }))
-    )
-    .nullable()
-    .optional(),
+  files: z.array(mergeFile).nullish(),
 });
 type FactRow = z.output<typeof factRow>;
 
 function decode(raw: unknown): FactRow {
   const parsed = factRow.safeParse(raw);
   const row = parsed.success ? parsed.data : null;
-  if (
-    row === null ||
-    (row.kind !== "coverage" && (!row.sha || row.evidence == null)) ||
-    (row.kind === "commit" && !row.prState)
-  )
+  if (row === null || (row.kind !== "coverage" && (!row.sha || row.evidence == null)))
     throw new Error("The activity store returned an invalid Experiment merge facts row.");
   return row;
 }
@@ -295,7 +313,7 @@ interface Answer {
 }
 
 const segmentOf = (row: FactRow) =>
-  JSON.stringify([row.repositoryId, row.repo, row.registrationVersion]);
+  JSON.stringify([row.repositoryId, row.repo, row.registrationVersion, row.measure ?? null]);
 
 const byCommit = (rows: readonly FactRow[]) => {
   const commits = new Map<string, FactRow[]>();
@@ -363,6 +381,7 @@ function commitsOf(segment: string, rows: readonly FactRow[]): Fact[] {
     const times = new Set(
       group.flatMap((fact) => (fact.committedAt == null ? [] : [fact.committedAt]))
     );
+    const unresolved = group.find((fact) => fact.prState !== "direct");
     return {
       row,
       segment,
@@ -371,7 +390,7 @@ function commitsOf(segment: string, rows: readonly FactRow[]): Fact[] {
       candidateNumbers: null,
       mergedAt: null,
       attribution: null,
-      prState: group.find((fact) => fact.prState !== "direct")?.prState ?? "direct",
+      prState: unresolved ? (unresolved.prState ?? null) : "direct",
       committedAt: times.size === 1 ? ([...times][0] ?? null) : null,
       conflictingCommitTimes: times.size > 1,
       ...evidenceOf(group),
