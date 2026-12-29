@@ -263,31 +263,52 @@ harness_test(
     tags = ["block-network"],
 )
 
+_CI_REQUIRED_PARTS = [
+    (
+        "ci_required_native_test",
+        ["ci_required_test.NativeVetTest"],
+    ),
+    (
+        "ci_required_workspace_test",
+        ["ci_required_test.WorkspaceInputsTest"],
+    ),
+    (
+        "ci_required_guards_test",
+        [
+            "ci_package_parts_test",
+            "ci_required_test.SelectionGuardTest",
+        ],
+    ),
+]
+
 # keep
-tool_harness_test(
-    name = "ci_required_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
-        "ci_package_parts_test",
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [".github/scripts"] + suites,
+        data = [
+            ".github/changelog-packages",
+            ".github/scripts/ci-package-parts.py",
+            ".github/scripts/ci-required.py",
+            ".github/scripts/ci_package_parts_test.py",
+            ".github/scripts/ci_required_test.py",
+            ".github/workflows/ci.yaml",
+            ".github/workflows/ci-full.yaml",
+        ],
+        env = {"CI_REQUIRED_SEPARATE": " ".join([suite for _, part in _CI_REQUIRED_PARTS for suite in part])} if name == "ci_required_test" else {},
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "pyyaml",
+        ],
+    )
+    for name, suites in [(
         "ci_required_test",
-    ],
-    data = [
-        ".github/changelog-packages",
-        ".github/scripts/ci-package-parts.py",
-        ".github/scripts/ci-required.py",
-        ".github/scripts/ci_package_parts_test.py",
-        ".github/scripts/ci_required_test.py",
-        ".github/workflows/ci.yaml",
-        ".github/workflows/ci-full.yaml",
-    ],
-    tags = ["block-network"],
-    tools = [
-        "git",
-        "pyyaml",
-    ],
-)
+        ["ci_required_test"],
+    )] + _CI_REQUIRED_PARTS
+]
 
 # keep
 tool_harness_test(
@@ -316,6 +337,7 @@ tool_harness_test(
     src = ".github/scripts/ci-trusted-helpers.test.sh",
     data = [
         ".github/workflows/ci.yaml",
+        "REPO.bazel",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
@@ -785,10 +807,10 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/scripts/release-version-args.jq",
     ".github/scripts/release_workflows_test.py",
     ".github/workflows/aws-provider.yaml",
+    ".github/workflows/dispatch-grant-backfill.yaml",
     ".github/workflows/release.yaml",
     ".github/workflows/release-envoy-infra.yaml",
     ".github/workflows/release-envoy-listener.yaml",
-    ".github/workflows/release-plan-reserve.yaml",
     ".github/workflows/worker-image.yaml",
 ]
 
@@ -888,6 +910,7 @@ filegroup(
         "//packages/design:package.json",
         "//packages/dispatch:e2e/package.json",
         "//packages/dispatch:package.json",
+        "//packages/dispatch-client:package.json",
         "//packages/envoy-client:package.json",
         "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
         "//packages/pi-envoy:package.json",
@@ -897,6 +920,7 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+        "//plugins/host-abi:package.json",
         "//plugins/pi-dispatch:package.json",
         "//scripts:package.json",
     ],
