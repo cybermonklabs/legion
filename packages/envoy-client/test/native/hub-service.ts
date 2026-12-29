@@ -109,7 +109,7 @@ export class StandInRoleService {
         },
       });
     }
-    connections.heartbeats.subscribe(`${ENVOY_CATCHUP_PREFIX}${ENVOY_HEARTBEAT_VERB}.>`, {
+    connections.heartbeats.subscribe(`${ENVOY_CATCHUP_PREFIX}${ENVOY_HEARTBEAT_VERB}.session.*.*`, {
       callback: (_error, message) => this.#answer(message, "heartbeat"),
     });
   }

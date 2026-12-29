@@ -526,7 +526,8 @@ Where the service refuses the end of the presence, the close goes on, and one li
 The library fits the other presence text, including title, tmux place and directory: controls become spaces, broken characters are replaced, and long text is cut at a whole UTF-8 character.
 One log line names each changed field and its original byte length, never its text.
 None of these ends a role.
-Its word `no-rights` means that the session's sign-in states no rights: the library makes no call for a role any more, and the session's mail stays with the listener.
+Its word `no-rights` means that the session's sign-in states no rights: the library makes no call for a role, and the session's mail stays with the listener.
+The host hears it once, and the roles go on by themselves as soon as a renewed token states rights.
 
 ## NATS connection
 

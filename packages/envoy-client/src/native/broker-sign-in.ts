@@ -101,16 +101,18 @@ export function brokerSignIn(
           connection,
           rights: rights?.scope,
           current,
-          follow: (changed) => {
-            let told = false;
-            tell = () => {
-              if (told) return;
-              told = true;
-              changed();
-            };
-            if (!sameRights()) queueMicrotask(tell);
-            return keepNatsCredential(connection, credential, warn);
-          },
+          ...(!broker.file && {
+            follow: (changed) => {
+              let told = false;
+              tell = () => {
+                if (told) return;
+                told = true;
+                changed();
+              };
+              if (!sameRights()) queueMicrotask(tell);
+              return keepNatsCredential(connection, credential, warn);
+            },
+          }),
         };
       await connection.close();
     }

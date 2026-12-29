@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   type CanonicalScope,
-  ENVOY_CATCHUP_PREFIX,
-  ENVOY_CATCHUP_REPLY_TOKEN,
-  ENVOY_HEARTBEAT_VERB,
   type EnvoyPresence,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
@@ -16,6 +13,7 @@ import grants from "../../../contracts/fixtures/native-session-grant.json";
 import { NatsCluster, type ServerIndex } from "../../test/native/nats-cluster";
 import { rightsTo } from "../../test/native/hub-bench";
 import { StandInRoleService } from "../../test/native/hub-service";
+import services from "../../test/native/service-grants.json";
 import { useNatsServerDirectory } from "../../test/nats-server";
 import type { RoleHost } from "../native/host";
 import { openRoleMail, RoleLinks } from "../native/role-links";
@@ -65,27 +63,10 @@ function userOf(name: string, grant: Grant, context = ""): string {
   } }`;
 }
 
-const ROLE_SERVICE: Grant = {
-  publish: ["_INBOX_envoy.session.*.*.roles.>"],
-  subscribe: [
-    "envoy.roles.v1.claim.>",
-    "envoy.roles.v1.read.>",
-    "envoy.roles.v1.catchup.>",
-    "envoy.roles.v1.receipt.>",
-    "envoy.roles.v1.refuse.>",
-    "envoy.roles.v1.release.>",
-  ],
-};
-const PUSH_SERVICE: Grant = { publish: ["envoy.live.session.*.*"], subscribe: [] };
-const READ_SERVICE: Grant = {
-  publish: [`_INBOX_envoy.session.*.*.${ENVOY_CATCHUP_REPLY_TOKEN}.>`],
-  subscribe: [`${ENVOY_CATCHUP_PREFIX}${ENVOY_HEARTBEAT_VERB}.>`],
-};
-
 const AUTHORIZATION = `authorization { users: [
-${userOf("service", ROLE_SERVICE)}
-${userOf("storage", PUSH_SERVICE)}
-${userOf("read-service", READ_SERVICE)}
+${userOf("service", services.role_service)}
+${userOf("storage", services.role_storage)}
+${userOf("read-service", services.catchup_answer)}
 ${userOf(contextOf(FIRST), grants, contextOf(FIRST))}
 ${userOf(contextOf(LATER), grants, contextOf(LATER))}
 ] }`;

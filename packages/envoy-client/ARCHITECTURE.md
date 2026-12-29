@@ -133,6 +133,8 @@ Their mailbox service extends the lease model of the orders tests, adding pages,
 The replacement listens on its context's live and reply subjects before the first heartbeat and role claims.
 It reports the initial disconnected state before it dials, bounds a sign-in attempt to 20 seconds, and varies repeated pauses up to 30 seconds.
 The old connection keeps the session's heartbeat while a replacement sign-in waits, but sends no role call under ended rights.
+A connection whose sign-in states no rights stays open without a role call, since the renewal of its token runs on it and nobody else renews one; the first token that states rights replaces it.
+A token from a file states none and is not renewed, so its connection closes.
 `brokerSignIn` binds authentication, authority and context to one broker token and key snapshot.
 It discards a dial that completes after that snapshot changed, and an old connection redials with its own snapshot until the replacement stands.
 Role calls carry the shared authority header and a context-bound role reply address.
@@ -271,7 +273,6 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 - The host's `log`, `tell` and `tellSession` can throw, and no role stops for that.
 
 - A session whose sign-in states no rights makes no call for a role, and its mail stays with the listener.
-  A token that comes from a file states none.
 
 - The end of a program releases no role, so that mail that waits wakes the next start.
   The end of its presence goes last, and after it nothing.

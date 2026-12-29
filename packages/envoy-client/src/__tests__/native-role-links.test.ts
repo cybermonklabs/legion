@@ -245,8 +245,90 @@ test("A5: missing rights send no heartbeat or role call and tell the host once",
   await bench.run(600);
   expect(bench.said).toEqual(["no-rights"]);
   expect(bench.service.seen).toEqual([]);
-  expect(bench.hub.connected).toBe(1);
   program.crash();
+});
+
+test("A5: a later token that states rights begins the roles, with no dial until then", async () => {
+  const bench = new Bench();
+  const program = bench.start({ rights: "none" });
+  await bench.run(24 * 3600);
+  expect(bench.hub.dials).toBe(2);
+  expect(bench.said).toEqual(["no-rights"]);
+  program.signInAgain(rightsTo("ACME"));
+  await bench.run(1);
+  expect(bench.said).toEqual(["no-rights", "reviewer held"]);
+  expect(bench.hub.dials).toBe(3);
+  expect(bench.hub.connected).toBe(2);
+  program.crash();
+});
+
+test("A5: a renewed token without rights stops the roles until the next one states them", async () => {
+  const bench = new Bench();
+  const program = bench.start();
+  await bench.run(1);
+  for (const _ of [1, 2]) {
+    program.signInAgain(undefined);
+    await bench.run(600);
+    bench.forgetAsked();
+    await bench.run(600);
+    expect(bench.asked()).toEqual([]);
+    program.signInAgain(rightsTo("ACME"));
+    await bench.run(1);
+    bench.service.store("back");
+    await bench.run(1);
+    expect(bench.said.at(-1)).toBe("back");
+  }
+  expect(bench.said.filter((word) => word === "no-rights")).toHaveLength(2);
+  expect(bench.hub.connected).toBe(2);
+  program.crash();
+});
+
+test("A5: a lost connection without rights is dialed again, and the host hears it once", async () => {
+  const bench = new Bench();
+  const dials: { readonly at: number; readonly connection: SignedIn["connection"] }[] = [];
+  let rights: SignedIn["rights"];
+  const program = bench.start({
+    signIn: async () => {
+      const connection = bench.hub.connect();
+      dials.push({ at: bench.clock.now(), connection });
+      return { connection, rights, current: () => true, follow: () => () => {} };
+    },
+  });
+  for (let i = 0; i < 5; i += 1) {
+    await bench.run(0);
+    await dials.at(-1)?.connection.close();
+    await bench.run(31);
+  }
+  expect(dials).toHaveLength(6);
+  expect(bench.said).toEqual(["no-rights"]);
+  rights = rightsTo("ACME");
+  await dials.at(-1)?.connection.close();
+  await bench.run(31);
+  expect(bench.said).toEqual(["no-rights", "reviewer held"]);
+  program.crash();
+});
+
+test("A5: the end closes a connection without rights, and a sign-in that can never state them", async () => {
+  const bench = new Bench();
+  const program = bench.start({ rights: "none" });
+  await bench.run(1);
+  expect(bench.hub.connected).toBe(2);
+  program.crash();
+  await bench.run(1);
+  expect(bench.hub.connected).toBe(1);
+
+  const fromFile = new Bench();
+  const other = fromFile.start({
+    signIn: async () => ({
+      connection: fromFile.hub.connect(),
+      rights: undefined,
+      current: () => true,
+    }),
+  });
+  await fromFile.run(600);
+  expect(fromFile.hub.dials).toBe(2);
+  expect(fromFile.hub.connected).toBe(1);
+  other.crash();
 });
 
 test("rule 14: a reply naming another heartbeat request confirms nothing", async () => {

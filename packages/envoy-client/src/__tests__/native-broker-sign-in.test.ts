@@ -6,7 +6,7 @@ import { MemoryHub } from "../../test/native/memory-nats";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { brokerSignIn } from "../native/broker-sign-in";
-import type { BrokerNatsCredential, NatsToken } from "../nats-credential";
+import type { BrokerNatsCredential, NatsToken, SessionNatsCredential } from "../nats-credential";
 
 const key = await newDpopKey();
 function rig() {
@@ -137,6 +137,55 @@ test("A5: a token with no authority enables no role mail", async () => {
     },
   })();
   expect(signed.rights).toBeUndefined();
+  await signed.connection.close();
+});
+
+test("A5: a token without rights is renewed on its connection until one states them", async () => {
+  const r = rig();
+  r.change(null);
+  let dials = 0;
+  const signIn = brokerSignIn({
+    credential: () => ({ ...r.credential, renewsAt: () => new Date() }),
+    token: r.token,
+    servers: ["nats://unused"],
+    connectionName: "host",
+    warn: () => {},
+    clock: r.clock,
+    dial: async (options) => {
+      dials += 1;
+      await authenticate(options);
+      return Object.assign(r.hub.connect(), { reconnect: () => authenticate(options) });
+    },
+  });
+  const signed = await signIn();
+  let renewals = 0;
+  r.renews(() => {
+    renewals += 1;
+    r.change(renewals < 3 ? null : rightsTo("ACME"));
+  });
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const unfollow = signed.follow?.(resolve);
+  await promise;
+  unfollow?.();
+  expect(renewals).toBe(3);
+  expect(dials).toBe(1);
+  expect((await signIn()).rights?.projects).toEqual(["ACME"]);
+  await signed.connection.close();
+});
+
+test("A5: a token from a file states no rights, and is not followed for them", async () => {
+  const r = rig();
+  const signed = await brokerSignIn({
+    credential: () => ({ ...r.credential, file: true }) as unknown as SessionNatsCredential,
+    token: r.token,
+    servers: ["nats://unused"],
+    connectionName: "host",
+    warn: () => {},
+    clock: r.clock,
+    dial: async () => r.hub.connect(),
+  })();
+  expect(signed.rights).toBeUndefined();
+  expect(signed.follow).toBeUndefined();
   await signed.connection.close();
 });
 

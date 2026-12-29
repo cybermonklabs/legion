@@ -16,6 +16,7 @@ export class MemoryHub {
   readonly #clock: NativeClock;
   readonly #connections = new Set<MemoryConnection>();
   refuses: (subject: string) => boolean = () => false;
+  dials = 0;
   readonly published: { subject: string; data: Uint8Array; reply?: string; headers?: MsgHdrs }[] =
     [];
 
@@ -26,6 +27,7 @@ export class MemoryHub {
   connect(): MemoryConnection & NatsConnection {
     const connection = new MemoryConnection(this);
     this.#connections.add(connection);
+    this.dials += 1;
     return connection as MemoryConnection & NatsConnection;
   }
 

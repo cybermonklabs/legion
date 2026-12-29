@@ -19,7 +19,9 @@ type RoleWire = RoleMailOptions["wire"];
 export interface SignedIn {
   readonly connection: NatsConnection;
   readonly rights: CanonicalScope | undefined;
-  readonly follow: (changed: () => void) => () => void;
+  /** Renews the connection's token and tells once its rights are others. Absent for a token that
+   * can never state any. */
+  readonly follow?: (changed: () => void) => () => void;
   readonly current: () => boolean;
 }
 
@@ -34,10 +36,11 @@ export interface RoleLinksOptions {
 }
 
 interface Current {
-  readonly link: RoleLink;
-  readonly context: string;
+  readonly connection: NatsConnection;
+  readonly link: RoleLink | undefined;
+  readonly context: string | undefined;
   readonly since: number;
-  readonly unfollow: () => void;
+  readonly unfollow: (() => void) | undefined;
 }
 
 type Mail = Pick<
@@ -75,22 +78,26 @@ export class RoleLinks implements RoleWire {
   capabilities = (): readonly string[] => this.#capabilities;
 
   send: RoleWire["send"] = (request, answer) =>
-    this.#current?.link.send(request, answer) ?? (() => {});
+    this.#current?.link?.send(request, answer) ?? (() => {});
 
-  beat: RoleWire["beat"] = (end, answer) => this.#current?.link.beat(end, answer) ?? (() => {});
+  beat: RoleWire["beat"] = (end, answer) => this.#current?.link?.beat(end, answer) ?? (() => {});
 
   close = (): void => {
     this.#isOver = true;
     this.#cancelAgain?.();
     this.#cancelDial?.();
-    this.#leave();
+    const left = this.#current;
+    this.#current = undefined;
+    if (left !== undefined) this.#leave(left);
   };
 
-  #leave(): void {
-    const { link, unfollow } = this.#current ?? {};
-    this.#current = undefined;
+  #leave({ connection, link, unfollow }: Current): void {
     unfollow?.();
-    link?.close().catch((error: unknown) => this.#warn("a connection did not close", error));
+    this.#close(link ?? connection);
+  }
+
+  #close(open: { close(): Promise<void> }): void {
+    open.close().catch((error: unknown) => this.#warn("a connection did not close", error));
   }
 
   #warn(what: string, error: unknown): void {
@@ -164,18 +171,49 @@ export class RoleLinks implements RoleWire {
     }
     if (connection.isClosed())
       throw new Error("the role connection closed before it could be used");
-    this.#rightsEnded = false;
-    if (this.#isOver || rights === undefined) {
-      connection.close().catch((error: unknown) => this.#warn("a connection did not close", error));
-      if (this.#isOver) return;
-      if (this.#current !== undefined) this.#mail?.down();
-      this.#leave();
-      this.#mail?.noRights();
+    if (this.#isOver) {
+      this.#close(connection);
       return;
     }
+    this.#rightsEnded = false;
+    const isCurrent = () => this.#current?.connection === connection;
+    const link = rights && this.#linkOver(connection, rights, isCurrent);
+    const context = rights && tokenAnswerContextId(rights, this.#options.session);
+    void connection.closed().then(() => {
+      if (!isCurrent()) return;
+      if (link !== undefined) this.#mail?.down();
+      void this.#connect(true);
+    });
+    const changed = () => {
+      if (link !== undefined && isCurrent()) {
+        this.#rightsEnded = true;
+        this.#mail?.rightsEnd();
+      }
+      void this.#connect();
+    };
+    const before = this.#current;
+    const since = this.#clock.now();
+    this.#current = { connection, link, context, since, unfollow: follow?.(changed) };
+    if (before?.link !== undefined && (link === undefined || before.context === context))
+      this.#mail?.down();
+    if (link === undefined) {
+      if (before === undefined || before.link !== undefined) this.#mail?.noRights();
+      if (follow === undefined && isCurrent()) {
+        this.#current = undefined;
+        this.#close(connection);
+      }
+    } else if (before === undefined || before.context === context) this.#mail?.up();
+    else this.#mail?.rights();
+    if (before !== undefined) this.#leave(before);
+  }
+
+  #linkOver(
+    connection: NatsConnection,
+    rights: CanonicalScope,
+    isCurrent: () => boolean
+  ): RoleLink {
     const { session, process, log } = this.#options;
-    const isCurrent = () => this.#current?.link === link;
-    const link: RoleLink = new RoleLink({
+    return new RoleLink({
       connection,
       rights,
       session,
@@ -197,27 +235,6 @@ export class RoleLinks implements RoleWire {
       },
       warn: (text) => log("warn", text),
     });
-    void connection.closed().then(() => {
-      if (!isCurrent()) return;
-      this.#mail?.down();
-      void this.#connect(true);
-    });
-    const before = this.#current;
-    const context = tokenAnswerContextId(rights, session);
-    const changed = () => {
-      if (isCurrent()) {
-        this.#rightsEnded = true;
-        this.#mail?.rightsEnd();
-      }
-      void this.#connect();
-    };
-    this.#current = { link, context, since: this.#clock.now(), unfollow: follow(changed) };
-    if (before === undefined || before.context === context) {
-      if (before !== undefined) this.#mail?.down();
-      this.#mail?.up();
-    } else this.#mail?.rights();
-    before?.unfollow();
-    before?.link.close().catch((error: unknown) => this.#warn("a connection did not close", error));
   }
 }
 

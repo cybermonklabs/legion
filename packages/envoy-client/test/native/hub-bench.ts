@@ -94,7 +94,9 @@ export class Bench {
             current: () => stated === rights,
             follow: (tell) => {
               changed = tell;
-              return () => {};
+              return () => {
+                if (changed === tell) changed = () => {};
+              };
             },
           };
         }),
