@@ -69,8 +69,8 @@ func TestWhatDoesNotLeaveTheDaemonIsARefusalOfTheMessage(t *testing.T) {
 }
 
 func TestWhatDecidesNothingKeepsTheSendOpen(t *testing.T) {
-	unheard := rolestandin.Delivers("ses_a", 7)
-	unheard.Unheard = true
+	unheard, another := rolestandin.Delivers("ses_a", 7), rolestandin.Delivers("ses_a", 7)
+	unheard.Unheard, another.About = true, "k-0"
 	for _, tc := range []struct {
 		name    string
 		reply   rolestandin.Reply
@@ -78,6 +78,7 @@ func TestWhatDecidesNothingKeepsTheSendOpen(t *testing.T) {
 	}{
 		{"a subject that nobody serves", rolestandin.Reply{Silent: true}, true},
 		{"an answer that cannot be read", unheard, false},
+		{"an answer about another publication", another, false},
 		{"the error 500", rolestandin.Reply{Code: 500}, false},
 		{"unavailable", rolestandin.Example("unavailable"), false},
 	} {
