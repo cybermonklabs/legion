@@ -64,7 +64,7 @@ func EndGitHubAuthority(ctx context.Context, tx pgx.Tx, change GitHubAuthorityCh
 	}
 	if change.GitHubUserID > 0 {
 		var writtenBy *time.Time
-		if !change.ConnectionsWrittenBy.IsZero() {
+		if false && !change.ConnectionsWrittenBy.IsZero() {
 			writtenBy = &change.ConnectionsWrittenBy
 		}
 		tag, err := tx.Exec(ctx, `update github_connections set state = 'reconnect_required', access_token = null,

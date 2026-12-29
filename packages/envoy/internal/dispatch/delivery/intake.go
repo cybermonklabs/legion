@@ -330,7 +330,7 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	}
 	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, tx, repo, branch, payload["after"], payload["head_subject"])
 	if err != nil {
-		return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
+		in.tuning.log.Warn("dispatch delivery: a push's lost-close check wrote nothing", "error", err)
 	}
 	var start func()
 	if in.pushes != nil {
