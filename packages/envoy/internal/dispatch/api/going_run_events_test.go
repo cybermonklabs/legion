@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -70,17 +71,120 @@ func TestCommandBarTellsTheRunsReaderWhatBecameOfEachApprovedChange(t *testing.T
 
 	want := []streamedRun{
 		{Name: "row", Plan: 1, Row: 0, State: "done"},
-		{Name: "row", Plan: 1, Row: 1, State: "failed", Reason: "the issue is closed"},
-		{Name: "row", Plan: 1, Row: 2, State: "failed", Reason: goingRowRefusedWords},
-		{Name: "row", Plan: 1, Row: 3, State: "skipped", Reason: "Change 2 was not made, and this one needs it."},
+		{Name: "row", Plan: 1, Row: 1, State: "failed"},
+		{Name: "row", Plan: 1, Row: 2, State: "failed"},
+		{Name: "row", Plan: 1, Row: 3, State: "skipped"},
 		{Name: "end", State: "done"},
 	}
 	if told := w.rowsAndEnd(t, path); !slices.Equal(told, want) {
 		t.Fatalf("the run's events are\n%+v\nwant\n%+v", told, want)
 	}
+	reasons := []string{"", "the issue is closed", goingRowRefusedWords, "Change 2 was not made, and this one needs it."}
 	for _, row := range run.Plan.Rows {
-		if told := want[row.Number]; told.State != row.State || told.Reason != row.Reason {
-			t.Fatalf("change %d reads %s %q, but its event said %s %q", row.Number+1, row.State, row.Reason, told.State, told.Reason)
+		if told := want[row.Number]; told.State != row.State || reasons[row.Number] != row.Reason {
+			t.Fatalf("change %d reads %s %q, want %s %q", row.Number+1, row.State, row.Reason, told.State, reasons[row.Number])
+		}
+	}
+}
+
+func (w commandWitness) vaultIssue(t *testing.T) string {
+	t.Helper()
+	private := createTestIssue(t, w.bob, "VAULT", "Vault work")
+	seedExec(t, w.db, "make VAULT private", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, commandWitnessBob)
+	seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", "VAULT")
+	return private
+}
+
+func (w commandWitness) leaveVault(t *testing.T, private string) {
+	t.Helper()
+	tag, err := w.db.Pool.Exec(t.Context(), `delete from project_access where project_key = 'VAULT' and principal_kind = 'person' and principal = $1`, commandWitnessAlice)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("take VAULT from alice: %s %v", tag, err)
+	}
+	requireCommandStatus(t, "alice no longer reads "+private, dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+private, nil, ""), http.StatusNotFound)
+}
+
+func (w commandWitness) ferryToken(t *testing.T) string {
+	t.Helper()
+	minted := dispatchRequest(t, w.alice, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "ferry only", "projects": []string{commandWitnessProject}}, "")
+	requireCommandStatus(t, "mint a token for one project", minted, http.StatusCreated)
+	return decodeBody[agentTokenResponse](t, minted).Token
+}
+
+func TestARowEventNamesNoIssueThatAReaderOfTheRunMayNotSee(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	child, grandchild, private := createTestIssue(t, w.alice, commandWitnessProject, "Ferry work"), w.fileIssue(t, "Pier work"), w.vaultIssue(t)
+	seedExec(t, w.db, "put the vault issue under the ferry issue", `update issues set parent_key = $1 where key = $2`, child, private)
+	seedExec(t, w.db, "put the pier issue under the vault issue", `update issues set parent_key = $1 where key = $2`, private, grandchild)
+	path, _ := w.propose(t, "move it", agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: commandJSON(t, map[string]string{"issue": child, "parent": grandchild})})
+	requireCommandStatus(t, "approve the move", w.review(t, path, w.readPlan(t, path), commandTick{Row: 0, Tick: true}), http.StatusOK)
+	w.plannerCarriesOut(t, 0)
+	w.reaches(t, path, "done")
+	if row := w.readPlan(t, path).Rows[0]; row.State != "failed" || !strings.Contains(row.Reason, private) {
+		t.Fatalf("control: the plan read gives %s %q, want the refusal that names %s", row.State, row.Reason, private)
+	}
+	token := w.ferryToken(t)
+	requireCommandStatus(t, "control: the token cannot read "+private, agentRequest(t, w.handler, http.MethodGet, "/api/v2/issues/"+private, nil, token), http.StatusNotFound)
+	if events := agentRequest(t, w.handler, http.MethodGet, path+"/events", nil, token); events.Code != http.StatusOK || strings.Contains(events.Body.String(), private) {
+		t.Errorf("a token for %s alone reads the events with %d, and they name %s:\n%s", commandWitnessProject, events.Code, private, events.Body)
+	}
+	w.leaveVault(t, private)
+	if events := dispatchRequest(t, w.alice, http.MethodGet, path+"/events", nil, ""); strings.Contains(events.Body.String(), private) {
+		t.Errorf("after alice lost VAULT the events still name %s:\n%s", private, events.Body)
+	}
+}
+
+func TestTheReplyInTheReadOfARunNamesNoKeyThatItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+	private := w.vaultIssue(t)
+	token := w.ferryToken(t)
+	replies := map[string]string{
+		"an issue":                  "I found nothing to change on " + private + ". What should be different?",
+		"a project":                 "I found no issue in VAULT that fits. Which issues do you mean?",
+		"the issue it was asked of": "I cannot find " + private + ". Which issue do you mean?",
+	}
+	words := map[string]string{"an issue": "change this", "a project": "close the login bugs", "the issue it was asked of": "close " + strings.ToLower(private)}
+	paths := map[string]string{}
+	for name, reply := range replies {
+		paths[name] = w.ask(t, goingRunInput{Words: words[name], Line: "do"})
+		data, err := json.Marshal(map[string]string{"text": reply})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedExec(t, w.db, "give the run its reply", `insert into going_run_events (run_id, sequence, name, data, created_at)
+			select $1::uuid, coalesce(max(sequence), 0) + 1, 'reply', $2::jsonb, now() from going_run_events where run_id = $1::uuid`,
+			strings.TrimPrefix(paths[name], commandBarRuns+"/"), string(data))
+	}
+	read := func(name string, res *httptest.ResponseRecorder) string {
+		t.Helper()
+		requireCommandStatus(t, "read the run "+name, res, http.StatusOK)
+		return decodeBody[struct {
+			Reply string `json:"reply"`
+		}](t, res).Reply
+	}
+	for name, reply := range replies {
+		if got := read(name, dispatchRequest(t, w.alice, http.MethodGet, paths[name], nil, "")); got != reply {
+			t.Errorf("control, %s: alice reads the reply %q, want %q", name, got, reply)
+		}
+		want := ""
+		if name == "the issue it was asked of" {
+			want = reply
+		}
+		if got := read(name, agentRequest(t, w.handler, http.MethodGet, paths[name], nil, token)); got != want {
+			t.Errorf("%s: a token for %s alone reads the reply %q, want %q", name, commandWitnessProject, got, want)
+		}
+	}
+	w.leaveVault(t, private)
+	for name, reply := range replies {
+		want := ""
+		if name == "the issue it was asked of" {
+			want = reply
+		}
+		if got := read(name, dispatchRequest(t, w.alice, http.MethodGet, paths[name], nil, "")); got != want {
+			t.Errorf("%s: after alice lost VAULT she reads the reply %q, want %q", name, got, want)
 		}
 	}
 }

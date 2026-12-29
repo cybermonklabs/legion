@@ -267,7 +267,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			landing.Answer.Body = mutation.answerBody
 		}
 		landing.Effect = effect
-		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done", "")
+		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
 	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
@@ -375,8 +375,7 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
 		return err
 	}
-	current, refusal := a.authorizeCallOn(ctx, tx, req, true)
-	if refusal != nil {
+	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
 		return refusal
 	}
 	lease, err := goingrun.ReadLease(ctx, tx, req.Run, req.LeaseToken)
@@ -386,15 +385,7 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 	if err := a.s.confirmGoingApproval(ctx, tx, req.Run, landing.Plan, lease.Login); err != nil {
 		return err
 	}
-	reader, err := a.s.goingPlanReader(ctx, tx, current.actor)
-	if err != nil {
-		return err
-	}
-	reason, err := reader.rowReason(ctx, landing)
-	if err != nil {
-		return err
-	}
-	if err := goingplan.KeepLanding(ctx, tx, req.Run, landing, state, reason); err != nil {
+	if err := goingplan.KeepLanding(ctx, tx, req.Run, landing, state); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
