@@ -6,51 +6,55 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestOnlyARunStartedAtAPersonsSignInReadsAsThatPerson(t *testing.T) {
+func commandBarRun(change func(*model.Actor)) model.Actor {
+	run := cookie(alice)
+	run.Act = &model.ActorAct{Agent: model.ActAgentCommandBar, Run: "a-run"}
+	change(&run)
+	return run
+}
+
+func TestOnlyARunAtItsPersonsOwnSignInReadsAsThatPerson(t *testing.T) {
 	t.Parallel()
-	signIn := func() *model.Credential { return &model.Credential{Scopes: model.Scopes} }
-	run := func(change func(*model.Actor)) model.Actor {
-		actor := model.Actor{Kind: "user", ID: "alice", Proven: true, Credential: signIn(),
-			Act: &model.ActorAct{Agent: model.ActAgentCommandBar, Run: "a-run"}}
-		if change != nil {
-			change(&actor)
-		}
-		return actor
-	}
-	person := model.Actor{Kind: "user", ID: "alice", Proven: true, Credential: signIn()}
-	token := run(func(a *model.Actor) { a.Credential.TokenID, a.Act.TokenID = "a-token", "a-token" })
 	for _, of := range []struct {
-		name  string
-		actor model.Actor
-		agent bool
+		name   string
+		change func(*model.Actor)
+		agent  bool
 	}{
-		{"the person at a browser", person, false},
-		{"their run from the command bar", run(nil), false},
-		{"a run on a personal token", token, true},
-		{"a run whose act alone names a token", run(func(a *model.Actor) { a.Act.TokenID = "a-token" }), true},
-		{"a run whose credential alone names a token", run(func(a *model.Actor) { a.Credential.TokenID = "a-token" }), true},
-		{"a run on a broker's session", run(func(a *model.Actor) { a.Credential.Session = "ses_1" }), true},
-		{"a run whose act names a session", run(func(a *model.Actor) { a.Act.Session = "ses_1" }), true},
-		{"a run whose credential lists a project", run(func(a *model.Actor) { a.Credential.Projects = []string{"PRIV"} }), true},
-		{"a run with no credential", run(func(a *model.Actor) { a.Credential = nil }), true},
-		{"another agent on the person's sign-in", run(func(a *model.Actor) { a.Act.Agent = "" }), true},
-		{"a session", model.Actor{Kind: "session", ID: "ses_1", Credential: signIn()}, true},
-		{"a session with the command bar's act", run(func(a *model.Actor) { a.Kind = "session" }), true},
+		{"a run at its person's own sign-in", func(*model.Actor) {}, false},
+		{"a run whose act names a token", func(a *model.Actor) { a.Act.TokenID = "a-token" }, true},
+		{"a run whose act names a session", func(a *model.Actor) { a.Act.Session = "ses_1" }, true},
+		{"a run whose credential is a token", func(a *model.Actor) { a.Credential.TokenID = "a-token" }, true},
+		{"a run whose credential is a broker's session", func(a *model.Actor) { a.Credential.Session = "ses_1" }, true},
+		{"a run whose credential lists a project", func(a *model.Actor) { a.Credential.Projects = []string{"PRIV"} }, true},
+		{"an act of another agent", func(a *model.Actor) { a.Act.Agent = "" }, true},
+		{"a session with the command bar's act", func(a *model.Actor) { a.Kind = "session" }, true},
 	} {
-		if got := readsAsAgent(of.actor); got != of.agent {
-			t.Errorf("%s reads as an agent: %t, want %t", of.name, got, of.agent)
+		credential, err := visibilityCredentialOf(commandBarRun(of.change))
+		if err != nil {
+			t.Fatalf("%s: %v", of.name, err)
+		}
+		if credential.Agent != of.agent {
+			t.Errorf("%s reads as an agent: %t, want %t", of.name, credential.Agent, of.agent)
 		}
 	}
-	personal := model.Actor{Kind: "user", ID: "alice", Proven: true, Credential: signIn(), Act: &model.ActorAct{Scopes: model.Scopes}}
+}
+
+func TestARunResolvesAlikeWithWhatItReadsAs(t *testing.T) {
+	t.Parallel()
+	run := commandBarRun(func(*model.Actor) {})
+	onToken := commandBarRun(func(a *model.Actor) { a.Act.TokenID, a.Credential.TokenID = "a-token", "a-token" })
+	token := commandBarRun(func(a *model.Actor) {
+		a.Act, a.Credential.TokenID = &model.ActorAct{TokenID: "a-token", Scopes: model.Scopes}, "a-token"
+	})
 	for _, pair := range []struct {
 		name  string
 		a, b  model.Actor
 		alike bool
 	}{
-		{"the person and their run", person, run(nil), true},
-		{"the run and an agent that acts for the person with no list", run(nil), personal, false},
-		{"the person and that agent", person, personal, false},
-		{"two such agents", personal, personal, true},
+		{"a run and its person", run, cookie(alice), true},
+		{"a run and a personal token without a list", run, token, false},
+		{"a run on a personal token and that token", onToken, token, true},
+		{"a run and the run with no credential", run, commandBarRun(func(a *model.Actor) { a.Credential = nil }), false},
 	} {
 		if got := ResolvesAlike(pair.a, pair.b); got != pair.alike {
 			t.Errorf("%s resolve alike: %t, want %t", pair.name, got, pair.alike)
