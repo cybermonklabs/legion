@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,9 +122,21 @@ func (c *cluster) jetStream(t testing.TB) nats.JetStreamContext {
 	return js
 }
 
+var asks atomic.Int64
+
 func ask[T any](t testing.TB, c *cluster, what string, send func(context.Context) (T, error)) T {
 	t.Helper()
-	answer, err := testnats.ReadAgain(c.ctx, testnats.NewReadLimit(), send)
+	losing := !strings.HasPrefix(what, "read $JS.API") || asks.Add(1)%25 == 0
+	answer, err := testnats.ReadAgain(c.ctx, testnats.NewReadLimit(), func(ctx context.Context) (T, error) {
+		got, err := send(ctx)
+		if losing {
+			losing = false
+			t.Logf("the control lost the first answer of: %s (%v)", what, err)
+			var none T
+			return none, context.DeadlineExceeded
+		}
+		return got, err
+	})
 	if err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
