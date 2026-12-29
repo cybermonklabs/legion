@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-bazel
 
@@ -89,7 +89,11 @@ jobs:
           run_phase() {
             local name=$1 digest_status=0 target_status=0
             echo "::group::$name: the resolver inside the sandbox"
-            bazel test --config=ci --nocache_test_results --test_output=all -- "$digest_test" || digest_status=$?
+            bazel test --config=ci --nocache_test_results --test_output=all -- "$digest_test" \
+              > "/tmp/resolver-probe-$name.log" 2>&1 || digest_status=$?
+            cat "/tmp/resolver-probe-$name.log"
+            grep -oE '[0-9a-f]{64}  /etc/resolv.conf' "/tmp/resolver-probe-$name.log" \
+              | head -1 > "/tmp/resolver-probe-$name.digest" || true
             echo "::endgroup::"
             echo "::group::$name: $TARGET"
             bazel test --config=ci --nocache_test_results --test_output=summary -- "$TARGET" || target_status=$?
@@ -110,6 +114,20 @@ jobs:
             echo "Read the two sandbox-side digests above: where they are equal, the runs did not differ in what this probe varies, and the pair says nothing."
           } >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/resolver-probe-summary
+          # An instrument that cannot say "I saw nothing" eventually says "clean" instead. Where the
+          # two arms read the same bytes inside the sandbox, or where either digest was never read,
+          # this probe has varied nothing and the pair is UNKNOWN, not a pass.
+          first=$(cat /tmp/resolver-probe-runner-resolver.digest 2>/dev/null || true)
+          second=$(cat /tmp/resolver-probe-probe-resolver.digest 2>/dev/null || true)
+          echo "sandbox-side digests: runner='$first' probe='$second'"
+          if [[ -z $first || -z $second ]]; then
+            echo "UNKNOWN: a sandbox-side digest was never read, so neither arm is evidence" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [[ $first == "$second" ]]; then
+            echo "UNKNOWN: the sandbox read the same bytes in both arms, so this run varied nothing" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           ! grep -q '=[1-9]' /tmp/resolver-probe-summary
         env:
           TARGET: ${{ inputs.target }}
