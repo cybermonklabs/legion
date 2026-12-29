@@ -1060,7 +1060,7 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 	if _, err := writing.Exec(ctx, "lock table search_items in row exclusive mode"); err != nil {
 		t.Fatalf("take the writer's lock the build waits for: %v", err)
 	}
-	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestASearchIndexBuildInAProcessThatIsKilledChild$", "-test.count=1", "-test.v")
+	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^$")
 	child.Env = append(os.Environ(), "TEST_TOTAL_SHARDS=", killedBuildChildEnv+"="+store.Pool.Config().ConnString(), killedBuildIndexEnv+"="+index.Name)
 	var output bytes.Buffer
 	child.Stdout, child.Stderr = &output, &output
@@ -1089,17 +1089,23 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 	requireSearchIndexKeyFree(t, store, fmt.Sprintf("once the killed build's backend %d ended", pid))
 }
 
-//nolint:paralleltest // it runs only as the child process TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid starts with -test.run naming this test alone, and kills.
-func TestASearchIndexBuildInAProcessThatIsKilledChild(t *testing.T) {
-	databaseURL := os.Getenv(killedBuildChildEnv)
-	if databaseURL == "" {
-		t.Skip("runs only as the child of TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid")
+// buildSearchIndexUntilKilled is the child process that
+// TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid starts and kills. TestMain runs
+// it in place of the package's tests where killedBuildChildEnv is set, so no test skips in the
+// parent's run. It returns only if the build answers, which the parent's writer never lets it do.
+func buildSearchIndexUntilKilled(databaseURL, name string) int {
+	at := slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == name })
+	if at < 0 {
+		fmt.Fprintf(os.Stderr, "no search index is named %q\n", name)
+		return 1
 	}
 	ctx := context.Background()
 	store, err := Open(ctx, databaseURL)
 	if err != nil {
-		t.Fatalf("open the database: %v", err)
+		fmt.Fprintf(os.Stderr, "open the database: %v\n", err)
+		return 1
 	}
-	built, err := store.buildSearchIndexes(ctx, []SearchIndex{searchIndexNamed(t, os.Getenv(killedBuildIndexEnv))})
-	t.Fatalf("the build the parent kills answered %q, %v; want it killed while it waits", built, err)
+	built, err := store.buildSearchIndexes(ctx, []SearchIndex{searchIndexes[at]})
+	fmt.Fprintf(os.Stderr, "the build the parent kills answered %q, %v; want it killed while it waits\n", built, err)
+	return 1
 }
