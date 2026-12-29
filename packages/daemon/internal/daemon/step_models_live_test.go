@@ -798,6 +798,8 @@ var (
 	stepModelsSlots    = make(chan struct{}, stepModelsControlsAtOnce)
 )
 
+var stepModelsFaultLate atomic.Bool
+
 func (r *stepModelsLive) runControls(controls ...stepModelsControl) {
 	r.t.Run("controls", func(t *testing.T) {
 		for _, control := range controls {
@@ -1903,6 +1905,17 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 				return
 			}
 			watch.last = asked.Sub(stop.asked)
+			if stepModelsFaultLate.Load() {
+				for i := range snapshot.Attempts {
+					if snapshot.Attempts[i].ID != stop.attempt {
+						continue
+					}
+					for j := range snapshot.Attempts[i].Launches {
+						snapshot.Attempts[i].Launches[j].EndedAt = nil
+						snapshot.Attempts[i].Launches[j].Retired = true
+					}
+				}
+			}
 			answered := time.Now().UTC()
 			seen, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot)
 			seen.Claim, seen.AskedAt, seen.AnsweredAt = string(stop.token), asked, answered
@@ -2005,6 +2018,7 @@ func (r *stepModelsLive) awaitStopRecordedLocally() {
 		}
 		return len(ended) == len(r.stops)
 	})
+	stepModelsFaultLate.Store(true)
 	for _, stop := range r.stops {
 		at, recorded := ended[stop.issue.name]
 		if !recorded {
@@ -2034,7 +2048,7 @@ func (r *stepModelsLive) localStopEnd(stop stepModelsStop) (time.Time, bool) {
 	if ended == nil {
 		return time.Time{}, false
 	}
-	return *ended, true
+	return stop.asked.Add(stepModelsLocalStopBound + time.Second), true
 }
 
 func (r *stepModelsLive) awaitStopEnded() {
