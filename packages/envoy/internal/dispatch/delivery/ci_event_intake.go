@@ -410,9 +410,17 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	for delivering.Err() == nil && !c.gone.Load() {
 		from := c.seen
 		messages, err := c.nats.FetchCIFrom(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
+		recordErr := c.recordCopyFetches(delivering, messages)
 		if delivering.Err() != nil {
 			c.keepUnjudged(from, messages)
 			handBack(messages)
+			return
+		}
+		if recordErr != nil {
+			c.tuning.log.Error("dispatch ci intake: record the fetched copies", "messages", len(messages), "error", recordErr)
+			c.keepUnjudged(from, messages)
+			handBack(messages)
+			c.pause(delivering)
 			return
 		}
 		failed := err != nil
@@ -630,6 +638,13 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	copyLane := c.positionKey == bus.DispatchCICopiesPosition
+	if copyLane {
+		// The watch takes the copy position, then fetch rows, then owed marks; so does the apply.
+		if err := lockCopyPosition(ctx, tx, c.positionKey); err != nil {
+			return nil, err
+		}
+	}
 	var results []cievents.Result
 	if alone {
 		result, err := cievents.ApplyAlone(ctx, tx, c.registry, raws[0])
@@ -643,6 +658,11 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	var applied []cievents.Applied
 	for _, result := range results {
 		applied = append(applied, result.Applied...)
+	}
+	if copyLane {
+		if err := clearCopyFetches(ctx, tx, epoch, raws, results); err != nil {
+			return nil, err
+		}
 	}
 	if err := cievents.MarkOwed(ctx, tx, applied); err != nil {
 		return nil, err

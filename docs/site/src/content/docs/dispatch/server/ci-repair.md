@@ -46,11 +46,25 @@ A copy this lane handed back for a retry does not keep the durable from being qu
 That copy may precede the last applied one, so the tail's lower publish bound is then the earlier of the position's bound and the earliest publish time of the copies handed back, that time alone where the position's bound is unknown, and the stream's creation time where one of those copies has no known time.
 The lane forgets a copy it handed back only once a recorded row of the epoch names that copy, so a row of another span leaves the next tail starting at it.
 
+A copy the lane fetched and never applied leaves no jump: the durable delivered it, and once a later copy commits, the lane's checkpoint has passed it.
+So the intake keeps a row for each copy it fetches from the copy durable, in `ci_copy_fetches`, written before it applies or hands back any copy of the batch, and deletes the row in the transaction that commits the copy's apply.
+A held copy or one handed back keeps its row, and a batch whose rows cannot be written is handed back unapplied.
+Once the durable's acknowledgement floor passes a row, the durable will not deliver that copy again: the floor passes a copy only when it is acknowledged, when its delivery limit is spent, or when the stream removed it.
+The durable reports its floor past a copy whose delivery limit is spent only at its next acknowledgement, so that copy is judged once a later copy is acknowledged.
+At each watch the intake deletes the rows the floor passed, and records each run of consecutive copies among them as lost, one gap row of the durable's proof (reason `fetched_not_applied`, with `durable_proved`) from its first copy's publish time to its last one's, unless a copy's delivery has a claim of its kind with no hold pending, or the copy was parked.
+A copy whose claim still waits on a hold counts as lost, so the repair reads its object once though the hold may still finish.
+A copy in the batch that the watch judges keeps its row, though the floor passed it: the lane may still apply the copy it holds after the stream removed it, and a later watch judges the row if the lane hands the copy back.
+A run is an observation of its own: it may name copies a quiet tail, a jump's span or a purge also names, and each copy still counts once ([CI intake](/legion/dispatch/server/ci-intake/)).
+A copy this lane handed back for a retry keeps its fetch row, so the intake both records it in a quiet tail and proves it lost once the floor passes it.
+A row of an older stream incarnation is deleted unjudged: the recreation's own gap covers it.
+The apply takes the copy position before it clears a fetch row, as the watch takes the position before it judges one, so an apply still in flight at a hold handover waits for the new holder's watch.
+A release before the fetch record neither writes nor clears these rows; the first writer of a later release to take the lane after one held it deletes them unjudged ([CI lane](/legion/dispatch/server/ci-lane/), "Writers of the copy lane").
+
 On this stream the first retained sequence proves nothing by itself, since a replica reports its own retention, and neither does elapsed time, since a lane that was behind longer than the copies' age limit lost nothing while its durable delivered every copy.
 So the copy lane records no lost prefix from the stream's first sequence and no age finding: the rows of those reasons (`metadata_prefix`, `oldest_uncommitted`) come from an earlier release.
 
-Each observation of the copy lane that names copies the repair can work, a loss the durable proved, a quiet tail, a jump's span or the guarded span of a replaced `dispatch-ci`, gets a loss range of exactly its extent (`ci_loss_recovery`), in the same transaction as its gap row.
-A loss the copy durable's deliveries proved is retained through its own last copy (`retained_through`), since the stream no longer holds its copies and none of them can still be applied.
+Each observation of the copy lane that names copies the repair can work, a loss the durable proved, a run of the fetch record, a quiet tail, a jump's span or the guarded span of a replaced `dispatch-ci`, gets a loss range of exactly its extent (`ci_loss_recovery`), in the same transaction as its gap row, observed at the watch's own reading of the stream.
+A loss the copy durable's deliveries proved is retained through its own last copy (`retained_through`), since the stream no longer holds its copies and none of them can still be applied, and a run of the fetch record is retained the same way, since the durable's floor passed its copies and it delivers none of them again.
 A quiet tail and a jump's span prove nothing and another reader may still hold their copies, so they, like a replaced consumer's span, are retained through the stream's last sequence at the watch, and the applied gate waits for them.
 The intake only inserts loss ranges: an observation of an extent that already has a range writes no second one and changes nothing of it, and two observations of different extents keep two ranges.
 An operator purge's gap row of the copy position's stream epoch gets a range at the repair's next pass, one for each extent, from the newest lower bound the purges of that extent recorded.

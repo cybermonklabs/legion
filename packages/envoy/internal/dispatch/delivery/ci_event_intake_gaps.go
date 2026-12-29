@@ -41,23 +41,27 @@ const (
 )
 
 // ciGapMeasuredReasons are the stored reasons of rows that name their copies exactly: PR-α's metadata
-// prefix, and the rows of the copy durable's deliveries (a proof, a quiet tail, a jump).
+// prefix, the rows of the copy durable's deliveries (a proof, a quiet tail, a jump), and a run of
+// the copy lane's fetch record.
 var ciGapMeasuredReasons = map[string]bool{
 	cievents.CIGapMetadataPrefix:   true,
 	cievents.CIGapRetentionPrefix:  true,
 	cievents.CIGapRetentionTail:    true,
 	cievents.CIGapUnattributedJump: true,
 	cievents.CIGapFilterNarrowed:   true,
+	ciGapFetchedNotApplied:         true,
 }
 
 // ciGapRetainedThroughOwnEnd are the stored reasons whose work row is retained through its own last
 // copy: a loss the copy durable's deliveries proved names copies the stream no longer holds, so no
-// copy of it can still be applied and the repair's applied gate asks nothing past it. A tail or a
-// jump is unproved: another reader may still hold its copies, so its work row is retained through
-// the stream's last sequence at the watch, as a metadata prefix's is, and the gate waits for the
-// durable's acknowledgement floor or the same consumer's position.
+// copy of it can still be applied and the repair's applied gate asks nothing past it. A run of the
+// copy lane's fetch record is the same: the durable's floor passed those copies, so it delivers
+// none of them again. A tail or a jump is unproved: another reader may still hold its copies, so
+// its work row is retained through the stream's last sequence at the watch, as a metadata prefix's
+// is, and the gate waits for the durable's acknowledgement floor or the same consumer's position.
 var ciGapRetainedThroughOwnEnd = map[string]bool{
 	cievents.CIGapRetentionPrefix: true,
+	ciGapFetchedNotApplied:        true,
 }
 
 type ciStreamReading struct {
@@ -607,9 +611,10 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 	defer func() { _ = tx.Rollback(ctx) }()
 	watchLoss := positionKey == bus.DispatchCIDurable || positionKey == bus.DispatchCICopiesPosition
 	copyLane := positionKey == bus.DispatchCICopiesPosition
+	var unverified map[int64]int64
 	switch {
 	case copyLane:
-		prior, err := cievents.TakeCILane(ctx, tx, writer)
+		prior, err := cievents.TakeCILaneAt(ctx, tx, writer, now)
 		if err != nil {
 			return ciGapFinding{}, nil, err
 		}
@@ -618,6 +623,12 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 			// the saved delivery pair with a fence start, and the frontier this process reached
 			// before that proves nothing either.
 			memory.frontier = ciDeliveryFrontier{}
+		}
+		// The writer that first took the lane after a release that keeps no fetch record turned the
+		// fetch rows left from before it into unverified spans (cievents.TakeCILaneAt), before any
+		// judgement; this watch counts the spans no watch has counted, under their own reason.
+		if unverified, err = uncountedUnverifiedSpans(ctx, tx); err != nil {
+			return ciGapFinding{}, nil, err
 		}
 	case watchLoss:
 		if err := cievents.LockCILane(ctx, tx); err != nil {
@@ -656,6 +667,17 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 			}
 		}
 		finding.gaps = append(carried, finding.gaps...)
+		// The fetch rows the durable's floor passed unapplied are proofs of their own, judged
+		// before the capture below, so each run's work row is timed by this watch's reading.
+		inHand := make([]uint64, len(reading.deliveries))
+		for i, d := range reading.deliveries {
+			inHand[i] = d.seq
+		}
+		lost, err := judgeCopyFetches(ctx, tx, reading.epoch, reading.ackFloor, inHand)
+		if err != nil {
+			return finding, nil, err
+		}
+		finding.gaps = append(finding.gaps, lost...)
 	}
 	if !watchLoss {
 		finding.gaps = nil
@@ -752,6 +774,11 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 	if finding.recreated && stored.epoch != reading.epoch {
 		gapEpochs = append(gapEpochs, stored.epoch)
 	}
+	for _, epoch := range unverified {
+		if !slices.Contains(gapEpochs, epoch) {
+			gapEpochs = append(gapEpochs, epoch)
+		}
+	}
 	if copyLane && finding.first {
 		rows, err := tx.Query(ctx, `select distinct stream_epoch from ci_event_gaps where operator_purge and counted_at is null`)
 		if err != nil {
@@ -772,7 +799,10 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 		if err != nil {
 			return finding, nil, err
 		}
-		if changed {
+		for id := range unverified {
+			inserted[id] = cievents.CIGapFetchLedgerUnverified
+		}
+		if changed || len(unverified) > 0 {
 			if err := cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
 				return finding, nil, err
 			}
