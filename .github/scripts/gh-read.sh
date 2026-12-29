@@ -927,7 +927,7 @@ _gh_read_unread() {
   [ -z "${3:-}" ] || return 1
   ! _gh_read_names_limit "$2" || return 1
   case $(_gh_read_said_status "$2") in
-    '' | 422) ;;
+    '') ;;
     *) return 1 ;;
   esac
 }
