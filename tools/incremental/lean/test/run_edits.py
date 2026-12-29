@@ -195,8 +195,9 @@ WHOLE = re.compile(
     r'\{"(?:output":\["[^"]*","qcontrib"\]\} was \S+ and is \S+|own":\["line","[^"]*"\]\} (?:changed|is there now|is no longer there),) and gives something else$'
 )
 # where r27's Lake is wrong itself: it leaves the files of a module that is no longer one of the project where Lean looks for
-# imports, so a compile finds them there
-LAKE_IS_WRONG = {"no-module-of-the-project", "import-by-hand-gone"}
+# imports, so a compile finds them there. In the third it compiles two modules at once of which one loads the file of the
+# other without importing it, and finds the one from before.
+LAKE_IS_WRONG = {"no-module-of-the-project", "import-by-hand-gone", "import-by-hand-waiting"}
 TOGETHER = " (together)"
 
 
