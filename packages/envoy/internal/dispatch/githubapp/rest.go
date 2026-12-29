@@ -138,11 +138,14 @@ const InstallationPermitSpan = 50 * time.Second
 // askedBeforeResends is req as the transport below it gets it, with each send of req again asked
 // of take first. net/http asks a request for its body again (GetBody) before it sends the request
 // again, and asks only a request that has a body: a request with none goes down with an empty one
-// (emptyRequestBody), and a GetBody that answers take's refusal sends nothing. The empty body goes
-// with the identity transfer encoding, so HTTP/1 sends neither a length nor chunks for it without
-// first reading it for up to 200 ms (net/http's transferWriter, which sends a body it could not
-// read in that time as chunks); HTTP/2 sends it as an empty last DATA frame. A body with no
-// GetBody is not sent again once written, so such a req goes down as it is.
+// (emptyRequestBody), and a GetBody that answers take's refusal sends nothing. What HTTP/1 sends
+// for the empty body depends on the method. A request of any method but POST, PUT and PATCH, a GET
+// among them, carries it with the identity transfer encoding, so HTTP/1 sends neither
+// Content-Length nor Transfer-Encoding, as for no body, and does not first read the body for up to
+// 200 ms, after which it would send chunks. A POST, PUT or PATCH with no body goes with
+// Transfer-Encoding: chunked and an empty last chunk, where net/http would send Content-Length: 0.
+// HTTP/2 sends the empty body of any method as an empty last DATA frame. A body with no GetBody is
+// not sent again once written, so such a req goes down as it is.
 func askedBeforeResends(req *http.Request, take func() error) *http.Request {
 	again := req.GetBody
 	empty := req.Body == nil || req.Body == http.NoBody
@@ -154,7 +157,9 @@ func askedBeforeResends(req *http.Request, take func() error) *http.Request {
 	asked := *req
 	if empty {
 		asked.Body = emptyRequestBody{}
-		asked.TransferEncoding = []string{"identity"}
+		if m := req.Method; m != http.MethodPost && m != http.MethodPut && m != http.MethodPatch {
+			asked.TransferEncoding = []string{"identity"}
+		}
 	}
 	asked.GetBody = func() (io.ReadCloser, error) {
 		if err := take(); err != nil {
