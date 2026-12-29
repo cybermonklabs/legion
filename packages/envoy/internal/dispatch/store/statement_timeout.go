@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -56,6 +57,19 @@ const ReadOnlyConfig = `select set_config('transaction_read_only', 'on', true)`
 func QueueBoundedRead(b *pgx.Batch, d time.Duration) {
 	b.Queue(ReadOnlyConfig)
 	b.Queue(StatementTimeoutConfig(d))
+}
+
+// ErrLockBound ends a transaction whose locks together took longer than it may wait for them
+// (PastLockBound).
+var ErrLockBound = errors.New("the time for all its locks together has passed")
+
+// PastLockBound is err, an ErrLockBound where the statement_timeout that bounded the locks ended the
+// statement.
+func PastLockBound(ctx context.Context, err error) error {
+	if ReadCancellation(ctx, err) != TimedOut {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrLockBound, err)
 }
 
 const defaultStatementTimeout = "dispatch.default_statement_timeout"

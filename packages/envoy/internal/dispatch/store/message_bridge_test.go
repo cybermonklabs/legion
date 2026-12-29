@@ -131,6 +131,36 @@ func TestAMessageOfTheReleaseBeforeIsACommentAtOnce(t *testing.T) {
 	b.want("the index the comment owes", "true", `select owed_at is not null and windows_owed_at is not null from comment_block_state where comment_id = $1`, root)
 }
 
+// TestACarriedAnswerWithNoDeliveryKeepsItsTarget checks the copied and live older-build
+// answers without adding mentions or deliveries, and leaves ordinary posts without an answer target.
+func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	b := &messageBridge{T: t, database: store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)}
+	b.exec(`insert into projects (key, name, default_assignee) values ('BRIDGE', 'The bridge', 'alice')`)
+	b.exec(`insert into issues (key, project_key, number, title, created_by, rank)
+		values ('BRIDGE-1', 'BRIDGE', 1, 'The bridge', '{"kind":"user","id":"alice"}', 'U0001')`)
+	root := b.message(bridgeIssue, "session:s1", "A question.", "")
+	answer := b.message(bridgeIssue, "session:s1", "The carried answer.", root)
+	person := uuid.NewString()
+	b.exec(`insert into messages (id, issue_key, author, body, target, in_reply_to)
+		values ($1, $2, '{"kind":"user","id":"alice"}', 'A targeted reply.', 'session:s1', $3)`, person, bridgeIssue, root)
+	if err := b.database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	storetest.CopyMovedPosts(t, b.database)
+	b.want("the carried answer's target", "session:s1", `select answer_target from comments where id = $1`, answer)
+	b.want("the ordinary message's answer target", "null", `select answer_target from comments where id = $1`, root)
+	b.want("the person's reply's answer target", "null", `select answer_target from comments where id = $1`, person)
+	live := b.message(bridgeIssue, "session:s1", "The older build's live answer.", root)
+	b.want("the live answer's target", "session:s1", `select answer_target from comments where id = $1`, live)
+	for _, id := range []string{answer, live} {
+		b.want("the answer's mention and delivery count", "0", `
+			select (select count(*) from comment_mentions where comment_id = $1)
+			     + (select count(*) from comment_deliveries where comment_id = $1)`, id)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAnEditOfTheReleaseBeforeKeepsTheTextItReplaces(t *testing.T) {
 	t.Parallel()
@@ -473,7 +503,6 @@ func TestADismissalOfTheReleaseBeforeHidesOnlyWhatItsPageShowed(t *testing.T) {
 	b.want("the dismissal that met an open answer", "null", dismissed, raced)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAReplyFarDownAChainStaysInItsConversation(t *testing.T) {
 	t.Parallel()
 	b := newMessageBridge(t)
@@ -488,12 +517,37 @@ func TestAReplyFarDownAChainStaysInItsConversation(t *testing.T) {
 	inConversation := `select count(*) from comments where reply_to = $1 and direct_session_id = 's1'`
 	bridged := chain()
 	b.want("the replies the bridge put in the conversation", strconv.Itoa(replies), inConversation, bridged)
-	// The release before wrote these before the triggers stood.
 	b.exec(`alter table messages disable trigger write_comment_of_message`)
 	copied := chain()
 	b.exec(`alter table messages enable trigger write_comment_of_message`)
 	b.copyEvery()
 	b.want("the replies the copy put in the conversation", strconv.Itoa(replies), inConversation, copied)
+
+	for _, depth := range []int{64, 65} {
+		t.Run(strconv.Itoa(depth), func(t *testing.T) {
+			head := b.message(bridgeIssue, nil, "The issue conversation.", "")
+			last := head
+			for reply := 1; reply < depth; reply++ {
+				last = b.message(bridgeIssue, nil, "An earlier reply.", last)
+			}
+			b.exec(`insert into comments (issue_key, author, body, reply_to, answers)
+				values ($1, '{"kind":"user","id":"bob"}', 'I joined on this release.', $2, $2)`, bridgeIssue, head)
+			prior := uuid.NewString()
+			b.exec(`insert into comments (id, issue_key, author, body, reply_to, answers)
+				values ($1, $2, '{"kind":"session","id":"s1"}', 'The last reply before dismissal.', $3, $3)`, prior, bridgeIssue, head)
+			b.want("the version before dismissal", "1", `select version from user_threads where thread_id = $1 and login = 'bob'`, head)
+			b.exec(`update user_threads set dismissed_at = now(), read_through = greatest(read_through, now())
+				where thread_id = $1 and login = 'bob'`, head)
+			newest := b.message(bridgeIssue, nil, "The newest reply.", last)
+			b.want("the old build's reply at the true head", head, `select reply_to from comments where id = $1`, newest)
+			b.want("the immediate parent", last, `select answers from comments where id = $1`, newest)
+			state := `select version || ' ' || (dismissed_at is null) || ' ' || last_reply_id
+				from user_threads where thread_id = $1 and login = 'bob'`
+			b.want("the Inbox row after the old build's reply", "2 true "+newest, state, head)
+			b.copyEvery()
+			b.want("the Inbox row after the historical copy", "2 true "+newest, state, head)
+		})
+	}
 }
 
 // TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession: a stored message that no comment can be
