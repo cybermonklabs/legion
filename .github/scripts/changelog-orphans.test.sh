@@ -176,6 +176,11 @@ at_head "$daemon" "$plugin" "$unlisted" "${listed[0]}/.changie.yaml" "${listed[1
 fold_orphans
 check 'the same fragment passes once its package has a planned release and tracked config' \
   "$([ "$rc|$out" = '0|' ] && echo true)"
+set_extra '{"npm":[],"patch_paths":["--\u0000"],"paths":["packages/unlisted/","--\u0000"],"changelog":{"prefix":"extra-v","package":"packages/unlisted"}}'
+fold_orphans
+check 'an argument containing NUL is refused before Bash can turn it into the terminator' \
+  "$([ "$rc" = 1 ] && names extra "$args_filter" && echo true)"
+set_extra '{"npm":[],"patch_paths":[],"paths":["packages/unlisted/"],"changelog":{"prefix":"extra-v","package":"packages/unlisted"}}'
 
 at_head "$daemon" "$plugin" "$unlisted" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml" "$extra_config/contents"
 fold_orphans
@@ -183,12 +188,13 @@ check 'a tracked directory cannot supply the configuration used to render the fr
   "$([ "$rc" = 1 ] && names "$extra_config" "$unlisted" && echo true)"
 at_head "$daemon" "$plugin" "$unlisted" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml" "$extra_config"
 
-jq '.envoy_infra = .extra | del(.extra)' "$inventory" > "$inventory.infra"
-mv "$inventory" "$inventory.normal"
-mv "$inventory.infra" "$inventory"
-fold_orphans
-check 'a changelog family cannot take the infrastructure plan key' \
-  "$([ "$rc" = 1 ] && names envoy_infra .github/scripts/changelog-families.jq && echo true)"
+cp "$inventory" "$inventory.normal"
+for key in envoy_infra legion_targets legion_embed_ready worker_any_reserved; do
+  jq --arg key "$key" '.[$key] = .extra | del(.extra)' "$inventory.normal" > "$inventory"
+  fold_orphans
+  check "a changelog family cannot overwrite the release plan key $key" \
+    "$([ "$rc" = 1 ] && names "$key" .github/scripts/changelog-families.jq && echo true)"
+done
 mv "$inventory.normal" "$inventory"
 
 printf '%s\n' "${listed[@]}" > .github/changelog-packages

@@ -68,14 +68,12 @@ def planned_calls(trace):
     return [shlex.split(line) for line in trace.read_text().splitlines()]
 
 
-def version_args(family):
-    entry = load_version_args()[family]
-    return [
-        *(item for name in entry["npm"] for item in ("--npm", name)),
-        *(item for path in entry["patch_paths"] for item in ("--patch-path", path)),
-        "--",
-        *entry["paths"],
-    ]
+def version_args(family, inventory):
+    result = subprocess.run(
+        ["jq", "-er", "--arg", "family", family, "-f", str(SCRIPTS / "release-version-args.jq")],
+        input=json.dumps(inventory).encode(), capture_output=True, check=True,
+    )
+    return result.stdout.decode().removesuffix("\n").split("\n")
 
 
 def workflow_on(document):
@@ -284,7 +282,11 @@ case $program in
     while IFS='|' read -r prefix version previous skip superseded resolved unnoted; do
       [ "$prefix" = "$1" ] || continue
       notes=false
-      if [ "$skip$unnoted" = falsefalse ]; then notes=true; printf 'Frozen %s notes: %s\n' "$prefix" "$version" > "$3"; fi
+      if [ "$skip$unnoted" = falsefalse ]; then
+        notes=true
+        printf 'Frozen %s notes: %s\n' "$prefix" "$version" > "$3"
+        cp -- "$3" "$EVENTS.planned.$prefix.md"
+      fi
       printf 'skip=%s\nsuperseded=%s\nversion=%s\nprevious=%s\nnotes=%s\n' "$skip" "$superseded" "$version" "$previous" "$notes"
       [ -z "$version" ] || printf 'tag=%s%s\n' "$prefix" "$version"
       case " $* " in *' --npm '*) printf 'resolved_version=%s\n' "$resolved" ;; esac
@@ -1736,6 +1738,19 @@ families=$reversed
                 self.assertNotEqual(result.returncode, 0, result)
                 self.assertEqual((calls, outputs), ([], ""))
 
+    def test_version_args_keep_argument_boundaries(self):
+        registry = {
+            "example": {
+                "npm": ["@example/widget"],
+                "patch_paths": ["tools/widget with spaces/"],
+                "paths": ["tools/widget with spaces/", "--flag-like-path"],
+            },
+        }
+        self.assertEqual(version_args("example", registry), [
+            "--npm", "@example/widget", "--patch-path", "tools/widget with spaces/",
+            "--", "tools/widget with spaces/", "--flag-like-path",
+        ])
+
     def test_missing_planned_family_stops_reservation_and_publish(self):
         workflow_name = "release-plan-reserve.yaml"
         load = load_workflow
@@ -1797,12 +1812,14 @@ families=$reversed
         by_prefix = {item["prefix"]: family for family, item in inventory.items()} | {"envoy-infra-v": "envoy_infra"}
         in_plan_order = [by_prefix[call[0]] for call in calls]
         self.assertEqual(run.ledger("reserve"), [("reserve", frozen[family]["tag"]) for family in in_plan_order])
+        planned = {}
         for family in in_plan_order:
             prefix, version, *_ = FAMILIES[family]
             self.assertEqual(frozen[family]["tag"], prefix + version, family)
             self.assertEqual((frozen[family]["state"], outputs[f"{family}_state"]), ("reserved", "reserved"), family)
-            self.assertEqual(run.artifacts[notes_artifacts[family]]["release-notes.md"],
-                             f"Frozen {prefix} notes: {version}\n".encode(), family)
+            planned[family] = (run.root / f"events.planned.{prefix}.md").read_bytes()
+            self.assertEqual(run.artifacts[notes_artifacts[family]]["release-notes.md"], planned[family], family)
+        self.assertEqual(len(set(planned.values())), len(in_plan_order))
         run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
         image = "ghcr.io/cybermonklabs/legion/ci"
         self.assertEqual(run.ledger("inspect"), [("inspect", f"docker://{image}:postgres-fixture-sha-{run.sha}"),
@@ -1817,11 +1834,8 @@ families=$reversed
         inputs = {call[0]: call[3:] for call in calls}
         for workflow_name in ("release.yaml", "release-plan-reserve.yaml"):
             self.assertEqual([key for key in (load_workflow(workflow_name).get("env") or {}) if key.endswith("_VERSION_ARGS")], [])
-        for family, (prefix, _, _, uses_args, _) in FAMILIES.items():
-            if uses_args:
-                entry = load_version_args()[family]
-                self.assertTrue(set(entry["patch_paths"]) <= set(entry["paths"]), family)
-                self.assertEqual(inputs[prefix], version_args(family))
+        for family, entry in inventory.items():
+            self.assertEqual(inputs[entry["prefix"]], version_args(family, load_version_args()), family)
         self.assertTrue({f"fixture-dependency/{target}/" for target in ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64")} <= set(inputs["envoy-infra-v"]))
         targets = json.loads((WORKFLOWS.parent / "go-release-targets.json").read_text())["legion"]
         [assets] = [row[2:] for row in run.ledger("assets") if row[1] == "legion-v11.2.3"]
@@ -1862,8 +1876,9 @@ families=$reversed
         self.assertIn(dist_read, rows[order[-1] + 1:])
         for family, (prefix, version, *_) in FAMILIES.items():
             if family != "envoy_infra":
-                self.assertTrue((run.root / f"events.{prefix}{version}.md").read_text().startswith(f"Frozen {prefix} notes: {version}\n"))
-        self.assert_infra_notes(run, "Frozen envoy-infra-v notes: 66.7.8\n\n")
+                published = (run.root / f"events.{prefix}{version}.md").read_bytes()
+                self.assertTrue(published.startswith(planned[family]), family)
+        self.assert_infra_notes(run, planned["envoy_infra"].decode() + "\n")
         self.assertIn(IMAGE_DIGEST, (run.root / "events.legion-v11.2.3.md").read_text())
         before = len(run.ledger())
         run.rerun_call("publish")
