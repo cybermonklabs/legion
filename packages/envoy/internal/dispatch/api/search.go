@@ -327,19 +327,18 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 		payload, payloadInner = ", p.rerank_text, p.passage_id, p.own_lead", ", x.rerank_text"
 		passagePage = " and false"
 		lookup = fmt.Sprintf(`  -- Each item's text in the form store's search item sources index it, built from the current
-    -- content and not read from search_items, whose row can be older than the item or written
-    -- before plan values were cut. search_without_plan_bindings cuts an issue's spec and a
-    -- document's body before search_document_text reads them. Posts use the caller-visible text.
+    -- content and not read from search_items, whose row can be older than the item. Posts use the
+    -- caller-visible text.
   left join lateral (
     select case r.kind
       when 'issue' then (select search_text(r.id) || ' ' || search_text(txt.text) || E'\n' ||
-                                search_document_text(search_without_plan_bindings(s.markdown))
+                                search_document_text(s.markdown)
                            from (select coalesce((select v.markdown from artifacts a
                                                     join artifact_versions v on v.artifact_id = a.id
                                                    where a.issue_key = r.id and a.is_primary
                                                    order by v.number desc limit 1), '') || '' as markdown offset 0) s)
       when 'document' then search_text(ar.name) || ' ' || search_text(ar.slug) || E'\n' ||
-                           search_document_text(search_without_plan_bindings(coalesce(txt.text, '')))
+                           search_document_text(coalesce(txt.text, ''))
       else search_text(txt.text)
     end as rerank_text
     where r.position <= %[1]d
