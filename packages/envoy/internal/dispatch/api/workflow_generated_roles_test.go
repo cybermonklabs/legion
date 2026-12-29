@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1075,4 +1076,162 @@ func takeGeneratedRolesTask(t *testing.T, f taskSettlementFixture, slot workflow
 		t.Fatalf("take %s = %+v, want an attempt for %s", slot.Key, grant, f.team)
 	}
 	return grant.Attempt
+}
+
+func TestAnEarlierTaskMergeReportsDoNotChangeTheNextRun(t *testing.T) {
+	for _, name := range []string{"first report after the next change", "replay an accepted report"} {
+		t.Run(name, func(t *testing.T) {
+			work := map[string]any{"id": "work", "role": "implementer", "merges": true}
+			review := map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}}
+			f := newTaskSettlementFixture(t, work, review)
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+			seedExec(t, f.database, "record the protected base", `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, settlementRepo, strings.Repeat("b", 40))
+			seedExec(t, f.database, "attribute the pull request to its issue", `
+				update pull_request_heads set attribution_complete = true
+				where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key)
+			verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+			workAttempt := f.take(t, "work", f.team)
+			implementer := f.worker(t, "session-implementer")
+			f.reportFor(t, workAttempt, f.confirmAt(t, workAttempt, implementer, taskWorkflowHead), implementer,
+				report.Facts{Summary: "Work ready", Commit: taskWorkflowHead, Body: "{}"})
+			reviewAttempt := f.take(t, "review", f.team)
+			reviewer := f.worker(t, "session-reviewer")
+			f.reportReview(t, reviewAttempt, f.confirmAt(t, reviewAttempt, reviewer, taskWorkflowHead), reviewer, "pass")
+			slots := generatedRoleSlots(f.workflow(t), "work", "review")
+			index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
+			if index < 0 || !slots[index].Ready {
+				t.Fatalf("the approved work produced no ready merger: %+v", slots)
+			}
+			mergerSlot := slots[index]
+			attempt := takeGeneratedRolesTask(t, f, mergerSlot)
+			worker := f.worker(t, "session-merger")
+			binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+			now := time.Now()
+			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, withTestPullIDs(delivery.PullRequestHead{
+				Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/" + f.issue.Key,
+				BaseRef: "main", IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
+				State: "merged", MergeCommitSHA: mergeCommit, MergedAt: &now, EventAt: &now, CheckedAt: &now,
+				VerifiedHeadRepository: settlementRepo,
+			})); err != nil {
+				t.Fatal(err)
+			}
+			if got := taskAttemptIn(t, f.workflow(t), workAttempt); !got.Delivered {
+				t.Fatalf("the original implementation has no protected delivery: %+v", got)
+			}
+			key := uuid.NewString()
+			input := report.Submission{Launch: 1, BindingID: binding, Facts: report.Facts{
+				Summary: "GitHub merged the assigned pull.", Commit: taskWorkflowHead,
+				PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull, MergeCommit: mergeCommit},
+			}}
+			submit := func() *httptest.ResponseRecorder {
+				return f.serve(f.reportRequest(t, attempt, worker, input, key))
+			}
+			requireReceipt := func(response *httptest.ResponseRecorder, status string) report.Receipt {
+				t.Helper()
+				receipt := decodeBody[report.Receipt](t, response)
+				if !receipt.ForLaunch(f.issue.Key, attempt, input.Launch, worker.Token) || receipt.Status != status ||
+					!receipt.Facts.SameAs(input.Facts) || receipt.HandoffID != "" || receipt.HandoffVersion != 0 {
+					t.Fatalf("merge receipt = %+v, want %s for the bound launch with the submitted facts and no handoff", receipt, status)
+				}
+				stored, err := workflowstore.ReadRunReport(t.Context(), f.database.Pool, f.issue.Key, attempt, receipt.ID)
+				if err != nil {
+					t.Fatalf("read stored merge receipt %s: %v", receipt.ID, err)
+				}
+				if stored.ID != receipt.ID || !stored.ForLaunch(f.issue.Key, attempt, input.Launch, worker.Token) ||
+					stored.Status != status || !stored.Facts.SameAs(receipt.Facts) || stored.Reason != receipt.Reason ||
+					stored.HandoffID != receipt.HandoffID || stored.HandoffVersion != receipt.HandoffVersion {
+					t.Fatalf("stored merge receipt = %+v, want %+v", stored, receipt)
+				}
+				return receipt
+			}
+			var saved *httptest.ResponseRecorder
+			if name == "replay an accepted report" {
+				saved = wantStatus(t, "record the exact protected merge report", submit(), http.StatusOK)
+				accepted := requireReceipt(saved, report.Accepted)
+				if got := countRows(t, f.database, `select count(*) from events
+					where issue_key = $1 and type = $2 and payload->>'run' = $3 and payload->>'receipt' = $4`,
+					f.issue.Key, report.Event, attempt, accepted.ID); got != 1 {
+					t.Fatalf("accepting the bound merge report stored %d report events for receipt %s, want 1", got, accepted.ID)
+				}
+			}
+			closeReportedTask(t, f, url.PathEscape(mergerSlot.Key), attempt)
+			afterMerge := map[string]any{"id": "after-merge", "role": "reviewer", "attests": []string{"work"}}
+			f.setPlan(t, work, review, afterMerge)
+			check := f.take(t, "after-merge", f.team)
+			checker := f.worker(t, "session-after-merge")
+			defect := f.reportReview(t, check, f.confirmAt(t, check, checker, taskWorkflowHead), checker, "fail")
+			closeReportedTask(t, f, "after-merge", check)
+			if view := f.workflow(t); !slices.ContainsFunc(view.Defects, func(d report.TaskDefect) bool {
+				return d.Attempt == workAttempt && d.Receipt == defect.ID
+			}) {
+				t.Fatalf("the failed check did not record a defect on the delivered work: %+v", view.Defects)
+			}
+			f.setPlan(t, work, review, afterMerge,
+				map[string]any{"id": "fix", "role": "implementer", "merges": false, "fixes_defect": defect.ID})
+			next := f.take(t, "fix", f.team)
+			nextWorker := f.worker(t, "session-next-change")
+			f.confirm(t, next, f.team, nextWorker)
+			before := f.workflow(t)
+			priorMerger := taskAttemptIn(t, before, attempt)
+			beforeFix := taskAttemptIn(t, before, next)
+			beforeWork := taskAttemptIn(t, before, workAttempt)
+			if !beforeWork.Delivered || beforeWork.Report == nil {
+				t.Fatalf("the active fix lost the original delivered work: %+v", beforeWork)
+			}
+			revision := taskSlotIn(t, before, "fix").ReadinessRevision
+			lastEvent := countRows(t, f.database, `select coalesce(max(id), 0) from events where issue_key = $1`, f.issue.Key)
+			if lastEvent == 0 {
+				t.Fatal("the workflow fixture stored no issue events before the merge report")
+			}
+
+			var wantTaskWakes int
+			if saved != nil {
+				answer := wantStatus(t, "replay the original merge receipt while the fix runs", submit(), http.StatusOK)
+				if !replayed(answer) || answer.Body.String() != saved.Body.String() {
+					t.Fatalf("old merge replay = %s, want the original %s", answer.Body.String(), saved.Body.String())
+				}
+				requireReceipt(answer, report.Accepted)
+			} else {
+				answer := wantStatus(t, "retain the late merge report while the fix runs", submit(), http.StatusOK)
+				requireReceipt(answer, report.Historical)
+				wantTaskWakes = 1
+			}
+			if got := countRows(t, f.database, `select count(*) from workflow_run_reports
+				where issue_key = $1 and run_id = $2::uuid and launch = $3`, f.issue.Key, attempt, int64(input.Launch)); got != 1 {
+				t.Fatalf("the merger's bound launch holds %d reports, want 1", got)
+			}
+			var reports, taskWakes, mergerWakes int
+			if err := f.database.Pool.QueryRow(t.Context(), `
+				select count(*) filter (where type = $3),
+				       count(*) filter (where type = $4),
+				       count(*) filter (where type = $4 and payload->>'task' = $5)
+				from events where issue_key = $1 and id > $2
+			`, f.issue.Key, lastEvent, report.Event, report.TaskChangedEvent, priorMerger.Task).Scan(&reports, &taskWakes, &mergerWakes); err != nil {
+				t.Fatalf("read issue events after the earlier merge report: %v", err)
+			}
+			if reports != 0 || taskWakes != wantTaskWakes || mergerWakes != wantTaskWakes {
+				t.Fatalf("the old merge wrote %d current report events and %d task wakes (%d for the merger), want 0 report events and %d merger wakes",
+					reports, taskWakes, mergerWakes, wantTaskWakes)
+			}
+			after := f.workflow(t)
+			if got := taskAttemptIn(t, after, next); !got.Current || got.Report != nil || len(got.Launches) != 1 ||
+				got.Launches[0].Session != nextWorker.Token || got.Launches[0].Retired || got.Launches[0].EndedAt != nil ||
+				!reflect.DeepEqual(got, beforeFix) || taskSlotIn(t, after, "fix").Attempt != next ||
+				taskSlotIn(t, after, "fix").ReadinessRevision != revision {
+				t.Fatalf("the earlier merge changed its successor %s: %+v", next, got)
+			}
+			if got := taskAttemptIn(t, after, attempt); !reflect.DeepEqual(got.Report, priorMerger.Report) ||
+				got.Decision != priorMerger.Decision || saved == nil && got.Report != nil {
+				t.Fatalf("the earlier merge changed its standing result: before=%+v after=%+v", priorMerger, got)
+			}
+			if got := taskAttemptIn(t, after, workAttempt); !got.Delivered || !reflect.DeepEqual(got.Report, beforeWork.Report) {
+				t.Fatalf("the earlier merge changed the delivered work: before=%+v after=%+v", beforeWork, got)
+			}
+			if !slices.Equal(after.Defects, before.Defects) || !slices.Contains(after.Defects, report.TaskDefect{Attempt: workAttempt, Receipt: defect.ID}) {
+				t.Fatalf("the earlier merge changed the delivered work's defects: before=%+v after=%+v", before.Defects, after.Defects)
+			}
+		})
+	}
 }
