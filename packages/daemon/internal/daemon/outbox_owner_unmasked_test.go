@@ -264,9 +264,8 @@ func (s *clearingRecords) lastClear() (backendTransaction, bool) {
 func cancelBoundChildAt(t *testing.T, r *outbox) bindingClearTimes {
 	t.Helper()
 	records := &clearingRecords{Store: r.records}
-	workflowAt := r.now().Add(time.Hour)
 	engine := workflow.New(records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories,
-		Clock: func() time.Time { return workflowAt }},
+		Clock: r.now},
 		quietLogger(), workflowtest.Core)
 	ctx := t.Context()
 	holder, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
