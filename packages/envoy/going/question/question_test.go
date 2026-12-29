@@ -235,6 +235,31 @@ func TestAWeekInABlocksRowsIsGivenAsTheDayAPersonWrites(t *testing.T) {
 	}
 }
 
+func TestASessionsTitleIsOneNameLinkedWholeToItsPage(t *testing.T) {
+	session := "The [Planner of FERRY-7](/agents/s-1/live) is live."
+	for written, want := range map[string]string{
+		"The Planner of [FERRY-7](1) is live.":                    session,
+		"The Planner of FERRY-7 is live.":                         session,
+		"The [Planner of FERRY-7](9) is live.":                    session,
+		"See [what the Planner of FERRY-7 wrote](1), it is live.": "See [what the Planner of FERRY-7 wrote](dispatch://FERRY-7), it is live.",
+	} {
+		run := ferryRun(written)
+		run.pieces = len("The Planner of FE")
+		run.yes = map[string]bool{aspectWork: true}
+		run.reads["/api/v1/agents"] = `[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}]`
+		outcome := ask(t, run, "what is the planner doing on FERRY-7")
+		if outcome.Answer != want {
+			t.Errorf("%q is answered as %q, want %q", written, outcome.Answer, want)
+		}
+		if run.streamed() != want || run.named(FrameReplace) != 0 {
+			t.Errorf("%q streams as %q with %d replace frames, want %q with none", written, run.streamed(), run.named(FrameReplace), want)
+		}
+		if last := outcome.Items[len(outcome.Items)-1]; want == session && (last.Kind != "session" || last.ID != "s-1") {
+			t.Errorf("the reply's items are %+v, want the session among them", outcome.Items)
+		}
+	}
+}
+
 func TestTheStreamHoldsBackALinkUntilTheServerCanResolveIt(t *testing.T) {
 	l := &linker{refs: map[string]string{"1": "dispatch://FERRY-7"}, hrefs: map[string]bool{"dispatch://FERRY-7": true}}
 	for _, row := range []struct{ written, shown string }{
@@ -246,7 +271,7 @@ func TestTheStreamHoldsBackALinkUntilTheServerCanResolveIt(t *testing.T) {
 		{"see [FERRY-7](1) now", "see [FERRY-7](dispatch://FERRY-7) now"},
 		{"see [a] and more", "see [a] and more"},
 	} {
-		if got := l.all(row.written[:holdFrom(row.written)]); got != row.shown {
+		if got := l.all(row.written[:l.holdFrom(row.written)]); got != row.shown {
 			t.Errorf("%q streams as %q, want %q", row.written, got, row.shown)
 		}
 	}
