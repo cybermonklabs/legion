@@ -431,7 +431,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		replyArgs := append(withAfter(myRepliesPageArgs(args, reach, from), after), refs.VisibilityArg(caller))
 		first.Queue(pageQuery, replyArgs...).Query(func(rows pgx.Rows) error {
 			var err error
-			replyRows, answered, err = s.scanMyReplyRows(rows)
+			replyRows, answered, err = s.scanMyReplyRows(ctx, rows)
 			return err
 		})
 	}
@@ -565,7 +565,7 @@ func myRepliesOrderOf(state string, row displaymodel.MyReplyRow) time.Time {
 	return row.Reply.CreatedAt
 }
 
-func (s *server) scanMyReplyRows(rows pgx.Rows) ([]displaymodel.MyReplyRow, map[string]struct{}, error) {
+func (s *server) scanMyReplyRows(ctx context.Context, rows pgx.Rows) ([]displaymodel.MyReplyRow, map[string]struct{}, error) {
 	read := []displaymodel.MyReplyRow{}
 	var answered map[string]struct{}
 	for rows.Next() {
