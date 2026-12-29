@@ -162,6 +162,20 @@ export const read = (
     (selected) => readExperiment(model.db, selected, configured)
   );
 
+/**
+ * The Experiment item read of `project`'s label over the day, through the selection as the route
+ * reads it, configured for another project, so the label's own project must be the one asked.
+ */
+export const readLabel = (model: Model, label: string, project = "ACME") =>
+  withSelection(
+    model,
+    {
+      scope: { kind: "label", project, label },
+      window: { from: iso(day.from), to: iso(day.to) },
+    },
+    (selected) => readExperiment(model.db, selected, configured)
+  );
+
 export const costHour = (
   model: Model,
   [host, session]: readonly [string, string],

@@ -1630,4 +1630,54 @@ describe("the experiment list", () => {
     for (const entry of body.items ?? [])
       expect(Object.keys(entry).filter((key) => /repo|owner/i.test(key))).toEqual([]);
   });
+
+  // A launch of exp-a and another project's label of exp-a share the label's ID; neither is one
+  // of ACME's experiments. Fails if the list names a key the item route cannot select back, or
+  // one whose sessions are not the listed count.
+  test("a project's list holds each of its labels once, under the key the item route selects it by", async () => {
+    using model = experimentModel();
+    model.db.run(
+      "INSERT INTO issues (issue_key, project, title, status) VALUES ('ACME-1', 'ACME', 'An issue', 'todo')"
+    );
+    for (const [experiment, session, evidence] of [
+      ["ACME/experiment:exp-a", "a-root", '["issue_label"]'],
+      ["ACME/experiment:exp-a", "a-sub", '["issue_label"]'],
+      ["ACME/experiment:exp-b", "b-root", '["issue_label"]'],
+      ["OTHER/experiment:exp-a", "other-a", '["issue_label"]'],
+      ["exp-a", "launched-a", '["experiment_path"]'],
+    ] as const) {
+      model.db.run(
+        "INSERT INTO experiment_memberships VALUES (?, 'box-1', ?, 'acme/exp-a', 'prover', ?, NULL, ?)",
+        [experiment, session, day.from, evidence]
+      );
+      model.db.run("INSERT INTO session_spans VALUES ('box-1', ?, ?, ?)", [
+        session,
+        day.from,
+        day.to,
+      ]);
+    }
+    const listed = await list(model, { ...whole, project: "ACME" });
+    const selected: [string, number, number | null][] = [];
+    for (const { experiment } of listed.body.items ?? []) {
+      const { status, body } = await item(model, whole, experiment);
+      selected.push([experiment, status, body.total?.sessions ?? null]);
+    }
+    expect({
+      status: listed.status,
+      total: listed.body.total,
+      items: listed.body.items?.map(({ experiment, sessions }) => [experiment, sessions]),
+      selected,
+    }).toEqual({
+      status: 200,
+      total: 2,
+      items: [
+        ["ACME/experiment:exp-a", 2],
+        ["ACME/experiment:exp-b", 1],
+      ],
+      selected: [
+        ["ACME/experiment:exp-a", 200, 2],
+        ["ACME/experiment:exp-b", 200, 1],
+      ],
+    });
+  });
 });

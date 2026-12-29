@@ -85,6 +85,7 @@ function facts(sessions: SessionFacts[], change: Partial<ItemFacts> = {}): ItemF
   return {
     experiment: "exp-a",
     label: "experiment:exp-a",
+    window,
     read: {
       sessions,
       roles: roles.map((role) => ({
@@ -142,7 +143,7 @@ function parsed(answer: unknown) {
 
 test("a failed read of the sessions gives null counts with its reason, no roles, and a valid answer", () => {
   const answer = parsed(
-    itemAnswer(facts([], { read: { reason: "the store refused the read (code 241)" } }), window, [
+    itemAnswer(facts([], { read: { reason: "the store refused the read (code 241)" } }), [
       "sessions",
     ])
   );
@@ -165,7 +166,7 @@ test("a failed read of the sessions gives null counts with its reason, no roles,
 test("a read with no session gives null counts with a reason, never 0, and no roles", () => {
   const read = facts([session("s1", "prover", 10, [nineteen])]);
   if ("sessions" in read.read) read.read.sessions = [];
-  const answer = parsed(itemAnswer(read, window, []));
+  const answer = parsed(itemAnswer(read, []));
   expect(answer.total).toMatchObject({
     sessions: null,
     sessions_unknown: "no session of the experiment is in the window",
@@ -188,7 +189,7 @@ test("a role whose count depends on an uncertain session keeps its row, with a n
     read.read.roles = read.read.roles.map((role) =>
       role.role === "reviewer" ? { ...role, sessions: null, sessions_unknown: uncertain } : role
     );
-  const answer = parsed(itemAnswer(read, window, []));
+  const answer = parsed(itemAnswer(read, []));
   expect(
     answer.roles.map(({ role, sessions, sessions_unknown }) => [role, sessions, sessions_unknown])
   ).toEqual([
@@ -217,7 +218,6 @@ test("hours counts the published rows that intersect the window, per session, ro
         session("s2", "prover", 20, [nineteen + hour]),
         session("s3", "reviewer", 30, [nineteen + 7 * hour]),
       ]),
-      window,
       ["sessions"]
     )
   );
@@ -239,7 +239,6 @@ test("a session with no published hour has null hours, and so do its role and th
   const answer = parsed(
     itemAnswer(
       facts([session("s1", "prover", 10, null), session("s2", "reviewer", 20, [nineteen])]),
-      window,
       ["sessions"]
     )
   );
@@ -257,8 +256,8 @@ test("a session with no published hour has null hours, and so do its role and th
 
 test("include=sessions adds the session rows and changes nothing else", () => {
   const read = facts([session("s1", "prover", 10, [nineteen]), session("s2", "prover", 5, [])]);
-  const withRows = parsed(itemAnswer(read, window, ["sessions"]));
-  const without = parsed(itemAnswer(read, window, []));
+  const withRows = parsed(itemAnswer(read, ["sessions"]));
+  const without = parsed(itemAnswer(read, []));
   expect(without).not.toHaveProperty("sessions");
   expect(withRows.sessions?.map(({ session_id }) => session_id)).toEqual(["s1", "s2"]);
   const { sessions: _, ...rest } = withRows;
@@ -266,7 +265,7 @@ test("include=sessions adds the session rows and changes nothing else", () => {
 });
 
 test("each USD value is sent at 6 places, and per_proof divides the sent cost and work", () => {
-  const answer = parsed(itemAnswer(facts([session("s1", "prover", 10, [nineteen])]), window, []));
+  const answer = parsed(itemAnswer(facts([session("s1", "prover", 10, [nineteen])]), []));
   expect(answer.cost.usd).toBe(0.123457);
   expect(answer.roles[0]?.usd).toBe(1.000003);
   expect(answer.roles[0]?.top[0]?.usd).toBe(0.123457);
@@ -283,11 +282,7 @@ test("each USD value is sent at 6 places, and per_proof divides the sent cost an
 test("a role's top holds its 8 sessions with the most work, then the lower session ID", () => {
   const works = [5, 9, 9, 1, 7, 3, 8, 2, 6];
   const answer = parsed(
-    itemAnswer(
-      facts(works.map((work, i) => session(`s${i}`, "prover", work, [nineteen]))),
-      window,
-      []
-    )
+    itemAnswer(facts(works.map((work, i) => session(`s${i}`, "prover", work, [nineteen]))), [])
   );
   expect(answer.roles[0]?.top.map(({ session_id }) => session_id)).toEqual([
     "s1",
@@ -312,7 +307,6 @@ test("unknown call counts are null together with their reason", () => {
           calls: { reason: "calls not read" },
         },
       }),
-      window,
       ["sessions"]
     )
   );

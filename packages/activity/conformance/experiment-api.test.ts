@@ -1,0 +1,352 @@
+import { expect, test } from "bun:test";
+import { run } from "./experiment-api";
+import {
+  experiment,
+  type FakeOptions,
+  window as fixtureWindow,
+  label,
+  pageAnswer,
+  project,
+  startFake,
+} from "./fake-server.fixture";
+import { SchemaError, validate } from "./json-schema";
+import { type Json, mutate } from "./pointer";
+import { sameValue } from "./values";
+
+const selection = `${project}/${label}`;
+
+/** One member of the item answer changed, so each test states the value it compares as a literal. */
+function withMember(answer: Json, name: string, members: Record<string, Json>): Json {
+  if (typeof answer !== "object" || answer === null || Array.isArray(answer)) return answer;
+  const held = answer[name];
+  if (typeof held !== "object" || held === null || Array.isArray(held)) return answer;
+  return { ...answer, [name]: { ...held, ...members } };
+}
+
+async function report(options: FakeOptions = {}, mutatePointer: string | null = null) {
+  const fake = startFake(options);
+  try {
+    return await run({
+      base: fake.base,
+      experiment: selection,
+      from: fixtureWindow.from,
+      to: fixtureWindow.to,
+      mutate: mutatePointer,
+    });
+  } finally {
+    fake.stop();
+  }
+}
+
+test("a clean run passes, and lists each member it compared", async () => {
+  const { ok, report: text } = await report();
+  expect(text).toContain("Result: PASSED");
+  expect(ok).toBe(true);
+  for (const member of [
+    "total.parts.work",
+    "cost.usd",
+    "delivered.proofs",
+    "delivered.pulls[a1a1a1].kind",
+    "per_proof.work_ms",
+    "roles[builder].states.model",
+    "sessions[rig-a/s-1].parts.work",
+    "grades.measures[proofs].coverage[#0].listed_at",
+    "sources.merges.version",
+    "notes",
+  ])
+    expect(text).toContain(`equal        ${member}`);
+  expect(text).toContain("not compared total.hours");
+  expect(text).toContain("not compared record");
+  expect(text).not.toContain("UNEXPLAINED");
+  expect(text).not.toContain("UNREAD");
+});
+
+test("the run names the one cutoff it read on both sides of the API read", async () => {
+  const { report: text } = await report();
+  expect(text).toContain("the page read g1");
+  expect(text).toContain("sources.sessions.published_at");
+});
+
+test("a mutated number fails and names the member", async () => {
+  const { ok, report: text } = await report({}, "/total/parts/work");
+  expect(ok).toBe(false);
+  expect(text).toContain("the mutation control works");
+  expect(text).toContain("total.parts.work");
+  expect(text).toContain("Result: FAILED");
+});
+
+test("a mutated count, dollar amount, identifier and timestamp each fail", async () => {
+  for (const [pointer, member] of [
+    ["/total/sessions", "total.sessions"],
+    ["/delivered/proofs", "delivered.proofs"],
+    ["/cost/usd", "cost.usd"],
+    ["/delivered/pulls/0/kind", "delivered.pulls[a1a1a1].kind"],
+    ["/delivered/pulls/0/merged_at", "delivered.pulls[a1a1a1].merged_at"],
+  ] as const) {
+    const { ok, report: text } = await report({}, pointer);
+    expect(ok).toBe(false);
+    expect(text).toContain(`the comparison fails at ${member}`);
+  }
+});
+
+test("a mutation of a member the driver does not compare says not compared", async () => {
+  for (const pointer of ["/total/hours", "/record", "/sessions/0/model_calls"]) {
+    const { ok, report: text } = await report({}, pointer);
+    expect(ok).toBe(false);
+    expect(text).toContain("Mutation control");
+    expect(text).toContain(`not compared: ${pointer}`);
+    expect(text).not.toContain("the mutation control works");
+  }
+});
+
+test("a mutation of a row key says not compared when no row moves", async () => {
+  const { report: text } = await report({}, "/grades/measures/0/coverage/0/state");
+  expect(text).toContain("Mutation control");
+});
+
+test("two generations fail, and the driver compares nothing", async () => {
+  const { ok, report: text } = await report({
+    page: (answer, read) =>
+      read === 1
+        ? answer
+        : {
+            ...answer,
+            receipt: { ...answer.receipt, generation: "g2", publishedAt: "2026-12-27T00:30:00Z" },
+          },
+  });
+  expect(ok).toBe(false);
+  expect(text).toContain("the data changed during the run");
+  expect(text).toContain("g1");
+  expect(text).toContain("g2");
+  expect(text).toContain("The driver compared nothing");
+  expect(text).not.toContain("Members:");
+});
+
+test("an answer of another data set fails before the members are compared", async () => {
+  const { ok, report: text } = await report({
+    item: (answer) => mutate(answer, "/sources/sessions/published_at").document,
+  });
+  expect(ok).toBe(false);
+  expect(text).toContain("two data sets");
+  expect(text).toContain("The driver compared nothing");
+});
+
+test("a missing schema member fails against the document the server publishes", async () => {
+  const { ok, report: text } = await report({
+    itemRequired: ["experiment", "label", "window", "notes"],
+    item: (answer) => {
+      const { notes, ...rest } = answer as Record<string, unknown>;
+      expect(notes).toBeDefined();
+      return rest as typeof answer;
+    },
+  });
+  expect(ok).toBe(false);
+  expect(text).toContain("the schema the /api/v2/openapi document publishes");
+  expect(text).toContain('the member "notes" is required and absent');
+});
+
+test("a member of the answer that no rule accounts for fails the run", async () => {
+  const { ok, report: text } = await report({
+    item: (answer) => ({ ...(answer as Record<string, unknown>), surprise: 7 }) as typeof answer,
+  });
+  expect(ok).toBe(false);
+  expect(text).toContain("UNEXPLAINED  /surprise");
+});
+
+test("a route that takes a query key it does not read fails the rule check", async () => {
+  const { ok, report: text } = await report({ acceptUnknownKey: true });
+  expect(ok).toBe(false);
+  expect(text).toContain("FAIL  a route refuses a query key it does not read");
+});
+
+test("the window, paging and list rules pass against the fake, and the selection check names the sessions", async () => {
+  const { report: text } = await report();
+  for (const rule of [
+    "a list answers {items, total, limit, offset}",
+    "a window is from and to, half-open",
+    "a page out of bounds answers INVALID_LIMIT or INVALID_OFFSET",
+    `the page's experiment=${selection} and the route hold the same sessions`,
+  ])
+    expect(text).toContain(`pass  ${rule}`);
+  expect(text).toContain("both hold 2 sessions");
+});
+
+test("an uncounted list names its reason and detail; a window the model does not cover is not compared", async () => {
+  const covers = "The read model covers 2026-12-26T00:00:00.000Z to 2026-12-27T00:00:00.000Z.";
+  const uncovered = await report({
+    list: (answer) => ({
+      ...(answer as Record<string, Json>),
+      items: [],
+      total: null,
+      total_unknown: { reason: "window_not_covered", detail: covers },
+    }),
+  });
+  expect(uncovered.report).toContain("pass  a list answers {items, total, limit, offset}");
+  expect(uncovered.report).toContain(
+    `the list reads a window its own read model does not cover (${covers}), which no server without one answers, so the two lists are not compared here`
+  );
+  const silent = await report({
+    list: (answer) => ({
+      ...(answer as Record<string, Json>),
+      total: null,
+      total_unknown: { reason: "membership_refused", detail: "" },
+    }),
+  });
+  expect(silent.ok).toBe(false);
+  expect(silent.report).toContain(
+    "FAIL  a list answers {items, total, limit, offset} (R1.4) [/api/v2/projects/ACME/activity/experiments]: total_unknown membership_refused carries no detail, which the design requires of every reason"
+  );
+  const invented = await report({
+    list: (answer) => ({
+      ...(answer as Record<string, Json>),
+      total: null,
+      total_unknown: { reason: "no_idea", detail: "a reason the design does not list" },
+    }),
+  });
+  expect(invented.ok).toBe(false);
+  expect(invented.report).toContain(
+    'total_unknown.reason is "no_idea", which the design does not list'
+  );
+});
+
+test("the item route is read with include=sessions only where the document declares the key", async () => {
+  const takes = startFake();
+  try {
+    await run({
+      base: takes.base,
+      experiment: selection,
+      from: fixtureWindow.from,
+      to: fixtureWindow.to,
+    });
+    expect(takes.itemQueries[0]).toContain("include=sessions");
+  } finally {
+    takes.stop();
+  }
+  // A route refuses a key it does not declare, so a driver that always sends it reads a 400.
+  const refuses = startFake({ itemKeys: ["from", "to"] });
+  try {
+    const { report: text } = await run({
+      base: refuses.base,
+      experiment: selection,
+      from: fixtureWindow.from,
+      to: fixtureWindow.to,
+    });
+    expect(refuses.itemQueries[0]).not.toContain("include");
+    expect(text).toContain("the document declares no include key");
+  } finally {
+    refuses.stop();
+  }
+});
+
+test("the schema reader refuses a keyword it does not read instead of passing the value", () => {
+  expect(() => validate(1, { type: "integer", unheardOf: true }, {})).toThrow(SchemaError);
+  expect(validate(1, { type: "integer" }, {})).toEqual([]);
+  expect(validate("x", { type: "integer" }, {})).toEqual([
+    { pointer: "/", detail: "the value is string, not integer" },
+  ]);
+});
+
+test("a dollar amount is rounded on each side from its own number, never divided from the other", () => {
+  // T2's case: $0.12345674 over two proofs. Each side rounds its own amount to six places.
+  expect(sameValue("usd", 0.06172837, 0.061728)).toBe(true);
+  expect(sameValue("usd", 0.061728, 0.061729)).toBe(false);
+  expect(sameValue("usd", 12.5, 12.5000004)).toBe(true);
+  expect(sameValue("number", 0.06172837, 0.061728)).toBe(false);
+});
+
+test("a dollar amount under the sixth place passes the run, and one at it fails", async () => {
+  const near = await report({
+    item: (answer) => withMember(answer, "per_proof", { usd: 12.5000004 }),
+  });
+  expect(near.ok).toBe(true);
+  const apart = await report({
+    item: (answer) => withMember(answer, "per_proof", { usd: 12.500001 }),
+  });
+  expect(apart.ok).toBe(false);
+  expect(apart.report).toContain("per_proof.usd");
+});
+
+test("a page that counts no session equals a null count only when the answer sends a reason", async () => {
+  const silent = await report({
+    page: (answer) => ({ ...answer, total: { ...answer.total, sessions: 0 } }),
+    item: (answer) => withMember(answer, "total", { sessions: null, sessions_unknown: null }),
+  });
+  expect(silent.ok).toBe(false);
+  expect(silent.report).toContain("total.sessions_unknown");
+  const spoken = await report({
+    page: (answer) => ({ ...answer, total: { ...answer.total, sessions: 0 } }),
+    item: (answer) =>
+      withMember(answer, "total", {
+        sessions: null,
+        sessions_unknown: "no session of this data set",
+      }),
+  });
+  expect(spoken.ok).toBe(true);
+});
+
+test("a number the answer does not hold reads as unknown with its own reason, in each form it writes it", async () => {
+  const refused = "the membership replica refused the read";
+  const beside = await report({
+    item: (answer) => withMember(answer, "total", { sessions: null, sessions_unknown: refused }),
+  });
+  // The page counts its sessions, so the two servers hold no number to compare, not an equality.
+  expect(beside.report).toContain(
+    `UNKNOWN      total.sessions: the API holds no number here (${refused})`
+  );
+  const part = "the merge facts were not read";
+  const inside = await report({
+    item: (answer) => withMember(answer, "delivered", { merges: null, reason: part }),
+  });
+  expect(inside.report).toContain(
+    `UNKNOWN      delivered.merges: the API holds no number here (${part})`
+  );
+  const silent = await report({
+    item: (answer) => withMember(answer, "delivered", { merges: null, reason: null }),
+  });
+  expect(silent.ok).toBe(false);
+  expect(silent.report).toContain(
+    "DIFFERENT    delivered.merges: the API answers null and sends no reason beside it"
+  );
+});
+
+test("the page's numbers can come from an oracle that is not the page route", async () => {
+  const fake = startFake();
+  let reads = 0;
+  try {
+    const outcome = await run({
+      base: fake.base,
+      experiment: selection,
+      from: fixtureWindow.from,
+      to: fixtureWindow.to,
+      oracle: {
+        name: "readExperiment in process",
+        read: async () => {
+          reads += 1;
+          return { experiment: pageAnswer() };
+        },
+      },
+    });
+    expect(outcome.ok).toBe(true);
+    expect(outcome.report).toContain("page: readExperiment in process");
+    expect(reads).toBe(2);
+    expect(fake.pageReads).toBe(0);
+  } finally {
+    fake.stop();
+  }
+});
+
+test("the experiment and label of a top-level route and a label route", async () => {
+  const fake = startFake();
+  try {
+    const outcome = await run({
+      base: fake.base,
+      experiment,
+      from: fixtureWindow.from,
+      to: fixtureWindow.to,
+    });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.report).toContain("Result: FAILED");
+  } finally {
+    fake.stop();
+  }
+});

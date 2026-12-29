@@ -2,8 +2,9 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { workTimeClassification } from "../../../shared/timeline";
-import { createHandler } from "../../http";
+import { createHandler, HttpError } from "../../http";
 import type { Model } from "../../model";
+import { withSelection } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { exactWindow } from "../../v2-query";
 import { routes } from "./index";
@@ -29,9 +30,21 @@ const collectionPath = "/api/v2/projects/ACME/activity/experiments";
 const itemPath = "/api/v2/projects/ACME/activity/experiments/experiment%3Aexp-a";
 const comparisonPath = "/api/v2/activity/experiment-comparison";
 
+/**
+ * The project, with each of the model's launched experiments also an issue label of it, on the
+ * same sessions. A label's members are the rows of `<KEY>/experiment:<id>`, which the launcher's
+ * own rows are not, so a label route finds nothing without them.
+ */
 function withProject(model: Model) {
   model.db.run(
     "INSERT INTO issues (issue_key, project, title, status) VALUES ('ACME-1', 'ACME', 'An issue', 'todo')"
+  );
+  model.db.run(
+    `INSERT INTO experiment_memberships
+       (experiment_id, host, session_id, title, role, started_at, ended_at, evidence)
+     SELECT 'ACME/experiment:' || experiment_id, host, session_id, title, role, started_at,
+       ended_at, '["issue_label"]'
+     FROM experiment_memberships WHERE instr(experiment_id, '/') = 0`
   );
   return model;
 }
@@ -198,7 +211,11 @@ test("the collection lists each experiment of the window under its label, as the
 });
 
 test("total is null with unverified_candidate beside zero confirmed experiments, never 0", () => {
-  const candidate = { membershipRefused: null, unverifiedCandidates: ["experiment:exp-b"] };
+  const candidate = {
+    windowNotCovered: null,
+    membershipRefused: null,
+    unverifiedCandidates: ["experiment:exp-b"],
+  };
   expect(listTotal(0, candidate)).toEqual({
     total: null,
     total_unknown: {
@@ -206,16 +223,19 @@ test("total is null with unverified_candidate beside zero confirmed experiments,
       detail: "experiment:exp-b is linked to the project and not verified.",
     },
   });
-  expect(listTotal(2, { ...candidate, membershipRefused: "the replica refused the read" })).toEqual(
-    {
-      total: null,
-      total_unknown: { reason: "membership_refused", detail: "the replica refused the read" },
-    }
-  );
-  expect(listTotal(0, { membershipRefused: null, unverifiedCandidates: [] })).toEqual({
-    total: 0,
-    total_unknown: null,
+  const refused = { ...candidate, membershipRefused: "the replica refused the read" };
+  expect(listTotal(2, refused)).toEqual({
+    total: null,
+    total_unknown: { reason: "membership_refused", detail: "the replica refused the read" },
   });
+  // Nothing of an uncovered window was read, so its reason comes before every other.
+  expect(listTotal(0, { ...refused, windowNotCovered: "The read model covers A to B." })).toEqual({
+    total: null,
+    total_unknown: { reason: "window_not_covered", detail: "The read model covers A to B." },
+  });
+  expect(
+    listTotal(0, { windowNotCovered: null, membershipRefused: null, unverifiedCandidates: [] })
+  ).toEqual({ total: 0, total_unknown: null });
 });
 
 test("a data set without a membership read lists nothing at status 200, with total null and membership_refused", async () => {
@@ -271,6 +291,122 @@ test.each([
   expect([refused.status, refused.body.code]).toEqual([status, code]);
 });
 
+const outside = { from: "2026-12-28T00:00:00Z", to: "2026-12-29T00:00:00Z" };
+
+/** The words the selection refuses `window` with, as the legacy routes answer them at 416. */
+function readerRefusal(model: Model, window: { from: string; to: string }) {
+  try {
+    withSelection(model, { scope: { kind: "project", project: "ACME" }, window }, () => undefined);
+  } catch (error) {
+    if (error instanceof HttpError) return { code: error.code, message: error.message };
+  }
+  return null;
+}
+
+test("the collection answers a window wholly outside the read model at 200, with total null and window_not_covered in the reader's words", async () => {
+  using model = experimentModel();
+  withProject(model);
+  // The control: the selection refuses this window, so the route must choose the reason itself.
+  const refusal = readerRefusal(model, outside);
+  expect(refusal?.code).toBe("window_unavailable");
+  expect(refusal?.message).toContain("2026-12-26T00:00:00.000Z to 2026-12-27T00:00:00.000Z");
+  const served = await get(model, collectionPath, outside);
+  expect(served).toEqual({
+    status: 200,
+    body: {
+      items: [],
+      total: null,
+      total_unknown: { reason: "window_not_covered", detail: refusal?.message },
+      limit: 50,
+      offset: 0,
+      window: { from: "2026-12-28T00:00:00.000Z", to: "2026-12-29T00:00:00.000Z" },
+    },
+  });
+  const document = await get(model, "/api/v2/openapi");
+  const schema = z.fromJSONSchema(
+    document.body.paths["/api/v2/projects/{key}/activity/experiments"].get.responses["200"].content[
+      "application/json"
+    ].schema
+  );
+  expect(schema.safeParse(served.body).success).toBe(true);
+});
+
+test("an item answers a window wholly outside the read model at 200, every count null with the reader's words; an unknown ID stays NOT_FOUND", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const coverage = readerRefusal(model, outside)?.message;
+  expect(coverage).toEqual(expect.any(String));
+  const schema = await itemSchema(model);
+  for (const path of [liveItem, "/api/v2/activity/experiments/forest-exp-a"]) {
+    const served = await get(model, path, { ...outside, include: "sessions" });
+    expect([path, served.status]).toEqual([path, 200]);
+    expect(schema.safeParse(served.body).success).toBe(true);
+    expect(served.body).toMatchObject({
+      window: { from: "2026-12-28T00:00:00.000Z", to: "2026-12-29T00:00:00.000Z" },
+      total: { sessions: null, sessions_unknown: coverage, hours: null, hours_unknown: coverage },
+      sessions: [],
+      cost: { usd: null, usd_unknown: coverage, model_calls: null, calls_unknown: coverage },
+      delivered: { merges: null, proofs: null, reason: coverage },
+    });
+  }
+  const missing = await get(model, "/api/v2/activity/experiments/exp-z", outside);
+  expect([missing.status, missing.body.code]).toEqual([404, "NOT_FOUND"]);
+});
+
+test("a window that overlaps the read model in part answers the admitted window, in the collection and the item", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const overlap = { from: "2026-12-25T12:00:00Z", to: "2026-12-26T12:00:00.5Z" };
+  const admitted = { from: "2026-12-26T00:00:00.000Z", to: "2026-12-26T12:00:00.500Z" };
+  const list = await get(model, collectionPath, overlap);
+  expect([list.status, list.body.window]).toEqual([200, admitted]);
+  const item = await get(model, liveItem, overlap);
+  expect([item.status, item.body.window]).toEqual([200, admitted]);
+  // Four sessions open through the model's day: 00:00 to 12:00 and half a second, 13 hours each.
+  expect(item.body.total.hours).toBe(52);
+  expect(item.body.total.open_ms).toBe(4 * (12 * 3_600_000 + 500));
+});
+
+test.each([
+  ["while its first data set builds", null, "MODEL_BUILDING"],
+  ["after a refresh failed", "The Activity writer stopped.", "MODEL_UNAVAILABLE"],
+])(
+  "each experiment route answers a model with no generation %s with its own code, before any project check",
+  async (_, failure, code) => {
+    using model = experimentModel();
+    withProject(model);
+    model.db.run("UPDATE generation SET id = NULL, refresh_error = ?", [failure]);
+    const reads: [string, Record<string, string>][] = [
+      [collectionPath, window],
+      // An empty issues table of a building model says nothing about whether NOPE exists.
+      ["/api/v2/projects/NOPE/activity/experiments", window],
+      [liveItem, window],
+      ["/api/v2/activity/experiments/forest-exp-a", window],
+      [comparisonPath, comparison],
+    ];
+    for (const [path, query] of reads) {
+      const refused = await get(model, path, query);
+      expect([path, refused.status, refused.body.code]).toEqual([path, 503, code]);
+    }
+  }
+);
+
+test("the v2 document lists MODEL_BUILDING and MODEL_UNAVAILABLE on each experiment route, and no STALE_GENERATION, which none can answer", async () => {
+  using model = experimentModel();
+  const document = await get(model, "/api/v2/openapi");
+  const rows = Object.entries(
+    document.body.paths as Record<string, { get: { "x-refusal-codes": Record<string, number> } }>
+  ).filter(([path]) => path.includes("experiment"));
+  expect(rows).toHaveLength(4);
+  for (const [path, { get: operation }] of rows)
+    expect([path, operation["x-refusal-codes"]]).toEqual([
+      path,
+      expect.objectContaining({ MODEL_BUILDING: 503, MODEL_UNAVAILABLE: 503 }),
+    ]);
+  for (const [, { get: operation }] of rows)
+    expect(operation["x-refusal-codes"]).not.toHaveProperty("STALE_GENERATION");
+});
+
 test.each([
   ["experiment:exp-a", null],
   ["experiment:exp--a", null],
@@ -308,7 +444,8 @@ test("an experiment with no membership in the data set is NOT_FOUND; one with no
   const missing = await get(model, itemPath, window);
   expect([missing.status, missing.body.code]).toEqual([404, "NOT_FOUND"]);
   model.db.run(
-    "INSERT INTO experiment_memberships VALUES ('exp-a', 'box-9', 'earlier', NULL, 'prover', ?, ?, 'experiment_path')",
+    `INSERT INTO experiment_memberships
+     VALUES ('ACME/experiment:exp-a', 'box-9', 'earlier', NULL, 'prover', ?, ?, '["issue_label"]')`,
     [day.from - 2 * hour, day.from - hour]
   );
   const quiet = await get(model, itemPath, window);
@@ -342,6 +479,26 @@ test.each([
   withProject(model);
   const refused = await get(model, comparisonPath, { ...comparison, ...change });
   expect([refused.status, refused.body.code]).toEqual([400, "INVALID_QUERY"]);
+});
+
+test.each([
+  ["2026-12-26 08:00", "Use an RFC 3339 timestamp with seconds and an offset."],
+  ["2026-12-26T08:00:00+00:00", null],
+  ["2026-02-30T08:00:00Z", "The date 2026-02-30 has an invalid day 30."],
+  ["2026-12-26T23:59:60Z", "leap seconds are not supported"],
+  ["2026-12-26T08:00:00.0000000001Z", "fractional seconds must be exact to a nanosecond"],
+])("change_at reads %p with the one shared parser", async (change_at, detail) => {
+  using model = experimentModel();
+  withProject(model);
+  const answered = await get(model, comparisonPath, { ...comparison, change_at });
+  if (detail === null) expect(answered.body.code).not.toBe("INVALID_QUERY");
+  else
+    expect([answered.status, answered.body.code, answered.body.detail, answered.body.key]).toEqual([
+      400,
+      "INVALID_QUERY",
+      detail,
+      "change_at",
+    ]);
 });
 
 test("the comparison answers UNAVAILABLE while its module is not merged, and refuses session", async () => {

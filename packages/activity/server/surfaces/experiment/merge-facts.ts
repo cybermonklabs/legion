@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
-import { experimentIdOf, mergeFactsSurface } from "./merges";
+import { experimentIdsOf, mergeFactsSurface } from "./merges";
 import {
   classifyDeclarations,
   type DeclarationVerdict,
@@ -630,22 +630,17 @@ export function mergeFactsWriter(db: Database) {
 }
 
 /**
- * Asks the scoped merge facts read (`mergeFactsSql`) for `project` and each experiment of the read
- * model that has an ID the read takes, as `experimentIdOf` gives it, and replaces the model's copy
- * with the answers. Whole-hour pieces of at most 168 hours cover the cut's exact window, with
- * one request per piece and experiment and at most four reads at once. A store refusal fails the
- * step, so the surface keeps its last good write and records the failure and its time.
+ * Asks the scoped merge facts read (`mergeFactsSql`) for `project` and each experiment ID that
+ * `experimentIdsOf` gives for it, and replaces the model's copy with the answers. Whole-hour
+ * pieces of at most 168 hours cover the cut's exact window, with one request per piece and
+ * experiment and at most four reads at once. A store refusal fails the step, so the surface keeps
+ * its last good write and records the failure and its time.
  */
 export function mergeFactsRefresh(store: StoreReader, project: string): RefreshStep {
   return {
     surface: mergeFactsSurface(project),
     async prepare(cut, signal, { db }): Promise<WriteGeneration> {
-      const ids = db
-        .query<{ id: string }, []>(
-          "SELECT DISTINCT experiment_id AS id FROM experiment_memberships ORDER BY id"
-        )
-        .all()
-        .flatMap(({ id }) => experimentIdOf(db, id).experimentId ?? []);
+      const ids = experimentIdsOf(db, project);
       const pieces = [...scopedHourPieces(cut.from, cut.to)];
       const reads = ids.flatMap((experimentId) =>
         pieces.map((piece) => ({ experimentId, ...piece }))

@@ -1,29 +1,25 @@
-import type { ExperimentSource } from "../../../../server/surfaces/experiment/contract";
-import { ageAgainstLimit } from "../../data-age";
-import { receiptTime } from "../../receipt";
+import type { z } from "zod";
+import type { experimentItemSchema } from "../../../../shared/experiment-api";
+import { receiptTime as clock } from "../../receipt";
+import { answerInstant } from "./answer-time";
+
+type ExperimentSource = z.output<typeof experimentItemSchema>["sources"]["sessions"];
+
+const sentence = (text: string) => (text.endsWith(".") ? text : `${text}.`);
 
 /**
  * The words shown beside a number that this source feeds: that the source was never read, with
  * its reason; that the age of its data is unknown, with its reason, when its publication time is
- * null; or, when its data is older than the limit the server states for its generation
- * (`ageLimitSeconds`), the time its data is from, its age as `ageAgainstLimit` counts it, and its
- * reason. The age counts from the data's publication (`publishedAt`); an answer with no
- * `publishedAt` member counts from the server's read (`observedAt`). A source with a
- * `publishedAt` member whose data is within the limit, or that has no limit stated, shows only its
- * reason, such as why a scope of several publications ages from the oldest. Null otherwise.
+ * null; otherwise the time its data is from and its age in whole minutes, rounded up, with any
+ * reason. The age counts from the publication (`published_at`), never from the server's read, so a
+ * publisher that stopped shows how old its data is (API design, "The item's answer"). The answer
+ * states no age limit, so the age shows whatever it is.
  */
-export function sourceAge(
-  source: ExperimentSource & { publishedAt?: string | null },
-  ageLimitSeconds: number | undefined,
-  now: number,
-  label: string
-): string | null {
-  const why = source.reason === null ? "" : `: ${source.reason.replace(/\.+$/, "")}`;
-  if (source.observedAt === null) return `${label} not read${why}.`;
-  const from = source.publishedAt === undefined ? source.observedAt : source.publishedAt;
-  if (from === null) return `${label}, age unknown${why}.`;
-  const age = ageLimitSeconds === undefined ? null : ageAgainstLimit(from, ageLimitSeconds, now);
-  const at = receiptTime.format(new Date(from));
-  if (age?.old) return `${label} as of ${at} UTC, ${age.ageMinutes} min old${why}.`;
-  return source.publishedAt === undefined || why === "" ? null : `${label}${why}.`;
+export function sourceAge(source: ExperimentSource, now: number, label: string): string {
+  const why = source.reason === null ? "" : `: ${source.reason}`;
+  if (source.observed_at === null) return sentence(`${label} not read${why}`);
+  if (source.published_at === null) return sentence(`${label}, age unknown${why}`);
+  const from = answerInstant(source.published_at);
+  const minutes = Math.ceil(Math.max(0, now - from.getTime()) / 60_000);
+  return sentence(`${label} as of ${clock.format(from)} UTC, ${minutes} min old${why}`);
 }

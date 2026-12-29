@@ -12,10 +12,11 @@ import {
   proofDrop,
   type Raw,
   refreshed,
+  counts as stepCounts,
   experiment as stepExperiment,
   model as stepModel,
 } from "./merge-facts.fixture";
-import { experimentIdOf, type MergesRead, readMerges } from "./merges";
+import { experimentIdOf, experimentIdsOf, type MergesRead, readMerges } from "./merges";
 import {
   added,
   at,
@@ -49,6 +50,9 @@ import {
   unknownCounts,
   word,
 } from "./merges.fixture";
+
+/** The evidence a session carries when a project issue's `experiment:<id>` label gives it. */
+const labelled = '["issue_label"]';
 
 describe("the kind of each merge, by the published rule", () => {
   const definition = (path: string, before: number, after: number): File => ({
@@ -1219,6 +1223,73 @@ describe("the experiment ID the merge read takes", () => {
   test("its control: an ID of 30 characters is taken", () => {
     const id = `a${"b".repeat(29)}`;
     expect(idOf([[id, launched]]).experimentId).toBe(id);
+  });
+
+  test("a project label's key whose sessions all carry the label's issue_label evidence takes the label's experiment ID", () => {
+    expect(
+      idOf([
+        ["ACME/experiment:exp-a", labelled],
+        ["ACME/experiment:exp-a", labelled],
+      ])
+    ).toEqual({ experimentId: "exp-a", reason: null });
+  });
+
+  test("its control: a label's key with the launcher's evidence, or an ID with a label's evidence, has none, each with a reason naming it", () => {
+    expect([
+      idOf([["ACME/experiment:exp-a", launched]]),
+      idOf([["exp-a", labelled]]),
+      idOf([
+        ["ACME/experiment:exp-a", labelled],
+        ["ACME/experiment:exp-a", launched],
+      ]),
+    ]).toEqual([
+      { experimentId: null, reason: expect.stringContaining("ACME/experiment:exp-a") },
+      { experimentId: null, reason: expect.stringContaining("exp-a") },
+      { experimentId: null, reason: expect.stringContaining("ACME/experiment:exp-a") },
+    ]);
+  });
+});
+
+describe("the experiments a project's scoped reads are asked for", () => {
+  // A launch tied to its project's label is one experiment under two keys of the read model.
+  const keys = [
+    ["exp-a", launched],
+    ["ACME/experiment:exp-a", labelled],
+    ["OTHER/experiment:exp-b", labelled],
+  ] as const;
+
+  test("a launcher's ID and its project's label of the same ID are one experiment, and another project's label is not read", () => {
+    const db = stepModel(keys);
+    expect([experimentIdsOf(db, "ACME"), experimentIdsOf(db, "OTHER")]).toEqual([
+      ["exp-a"],
+      ["exp-a", "exp-b"],
+    ]);
+  });
+
+  test("a merge facts refresh asks for that experiment once for each piece, keeps one read of each piece, and the label's item reads its merges", async () => {
+    const db = stepModel(keys);
+    const asked = { project: "ACME", experimentId: "exp-a" };
+    const { reads, store } = answering({
+      "exp-a": [coverage(asked), mergeRow("m1", 7, "2026-12-25 10:00:00.000", asked)],
+    });
+    const delivered = await refreshed(db, store, {
+      scope: ["ACME/experiment:exp-a"],
+      requestedProject: "ACME",
+    });
+    const pieces = reads.map(({ params }) => `${params.experiment_id} ${params.since}`);
+    expect({
+      asked: [...new Set(reads.map(({ params }) => params.experiment_id))],
+      repeated: pieces.length - new Set(pieces).size,
+      kept: db
+        .query("SELECT experiment_id AS id, count(*) AS n FROM experiment_merge_reads GROUP BY id")
+        .all(),
+      counts: stepCounts(delivered),
+    }).toEqual({
+      asked: ["exp-a"],
+      repeated: 0,
+      kept: [{ id: "exp-a", n: reads.length }],
+      counts: { merges: 1, proofs: 1, unknown: 0 },
+    });
   });
 });
 

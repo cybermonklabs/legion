@@ -1,5 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { Buffer } from "node:buffer";
+import { experimentScopeOf } from "../../../shared/contract";
+import { labelExperimentId } from "../../../shared/experiment-label";
 import { type SurfacePreparation, surfacePreparation } from "../../model";
 import { type Bindings, iso, keptRead, type SurfaceSource, surfaceSource } from "../../selection";
 import type { Experiment, MergeKind } from "./contract";
@@ -46,37 +48,71 @@ export type ExperimentId =
   | { experimentId: string; reason: null }
   | { experimentId: null; reason: string };
 
+/** The project and experiment ID of a project label's key (`experimentLabelKey`), or null. */
+function labelKeyOf(id: string) {
+  const scope = experimentScopeOf([id]);
+  if (scope.kind !== "label") return null;
+  const experimentId = labelExperimentId(scope.label);
+  return experimentId === null ? null : { project: scope.project, experimentId };
+}
+
 /**
  * The ID the scoped merge facts read is asked for, for an experiment of the read model: the one
- * place that chooses it. It is the experiment's ID, unchanged, when every member session of the
- * experiment carries the launcher's evidence `experiment_path` and the ID matches the launcher's
- * rule `^[a-z][a-z0-9-]{1,29}$`. Any other experiment, such as one named by a repository path, a
- * trial folder or mixed evidence, has none, and `reason` says why: it has no launcher label, or
- * its ID does not match the rule. The read resolves the run key; nothing here computes one.
+ * place that chooses it. A launch gives its ID, unchanged, when every member session carries the
+ * launcher's evidence `experiment_path` and the ID matches the launcher's rule
+ * `^[a-z][a-z0-9-]{1,29}$`. A project's label, keyed `<KEY>/experiment:<id>`
+ * (`experimentLabelKey`), gives the label's ID when every member session carries the label's
+ * evidence `issue_label`. Any other experiment, such as one named by a repository path, a trial
+ * folder or mixed evidence, has none, and `reason` says why: it has no launcher or project label,
+ * or its ID does not match the rule. The read resolves the run key; nothing here computes one.
  */
 export function experimentIdOf(db: Database, id: string): ExperimentId {
+  const label = labelKeyOf(id);
   const sessions = db
-    .query<{ sessions: number; launched: number | null }, [string]>(
+    .query<{ sessions: number; labelled: number | null }, [string, string]>(
       `SELECT count(*) AS sessions,
          sum(CASE WHEN json_valid(evidence) THEN
            CASE WHEN json_array_length(evidence) > 0 AND NOT EXISTS (
-             SELECT 1 FROM json_each(evidence) WHERE value IS NOT 'experiment_path'
+             SELECT 1 FROM json_each(evidence) WHERE value IS NOT ?2
            ) THEN 1 ELSE 0 END
-         ELSE 0 END) AS launched
-       FROM experiment_memberships WHERE experiment_id = ?`
+         ELSE 0 END) AS labelled
+       FROM experiment_memberships WHERE experiment_id = ?1`
     )
-    .get(id);
-  if (!sessions || sessions.sessions === 0 || sessions.launched !== sessions.sessions)
+    .get(id, label === null ? "experiment_path" : "issue_label");
+  if (!sessions || sessions.sessions === 0 || sessions.labelled !== sessions.sessions)
     return {
       experimentId: null,
-      reason: `${id} has no launcher label: not every member session carries the launcher's experiment_path evidence`,
+      reason:
+        label === null
+          ? `${id} has no launcher label: not every member session carries the launcher's experiment_path evidence`
+          : `${id} has no project label: not every member session carries the label's issue_label evidence`,
     };
+  if (label !== null) return { experimentId: label.experimentId, reason: null };
   if (!experimentIdForm.test(id))
     return {
       experimentId: null,
       reason: `${id} does not match the launcher's experiment ID rule ${experimentIdRule}`,
     };
   return { experimentId: id, reason: null };
+}
+
+/**
+ * The experiment IDs that `project`'s scoped merge facts and grade reads are asked for, as
+ * `experimentIdOf` gives them, each once: a launch and its project's label of the same ID are one
+ * experiment, and each read keeps one answer for an ID and piece. Another project's label is not
+ * read for `project`.
+ */
+export function experimentIdsOf(db: Database, project: string): string[] {
+  const ids = new Set<string>();
+  for (const { id } of db
+    .query<{ id: string }, []>("SELECT DISTINCT experiment_id AS id FROM experiment_memberships")
+    .all()) {
+    const label = labelKeyOf(id);
+    if (label !== null && label.project !== project) continue;
+    const { experimentId } = experimentIdOf(db, id);
+    if (experimentId !== null) ids.add(experimentId);
+  }
+  return [...ids].sort();
 }
 
 interface ReadRow {

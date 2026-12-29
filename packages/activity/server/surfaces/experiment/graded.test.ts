@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { sourceAge } from "../../../web/src/surfaces/experiment/source-age";
 import { routeRunner } from "../../http";
 import {
   type Model,
@@ -1573,15 +1572,15 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       const { sources } = response;
       if (!sources) throw new Error("Expected a native Experiment receipt.");
       const now = at("2026-12-27T04:30:00.000Z");
-      for (const [label, source, ageMinutes] of [
-        ["Grades", sources.grades, 390],
-        ["Sessions", sources.sessions, 270],
-        ["Calls", sources.calls, 330],
-      ] as const) {
-        const ageSource = { ...source, reason: null };
-        expect(sourceAge(ageSource, (ageMinutes - 1) * 60, now, label)).not.toBeNull();
-        expect(sourceAge(ageSource, ageMinutes * 60, now, label)).toBeNull();
-      }
+      // The page ages grades from the listing that published them and a source that sends no
+      // publication time from the server's read.
+      const ageMinutes = (time: string | null | undefined) =>
+        time == null ? null : (now - at(time)) / 60_000;
+      expect({
+        grades: ageMinutes(sources.grades.publishedAt),
+        sessions: ageMinutes(sources.sessions.observedAt),
+        calls: ageMinutes(sources.calls.observedAt),
+      }).toEqual({ grades: 390, sessions: 270, calls: 330 });
       expect(sources.merges).toEqual(first.sources.merges);
     }
     expect(held.source?.failure).toEqual({ kind: "refused", httpStatus: 403 });

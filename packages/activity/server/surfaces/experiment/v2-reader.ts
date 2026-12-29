@@ -1,12 +1,20 @@
 import type { Database } from "bun:sqlite";
+import { experimentLabelKey, type Selection } from "../../../shared/contract";
 import { labelExperimentId } from "../../../shared/experiment-label";
+import { nanosPerMs } from "../../../shared/experiment-window";
 import { type TimeParts, timePartOf } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
 import { readWorkNs, type WorkNs, workSumsCurrentSql } from "../../model/work-sums";
 import { ProblemError } from "../../problem";
-import { type Bindings, experimentScopeSql, iso, windowedExperimentMembers } from "../../selection";
+import {
+  type Bindings,
+  experimentScopeSql,
+  iso,
+  windowedExperimentMembers,
+  withSelection,
+} from "../../selection";
 import type { ExactWindow } from "../../v2-query";
 import { costRowsSql, toolRowsSql } from "./call-window";
 import type { Experiment, ExperimentList } from "./contract";
@@ -23,24 +31,78 @@ import { type ExperimentRead, withExperimentSelection } from "./window";
  * queries over the same selection, in the same transaction.
  */
 
-export const projectExists = (model: ReadModel, key: string) =>
-  model.db
-    .query<{ found: 1 }, [string]>("SELECT 1 AS found FROM issues WHERE project = ?1 LIMIT 1")
-    .get(key) !== null;
+/**
+ * Refuses each project key that no issue of the current generation has. The check runs inside a
+ * selection, so a model with no generation refuses first with MODEL_BUILDING or MODEL_UNAVAILABLE:
+ * its empty `issues` table is no evidence that a project is absent. The check reads no row of the
+ * window, and the rolling 24 hours end at the model's cut, so they never fall outside it.
+ */
+export function requireProjects(model: ReadModel, keys: readonly string[]) {
+  withSelection(model, { scope: { kind: "all" }, window: { hours: 24 } }, () => {
+    const found = model.db.query<{ found: 1 }, [string]>(
+      "SELECT 1 AS found FROM issues WHERE project = ?1 LIMIT 1"
+    );
+    for (const key of keys)
+      if (found.get(key) === null)
+        throw new ProblemError("PROJECT_NOT_FOUND", `No project has the key ${key}.`);
+  });
+}
+
+/**
+ * Reads `selection` with `read`; for a window wholly outside the read model, answers `uncovered`
+ * with the reader's own coverage text instead. The selection refuses that window with 416
+ * `window_unavailable`, which has no v2 code, and these routes answer it at 200 with reasons, as
+ * Dispatch does (API design v80, "The collection's answer").
+ */
+function withCoveredSelection<T>(
+  model: ReadModel,
+  selection: Selection,
+  read: (read: ExperimentRead) => T,
+  uncovered: (coverage: string) => T
+): T {
+  try {
+    return withExperimentSelection(model, selection, read);
+  } catch (error) {
+    if (!(error instanceof HttpError && error.code === "window_unavailable")) throw error;
+    return uncovered(error.message);
+  }
+}
+
+/**
+ * The window that a read admitted: the requested exact bounds, clipped to the read model's span as
+ * the selection clips them. The answer's numbers cover this window, so its `window` member names it
+ * (API design: "the exact admitted window").
+ */
+function admittedWindow(requested: ExactWindow, read: ExperimentRead): ExactWindow {
+  const first = BigInt(read.from) * nanosPerMs;
+  const last = BigInt(read.to) * nanosPerMs;
+  const fromNs = requested.fromNs > first ? requested.fromNs : first;
+  const toNs = requested.toNs < last ? requested.toNs : last;
+  return { fromNs, toNs, from: Number(fromNs / nanosPerMs), to: Number(toNs / nanosPerMs) };
+}
 
 /** Why the collection's list may hold fewer experiments than the window has. */
 export interface ListGaps {
+  /** The span the read model covers, as the reader words it, when the window is outside it. */
+  windowNotCovered: string | null;
   /** Why the membership read was refused, or null when the data set holds it. */
   membershipRefused: string | null;
   /** The labels of linked experiment candidates that are not verified. */
   unverifiedCandidates: readonly string[];
 }
 
+const noGaps: ListGaps = {
+  windowNotCovered: null,
+  membershipRefused: null,
+  unverifiedCandidates: [],
+};
+
 /**
  * The project's labels from the experiment reader (`readExperimentList`), as collection items. The
- * reader lists experiments by ID; each becomes the label `experiment:<id>`. Each is confirmed: this
- * server lists an experiment only from its membership rows and reads no linked candidate, so it
- * gives no unverified candidate. The reader refuses a data set without a membership read; that
+ * reader lists a project's experiments under the key that selects each one again,
+ * `<KEY>/experiment:<id>`; the collection sends that key's label and its ID. Each is confirmed:
+ * this server lists an experiment only from its membership rows and reads no linked candidate, so
+ * it gives no unverified candidate. The reader refuses a data set without a membership read; that
  * lists nothing, with the reader's own words as the reason, which T5b's parity driver compares.
  */
 export function readCollectionFromExperimentReader(
@@ -49,10 +111,11 @@ export function readCollectionFromExperimentReader(
   window: ExactWindow,
   page: { limit: number; offset: number }
 ) {
-  return withExperimentSelection(
+  return withCoveredSelection(
     model,
     { scope: { kind: "project", project }, window: windowText(window) },
     (read) => {
+      const admitted = admittedWindow(window, read);
       let list: ExperimentList;
       try {
         list = readExperimentList(model.db, read, page);
@@ -61,13 +124,15 @@ export function readCollectionFromExperimentReader(
         return {
           items: [],
           confirmed: 0,
-          gaps: { membershipRefused: error.message, unverifiedCandidates: [] } satisfies ListGaps,
+          gaps: { ...noGaps, membershipRefused: error.message },
           ...page,
+          window: admitted,
         };
       }
+      const prefix = experimentLabelKey(project, "");
       return {
         items: list.items.map(({ id, sessions, sessionsReason }) => {
-          const label = `experiment:${id}`;
+          const label = id.slice(prefix.length);
           return {
             label,
             experiment: labelExperimentId(label),
@@ -76,11 +141,20 @@ export function readCollectionFromExperimentReader(
           };
         }),
         confirmed: list.total,
-        gaps: { membershipRefused: null, unverifiedCandidates: [] } satisfies ListGaps,
+        gaps: noGaps,
         limit: list.limit,
         offset: list.offset,
+        window: admitted,
       };
-    }
+    },
+    // Nothing of the window is admitted, so the answer names the window the caller asked for.
+    (coverage) => ({
+      items: [],
+      confirmed: 0,
+      gaps: { ...noGaps, windowNotCovered: coverage },
+      ...page,
+      window,
+    })
   );
 }
 
@@ -542,6 +616,68 @@ function timedSource(observedAt: string | null, publishedAt: string | null, reas
 }
 
 /**
+ * The item of a window wholly outside the read model: every number null, with the reader's own
+ * coverage text as its reason. Nothing of the window is admitted, so it names the window the
+ * caller asked for.
+ */
+function uncoveredItem(
+  selection: { experiment: string; label: string | null; window: ExactWindow },
+  coverage: string
+): ItemFacts {
+  const unknown = known(null, coverage);
+  return {
+    experiment: selection.experiment,
+    label: selection.label,
+    window: selection.window,
+    read: { reason: coverage },
+    cost: { usd: unknown, calls: { reason: coverage } },
+    others: {
+      hosts: [],
+      sessions: unknown,
+      usd: unknown,
+      tools: [],
+      tools_unknown: coverage,
+      tools_work_unknown: null,
+    },
+    delivered: {
+      repositories: [],
+      merges: null,
+      proofs: null,
+      proof_changes: null,
+      unknown: null,
+      reason: coverage,
+      days: [],
+      pulls: [],
+      commits: [],
+    },
+    grades: { measures: [], reason: gradesReason },
+    record: null,
+    sources: {
+      sessions: timedSource(null, null, coverage),
+      calls: timedSource(null, null, coverage),
+      merges: timedSource(null, null, coverage),
+      grades: timedSource(null, null, gradesReason),
+      record: timedSource(null, null, recordReason),
+    },
+    notes: [],
+  };
+}
+
+/** An experiment ID with no membership row at all is NOT_FOUND, whatever the window. */
+function requireExperiment(db: Database, experiment: string) {
+  const found = db
+    .query<{ found: 1 }, [string]>(
+      "SELECT 1 AS found FROM experiment_memberships WHERE experiment_id = ?1 LIMIT 1"
+    )
+    .get(experiment);
+  if (found === null)
+    throw new ProblemError(
+      "NOT_FOUND",
+      `No session of the data set has the experiment ${experiment}.`
+    );
+}
+
+/**
  * The experiment reader's numbers for one experiment, as the item mapper takes them: the label's
  * project and experiment ID, or the ID alone for the top-level item, over the exact window. The
  * one place where the item routes read the read model.
@@ -555,23 +691,26 @@ export function readItemFromExperimentReader(
     window: ExactWindow;
   }
 ): ItemFacts {
-  const { experiment, window } = selection;
+  const { experiment, label } = selection;
+  // A project's label holds the membership rows of `<KEY>/experiment:<id>`, and the top-level ID
+  // those of the ID itself; a launch of one ID and a project's label of it are different members
+  // of the same experiment. The page's own route splits them the same way (`experimentScopeOf`),
+  // so the two servers' readings of one selection hold the same sessions.
+  const scope: Selection["scope"] =
+    selection.project !== null && label !== null
+      ? { kind: "label", project: selection.project, label }
+      : { kind: "experiments", ids: [experiment] };
+  const member =
+    scope.kind === "label" ? experimentLabelKey(scope.project, scope.label) : experiment;
   const project = selection.project ?? (process.env.ACTIVITY_EXPERIMENT_PROJECT || undefined);
-  return withExperimentSelection(
+  return withCoveredSelection(
     model,
-    { scope: { kind: "experiments", ids: [experiment] }, window: windowText(window) },
+    { scope, window: windowText(selection.window) },
     (read) => {
+      const window = admittedWindow(selection.window, read);
       const item = readExperiment(model.db, read, { project });
-      const sessions = readSessions(model.db, read, experiment, item, window);
-      if (
-        sessions.length === 0 &&
-        item.total.sessions === 0 &&
-        !experimentKnown(model.db, experiment)
-      )
-        throw new ProblemError(
-          "NOT_FOUND",
-          `No session of the data set has the experiment ${experiment}.`
-        );
+      const sessions = readSessions(model.db, read, member, item, window);
+      if (sessions.length === 0 && item.total.sessions === 0) requireExperiment(model.db, member);
       const callsReason = item.tools.state === "costed" ? null : item.tools.reason;
       const unmeasuredReason = "the records of unmeasured work are not of this data set";
       const roles =
@@ -604,6 +743,7 @@ export function readItemFromExperimentReader(
       return {
         experiment,
         label: selection.label,
+        window,
         read:
           roles === null
             ? { reason: unmeasuredReason }
@@ -689,6 +829,10 @@ export function readItemFromExperimentReader(
         },
         notes: item.notes,
       };
+    },
+    (coverage) => {
+      requireExperiment(model.db, member);
+      return uncoveredItem(selection, coverage);
     }
   );
 }
@@ -708,10 +852,3 @@ function summedCalls(calls: readonly CallFacts[]): CallFacts {
     { model_calls: 0, unpriced: 0, reason: null }
   );
 }
-
-const experimentKnown = (db: Database, experiment: string) =>
-  db
-    .query<{ found: 1 }, [string]>(
-      "SELECT 1 AS found FROM experiment_memberships WHERE experiment_id = ?1 LIMIT 1"
-    )
-    .get(experiment) !== null;

@@ -1,10 +1,15 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { experimentScopeOf, type Scope } from "../../../shared/contract";
 import { workTimeClassification } from "../../../shared/timeline";
-import type { Model, SurfacePreparation } from "../../model";
+import { type Model, type SurfacePreparation, surfaceStepBudgetMs } from "../../model";
+import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { experimentScopeSql, iso, withSelection, workNotMeasuredSql } from "../../selection";
+import type { StoreReader } from "../../sources/store";
 import { TimelineRead, workCoverageByHost } from "../timeline/read";
 import { type Experiment, experimentSchema } from "./contract";
-import { gradesSurface } from "./grades";
+import { gradesRefresh, gradesSurface } from "./grades";
+import { mergeFactsRefresh } from "./merge-facts";
+import { coverage as mergeCoverage, mergeRow } from "./merge-facts.fixture";
 import { mergeFactsSurface } from "./merges";
 import * as experimentRead from "./read";
 import {
@@ -20,6 +25,7 @@ import {
   prepared,
   proofMerged,
   read,
+  readLabel,
   reasonKind,
   roleOf,
   sessionOf,
@@ -630,6 +636,236 @@ describe("an experiment read of the read model", () => {
     }).toEqual({ merges: null, proofs: null, functionsAdded: null });
     expect(mixed.perProof).toMatchObject({ workMs: null, usd: null, proofs: null });
     expect(mixed.delivered.reason).toContain("pine-two");
+  });
+});
+
+// Two labels of one project whose sessions share one repository folder, beside a launch of exp-a
+// in that folder. The folder names exp-a, so the deleted repository rule would have given every
+// session to one experiment. Fails if the item read refuses a label, selects by the folder or the
+// launch, or asks the merge and grade reads for anything but the label's ID in the label's project.
+describe("the item read of a project's experiment label", () => {
+  const week = 168 * hour;
+  const folder = "acme/exp-a";
+  const observedAt = day.to + 2 * hour;
+  const cut = { ...day, previous: null, observedAt };
+  const merged: Record<string, [string, number, string][]> = {
+    "exp-a": [
+      ["a-1", 1, "2026-12-26 03:00:00.000"],
+      ["a-2", 2, "2026-12-26 09:00:00.000"],
+    ],
+    "exp-b": [["b-3", 3, "2026-12-26 05:00:00.000"]],
+  };
+  const graded: Record<string, [string, number, number][]> = {
+    "exp-a": [
+      ["a-before", day.from - hour, 10],
+      ["a-last", day.from + 2 * hour, 19],
+    ],
+    "exp-b": [
+      ["b-before", day.from - hour, 30],
+      ["b-last", day.from + 3 * hour, 35],
+    ],
+  };
+  const gradeCoverage = (experiment: string, fields: Record<string, unknown> = {}) => ({
+    kind: "coverage",
+    project: "ACME",
+    measure: "boot",
+    experiment_id: experiment,
+    run_key: `${experiment}-attempt`,
+    state: "complete",
+    reason: null,
+    covered_from: day.from - week,
+    covered_until: day.to,
+    listed_at: day.to,
+    ...fields,
+  });
+  const grade = (experiment: string, commit: string, pushed: number, functions: number) =>
+    gradeCoverage(experiment, {
+      kind: "grade",
+      state: "graded",
+      repository_id: "4001",
+      repo: folder,
+      branch: "topic",
+      commit,
+      release_slug: "v1",
+      release_commit: "release-v1",
+      run_id: commit,
+      run_attempt: 1,
+      pushed_at: String(pushed),
+      graded_at: String(pushed + hour),
+      loaded_at: String(pushed + 2 * hour),
+      grade_failed: 0,
+      checked: {
+        "built.functions": functions,
+        "built.proofs": functions + 10,
+        "built.links": functions + 20,
+        points: 1,
+      },
+      totals: { functions: 9000, proofs: 9000, links: 9000, points: 90 },
+      evidence: { build: "ok", collector: "ok" },
+    });
+  const asked: string[] = [];
+  const store: StoreReader = async function* (sql, params, decode) {
+    const experiment = String(params.experiment_id);
+    const grades = sql.includes("experiment_grade_facts_scoped");
+    asked.push(`${grades ? "grades" : "merges"} ${experiment} ${params.since}`);
+    const rows = grades
+      ? [
+          gradeCoverage(experiment),
+          ...(graded[experiment] ?? [])
+            .filter(([, pushed]) => pushed >= Number(params.since) && pushed < Number(params.until))
+            .map(([commit, pushed, functions]) => grade(experiment, commit, pushed, functions)),
+        ]
+      : [
+          mergeCoverage({ project: "ACME", experimentId: experiment, repo: folder }),
+          ...(merged[experiment] ?? []).map(([sha, number, at]) =>
+            mergeRow(sha, number, at, { project: "ACME", experimentId: experiment, repo: folder })
+          ),
+        ];
+    for (const row of rows) yield decode(row);
+  };
+
+  async function labelModel() {
+    const model = experimentModel();
+    model.db.run("DELETE FROM experiment_memberships");
+    for (const [experiment, session, evidence] of [
+      ["ACME/experiment:exp-a", "a-root", '["issue_label"]'],
+      ["ACME/experiment:exp-a", "a-sub", '["issue_label"]'],
+      ["ACME/experiment:exp-b", "b-root", '["issue_label"]'],
+      ["exp-a", "launched-a", '["experiment_path"]'],
+    ] as const) {
+      model.db.run(
+        "INSERT INTO experiment_memberships VALUES (?, 'box-1', ?, ?, 'prover', ?, NULL, ?)",
+        [experiment, session, folder, day.from, evidence]
+      );
+      model.db.run("INSERT INTO session_spans VALUES ('box-1', ?, ?, ?)", [
+        session,
+        day.from,
+        day.to,
+      ]);
+      // A role lists only a session whose work the model measured, so each member gets an hour.
+      model.db.run("INSERT INTO session_work_coverage VALUES ('box-1', ?, ?)", [session, day.to]);
+      workHour(model, ["box-1", session], day.from);
+    }
+    const steps = await prepareSurfaces(
+      model.db,
+      surfaceGenerationRead(model.db, "experiment_memberships"),
+      [mergeFactsRefresh(store, "ACME"), gradesRefresh(store, "ACME")],
+      cut,
+      new AbortController().signal,
+      surfaceStepBudgetMs
+    );
+    writeSurfaces(model.db, steps, "g", observedAt, surfaceStepBudgetMs);
+    return model;
+  }
+  const shown = (experiment: Experiment) => ({
+    sessions: experiment.roles.flatMap((role) => role.top.map((session) => session.sessionId)),
+    total: experiment.total.sessions,
+    pulls: experiment.delivered.pulls.map((pull) => pull.number).sort(),
+    proofs: experiment.delivered.proofs,
+    grades: experiment.graded.repositories.flatMap((repository) =>
+      repository.grades.map((run) => run.commit)
+    ),
+    functionsAdded: experiment.graded.functionsAdded,
+  });
+
+  test("each of two labels sharing one repository folder reads only its own sessions, merges and grades", async () => {
+    using model = await labelModel();
+    expect([
+      shown(readLabel(model, "experiment:exp-a")),
+      shown(readLabel(model, "experiment:exp-b")),
+    ]).toEqual([
+      {
+        sessions: ["a-root", "a-sub"],
+        total: 2,
+        pulls: [1, 2],
+        proofs: 2,
+        grades: ["a-last"],
+        functionsAdded: 9,
+      },
+      {
+        sessions: ["b-root"],
+        total: 1,
+        pulls: [3],
+        proofs: 1,
+        grades: ["b-last"],
+        functionsAdded: 5,
+      },
+    ]);
+    expect(asked.toSorted()).toEqual(
+      [
+        `grades exp-a ${day.from - week}`,
+        `grades exp-a ${day.from}`,
+        `grades exp-b ${day.from - week}`,
+        `grades exp-b ${day.from}`,
+        "merges exp-a 2026-12-26 00:00:00.000",
+        "merges exp-b 2026-12-26 00:00:00.000",
+      ].toSorted()
+    );
+  });
+});
+
+// A launch and its project's label of the same ID are one experiment under two membership keys,
+// and a second project's label belongs to that project alone. Fails if the project's list repeats
+// an experiment, shows another project's, or shows a value whose item read counts other sessions.
+describe("the experiments a project's list shows", () => {
+  const page = { limit: 10, offset: 0 };
+  const window = { from: iso(day.from), to: iso(day.to) };
+  function listModel() {
+    const model = experimentModel();
+    model.db.run("DELETE FROM experiment_memberships");
+    for (const [experiment, session, evidence] of [
+      ["ACME/experiment:exp-a", "a-root", '["issue_label"]'],
+      ["ACME/experiment:exp-a", "a-sub", '["issue_label"]'],
+      ["ACME/experiment:exp-b", "b-root", '["issue_label"]'],
+      ["OTHER/experiment:exp-c", "c-root", '["issue_label"]'],
+      ["exp-a", "launched-a", '["experiment_path"]'],
+    ] as const) {
+      model.db.run(
+        "INSERT INTO experiment_memberships VALUES (?, 'box-1', ?, 'acme/exp-a', 'prover', ?, NULL, ?)",
+        [experiment, session, day.from, evidence]
+      );
+      model.db.run("INSERT INTO session_spans VALUES ('box-1', ?, ?, ?)", [
+        session,
+        day.from,
+        day.to,
+      ]);
+    }
+    return model;
+  }
+  const listed = (model: Model, scope: Scope) =>
+    withSelection(model, { scope, window }, (selected) =>
+      experimentRead.readExperimentList(model.db, selected, page)
+    );
+  const selectedAgain = (model: Model, value: string) =>
+    withSelection(model, { scope: experimentScopeOf([value]), window }, (selected) =>
+      experimentRead.readExperiment(model.db, selected, { project: fixtureProject })
+    ).total.sessions;
+
+  test("a project shows each of its experiments once, under a value whose item read counts the same sessions", () => {
+    using model = listModel();
+    const list = listed(model, { kind: "project", project: "ACME" });
+    expect({
+      total: list.total,
+      items: list.items.map(({ experiment, sessions }) => ({ experiment, sessions })),
+      selectedAgain: list.items.map(({ experiment }) => selectedAgain(model, experiment)),
+    }).toEqual({
+      total: 2,
+      items: [
+        { experiment: "ACME/experiment:exp-a", sessions: 2 },
+        { experiment: "ACME/experiment:exp-b", sessions: 1 },
+      ],
+      selectedAgain: [2, 1],
+    });
+  });
+
+  test("its control: every scope but a project's shows the launch and both projects' labels", () => {
+    using model = listModel();
+    expect(listed(model, { kind: "all" }).items.map(({ experiment }) => experiment)).toEqual([
+      "ACME/experiment:exp-a",
+      "ACME/experiment:exp-b",
+      "OTHER/experiment:exp-c",
+      "exp-a",
+    ]);
   });
 });
 

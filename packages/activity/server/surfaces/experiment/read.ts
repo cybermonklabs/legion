@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { canonicalCost, microDollars } from "../../../shared/canonical-cost";
 import {
   type Coverage,
+  experimentLabelKey,
   replicaStatusUnavailable,
   sessionsBeingAddedSource,
 } from "../../../shared/contract";
@@ -54,7 +55,11 @@ import type { ExperimentRead } from "./window";
 
 /** The Experiment surface's settings, each from its own variable; an empty variable is unset. */
 export interface ExperimentConfiguration {
-  /** The Dispatch project key that the scoped merge facts read is asked for, `ACTIVITY_EXPERIMENT_PROJECT`. */
+  /**
+   * The Dispatch project key that the scoped merge facts and grade reads are asked for, for a
+   * selection of experiment IDs, `ACTIVITY_EXPERIMENT_PROJECT`. A project's label is read for its
+   * own project instead, whatever this holds.
+   */
   project: string | undefined;
 }
 
@@ -374,8 +379,18 @@ export function readExperimentWithCost(
   configuration: ExperimentConfiguration
 ) {
   const { scope } = read.receipt;
-  if (scope.kind !== "experiments")
-    throw new HttpError(400, "experiment_scope", "Select one or more experiments.");
+  if (scope.kind !== "experiments" && scope.kind !== "label")
+    throw new HttpError(
+      400,
+      "experiment_scope",
+      "Select one or more experiments, or one project's experiment label."
+    );
+  // A label's merges and grades are its project's facts for the label's experiment ID, which
+  // `experimentIdOf` takes from the label's key.
+  const facts =
+    scope.kind === "label"
+      ? { experiments: [experimentLabelKey(scope.project, scope.label)], project: scope.project }
+      : { experiments: scope.ids, project: configuration.project };
   const { members, bindings } = experimentScopeSql(
     db,
     read.receipt.generation,
@@ -724,11 +739,11 @@ export function readExperimentWithCost(
 
   const merges = readMerges(
     db,
-    scope.ids,
+    facts.experiments,
     read.from,
     read.to,
     read.receipt.generation,
-    configuration.project,
+    facts.project,
     read.from + Number(trims.fromTrimNs > 0)
   );
 
@@ -837,9 +852,9 @@ export function readExperimentWithCost(
 
   const { graded, source: gradeSource } = readGraded(
     db,
-    scope.ids,
+    facts.experiments,
     { from: read.from, to: read.to, firstPoint: read.from + Number(trims.fromTrimNs > 0) },
-    configuration.project,
+    facts.project,
     read.receipt.coverage.some(
       ({ source, state, detail }) =>
         source === "events.graded_runs" &&
@@ -1133,18 +1148,25 @@ export function readExperimentList(
   const sessionsUnknown =
     totalUnknown?.detail ??
     (adding === null ? null : (adding.detail ?? "New sessions are being added to this data set."));
+  // A project's experiments are its labels, each under the key that selects it again
+  // (`experimentScopeOf`); a launch or a trial folder belongs to no project. Any other scope lists
+  // every experiment, each under the key that selects it.
+  const { scope } = read.receipt;
+  const prefix = scope.kind === "project" ? experimentLabelKey(scope.project, "experiment:") : "";
+  const inScope = "substr(experiment_id, 1, length($prefix)) = $prefix";
   const rowless = hasCutNotes
     ? `UNION ALL
        SELECT m.experiment_id, m.host, m.session_id, 1
        FROM session_cut_notes n JOIN experiment_memberships m USING (host, session_id)
        WHERE n.generation_id = $generation AND n.state = 'unknown' AND n.reason = 'rowless'
+         AND substr(m.experiment_id, 1, length($prefix)) = $prefix
          AND ((m.started_at < $to AND coalesce(m.ended_at, m.started_at) >= $firstPoint)
            OR EXISTS (SELECT 1 FROM observed o
              WHERE o.experiment_id = m.experiment_id AND o.host = m.host AND o.session_id = m.session_id))`
     : "";
   const counted = `WITH observed AS (
       SELECT DISTINCT experiment_id, host, session_id
-      FROM (${windowedExperimentMembers(db, generation, "SELECT * FROM experiment_memberships")})
+      FROM (${windowedExperimentMembers(db, generation, `SELECT * FROM experiment_memberships WHERE ${inScope}`)})
     ), observed_or_rowless AS (
       SELECT experiment_id, host, session_id, 0 AS rowless FROM observed
       ${rowless}
@@ -1157,7 +1179,7 @@ export function readExperimentList(
           FILTER (WHERE rowless = 1) AS missing
       FROM members GROUP BY experiment_id
     )`;
-  const window: Bindings = { from: read.from, to: read.to };
+  const window: Bindings = { from: read.from, to: read.to, prefix };
   if (hasCutNotes) {
     window.generation = generation;
     window.firstPoint = firstPoint;
