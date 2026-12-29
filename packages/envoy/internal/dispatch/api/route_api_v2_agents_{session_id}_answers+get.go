@@ -39,6 +39,6 @@ var _ = declareRow(func(s *server) routeRow {
 				"and its window's from defaults to 72 hours before the clock " +
 				"(sessionAnswersWindow, listSessionAnswersV2).",
 		},
-		Refusals: listRefusals(sessionIDMalformedRefusal),
+		Refusals: listRefusals(sessionIDMalformedRefusal, actingSessionMismatchRefusal),
 	}
 })

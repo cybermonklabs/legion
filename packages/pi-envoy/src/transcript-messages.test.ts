@@ -186,6 +186,7 @@ test("native async results carry recorded jobs and their original words to the s
     journalOrder: true,
     now: () => Date.parse(timestamp) + 3,
     publish: (_subject, payload) => published.push(JSON.parse(payload)),
+    transcriptSources: () => ({ kind: "none" }),
   });
   publisher.noteViewer();
   const launch = [calls, ...starts];
@@ -266,6 +267,7 @@ test("native async results carry recorded jobs and their original words to the s
       journalOrder: true,
       now: () => at + 3,
       publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
     });
     const recent = retainResult ? [native, noDetails, pasted] : [pasted];
     const whole = keptBranchProjection(() => undefined);
@@ -352,7 +354,11 @@ test("cold background facts are read once across a metadata boundary and a histo
     } satisfies AgentStreamEvent;
     const messages = [olderRow, boundaryRow, filler, anchor];
     let requests = 0;
-    const publisher = new AgentStreamPublisher({ now: () => 10, publish: () => undefined });
+    const publisher = new AgentStreamPublisher({
+      now: () => 10,
+      publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
+    });
     publisher.attachHistory(
       "s1",
       {
@@ -471,6 +477,7 @@ test("a user turn the transcript holds with no time reaches the live view a mill
     journalOrder: true,
     now: () => 1_000,
     publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
   });
   publisher.restore(messages);
   publisher.noteViewer();
