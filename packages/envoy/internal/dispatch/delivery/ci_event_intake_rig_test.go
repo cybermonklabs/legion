@@ -37,6 +37,7 @@ type ciRigOptions struct {
 	duplicates    time.Duration
 	noDurable     bool
 	limitsTTL     bool
+	clientLogs    bool
 }
 
 type ciRig struct {
@@ -181,7 +182,11 @@ func (r *ciRig) startLane(durable string) (*CIIntake, func()) {
 
 func (r *ciRig) connectIntake() *envoybustest.Client {
 	r.t.Helper()
-	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(ciIntakeConnectionName))
+	options := []envoybustest.ConnectOption{envoybustest.WithName(ciIntakeConnectionName)}
+	if r.options.clientLogs {
+		options = append(options, envoybustest.WithLogger(r.tuning.log))
+	}
+	client, err := envoybustest.Connect([]string{r.url}, options...)
 	if err != nil {
 		r.t.Fatalf("connect the CI intake: %v", err)
 	}

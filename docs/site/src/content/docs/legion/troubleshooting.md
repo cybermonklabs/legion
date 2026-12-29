@@ -2451,10 +2451,9 @@ store, and an issue event that the daemon's issue worker has settled:
 - `delete the open failure of a message acknowledged unapplied`: the database did not take the
   delete of the message's recorded failure, which the daemon makes before it acknowledges the message.
 
-Three more name a write of the record itself, which failed, so the message waits for its next
-delivery rather than being given up: `record the give-up of a message that does not decode`,
-`a message that does not decode has no metadata to record it under` and `give up a message whose
-delivery did not end`. A record write that fails after a failed handling writes the warning
+Two more name a write of the record itself, which failed, so the message waits for its next
+delivery rather than being given up: `record the give-up of a message that does not decode` and
+`give up a message whose delivery did not end`. A record write that fails after a failed handling writes the warning
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
 the warning for the step that failed.
 
