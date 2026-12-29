@@ -760,9 +760,11 @@ function transcriptMessages(
     const delivered = claimed && tagOf(row.uuid) !== undefined
     const cardOrigin = claimed && !delivered ? append?.cardOrigin : undefined
     if (row.eventOrigin !== undefined && !delivered) {
+      const shown = identityOf(row.uuid)?.visible
       if (
         append !== undefined &&
-        !options.canShowNativeAppend(row.uuid, append.door, identityOf(row.uuid)?.visible)
+        ((append.requiresVisibility && shown !== true) ||
+          !options.canShowNativeAppend(row.uuid, append.door, shown))
       ) {
         continue
       }

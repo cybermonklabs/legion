@@ -343,3 +343,37 @@ test("a foreground subagent already recorded opens on the first watch", async ()
     live.runner.stop()
   }
 })
+
+const WORDS = "unverified plugin words"
+
+const pluginRow = (uuid: string, parentUuid: string | null, ms: number, child: boolean): Row => ({
+  ...(child ? { agentId: AGENT } : {}),
+  isSidechain: child,
+  message: { content: `<system-reminder>${WORDS}</system-reminder>`, role: "user" },
+  parentUuid,
+  promptSource: "plugin",
+  sessionId: SESSION,
+  timestamp: at(ms),
+  type: "user",
+  uuid,
+})
+
+test("a row a plugin wrote without a confirmation stays out of a subagent's page", async () => {
+  const { childFile, options } = await record(
+    lines([
+      childRow("c-0", null, 100, "first"),
+      pluginRow("c-1", "c-0", 110, true),
+      childRow("c-2", "c-1", 120, "last"),
+    ]),
+  )
+  const parent = join(childFile, "..", "..", "..", `${SESSION}.jsonl`)
+  await appendFile(parent, lines([pluginRow("p-9", "p-3", 130, false)]))
+  const live = running(undefined, SESSION, options)
+  try {
+    const cursor = await cursorFor(live)
+    expect(JSON.stringify(live.frames(SESSION)).includes(WORDS)).toBe(false)
+    expect(drawn(await page(live, cursor, "_INBOX.plugin"))).toEqual([said("first"), said("last")])
+  } finally {
+    live.runner.stop()
+  }
+})
