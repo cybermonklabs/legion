@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Searching by author now finds and counts only items whose author you may see.
+  A readable item with a hidden author still appears when you search without an author filter.
+  Authors who name no project remain searchable.
+time: 2026-12-29T23:00:00Z
+custom:
+  Issue: INFRA-7302

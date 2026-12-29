@@ -20,7 +20,7 @@ func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
          false as own, ` + rank("i.search") + ` as r
     from issues i, q
    where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ` + searchOneProject.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
+		searchRowFilters("i.status", "i.created_by", "i.project_key", "i.updated_at", searchSince) + `
   union all
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
@@ -28,7 +28,7 @@ func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
          true, ` + rank("i.search") + `
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + searchOneProject.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)
+		searchRowFilters("i.status", "i.created_by", "i.project_key", "i.updated_at", searchSince)
 	commentLeg := func(from, vector, match string) string {
 		return `
   select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
@@ -41,7 +41,7 @@ func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
    where ` + match + ` and ` + searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
-			searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", searchSince)
+			searchRowFilters("i.status", "c.author", "coalesce(i.project_key, p.key)", "coalesce(c.edited_at, c.created_at)", searchSince)
 	}
 	projectStatus := refs.ViewerHidesProjectsSQL(searchViewer) + " and " + refs.StatusCommentAuthorSQL("c.author")
 	comment := commentLeg("comments c", "c.search", "c.search @@ q.tsq and not ("+projectStatus+")") +
@@ -60,7 +60,7 @@ func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
    where k.search @@ q.tsq and ` + searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
-		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchSince)
+		searchRowFilters("i.status", "k.author", "coalesce(i.project_key, p.key)", "coalesce(k.edited_at, k.created_at)", searchSince)
 	message := `
   select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
@@ -68,7 +68,7 @@ func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
          false, ` + rank("m.search") + `
     from messages m join issues i on i.key = m.issue_key, q
    where m.search @@ q.tsq and ` + searchOneProject.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", searchSince)
+		searchRowFilters("i.status", "m.author", "i.project_key", "coalesce(m.edited_at, m.created_at)", searchSince)
 	return strings.Join([]string{issue, "\n" + searchColumnDocumentKeywordLeg(rank), comment, ask, message}, "\n  union all")
 }
 
@@ -83,7 +83,7 @@ func searchColumnDocumentKeywordLeg(rank func(searchColumn string) string) strin
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
-		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
+		searchRowFilters("i.status", "a.created_by", "a.project_key", "v.created_at", searchSince)
 }
 
 var searchKeywordLegsSQL = searchColumnKeywordLegs(searchKeywordRank)
