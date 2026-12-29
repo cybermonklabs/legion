@@ -8,9 +8,6 @@ jq --arg v "${VERSION:?the version this run releases}" --arg u "$url" \
   "$manifest" > tmp.json
 mv tmp.json "$manifest"
 
-# Stamp the version into the host manifest if one exists.
-# Pi has no host manifest; Claude Code has .claude-plugin/plugin.json;
-# Codex has .codex-plugin/plugin.json.
 for host in "$PACKAGE/.codex-plugin/plugin.json" "$PACKAGE/.claude-plugin/plugin.json"; do
   [ -f "$host" ] || continue
   jq --arg v "$VERSION" '.version = $v' "$host" > tmp.json
