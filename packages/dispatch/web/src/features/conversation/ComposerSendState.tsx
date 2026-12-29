@@ -1,7 +1,6 @@
-import { Button } from "@legion/design/ui";
+import { Button, PaletteScope } from "@legion/design/ui";
 import type { MouseEvent, ReactElement, ReactNode } from "react";
 
-import { pageComposerControl, pageFailedText } from "../../theme/classes";
 import { awayKey } from "./ComposerKeptDrafts";
 import { type KeptReplyWords, keptAwayLine } from "./KeptReply";
 import type { AwayDraft } from "./unsent-drafts";
@@ -73,23 +72,22 @@ function ComposerRefusalRow({
 >): ReactNode {
   if (sendRefusal === null) return null;
   return (
-    <div className="flex flex-wrap items-center gap-3">
+    <div
+      className={`flex flex-wrap items-center gap-3 ${outline === undefined ? "" : "any-pointer-coarse:mt-2"}`}
+    >
       {sendRefusal}
-      {discardLabel === undefined ? null : outline === undefined ? (
-        <div className="flex items-center xl:any-pointer-coarse:min-h-11">
-          <Button onClick={onDiscard} variant="link-danger">
-            {discardLabel}
-          </Button>
-        </div>
-      ) : (
-        <button
-          className={`text-sm font-medium underline ${pageFailedText} ${pageComposerControl}`}
-          onClick={onDiscard}
-          onMouseDown={keepFocusOnPress}
-          type="button"
-        >
-          {discardLabel}
-        </button>
+      {discardLabel === undefined ? null : (
+        <PaletteScope name={outline === undefined ? null : "page"}>
+          <div className="flex items-center any-pointer-coarse:min-h-11">
+            <Button
+              onClick={onDiscard}
+              onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
+              variant="link-danger"
+            >
+              {discardLabel}
+            </Button>
+          </div>
+        </PaletteScope>
       )}
     </div>
   );

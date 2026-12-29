@@ -4820,6 +4820,8 @@ test("the issue page's Send describes its actual refusal before a press, after i
     expect(send()).toHaveAccessibleDescription(empty);
     expect(shownText(view.container)).not.toContain(empty);
 
+    expect(send()).toHaveAttribute("data-palette", "page");
+
     await user.click(send());
     await waitFor(() => expect(shownText(view.container)).toContain(empty));
     expect(describedLines(send())).toEqual([empty]);

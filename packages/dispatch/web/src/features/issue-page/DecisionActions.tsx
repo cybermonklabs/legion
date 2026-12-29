@@ -1,4 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
@@ -11,7 +12,7 @@ import {
 } from "react";
 import { api } from "../../api/client";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
@@ -73,14 +74,12 @@ export function rowActionSelector(action: RowAction): string {
   return `button[${ROW_ACTION_ATTRIBUTE}="${action}"]`;
 }
 
-const DECISION_BUTTON =
-  "rounded-[7px] border-[1.5px] border-page-decision px-3 py-0.5 text-xs leading-5 font-semibold";
-
 const TONES = {
   main: {
     failed: dangerText,
     field: undefined,
     muted: textMutedOnCanvas,
+    palette: null,
     rule: borderDefault,
     words: textSecondaryOnCanvas,
   },
@@ -88,14 +87,11 @@ const TONES = {
     failed: pageFailedText,
     field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
     muted: pageMutedText,
+    palette: "page",
     rule: pageLineBorder,
     words: pageWordsText,
   },
 } as const;
-
-function lineButtonOf(tones: (typeof TONES)[keyof typeof TONES]): string {
-  return `rounded border px-1 text-xs ${tones.rule} ${tones.muted}`;
-}
 
 function keepFocusOnRow(control: HTMLElement): void {
   if (!control.contains(document.activeElement)) return;
@@ -151,7 +147,6 @@ function DecisionControls({
   issueKey: string;
   tabStops: boolean;
 }): ReactNode {
-  const keepButton = useRef<HTMLButtonElement>(null);
   const queryClient = useQueryClient();
   const noteOwnAct = useNoteOwnAct();
   const tones = TONES[useTooltips() ? "main" : "page"];
@@ -204,40 +199,39 @@ function DecisionControls({
     else drafts?.delete(decision.ref);
     if (!open && !pending) send.reset();
   };
-  const lineButton = lineButtonOf(tones);
   return (
     <>
       {reads}
-      <p className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-2">
-        {decision.waiting_review ? (
-          <button
-            className={`${DECISION_BUTTON} bg-page-decision text-page-paper`}
-            {...heldPress(keep.isPending, () => {
-              if (keepButton.current !== null) keepFocusOnRow(keepButton.current);
-              keep.mutate(documentId);
-            })}
-            ref={keepButton}
-            tabIndex={tabStops ? undefined : -1}
-            type="button"
-            {...ROW_ACTION_MARKS.keep}
-            {...pageChrome}
-          >
-            {CONTROL_LABELS.keep_decision}
-          </button>
-        ) : null}
-        {quote === undefined ? null : (
-          <button
-            aria-expanded={changing}
-            className={`${DECISION_BUTTON} bg-page-paper text-page-decision`}
-            onClick={() => change(!changing)}
-            tabIndex={tabStops ? undefined : -1}
-            type="button"
-            {...ROW_ACTION_MARKS.change}
-            {...pageChrome}
-          >
-            {CONTROL_LABELS.change_decision}
-          </button>
-        )}
+      <p className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-2 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
+        <PaletteScope name="page-decision">
+          {decision.waiting_review ? (
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                keepFocusOnRow(event.currentTarget);
+                keep.mutate(documentId);
+              }}
+              pending={keep.isPending}
+              tabIndex={tabStops ? undefined : -1}
+              variant="primary"
+              {...ROW_ACTION_MARKS.keep}
+              {...pageChrome}
+            >
+              {CONTROL_LABELS.keep_decision}
+            </Button>
+          ) : null}
+          {quote === undefined ? null : (
+            <Button
+              aria-expanded={changing}
+              onClick={() => change(!changing)}
+              tabIndex={tabStops ? undefined : -1}
+              {...ROW_ACTION_MARKS.change}
+              {...pageChrome}
+            >
+              {CONTROL_LABELS.change_decision}
+            </Button>
+          )}
+        </PaletteScope>
       </p>
       {keep.error === null ? null : (
         <p className={`text-xs ${tones.failed}`} role="alert" {...pageChrome}>
@@ -246,7 +240,7 @@ function DecisionControls({
       )}
       {kept !== undefined ? (
         <div
-          className="flex min-w-0 flex-wrap items-baseline gap-2"
+          className="flex min-w-0 flex-wrap items-center gap-2 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2"
           role={kept.alert ? "alert" : undefined}
         >
           <p className={`text-xs ${tones.failed}`} {...pageChrome}>
@@ -256,52 +250,56 @@ function DecisionControls({
                 ? ANSWER_LINES.change_interrupted
                 : ANSWER_LINES.change_not_confirmed}
           </p>
-          {kept.refusal instanceof SendInterruptedError ? (
-            <button
-              className={lineButton}
-              {...heldPress(pending, kept.retry)}
-              type="button"
-              {...pageChrome}
-            >
-              {CONTROL_LABELS.retry}
-            </button>
-          ) : keptWords === undefined || sendChange === undefined ? null : (
-            <button
-              className={lineButton}
-              {...heldPress(pending, () => {
-                const takeBack = changing ? writeKeptWords(field, keptWords) : undefined;
-                if (takeBack !== undefined) drafts?.delete(decision.ref);
-                sendChange(
-                  keptWords,
-                  () => {
-                    if (takeBack?.()) change(false);
-                  },
-                  {
-                    dropped: () => {
-                      if (takeBack?.()) drafts?.set(decision.ref, "");
+          <PaletteScope name={tones.palette}>
+            {kept.refusal instanceof SendInterruptedError ? (
+              <Button
+                onClick={(event) => {
+                  armHeldClick(event);
+                  kept.retry();
+                }}
+                pending={pending}
+                {...pageChrome}
+              >
+                {CONTROL_LABELS.retry}
+              </Button>
+            ) : keptWords === undefined || sendChange === undefined ? null : (
+              <Button
+                onClick={(event) => {
+                  armHeldClick(event);
+                  const takeBack = changing ? writeKeptWords(field, keptWords) : undefined;
+                  if (takeBack !== undefined) drafts?.delete(decision.ref);
+                  sendChange(
+                    keptWords,
+                    () => {
+                      if (takeBack?.()) change(false);
                     },
-                    replacing: kept,
-                  }
-                );
-              })}
-              type="button"
+                    {
+                      dropped: () => {
+                        if (takeBack?.()) drafts?.set(decision.ref, "");
+                      },
+                      replacing: kept,
+                    }
+                  );
+                }}
+                pending={pending}
+                variant="primary"
+                {...pageChrome}
+              >
+                {pending ? DECISION_ACT_WORDS.sending_change : CONTROL_LABELS.send_change}
+              </Button>
+            )}
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                keepFocusOnRow(event.currentTarget);
+                kept.discard();
+              }}
+              pending={pending}
               {...pageChrome}
             >
-              {pending ? DECISION_ACT_WORDS.sending_change : CONTROL_LABELS.send_change}
-            </button>
-          )}
-          <button
-            className={lineButton}
-            disabled={pending}
-            onClick={(event) => {
-              keepFocusOnRow(event.currentTarget);
-              kept.discard();
-            }}
-            type="button"
-            {...pageChrome}
-          >
-            {DISCARD_LABEL}
-          </button>
+              {DISCARD_LABEL}
+            </Button>
+          </PaletteScope>
         </div>
       ) : null}
       {changing && quote !== undefined && sendChange !== undefined ? (
@@ -407,20 +405,21 @@ function ChangeComposer({
             : ANSWER_LINES.change_not_sent}
         </p>
       )}
-      <p className="flex min-w-0 flex-wrap items-baseline gap-2">
-        {}
-        <button
-          aria-disabled={pending || undefined}
-          className={lineButtonOf(tones)}
-          disabled={body.trim() === ""}
-          type="submit"
-          {...pageChrome}
-        >
-          {CONTROL_LABELS.send_change}
-        </button>
-        <button className={lineButtonOf(tones)} onClick={onDone} type="button" {...pageChrome}>
-          {CONTROL_LABELS.cancel}
-        </button>
+      <p className="flex min-w-0 flex-wrap items-baseline gap-2 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-1">
+        <PaletteScope name={tones.palette}>
+          <Button
+            pending={pending}
+            refused={!pending && body.trim() === "" ? DECISION_ACT_WORDS.change_blank : undefined}
+            type="submit"
+            variant="primary"
+            {...pageChrome}
+          >
+            {CONTROL_LABELS.send_change}
+          </Button>
+          <Button onClick={onDone} {...pageChrome}>
+            {CONTROL_LABELS.cancel}
+          </Button>
+        </PaletteScope>
       </p>
     </form>
   );

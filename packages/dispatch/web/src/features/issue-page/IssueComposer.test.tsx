@@ -311,7 +311,9 @@ test("a pending send and its refusal stay in the footer through preset-only swit
   expect(composerBox()).not.toHaveAttribute("hidden");
   expect(writeField()).toHaveValue("Sent at rest");
   expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT);
-  await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
+  const retry = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry });
+  expect(retry).toHaveAttribute("data-palette", "page");
+  await user.click(retry);
   await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
   expect(createComment.mock.calls[1]?.[1]).toEqual({ body: "Sent at rest" });
   await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
@@ -1843,6 +1845,9 @@ test("a stopped reply let go with the target line's control is sent under a new 
     const tried = createComment.mock.calls.length;
     expect(tried).toBeGreaterThan(0);
     down = false;
+    expect(
+      within(composerBox()).getByRole("button", { name: CONTROL_LABELS.discard_draft })
+    ).toHaveAttribute("data-palette", "page");
 
     await clocked.click(
       within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })

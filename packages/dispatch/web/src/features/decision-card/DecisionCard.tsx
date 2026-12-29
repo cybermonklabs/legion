@@ -1,12 +1,11 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { type FormEvent, type MouseEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
-import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -78,12 +77,6 @@ const TONES = {
 } as const;
 
 export type CardPalette = keyof typeof TONES;
-
-const PAGE_BUTTONS = {
-  primary: PAGE_LOOKS.primary,
-  secondary: PAGE_LOOKS["secondary-compact"],
-  "secondary-compact": PAGE_LOOKS["secondary-compact"],
-} as const;
 
 export interface CardLink {
   readonly block_id: string;
@@ -381,7 +374,7 @@ export function DecisionCard({
 interface CardButtonProps {
   readonly children: string;
   readonly expanded?: boolean;
-  readonly look: keyof typeof PAGE_BUTTONS;
+  readonly look: "primary" | "secondary" | "secondary-compact";
   readonly marks: DecisionCardProps["marks"];
   readonly onClick: (event: MouseEvent<HTMLElement>) => void;
   readonly palette: CardPalette;
@@ -401,8 +394,8 @@ function CardButton({
   refused,
   type = "button",
 }: CardButtonProps): ReactNode {
-  if (palette === "main") {
-    return (
+  return (
+    <PaletteScope name={palette === "page" ? "page" : null}>
       <Button
         aria-expanded={expanded}
         onClick={onClick}
@@ -414,21 +407,7 @@ function CardButton({
       >
         {children}
       </Button>
-    );
-  }
-  return (
-    // biome-ignore lint/plugin/native-control: the shared Button has no issue page colours
-    <button
-      aria-disabled={pending || undefined}
-      aria-expanded={expanded}
-      className={PAGE_BUTTONS[look]}
-      disabled={!pending && refused !== undefined}
-      onClick={pending ? undefined : onClick}
-      type={type}
-      {...marks?.pageChrome}
-    >
-      {children}
-    </button>
+    </PaletteScope>
   );
 }
 

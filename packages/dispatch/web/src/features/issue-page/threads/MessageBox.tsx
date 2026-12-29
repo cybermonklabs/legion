@@ -1,23 +1,19 @@
 import type { CreateMessageInput } from "@legion/contracts";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
 import type { DeliveryCapability, Message } from "../../../api/types";
-import {
-  heldField,
-  heldOrDisabled,
-  heldPress,
-  useHeldThroughAnswer,
-} from "../../../components/held-press";
+import { armHeldClick, heldField, useHeldThroughAnswer } from "../../../components/held-press";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
-import { bgTransparent, pageComposer, pageFailedText, pageSend } from "../../../theme/classes";
-import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { pageComposer, pageFailedText } from "../../../theme/classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
+import { PageSend } from "../../conversation/PageSend";
 import { deliveryPlan } from "../../conversation/send-request";
 import { resetTextareaHistory, useTextareaHistory } from "../../conversation/textarea-history";
 import { textareaListNewline } from "../../conversation/textarea-list-keys";
@@ -141,7 +137,7 @@ export function MessageBox({
       <div className="flex min-w-0 items-end gap-2">
         <textarea
           aria-label={label}
-          className={`block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 py-px text-[15px] leading-6 outline-none ${bgTransparent} ${pageInkText}`}
+          className={pageComposer.field}
           {...heldField(held)}
           onChange={(event) => writeBody(event.target.value)}
           onKeyDown={(event) => {
@@ -160,14 +156,21 @@ export function MessageBox({
           value={body}
         />
         <div className={pageComposer.controls}>
-          <button
-            className={`${pageSend} refused:opacity-50`}
-            {...heldOrDisabled(held, empty || address === undefined)}
-            type="submit"
-            {...pageChrome}
-          >
-            {held ? ANSWER_LINES.sending : CONTROL_LABELS.send}
-          </button>
+          <div className="ml-1 flex max-md:not-any-pointer-coarse:-my-1">
+            <PageSend
+              busy={held ? ANSWER_LINES.sending : undefined}
+              mark={pageChrome}
+              reason={
+                address === undefined
+                  ? THREADS_WORDS.choose_first
+                  : empty
+                    ? THREADS_WORDS.write_first
+                    : undefined
+              }
+            >
+              {CONTROL_LABELS.send}
+            </PageSend>
+          </div>
         </div>
       </div>
       {takesNoMessage ? (
@@ -176,7 +179,10 @@ export function MessageBox({
         </p>
       ) : null}
       {write.isError && !sending ? (
-        <p className={`flex flex-wrap items-center gap-2 text-sm ${pageFailedText}`} role="alert">
+        <p
+          className={`flex flex-wrap items-center gap-2 text-sm xl:any-pointer-coarse:min-h-11 xl:any-pointer-coarse:gap-y-4 ${pageFailedText}`}
+          role="alert"
+        >
           {write.error instanceof ApiError ? (
             <span {...authorText}>{write.error.message}</span>
           ) : (
@@ -186,16 +192,18 @@ export function MessageBox({
                 : ANSWER_LINES.threads_reply_not_sent}
             </span>
           )}
-          <button
-            className={`font-medium underline ${pageMutedText}`}
-            {...heldPress(held, () => {
-              if (!sendingNow()) write.retry();
-            })}
-            type="button"
-            {...pageChrome}
-          >
-            {CONTROL_LABELS.retry}
-          </button>
+          <PaletteScope name="page">
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                if (!sendingNow()) write.retry();
+              }}
+              pending={held}
+              {...pageChrome}
+            >
+              {CONTROL_LABELS.retry}
+            </Button>
+          </PaletteScope>
         </p>
       ) : null}
     </form>
