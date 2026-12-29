@@ -21,6 +21,7 @@ depends_on:
   dispatch-text: build
   envoy: build
   envoy-ci-evidence: build
+  envoy-eventline: build
   envoy-listener: build
 paths:
   - packages/envoy/cmd/merge-window

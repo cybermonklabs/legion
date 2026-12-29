@@ -45,6 +45,15 @@
 -- pins the earlier image. This migration asks for nothing before the runbook's step 2 stops the
 -- daemons, and nothing after its step 7 has started the earlier daemons.
 --
+-- The second half of the way back, the delete of pod_volume_notices, is not bookkeeping. A pod the
+-- rollback leaves running keeps its trimmer and the identifier that trimmer minted, so without it
+-- that pod's next report, once the newer release is pinned again, would be counted against a
+-- notice that never reached its architect, and the three-notice bound or the hour could hold it
+-- back. With the counts gone, nothing of these notices need come back except one kind: a notice of
+-- a filling volume is reported again by its trimmer at its next sweep that ends above the low mark
+-- once the newer release is pinned again, but the notice that a trimmer switched itself off is
+-- not, since that trimmer sends nothing more until its roles container restarts.
+--
 -- with dropped as (
 --   delete from outbox where kind = 'notice' and payload->>'kind' = 'volume-near-full'
 --   returning issue, payload->'volume'->>'podUid' as pod_uid

@@ -424,6 +424,7 @@ func coldRegistry(t *testing.T, conn *natsgo.Conn) (*Registry, natsgo.KeyValue) 
 	}
 	still := clocktest.New(registryClockStart)
 	r := &Registry{roleKV: roles, now: still.Now, timers: still, index: newSubjectIndex()}
+	r.subjectGuard = bus.JetStreamAPI{Requests: roleStreamRequests{registry: r}}
 	r.epochNow = func() time.Time { return r.now() }
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)

@@ -220,7 +220,7 @@ func TestTheCopyDecisionReadsDispatchsFormAsItsSession(t *testing.T) {
 		{subject: contracts.AgentSubject("TT", "s1"), want: skipped},
 	} {
 		t.Run(row.subject, func(t *testing.T) {
-			send := &chainSend{dest: destination{subject: row.subject, postIntentComment: comment, postIntentTargets: []string{"session:s1"}}}
+			send := &chainSend{event: &batchEvent{}, dest: destination{subject: row.subject, postIntentComment: comment, postIntentTargets: []string{"session:s1"}}}
 			state, err := decideIntentCopy(ctx, deps, send)
 			if err != nil {
 				t.Fatalf("decide the copy on %s: %v", row.subject, err)

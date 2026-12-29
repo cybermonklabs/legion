@@ -65,6 +65,9 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             self.assertIn(index, archive)
             return {name: archive.replace(index, index.replace(b"2", b"3"), 1)}
 
+        def wrong_nats_readback(run):
+            run.base["FIXTURE_NATS_READBACK_DIGEST"] = "sha256:" + "0" * 64
+
         for name, options, groups in (
             ("pi-envoy-build", dict(failures=["pi_envoy_build"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *rest)),
             ("claude-build", dict(failures=["claude_envoy_build"]), ("pi_envoy", "pi_legion", "pi_dispatch", *rest)),
@@ -84,7 +87,7 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             ("distribution-build", dict(failures=["dist_build"]), without_dist),
             ("distribution-attest", dict(failures=["publish_worker:dist_attest"]), without_dist),
             ("distribution-digest", dict(plant={"legion-dist": lambda _: {"dist.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), without_dist),
-            ("nats-digest", dict(plant={"nats-hub-oci": lambda _: {"nats-hub.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), (*without_infra, "nats", "postgres")),
+            ("nats-readback", dict(on_before_job={"infra_publish/publish": wrong_nats_readback}), (*without_infra, "nats", "postgres")),
             ("postgres-digest", dict(plant={"postgres-fixture-oci": wrong_index}), (*without_infra, "infra", "nats")),
             ("postgres-missing", dict(plant={"postgres-fixture-oci": lambda _: {}}), (*without_infra, "infra", "nats")),
             ("postgres-attest", dict(failures=["publish_postgres:postgres_attest"]), (*without_infra, "infra", "nats", "postgres")),
@@ -94,6 +97,8 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                 run = WorkflowRun(name, self.world(name), **options)
                 run.assert_published(*groups)
                 self.assertEqual(("attest", "assets/*.tar.gz") in run.ledger("attest"), "legion_release" in groups)
+                if name == "nats-readback":
+                    self.assertEqual(run.job_results["infra_publish/publish"]["result"], "failure")
                 if name in ("postgres-digest", "postgres-missing", "postgres-attest"):
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "success")
                     self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "failure")

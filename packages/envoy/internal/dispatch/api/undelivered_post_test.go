@@ -203,6 +203,10 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 			`, document)
 		}, 0},
 		{"a later attempt is on its way", "comment", false, laterAttempt("pending"), 0},
+		{"another attempt is past its window, and nobody sends it", "comment", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
+			laterAttempt("pending")(t, rig, post, "")
+			rig.exec(t, `update comment_deliveries set created_at = now() - interval '73 hours' where comment_id = $1 and attempt = 2`, post.ID)
+		}, 1},
 		{"a later attempt arrived", "comment", false, laterAttempt("sent"), 0},
 		{"a later attempt was kept", "comment", false, laterAttempt("queued"), 0},
 	} {
@@ -236,6 +240,55 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 	}
 }
 
+func TestNoCommentTellsOfAMessageThatALaterReleaseSends(t *testing.T) {
+	t.Parallel()
+	taken := func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
+		laterReleaseTakesTheAttempt(t, rig.database, post.ID)
+	}
+	for _, row := range []struct {
+		name    string
+		arrange func(*testing.T, *postRig, listenerwire.DispatchPost)
+		state   string
+	}{
+		{"it takes the attempt before the send", taken, model.DeliveryStatePending},
+		{"it takes the attempt during the send", func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
+			rig.during = func() {
+				taken(t, rig, post)
+				rig.exec(t, `update message_deliveries set claimed_at = now() where message_id = $1`, post.ID)
+				rig.endKept(t, post, false)
+			}
+		}, model.DeliveryStatePending},
+		{"its Retry is on its way", func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
+			rig.exec(t, `update delivery_intents set created_at = now() - interval '73 hours' where post_id = $1`, post.ID)
+			rig.exec(t, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'steer', '', 'pending')`, post.ID)
+			rig.exec(t, `
+				insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
+				select 'comment', post_id, target, 2, addressee, reason, delivery, dedupe_id || ':2' from delivery_intents where post_id = $1
+			`, post.ID)
+		}, model.DeliveryStateFailed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPostRig(t)
+			post := rig.seed(t, listenerwire.DispatchPostMessage)
+			row.arrange(t, rig, post)
+			own, err := readDeliveryIntents(t.Context(), rig.database.Pool, `post_id = $1::uuid and post_kind = 'message'`, post.ID)
+			if err != nil || len(own) != 1 {
+				t.Fatalf("the message's own intents are %+v (%v), want one", own, err)
+			}
+			if _, err := rig.server.background().RelayIntent(t.Context(), own[0], nil, model.Fence{}); err != nil {
+				t.Fatalf("relay the message's own intent: %v", err)
+			}
+			if attempt := attemptOfPost(t, rig.database, post, 1); attempt.state != row.state {
+				t.Errorf("the relay left the attempt %+v, want it %s", attempt, row.state)
+			}
+			if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
+				t.Errorf("the relay left the undelivered comments %q, want none: a later release still sends the message", comments)
+			}
+		})
+	}
+}
+
 func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 	t.Parallel()
 	keptUntilItsEnd := func(forwardUnconfirmed bool) func(*testing.T, *postRig, listenerwire.DispatchPost) {
@@ -246,9 +299,16 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 	pastTheLimit := func(tries int, lastError string) func(*testing.T, *postRig, listenerwire.DispatchPost) {
 		return func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
 			rig.exec(t, `
-				update delivery_intents set created_at = now() - interval '25 hours', attempt_count = $2, last_error = nullif($3, '')
+				update delivery_intents set created_at = now() - interval '73 hours', attempt_count = $2, last_error = nullif($3, '')
 				where post_id = $1
 			`, post.ID, tries, lastError)
+		}
+	}
+	neverAnswered := func(written, firstTried string) func(*testing.T, *postRig, listenerwire.DispatchPost) {
+		return func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
+			rig.exec(t, `
+				update delivery_intents set created_at = now() - $2::interval, first_tried_at = now() - $3::interval where post_id = $1
+			`, post.ID, written, firstTried)
 		}
 	}
 	const (
@@ -268,7 +328,13 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},
 		{"never tried", pastTheLimit(0, ""),
 			"Dispatch did not deliver POST to the role `ROLE`. It was never tried, and Dispatch stopped at STOPPED: " +
-				"it could not be sent within 24 hours of its write. " + sendAgain},
+				"it could not be sent within 72 hours of its write. " + sendAgain},
+		{"first tried in its first day, and never answered", neverAnswered("25 hours", "24 hours"),
+			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"no try was answered within 24 hours of its write. " + lookFirst},
+		{"first tried after its first day, and never answered", neverAnswered("73 hours", "40 hours"),
+			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"no try was answered within 72 hours of its write. " + lookFirst},
 		{"tried by a build that did not record when", pastTheLimit(3, "envoy listener: no answer"),
 			"Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"envoy listener: no answer. " + sendAgain},
@@ -378,7 +444,7 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 	}{
 		{"the last answer is a refusal", func(_ *testing.T, _ *store.Store, refuses *atomic.Bool, _ string) { refuses.Store(true) }},
 		{"the limit ends it", func(t *testing.T, database *store.Store, _ *atomic.Bool, post string) {
-			if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set created_at = now() - interval '25 hours' where post_id = $1`, post); err != nil {
+			if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set created_at = created_at - interval '25 hours', first_tried_at = first_tried_at - interval '25 hours' where post_id = $1`, post); err != nil {
 				t.Fatalf("put the post's commit back: %v", err)
 			}
 		}},

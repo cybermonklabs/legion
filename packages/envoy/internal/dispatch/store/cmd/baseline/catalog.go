@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -70,7 +69,7 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	}
 	rows, err = conn.Query(ctx, `select i.indrelid::regclass::text, i.indexrelid::regclass::text
 		from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace
-		where `+dbcompare.UserSchema("n.nspname")+` and i.indrelid <> 'public.schema_migrations'::regclass
+		where `+userSchema("n.nspname")+` and i.indrelid <> 'public.schema_migrations'::regclass
 		order by i.indrelid, i.indexrelid`)
 	if err != nil {
 		return catalogFacts{}, fmt.Errorf("read the indexes' order: %w", err)
@@ -89,7 +88,7 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	sequences := map[string]string{}
 	if err := pairs(`select c.oid::regclass::text, quote_ident(n.nspname) || '.' || quote_ident(c.relname)
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where c.relkind = 'S' and `+dbcompare.UserSchema("n.nspname"), sequences); err != nil {
+		where c.relkind = 'S' and `+userSchema("n.nspname"), sequences); err != nil {
 		return catalogFacts{}, fmt.Errorf("read the sequences: %w", err)
 	}
 	for name, sql := range sequences {

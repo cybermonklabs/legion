@@ -63,6 +63,16 @@ export function Page() {
         </div>
         <p role="status">Presses: {presses}</p>
       </Section>
+      <Section heading="Decision">
+        <div className={CONTROL_ROW} data-row="decision">
+          <Button onClick={press} variant="success-outline">
+            Approve
+          </Button>
+          <Button onClick={press} variant="danger-outline">
+            Decline
+          </Button>
+        </div>
+      </Section>
       <Section heading="Held">
         <div className={CONTROL_ROW} data-row="held">
           <Button onClick={press} refused="Checks have not passed">

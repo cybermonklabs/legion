@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -185,6 +186,7 @@ func (s *Sweeper) backfillIndex(now time.Time, dryRun, olderBuild bool) (bool, e
 
 func (s *Sweeper) indexFresh(now time.Time) (bool, error) {
 	entry, err := s.state.Get(s.key(indexKey))
+	eventline.APIError("Sweeper.indexFresh", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}

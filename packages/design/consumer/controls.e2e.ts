@@ -138,6 +138,8 @@ const FOCUSABLE = [
   "Edit",
   "Reject",
   "More",
+  "Approve",
+  "Decline",
   "Title",
   "Key",
   "Summary",
@@ -404,6 +406,27 @@ test("a checkbox, radio and switch wrap a label wider than their line at 390 px"
     expect(drawn.textBelow, `${role}: px of the label below the choice`).toBeLessThanOrEqual(0.5);
   }
 });
+
+for (const scheme of SCHEMES) {
+  test(`a success-outline and a danger-outline button draw a line and words in their colour in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    const roles = await expectedRoles(page, scheme);
+    for (const [name, role] of [
+      ["Approve", "success"],
+      ["Decline", "danger"],
+    ] as const) {
+      const button = page.getByRole("button", { name, exact: true });
+      await expect(button).toHaveCSS(
+        "border-top-color",
+        roles[`callout-${role}-line`] ?? "no such role"
+      );
+      await expect(button).toHaveCSS("color", roles[role] ?? "no such role");
+      await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+  });
+}
 
 test("a refused button keeps its label and focus", async ({ page }) => {
   await open(page, 1440);

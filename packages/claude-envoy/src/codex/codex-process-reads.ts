@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { processReads, procStarted } from "../session-identity"
 
 const PS_ENV = { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" } as const
@@ -135,4 +136,27 @@ export function processStarted(
 
 export async function processStartedLater(pid: number): Promise<string | undefined> {
   return procStarted(pid) ?? psStarted(await psLater("lstart", pid), () => {})
+}
+
+const USER_HZ = 100
+
+function procStartedAt(pid: number): number | undefined {
+  const ticks = Number(procStarted(pid))
+  if (!Number.isSafeInteger(ticks)) return undefined
+  try {
+    const boot = /^btime (\d+)$/m.exec(readFileSync(`${processReads.proc}/stat`, "utf8"))?.[1]
+    return boot === undefined ? undefined : Number(boot) * 1000 + ticks * (1000 / USER_HZ)
+  } catch {
+    return undefined
+  }
+}
+
+function psStartedAt(pid: number): number | undefined {
+  const outcome = psNow("lstart", pid)
+  return "stdout" in outcome ? Date.parse(`${outcome.stdout} UTC`) : undefined
+}
+
+export function processStartedAt(pid: number, now: number): number {
+  const at = procStartedAt(pid) ?? psStartedAt(pid)
+  return at !== undefined && at >= 0 && at <= now ? Math.floor(at) : now
 }

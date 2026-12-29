@@ -780,6 +780,30 @@ function suggestionThread(overrides: Partial<Comment> = {}): Thread {
   return thread({ replies: [], root: { comment: suggested, kind: "comment" } });
 }
 
+test.each(["Accept suggestion", "Reject suggestion"])(
+  "%s is held while a write on its card is out: it keeps the focus, says it is busy and sends nothing",
+  async (name) => {
+    const user = userEvent.setup();
+    const actions: string[] = [];
+    const view = renderCard(suggestionThread(), {
+      onAction: (_id, action) => actions.push(action),
+      pendingAction: true,
+    });
+    try {
+      const button = screen.getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAttribute("aria-busy", "true");
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      await user.click(button);
+      expect(button).toHaveFocus();
+      expect(actions).toEqual([]);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
 test("a collapsed suggestion card shows its diff and Accept/Reject, and Accept acts without selecting", async () => {
   const user = userEvent.setup();
   const onAction = spyOn({ call: () => {} }, "call");

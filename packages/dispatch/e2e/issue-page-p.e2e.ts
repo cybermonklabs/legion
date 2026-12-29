@@ -30,7 +30,7 @@ import {
   resizeTo,
   scrollOffsets,
 } from "./frames";
-import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
+import { closeDetails, filterRow, gotoIssue, openDetails, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
@@ -1057,6 +1057,69 @@ test("the press that ends a title edit reaches the control under it @phone", asy
         }
       }
     }
+  });
+});
+
+test("the header's Details, the view row's Keys and Details' Add are shared buttons in the page's colours", async ({
+  browser,
+}) => {
+  await phase(browser, seedHeader, async (page, seeded) => {
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(page);
+      await openDetails(page);
+      for (const button of [
+        issueHeader(page).getByTestId("issue-details-control"),
+        filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
+        details(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add }),
+      ]) {
+        await expect(button, "a button without the shared button's palette mark").toHaveAttribute(
+          "data-palette",
+          "page"
+        );
+        const { drawn, page: own } = await button.evaluate((element) => {
+          const probe = document.createElement("span");
+          probe.style.cssText =
+            "color: var(--color-page-muted); background: var(--color-page-paper); border: 1px solid var(--color-page-line)";
+          document.body.append(probe);
+          const look = (one: Element) => {
+            const { backgroundColor, borderTopColor, color } = getComputedStyle(one);
+            return { backgroundColor, borderTopColor, color };
+          };
+          const looks = { drawn: look(element), page: look(probe) };
+          probe.remove();
+          return looks;
+        });
+        expect(drawn, `a button without the page's colours in ${colorScheme}`).toEqual(own);
+      }
+    }
+  });
+});
+
+test("a press at a side edge of the title's open editor moves the caret to that end of the line", async ({
+  browser,
+}) => {
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
+    const heading = issueHeader(page).getByRole("heading", { level: 1 });
+    const title = await heading.innerText();
+    const frame = await heading.boundingBox();
+    if (frame === null) throw new Error("the title is not drawn");
+    const middle = frame.y + frame.height / 2;
+
+    await editTitleButton(page).click();
+    const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
+    await expect(editor).toBeFocused();
+    const caret = () => editor.evaluate((box: HTMLTextAreaElement) => box.selectionStart);
+    await page.keyboard.press("Home");
+    await expect.poll(caret).toBe(0);
+    await page.mouse.click(frame.x + frame.width - 2, middle);
+    await expect.poll(caret, "the press at the right edge left the caret").toBe(title.length);
+    await page.mouse.click(frame.x + 2, middle);
+    await expect.poll(caret, "the press at the left edge left the caret").toBe(0);
+    await expect(editor, "a press at the edge took the focus").toBeFocused();
   });
 });
 

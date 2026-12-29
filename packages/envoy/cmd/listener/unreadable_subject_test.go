@@ -782,6 +782,8 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 	reply := httptest.NewRecorder()
 	met.Handler().ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := reply.Body.String()
+	client := bus.ClientUnreadableSeries("listener")
+	counts := map[string]int{"listener_session": sessions, "listener_role": roles}
 	for _, name := range []string{"envoy_unreadable_subject_total", "envoy_unreadable_subjects"} {
 		series := 0
 		for line := range strings.Lines(body) {
@@ -789,13 +791,22 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 				series++
 			}
 		}
-		if series != 2 {
-			t.Errorf("%s exports %d series; want only the two bounded stream/writer series:\n%s", name, series, body)
+		if series != len(client) {
+			t.Errorf("%s exports %d series; want only the client's %d bounded stream/writer series:\n%s", name, series, len(client), body)
 		}
-		for writer, want := range map[string]int{"listener_session": sessions, "listener_role": roles} {
+		for writer, want := range counts {
 			key := name + `{stream="ENVOY_NOTIFICATIONS",writer="` + writer + `"}`
 			if got, present := bodySeriesValue(body, key); !present || got != float64(want) {
 				t.Errorf("%s = %g (present %t); want %d:\n%s", key, got, present, want, body)
+			}
+		}
+		for _, guarded := range client {
+			if _, read := counts[guarded.Writer]; read {
+				continue
+			}
+			key := fmt.Sprintf("%s{stream=%q,writer=%q}", name, guarded.Stream, guarded.Writer)
+			if got, present := bodySeriesValue(body, key); !present || got != 0 {
+				t.Errorf("%s = %g (present %t); want 0 on a guarded write's series:\n%s", key, got, present, body)
 			}
 		}
 	}

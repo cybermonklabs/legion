@@ -270,7 +270,13 @@ func requireListenerUnreadableMetrics(t *testing.T, registry *metrics.Registry, 
 			fmt.Sprintf("%s{stream=%q,writer=%q} %d", name, bus.Stream, "listener_role", roleCount),
 			fmt.Sprintf("%s{stream=%q,writer=%q} %d", name, bus.Stream, "listener_session", sessionCount),
 		}
+		for _, series := range bus.ClientUnreadableSeries("listener") {
+			if series.Writer != "listener_role" && series.Writer != "listener_session" {
+				want = append(want, fmt.Sprintf("%s{stream=%q,writer=%q} 0", name, series.Stream, series.Writer))
+			}
+		}
 		slices.Sort(samples)
+		slices.Sort(want)
 		if !slices.Equal(samples, want) {
 			t.Errorf("the production metric handler serves %q; want only the bounded stream/writer series %q", samples, want)
 		}

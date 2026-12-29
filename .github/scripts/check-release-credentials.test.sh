@@ -282,7 +282,7 @@ jobs:
           outputs: type=oci,dest=worker.oci.tar
       - run: .github/scripts/release-push.sh no-credential
   plan_and_reserve:
-    if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/release-plan-reserve.yaml
     permissions:
       contents: write
@@ -2327,9 +2327,15 @@ refuses "$RELEASE" group-held-by-job $'  image_source:\n' $'  image_source:\n   
 refuses "$PROVIDER" group-held-by-provider 'group: aws-provider-release' 'group: release-packages-main' \
   "only release.yaml may hold the group of its runs"
 
-echo "case: planning runs only for a push to main that nobody cancelled"
-refuses "$RELEASE" planning-while-cancelled "    if: always() && !cancelled() && github.event_name == 'push' && github.ref" "    if: always() && github.event_name == 'push' && github.ref" \
-  "job 'plan_and_reserve' top-level condition lacks !cancelled()"
+echo "case: a group's name is the same in any capitals, as GitHub compares it"
+refuses "$PROVIDER" capitals-release-group 'group: aws-provider-release' 'group: Release-Packages-Main' \
+  "only release.yaml may hold the group of its runs"
+refuses "$RELEASE" capitals-signer-queue $'  image_source:\n' $'  image_source:\n    concurrency: Release-Publish-Worker\n' \
+  "job 'image_source' must not hold a signer's queue"
+refuses "$RELEASE" capitals-planning-queue $'  image_source:\n' $'  image_source:\n    concurrency: Release-Production\n' \
+  "job 'image_source' must run outside the shared production lock"
+
+echo "case: planning runs only for a push to main"
 refuses "$RELEASE" planning-any-ref " && github.ref == 'refs/heads/main'" '' \
   "job 'plan_and_reserve' top-level condition lacks github.ref == 'refs/heads/main'"
 refuses "$RELEASE" planning-bypass " && github.ref == 'refs/heads/main'" " && github.ref == 'refs/heads/main' || true" \

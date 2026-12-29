@@ -36,7 +36,7 @@ jobs:
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
     defaults:
       run:
-        working-directory: ${{ github.event_name == 'pull_request' && 'source' || '.' }}
+        working-directory: ${{ github.event_name == 'pull_request' && '.worktrees/source' || '.' }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,12 +49,17 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Reserve the merge checkout directory
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        run: mkdir .worktrees
+
       - name: Check out the pull request merge commit
         if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: *checkout-stall
         with:
-          path: source
+          path: .worktrees/source
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -169,19 +174,16 @@ jobs:
           root_commit=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)
           if [[ "$root_commit" != "$LEGION_BASE_SHA" ]]; then
             git -C "$GITHUB_WORKSPACE" -c protocol.version=2 fetch --no-tags --depth=1 --filter=blob:none origin "$LEGION_BASE_SHA"
-            for commit in "$root_commit" "$LEGION_BASE_SHA"; do
-              source_entry=$(git -C "$GITHUB_WORKSPACE" ls-tree "$commit" -- source)
-              if [[ -n "$source_entry" ]]; then
-                printf '::error::Commit %s tracks a top-level source, so moving the trusted checkout from %s to %s would change the tested tree there.\n' \
-                  "$commit" "$root_commit" "$LEGION_BASE_SHA"
-                exit 1
-              fi
-            done
+            source_entry=$(git -C "$GITHUB_WORKSPACE" ls-tree "$LEGION_BASE_SHA" -- .worktrees)
+            if [[ -n "$source_entry" ]]; then
+              printf '::error::Commit %s tracks .worktrees, so checking it out would change the tested tree.\n' "$LEGION_BASE_SHA"
+              exit 1
+            fi
             git -C "$GITHUB_WORKSPACE" checkout --quiet --force --detach "$LEGION_BASE_SHA"
           fi
-          source_entry=$(git ls-tree HEAD -- source)
+          source_entry=$(git ls-tree HEAD -- .worktrees)
           if [[ -n "$source_entry" ]]; then
-            echo "::error::The pull request's merge tracks a top-level source, which the job uses for its checkout."
+            echo "::error::The pull request's merge tracks .worktrees, which the job uses for its checkout."
             exit 1
           fi
           bazel_version=$(<"$GITHUB_WORKSPACE/.bazelversion")
@@ -419,7 +421,12 @@ jobs:
                 exit 1
               fi
             fi
-            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$RUNNER_TEMP/affected-targets.txt"
+            selected="$RUNNER_TEMP/affected-targets.txt"
+            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
+            if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
+              printf '%s\n' '//packages/envoy:squawk_migrations' >> "$selected"
+              LC_ALL=C sort -u -o "$selected" "$selected"
+            fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
             exit 0
           fi
@@ -587,6 +594,7 @@ jobs:
     timeout-minutes: 100
     env:
       BAZEL_REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
+      LEGION_REPORT_SUFFIX: -${{ matrix.part }}
     steps:
       - name: Free disk space
         id: free-disk
@@ -595,6 +603,10 @@ jobs:
         run: |
           df -h /
           df -i / || true
+          if [[ $GITHUB_JOB == ci && ${LEGION_PACKAGE_TESTS:-} == required && -n ${LEGION_PACKAGE_PARTS:-} &&
+                ${LEGION_PLAN_RESULT:-} == success && ${LEGION_PART_RESULT:-} == success ]]; then
+            exit 0
+          fi
           # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
           # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
           sudo rm -rf -- \

@@ -33,10 +33,12 @@ import {
   newReviewer,
   oldImplementer,
   oldReviewer,
+  plannerSession,
   seedCollaboratorsFixture,
   setInterests,
   setListsState,
   setLiveSessions,
+  setSessionSendStatus,
 } from "./agents";
 import {
   answerAsk,
@@ -60,6 +62,7 @@ import {
   getIssueCoverage,
   getIssueEvents,
   getMyState,
+  listComments,
   patchIssue,
   putArchitectureSource,
   putIssueRoleHolders,
@@ -88,6 +91,7 @@ import {
   viewPlaces,
 } from "./frames";
 import { handTo as handCardTo, handOnPerson } from "./hand-on";
+import { holdRequests } from "./held-press";
 import {
   historyScrollRange,
   historyScrollTop,
@@ -207,7 +211,7 @@ import {
   type Response,
   test,
 } from "./test";
-import { expectNothingLater, watchLoad } from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -776,6 +780,102 @@ test("a mention that could not be delivered reads as not delivered in the focuse
     await alice.close();
   }
 });
+
+const suggestionReader = {
+  ...plannerSession,
+  capabilities: ["steer"],
+  session_id: "e2e-suggestion-reader",
+  title: "Suggestion reader",
+};
+
+async function drawFramesBeforeTimers(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const browserWindow: Window = window;
+    const schedule = browserWindow.setTimeout.bind(browserWindow);
+    const afterFrames = (frames: number, run: () => void): void => {
+      if (frames === 0) run();
+      else browserWindow.requestAnimationFrame(() => afterFrames(frames - 1, run));
+    };
+    browserWindow.setTimeout = (handler: TimerHandler, delay = 0, ...args: unknown[]) =>
+      typeof handler === "function" && delay === 0
+        ? schedule(() => afterFrames(3, () => handler(...args)))
+        : schedule(handler, delay, ...args);
+  });
+}
+
+for (const [name, write] of [
+  ["Accept", "accept"],
+  ["Reject", "reject"],
+  ["Retry", "deliveries"],
+] as const) {
+  test(`${name} pressed by keyboard in the focused row's facts leaves the focus in Details once the button is gone`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([suggestionReader]);
+    await setSessionSendStatus(suggestionReader.session_id, 404);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The quick brown fox",
+      title: "A suggestion its author decides",
+    });
+    const comment = await createComment(
+      issue.key,
+      {
+        anchor: { artifact: "spec", quote: "brown" },
+        body: "Suggested replacement.",
+        delivery: "steer",
+        mentions: [{ target: `session:${suggestionReader.session_id}` }],
+        suggestion: { replace_with: "red" },
+      },
+      { login: "alice" }
+    );
+    await expect
+      .poll(async () =>
+        (await listComments(issue.key)).flatMap((one) =>
+          (one.deliveries ?? []).map((sent) => sent.state)
+        )
+      )
+      .toEqual(["failed"]);
+    await setSessionSendStatus(suggestionReader.session_id, 200);
+
+    const alice = await reader(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const traffic = watchApiRequests(page);
+      const facts = await rowFacts(page, issue.key, comment.id);
+      const pressed = facts.getByRole("button", { exact: true, name });
+      await expectQueriesSettled(page, traffic, () => expect(pressed).toHaveCount(1));
+      const answer = await holdRequests(
+        page,
+        "POST",
+        new RegExp(`/api/v1/comments/${comment.id}/${write}$`, "u")
+      );
+      await drawFramesBeforeTimers(page);
+      try {
+        await pressed.focus();
+        await page.keyboard.press("Enter");
+        await expect.poll(answer.count, `${name} sent no write`).toBe(1);
+        await expect(pressed, `${name} does not wait for its answer`).toHaveAttribute(
+          "aria-busy",
+          "true"
+        );
+        await expect(pressed, `${name} lost the focus while it waits`).toBeFocused();
+      } finally {
+        await answer.release();
+      }
+      await expect(pressed, `${name} stayed once it had worked`).toHaveCount(0);
+      await expect
+        .poll(
+          () => marginShell(page).evaluate((details) => details.contains(document.activeElement)),
+          `${name} took the focus out of Details with it`
+        )
+        .toBe(true);
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 test("the history draws an agent's comment longer than one event whole, linked to its address", async ({
   browser,

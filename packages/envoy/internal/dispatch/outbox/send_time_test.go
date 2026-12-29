@@ -463,7 +463,7 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	if err := loadEventIntents(ctx, database.Pool, []int64{event.ID}, found); err != nil {
 		t.Fatalf("load the event's intents: %v", err)
 	}
-	due, err := New(rig.deps).loadDuePassIntents(ctx, false)
+	due, err := New(rig.deps).loadDuePassIntents(ctx, false, nil)
 	if err != nil {
 		t.Fatalf("load the pass's intents: %v", err)
 	}

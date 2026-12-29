@@ -739,7 +739,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › staleBlockMark": ["border-l=amber-700/amber-400"],
   "classes.ts › statusPill.bg": ["bg=slate-100/slate-800"],
   "classes.ts › statusPill.text": ["text=slate-800/slate-200"],
-  "classes.ts › successHoverText": ["hover:text=emerald-900/emerald-300"],
   "classes.ts › successQuoteAccentBorder": ["border=emerald-400/emerald-400"],
   "classes.ts › successText": ["text=emerald-700/emerald-400"],
   "classes.ts › suggestionAddedBg": ["bg=emerald-50/emerald-950"],

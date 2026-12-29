@@ -788,13 +788,17 @@ sh_test rule //pkg/new:moved
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        self.write('zeta/BUILD.bazel')
         self.base = self.commit()
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
         select, = [step for step in steps if step.get('name') == 'Select affected targets with bazel-diff']
         self.write('.github/scripts/ci-required.py', 'print("//:candidate")')
+        self.write('zeta/change')
         head = self.commit()
-        self.comparison('source file //:BUILD.bazel\nsh_test rule //:trusted\n')
-        self.results('source file //:BUILD.bazel\nsh_test rule //:trusted\n')
+        rows = ('source file //:BUILD.bazel\nsh_test rule //:trusted\n'
+                'source file //zeta:BUILD.bazel\nsh_test rule //zeta:trusted\n')
+        self.comparison(rows)
+        self.results(rows)
         runner = self.root / 'runner'
         runner.mkdir()
         for status, mode, plan, parts in [('7', 'required', 'success', 'skipped'),
@@ -816,6 +820,12 @@ sh_test rule //pkg/new:moved
             else:
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f'LEGION_SELECTION_COMPLETE={head}\n', environment.read_text())
-                self.assertEqual('//:trusted\n', (runner / 'affected-targets.txt').read_text())
+                labels = (runner / 'affected-targets.txt').read_text().splitlines()
+                self.assertIn('//:trusted', labels)
+                self.assertIn('//zeta:trusted', labels)
+                self.assertNotIn('//:candidate', labels)
+                self.assertEqual(sorted(set(labels)), labels)
+                if mode == 'larger':
+                    self.assertEqual(['//:trusted', '//zeta:trusted'], labels)
                 self.assertIn('^small$' if mode == 'required' else '^(medium|large|enormous)$',
                               (self.root / 'query').read_text())
