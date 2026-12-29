@@ -365,6 +365,21 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, readCheckPassedKey{}, &readChecked)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
+		if mounted.Method == http.MethodPost && mounted.Pattern == "/api/v2/issues/{key}/comments" {
+			tag, err := s.deps.Store.Pool.Exec(store.WithoutBeforeCommit(runs), `
+				insert into related_checks (project_key, source_kind, source_issue_key, actor_kind, actor_id, outcome, reason, total_ms)
+				select project_key, 'issue', key, 'user', $1::text, 'not_made', 'blank_text', 0
+				from issues where key = $2
+			`, login, r.PathValue("key"))
+			if err == nil && tag.RowsAffected() != 1 {
+				err = fmt.Errorf("the unrelated related-check event needs one existing issue, got %d rows", tag.RowsAffected())
+			}
+			if err != nil {
+				s.writeHandlerError(answer, r.WithContext(runs), fmt.Errorf("insert the unrelated related-check event: %w", err))
+				answer.deliver()
+				return
+			}
+		}
 		if prepared.inspectErr != nil {
 			s.writeHandlerError(answer, r.WithContext(runs), prepared.inspectErr)
 		} else {
