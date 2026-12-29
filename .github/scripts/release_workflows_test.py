@@ -2567,5 +2567,85 @@ esac
                 self.assertNotEqual(result.returncode, 0,
                                      f"bad decision {bad!r} accepted: {result.stdout}")
 
+
+class DispatchHostManifestTest(unittest.TestCase):
+    """The real release-dispatch-host-manifest.sh must stamp host descriptors."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run_script(self, pkg_dir, version):
+        return subprocess.run(
+            ["bash", str(SCRIPTS / "release-dispatch-host-manifest.sh")],
+            cwd=str(SCRIPTS.parent.parent),
+            capture_output=True, text=True,
+            env=dict(os.environ, PACKAGE=str(pkg_dir),
+                     VERSION=version,
+                     GITHUB_REPOSITORY="example/project"))
+
+    def test_stamps_claude_host_descriptor(self):
+        """The publisher stamps .claude-plugin/plugin.json with the release version."""
+        pkg = self.work / "packages" / "claude-code-dispatch"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({"name": "test", "version": "0.0.0"}))
+        host_dir = pkg / ".claude-plugin"
+        host_dir.mkdir()
+        (host_dir / "plugin.json").write_text(json.dumps({"name": "test", "version": "0.0.0"}))
+        result = self._run_script(pkg, "5.6.7")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        host = json.loads((host_dir / "plugin.json").read_text())
+        self.assertEqual(host["version"], "5.6.7")
+        main = json.loads((pkg / "package.json").read_text())
+        self.assertEqual(main["version"], "5.6.7")
+
+    def test_stamps_codex_host_descriptor(self):
+        """The publisher stamps .codex-plugin/plugin.json with the release version."""
+        pkg = self.work / "plugins" / "codex-dispatch"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({"name": "test", "version": "1.0.0"}))
+        host_dir = pkg / ".codex-plugin"
+        host_dir.mkdir()
+        (host_dir / "plugin.json").write_text(json.dumps({"name": "test", "version": "1.0.0"}))
+        result = self._run_script(pkg, "8.9.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        host = json.loads((host_dir / "plugin.json").read_text())
+        self.assertEqual(host["version"], "8.9.0")
+        main = json.loads((pkg / "package.json").read_text())
+        self.assertEqual(main["version"], "8.9.0")
+
+    def test_absent_host_descriptor_is_not_an_error(self):
+        """When no host descriptor exists the publisher succeeds on package.json alone."""
+        pkg = self.work / "packages" / "bare"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({"name": "test", "version": "0.0.0"}))
+        result = self._run_script(pkg, "1.2.3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        main = json.loads((pkg / "package.json").read_text())
+        self.assertEqual(main["version"], "1.2.3")
+
+    def test_missing_package_json_fails(self):
+        """The publisher fails when package.json is absent."""
+        pkg = self.work / "packages" / "empty"
+        pkg.mkdir(parents=True)
+        result = self._run_script(pkg, "1.0.0")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_stamps_omp_host_descriptor(self):
+        """The publisher stamps .omp-plugin/plugin.json with the release version."""
+        pkg = self.work / "packages" / "omp-test"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({"name": "test", "version": "0.0.0"}))
+        host_dir = pkg / ".omp-plugin"
+        host_dir.mkdir()
+        (host_dir / "plugin.json").write_text(json.dumps({"name": "test", "version": "0.0.0"}))
+        result = self._run_script(pkg, "3.4.5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        host = json.loads((host_dir / "plugin.json").read_text())
+        self.assertEqual(host["version"], "3.4.5")
+
 if __name__ == "__main__":
     unittest.main()

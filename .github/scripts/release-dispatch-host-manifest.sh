@@ -13,3 +13,11 @@ jq --arg v "$version" --arg u "$url" \
   '.version = $v | .repository.url = $u' \
   "$manifest" > tmp.json
 mv tmp.json "$manifest"
+
+for host in "$pkg_dir/.codex-plugin/plugin.json" \
+            "$pkg_dir/.claude-plugin/plugin.json" \
+            "$pkg_dir/.omp-plugin/plugin.json"; do
+  [ -f "$host" ] || continue
+  jq --arg v "$version" '.version = $v' "$host" > tmp.json
+  mv tmp.json "$host"
+done
