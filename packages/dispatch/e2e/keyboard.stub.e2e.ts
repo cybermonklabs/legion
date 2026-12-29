@@ -80,6 +80,24 @@ chordTest(
   }
 );
 
+chordTest(
+  "while the list of keys is open a screen reader reaches only it, and the page again once Escape closes it",
+  async ({ page, scene }) => {
+    await openAgents(page);
+    const settings = page.getByRole("link", { exact: true, name: "Settings" }).first();
+    await expect(settings).toHaveCount(1);
+
+    await page.keyboard.press("?");
+    const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await expect(dialog.getByRole("searchbox", { name: "Filter shortcuts" })).toBeFocused();
+    await expect(settings).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(settings).toHaveCount(1);
+    await expect(page).toHaveURL(new RegExp(`${scene.agents}$`));
+  }
+);
+
 inboxTest(
   "? lists the registry with unavailable rows greyed, filters live, and Escape returns to the row",
   async ({ page, scene }, testInfo) => {
