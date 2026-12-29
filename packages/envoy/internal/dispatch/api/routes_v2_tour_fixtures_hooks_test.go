@@ -46,6 +46,7 @@ type routeTour struct {
 	statements                  *statementCounter
 	compatibilityPremortem      *compatibilityPremortemFixture
 	keys                        atomic.Int32
+	routeRequests               *routeRequests
 }
 
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
@@ -100,6 +101,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
+	requests := newRouteRequests()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:                true,
 		envoyURL:                 listenerURL,
@@ -121,6 +123,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		tracer:                   statements,
 		ciStamps:                 stampedCIStamps{},
 		pushPublicKey:            pushTestPublicKey,
+		routeRequests:            requests,
 	})
 	principals.header = headerIdentity(database)
 	tour := &routeTour{
@@ -132,6 +135,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
 		statements:     statements,
+		routeRequests:  requests,
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", runLeft(t).Seconds()); err != nil {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
