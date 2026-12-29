@@ -346,6 +346,7 @@ func TestTheStartLineGivesEachValueAsOneShellWord(t *testing.T) {
 	at.Base = "release$channel"
 	command := startCommandOf(t, at)
 	sh := exec.CommandContext(testwait.Context(t), "sh", "-c", `
+which() { echo "$1"; }
 legion() {
     if [ "$2" = --help ]; then printf '  --from string\n'; else printf '%s\n' "$@"; fi
 }
