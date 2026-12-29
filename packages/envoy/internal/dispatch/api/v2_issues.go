@@ -1165,9 +1165,12 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
+func missingResultV2(id string) error {
+	return errorf(apicode.ResultNotFound, "no check result has the id %s", id)
+}
+
 func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "check result", `select exists (select 1 from check_results where id = $1)`,
-		errorf(apicode.ResultNotFound, "no check result has the id %s", id))
+	return s.requireReadV2(w, r, id, missingResultV2(id), projectPathResult)
 }
 
 func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {

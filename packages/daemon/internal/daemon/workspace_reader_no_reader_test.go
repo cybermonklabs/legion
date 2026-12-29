@@ -495,6 +495,14 @@ func TestKeptWorkComesBeforeAShimRefusal(t *testing.T) {
 				t.Errorf("the case of a read with ShimRefused %t over a decline that keeps %+v = %d, want %d",
 					noReader.ShimRefused, tc.kept, shows, tc.shows)
 			}
+			wantPriorHead := tc.shows == noReaderKeptWork
+			architect, controller := noReaderNotice(issue, store.PodReleaseLeftPodClose, noReader, tc.kept)
+			for recipient, notice := range map[string]string{"architect": architect, "controller": controller} {
+				hasPriorHead := strings.Contains(notice, idleRigUnpushed.Head)
+				if hasPriorHead != wantPriorHead {
+					t.Errorf("the %s's notice reads %q; want the earlier working-copy head only when it holds known work: %t", recipient, notice, wantPriorHead)
+				}
+			}
 		})
 	}
 }
