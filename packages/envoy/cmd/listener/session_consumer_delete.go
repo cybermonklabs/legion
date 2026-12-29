@@ -236,6 +236,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if m.beforeConsumerDelete != nil {
 			m.beforeConsumerDelete(sessionID)
 		}
+		m.keepSettledPosition(locked, sessionID)
 		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
 		if deleted.Deleted {
 			m.outcomes.expired(expirySessionGone, deleted.Owed)

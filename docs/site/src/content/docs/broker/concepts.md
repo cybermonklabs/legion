@@ -2426,6 +2426,62 @@ ended); a session revoking its own grant, and anyone but the operator revoking o
 nothing. To end every session's automatic access to a secret, change its tags
 ([revoke a session or a grant](/legion/broker/guides/revoke-a-session/#end-every-sessions-access-to-a-secret)).
 
+### Google session grants
+
+A `google-session` secret releases a JSON Web Token (JWT) for Google Workload Identity Federation.
+It uses agent tier and requires a `max-grant` of one hour or less.
+For a shared session secret, set `owner` to `shared` and list the registered VM and pod services in `requesters`.
+A VM service in that list admits every person signed in on that service's VMs.
+The `request.created` audit row and its grant-log line name that service as `google_session_service`, beside the person.
+A secret that a service owns is granted to that service alone, never to a person on its VM.
+The deployment enables signing for a stored secret with `BROKER_GOOGLE_SESSION_SECRETS`, a whitespace-separated list of `<SECRET>=<key version>` entries.
+The stored `kms_key_version` must match that binding exactly.
+Give the broker `roles/cloudkms.signer` on the dedicated key for this issuer.
+A missing or mismatched binding is refused as `class=binding` before a signature.
+The grant creation check validates the value and binding without signing.
+
+The value has this form.
+
+```json
+{
+  "kms_key_version": "projects/example/locations/global/keyRings/sessions/cryptoKeys/oidc/cryptoKeyVersions/1",
+  "issuer": "https://broker.example.com",
+  "audience": "https://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/sessions/providers/broker",
+  "kid": "sessions-1",
+  "accounts": {
+    "example-fleet": ["dev-box-example-dev", "dev-box-example-research"],
+    "example-worker": ["legion-example-worker"]
+  }
+}
+```
+
+The broker signs with Cloud Key Management Service using `RS256` and the configured `kid`.
+The JWT has claims `iss`, `aud`, `sub`, `iat`, `exp` and `account`.
+Set `issuer`, `audience` and `kid` to the values the Google provider expects.
+Each `accounts` entry lists the account slugs allowed for one verified service.
+The broker selects a single `account` from the verified runtime and checks that the service allows it.
+A VM can assert `dev-box-<project>` for the project in its verified Compute Engine identity.
+A Legion pod can assert the `legion-<project>-worker` name of its verified Kubernetes service account.
+A pod whose service account is named like a VM's account, `dev-box-…`, can assert nothing.
+An unlisted service or a different runtime's account is refused.
+
+The subject is `<owner>:<session>`.
+The owner is the lowercase local part of the enrolled person's canonical sign-in email within `BROKER_SIGNIN_DOMAIN`, or the verified service name for a session that acts for no person.
+Do not register a service under a person's local part: both would then be the same owner in a subject.
+The owner uses `[a-z0-9._-]`, the enrolled session name uses `[A-Za-z0-9-]`, and the whole subject is at most 127 bytes.
+An enrollment without a session name is refused.
+Attribution is to the enrolled session name.
+A holder of a launcher credential for the same person or Google account can enroll under that session name.
+For a service's pod, the broker verifies the pod's unique identifier and uses the session name its launcher supplied.
+A person's pod proves no service, so the broker signs nothing for it, even on a grant that its session got on a VM.
+If the secret's `requesters` lists only services, the pod's first use of that grant ends it.
+
+The assertion expires at the earlier of the grant's end and one hour after issuance.
+Google Security Token Service sets the federated token's expiry to the assertion's expiry.
+For service account impersonation, set `service_account_impersonation.token_lifetime_seconds` to `900` in the external account file so that client requests 15-minute access tokens.
+The broker cannot enforce the lifetime of an access token that another client requests from Google IAM Credentials with the federated token.
+A failed mint ends the call without a credential.
+
 ## The airlock
 
 A deployment can keep a secret's value from its sessions altogether. The broker reads a profiles
