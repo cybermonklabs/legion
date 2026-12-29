@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/undelivered_post.go b/packages/envoy/internal/dispatch/api/undelivered_post.go
+index 05f1b44fa19..0c675dd707e 100644
+--- a/packages/envoy/internal/dispatch/api/undelivered_post.go
++++ b/packages/envoy/internal/dispatch/api/undelivered_post.go
+@@ -82,7 +82,7 @@ func intentFailure(intent model.DeliveryIntent, outcome sendOutcome) string {
+ // record leaves a first try with no outcome, and that send may have arrived, unless the try had stored
+ // that it found nobody.
+ func earlierCause(intent model.DeliveryIntent) string {
+-	if intent.FirstTriedAt != nil && deref(intent.LastError) == "" && !intent.FoundNobody {
++	if intent.FirstTriedAt != nil && deref(intent.LastError) == "" {
+ 		return rolesend.UnconfirmedCause
+ 	}
+ 	return deref(intent.LastError)

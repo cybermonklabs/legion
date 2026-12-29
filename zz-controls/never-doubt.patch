@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/relay_intent.go b/packages/envoy/internal/dispatch/api/relay_intent.go
+index b1d93e83287..3f1c8d8326f 100644
+--- a/packages/envoy/internal/dispatch/api/relay_intent.go
++++ b/packages/envoy/internal/dispatch/api/relay_intent.go
+@@ -80,7 +80,7 @@ func (s *server) tryIntent(
+ 		return model.IntentOutcome{}, err
+ 	}
+ 	// The role service takes a send whoever holds the role, so there the stored failure says nothing.
+-	intent.FoundNobody = state.foundNobody && s.deps.RoleSender == nil
++	intent.FoundNobody = s.deps.RoleSender == nil
+ 	switch {
+ 	case state.heldByOther:
+ 		return s.deferHeldIntent(ctx, intent, state.heldUntil, fence)
