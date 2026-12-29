@@ -7,8 +7,8 @@
  	if s.SharedMachine && project.State != accesswire.Public {
  		return false
  	}
--	if s.Person != "" && !s.Colleague && project.State == accesswire.Public {
-+	if false && s.Person != "" && !s.Colleague && project.State == accesswire.Public {
+-	if s.limited() && project.State == accesswire.Public {
++	if false && s.limited() && project.State == accesswire.Public {
  		return slices.Contains(project.Named, fold.ASCII(identity))
  	}
  	return true

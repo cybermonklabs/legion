@@ -3,11 +3,12 @@
 # must fail: TestASessionWithANewLinkSignsInWithItsTokenUnderANewLabel
 --- a/packages/envoy/internal/cipher/natscallout/labels.go
 +++ b/packages/envoy/internal/cipher/natscallout/labels.go
-@@ -66,6 +66,6 @@
+@@ -77,7 +77,7 @@
  		record{"registration", answer.Records.Registration},
  		record{"binding", answer.Records.Binding},
  		record{holder, name},
 -		record{"path", link},
 +		record{"path", strings.Repeat("a", min(len(link), 1))},
+ 		record{"member", string(member)},
  	)
  }

@@ -1,0 +1,14 @@
+# nats-people-changed-list-is-not-judged: a retry offers lost authority under the changed list's hash.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAListThatChangedIsJudgedAgainInTheSameSignIn/the_right_is_lost
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -97,8 +97,5 @@
+ 
+ func withinContact(deps Deps, valid answerDeadline, state *people.State, asked, ends time.Time) (time.Time, error) {
+-	if err := valid.right.Check(state); err != nil {
+-		return time.Time{}, accessRefusal(valid.answer.Session, err)
+-	}
+ 	if state.Source.Rights.Dependent(valid.right.Subject) {
+ 		last := asked.Add(state.Left - contactMargin)
+ 		if !last.After(deps.now()) {

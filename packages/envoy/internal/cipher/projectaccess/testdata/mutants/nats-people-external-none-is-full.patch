@@ -1,0 +1,12 @@
+# nats-people-external-none-is-full: an external nonmember gains implicit public access.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/outside-none
+--- a/packages/envoy/internal/cipher/projectaccess/member.go
++++ b/packages/envoy/internal/cipher/projectaccess/member.go
+@@ -19,5 +19,5 @@
+ 			return rights.MemberFull, nil
+ 		}
+-		return rights.MemberLimited, nil
++		return rights.MemberFull, nil
+ 	default:
+ 		return rights.MemberUnknown, ErrUnknownMemberKind

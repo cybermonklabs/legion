@@ -3,9 +3,8 @@
 # must fail: TestEachReadStandsAtZeroForEachWayItCanEnd
 --- a/packages/envoy/internal/cipher/natscallout/metrics.go
 +++ b/packages/envoy/internal/cipher/natscallout/metrics.go
-@@ -76,11 +76,6 @@
- 				"time or answered with an error), no_row (the row that has to be there is missing) and bad_row (the row came, and it "+
- 				"does not read or does not pass its check). token stands in the broker's own database, the others in the login's."),
+@@ -83,10 +83,5 @@
+ 				"token stands in the broker's own database, the others in the login's."),
  	}
 -	for _, of := range readResults {
 -		for _, result := range of.results {

@@ -25,6 +25,7 @@ var (
 	ErrOldRequest = errors.New("people: the answer is to a question from too long ago")
 	// ErrContact refuses authority that ends with the contact to Dispatch.
 	ErrContact = errors.New("people: Dispatch has not confirmed its access list for ten minutes")
+	ErrMember  = errors.New("people: the person's member kind is unknown")
 )
 
 // The kinds of the rows that a change of Dispatch's list, or the loss of it, writes. None is the kind of a

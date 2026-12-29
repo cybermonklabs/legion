@@ -108,12 +108,14 @@ type TokenRequest struct {
 
 // Login is one sign-in of a session at the hub, by what its token says. Refused is one that the hub turns
 // away before it asks for the path, so that a listener's word stores no first path for it (Store.Serves).
+// Judge checks the applied list before the store writes the path.
 type Login struct {
 	Session, Holder string
 	Told            Told
 	Programs        []Path
 	Actor           bool
 	Refused         bool
+	Judge           func(*people.State) error
 }
 
 // LoginOf is the login by a token that is introspected as answer.
@@ -192,8 +194,7 @@ func (r Rules) standing(l Login, stored Path, place *int64) Standing {
 
 // Admission is an admitted login's stored path and the id of that path, 64 lower-case hex
 // characters. TwoSubscribes is a program that cannot run the session's path: it gets no mail. Access is
-// Dispatch's access list as the statement that read the path found it, nil without a Dispatch. Admit does
-// not judge the login by it.
+// Dispatch's access list as the statement that read the path found it, nil without a Dispatch.
 type Admission struct {
 	Path          Path
 	Link          string
@@ -201,14 +202,18 @@ type Admission struct {
 	Access        *people.State
 }
 
-// Refused is a login that the stored path refuses.
-type Refused struct{ Code string }
+// Refused is a login that the stored path or applied access list refuses.
+type Refused struct {
+	Code  string
+	Cause error
+}
 
 // The codes of Refused.
 const (
-	RefusedGetNewToken = "get_new_token"
-	RefusedNotMoved    = "not_moved"
-	RefusedTryAgain    = "try_again"
+	RefusedGetNewToken  = "get_new_token"
+	RefusedNotMoved     = "not_moved"
+	RefusedTryAgain     = "try_again"
+	RefusedByAccessList = "access_list"
 )
 
 // The words of a ChangeRequest's From that name no path: no stored path, and any, which is for the time
