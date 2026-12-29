@@ -622,7 +622,7 @@ type deadlineObserver struct {
 	calls, live int
 }
 
-func (o *deadlineObserver) Observe(ctx context.Context, _ string, _ map[string]any) error {
+func (o *deadlineObserver) Observe(ctx context.Context, _, _ string, _ map[string]any) error {
 	o.calls++
 	if deadline, ok := ctx.Deadline(); ok && o.hold > 0 {
 		select {

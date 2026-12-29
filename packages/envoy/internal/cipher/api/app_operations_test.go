@@ -619,7 +619,7 @@ func TestAppOperationsWriteTheRefusalOfAnAnswerTheyCannotCarry(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = io.WriteString(w, `{"message":"You have exceeded`)
 	})
-	rig.github.answerOnce("GET /app/hook/deliveries/9", func(w http.ResponseWriter, _ *http.Request) {
+	rig.github.answerOnce("GET /repos/acme/widgets/installation", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-Ratelimit-Resource", "core")
 		w.Header().Set("X-Ratelimit-Remaining", "0")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -628,7 +628,7 @@ func TestAppOperationsWriteTheRefusalOfAnAnswerTheyCannotCarry(t *testing.T) {
 	client := rig.client(t, dispatchAccount)
 	_, err := client.GetInstallation(testContext(), 7)
 	refusedAs(t, "a 429 GitHub cut off", err, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE")
-	_, err = client.GetHookDelivery(testContext(), 9)
+	_, err = client.GetRepositoryInstallation(testContext(), "acme", "widgets")
 	refusedAs(t, "a 429 past the limit", err, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE")
 	if sent := rig.github.requests(); len(sent) != 2 {
 		t.Fatalf("GitHub was sent %v, want the two operations once each", sent)
