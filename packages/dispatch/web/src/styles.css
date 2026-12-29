@@ -509,6 +509,7 @@ a {
   --app-surface-hover: var(--color-surface-hover);
   --app-border: var(--color-border);
   --app-border-strong: var(--color-border-strong);
+  --app-border-choice: var(--color-border-choice);
   --app-text: var(--color-text);
   --app-text-muted: var(--color-text-muted);
   --app-text-disabled: var(--color-text-disabled);
@@ -525,6 +526,7 @@ a {
   --color-surface-hover: var(--color-page-mark);
   --color-border: var(--color-page-line);
   --color-border-strong: var(--color-page-hair);
+  --color-border-choice: var(--color-page-quiet);
   --color-text: var(--color-page-ink);
   --color-text-muted: var(--color-page-muted);
   --color-text-disabled: var(--color-page-quiet);
@@ -541,6 +543,7 @@ a {
   --color-surface-hover: var(--app-surface-hover);
   --color-border: var(--app-border);
   --color-border-strong: var(--app-border-strong);
+  --color-border-choice: var(--app-border-choice);
   --color-text: var(--app-text);
   --color-text-muted: var(--app-text-muted);
   --color-text-disabled: var(--app-text-disabled);
