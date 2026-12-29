@@ -102,8 +102,10 @@ function takeChanged(
 }
 
 export function wholeList(state: Follows, words: readonly TopicChange[] | "not-known"): Follows {
-  if (state.whole !== "wanted")
-    return words === "not-known" ? state : { ...state, changes: withWhole(state, words) };
+  if (state.whole !== "wanted") {
+    const next = words === "not-known" ? state : { ...state, changes: withWhole(state, words) };
+    return state.listWasAsked ? next : queueNews(next, { listAskIsOver: true });
+  }
   const { firstPageHadGap, recovery, ...rest } = state;
   const isKnown = words !== "not-known";
   const next: Follows = {
@@ -195,10 +197,11 @@ function settle(
   }
   if (!isRestore(call)) return { changes, answered, made };
   for (const topic of later.topics) {
-    if (changes.has(topic)) continue;
+    const open = changes.get(topic);
+    if (open !== undefined && !isAnswerBeingSaved(state, open.id)) continue;
     const word: TopicChange = { id: `${list.list_id}/${topic}`, topic, kind: "follow" };
     made.push(word);
-    changes.set(topic, { ...word, until, before: [] });
+    changes.set(topic, { ...word, until, before: open === undefined ? [] : chain(open) });
   }
   return { changes, answered, made };
 }
@@ -257,12 +260,17 @@ function differences(
         )
       : []
   );
+  const isAdding = (topic: string): boolean => {
+    const word = state.changes.get(topic);
+    return word?.kind === "follow" && !isAnswerBeingSaved(state, word.id);
+  };
   const gone = [...before].filter(
     (topic) =>
       !now.has(topic) &&
       !explained.has(topic) &&
       !again.has(topic) &&
-      !asksTo("unfollow", state.changes.get(topic))
+      !asksTo("unfollow", state.changes.get(topic)) &&
+      !isAdding(topic)
   );
   const moved = new Set(stored?.answer.added);
   const toldMoves = state.news.flatMap(({ news }) =>
