@@ -426,6 +426,18 @@ async function startParent(
           discovery.close();
           link.close();
         },
+        end: (how: "parked" | "finished") => {
+          const roster = testAgentRoster();
+          const status = how === "parked" ? "parked" : "aborted";
+          roster.splice(roster.indexOf(scout), 1, { ...scout, session: null, status });
+          discovery.postMessage({
+            kind: "direct-close",
+            linkID,
+            childID: "ses_child",
+            sessionFile: files.child,
+            requestID: 3,
+          });
+        },
       };
     },
     startChild: async (options: { readonly write?: () => Promise<void> } = {}) => {
@@ -1225,6 +1237,56 @@ describe("mail for a task subagent that has ended", () => {
       })
     );
   }
+
+  for (const how of ["parked", "finished"] as const) {
+    test(
+      `a message that a subagent on a worker thread wrote after 24 s is not told to the parent when the subagent has ${how} before the next try`,
+      row(async (clock, files) => {
+        const listener = mailListener(LISTENER_WINDOW);
+        const parent = await startParent(clock, listener, files);
+        const worker = await parent.startWorker(24_000);
+        try {
+          listener.send("ses_peer", "are you there?");
+          await clock.steps(28_000, 500);
+          expect(worker.written()).toBe(true);
+          expect(settledSeqs(listener)).toEqual([]);
+          worker.end(how);
+          await clock.steps(180_000, 500);
+          expect(parent.cards).toEqual([]);
+          expect(parent.wakes).toEqual([]);
+          expect(settledSeqs(listener)).toEqual([1]);
+          expect(listener.registered()).toBe(how === "parked");
+        } finally {
+          worker.close();
+        }
+      })
+    );
+  }
+
+  test(
+    "a message that a subagent on a worker thread wrote after 24 s, during a session switch, is not told to the parent later",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const worker = await parent.startWorker(24_000);
+      try {
+        listener.send("ses_peer", "are you there?");
+        await clock.steps(10_000, 500);
+        await parent.switchTo(otherSession(files), "new");
+        await clock.steps(20_000, 500);
+        expect(worker.written()).toBe(true);
+        worker.end("finished");
+        await clock.steps(1_000, 500);
+
+        await parent.switchTo(parent.context, "resume");
+        await clock.steps(180_000, 500);
+        expect(parent.cards).toEqual([]);
+        expect(settledSeqs(listener)).toEqual([1]);
+      } finally {
+        worker.close();
+      }
+    })
+  );
 
   test(
     "mail for a worker that ended without a word is told to the parent after a session switch and back",

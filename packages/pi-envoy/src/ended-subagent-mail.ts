@@ -124,7 +124,7 @@ interface SubagentDelivery {
     | {
         readonly wake: () => Promise<void>;
         readonly attached: () => boolean;
-        readonly write: () => Promise<void>;
+        readonly write: (writtenLate: () => void) => Promise<void>;
       }
     | undefined;
   readonly sessionOpen: () => boolean;
@@ -273,12 +273,17 @@ export class EndedSubagentMail {
     return true;
   }
 
-  async #write(delivery: SubagentDelivery, write: () => Promise<void>): Promise<void> {
+  async #write(
+    delivery: SubagentDelivery,
+    write: (writtenLate: () => void) => Promise<void>
+  ): Promise<void> {
     const { topic, message } = delivery;
     const mail = this.#record(delivery);
     mail.writing += 1;
     try {
-      await write();
+      await write(() => {
+        if (!delivery.sessionOpen()) this.#writtenAfterClose.add(message.key);
+      });
     } finally {
       mail.writing -= 1;
     }
