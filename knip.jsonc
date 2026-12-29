@@ -14,7 +14,9 @@
         "packages/envoy/scripts/approve/scan.ts",
         "packages/envoy/scripts/approve/session.ts",
         "packages/envoy/scripts/count-filters/run.ts",
-        "packages/envoy/scripts/count-filters/count-filters.ts"
+        "packages/envoy/scripts/count-filters/count-filters.ts",
+        // packages/envoy/scripts/e2e-merge-state.sh runs it.
+        "packages/envoy/scripts/e2e-merge-state.ts"
       ]
     },
     "scripts": {
@@ -134,6 +136,10 @@
         "test/session-pod-process.ts",
         "test/stopping-session.ts"
       ]
+    },
+    "plugins/pi-dispatch": {
+      "entry": ["src/extension.ts", "src/**/*.test.ts", "test/**/*.test.ts"],
+      "ignoreDependencies": ["@legion/envoy-client"]
     },
     "packages/pi-legion": {
       "entry": [

@@ -207,8 +207,39 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
-	_, err = seed(ctx, database, s, out)
-	return err
+	return withBlockHistory(ctx, database, func() error {
+		_, err := seed(ctx, database, s, out)
+		return err
+	})
+}
+
+// withBlockHistory runs fill on a database that holds document_block_history, which the block index
+// reads and a schema from before 20261228084004 has not. It makes the view from that migration's
+// own file and drops it after fill, whatever fill answers: the migration would refuse a database
+// that holds it already.
+func withBlockHistory(ctx context.Context, database *store.Store, fill func() error) (err error) {
+	held, err := schemaCarriesTable(ctx, database, "public.document_block_history")
+	if err != nil {
+		return err
+	}
+	if held {
+		return fill()
+	}
+	view, err := store.MigrationText(20261228084004)
+	if err != nil {
+		return err
+	}
+	if _, err := database.Pool.Exec(ctx, view); err != nil {
+		return fmt.Errorf("make the view document_block_history for the seed: %w", err)
+	}
+	defer func() {
+		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if _, dropErr := database.Pool.Exec(dropping, `drop view public.document_block_history`); dropErr != nil {
+			err = errors.Join(err, fmt.Errorf("drop the seed's view document_block_history: %w", dropErr))
+		}
+	}()
+	return fill()
 }
 
 func seedSizes(profile string, scale float64) sizes {
