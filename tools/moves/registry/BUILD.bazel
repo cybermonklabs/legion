@@ -33,10 +33,10 @@ registry_test_files_test(
 
 genquery(
     name = "inputs_loads",
-    expression = 'filter("legion_workspace_packages//|//tools/moves/registry:inputs.bzl$", loadfiles(//tools/moves/internal/registryloads) except loadfiles(//tools/moves/internal/sealedbazel:all_files))',
+    expression = 'filter("legion_workspace_packages//|//tools/moves/registry:inputs.bzl$", loadfiles(//tools/moves/internal/registryloads) except loadfiles(//tools/moves/internal/refuse:all_files))',
     scope = [
+        "//tools/moves/internal/refuse:all_files",
         "//tools/moves/internal/registryloads",
-        "//tools/moves/internal/sealedbazel:all_files",
     ],
 )
 
