@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import traceback
 import unittest
@@ -83,14 +84,15 @@ class TestTargetSharedCache(unittest.TestCase):
         executable.chmod(0o755)
         return str(tools) + os.pathsep + os.environ["PATH"]
 
-    def prepare(self, tested_sha=None, succeeds=True, evidence=None):
+    def prepare(self, tested_sha=None, succeeds=True, evidence=None, base_sha=None):
         evidence_args = [] if evidence is None else [f"--evidence={evidence}"]
+        base_args = [] if base_sha is None else [f"--base-sha={base_sha}"]
         self.command(
             "prepare", "--workflow-checkout", self.workflow,
             "--workflow-sha", self.workflow_sha,
             f"--tested-sha={tested_sha or self.tested_sha}",
             f"--labels={LABEL}", "--request-id=fixture-request",
-            *evidence_args,
+            *evidence_args, *base_args,
             "--output", self.output, succeeds=succeeds,
         )
 
@@ -167,6 +169,68 @@ class TestTargetSharedCache(unittest.TestCase):
         self.prepare()
         (self.tested / "input").write_text("modified source")
         self.command("check", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+
+    def test_exact_migration_label_reads_the_requested_ancestor_snapshot(self):
+        self.tested = self.root / "tested"
+        shutil.copytree(self.seeds / "tested", self.tested)
+        base = self.tested_sha
+        (self.tested / "MODULE.bazel").write_text(
+            'change_base(name = "dispatch_migrations_base", paths = ["input"])\n'
+        )
+        (self.tested / "input").write_text("changed source")
+        self.git(self.tested, "add", "MODULE.bazel", "input")
+        self.git(self.tested, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--quiet", "-m", "migration change")
+        head = self.git(self.tested, "rev-parse", "HEAD").strip()
+        label = "//packages/envoy:edited_migrations"
+        self.command(
+            "prepare", "--workflow-checkout", self.workflow, "--workflow-sha", self.workflow_sha,
+            f"--tested-sha={head}", f"--base-sha={base}", f"--labels={label}", "--output", self.output,
+        )
+        self.assertEqual(json.loads((self.output / "request.json").read_text())["base_sha"], base)
+        checkout_args = ["--tested-checkout", self.tested, "--output", self.output]
+        snapshots = self.output.with_name("test-target-change-base")
+        path = self.fake_tool("bazel", """
+base=
+snapshots=
+for option do
+  case "$option" in
+    "--repo_env=LEGION_BASE_SHA=$BASE") base=1 ;;
+    "--repo_env=LEGION_BASE_SNAPSHOTS=$SNAPSHOTS") snapshots=1 ;;
+  esac
+done
+[ "$base:$snapshots" = 1:1 ] && [ -f "$SNAPSHOTS/dispatch_migrations_base.tar" ] || exit 2
+case "$1" in
+  query) printf 'sh_test rule //packages/envoy:edited_migrations\\n' ;;
+  info) printf '%s/testlogs\\n' "$PWD" ;;
+  test) : ;;
+  *) exit 2 ;;
+esac
+""")
+        with patch.dict(os.environ, PATH=path, BASE=base, SNAPSHOTS=str(snapshots)):
+            self.command_line("run", *checkout_args, succeeds=False)
+            self.command_line("stage-base", *checkout_args)
+            with tarfile.open(snapshots / "dispatch_migrations_base.tar") as snapshot:
+                self.assertEqual(json.load(snapshot.extractfile("snapshot.json"))["commit"], base)
+                self.assertEqual(snapshot.extractfile("files/input").read(), b"source")
+            self.command_line("run", *checkout_args)
+        command = json.loads((self.output / "command.json").read_text())
+        self.assertEqual(command[-1], label)
+        self.assertIn(f"--repo_env=LEGION_BASE_SHA={base}", command)
+
+    def test_moving_or_self_comparison_base_is_refused(self):
+        outcome = self.command(
+            "prepare", "--workflow-checkout", self.workflow, "--workflow-sha", self.workflow_sha,
+            f"--tested-sha={self.tested_sha}", "--base-sha=main", f"--labels={LABEL}",
+            "--output", self.output, succeeds=False,
+        )
+        self.assertIn("base_sha must be a full 40-character lowercase commit SHA", outcome.stderr)
+        self.prepare(base_sha=self.tested_sha)
+        outcome = self.command_line(
+            "stage-base", "--tested-checkout", self.tested, "--output", self.output, succeeds=False,
+        )
+        self.assertIn("strict ancestor", outcome.stderr)
+        self.assertFalse(self.output.with_name("test-target-change-base").exists())
 
     def write_test_result(self, *, xml, exit_code=0, cached=False, include_result=True):
         logs = self.root / "testlogs"
