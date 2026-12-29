@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -117,10 +119,10 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 			"the answer event %d records is no longer the answer of ask %s: a mark endorses the answer the ask holds now", eventID, askID)
 	}
 	result := answerAgreement{AskID: askID, AnswerEventID: eventID, Agreed: agreed}
-	tokenID, session := agreementMaker(act)
+	tokenID, tokenName, session := agreementMaker(act)
 	if agreed {
 		var agreedAt time.Time
-		var storedToken, storedSession, tokenName *string
+		var storedToken, storedSession *string
 		if err := tx.QueryRow(ctx, `
 			with marked as (
 				insert into answer_agreements as g (login, ask_id, answer_event_id, answer_at, token_id, session)
@@ -139,10 +141,8 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 				select agreed_at, token_id, session from answer_agreements where login = $1 and answer_event_id = $3
 				limit 1
 			)
-			select m.agreed_at, m.token_id, m.session, t.name
-			from mark m
-			left join agent_tokens t on t.id::text = m.token_id
-		`, login, askID, eventID, *markedAt, tokenID, session).Scan(&agreedAt, &storedToken, &storedSession, &tokenName); err != nil {
+			select agreed_at, token_id, session from mark
+		`, login, askID, eventID, *markedAt, tokenID, session).Scan(&agreedAt, &storedToken, &storedSession); err != nil {
 			return answerAgreement{}, fmt.Errorf("mark the answer event %d records: %w", eventID, err)
 		}
 		result.AgreedAt = new(timestampValue(agreedAt))
@@ -173,17 +173,17 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 	return result, nil
 }
 
-func agreementMaker(act *model.ActorAct) (tokenID, session *string) {
+func agreementMaker(act *model.ActorAct) (tokenID, tokenName, session *string) {
 	if act == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if act.TokenID != "" {
-		tokenID = &act.TokenID
+		tokenID, tokenName = &act.TokenID, &act.TokenName
 	}
 	if act.Session != "" {
 		session = &act.Session
 	}
-	return tokenID, session
+	return tokenID, tokenName, session
 }
 
 func agreementToken(tokenID, session, tokenName *string) *model.MyAgreementToken {
@@ -263,11 +263,10 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 		)
 		select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
 		       a.state, a.answer, `+asks.NodeAnswerColumn("a")+`,
-		       change.event_id, change.at, change.actor, g.token_id, g.session, token.name, g.total
+		       change.event_id, change.at, change.actor, g.token_id, g.session, g.total
 		from page g
 		join asks a on a.id = g.ask_id
 		left join events marked on marked.id = g.answer_event_id
-		left join agent_tokens token on token.id::text = g.token_id
 		left join lateral (
 			select x.event_id, x.at, x.actor
 			from (
@@ -285,19 +284,23 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 	}
 	defer rows.Close()
 	response := model.MyAgreementsResponse{Rows: []model.MyAgreementRow{}, Limit: limit, Offset: offset}
+	made := map[int]string{}
 	for rows.Next() {
 		var row model.MyAgreementRow
 		var markedAnswer, askAnswer, nodeAnswer, changedBy []byte
 		var askState string
 		var changeID *int64
 		var changeAt *time.Time
-		var tokenID, session, tokenName *string
+		var tokenID, session *string
 		var total int64
 		if err := rows.Scan(&row.AskID, &row.AnswerEventID, &row.AnswerAt, &row.AgreedAt, &markedAnswer,
-			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &tokenID, &session, &tokenName, &total); err != nil {
+			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &tokenID, &session, &total); err != nil {
 			return model.MyAgreementsResponse{}, fmt.Errorf("scan my agreement: %w", err)
 		}
-		row.ThroughToken = agreementToken(tokenID, session, tokenName)
+		row.ThroughToken = agreementToken(tokenID, session, nil)
+		if tokenID != nil {
+			made[len(response.Rows)] = *tokenID
+		}
 		markedAt := row.AnswerAt
 		if markedAnswer != nil {
 			var marked model.AskAnswer
@@ -324,5 +327,36 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 	if err := rows.Err(); err != nil {
 		return model.MyAgreementsResponse{}, fmt.Errorf("list my agreements: %w", err)
 	}
+	if err := s.nameAgreementTokens(ctx, login, response.Rows, made); err != nil {
+		return model.MyAgreementsResponse{}, err
+	}
 	return response, nil
+}
+
+func (s *server) nameAgreementTokens(ctx context.Context, login string, rows []model.MyAgreementRow, made map[int]string) error {
+	if len(made) == 0 {
+		return nil
+	}
+	names := map[string]string{}
+	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerReadsOwnAgreementTokenNames, func(q store.Queryer) error {
+		tokens, err := q.Query(ctx, `
+			select id::text, name from agent_tokens
+			where id::text = any($1::text[]) and user_threads_login(owner) = $2
+		`, slices.Collect(maps.Values(made)), login)
+		if err != nil {
+			return err
+		}
+		var id, name string
+		_, err = pgx.ForEachRow(tokens, []any{&id, &name}, func() error {
+			names[id] = name
+			return nil
+		})
+		return err
+	}); err != nil {
+		return fmt.Errorf("read the names of the tokens my agreements were made through: %w", err)
+	}
+	for index, id := range made {
+		rows[index].ThroughToken.TokenName = names[id]
+	}
+	return nil
 }
