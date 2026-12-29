@@ -930,16 +930,6 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	WriteJSON(w, status, response)
 }
 
-func deliveryReplyRefusal(actor model.Actor, attempt int, body, failure bool) error {
-	if actor.Kind != "session" || body == failure {
-		return errorf(apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
-	}
-	if attempt < 1 {
-		return inputErrorf("attempt", apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
-	}
-	return nil
-}
-
 func replyInputRefusal(input messageReplyInput, body bool) error {
 	if input.InReplyToBlock != nil && !body {
 		return errorf(apicode.InvalidMessage, "in_reply_to_block names the block a reply's body answers; an error report has none")
@@ -949,6 +939,16 @@ func replyInputRefusal(input messageReplyInput, body bool) error {
 	}
 	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
 		return errorf(apicode.InvalidMessage, "command_outcome must be one of ran, refused, not_sent")
+	}
+	return nil
+}
+
+func deliveryReplyRefusal(actor model.Actor, attempt int, body, failure bool) error {
+	if actor.Kind != "session" || body == failure {
+		return errorf(apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
+	}
+	if attempt < 1 {
+		return inputErrorf("attempt", apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
 	}
 	return nil
 }

@@ -186,21 +186,6 @@ func validateCommentMentions(input commentInput, body []text.Located) (string, c
 	return delivery, parties, nil
 }
 
-func commentBodyRefusal(input commentInput) error {
-	if input.Suggestion == nil && strings.TrimSpace(input.Body) == "" {
-		return errorf(apicode.InvalidComment, "comment body is required")
-	}
-	return nil
-}
-
-func commentClosedWrite(input commentInput) closedWrite {
-	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
-	if input.Suggestion != nil {
-		return refusedWhenClosed
-	}
-	return takenWhenClosed
-}
-
 func commentTurnRefusal(input commentInput, askThread bool) error {
 	if input.Turn == nil {
 		return nil
@@ -216,6 +201,21 @@ func commentTurnRefusal(input commentInput, askThread bool) error {
 		return errorf(apicode.InvalidComment, "turn must be human or agent")
 	}
 	return nil
+}
+
+func commentBodyRefusal(input commentInput) error {
+	if input.Suggestion == nil && strings.TrimSpace(input.Body) == "" {
+		return errorf(apicode.InvalidComment, "comment body is required")
+	}
+	return nil
+}
+
+func commentClosedWrite(input commentInput) closedWrite {
+	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
+	if input.Suggestion != nil {
+		return refusedWhenClosed
+	}
+	return takenWhenClosed
 }
 
 type commentThreadTarget struct {

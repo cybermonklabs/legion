@@ -575,15 +575,6 @@ func messageEvent(message model.Message, eventType string, actor model.Actor, pa
 	return model.Event{Type: eventType, Actor: actor, Payload: payload}
 }
 
-func validateCreateMessage(input *createMessageInput) (string, error) {
-	body, err := messageBody(input.Body, apicode.InvalidMessage)
-	if err != nil {
-		return "", err
-	}
-	input.Body = body
-	return validateMessageRouting(input)
-}
-
 func messageBody(body string, blank apicode.Code) (string, error) {
 	body = pmdoc.LineFeeds(body)
 	if strings.TrimSpace(body) == "" {
@@ -593,6 +584,15 @@ func messageBody(body string, blank apicode.Code) (string, error) {
 		return "", err
 	}
 	return body, nil
+}
+
+func validateCreateMessage(input *createMessageInput) (string, error) {
+	body, err := messageBody(input.Body, apicode.InvalidMessage)
+	if err != nil {
+		return "", err
+	}
+	input.Body = body
+	return validateMessageRouting(input)
 }
 
 func validateMessageRouting(input *createMessageInput) (string, error) {

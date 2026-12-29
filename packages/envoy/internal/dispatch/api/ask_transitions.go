@@ -426,7 +426,7 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 func resolutionInputRefusal(kind, reason string) error {
 	if kind != "retracted" && kind != "resolved" {
 		return errorf(apicode.InvalidResolution,
-			"%s", `resolution kind must be "retracted" or "resolved", not `+strconv.Quote(kind))
+			`resolution kind must be "retracted" or "resolved", not %s`, strconv.Quote(kind))
 	}
 	if reason == "" {
 		return errorf(apicode.InvalidResolution, "resolution requires a kind and reason")
@@ -436,7 +436,7 @@ func resolutionInputRefusal(kind, reason string) error {
 	}
 	if strings.HasPrefix(reason, docs.SettlementRetractionReason) {
 		return errorf(apicode.InvalidResolution,
-			"%s", "reason may not begin with "+strconv.Quote(docs.SettlementRetractionReason)+", which marks a retraction the document's settlement wrote")
+			"reason may not begin with %s, which marks a retraction the document's settlement wrote", strconv.Quote(docs.SettlementRetractionReason))
 	}
 	return nil
 }
