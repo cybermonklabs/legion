@@ -71,8 +71,7 @@ func (e *RestoreRefusedError) Error() string {
 	for index, process := range e.Processes {
 		named[index] = fmt.Sprintf("%s (%s, started %s)", process.ID, process.Build(), process.StartedAt.UTC().Format(time.RFC3339))
 	}
-	return "these live server processes narrow the keyword table's issue versions, and no process of a build that reads " +
-		"no narrowed version is in the fleet to hold their pass: " + strings.Join(named, "; ")
+	return "these live server processes run a build that can narrow the keyword table's issue versions again: " + strings.Join(named, "; ")
 }
 
 type SpecVectorRestore struct {

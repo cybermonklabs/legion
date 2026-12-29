@@ -1337,7 +1337,8 @@ in that package. By default, a `proxy-*.patch` must fail each of those tests in 
 proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-only one: a named
 test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
 names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
-or the test binary itself, with its exit status. A `requests-*.patch` needs the Postgres
+or the test binary itself, with its exit status. A `requests-*.patch` and a
+`nats-session-path-*.patch` need the Postgres
 `BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
 names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
 caught one.
@@ -1370,9 +1371,9 @@ run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first na
 
 A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
 script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
-`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/bus`, `infra/core`,
-`infra/gcp` and `infra/barrierread`. Its header names each package whose tests
-must fail, each followed by its tests:
+`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/cipher/sessionpath`,
+`internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`, `natscred`, `internal/bus`,
+`infra/core`, `infra/gcp` and `infra/barrierread`. Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
 # nats-<defect>: what the patch breaks, and why each named test sees it.
@@ -2371,7 +2372,7 @@ Bare reservation tags therefore never become comparison builds.
 `--commit` reads no release.
 `--commit HEAD` builds the current branch the same way.
 Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
-A full build also refuses a commit older than the release `legion-envoy-v51.5.9`, the oldest build either test can run as the earlier side: an earlier release reads tables that this tree's migrations drop, so it does not start on the database the two share.
+A full build also refuses a commit older than the release `legion-envoy-v56.2.3`, the rollback floor and so the oldest build that either test takes as the earlier side; a release before `legion-envoy-v51.5.9` also reads tables that this tree's migrations drop, so it does not start on the database the two share.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
 A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from

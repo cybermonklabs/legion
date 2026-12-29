@@ -1,0 +1,14 @@
+# nats-login-end-cut-to-a-second: what is left of a login is cut to a whole second as the hub's time is, so each login ends a second before its token.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/a_part_of_a_second_counts_as_a_whole_one
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -492,7 +492,7 @@
+ 	if issued.IsZero() {
+ 		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+ 	}
+-	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
++	return issued.Add(left.Truncate(time.Second)), left > 0
+ }
+ 
+ func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
