@@ -60,9 +60,21 @@ _INBOX_SEND_TESTS = [
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
+# What //scripts:check_biome_design reads of this package. Its wrapper hashes every file under
+# packages/dispatch/web/src and packages/proof-editor/src (scripts/check-biome-design.sh:53-70),
+# lists the paths whose bytes differ from the change base's copy, and passes that list to Biome;
+# nothing else is derived from the inventory. biome.design.jsonc:7-12 leaves out
+# `**/*.{test,spec,e2e}.{ts,tsx,js,jsx,mjs,cjs}` and `**/{__tests__,__fixtures__,fixtures,tests}/**`,
+# so a file the exclusions below drop can carry no finding: Biome reports none for it, and the
+# wrapper's own line filter never sees it. A change to a web unit test no longer selects the check.
 filegroup(
     name = "design_lint_sources",
-    srcs = glob(["web/src/**"]),
+    srcs = glob(
+        ["web/src/**"],
+        exclude = [
+            "web/src/**/__tests__/**",
+        ] + _WEB_TEST_PATTERNS,
+    ),
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -441,10 +453,16 @@ _ROUTE_BUDGET_DATA = [
     "web/scripts/today-chunks.ts",
 ]
 
-_LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + glob([
-    "web/**/*.test.ts",
-    "web/**/*.test.tsx",
-]) + [
+# What the web build reads: what every target of the package reads, less e2e/ and the route-budget
+# scripts, plus e2e/tsconfig.json, which the package tsconfig.json references. Tailwind scans the
+# build's root for the classes and the `--color-*` tokens it writes, so a web source no JavaScript
+# import reaches is here. The web unit tests are not: with them, an edit of one rebuilt :web_dist
+# and so selected 348 tests of this package, about 340 of them browser rows (INFRA-9347). The
+# built sheet keeps all 265 `--color-*` roles, six of them through the `@source inline` line of
+# web/src/styles.css; it falls from 237,759 to 226,143 bytes, and what goes is what only a unit
+# test's class or colour fixture asked for: utility rules no other file of the build names,
+# `--container-4xl`, and the nine `@property --tw-gradient-*` registrations with their fallbacks.
+_LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + [
     "e2e/tsconfig.json",
 ]
 
@@ -632,11 +650,16 @@ tool_harness_test(
     ],
 )
 
+# What the browser tests read of this package (:e2e_harness_data): everything but their own specs,
+# the built output, the report directories and what _E2E_UNREAD names. The web unit tests are out
+# too: Playwright loads only e2e/**/*.e2e.ts (e2e/playwright.config.ts, testDir "." and testMatch
+# /\.e2e\.ts$/) and no harness or stub server opens one, and with them in, an edit of one unit
+# test selected every browser test (INFRA-9347).
 filegroup(
     name = "e2e_shared_inputs",
     srcs = glob(
         ["**"],
-        exclude = _E2E_UNREAD + [
+        exclude = _E2E_UNREAD + _WEB_TEST_PATTERNS + [
             ".tsbuild/**",
             "blob-report/**",
             "e2e/**/*.e2e.ts",

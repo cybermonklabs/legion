@@ -2,6 +2,15 @@
 @import "@legion/design/theme.css";
 @plugin "@tailwindcss/typography";
 
+/* The browser row e2e/page-palette.stub.e2e.ts reads every `--color-*` role the built sheet
+   declares. These six reached the sheet only because a web unit test named a utility of each
+   (`text-black` and `ring-black`, `text-red-700`, `bg-mauve-500`, `text-mist-700`,
+   `ring-olive-300`, `fill-taupe-900`), and the unit tests are no longer among the build's files
+   (INFRA-9347), so the sheet names them here. The row reads each role through the variable, not
+   through the utility that brought it, so it covers the same 265 roles; it still discovers the
+   set from the sheet, and this line is what keeps these six in it. */
+@source inline("text-{black,red-700,mauve-500,mist-700,olive-300,taupe-900}");
+
 @custom-variant narrow-or-short {
   @media (max-width: 767px), (max-height: 500px) {
     @slot;
