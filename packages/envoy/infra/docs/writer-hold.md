@@ -25,8 +25,8 @@ component holds the listener's `machineId` to that name within NATS's 255 bytes:
 up to 223 bytes rather than 246, and the listener's start refuses the same id, naming the mode.
 
 `replaceUnderHold`, `false` by default, is the update rule of each creator's Deployment for that
-replacement. Under the hold a new pod cannot connect to NATS, so it does not become ready: the hub
-listener's startup probe passes only once its `/v1` serves, and a rolling update keeps the old pod
+replacement. Under the hold a new pod cannot connect to NATS, so it does not become ready:
+a rolling update keeps the old pod
 beside a new pod that never becomes ready. With `true`:
 
 - each creator's Deployment uses `strategy: {type: Recreate}`, with no `rollingUpdate` block, at

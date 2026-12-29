@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-    A listener keeps its delivery lease through a loss of its link of up to 2 s. Its first 12 waits
-    between two redials are at most 500 ms, where they grew to 2 s, and its lease tries a failed
-    renewal again after 100 ms, where it waited a second. Before, the lease could end during such a
-    loss, and a message whose acknowledgement was still under way came to its session twice.
-time: 2026-12-29T04:50:00.000000000Z
-custom:
-    Issue: pr2404
