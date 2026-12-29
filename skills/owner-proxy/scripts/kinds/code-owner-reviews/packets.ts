@@ -73,15 +73,15 @@ export async function prepareReviewPackets(
   let unavailable = "the full pull request diff";
   try {
     const fullDiff = await readFullDiff(read, config, target, pull);
+    facts.fullDiff = fullDiff;
+    evidence.push({ link: diffLink, text: `Complete diff from ${base} to ${head}` });
     unavailable = "CODEOWNERS at the pull request base";
     const owners = await readCodeowners(read, config, target.repository, base);
-    facts.fullDiff = fullDiff;
     facts.ownerDiff = fullDiff.filter(
       ({ filename, previousFilename }) =>
         owners.owns(filename) || (previousFilename !== undefined && owners.owns(previousFilename))
     );
     facts.codeownersLink = owners.link;
-    evidence.push({ link: diffLink, text: `Complete diff from ${base} to ${head}` });
     unavailable = "the repository principles at the pull request base";
     facts.architecture = await readGitHubArchitecture(
       read,

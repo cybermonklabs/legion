@@ -340,13 +340,15 @@ test("the read cap reports an unreadable queue when more scoped search requests 
   expect(calls).toHaveLength(200);
 });
 
-async function makePackets(files: unknown[], detail = pull) {
+async function makePackets(
+  files: unknown[],
+  detail = pull,
+  codeowners = new Response("* @example/storage\n/infra/ @elsewhere/storage\n")
+) {
   const { read } = github({
     [path]: detail,
     [`${path}/files?per_page=100`]: files,
-    [`/repos/${repository}/contents/.github/CODEOWNERS?ref=${base}`]: new Response(
-      "* @example/storage\n/infra/ @elsewhere/storage\n"
-    ),
+    [`/repos/${repository}/contents/.github/CODEOWNERS?ref=${base}`]: codeowners,
     [`/repos/${repository}/contents/ARCHITECTURE.md?ref=${base}`]: new Response(
       "## Design principles\n- Record changes with an audit trail.\n"
     ),
@@ -420,6 +422,19 @@ test("facts preserve the complete hold diff and limit merits to base CODEOWNERS"
   expect(packet.argument).toContain("Hidden title recommendation");
   expect(packet.argument).toContain("Hidden body recommendation");
   expect(packet.argument).toContain("Hidden author follow-up");
+});
+
+test("an unreadable CODEOWNERS file still exposes the complete diff for mandatory holds", async () => {
+  const packet = await makePackets([owned, outside], pull, new Response(null, { status: 500 }));
+  const { facts } = JSON.parse(packet.facts);
+  expect(facts.cannotRead).toMatch(/CODEOWNERS/);
+  expect(facts.fullDiff).toContainEqual(
+    expect.objectContaining({
+      filename: "infra/credentials.ts",
+      patch: expect.stringContaining("+revokeCredential()"),
+    })
+  );
+  expect(facts.ownerDiff).toBeUndefined();
 });
 
 test("a missing non-owner file makes the mandatory-hold diff unreadable", async () => {

@@ -21,6 +21,10 @@ export function verdictFor(
   raw: unknown,
   alwaysAsk: readonly string[]
 ): JudgeVerdict {
+  const github = kind === "deployments" || kind === "code_owner_reviews";
+  if (facts.cannotRead && (!github || field(raw, "verdict") !== "hold")) {
+    return { verdict: "cannot_judge", cannot_judge_reason: facts.cannotRead, evidence: [] };
+  }
   const verdict = parseVerdict(raw, alwaysAsk);
   if (kind === "deployments") {
     const deploymentFacts = field(facts, "deploymentFacts") as DeploymentFacts | undefined;

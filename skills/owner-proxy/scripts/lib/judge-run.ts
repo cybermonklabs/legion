@@ -102,8 +102,6 @@ async function runJudge(job: JudgeJob) {
           : 0;
         const output = await activeModel.prompt(prompt);
         initialReads = await readInitialJudgeReads(logPath, previous);
-        if (facts.cannotRead)
-          return { verdict: "cannot_judge", cannot_judge_reason: facts.cannotRead, evidence: [] };
         return verdictFor(work.kind, facts, output, config.always_ask);
       },
       initialReads: () => initialReads,
