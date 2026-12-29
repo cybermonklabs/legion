@@ -99,13 +99,14 @@ func copySourceCounts(rec *copyRecord, side func(copyKindCount) int64, openCheck
 
 // copyDataEnd is when the source's rows end, the time the copy moves to its own start: a dump's
 // snapshot, and just past its newest event for a restored seed, whose manifest gives the window its
-// rows were made from and not the time they carry.
+// rows were made from and not the time they carry. The copy's own servers write events once its build
+// has started, and those are none of the source's.
 func copyDataEnd(ctx context.Context, pool *store.Pool, src copySource) (time.Time, error) {
 	if src.SeedManifest == "" {
 		return src.SnapshotTime, nil
 	}
 	var newest *time.Time
-	if err := pool.QueryRow(ctx, `select max(created_at) from events`).Scan(&newest); err != nil {
+	if err := pool.QueryRow(ctx, `select max(created_at) from events where created_at < $1`, src.BuildStartedAt).Scan(&newest); err != nil {
 		return time.Time{}, fmt.Errorf("read the seed's newest event: %w", err)
 	}
 	if newest == nil {

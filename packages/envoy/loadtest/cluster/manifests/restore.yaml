@@ -14,7 +14,8 @@
 # --seed-manifest): its loadgen restore waits for the seed's parts, which the issue pod's carrier
 # (cluster.sh seed-carry) copies into /work/seed, and joins them in /work, which cluster.sh sizes
 # for the parts and their joined dump, as it sizes the pod's storage beside it.
-# A Job of one pod (backoffLimit 0, restartPolicy Never) that sleeps until its deadline; cluster.sh
+# A Job of one pod (backoffLimit 0, restartPolicy Never) that sleeps until its deadline and is
+# replaced where its node evicts it; cluster.sh
 # deletes it once its work ends, and down deletes it by the run label. cluster.sh fills every
 # placeholder from validated values.
 apiVersion: batch/v1
@@ -28,6 +29,12 @@ metadata:
     dispatch-loadtest/role: restore
 spec:
   backoffLimit: 0
+  # A node that starts can evict the pod for one of its own; another pod then takes the work.
+  podFailurePolicy:
+    rules:
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
   activeDeadlineSeconds: __RESTORE_DEADLINE__
   template:
     metadata:

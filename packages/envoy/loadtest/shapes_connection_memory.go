@@ -6,6 +6,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -21,13 +22,26 @@ type shapeConnectionMemory struct {
 
 func readShapeConnectionMemory(dir string) *shapeConnectionMemory {
 	f, found, err := readWrittenFile[connectionMemory](filepath.Join(dir, connectionMemoryFile), "a connection-memory output")
+	m := &shapeConnectionMemory{connectionMemory: f}
 	switch {
 	case err != nil:
-		return &shapeConnectionMemory{Unread: err.Error()}
+		m = &shapeConnectionMemory{Unread: err.Error()}
 	case !found:
-		return nil
+		m.Unread = "the run holds no " + connectionMemoryFile
 	}
-	return &shapeConnectionMemory{connectionMemory: f}
+	if m.HugePages != nil {
+		return m
+	}
+	states, _, err := readStepFile[connectionMemoryStates](filepath.Join(dir, connectionMemoryStatesFile), "states", "the states of the sessions' memory", true)
+	switch {
+	case err != nil:
+		m.HugePages = &hugePages{Error: err.Error()}
+	case states.HugePages == nil:
+		m.HugePages = &hugePages{Error: "the run recorded none"}
+	default:
+		m.HugePages = states.HugePages
+	}
+	return m
 }
 
 type namedShapeRun struct {
@@ -83,31 +97,38 @@ func writeShapeConnectionMemory(b *strings.Builder, sum shapesSummary) {
 	}
 	b.WriteString("\n## Memory of Dispatch's database sessions at the end of each measured hour\n\n" +
 		"What the instance's memory in use fell by once Dispatch's servers had stopped, over their sessions as the hour ended, and the operating system's file cache at the hour's last sample. " +
+		"Huge pages is the instance's huge_pages_status: without them the page tables of each session are part of what one session takes. " +
 		"The last figure sets what the split below gives for the run's own sessions over the drop it measured. It changes no verdict.\n\n" +
-		"| Shape | Run | Sessions | By pool | MiB for one | File cache, GiB (share) | The split gives, of the drop, MiB | Why |\n| --- | --- | ---: | --- | ---: | ---: | --- | --- |\n")
+		"| Shape | Run | Sessions | By pool | MiB for one | Huge pages | File cache, GiB (share) | The split gives, of the drop, MiB | Why |\n| --- | --- | ---: | --- | ---: | --- | ---: | --- | --- |\n")
 	runs := sum.everyRun()
 	for _, r := range runs {
 		m := r.run.ConnectionMemory
-		switch {
-		case m == nil || m.Unread == "" && m.Hour == nil:
-			continue
-		case m.Unread != "":
-			fmt.Fprintf(b, "| %s | %s | - | - | - | - | - | %s |\n", r.name, r.run.Dir, m.Unread)
+		if m == nil {
 			continue
 		}
-		h := m.Hour
-		var pools []string
-		for _, pool := range slices.Sorted(maps.Keys(h.Pools)) {
-			pools = append(pools, fmt.Sprintf("%s %d", pool, h.Pools[pool]))
+		sessions, pools, each, cache, check, why := "-", "-", "-", "-", "-", []string{m.Unread}
+		switch h := m.Hour; {
+		case h != nil:
+			var byPool []string
+			for _, pool := range slices.Sorted(maps.Keys(h.Pools)) {
+				byPool = append(byPool, fmt.Sprintf("%s %d", pool, h.Pools[pool]))
+			}
+			sessions, pools, each = strconv.Itoa(h.Sessions), strings.Join(byPool, ", "), number(h.MiB)
+			if c := h.FileCache; c != nil {
+				cache = fmt.Sprintf("%.1f (%.2f)", c.GiB, c.Share)
+			}
+			if m.SplitOfDrop != nil {
+				check = fmt.Sprintf("%.0f of %.0f (%.2f)", *m.SplitGivesMiB, *h.DropMiB, *m.SplitOfDrop)
+			}
+			why = append(why, h.Why, h.FileCacheWhy)
+		case m.Unread == "":
+			why = append(why, "the run holds no count of its sessions")
 		}
-		cache, check := "-", "-"
-		if c := h.FileCache; c != nil {
-			cache = fmt.Sprintf("%.1f (%.2f)", c.GiB, c.Share)
+		status := cmp.Or(m.HugePages.Status, "-")
+		if m.HugePages.Status == "" {
+			why = append(why, "huge_pages_status unread: "+m.HugePages.Error)
 		}
-		if m.SplitOfDrop != nil {
-			check = fmt.Sprintf("%.0f of %.0f (%.2f)", *m.SplitGivesMiB, *h.DropMiB, *m.SplitOfDrop)
-		}
-		fmt.Fprintf(b, "| %s | %s | %d | %s | %s | %s | %s | %s |\n", r.name, r.run.Dir, h.Sessions, strings.Join(pools, ", "), number(h.MiB), cache, check, whys(h.Why, h.FileCacheWhy))
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", r.name, r.run.Dir, sessions, pools, each, status, cache, check, whys(why...))
 	}
 	b.WriteString("\n### A session of the shared pool and one of the others\n\n" +
 		"From the run with --connection-memory-split, which ended the shared pool's sessions in a step of its own. Fresh shared sessions hide some of that drop, so the figure for one is a little low: at most takes each fresh one for a session of the others. " +

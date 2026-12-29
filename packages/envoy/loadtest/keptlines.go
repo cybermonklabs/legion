@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,16 +19,17 @@ import (
 )
 
 const (
-	keptLinesFile      = "kept-lines.json"
-	keptLinesGzFile    = "kept-lines.jsonl.gz"
-	keptPeriodsFile    = "kept-periods.json"
-	keptPlannedStop    = "planned_stop"
-	keptPlannedRestart = "planned_restart"
-	keptPlannedKill    = "planned_kill"
-	keptSwapPeriod     = "swap_index"
-	swapLogPrefix      = "swap-"
-	keptEdgeSlack      = 2 * time.Minute
-	keywordTookMessage = "dispatch: the keyword index took a write"
+	keptLinesFile       = "kept-lines.json"
+	keptLinesGzFile     = "kept-lines.jsonl.gz"
+	keptPeriodsFile     = "kept-periods.json"
+	keptPlannedStop     = "planned_stop"
+	keptPlannedRestart  = "planned_restart"
+	keptPlannedKill     = "planned_kill"
+	keptSwapPeriod      = "swap_index"
+	swapLogPrefix       = "swap-"
+	keptEdgeSlack       = 2 * time.Minute
+	keywordTookMessage  = "dispatch: the keyword index took a write"
+	requestsLeftMessage = "loadtest: request lines left out"
 )
 
 type keptRule struct {
@@ -192,6 +194,15 @@ func (l *keptLog) scan(periods []keptPeriod, keep func(period int, at time.Time,
 			continue
 		}
 		at = at.UTC()
+		requests := 0
+		switch fields["msg"] {
+		case accesslog.Message:
+			requests = 1
+		case requestsLeftMessage:
+			if requests, err = strconv.Atoi(fields["count"]); err != nil {
+				continue
+			}
+		}
 		if l.lines == 0 {
 			l.first = at
 		}
@@ -199,8 +210,8 @@ func (l *keptLog) scan(periods []keptPeriod, keep func(period int, at time.Time,
 			if l.lines > 0 {
 				u.between(l.last, at)
 			}
-			if fields["msg"] == accesslog.Message && !at.Before(u.from) && !at.After(u.to) {
-				u.requests++
+			if !at.Before(u.from) && !at.After(u.to) {
+				u.requests += requests
 			}
 		}
 		l.last = at
@@ -415,7 +426,8 @@ its time.
 kept-lines.json fields: periods (name, from, to); file; lines, bytes (the lines uncompressed) and
 compressed_bytes (the file's); by_message; by_period, the lines kept in each period; pods, each period's
 coverage by each pod (period, pod, log, first_line, last_line, request_lines (its "dispatch: request" lines in
-the period), longest_silence (with gap_after_s: from, to and s; a pod with no request line, as a worker, is
+the period, with those that cluster.sh left out of an index swap's log, by the count in each of its
+"`+requestsLeftMessage+`" lines), longest_silence (with gap_after_s: from, to and s; a pod with no request line, as a worker, is
 only silent), covers, gaps, each from, to and why: a start after the period's start or the pod's by more than
 `+keptEdgeSlack.String()+`, an end before the period's or the pod's planned kill by more, a silence past
 gap_after_s between a serving pod's lines, a container's restart, or, of a period with gap_after_s in which no

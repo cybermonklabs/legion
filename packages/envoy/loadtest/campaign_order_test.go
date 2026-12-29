@@ -77,6 +77,25 @@ func TestCampaignRunsTheFirstShapeAloneUntilItsWord(t *testing.T) {
 	}
 }
 
+func TestCampaignRunsAFirstPairUntilItsWord(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	made := func(j *campaignJob) bool { return j.State != jobQueued }
+	err := tc.run(append(slices.Clone(tc.start), "-first-alone", "prod-32,large-48")...)
+	var exit exitStatusError
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "-first-passed") {
+		t.Fatalf("the campaign ended with %v, want a wait for -first-passed; it printed:\n%s", err, &tc.out)
+	}
+	runs := testShapeJobs(tc, made)
+	slices.Sort(runs)
+	if !slices.Equal(runs, []string{"large-48/first", "prod-32/first"}) {
+		t.Errorf("before the word the campaign made %v, want the first runs of the pair alone", runs)
+	}
+	if err := newTestCampaign(t, nil).run(append(slices.Clone(tc.start), "-first-alone", "prod-32,no-shape")...); err == nil || !strings.Contains(err.Error(), "no-shape") {
+		t.Errorf("a pair with an unknown shape ended with %v, want its refusal by name", err)
+	}
+}
+
 // A dry run judges a run as soon as its mark is fetched.
 func TestCampaignJudgesARunOnceItsJudgesInputIsFetched(t *testing.T) {
 	t.Parallel()

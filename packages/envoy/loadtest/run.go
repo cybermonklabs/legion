@@ -588,10 +588,10 @@ Other environment:
 		if ms, err = newMixSetup(o, mixPools{}); err != nil {
 			return err
 		}
-		if ms.sessions < 1 {
-			return fmt.Errorf("-mix %s at -mix-hour %s times -session-multiple %g registers no live session", o.mixPath, o.hour, o.sessions)
+		if ms.registered < 1 {
+			return fmt.Errorf("-mix %s at -mix-hour %s times -session-multiple %g and -registered-session-multiple %g registers no live session", o.mixPath, o.hour, o.sessions, o.registered)
 		}
-		*sessions, *live = ms.sessions, ms.liveSockets
+		*sessions, *live = ms.registered, ms.liveSockets
 	case replay:
 		o, err := rf.options(*rngSeed)
 		if err != nil {
