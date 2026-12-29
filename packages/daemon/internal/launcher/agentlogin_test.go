@@ -498,7 +498,7 @@ func shimLoginBytes(t *testing.T, binary string) map[string][]byte {
 		_, _ = shim.Run(ctx, shim.Config{
 			Network: "unix", Address: socket, BootToken: "boot",
 			Argv: []string{"/bin/sh", "-c", "exec sleep 120"},
-			Env: []string{"PATH=" + filepath.Dir(binary), "AGENT_SECRETS_KEY_DIR=" + keyDir,
+			Env: []string{"PATH=" + filepath.Dir(binary) + ":/usr/bin:/bin", "AGENT_SECRETS_KEY_DIR=" + keyDir,
 				"AGENT_SECRETS_URL=http://broker.test", "LOGIN_TEST_RENEW_EXIT=76"},
 			AgentSecrets: &shim.AgentSecrets{KeyDir: keyDir, TokenFile: tokenFile, Binary: binary},
 		})
