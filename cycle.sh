@@ -50,6 +50,7 @@ ready() { local mt mb was ph; git fetch -q --no-tags $URL refs/heads/main && mt=
   ph=$(cat $L/probe/*.go | sha256sum | cut -c1-12); was=$(cat $S/base 2>/dev/null); if [ "$was" != "$B $ph" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo "$B $ph" > $S/base || return 1; fi; migrate base || return 1
   [ "$(cat $S/tree-rank 2>/dev/null)" = "$H $B $ph" ] || { tree rank $H && echo "$H $B $ph" > $S/tree-rank || return 1; }; migrate rank || return 1
   if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B $ph" ] || { tree par $P && echo "$P $B $ph" > $S/tree-par || P=; }; fi; [ -z "$P" ] || migrate par || P=
+  q z_kept_$N -F $'\t' -c 'select name, setting, coalesce(unit, chr(32)) from pg_settings' > $O/settings-here.tsv; python3 $L/settings.py $L/production-settings.tsv $O/settings-here.tsv
   q z_kept_$N -c "select 'NAMED SETTINGS $N: ' || string_agg(name || '=' || setting, ' ' order by name) from pg_settings where source <> 'default' or name like '%parallel%' or name in ('max_worker_processes', 'work_mem', 'effective_cache_size', 'jit', 'effective_io_concurrency')" | cut -c1-1800
   q z_kept_$N -c "select 'NAMED DATABASE $N: ' || (select count(*) from public.events) || ' events, ' || (select count(*) from public.embeddings) || ' windows, ' || pg_size_pretty(pg_database_size(current_database())) || ', PostgreSQL ' || current_setting('server_version') || ', shared_buffers ' || current_setting('shared_buffers') || ', random_page_cost ' || current_setting('random_page_cost') || ', workers per gather ' || current_setting('max_parallel_workers_per_gather')"; }
 tally() { local name=$1; serve rank rank 18203 Z_REPLAY=$2 || return 1; python3 $L/replay.py count $2 $O/$name.jsonl rank=18203 > $O/$name.txt 2>&1; local c=$?; down; grep -av '^COUNT' $O/$name.txt | say "$name"; [ $c = 0 ] || [ $c = 3 ] || return 1; return $c; }
@@ -69,15 +70,16 @@ do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [ $F != 0 ]
     grep -a '^COUNT\|^MISS' $O/$T-tally.txt | say "$T load"; emit $O/planted-$N-f$F.json; fi
   tally $T-count $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; grep -a '^MISS' $O/$T-count.txt | say "$T last"; [ $c = 0 ] && echo "NAMED LOAD $T: every row holds its load" || echo "NAMED LOAD $T: rows miss their load"
   python3 -c "import json,sys; json.dump([{k: v for k, v in r.items() if k != 'vector'} for r in json.load(open(sys.argv[1]))], open(sys.argv[2], 'w'))" $RP $O/$T-rows.json; emit $O/$T-rows.json $O/$T-count.jsonl; }
-watch() { exec psql "$(dsn)" -XAtq > $1 2>&1 <<< "select extract(epoch from clock_timestamp()), count(*) filter (where backend_type = 'client backend' and state = 'active' and pid <> pg_backend_pid()), count(*) filter (where backend_type = 'parallel worker'), count(*) filter (where wait_event_type is not null and state = 'active' and pid <> pg_backend_pid()) from pg_stat_activity \\watch 0.5"; }
+CPU="null, null, null"; q z_kept_$N -c "select pg_read_file('/sys/fs/cgroup/cpu.stat')" > $O/cpu-stat.txt 2>&1 && grep -q '^usage_usec' $O/cpu-stat.txt && CPU="substring(s from 'usage_usec ([0-9]+)'), substring(s from 'nr_throttled ([0-9]+)'), substring(s from 'throttled_usec ([0-9]+)')"
+watch() { local from=; [ "$CPU" = "null, null, null" ] || from=", pg_read_file('/sys/fs/cgroup/cpu.stat') s"; exec psql "$(dsn)" -XAtq > $1 2>&1 <<< "select extract(epoch from clock_timestamp()), count(*) filter (where backend_type = 'client backend' and state = 'active' and pid <> pg_backend_pid()), count(*) filter (where backend_type = 'parallel worker'), count(*) filter (where wait_event_type is not null and state = 'active' and pid <> pg_backend_pid()), $CPU from pg_stat_activity$from group by ${from:+s,} () \\watch 0.5"; }
 lane() { local k=$1 name=$2 turns=$3 w; shift 3; watch $O/$name-activity.tsv & w=$!; TOGETHER=$k TURNS=$turns again $name time $RP $O/$name.jsonl "$@"; kill $w; wait $w 2>/dev/null; emit $O/$name.jsonl
-  awk -F'|' -v n=$name 'NF==4 {a+=$2; p+=$3; if($2>ma) ma=$2; if($3>mp) mp=$3; if($3>=8) f++; t++} END {printf "NAMED %s ACTIVITY %d looks, statements at work: mean %.1f, most %d; parallel workers: mean %.1f, most %d, all 8 in use in %.0f%%\n", n, t, a/t, ma, p/t, mp, 100*f/t}' $O/$name-activity.tsv; }
+  python3 $L/activity.py $name $O/$name-activity.tsv; emit $O/$name-activity.tsv; }
 judge() { local side=$1 name=$2; shift 2; python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl "$side" "$@" 2>&1 | grep -v '^SHORT' | say "$name verdict"; return ${PIPESTATUS[0]}; }
 twice() { local side=$1 port=$2; shift 2; serve $side $side $port $R "$@" || return 1; [ ! -e $L/TWO ] || serve $side-2 $side $((port + 10)) $R "$@"; }
 ports() { [ -e $L/TWO ] && echo "$1+$(($1 + 10))" || echo $1; }
 decided() { local side=$1 port=$2 name=$3; shift 3; twice $side $port "$@" || return 1; lane 8 $name-at8 3 $side=$(ports $port); if ! judge $side $name-at8 8:$O/$name-at8.jsonl; then
     grep -q 'FAIL.*\(p95\|p99\|failed\|degraded\)' <(python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl $side 8:$O/$name-at8.jsonl) && { lane 5 $name-at5 3 $side=$(ports $port); judge $side $name-at5 8:$O/$name-at8.jsonl 5:$O/$name-at5.jsonl; }; fi; down; true; }
-plans() { local d f; for d in $O/explain-*; do f=$O/plans-${d##*/explain-}.tar; [ -d $d ] && [ ! -e $f ] && [ -n "$(ls $d)" ] && tar cf $f -C $d . && emit $f; done; for f in $O/*-records.tsv; do [ -s $f ] && [ ! -e $f.sent ] && emit $f && touch $f.sent; done; true; }
+plans() { local d f; for d in $O/explain-*; do f=$O/plans-${d##*/explain-}.tar; [ -d $d ] && [ ! -e $f ] && [ -n "$(ls $d)" ] && tar cf $f -C $d . && emit $f; done; for f in $O/*-records.tsv $O/*-steps.jsonl; do [ -s $f ] && [ ! -e $f.sent ] && emit $f && touch $f.sent; done; true; }
 do_eight() { { [ -z "$P" ] || decided par 18202 $T-par; } && decided rank 18203 $T; }
 do_one() { local two=; [ -z "$P" ] || { two=par=$(ports 18202); twice par 18202 || return 1; }; mkdir -p $O/explain-$T; twice base 18201 && twice rank 18203 || return 1
   FEWER=main:1 EXPLAIN=$O/explain-$T BLOCKS=1 lane 1 $T-at1 ${PASSES:-3} main=$(ports 18201) $two rank=$(ports 18203); down
@@ -93,10 +95,13 @@ do_matrix() { local p=$(tip $SMALL) c=$H t; [ ${#p} != 40 ] || { git fetch -q --
 do_lanes() { local k; twice $CAND $CPORT || return 1; for k in 2 4; do lane $k $T-$CAND-at$k ${PASSES:-3} $CAND=$(ports $CPORT); done; down; }
 do_slow() { decided $CAND $CPORT $T-$CAND-slow Z_SLOW_MEANING=1000; }
 do_eval() { :; }
+do_five() { decide5 $CAND $CPORT $T-$CAND; }
+decide5() { twice $1 $2 || return 1; lane 5 $3-at5 3 $1=$(ports $2); judge $1 $3-at5 5:$O/$3-at5.jsonl; q z_kept_$N -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $O/$T-five-records.tsv; down; true; }
 do_hand() { plans
+  tr '\\n' ' ' < $O/cpu-stat.txt | cut -c1-300 | sed 's/^/NAMED CPU COUNTER: /'; echo
   q z_kept_$N -F ' ' -c "select 'NAMED COMPARED $N', kind, model, count(*), count(distinct project_key), min(embedded_at), max(embedded_at) from public.embeddings where kind in ('ask_part', 'issue', 'message_block') and embedding is not null and embedded_at <= clock_timestamp() group by 2, 3 order by 2" -c "select 'NAMED KEYWORD TEXTS $N', kind, count(*) from public.search_text_versions group by 2 order by 2"
-  echo "NAMED HANDED $T: $(cd $O && ls plans-*.tar *-records.tsv 2>/dev/null | xargs sha256sum | awk '{print $2"="$1}' | paste -sd' ')"; }  # prints what a round left on the disk and changes nothing
+  echo "NAMED HANDED $T: $(cd $O && ls plans-*.tar *-records.tsv *-steps.jsonl 2>/dev/null | xargs sha256sum | awk '{print $2"="$1}' | paste -sd' ')"; }  # prints what a round left on the disk and changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 CAND=rank; CPORT=18203; [ -z "$P" ] || { CAND=par; CPORT=18202; }  # the candidate is the parallel form while its branch stands apart
-for s in load eight one same matrix lanes slow hand; do stage $s; done
+for s in load five eight one same matrix lanes slow hand; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0
