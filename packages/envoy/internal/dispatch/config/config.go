@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 )
@@ -252,7 +251,7 @@ type dispatchSection struct {
 	Enabled   member[bool]
 	ServerURL member[string]
 	Token     member[string]
-	Unknown   []string
+	Unknown   nameSet
 }
 
 type envoySection struct {
@@ -263,7 +262,7 @@ type envoySection struct {
 	NatsSeed member[string]
 	NatsAuth member[string]
 	Inbound  member[string]
-	Unknown  []string
+	Unknown  nameSet
 }
 
 type member[T any] struct {
@@ -372,7 +371,7 @@ func readDispatch(dec *jsontext.Decoder) (section dispatchSection, err error) {
 		case "token":
 			section.Token, err = decodeValue(dec, `"`, readString)
 		default:
-			section.Unknown = addName(section.Unknown, name)
+			section.Unknown.add(name)
 			err = dec.SkipValue()
 		}
 		return err
@@ -398,7 +397,7 @@ func readEnvoy(dec *jsontext.Decoder) (section envoySection, err error) {
 		case "inbound":
 			section.Inbound, err = decodeValue(dec, `"`, readString)
 		default:
-			section.Unknown = addName(section.Unknown, name)
+			section.Unknown.add(name)
 			err = dec.SkipValue()
 		}
 		return err
@@ -453,11 +452,20 @@ func readBool(dec *jsontext.Decoder) (bool, error) {
 	return token.Bool(), nil
 }
 
-func addName(names []string, name string) []string {
-	if slices.Contains(names, name) {
-		return names
+type nameSet struct {
+	inOrder []string
+	seen    map[string]bool
+}
+
+func (s *nameSet) add(name string) {
+	if s.seen[name] {
+		return
 	}
-	return append(names, name)
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	s.seen[name] = true
+	s.inOrder = append(s.inOrder, name)
 }
 
 func jsonError(data []byte, err error) string {
@@ -547,7 +555,7 @@ func validateDispatch(m member[dispatchSection]) (*DispatchConfig, []string) {
 		return nil, []string{"dispatch: Expected object"}
 	}
 	section := m.Value
-	issues := unrecognized("dispatch", section.Unknown)
+	issues := unrecognized("dispatch", section.Unknown.inOrder)
 	issues = append(issues, mistyped("dispatch.enabled", "boolean", section.Enabled)...)
 	serverURL, urlIssues := validateURL("dispatch.serverUrl", section.ServerURL)
 	issues = append(issues, urlIssues...)
@@ -560,7 +568,7 @@ func validateEnvoy(m member[envoySection]) (EnvoySection, []string) {
 		return EnvoySection{}, []string{"envoy: Expected object"}
 	}
 	section := m.Value
-	issues := unrecognized("envoy", section.Unknown)
+	issues := unrecognized("envoy", section.Unknown.inOrder)
 	issues = append(issues, mistyped("envoy.enabled", "boolean", section.Enabled)...)
 	_, urlIssues := validateURL("envoy.url", section.URL)
 	issues = append(issues, urlIssues...)

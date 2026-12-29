@@ -151,7 +151,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		if row.Name == "DISPATCH_CLICKHOUSE_READ_PASSWORD" && clickHouseReadPasswordRead(env, &problems) {
 			continue
 		}
-		if row.Name == natscred.NkeySeedEnvVar && !boot.NATSDisabled && !boot.NATSCredential.ServiceTokenFileSet && !boot.NATSCredential.ServiceGoogleAudienceSet {
+		if row.Name == natscred.NkeySeedEnvVar && blankNATSCredential(env) == nil && !boot.NATSDisabled && !boot.NATSCredential.ServiceTokenFileSet && !boot.NATSCredential.ServiceGoogleAudienceSet {
 			continue
 		}
 		if _, set := env.lookup(row.fileVariable()); set {

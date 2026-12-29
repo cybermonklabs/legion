@@ -826,14 +826,16 @@ func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 }
 
 // ci-backfill reads its NATS credential through Dispatch's settings table: an empty seed file gets
-// the table's refusal, which names no path, and a token file setting of white space alone is set
+// the table's refusal, which names no path, and a blank seed, seed file or token file setting is set
 // but empty, each before the backfill asks GitHub anything.
 // Mutants: the connection reads the environment's credential (the refusal names the file's path;
-// fails); a blank token file setting read as unset (the backfill connects and reads; fails).
+// fails); a blank setting read as unset (the backfill connects and reads; fails).
 func TestTheBackfillReadsTheCredentialThroughTheSettingsTable(t *testing.T) {
 	empty := writeFile(t, "empty.seed", "")
 	for name, row := range map[string]struct{ variable, value, want string }{
 		"an empty seed file":                        {"NATS_NKEY_SEED_FILE", empty, "NATS_NKEY_SEED_FILE names a file that is empty, and NATS_NKEY_SEED is not read in its place"},
+		"a blank seed file setting":                 {"NATS_NKEY_SEED_FILE", "   ", "NATS_NKEY_SEED_FILE is set but empty"},
+		"a blank seed":                              {"NATS_NKEY_SEED", "", "NATS_NKEY_SEED is set but empty"},
 		"a token file setting of white space alone": {"NATS_SERVICE_TOKEN_FILE", "   ", "NATS_SERVICE_TOKEN_FILE is set but empty"},
 	} {
 		t.Run(name, func(t *testing.T) {

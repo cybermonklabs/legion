@@ -350,11 +350,18 @@ func natsReplicas(env settingValues) (int, error) {
 	return int(replicas), nil
 }
 
-func resolveNATSCredential(env settingValues) (natscred.Credential, error) {
+func blankNATSCredential(env settingValues) error {
 	for _, name := range []string{natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar, natscred.ServiceTokenFileEnvVar} {
 		if value, set := env.lookup(name); set && strings.TrimSpace(value) == "" {
-			return natscred.Credential{}, blankFileSetting(name)
+			return blankFileSetting(name)
 		}
+	}
+	return nil
+}
+
+func resolveNATSCredential(env settingValues) (natscred.Credential, error) {
+	if err := blankNATSCredential(env); err != nil {
+		return natscred.Credential{}, err
 	}
 	var cred natscred.Credential
 	cred.ServiceTokenFile = strings.TrimSpace(env.get(natscred.ServiceTokenFileEnvVar))
