@@ -116,25 +116,38 @@ func whereAnswersPart(was, now string) string {
 
 // hiddenWalkQueries are the reads that show more of a row than its bare address does, or that a row needs to answer at all.
 var hiddenWalkQueries = map[string][]string{
-	"/api/v1/issues/{key}/asks":      {"thread=1&state=all"},
-	"/api/v1/projects/{key}/related": {"title=Some+work&text=A+passage."},
-	"/api/v1/references":             {"from=dispatch://{issue}"},
-	"/api/v2/artifacts/{id}/asks":    {"include=thread,mark&state=all"},
-	"/api/v2/asks":                   {"project={key}&include=thread,mark&state=all"},
-	"/api/v2/issues/{key}":           {"include=blocks,open_asks,children,progress,design_gates,reach,legion,blocker_evidence"},
-	"/api/v2/issues/{key}/asks":      {"include=thread,mark&state=all"},
-	"/api/v2/references":             {"from=dispatch://{issue}"},
-	"/api/v2/me/threads":             {"kind=agent", "state=inbox"},
-	"/api/v2/nodes":                  {"person=alice"},
-	"/api/v1/block-links":            {"from=dispatch://{issue}&to=dispatch://{issue}"},
-	"/api/v2/reference-targets":      {"ref=dispatch://{issue}"},
+	"/api/v1/agents/states":             {"role=" + sightHiddenRole},
+	"/api/v1/issues":                    {"project={key}&moved=true&status=backlog"},
+	"/api/v1/issues/{key}/asks":         {"thread=1&state=all", "order=activity"},
+	"/api/v1/projects/{key}/related":    {"title=Some+work&text=A+passage."},
+	"/api/v1/references":                {"from=dispatch://{issue}"},
+	"/api/v1/search-records":            {"{window}&caller_kind=session"},
+	"/api/v2/agents/states":             {"role=" + sightHiddenRole},
+	"/api/v2/artifacts/{id}/asks":       {"include=thread,mark&state=all"},
+	"/api/v2/artifacts/{id}/references": {"direction=out"},
+	"/api/v2/asks":                      {"project={key}&include=thread,mark&state=all"},
+	"/api/v2/issues/{key}":              {"include=blocks,open_asks,children,progress,design_gates,reach,legion,blocker_evidence"},
+	"/api/v2/issues":                    {"project={key}&moved=true&status=backlog"},
+	"/api/v2/issues/{key}/asks":         {"include=thread,mark&state=all"},
+	"/api/v2/issues/{key}/tree":         {"view=plan"},
+	"/api/v2/references":                {"from=dispatch://{issue}"},
+	"/api/v2/me/threads":                {"kind=agent", "state=inbox"},
+	"/api/v2/nodes":                     {"person=alice"},
+	"/api/v1/block-links":               {"from=dispatch://{issue}&to=dispatch://{issue}"},
+	"/api/v2/reference-targets":         {"ref=dispatch://{issue}"},
+	"/api/v2/search-records":            {"{window}&caller_kind=session"},
 }
 
 func (f *sightFixture) hiddenWalkCalls(route apiRoute, of projectFixture) []sightCall {
 	calls := f.calls(route, of)
 	for _, query := range hiddenWalkQueries[route.Pattern] {
-		query = strings.NewReplacer("{issue}", of.issue, "{key}", of.key).Replace(query)
+		now := time.Now().UTC()
+		window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
+		query = strings.NewReplacer("{issue}", of.issue, "{key}", of.key, "{window}", window).Replace(query)
 		calls = append(calls, sightCall{target: calls[0].target + "?" + query, sent: append(slices.Clone(calls[0].sent), query)})
+	}
+	if id := f.alsoRead[route.Pattern]; id != "" {
+		calls = append(calls, sightCall{target: strings.Replace(route.Pattern, "{id}", id, 1), sent: []string{id}})
 	}
 	return calls
 }
