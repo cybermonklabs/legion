@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The package comment of `cmd/dispatch` and the comments on `textversions.Run`, `embedqueue.Run` and
+  `embedqueue.RunCounts`, which held text moved out of the server README, are deleted.
+time: 2026-12-29T04:30:00Z
+custom:
+    Issue: INFRA-7393
