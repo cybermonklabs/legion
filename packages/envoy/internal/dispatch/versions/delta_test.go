@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func mapInsertsIn(t *testing.T, db *store.Store, artifactIDs []string, insert func(string) string) error {
+func writeChainIn(t *testing.T, db *store.Store, artifactID string, chain []versions.ChainVersion, texts map[int]string, insert func(string) string) error {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := db.Pool.Begin(ctx)
@@ -23,7 +23,7 @@ func mapInsertsIn(t *testing.T, db *store.Store, artifactIDs []string, insert fu
 		t.Fatalf("begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := versions.MapInserts(ctx, tx, artifactIDs, insert); err != nil {
+	if err := versions.WriteChain(ctx, tx, artifactID, chain, texts, insert); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -32,61 +32,48 @@ func mapInsertsIn(t *testing.T, db *store.Store, artifactIDs []string, insert fu
 	return nil
 }
 
-func deltaElements(t *testing.T, delta string) []json.RawMessage {
+func readChain(t *testing.T, db *store.Store, artifactID string) []versions.ChainVersion {
+	t.Helper()
+	chain, err := versions.ReadChain(context.Background(), db.Pool, artifactID)
+	if err != nil {
+		t.Fatalf("ReadChain: %v", err)
+	}
+	return chain
+}
+
+func elementStrings(t *testing.T, delta string) []string {
 	t.Helper()
 	var elements []json.RawMessage
 	if err := json.Unmarshal([]byte(delta), &elements); err != nil {
 		t.Fatalf("decode the delta %s: %v", delta, err)
 	}
-	return elements
-}
-
-func mappedElements(t *testing.T, before string, insert func(string) string) []string {
-	t.Helper()
-	var want []string
-	for _, element := range deltaElements(t, before) {
-		var text string
-		if json.Unmarshal(element, &text) != nil {
-			want = append(want, string(element))
-			continue
-		}
-		mapped, err := json.Marshal(insert(text))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want = append(want, string(mapped))
-	}
-	return want
-}
-
-func elementStrings(t *testing.T, delta string) []string {
-	t.Helper()
 	var out []string
-	for _, element := range deltaElements(t, delta) {
+	for _, element := range elements {
 		out = append(out, string(element))
 	}
 	return out
 }
 
-// Version 2 is a delta against whole version 3 that inserts a line, and version 1 a delta against
-// version 2 that copies that line and inserts another. MapInserts rewrites each insert, keeps every
-// copy, and records the SHA-256 of the text each rewritten delta builds, so version 2 reads its
-// mapped insert and version 1 reads version 2's mapped line through its copy beside its own mapped
-// insert, each at its recorded length and SHA-256. Another document's deltas, not named, stay.
-func TestMapInsertsRewritesTheInsertsAndRecordsTheTextTheyBuild(t *testing.T) {
+func versionIDOf(t *testing.T, db *store.Store, artifactID string, number int) (string, bool) {
+	t.Helper()
+	var id string
+	var whole bool
+	if err := db.Pool.QueryRow(context.Background(), `select id::text, markdown is not null from artifact_versions where artifact_id = $1::uuid and number = $2`,
+		artifactID, number).Scan(&id, &whole); err != nil {
+		t.Fatalf("read version %d of %s: %v", number, artifactID, err)
+	}
+	return id, whole
+}
+
+func TestWriteChainEncodesEachDeltaOnItsBasesNewText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := storetest.Open(t)
 	const (
-		third  = "# Plan\n\nThe opening line.\n\nThe closing line.\n"
+		third  = "# Plan\n\nThe opening secret.\n\nThe closing line.\n"
 		second = "# Plan\n\nThe secret line.\n\nThe closing line.\n"
 		first  = "# Plan\n\nThe secret line.\n\nAnother secret line.\n\nThe closing line.\n"
 	)
-	mapped := map[int]string{
-		2: "# Plan\n\nThe public line.\n\nThe closing line.\n",
-		1: "# Plan\n\nThe public line.\n\nAnother public line.\n\nThe closing line.\n",
-	}
-	insert := func(s string) string { return strings.ReplaceAll(s, "secret", "public") }
 	artifactID := seedDocument(t, db, "MAP", "MAP-1", 1, "plan")
 	other := seedDocument(t, db, "MAP", "MAP-1", 1, "other")
 	for _, document := range []string{artifactID, other} {
@@ -96,45 +83,55 @@ func TestMapInsertsRewritesTheInsertsAndRecordsTheTextTheyBuild(t *testing.T) {
 		convertToDelta(t, db, document, 2, third, second)
 		convertToDelta(t, db, document, 1, second, first)
 	}
-	before := map[int]formRow{1: formRowsOf(t, db, artifactID, 1)[0], 2: formRowsOf(t, db, artifactID, 2)[0]}
-	for number, form := range before {
-		if !strings.Contains(*form.delta, "secret") {
-			t.Fatalf("version %d's delta %s inserts no \"secret\", so the test maps nothing", number, *form.delta)
+	ids := map[int]string{}
+	for number := 1; number <= 3; number++ {
+		ids[number], _ = versionIDOf(t, db, artifactID, number)
+	}
+	chain := readChain(t, db, artifactID)
+	texts := map[int]string{}
+	for _, version := range chain {
+		if version.Err != nil || version.File {
+			t.Fatalf("version %d reads (%+v, %v) before the rewrite, want its text", version.Number, version.Stored, version.Err)
 		}
+		if want := map[int]bool{1: true, 2: true, 3: false}[version.Number]; version.Delta != want || want && version.Base != version.Number+1 {
+			t.Errorf("version %d is read as delta %t on %d, want delta %t on %d", version.Number, version.Delta, version.Base, want, version.Number+1)
+		}
+		texts[version.Number] = strings.ReplaceAll(version.Text, "secret", "longer public")
 	}
 
-	if err := mapInsertsIn(t, db, []string{artifactID}, insert); err != nil {
-		t.Fatalf("MapInserts: %v", err)
+	if err := writeChainIn(t, db, artifactID, chain, texts, nil); err != nil {
+		t.Fatalf("WriteChain: %v", err)
 	}
 
-	for number, want := range mapped {
+	for number, want := range texts {
 		stored, err := versions.Text(ctx, db.Pool, artifactID, number)
 		if err != nil || stored.Text != want {
-			t.Errorf("version %d reads (%q, %v) after MapInserts, want %q", number, stored.Text, err, want)
+			t.Errorf("version %d reads (%q, %v) after WriteChain, want %q", number, stored.Text, err, want)
+		}
+		id, whole := versionIDOf(t, db, artifactID, number)
+		if id != ids[number] || whole != (number == 3) {
+			t.Errorf("version %d is row %s, whole %t after WriteChain, want row %s, whole %t", number, id, whole, ids[number], number == 3)
+		}
+		if number == 3 {
+			continue
 		}
 		form := formRowsOf(t, db, artifactID, number)[0]
 		sum := sha256.Sum256([]byte(want))
-		if form.textLength == nil || *form.textLength != len(want) || !bytes.Equal(form.textSHA256, sum[:]) {
-			t.Errorf("version %d's form row records length %s and SHA-256 %x, want %d and %x", number, pointed(form.textLength), form.textSHA256, len(want), sum)
-		}
-		if got, wantElements := elementStrings(t, *form.delta), mappedElements(t, *before[number].delta, insert); strings.Join(got, ",") != strings.Join(wantElements, ",") {
-			t.Errorf("version %d's delta is %v after MapInserts, want its copies kept and its inserts mapped: %v", number, got, wantElements)
+		if form.deltaBase == nil || *form.deltaBase != number+1 || form.textLength == nil || *form.textLength != len(want) || !bytes.Equal(form.textSHA256, sum[:]) {
+			t.Errorf("version %d's form row records base %s, length %s and SHA-256 %x, want %d, %d and %x", number, pointed(form.deltaBase), pointed(form.textLength), form.textSHA256, number+1, len(want), sum)
 		}
 	}
-	if matched, _, err := versions.Match(ctx, db.Pool, artifactID, mapped[1]); err != nil || matched == nil || *matched != 1 {
-		t.Errorf("Match of version 1's mapped text = (%s, %v), want version 1", pointed(matched), err)
+	if matched, _, err := versions.Match(ctx, db.Pool, artifactID, texts[1]); err != nil || matched == nil || *matched != 1 {
+		t.Errorf("Match of version 1's new text = (%s, %v), want version 1", pointed(matched), err)
 	}
-	for number, want := range map[int]string{1: first, 2: second} {
+	for number, want := range map[int]string{1: first, 2: second, 3: third} {
 		if stored, err := versions.Text(ctx, db.Pool, other, number); err != nil || stored.Text != want {
-			t.Errorf("version %d of the document not named reads (%q, %v), want %q", number, stored.Text, err, want)
+			t.Errorf("version %d of the other document reads (%q, %v), want %q", number, stored.Text, err, want)
 		}
 	}
 }
 
-// A delta that does not build from the version above it, here one whose successor is missing, has
-// its inserts mapped and keeps the SHA-256 it records, so it reads as corrupt as it did. An insert
-// answered at another byte length, or as text that is not valid UTF-8, is refused there too.
-func TestMapInsertsLeavesADeltaThatDoesNotBuildCorrupt(t *testing.T) {
+func TestWriteChainLeavesAnUnreadableDeltaCorruptWithoutItsInserts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := storetest.Open(t)
@@ -142,66 +139,46 @@ func TestMapInsertsLeavesADeltaThatDoesNotBuildCorrupt(t *testing.T) {
 	insertWholeVersion(t, db, artifactID, 1, "secret\n", 1)
 	sum := sha256.Sum256([]byte("secret\n"))
 	plantDelta(t, db, artifactID, 1, 2, `["secret\n"]`, sum[:], 7)
-
-	for name, refused := range map[string]func(string) string{
-		"an insert of another length":       func(s string) string { return s + "!" },
-		"an insert that is not valid UTF-8": func(s string) string { return strings.Repeat("\xff", len(s)) },
-	} {
-		if err := mapInsertsIn(t, db, []string{artifactID}, refused); err == nil || !strings.Contains(err.Error(), "version 1 of document "+artifactID) {
-			t.Errorf("%s: MapInserts = %v, want a refusal naming version 1 of document %s", name, err, artifactID)
-		}
+	chain := readChain(t, db, artifactID)
+	if len(chain) != 1 || !errors.Is(chain[0].Err, versions.ErrCorruptVersion) || !chain[0].Delta {
+		t.Fatalf("ReadChain = %+v, want version 1 refused as corrupt", chain)
 	}
-	if err := mapInsertsIn(t, db, []string{artifactID}, func(s string) string { return strings.ReplaceAll(s, "secret", "public") }); err != nil {
-		t.Fatalf("MapInserts: %v", err)
+	if err := writeChainIn(t, db, artifactID, chain, nil, func(s string) string { return strings.Repeat("\xff", len(s)) }); err == nil || !strings.Contains(err.Error(), "version 1 of document "+artifactID) {
+		t.Errorf("an insert that is not valid UTF-8: WriteChain = %v, want a refusal naming version 1 of document %s", err, artifactID)
+	}
+	if err := writeChainIn(t, db, artifactID, chain, nil, func(s string) string { return strings.ReplaceAll(s, "secret", "longer public") }); err != nil {
+		t.Fatalf("WriteChain: %v", err)
 	}
 
 	form := formRowsOf(t, db, artifactID, 1)[0]
-	if got := strings.Join(elementStrings(t, *form.delta), ","); got != `"public\n"` || !bytes.Equal(form.textSHA256, sum[:]) {
-		t.Errorf("the delta is %s with SHA-256 %x after MapInserts, want its insert mapped and its SHA-256 %x kept", got, form.textSHA256, sum)
+	if got := strings.Join(elementStrings(t, *form.delta), ","); got != `"longer public\n"` || !bytes.Equal(form.textSHA256, sum[:]) || form.textLength == nil || *form.textLength != 7 {
+		t.Errorf("the delta is %s with SHA-256 %x and length %s after WriteChain, want its insert replaced and its SHA-256 %x and length 7 kept", got, form.textSHA256, pointed(form.textLength), sum)
 	}
 	if stored, err := versions.Text(ctx, db.Pool, artifactID, 1); !errors.Is(err, versions.ErrCorruptVersion) {
-		t.Errorf("versions.Text = (%+v, %v) after MapInserts, want ErrCorruptVersion", stored, err)
+		t.Errorf("versions.Text = (%+v, %v) after WriteChain, want ErrCorruptVersion", stored, err)
 	}
 }
 
-// MapInserts refuses, naming the document and the version, an insert answered at another byte
-// length, an insert answered as text that is not valid UTF-8, and inserts that build a version
-// whose text a copy of the version below then cuts inside a character: version 2 inserts two lines,
-// version 1 copies the first of them, and the mapped insert puts a two-byte character across that
-// copy's end, which version 2's own text holds whole.
-func TestMapInsertsRefusesAnInsertThatBreaksTheTextBelow(t *testing.T) {
+func TestWriteChainRefusesAReadableVersionWithoutANewText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := storetest.Open(t)
 	const (
-		third  = "# Plan\n\nThe closing line.\n"
-		second = "# Plan\n\nLine one.\nLine two.\n\nThe closing line.\n"
+		second = "# Plan\n\nThe closing line.\n"
 		first  = "# Plan\n\nLine one.\n\nThe closing line.\n"
 	)
-	for index, refused := range []struct {
-		name    string
-		insert  func(string) string
-		version int
-	}{
-		{"an insert of another length", func(s string) string { return s + "!" }, 2},
-		{"an insert that is not valid UTF-8", func(s string) string { return strings.Repeat("\xff", len(s)) }, 2},
-		{"a character across the end of a copy below", func(s string) string { return strings.Replace(s, "\nL", "é", 1) }, 1},
-	} {
-		artifactID := seedDocument(t, db, "MAPR", "MAPR-1", 1, "plan-"+string(rune('a'+index)))
-		for number, text := range []string{first, second, third} {
-			insertWholeVersion(t, db, artifactID, number+1, text, 1)
-		}
-		convertToDelta(t, db, artifactID, 2, third, second)
-		convertToDelta(t, db, artifactID, 1, second, first)
-
-		err := mapInsertsIn(t, db, []string{artifactID}, refused.insert)
-		if named := fmt.Sprintf("version %d of document %s", refused.version, artifactID); err == nil || !strings.Contains(err.Error(), named) {
-			t.Errorf("%s: MapInserts = %v, want a refusal naming %s", refused.name, err, named)
-		}
-		for number, want := range map[int]string{1: first, 2: second} {
-			if stored, err := versions.Text(ctx, db.Pool, artifactID, number); err != nil || stored.Text != want {
-				t.Errorf("%s: version %d reads (%q, %v) after the refusal, want %q", refused.name, number, stored.Text, err, want)
-			}
+	artifactID := seedDocument(t, db, "MAPR", "MAPR-1", 1, "plan")
+	for number, text := range []string{first, second} {
+		insertWholeVersion(t, db, artifactID, number+1, text, 1)
+	}
+	convertToDelta(t, db, artifactID, 1, second, first)
+	err := writeChainIn(t, db, artifactID, readChain(t, db, artifactID), map[int]string{2: "# Plan\n"}, nil)
+	if named := fmt.Sprintf("version 1 of document %s", artifactID); err == nil || !strings.Contains(err.Error(), named) {
+		t.Errorf("WriteChain = %v, want a refusal naming %s", err, named)
+	}
+	for number, want := range map[int]string{1: first, 2: second} {
+		if stored, err := versions.Text(ctx, db.Pool, artifactID, number); err != nil || stored.Text != want {
+			t.Errorf("version %d reads (%q, %v) after the refusal, want %q", number, stored.Text, err, want)
 		}
 	}
 }
