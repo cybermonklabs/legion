@@ -192,7 +192,6 @@ import {
   rowId,
   rowIssueKey,
   rowLastActivityAt,
-  rowType,
 } from "./list-row";
 import { ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
@@ -235,7 +234,6 @@ import {
   useAnswerFocusAcrossInboxSplit,
   useReadingViewLanding,
 } from "./ReadingView";
-import { RowKindIcon } from "./RowMarks";
 import { RowsLeftContext } from "./rows-left";
 import { BulkSnoozingContext, ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
 import {
@@ -628,11 +626,6 @@ function ThreadCardRow({
   );
 }
 
-/** An answered ask of Done where the rows are cards, the drawer's: who it belongs to - the issue
- *  or document itself, as the Answered by you page linked it - over the card (`AnsweredCard`),
- *  which draws the act line, the ask or its dismissed thread, the reader's record, and the card's
- *  own controls under them: Open, and Mark read and Move to Inbox while its thread is dismissed,
- *  as a thread's card draws them (`ThreadRowCard`). */
 function AnsweredCardRow({
   answered,
   group: groupKey,
@@ -642,6 +635,7 @@ function AnsweredCardRow({
   row,
   section,
 }: InboxRowProps & { answered: AnsweredAsk }): ReactNode {
+  const thread = answered.thread;
   return (
     <InboxRowShell
       group={groupKey}
@@ -651,15 +645,10 @@ function AnsweredCardRow({
       section={section}
       selected={false}
     >
-      <div className="mb-1.5 flex min-w-0 items-center gap-2" data-inbox-card-identity="">
-        {answered.thread === undefined ? null : (
-          <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={answered.thread} />
-        )}
-        <RowKindIcon type={rowType(row)} />
-        <DoneActWords answered={answered} />
-        <AskOwnerLink className="grow" owner={answered.entries[0].owner} />
-      </div>
-      <AnsweredCard answered={answered} />
+      <AnsweredCard
+        answered={answered}
+        mark={thread === undefined ? undefined : { marked, onMark, row, thread }}
+      />
     </InboxRowShell>
   );
 }
