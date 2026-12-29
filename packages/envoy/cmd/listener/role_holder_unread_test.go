@@ -145,34 +145,57 @@ func failInterestUpdates(t *testing.T, registry *store.Registry, err error) {
 	})
 }
 
+func failRoleUpdates(t *testing.T, registry *store.Registry, err error) {
+	t.Helper()
+	swapRegistryRoleHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(current.Legacy(), failingUpdates{KeyValue: current.WatchHandle(), err: err}, current.Streams())
+	})
+}
+
 func TestAnAnswerOfAClaimThatDidNotFinishNamesTheRoleAlone(t *testing.T) {
 	t.Parallel()
 	const former, claimant, role = "ses_unfinished_former", "ses_unfinished_claimant", "unfinished-claim"
 	const landed = "the claim of role " + role + " stands, but the claimant's "
 	const unfinished = "write role " + role + "'s claim"
+	refusedAndNotTakenBack := func(refusal error) func(*testing.T, *privateRig, func(bus.KeyValue) bus.KeyValue) {
+		return func(t *testing.T, rig *privateRig, _ func(bus.KeyValue) bus.KeyValue) {
+			raceInterestWrites(t, rig.deps.registry, 1)
+			failRoleUpdates(t, rig.deps.registry, refusal)
+		}
+	}
 	for _, row := range []struct {
 		name   string
 		fail   func(t *testing.T, rig *privateRig, unreadOnceClaimed func(bus.KeyValue) bus.KeyValue)
 		status int
 		text   string
+		code   string
 		cause  error
 	}{
 		{"the claimant's credential", func(t *testing.T, rig *privateRig, unreadOnceClaimed func(bus.KeyValue) bus.KeyValue) {
 			swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, unreadOnceClaimed)
-		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + landed + "credential was not recorded", natsgo.ErrTimeout},
+		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + landed + "credential was not recorded", "", natsgo.ErrTimeout},
 		{"the claimant's scope", func(t *testing.T, rig *privateRig, unreadOnceClaimed func(bus.KeyValue) bus.KeyValue) {
 			swapWatcherHandle(t, rig.deps.known, unreadOnceClaimed)
-		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + landed + "scope was not recorded on its known-session record", natsgo.ErrTimeout},
+		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + landed + "scope was not recorded on its known-session record", "", natsgo.ErrTimeout},
 		{"the role's topic, lost to other writes", func(t *testing.T, rig *privateRig, _ func(bus.KeyValue) bus.KeyValue) {
 			raceInterestWrites(t, rig.deps.registry, 0)
-		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + unfinished, store.ErrInterestTopicsNotMerged},
+		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + unfinished, "", store.ErrInterestTopicsNotMerged},
 		{"the role's topic, too large to store", func(t *testing.T, rig *privateRig, _ func(bus.KeyValue) bus.KeyValue) {
 			failInterestUpdates(t, rig.deps.registry, natsgo.ErrMaxPayload)
-		}, http.StatusRequestEntityTooLarge, unfinished + ": a stored value would be too large", bus.ErrTooLarge},
+		}, http.StatusRequestEntityTooLarge, unfinished + ": a stored value would be too large", "", bus.ErrTooLarge},
+		{"the role's topic, denied by the server", func(t *testing.T, rig *privateRig, _ func(bus.KeyValue) bus.KeyValue) {
+			failInterestUpdates(t, rig.deps.registry, fmt.Errorf("%w to %q", bus.ErrPublishDenied, "$KV."+bus.InterestBucket+"."+claimant))
+		}, http.StatusForbidden, listenerwire.PublishDeniedPrefix + ": " + unfinished, "", bus.ErrPublishDenied},
 		{"the role's topic, not taken back after another claim won", func(t *testing.T, rig *privateRig, _ func(bus.KeyValue) bus.KeyValue) {
 			raceInterestWrites(t, rig.deps.registry, 1)
 			setRegistryRoleKV(t, rig.deps.registry, racedRoleKV{KeyValue: registryRoleKV(t, rig.deps.registry)})
-		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + unfinished, store.ErrInterestTopicsNotRemoved},
+		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + unfinished, listenerwire.CodeRoleClaimNotWritten, store.ErrInterestTopicsNotRemoved},
+		{"the role's topic, not taken back after the claim was too large", refusedAndNotTakenBack(bus.ErrTooLarge),
+			http.StatusRequestEntityTooLarge, unfinished + ": a stored value would be too large", "", store.ErrInterestTopicsNotRemoved},
+		{"the role's topic, not taken back after the claim was refused", refusedAndNotTakenBack(bus.ErrRefused),
+			http.StatusBadRequest, unfinished, "", store.ErrInterestTopicsNotRemoved},
+		{"the role's topic, not taken back after the server denied the claim", refusedAndNotTakenBack(bus.ErrPublishDenied),
+			http.StatusForbidden, listenerwire.PublishDeniedPrefix + ": " + unfinished, "", store.ErrInterestTopicsNotRemoved},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -192,7 +215,9 @@ func TestAnAnswerOfAClaimThatDidNotFinishNamesTheRoleAlone(t *testing.T) {
 			})
 			logged := len(rig.harness.logs.String())
 			recorder := rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"if_claim_revision":%d}`, claimant, role, held.Revision))
-			requireRoleNamedAlone(t, recorder, row.status, row.text, former, claimant, "ses_racer")
+			if refusal := requireRoleNamedAlone(t, recorder, row.status, row.text, former, claimant, "ses_racer"); refusal.Code != row.code {
+				t.Errorf("the answer's code is %q, want %q", refusal.Code, row.code)
+			}
 			requireUnnamedSessionLogged(t, rig.harness.logs.String()[logged:], role, "session_id", claimant, row.cause)
 		})
 	}
