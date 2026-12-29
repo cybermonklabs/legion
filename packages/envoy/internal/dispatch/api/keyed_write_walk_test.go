@@ -1254,6 +1254,19 @@ func (names *keyedNames) object(t *testing.T, id string) string {
 		}
 	}
 	slices.Sort(holders)
+	if strings.Contains(t.Name(), "/PUT_/api/v2/asks/{id}/state") {
+		for _, state := range []keyedState{names.after, names.before} {
+			for _, row := range state.rows["asks"] {
+				var ask struct {
+					Document string `json:"block_artifact_id"`
+				}
+				if json.Unmarshal([]byte(row), &ask) == nil && ask.Document == id {
+					t.Logf("KEYED_DOCUMENT_HOLDERS %s", strings.Join(holders, "\n"))
+					break
+				}
+			}
+		}
+	}
 	digest := sha256.Sum256([]byte(strings.Join(holders, "\n")))
 	name := fmt.Sprintf("<object %x>", digest[:6])
 	names.objects[id] = name
