@@ -248,14 +248,15 @@ type RequestReady struct {
 }
 
 type RequestEnd struct {
-	Claim          claim.Token
-	Reason         string
-	Pause          int64
-	CutsTurn       bool
-	Release        bool
-	ProjectRelease bool
-	PodUID         string
-	TurnStart      *time.Time
+	Claim            claim.Token
+	Reason           string
+	Pause            int64
+	CutsTurn         bool
+	Release          bool
+	ProjectRelease   bool
+	PodUID           string
+	TurnStart        *time.Time
+	SparesTaskLaunch bool
 }
 
 type RequestFreshSession struct {

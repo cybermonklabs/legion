@@ -3232,7 +3232,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if found {
-			if err := r.prepareClaimForStep(ctx, machine, issue, payload, work); err != nil {
+			if finished, err := r.prepareClaimForStep(ctx, machine, row, issue, payload, work); err != nil || finished {
 				return err
 			}
 		}

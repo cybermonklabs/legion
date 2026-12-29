@@ -15,24 +15,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Machine, issue record.Issue,
-	payload record.SuperviseRequest, work supervise.StartWork) error {
+func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Machine, row record.OutboxRow, issue record.Issue,
+	payload record.SuperviseRequest, work supervise.StartWork) (finished bool, err error) {
 	held := machine.Claim()
 	if held.RunsNothing() {
-		return nil
+		return false, nil
 	}
 	if !((payload.Phase != "" || payload.RetroRun > 0) && held.SessionOfAnotherAgent(work.Agent)) {
-		return nil
+		return false, nil
 	}
 	reason := fmt.Sprintf("its claim's next work on %s is another agent's", issue.Key)
-	ended, err := endClaim(ctx, machine, supervise.RequestEnd{Claim: held.Token, Reason: reason})
+	ended, err := endClaim(ctx, machine, supervise.RequestEnd{Claim: held.Token, Reason: reason, SparesTaskLaunch: true})
 	if err != nil {
-		return err
+		return false, err
 	}
-	if !ended.RunsNothing() {
-		return wait.Errorf("the %s's start on %s waits for its claim %s to end its turn", payload.Role, issue.Key, held.Token)
+	if ended.RunsNothing() {
+		return false, nil
 	}
-	return nil
+	if ended.Pending == nil || ended.Pending.TaskLaunch == nil {
+		return false, wait.Errorf("the %s's start on %s waits for its claim %s to end its turn", payload.Role, issue.Key, held.Token)
+	}
+	launch := ended.Pending.TaskLaunch
+	if row.ID < ended.LastStartRow {
+		r.log.Info("outbox start of another agent's work, queued before its claim's newest start, reaches a claim that holds its task launch; finished without acting",
+			"row", row.ID, "start-row", ended.LastStartRow, "issue", issue.Key, "claim", held.Token, "agent", work.Agent,
+			"sessionAgent", ended.SessionAgent, "launch", launch.Launch, "task", launch.Task)
+		return true, r.owedRowDropped(ctx, issue.Key, payload)
+	}
+	return false, wait.Errorf("the %s's start on %s of agent %s waits for its claim %s to end launch %d of its task %s",
+		payload.Role, issue.Key, work.Agent, held.Token, launch.Launch, launch.Task)
 }
 
 func endClaim(ctx context.Context, machine *supervise.Machine, request supervise.RequestEnd) (supervise.Claim, error) {
