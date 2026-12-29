@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -48,6 +49,43 @@ func TestBlockTextRenameReleasesEveryLockBeforeRetry(t *testing.T) {
 	}
 	if err := s.MigrateThrough(ctx, migration.Version); err != nil {
 		t.Fatalf("retry after reader ends: %v", err)
+	}
+}
+
+func TestBlockTextTimestampMigrationRefusesAReadWithoutWaiting(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openMigratedTestStore(t, 20261229071436)
+	var migration pgmigrate.Migration
+	for _, m := range shippedMigrations(t) {
+		if m.Version == 20261229110500 {
+			migration = m
+		}
+	}
+	holder, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(ctx, `select version from document_block_versions`); err != nil {
+		t.Fatal(err)
+	}
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, migration.SQL)
+		return err
+	})
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable || pgErr.Message != "could not obtain lock on relation \"public.document_block_versions\"" {
+		t.Fatalf("timestamp migration beside reader: %v, want NOWAIT refusal", err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MigrateThrough(ctx, migration.Version); err != nil {
+		t.Fatalf("retry timestamp migration after reader ends: %v", err)
 	}
 }
 
@@ -113,6 +151,11 @@ func TestCancelledBlockTextValidationLeavesTheKeyNotValid(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s := openMigratedTestStore(t, 20261229071435)
+	var checkValid bool
+	if err := s.Pool.QueryRow(ctx, `select convalidated from pg_constraint
+		where conrelid = 'document_block_texts'::regclass and conname = 'document_block_texts_shortening_complete'`).Scan(&checkValid); err != nil || checkValid {
+		t.Fatalf("before validation: check valid=%v, err=%v", checkValid, err)
+	}
 	holder, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -149,5 +192,9 @@ func TestCancelledBlockTextValidationLeavesTheKeyNotValid(t *testing.T) {
 	}
 	if err := s.MigrateThrough(ctx, 20261229071436); err != nil {
 		t.Errorf("retry validation: %v", err)
+	}
+	if err := s.Pool.QueryRow(ctx, `select convalidated from pg_constraint
+		where conrelid = 'document_block_texts'::regclass and conname = 'document_block_texts_shortening_complete'`).Scan(&checkValid); err != nil || !checkValid {
+		t.Errorf("after validation: check valid=%v, err=%v", checkValid, err)
 	}
 }

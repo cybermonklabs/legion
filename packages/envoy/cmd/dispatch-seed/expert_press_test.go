@@ -21,6 +21,7 @@ func TestExpertPressSeedOnTheSchemaBeforeTheBlockTextViews(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	for _, stem := range []string{
+		"20261229110500_document_block_versions_texts_written",
 		"20261229071436_document_block_text_validate_key",
 		"20261229071435_document_block_text_version_key",
 		"20261229071434_document_block_text_ranges",
@@ -55,6 +56,11 @@ func TestExpertPressSeedOnTheSchemaBeforeTheBlockTextViews(t *testing.T) {
 	}
 	if len(views) != 0 {
 		t.Errorf("the seed left %v, so the migration that makes each would fail on this database", views)
+	}
+	var writtenColumn bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from information_schema.columns
+		where table_name = 'document_block_versions' and column_name = 'texts_written_at')`).Scan(&writtenColumn); err != nil || writtenColumn {
+		t.Errorf("the seed left texts_written_at: present=%v, err=%v", writtenColumn, err)
 	}
 }
 

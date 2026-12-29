@@ -79,6 +79,9 @@ class RollbackTest(unittest.TestCase):
         self.assertEqual(rows, dict(TEXTS, gone=None, small="Kept whole."))
         self.assertEqual(self.sql("select count(*) from schema_migrations"), "0")
         self.assertEqual(self.sql("select to_regclass('public.document_block_text_compaction') is null"), "t")
+        self.assertEqual(self.sql("select count(*) from pg_constraint where conrelid = "
+                                  "'public.document_block_texts'::regclass and "
+                                  "conname = 'document_block_texts_rollback_whole'"), "0")
         self.sql("insert into document_block_text_store values ('%s', 'after', 4, 'Saved after rollback.');" % DOCUMENT)
         self.assertEqual(self.sql("select text from document_block_history where block_id = 'after'"), "Saved after rollback.")
 
@@ -93,6 +96,38 @@ class RollbackTest(unittest.TestCase):
         self.assertEqual(self.sql("select kept_text from document_block_texts where block_id = 'after'"),
                          "Saved after rollback.")
 
+    def test_rollback_after_only_the_range_migration(self):
+        for stem in reversed(STEMS[1:]):
+            self.sql("begin;" + (MIGRATIONS / (stem + ".down.sql")).read_text() + "commit;")
+        result = self.rollback("--batch-size", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.require_restored()
+
+    def test_rollback_after_only_the_range_and_key_migrations(self):
+        self.sql("begin;" + (MIGRATIONS / (STEMS[2] + ".down.sql")).read_text() + "commit;")
+        result = self.rollback("--batch-size", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.require_restored()
+
+    def test_giving_up_rollback_starts_a_whole_table_pass_at_once(self):
+        instructions = (SCRIPTS / "README.md").read_text().split("To give up a rollback", 1)[1]
+        command = instructions.split("```sh\n", 1)[1].split("```", 1)[0]
+        for applied in (3, 2, 1):
+            with self.subTest(migrations=applied):
+                if applied < 3:
+                    self.sql("begin;" + (MIGRATIONS / (STEMS[applied] + ".down.sql")).read_text() + "commit;")
+                self.sql("""
+                    alter table public.document_block_texts add constraint document_block_texts_rollback_whole
+                        check (shortened_version is null) not valid;
+                    update public.document_block_text_compaction set whole_due_at = now() + interval '7 days';
+                """)
+                result = subprocess.run(["bash"], input=command, text=True, capture_output=True, env=self.environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.sql("select whole_due_at is null from public.document_block_text_compaction"), "t")
+                self.assertEqual(self.sql("select count(*) from pg_constraint where conrelid = "
+                                          "'public.document_block_texts'::regclass and "
+                                          "conname = 'document_block_texts_rollback_whole'"), "0")
+
     def test_a_corrupt_version_refuses_rollback_without_renaming_or_clearing_its_mark(self):
         self.sql("update artifact_versions set markdown = 'Changed text.' where number = 1")
         result = self.rollback("--batch-size", "1")
@@ -101,13 +136,14 @@ class RollbackTest(unittest.TestCase):
         self.assertEqual(self.sql("select count(*) from document_block_texts where shortened_version is not null"), "2")
         self.assertEqual(self.sql("select count(*) from schema_migrations"), "3")
 
-    def test_a_partial_mark_refuses_the_rename(self):
-        self.sql("update document_block_texts set shortened_opening = 'A partial mark' where block_id = 'small'")
-        result = self.rollback("--batch-size", "1")
+    def test_a_partial_mark_is_refused_before_rollback(self):
+        result = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1"],
+                                input="update document_block_texts set shortened_opening = 'A partial mark' "
+                                      "where block_id = 'small'",
+                                text=True, capture_output=True, env=self.environment)
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("document_block_texts_rollback_whole", result.stderr)
-        self.assertEqual(self.sql("select shortened_opening from document_block_texts where block_id = 'small'"),
-                         "A partial mark")
+        self.assertIn("document_block_texts_shortening_complete", result.stderr)
+        self.assertEqual(self.sql("select shortened_opening is null from document_block_texts where block_id = 'small'"), "t")
         self.assertEqual(self.sql("select count(*) from schema_migrations"), "3")
 
     def test_a_stopped_rollback_resumes_after_its_committed_batch(self):

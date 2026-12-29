@@ -13,6 +13,9 @@ They refuse any raw `?` in the user name, since a URL parser such as Go's `net/u
 
 ## Block text compaction
 
+Deploy this release outside the nightly export, which runs from 00:00Z to 07:50Z at the latest.
+If the column rename commits during the export, that night's export has the old column name with the new list of migrations, and the loader cannot load it.
+
 ### Start and pause the pass
 
 The pass starts paused and reads `public.document_block_text_compaction.paused` before each batch.
@@ -36,11 +39,13 @@ While the pass is paused, or a rollback holds its advisory lock, it checks again
 
 One server process at a time runs two kinds of pass:
 
-- A short pass reads only the documents with a version created after the last short pass began, less 12 hours, and those with a block text written since then, less one hour (`document_block_versions.texts_written_at`).
+- A short pass reads only the documents with a block text written after the last short pass began, less 13 hours (`document_block_versions.texts_written_at`).
+  A past text is shortened once its version is 12 hours old, and the 13th hour covers a write that was still open when that pass began.
   The next one is due six hours after the last one began, or went on after a restart.
 
 - A pass over the whole table is due about seven days after the last one.
-  It finds the past texts that no short pass is told of, such as those that an earlier release wrote, tries skipped versions again, and lets a due short pass go first between two batches.
+  It finds the past texts that no short pass is told of, such as those that an earlier release wrote, tries skipped versions and texts again, and lets a due short pass go first between two batches.
+  While the list for a short pass fails, that list is asked for again each minute, and the pass over the whole table goes on.
 
 The same row of `document_block_text_compaction` says when each kind is due (`changed_due_at`, `whole_due_at`).
 It also names the last text that an unfinished pass over the whole table read (`whole_artifact`, `whole_block`, `whole_version`), and the last document that an unfinished short pass finished (`changed_artifact`), with the time when that pass began (`changed_began`).
@@ -51,14 +56,21 @@ The pass shares `DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and `DISPATCH_MEAN
 Dispatch reads these settings at startup.
 Restart Dispatch to apply a setting change.
 
-Every 30 seconds and at the end of a pass, the progress log reports `pass`, `shortened`, `rows_skipped`, `versions_skipped`, `scanned`, `artifact`, `block` and `version`.
+Every 30 seconds and at the end of a pass, the progress log reports `pass`, `shortened`, `rows_skipped`, `versions_skipped`, `versions_damaged`, `scanned`, `artifact`, `block` and `version`.
 The line at the end of a pass adds `took`.
-Each document timeout logs its UUID as `skipped_document` and its version.
+The pass goes past what it cannot shorten, and names the document (`skipped_document`) and the version each time:
+
+- A version whose rebuild ran out of time keeps all its texts whole and counts in `versions_skipped`.
+
+- A version that the server cannot rebuild, because its stored form is damaged, keeps all its texts whole and counts in `versions_damaged`.
+  Its line is an error and holds the server's own error: recover that version from a backup.
+
+- A text whose update ran out of time, because another transaction held its row, stays whole alone, and the line names its block (`skipped_block`).
 
 ### Roll back to the earlier schema
 
 Run `packages/envoy/scripts/rollback-block-texts.sh` before rolling Dispatch back past the release that writes through `document_block_text_store`.
-It restores shortened block texts from their versions, checks each SHA-256, renames `kept_text` back to `text`, and removes the three range-migration records.
+It restores shortened block texts from their versions, checks each SHA-256, renames `kept_text` back to `text`, and removes the records of the range migrations that were applied.
 A later upgrade applies those migrations again.
 
 Use a checkout that holds the script and its migration files.
@@ -110,11 +122,13 @@ Validation scans for remaining marks before the final exclusive lock, while read
 To give up a rollback and stay on this release, drop the constraint that a failed run can leave on the table, and only then start the pass again:
 
 ```sh
-psql -X --no-password -v ON_ERROR_STOP=1 -c "set lock_timeout = '5s'" -c \
-  'alter table public.document_block_texts drop constraint if exists document_block_texts_rollback_whole'
+psql -X --no-password -v ON_ERROR_STOP=1 --single-transaction -c "set lock_timeout = '5s'" -c \
+  'alter table public.document_block_texts drop constraint if exists document_block_texts_rollback_whole' -c \
+  'update public.document_block_text_compaction set whole_due_at = null where singleton'
 ```
 
 While that constraint stands, every batch that shortens a text fails.
+Clearing `whole_due_at` makes the next pass over the whole table start at once.
 
 ## e2e-local.sh
 

@@ -176,3 +176,65 @@ func TestBlockTextVersionKeyProtectsOnlyNeededVersions(t *testing.T) {
 		t.Errorf("deleted document left %d block rows: %v", rows, err)
 	}
 }
+
+func TestBlockTextRangesAreCompleteAndHaveNoWholeText(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openTestStore(t)
+	artifact := blockRangeDocument(t, s, "whole")
+	for mask := range 32 {
+		for _, whole := range []bool{false, true} {
+			values := []any{1, 5, fmt.Sprintf("%x", sha256.Sum256([]byte("whole"))), "whole", 1}
+			for i := range values {
+				if mask&(1<<i) == 0 {
+					values[i] = nil
+				}
+			}
+			var kept any
+			if whole {
+				kept = "whole"
+			}
+			_, err := s.Pool.Exec(ctx, `insert into document_block_texts
+				(artifact_id, block_id, version, kept_text, shortened_offset, shortened_length,
+				 shortened_sha256, shortened_opening, shortened_version)
+				values ($1, $2, 1, $3, $4, $5, $6, $7, $8)`,
+				artifact, fmt.Sprintf("%d-%v", mask, whole), kept, values[0], values[1], values[2], values[3], values[4])
+			allowed := mask == 0 || mask == 31 && !whole
+			if allowed && err != nil {
+				t.Errorf("mask=%05b whole=%v: %v", mask, whole, err)
+			}
+			if !allowed && !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+				t.Errorf("mask=%05b whole=%v: %v, want check_violation", mask, whole, err)
+			}
+		}
+	}
+}
+
+func TestPreviousVersionWritesRecordWhenBlockTextsBecomeOwed(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openTestStore(t)
+	artifact := blockRangeDocument(t, s, "first")
+	var marked bool
+	if err := s.Pool.QueryRow(ctx, `select coalesce(d.texts_written_at = v.created_at, false)
+		from document_block_versions d join artifact_versions v on v.artifact_id = d.artifact_id
+		where d.artifact_id = $1`, artifact).Scan(&marked); err != nil || !marked {
+		t.Errorf("first version left no text timestamp: marked=%v, err=%v", marked, err)
+	}
+	if _, err := s.Pool.Exec(ctx, `update document_block_versions
+		set texts_written_at = now() - interval '16 hours', windows_owed_at = now() - interval '1 day'
+		where artifact_id = $1`, artifact); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
+			values ($1, 2, 'second', '[]')`, artifact); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select coalesce(texts_written_at = now(), false)
+			and windows_owed_at < now() - interval '23 hours' and version is null
+			from document_block_versions where artifact_id = $1`, artifact).Scan(&marked)
+	}); err != nil || !marked {
+		t.Errorf("a previous-build version write did not refresh the text timestamp and preserve the owed time: marked=%v, err=%v", marked, err)
+	}
+}

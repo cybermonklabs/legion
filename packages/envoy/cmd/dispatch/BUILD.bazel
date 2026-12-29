@@ -422,6 +422,22 @@ _LIVE_BINARIES = [_PLAIN_BINARY] + [
 # keep
 _DISPATCH_TEST_PARTS = [
     dict(
+        cases = ["TestLoadCardCorpusExplainsTheGeneratedDocumentPlan"],
+        rule = dict(
+            name = "dispatch_card_corpus_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = [
+                "//packages/envoy/scripts:card_questions.py",
+                "//scripts/e2e/lib:dispatch_log_line.py",
+            ],
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
         rule = dict(
             name = "event_store_refused_boot_test",

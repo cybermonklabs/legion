@@ -1,13 +1,18 @@
--- When an indexing last wrote a block text of the document (refs' BlockIndexing.Queue): the now() of
--- its transaction. An indexing can write a text at a version that is days old, under a new block
--- grammar or where the index comes late, and no version tells the block text compaction of it. Its
--- short pass reads the documents whose texts were written since (refs' ChangedBlockTexts).
---
--- A nullable column with no default rewrites no row. Null is a document that no build with this
--- column has written a text of; the pass over the whole table finds the past texts of such a
--- document. The previous release neither reads nor writes the column.
--- An image rollback leaves the column in place; no down migration is needed.
+-- Version writes and block indexing record when a document's texts became owed or were written.
+-- A nullable column without a default rewrites no row; the whole-table pass finds unmarked rows.
+lock table public.document_block_versions in access exclusive mode nowait;
 alter table document_block_versions add column texts_written_at timestamptz;
+create or replace function document_block_versions_owe() returns trigger language plpgsql as $$
+begin
+  insert into document_block_versions (artifact_id, version, windows_owed_at, texts_written_at)
+  values (new.artifact_id, null, now(), now())
+  on conflict (artifact_id) do update
+    set version = null,
+        windows_owed_at = coalesce(document_block_versions.windows_owed_at, excluded.windows_owed_at),
+        texts_written_at = now();
+  return null;
+end;
+$$;
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then

@@ -106,8 +106,7 @@ select exists (select from information_schema.columns
     if not exists (select from pg_constraint
       where conrelid = 'public.document_block_texts'::regclass and conname = 'document_block_texts_rollback_whole') then
       alter table public.document_block_texts add constraint document_block_texts_rollback_whole
-        check (shortened_offset is null and shortened_length is null and shortened_sha256 is null
-          and shortened_opening is null and shortened_version is null) not valid;
+        check (shortened_version is null) not valid;
     end if;
   end
   $$;
@@ -118,16 +117,23 @@ select exists (select from information_schema.columns
   set local constraint_exclusion = on;
   do $$
   begin
-    if exists (select from public.document_block_texts
-      where shortened_offset is not null or shortened_length is not null or shortened_sha256 is not null
-        or shortened_opening is not null or shortened_version is not null) then
+    if exists (select from public.document_block_texts where shortened_version is not null) then
       raise exception 'A marked block text remains. Restore every marked text before renaming the column';
     end if;
   end
   $$;
-  \ir :validation_down
-  \ir :key_down
-  \ir :ranges_down
+  select exists (select from public.schema_migrations where version = 20261229071436) as validation_applied,
+         exists (select from public.schema_migrations where version = 20261229071435) as key_applied,
+         exists (select from public.schema_migrations where version = 20261229071434) as ranges_applied \gset
+  \if :validation_applied
+    \ir :validation_down
+  \endif
+  \if :key_applied
+    \ir :key_down
+  \endif
+  \if :ranges_applied
+    \ir :ranges_down
+  \endif
   commit;
   \echo 'Block texts restored. The column is text. A later upgrade will apply all three migrations again.'
 \else

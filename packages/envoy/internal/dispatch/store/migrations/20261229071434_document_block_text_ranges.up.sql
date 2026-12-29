@@ -25,7 +25,10 @@ alter table public.document_block_texts
   add column shortened_length integer,
   add column shortened_sha256 text,
   add column shortened_opening text,
-  add column shortened_version integer;
+  add column shortened_version integer,
+  add constraint document_block_texts_shortening_complete check (
+    num_nonnulls(shortened_offset, shortened_length, shortened_sha256, shortened_opening, shortened_version) in (0, 5)
+    and (shortened_version is null or kept_text is null)) not valid;
 
 create function public.document_block_history_text(
   p_artifact uuid, p_version integer, p_offset integer, p_length integer, p_sha256 text)
@@ -66,19 +69,15 @@ end $$;
 create trigger document_block_texts_clear_shortening
   before update of kept_text on public.document_block_texts
   for each row
-  when (old.shortened_offset is not null or old.shortened_length is not null
-    or old.shortened_sha256 is not null or old.shortened_opening is not null
-    or old.shortened_version is not null)
+  when (old.shortened_version is not null)
   execute function public.document_block_texts_clear_shortening();
 
 create or replace view public.document_block_history
   (artifact_id, block_id, version, present, text, text_sha256, opening)
   with (security_invoker = on) as
   select b.artifact_id, b.block_id, b.version,
-         b.kept_text is not null or b.shortened_offset is not null or b.shortened_length is not null
-           or b.shortened_sha256 is not null or b.shortened_opening is not null or b.shortened_version is not null,
-         case when b.shortened_offset is not null or b.shortened_length is not null
-           or b.shortened_sha256 is not null or b.shortened_opening is not null or b.shortened_version is not null
+         b.kept_text is not null or b.shortened_version is not null,
+         case when b.shortened_version is not null
            then public.document_block_history_text(b.artifact_id, b.shortened_version,
              b.shortened_offset, b.shortened_length, b.shortened_sha256)
            else b.kept_text end,
@@ -110,7 +109,7 @@ comment on table public.document_block_texts is
 comment on view public.document_block_text_store is
   'Write block texts through kept_text. kept_text omits shortened past texts. Read document_block_history for whole text and removals. Qualify columns by their relation alias.';
 comment on table public.document_block_text_compaction is
-  'The server migration role owns this table and may update paused. dispatch_reader can only read it. Start: UPDATE public.document_block_text_compaction SET paused = false WHERE singleton. Stop: UPDATE public.document_block_text_compaction SET paused = true WHERE singleton. The update waits for a running batch, at most about six seconds. The server keeps the other columns. changed_due_at and whole_due_at: when the next pass over the changed documents and over the whole table starts. changed_since: that pass reads each document with a version created after this time less 12 hours, or with a block text written after this time less one hour. changed_began and changed_artifact: when the unfinished pass over the changed documents began, and the last document that it finished. whole_artifact, whole_block and whole_version: the last row that the unfinished pass over the whole table judged.';
+  'The server migration role owns this table and may update paused. dispatch_reader can only read it. Start: UPDATE public.document_block_text_compaction SET paused = false WHERE singleton. Stop: UPDATE public.document_block_text_compaction SET paused = true WHERE singleton. The update waits for a running batch, at most about six seconds. The server keeps the other columns. changed_due_at and whole_due_at: when the next pass over the changed documents and over the whole table starts. changed_since: that pass reads each document whose document_block_versions.texts_written_at is after this time less 13 hours. changed_began and changed_artifact: when the unfinished pass over the changed documents began, and the last document that it finished. whole_artifact, whole_block and whole_version: the last row that the unfinished pass over the whole table judged.';
 
 do $$
 begin

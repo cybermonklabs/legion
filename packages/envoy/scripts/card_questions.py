@@ -422,8 +422,8 @@ def load_plan(args):
         for queue in ("refs_grammar_owed", "refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
                       "refs_result_forms_owed", "refs_store_forms_owed", "block_grammar_owed"):
             out.append("delete from %s where id = any(%s);" % (queue, ids))
-        out.append("do $$ begin if to_regclass('public.refs_one_source_owed') is not null then "
-                   "delete from public.refs_one_source_owed where id = any(%s); end if; end $$;" % ids)
+        if args.one_source_owed == "true":
+            out.append("delete from refs_one_source_owed where id = any(%s);" % ids)
         for queue in ("reference_excerpt_owed", "doc_compaction_owed"):
             out.append("delete from %s where artifact_id = any(%s);" % (queue, ids))
     out += stated
@@ -873,6 +873,7 @@ def main():
     loading = commands.add_parser("load-plan")
     loading.add_argument("--corpus", required=True)
     loading.add_argument("--text-store", required=True, choices=("true", "false"))
+    loading.add_argument("--one-source-owed", required=True, choices=("true", "false"))
     planning = commands.add_parser("plan-sql")
     planning.add_argument("--plan", required=True)
     verifying = commands.add_parser("verify")

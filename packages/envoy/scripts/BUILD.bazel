@@ -23,6 +23,7 @@ tool_harness_test(
         "rollback_block_texts_test",
     ],
     data = [
+        "README.md",
         "rollback-block-texts.sh",
         "rollback_block_texts_test.py",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -43,6 +44,7 @@ tool_harness_test(
         "card_questions.py",
         "card_questions_test.py",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     services = ["postgres"],
     tools = ["postgresql"],
@@ -1057,6 +1059,11 @@ exports_files(
 
 exports_files(
     ["rollback-block-texts.sh"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+exports_files(
+    ["card_questions.py"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 

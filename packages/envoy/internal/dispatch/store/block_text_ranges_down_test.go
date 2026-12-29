@@ -29,10 +29,12 @@ func TestBlockTextRangeMigrationsCanBeReversedWithoutLosingText(t *testing.T) {
 	if err := run(20261229071436); err != nil {
 		t.Fatalf("reverse validation: %v", err)
 	}
-	var valid bool
-	if err := s.Pool.QueryRow(ctx, `select convalidated from pg_constraint
-		where conname = 'document_block_texts_shortened_version_fkey'`).Scan(&valid); err != nil || valid {
-		t.Fatalf("reverse validation: valid=%v, err=%v", valid, err)
+	for _, constraint := range []string{"document_block_texts_shortened_version_fkey", "document_block_texts_shortening_complete"} {
+		var valid bool
+		if err := s.Pool.QueryRow(ctx, `select convalidated from pg_constraint
+			where conrelid = 'document_block_texts'::regclass and conname = $1`, constraint).Scan(&valid); err != nil || valid {
+			t.Fatalf("reverse validation of %s: valid=%v, err=%v", constraint, valid, err)
+		}
 	}
 	if err := run(20261229071435); err != nil {
 		t.Fatalf("reverse key creation: %v", err)

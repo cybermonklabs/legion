@@ -72,10 +72,12 @@ class LoadPlanTest(unittest.TestCase):
                     "text": {"version": 1, "markdown": "A loaded document.", "blocks": []}}
             (corpus / "items.jsonl").write_text(json.dumps(item) + "\n")
             result = subprocess.run(["python3", str(Path(__file__).with_name("card_questions.py")), "load-plan",
-                                     "--corpus", str(corpus), "--text-store", "true"],
+                                     "--corpus", str(corpus), "--text-store", "true",
+                                     "--one-source-owed", str(one_source).lower()],
                                     text=True, capture_output=True, check=True)
             statements = [step["sql"] for line in result.stdout.splitlines() if "sql" in (step := json.loads(line))]
-            self.sql("begin;" + "\n".join(statements) + "commit;")
+            self.sql("begin;" + "\n".join("explain (analyze false) " + statement + "\n" + statement
+                                         for statement in statements) + "commit;")
         for queue in queues:
             with self.subTest(queue=queue):
                 self.assertEqual(self.sql("select id from " + queue), other)

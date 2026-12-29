@@ -220,7 +220,7 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 - To rename a table or a column with no second column and no double write, first ship a plain view over the table that already has the new names (`20261229010500_document_block_text_store`).
   Send every write through that view, and every read through a name that also stands after the rename: that view or another view of the table.
-  A later release drops the view and renames in one transaction (`20261229071434_document_block_text_ranges`), and a server of the release before still reads and saves.
+  A later release renames the table's column in one transaction while keeping the view (`20261229071434_document_block_text_ranges`), and a server of the release before still reads and saves.
   Set `security_invoker = on`, or the view judges the table's rights and row policies for its owner and not for the caller.
   PostgreSQL refuses `COPY … FROM`, and so Go's `CopyFrom`, on a plain view: such a writer keeps the table's name and changes with the rename.
   Begin the rename with one `lock table <views>, <table> in access exclusive mode nowait`: a rename that waits holds back later reads and writes, and it can deadlock with a save that read the table earlier in its transaction.
