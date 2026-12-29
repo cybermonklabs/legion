@@ -648,7 +648,7 @@ describe("new rights while a call has no answer", () => {
     expect(changed(read)).toEqual(["claim soft", "read", "read", "claim soft"]);
     const release = new Desk().start().silent("release");
     release.lease = giveUp(release.lease, release.now, "hand_back");
-    expect(changed(release.run())).toEqual(["claim soft", "hand_back 1", "hand_back 1"]);
+    expect(changed(release.run())).toEqual(["claim soft", "hand_back 1", "hand_back 1", "read"]);
   });
 
   test("a claim that the host no longer wants is looked for in place of going again", () => {
@@ -1159,4 +1159,48 @@ describe("rule 15: a claim that went out can win until it is settled", () => {
     desk.lease = putOff(desk.lease, desk.last.number, MINUTE, desk.now, least);
     expect(isOut(desk)).toBe(true);
   });
+});
+
+test("rule 15: twenty-four hours without answers keep bounded claim facts and a look settles them", () => {
+  const desk = new Desk()
+    .silent("claim")
+    .start()
+    .wait(24 * 60 * MINUTE);
+  expect(desk.lease.claims.length).toBeLessThanOrEqual(33);
+  desk
+    .silent()
+    .beat()
+    .wait(60 * MINUTE)
+    .beat();
+  expect(desk.lease.claims.length).toBeLessThanOrEqual(33);
+  expect(canStillWin(desk.lease.claims, desk.lease.lookedAt, 10 * SECOND)).toBe(false);
+});
+
+test("rule 15: two old unobserved claims cannot be settled as one by a newly named epoch", () => {
+  let lease = want(newLease(ME), 0);
+  lease = sent(lease, { verb: "claim", mode: "soft" }, 1, 0, least);
+  lease = sent(lease, { verb: "claim", mode: "soft" }, 2, 5 * SECOND, least);
+  const now = 726 * SECOND;
+  lease = sent(lease, { verb: "claim", mode: "soft" }, 3, now, least);
+  lease = giveUp(lease, now, "release");
+  lease = sent(lease, { verb: "read" }, 4, now, least);
+  lease = readAnswered(
+    lease,
+    4,
+    {
+      result: "lease",
+      holder: {
+        session: "s1",
+        client_instance_id: "p1",
+        holder_state: "live",
+        last_seen: 0,
+        handed_back: false,
+      },
+      holder_epoch: 1n,
+    },
+    now,
+    least
+  ).lease;
+  expect(canStillWin(lease.claims, lease.lookedAt, 5 * SECOND)).toBe(true);
+  expect(lease.claims.length).toBe(2);
 });

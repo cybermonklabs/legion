@@ -65,12 +65,13 @@ export class RoleActor {
     this.#options.moved();
   }
 
-  end(): void {
+  end(): readonly (() => void)[] {
     this.#ended = true;
     this.#acts.length = 0;
     this.#cancelTimer?.();
-    for (const drop of this.#open.values()) drop();
+    const drops = [...this.#open.values()];
     this.#open.clear();
+    return drops;
   }
 
   #isDue(): boolean {

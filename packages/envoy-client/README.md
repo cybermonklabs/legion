@@ -457,6 +457,7 @@ The end of the session's presence always keeps a share, since a start that comes
 A `want` for a role that the session holds already gives no word, so the host keeps the last word itself.
 One for a role that the host has let go, before its release went out, gives `held` at once.
 After the word `lost`, the library claims the role only when the host asks for it again.
+Where the host had asked again before that word came, that claim goes on, and its answer is told.
 
 The library calls `RoleHost.give` with one item of a role, whose `kind` says what it is: a message (`copy`, with its decoded `envelope`), or the word that messages of the role expired or can have been lost, and when (`gap`).
 The calls of a role start in stored order, and at most 16 of them are open.

@@ -41,6 +41,7 @@ export class RoleMail {
   readonly #actors = new Map<string, RoleActor>();
   readonly #questions = new Map<number, (holder: RoleHolder) => void>();
   readonly #watchers = new Set<() => void>();
+  #isCutOff = true;
   #up = false;
   #hasRights = true;
   #asked = 0;
@@ -49,6 +50,7 @@ export class RoleMail {
   #cancelBeat: (() => void) | undefined;
   #end: EndTimes | undefined;
   #closing: Promise<void> | undefined;
+  #areRolesOver = false;
   #ended = false;
 
   constructor(options: RoleMailOptions) {
@@ -73,12 +75,12 @@ export class RoleMail {
     const by = this.#clock.now() + RELEASED_WITHIN_MS;
     return this.#until(
       () => actor.role.hasLetGo >= letsGo,
-      () => (this.#ended ? this.#clock.now() : by)
+      () => (this.#areRolesOver ? this.#clock.now() : by)
     ).then((taken) => (taken ? "taken" : "going-on"));
   }
 
   holder(role: RoleName): Promise<RoleHolder> {
-    if (this.#ended) return Promise.resolve("not-known");
+    if (this.#areRolesOver) return Promise.resolve("not-known");
     this.#asked += 1;
     const ask = this.#asked;
     const { promise, resolve } = Promise.withResolvers<RoleHolder>();
@@ -93,9 +95,16 @@ export class RoleMail {
 
   heartbeatUp(): void {
     this.#beat({ kind: "up" });
+    this.#setCutOff(false);
+  }
+
+  #setCutOff(isCutOff: boolean): void {
+    this.#isCutOff = isCutOff;
+    this.#look();
   }
 
   down(): void {
+    this.#isCutOff = true;
     this.#beat({ kind: "down" });
     this.rightsEnd();
   }
@@ -114,11 +123,13 @@ export class RoleMail {
     this.#hasRights = true;
     this.#beat({ kind: "up" });
     for (const actor of this.#actors.values()) actor.on({ kind });
+    this.#setCutOff(false);
   }
 
   noRights(): void {
     this.#up = false;
     this.#hasRights = false;
+    this.#isCutOff = true;
     this.#beat({ kind: "no-rights" });
     for (const actor of this.#actors.values()) actor.on({ kind: "no-rights" });
     this.#tellSession({ kind: "no-rights" });
@@ -146,9 +157,9 @@ export class RoleMail {
     if (this.#hasRights && this.#heartbeat.beats > 0) {
       const last = () => this.#end?.last ?? 0;
       const isOver = (actor: RoleActor) =>
-        actor.isResting && hasEnded(actor.role, this.#clock.now());
+        actor.isResting && hasEnded(actor.role, this.#clock.now(), this.#isCutOff);
       await this.#until(() => [...this.#actors.values()].every(isOver), last);
-      for (const actor of this.#actors.values()) actor.end();
+      this.#endRoles();
       this.#beat({ kind: "end" });
       await this.#until(() => this.#heartbeat.ending === "done", last);
     }
@@ -157,9 +168,7 @@ export class RoleMail {
 
   crash(): void {
     this.#ended = true;
-    for (const actor of this.#actors.values()) actor.end();
-    for (const answer of this.#questions.values()) answer("not-known");
-    this.#questions.clear();
+    this.#endRoles();
     this.#cancelBeat?.();
     this.#up = false;
     this.#heartbeat = { ...this.#heartbeat, ending: "done" };
@@ -184,8 +193,13 @@ export class RoleMail {
     }
   }
 
-  get #areRolesOver(): boolean {
-    return this.#heartbeat.ending !== "no";
+  #endRoles(): void {
+    this.#areRolesOver = true;
+    const drops = [...this.#actors.values()].flatMap((actor) => actor.end());
+    for (const answer of this.#questions.values()) answer("not-known");
+    this.#questions.clear();
+    for (const drop of drops) drop();
+    this.#look();
   }
 
   #actor(name: RoleName): RoleActor {

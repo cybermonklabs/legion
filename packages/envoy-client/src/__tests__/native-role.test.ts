@@ -1309,8 +1309,9 @@ describe("the host's word while a call is open", () => {
   test("a claim that the host asked for stays due when an older read says that nobody has the role", () => {
     const rig = new Rig().holds().on({ kind: "beat" }).on({ kind: "want" });
     rig.answer("read", { result: "lease", holder: null, holder_epoch: 9n });
-    expect(rig.since()).toEqual(["read", "claim soft"]);
+    expect(rig.since()).toEqual(["read", "told lost", "claim soft"]);
     expect(rig.answer("claim", { ...HELD, holder_epoch: 10n }).since()).toEqual([
+      "told held",
       "catchup 10 after 0",
     ]);
   });

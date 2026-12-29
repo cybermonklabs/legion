@@ -148,6 +148,8 @@ A conclusion such as "lost" or "a `read` is due" is right only until the next ev
 | The program's end, with its bounds | `close`. A second one can only shorten it. `RoleMail` keeps it, and every role reads it there: a role goes into its ending with the first event after it, whichever that is, and has not ended before |
 
 Four functions work out the rest: `nextCall` which call goes and when to look again, `canStillWin` whether a claim can still make the session a holder, `isGivenBack` whether the role is surely gone, and `concluded` what the host hears.
+The lease also answers whether a holder call can still go before a deadline, from the same scheduling rules as `nextCall`.
+The program's end uses that answer, not another approximation of its calls and pauses.
 The hand-over follows the epoch of the lease: a new one means that the mailbox is read from the start.
 `LeaseChange.mail` says how a hold ends: at `lose` the host gets nothing more, and at `drop` what is owed is forgotten too, since another session has the role.
 
@@ -157,6 +159,8 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 - A claim that went out can win until it is settled: by its own answer, by a `read` that went out at least 5 seconds later (10 at the end of the program), or, where it is the only one, by a `read` that names a new epoch of this session.
   `release` answers `taken` only then.
+  When another claim goes out, requests older than 12 minutes leave the wire, but the newest unsettled one stays as the doubt for them all.
+  That entry settles by a later look alone, never by the rule for a single claim's newly named epoch.
 
 - An epoch of this session that is not over is a whole hold, however the library heard of it.
   Where the host wants the role, it hears `held`, its mail is read, and a soft claim follows, so that the service knows where to push.
@@ -222,6 +226,8 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   Once the program ends, no claim goes out any more.
   Where something is owed, or the host has let the role go, a `read` goes at once and again each second, as long as the library does not know who has the role or a claim can still win.
   A receipt that has had no answer more than once goes again at once too, since its next try could come after the end.
+  If the whole connection is gone, unsent work stays until the final bound in case it returns.
+  If only role rights are down while the heartbeat still stands, the roles leave the presence its reserved share.
 
 - Nothing goes out under an epoch that is over, neither a receipt nor a release.
 

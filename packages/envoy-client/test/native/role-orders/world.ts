@@ -18,7 +18,7 @@ const ENDS_SOON_MS = 1_000;
 const ENDS_MS = 10_000;
 
 const VERBS = ["claim", "read", "release", "receipt"] as const;
-const FATES = ["arrives", "served", "lost", "told to wait"] as const;
+const FATES = ["arrives", "served", "newest served", "lost", "told to wait"] as const;
 
 const OTHER_EVENTS = [
   "want",
@@ -72,7 +72,7 @@ export const EVENTS: readonly OrderEvent[] = [
 export interface OrderLibrary {
   readonly RoleActor: new (options: RoleActorOptions) => RoleActor;
   readonly endTimes: (now: number, withinMs: number) => EndTimes;
-  readonly hasEnded: (role: Role, now: number) => boolean;
+  readonly hasEnded: (role: Role, now: number, isCutOff: boolean) => boolean;
   readonly endsWithinMs?: number;
 }
 
@@ -253,7 +253,7 @@ export class OrderWorld {
     for (let act = this.#later.shift(); act !== undefined; act = this.#later.shift()) act();
     if (this.#until === undefined || this.#overAt !== undefined) return;
     const isLast = this.#now >= this.#until.last;
-    if (!isLast && !this.#library.hasEnded(this.#actor.role, this.#now)) return;
+    if (!isLast && !this.#library.hasEnded(this.#actor.role, this.#now, this.#isDown)) return;
     this.#overAt = this.#now;
     this.#actor.end();
   }
@@ -435,7 +435,12 @@ export class OrderWorld {
   #playCall(event: string): boolean {
     const verb = VERBS.find((name) => event.startsWith(`${name} `));
     if (verb === undefined) throw new Error(`no event is ${event}`);
-    const flight = this.calls.first(verb);
+    const flight = event.endsWith(" newest served")
+      ? this.calls
+          .of(verb)
+          .filter((one) => this.calls.isHere(one) && !one.isLost)
+          .at(-1)
+      : this.calls.first(verb);
     if (flight === undefined) return false;
     switch (event.slice(verb.length + 1)) {
       case "arrives":
@@ -443,6 +448,7 @@ export class OrderWorld {
         this.#serve(flight);
         return true;
       case "served":
+      case "newest served":
         this.#deliver(flight);
         return true;
       case "lost":
@@ -573,6 +579,12 @@ export class OrderWorld {
   }
 
   #judgeEnd(overAt: number): void {
+    const end = this.#until;
+    if (end !== undefined && this.judge.upAt <= overAt) {
+      const usesShare =
+        this.judge.upAt <= end.receipts ? overAt > end.receipts : overAt >= end.last;
+      if (usesShare) this.judge.fail("the roles consume the presence end's reserved share");
+    }
     for (const flight of this.calls.of("claim")) {
       if (this.calls.isOnItsWay(flight) && this.judge.isYoung(flight, overAt)) this.#serve(flight);
     }

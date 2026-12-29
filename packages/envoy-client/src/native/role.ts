@@ -39,6 +39,7 @@ import {
   awaited,
   type Beside,
   canStillHold,
+  canStillSend,
   claimAgain,
   claimAnswered,
   closing,
@@ -227,27 +228,45 @@ export function isMailClear({ mail, lease }: Role): boolean {
   return hostIsDone(mail) && (mail.endings.length === 0 || !canStillHold(lease));
 }
 
-export function hasEnded(role: Role, now: number): boolean {
+export function hasEnded(role: Role, now: number, isCutOff: boolean): boolean {
   const { inputs, lease, mail } = role;
   const end = inputs.end();
   if (end === undefined || lease.endedAfter === undefined) return false;
   const isOver = isWanted(lease) || isGivenBack(lease);
   if (isOver && (isMailClear(role) || (now >= end.host && mail.endings.length === 0))) return true;
-  return now >= receiptsBy(role, end) && !hasMoreToSay(role, now);
+  return now >= receiptsBy(role, end) && !hasMoreToSay(role, now, isCutOff);
 }
 
 function receiptsBy({ backAt }: Role, { receipts, last }: EndTimes): number {
   return Math.max(receipts, (backAt + last) / 2);
 }
 
-function hasMoreToSay({ lease, mail, endWaits }: Role, now: number): boolean {
-  const epoch = epochInUse(lease);
-  if (epoch === undefined) return false;
-  const isUnsent = mail.endings.some(({ copy }) => {
-    const wait = endWaits.get(copy);
-    return wait === undefined || (wait.call === undefined && isDue(wait, now));
-  });
-  return isUnsent || (!isWanted(lease) && lease.tried?.epoch !== epoch);
+function hasMoreToSay(role: Role, now: number, isCutOff: boolean): boolean {
+  if (!role.up && !isCutOff) return false;
+  const { lease, mail, endWaits, inputs } = role;
+  const by = isCutOff ? (inputs.end()?.last ?? now) : now;
+  const isUnsent =
+    epochInUse(lease) !== undefined &&
+    mail.endings.some(({ copy }) => {
+      const wait = endWaits.get(copy);
+      return wait === undefined || (wait.call === undefined && wait.until <= by);
+    });
+  return isUnsent || canStillSend(lease, now, beside(role), by);
+}
+
+function beside(role: Role): Beside {
+  const { mail, letGoBy, backAt, inputs } = role;
+  const isOwing = mail.endings.length > 0;
+  const end = inputs.end();
+  const host = end?.host ?? NEVER_ENDS;
+  const receipts = end === undefined ? NEVER_ENDS : receiptsBy(role, end);
+  const goesBy = Math.min(letGoBy, isOwing ? receipts : host);
+  return {
+    isClear: isMailClear(role),
+    isOwing,
+    lateAt: isOwing ? Math.max(goesBy, Math.min(backAt + ENDS_FIRST_MS, receipts)) : goesBy,
+    ...(end && { askEvery: end.askEvery }),
+  };
 }
 
 export function openCalls({ lease, readWait, lastRead, endWaits }: Role): ReadonlySet<number> {
@@ -599,9 +618,9 @@ class Step {
 
   #callLease(): void {
     const { up, inputs } = this.#role;
-    const beside = this.#beside();
+    const besideLease = beside(this.#role);
     for (;;) {
-      const { call, at, due } = nextCall(this.#role.lease, this.#now, beside);
+      const { call, at, due } = nextCall(this.#role.lease, this.#now, besideLease);
       const lease = awaited(this.#role.lease, due, this.#now);
       this.#set({ lease });
       if (at !== undefined) this.#due.push(at);
@@ -614,21 +633,6 @@ class Step {
 
   #isCutOff(isWaiting: boolean): void {
     this.#set({ offSince: isWaiting ? (this.#role.offSince ?? this.#now) : undefined });
-  }
-
-  #beside(): Beside {
-    const { mail, letGoBy, backAt, inputs } = this.#role;
-    const isOwing = mail.endings.length > 0;
-    const end = inputs.end();
-    const host = end?.host ?? NEVER_ENDS;
-    const receipts = end === undefined ? NEVER_ENDS : receiptsBy(this.#role, end);
-    const goesBy = Math.min(letGoBy, isOwing ? receipts : host);
-    return {
-      isClear: isMailClear(this.#role),
-      isOwing,
-      lateAt: isOwing ? Math.max(goesBy, Math.min(backAt + ENDS_FIRST_MS, receipts)) : goesBy,
-      ...(end && { askEvery: end.askEvery }),
-    };
   }
 
   #leaseRequest(call: LeaseCall): RoleRequest {

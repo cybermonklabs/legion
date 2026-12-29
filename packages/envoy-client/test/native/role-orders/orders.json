@@ -873,6 +873,112 @@
     {
       "name": "A8: a claim that is refused after the look for the refusal went out brings no second look at once",
       "events": ["want", "claim served", "rights go", "time", "release served"]
+    },
+    {
+      "name": "C9: a look ends the hold the host knows while a newer wish waits",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "claim told to wait long",
+        "other takes",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "C9: a newer empty epoch ends the hold while the newer wish goes on",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "claim told to wait long",
+        "other takes",
+        "other releases",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 11: a newer unwanted epoch is looked for while an older release has no answer",
+      "events": [
+        "want",
+        "time",
+        "claim newest served",
+        "handled",
+        "release",
+        "time",
+        "time",
+        "release arrives",
+        "claim arrives",
+        "beat",
+        "time",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "A8: the older look cannot answer the refusal of a later claim",
+      "events": [
+        "want",
+        "rights go",
+        "claim served",
+        "read arrives",
+        "want",
+        "time",
+        "claim served",
+        "old claim arrives",
+        "read served"
+      ]
+    },
+    {
+      "name": "K20: new rights bring a soft claim and no loss left over from a refusal",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "release arrives",
+        "time",
+        "time",
+        "other takes",
+        "other releases",
+        "read served",
+        "rights come"
+      ]
+    },
+    {
+      "name": "section 2: a named release pause preserves the presence end's share",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "release",
+        "time",
+        "release told to wait",
+        "leases are lost",
+        "claim arrives",
+        "ends",
+        "read served"
+      ]
+    },
+    {
+      "name": "E5: an unknown epoch recovers when the connection returns in end's share",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "handled",
+        "leases are lost",
+        "claim arrives",
+        "receipt served",
+        "connection breaks",
+        "release",
+        "ends",
+        "the last share",
+        "connection",
+        "read served"
+      ]
     }
   ],
   "endings": [
@@ -885,7 +991,7 @@
       "events": [
         "want",
         "time",
-        "claim served",
+        "claim newest served",
         "handled",
         "leases are lost",
         "claim arrives",
@@ -898,7 +1004,7 @@
       "events": [
         "want",
         "time",
-        "claim served",
+        "claim newest served",
         "handled",
         "leases are lost",
         "claim arrives",
