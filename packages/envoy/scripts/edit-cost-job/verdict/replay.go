@@ -38,6 +38,8 @@ type replayRow struct {
 	Blocks           json.RawMessage `json:"blocks"`
 	Tuples           json.RawMessage `json:"tuples"`
 	Broken           []string        `json:"broken"`
+
+	ReplayedTokenJSON string `json:"replayed_token_json"`
 }
 
 func countColumn(count *int) string {
@@ -101,8 +103,12 @@ func readReplay(path string) ([]replayRow, []string, error) {
 	return rows, raw, nil
 }
 
-func checkDigests(path string, rows []replayRow) error {
+func checkDigests(path string, rows []replayRow, compared, storedExempt []bool) error {
 	for at, row := range rows {
+		if !compared[at] {
+			continue
+		}
+		stored := storedExempt[at]
 		for _, pair := range []struct{ digest, bytes, of string }{
 			{row.DocumentToken, row.VersionTokenJSON, "document_token over version_token_json"},
 			{row.OutcomeToken, row.OutcomeTokenJSON, "outcome_token over outcome_token_json"},
@@ -118,18 +124,23 @@ func checkDigests(path string, rows []replayRow) error {
 			}
 		}
 		generated := strings.HasPrefix(row.Shape, "generated/") || strings.HasPrefix(row.Shape, "regression/")
-		if row.VersionMade && (generated || row.ReplayedMarkdown != "") && row.VersionMarkdown != row.ReplayedMarkdown {
+		if !stored && row.VersionMade && (generated || row.ReplayedMarkdown != "") && row.VersionMarkdown != row.ReplayedMarkdown {
 			return fmt.Errorf("%s, row %d (%s %s %s): version_markdown is not its replayed_markdown, the whole rendering of the read state plus the write's updates:\n  %s", path, at+1, row.Shape, row.Edit, row.Room, differenceIn(row.ReplayedMarkdown, row.VersionMarkdown))
+		}
+		if !stored && row.VersionMade && row.ReplayedTokenJSON != "" && row.VersionTokenJSON != row.ReplayedTokenJSON {
+			return fmt.Errorf("%s, row %d (%s %s %s): version_token_json is not its replayed_token_json, the read state plus the write's updates", path, at+1, row.Shape, row.Edit, row.Room)
+		}
+		if !stored && row.OutcomeToken != "" && row.ReplayedTokenJSON != "" && row.OutcomeTokenJSON != row.ReplayedTokenJSON {
+			return fmt.Errorf("%s, row %d (%s %s %s): outcome_token_json is not its replayed_token_json, the read state plus the write's updates", path, at+1, row.Shape, row.Edit, row.Room)
 		}
 	}
 	return nil
 }
 
-// Temporary parses consume the generator differently; seeded and browser IDs are not renamed.
-func mintedNames(rows []replayRow, raw []string, compared []bool) map[string]map[string]string {
+func mintedNames(rows []replayRow, compared [][]column) map[string]map[string]string {
 	shapes := map[string]map[string]string{}
-	for at, line := range raw {
-		if !compared[at] {
+	for at, values := range compared {
+		if len(values) == 0 {
 			continue
 		}
 		names := shapes[rows[at].Shape]
@@ -137,9 +148,11 @@ func mintedNames(rows []replayRow, raw []string, compared []bool) map[string]map
 			names = map[string]string{}
 			shapes[rows[at].Shape] = names
 		}
-		for _, id := range mintedID.FindAllString(line, -1) {
-			if _, named := names[id]; !named {
-				names[id] = fmt.Sprintf("edmint-#%d", len(names)+1)
+		for _, value := range values {
+			for _, id := range mintedID.FindAllString(value.Value, -1) {
+				if _, named := names[id]; !named {
+					names[id] = fmt.Sprintf("edmint-#%d", len(names)+1)
+				}
 			}
 		}
 	}
@@ -160,7 +173,12 @@ func sequencesOf(rows []replayRow) ([]string, map[string][]int) {
 }
 
 func rename(names map[string]string, text string) string {
-	return mintedID.ReplaceAllStringFunc(text, func(id string) string { return names[id] })
+	return mintedID.ReplaceAllStringFunc(text, func(id string) string {
+		if name, held := names[id]; held {
+			return name
+		}
+		return id
+	})
 }
 
 type column struct {
@@ -191,6 +209,7 @@ func columnsOf(row replayRow, names map[string]string) []column {
 		{"version_made", strconv.FormatBool(row.VersionMade)},
 		{"version_markdown", renamed(row.VersionMarkdown)},
 		{"replayed_markdown", renamed(row.ReplayedMarkdown)},
+		{"replayed_token_json", renamed(row.ReplayedTokenJSON)},
 		{"version_token_json", renamed(row.VersionTokenJSON)},
 		{"document_token", digest(row.DocumentToken, row.VersionTokenJSON)},
 		{"outcome_changed", strconv.FormatBool(row.OutcomeChanged)},
@@ -207,6 +226,31 @@ func columnsOf(row replayRow, names map[string]string) []column {
 	}
 }
 
+func comparedColumns(base, row replayRow, names map[string]string, equalBreaks bool) []column {
+	refused := slices.Contains(base.Broken, "refused") && !base.VersionMade
+	stored := slices.Contains(base.Broken, "stored")
+	if equalBreaks && stored {
+		return columnsOf(row, names)
+	}
+	if refused {
+		row.Error = operationRefusals(row.Error)
+	}
+	values := columnsOf(row, names)
+	return slices.DeleteFunc(values, func(value column) bool {
+		switch value.Name {
+		case "version_made":
+			return refused && !stored
+		case "version_markdown", "version_token_json", "document_token", "tasks_done", "tasks_total", "tasks_version", "blocks", "tuples":
+			return refused || stored
+		case "lost_ops":
+			return slices.Contains(base.Broken, "lost") || slices.Contains(base.Broken, "refused")
+		case "broken":
+			return len(base.Broken) > 0 && !equalBreaks
+		}
+		return false
+	})
+}
+
 func differenceIn(base, head string) string {
 	at := 0
 	for at < len(base) && at < len(head) && base[at] == head[at] {
@@ -219,19 +263,13 @@ func differenceIn(base, head string) string {
 	return fmt.Sprintf("they first differ at byte %d, where the base reads %s and the head reads %s", at, window(base), window(head))
 }
 
-func replayCompare(w io.Writer, basePath, headPath string) error {
+func replayCompare(w io.Writer, basePath, headPath string, allowEqualBreaks bool) error {
 	base, baseRaw, err := readReplay(basePath)
 	if err != nil {
 		return err
 	}
-	head, headRaw, err := readReplay(headPath)
+	head, _, err := readReplay(headPath)
 	if err != nil {
-		return err
-	}
-	if err := checkDigests(basePath, base); err != nil {
-		return err
-	}
-	if err := checkDigests(headPath, head); err != nil {
 		return err
 	}
 	if len(base) == 0 || len(head) == 0 {
@@ -242,65 +280,75 @@ func replayCompare(w io.Writer, basePath, headPath string) error {
 	if !slices.Equal(baseOrder, headOrder) {
 		return fmt.Errorf("the replay wrote %d rows at the base and %d at the head, in sequences that differ", len(base), len(head))
 	}
-	for at, row := range head {
-		if len(row.Broken) > 0 {
-			return fmt.Errorf("row %d of %d, the head's %s %s %s broke the rule %s", at+1, len(head), row.Shape, row.Edit, row.Room, strings.Join(row.Broken, " and the rule "))
-		}
-	}
 	baseCompared, headCompared := make([]bool, len(base)), make([]bool, len(head))
+	baseStoredExempt, headStoredExempt := make([]bool, len(base)), make([]bool, len(head))
+	baseValues, headValues := make([][]column, len(base)), make([][]column, len(head))
+	equalBreaks := make([]bool, len(base))
 	endedLost, endedTyped := 0, 0
 	for _, key := range baseOrder {
 		rows, heads := baseSequences[key], headSequences[key]
 		last := base[rows[len(rows)-1]]
 		for index, at := range rows {
 			for _, broken := range base[at].Broken {
-				if !slices.Contains([]string{"lost", "refused", "typed"}, broken) || index != len(rows)-1 {
+				if !slices.Contains([]string{"lost", "refused", "typed", "stored"}, broken) || (broken != "lost" && index != len(rows)-1) {
 					return fmt.Errorf("the base's %s %s %s carries unapproved or nonterminal broken rule %q", base[at].Shape, base[at].Edit, base[at].Room, broken)
 				}
 			}
 		}
-		if len(heads) < len(rows) || (len(heads) > len(rows) && len(last.Broken) == 0) {
+		terminal := slices.Contains(last.Broken, "refused") || slices.Contains(last.Broken, "typed") || slices.Contains(last.Broken, "stored")
+		if len(heads) < len(rows) || (len(heads) > len(rows) && !terminal) {
 			return fmt.Errorf("the replay wrote %d rows at the base and %d at the head, and the sequence %s %s holds %d at the base and %d at the head", len(base), len(head), last.Shape, last.Room, len(rows), len(heads))
 		}
 		switch {
-		case slices.Contains(last.Broken, "lost") || slices.Contains(last.Broken, "refused"):
+		case slices.Contains(last.Broken, "refused"):
 			endedLost++
-		case slices.Contains(last.Broken, "typed"):
+		case slices.Contains(last.Broken, "typed") || slices.Contains(last.Broken, "stored"):
 			endedTyped++
 		}
 		for index, at := range rows {
-			baseCompared[at], headCompared[heads[index]] = true, true
+			headAt := heads[index]
+			baseCompared[at], headCompared[headAt] = true, true
+			equalBreaks[at] = allowEqualBreaks && len(base[at].Broken) > 0 && slices.Equal(base[at].Broken, head[headAt].Broken)
+			baseStoredExempt[at] = slices.Contains(base[at].Broken, "stored")
+			headStoredExempt[headAt] = equalBreaks[at] && baseStoredExempt[at]
+			baseValues[at] = comparedColumns(base[at], base[at], nil, equalBreaks[at])
+			headValues[headAt] = comparedColumns(base[at], head[headAt], nil, equalBreaks[at])
 		}
 	}
-	baseNames, headNames := mintedNames(base, baseRaw, baseCompared), mintedNames(head, headRaw, headCompared)
-	refusedColumns := []string{"version_made", "version_markdown", "version_token_json", "document_token", "tasks_done", "tasks_total", "tasks_version", "blocks", "tuples"}
+	if err := checkDigests(basePath, base, baseCompared, baseStoredExempt); err != nil {
+		return err
+	}
+	if err := checkDigests(headPath, head, headCompared, headStoredExempt); err != nil {
+		return err
+	}
+	baseNames, headNames := mintedNames(base, baseValues), mintedNames(head, headValues)
 	for _, key := range baseOrder {
 		for index, at := range baseSequences[key] {
 			headAt := headSequences[key][index]
+			if allowEqualBreaks && (slices.Contains(base[at].Broken, "stored") || slices.Contains(head[headAt].Broken, "stored")) && !equalBreaks[at] {
+				return fmt.Errorf("row %d, the stored-state break of %s %s %s is not shared exactly by the base and head", at+1, base[at].Shape, base[at].Edit, base[at].Room)
+			}
+			if len(head[headAt].Broken) > 0 && !equalBreaks[at] {
+				return fmt.Errorf("row %d of %d, the head's %s %s %s broke the rule %s", headAt+1, len(head), head[headAt].Shape, head[headAt].Edit, head[headAt].Room, strings.Join(head[headAt].Broken, " and the rule "))
+			}
 			refused := slices.Contains(base[at].Broken, "refused") && !base[at].VersionMade
-			if refused && head[headAt].OutcomeChanged && !head[headAt].VersionMade {
+			if refused && !equalBreaks[at] && head[headAt].OutcomeChanged && !head[headAt].VersionMade {
 				return fmt.Errorf("row %d of %d, the head's %s %s %s made no version of a change the base refused as lost", headAt+1, len(head), head[headAt].Shape, head[headAt].Edit, head[headAt].Room)
 			}
-			baseRow := columnsOf(base[at], baseNames[base[at].Shape])
-			headRow := columnsOf(head[headAt], headNames[head[headAt].Shape])
+			baseRow := comparedColumns(base[at], base[at], baseNames[base[at].Shape], equalBreaks[at])
+			headRow := comparedColumns(base[at], head[headAt], headNames[head[headAt].Shape], equalBreaks[at])
 			for column := range baseRow {
 				name, baseValue, headValue := baseRow[column].Name, baseRow[column].Value, headRow[column].Value
-				if refused && slices.Contains(refusedColumns, name) {
-					continue
-				}
-				if name == "lost_ops" && (slices.Contains(base[at].Broken, "lost") || slices.Contains(base[at].Broken, "refused")) {
-					continue
-				}
-				if name == "broken" && len(base[at].Broken) > 0 {
-					continue
-				}
-				if refused && name == "error" {
-					baseValue, headValue = operationRefusals(baseValue), operationRefusals(headValue)
-				}
 				if baseValue == headValue {
 					continue
 				}
 				return fmt.Errorf("row %d of %d, the base's %s %s %s and the head's %s %s %s, differ in %s:\n  %s", at+1, len(base), base[at].Shape, base[at].Edit, base[at].Room, head[headAt].Shape, head[headAt].Edit, head[headAt].Room, name, differenceIn(baseValue, headValue))
+			}
+			if equalBreaks[at] {
+				row := base[at]
+				if _, err := fmt.Fprintf(w, "replay-compare: equal broken rules %s: %s %s %s\n", strings.Join(row.Broken, " and "), row.Shape, row.Edit, row.Room); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -311,7 +359,7 @@ func replayCompare(w io.Writer, basePath, headPath string) error {
 		}
 		return count
 	}
-	_, err = fmt.Fprintf(w, "replay-compare: %d rows at the base and %d at the head, equal column by column after the rename of %d shape-scoped minted ids at the base and %d at the head; %d seeded ids kept their bytes; the base ended %d sequences at a write it reported or refused as lost and %d at a write that did not keep a browser's typed words in their block, compared as far as that write\n", len(base), len(head), countNames(baseNames), countNames(headNames), len(seededNames(baseRaw)), endedLost, endedTyped)
+	_, err = fmt.Fprintf(w, "replay-compare: %d rows at the base and %d at the head, equal column by column after the rename of %d shape-scoped minted ids at the base and %d at the head; %d seeded ids kept their bytes; the base ended %d sequences at a write it refused as lost and %d at a write that did not keep a browser's typed words in their block or stored read state, compared as far as that write\n", len(base), len(head), countNames(baseNames), countNames(headNames), len(seededNames(baseRaw)), endedLost, endedTyped)
 	return err
 }
 
@@ -338,11 +386,12 @@ func seededNames(raw []string) map[string]bool {
 func replayCompareMain(stdout, stderr io.Writer, args []string) error {
 	set := flag.NewFlagSet("verdict replay-compare", flag.ContinueOnError)
 	set.SetOutput(stderr)
+	allowEqualBreaks := set.Bool("allow-equal-breaks", false, "accept and name equal broken rules for parts before P4")
 	if err := set.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
 	if set.NArg() != 2 {
 		return fmt.Errorf("%w: replay-compare takes the base's file and the head's, and got %d arguments", errUsage, set.NArg())
 	}
-	return replayCompare(stdout, set.Arg(0), set.Arg(1))
+	return replayCompare(stdout, set.Arg(0), set.Arg(1), *allowEqualBreaks)
 }

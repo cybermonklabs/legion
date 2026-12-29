@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-const usage = "usage: verdict replay-compare <base.jsonl> <head.jsonl>\n"
+const usage = "usage: verdict replay-compare [--allow-equal-breaks] <base.jsonl> <head.jsonl>\n"
 
 var errUsage = errors.New("usage")
 

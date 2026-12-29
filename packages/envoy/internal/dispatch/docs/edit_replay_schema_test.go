@@ -25,8 +25,6 @@ var schemaInstallHeld *schemaInstallHolds
 func runSchemaInstallReplay(t *testing.T, run *replayRun) {
 	t.Run("transaction", func(t *testing.T) { schemaInstallTransactionRow(t, run) })
 	t.Run("no-text", func(t *testing.T) { schemaInstallNoTextRow(t, run) })
-	t.Run("respelled-no-text", func(t *testing.T) { schemaInstallRespelledNoTextRow(t, run) })
-	t.Run("rendered-attribute", func(t *testing.T) { schemaInstallRenderedAttributeRow(t, run) })
 	t.Run("totals", func(t *testing.T) { schemaInstallTotalsRow(t, run) })
 	t.Run("install-gap", func(t *testing.T) { schemaInstallGapRow(t, run, schemaInstallHeld != nil) })
 	lateLoad, lateBuild := schemaInstallLateLoadRow, schemaInstallLateBuildRow
@@ -35,6 +33,11 @@ func runSchemaInstallReplay(t *testing.T, run *replayRun) {
 	}
 	t.Run("late-load", func(t *testing.T) { lateLoad(t, run) })
 	t.Run("late-build", func(t *testing.T) { lateBuild(t, run) })
+}
+
+func runSchemaInstallExtraReplay(t *testing.T, run *replayRun) {
+	t.Run("respelled-no-text", func(t *testing.T) { schemaInstallRespelledNoTextRow(t, run) })
+	t.Run("rendered-attribute", func(t *testing.T) { schemaInstallRenderedAttributeRow(t, run) })
 }
 
 func servedBlockSchema(t *testing.T) pmdoc.BlockSchema {
@@ -136,7 +139,20 @@ func schemaInstallVersion(t *testing.T, run *replayRun, artifactID, row, edit st
 	if number != before+1 || markdown != want {
 		t.Errorf("%s: %s stored version %d\n  %q\nwant version %d, the whole render under the served schema\n  %q", row, edit, number, markdown, before+1, want)
 	}
-	run.write(t, replayRow{Shape: "schema install", Edit: row + ": " + edit, Room: "warm", Error: errorText(editErr), VersionMade: number > before, VersionMarkdown: markdown})
+	var install string
+	switch row {
+	case "transaction":
+		install = "plan_task.size is proved uncreatable (30 to 30m), restored creatable (30m to 30), then made uncreatable between operations"
+	case "install-gap", "late-load":
+		install = "plan_task.size becomes uncreatable, respelling 30 as 30m"
+	case "late-build":
+		install = "plan_task.size becomes uncreatable (30 to 30m), then creatable (30m to 30)"
+	case "totals":
+		install = "plan_task becomes uncreatable while a sibling already has that type"
+	default:
+		t.Fatalf("no install change named for schema row %q", row)
+	}
+	run.write(t, replayRow{Shape: "schema install", Edit: row + ": install " + install + "; " + edit, Room: "warm", Error: errorText(editErr), VersionMade: number > before, VersionMarkdown: markdown})
 }
 
 func schemaInstallEdit(t *testing.T, run *replayRun, artifactID, row, edit string, ops ...model.EditOp) {
@@ -163,6 +179,14 @@ func schemaInstallTransactionRow(t *testing.T, run *replayRun) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	replayInstallNow(t, run.service, replaySizeSchema(t, false))
+	requireRespelled(t, met, spelled)
+	respelled, err := documentMarkdown(met)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayInstallNow(t, run.service, replaySizeSchema(t, true))
+	requireRespelled(t, met, respelled)
 	before := run.versionNumber(t, artifactID)
 	first, second := schemaInstallReplace("First paragraph.", "First paragraph changed."), schemaInstallReplace("Second paragraph.", "Second paragraph changed.")
 	err = joinedWrite(run.service, func(ctx context.Context) error {
@@ -176,7 +200,6 @@ func schemaInstallTransactionRow(t *testing.T, run *replayRun) {
 		_, err := run.service.SnapshotVersion(ctx, artifactID, editCostActor)
 		return err
 	})
-	requireRespelled(t, met, spelled)
 	_, want, wantErr := editCostAnswerOf(t, met, first, second)
 	if wantErr != nil {
 		t.Fatal(wantErr)
@@ -225,7 +248,7 @@ func schemaInstallNoTextRow(t *testing.T, run *replayRun) {
 	if number != before {
 		t.Errorf("a browser commit that changes no text and its settlement made version %d\n  %q\nwant none after version %d", number, markdown, before)
 	}
-	run.write(t, replayRow{Shape: "schema install", Edit: "no-text: the browser commit and its settlement", Room: "warm", VersionMade: number > before, VersionMarkdown: markdown})
+	run.write(t, replayRow{Shape: "schema install", Edit: "no-text: install makes decision uncreatable and leaves the document's spelling unchanged; the browser commit and its settlement", Room: "warm", VersionMade: number > before, VersionMarkdown: markdown})
 }
 
 func schemaInstallRespelledNoTextRow(t *testing.T, run *replayRun) {
@@ -262,7 +285,7 @@ func schemaInstallRespelledNoTextRow(t *testing.T, run *replayRun) {
 	if number != before {
 		t.Errorf("a browser commit that changes no text, after an install that respells a block it does not touch, and its settlement made version %d\n  %q\nwant none after version %d", number, markdown, before)
 	}
-	run.write(t, replayRow{Shape: "schema install", Edit: "respelled-no-text: the browser commit and its settlement", Room: "warm", VersionMade: number > before, VersionMarkdown: markdown})
+	run.write(t, replayRow{Shape: "schema install", Edit: "respelled-no-text (c-same-answers does not name this row): install makes plan_task.size uncreatable, respelling 30 as 30m; the browser commit and its settlement", Room: "warm", VersionMade: number > before, VersionMarkdown: markdown})
 }
 
 func schemaInstallRenderedAttributeRow(t *testing.T, run *replayRun) {
@@ -281,7 +304,7 @@ func schemaInstallRenderedAttributeRow(t *testing.T, run *replayRun) {
 	if number != before+1 || !strings.Contains(markdown, `owner="bob"`) {
 		t.Errorf("a browser commit that sets an attribute the installed schema renders and the schema before it did not, and its settlement, stored version %d\n  %q\nwant version %d holding the attribute", number, markdown, before+1)
 	}
-	run.write(t, replayRow{Shape: "schema install", Edit: "rendered-attribute: the browser commit and its settlement", Room: "warm", VersionMade: number > before, VersionMarkdown: markdown})
+	run.write(t, replayRow{Shape: "schema install", Edit: "rendered-attribute (c-same-answers does not name this row): install makes plan_task.owner render in markdown; the browser commit and its settlement", Room: "warm", VersionMade: number > before, VersionMarkdown: markdown})
 }
 
 func ownerRenderedSchema(t *testing.T, rendered bool) pmdoc.BlockSchema {
@@ -392,7 +415,7 @@ func schemaInstallTotalsRow(t *testing.T, run *replayRun) {
 	case wantErr != nil && number != before:
 		t.Errorf("the refused cold retype made version %d after %d", number, before)
 	}
-	run.write(t, replayRow{Shape: "schema install", Edit: "totals: the cold retype", Room: "cold", Error: errorText(err), VersionMade: number > before, VersionMarkdown: markdown})
+	run.write(t, replayRow{Shape: "schema install", Edit: "totals: install makes plan_task uncreatable while a sibling already has that type; the cold retype", Room: "cold", Error: errorText(err), VersionMade: number > before, VersionMarkdown: markdown})
 }
 
 func schemaInstallGapRow(t *testing.T, run *replayRun, hold bool) {
@@ -417,22 +440,37 @@ func schemaInstallGapRow(t *testing.T, run *replayRun, hold bool) {
 
 func schemaInstallLateLoadRow(t *testing.T, run *replayRun) {
 	pmdoctest.UseBlockSchema(t, replaySizeSchema(t, true))
-	artifactID, _ := schemaInstallDocumentOf(t, run, "late load", schemaInstallDocument)
+	artifactID, seed := schemaInstallDocumentOf(t, run, "late load", schemaInstallDocument)
+	spelled, err := documentMarkdown(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	closeDocumentRoom(t, run.service, artifactID)
 	if err := run.service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatal(err)
 	}
 	replayInstallNow(t, run.service, replaySizeSchema(t, false))
+	requireRespelled(t, seed, spelled)
 	schemaInstallEdit(t, run, artifactID, "late-load", "the edit after the load", schemaInstallReplace("First paragraph.", "First paragraph changed."))
 }
 
 func schemaInstallLateBuildRow(t *testing.T, run *replayRun) {
 	pmdoctest.UseBlockSchema(t, replaySizeSchema(t, true))
-	artifactID, _ := schemaInstallDocumentOf(t, run, "late build", schemaInstallDocument)
+	artifactID, seed := schemaInstallDocumentOf(t, run, "late build", schemaInstallDocument)
+	spelled, err := documentMarkdown(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	replayInstallNow(t, run.service, replaySizeSchema(t, false))
+	requireRespelled(t, seed, spelled)
+	respelled, err := documentMarkdown(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := run.service.Blocks(context.Background(), artifactID); err != nil {
 		t.Fatal(err)
 	}
 	replayInstallNow(t, run.service, replaySizeSchema(t, true))
+	requireRespelled(t, seed, respelled)
 	schemaInstallEdit(t, run, artifactID, "late-build", "the edit after the build", schemaInstallReplace("First paragraph.", "First paragraph changed."))
 }

@@ -49,6 +49,8 @@ type replayRow struct {
 	Blocks           json.RawMessage `json:"blocks"`
 	Tuples           json.RawMessage `json:"tuples"`
 	Broken           []string        `json:"broken"`
+
+	ReplayedTokenJSON string `json:"replayed_token_json"`
 }
 
 type replayReadBack struct {
@@ -144,6 +146,7 @@ func TestAgentEditsStoreTheBasesVersionsOverNamedShapes(t *testing.T) {
 func TestAgentEditsStoreTheBasesVersionsAcrossSchemaInstalls(t *testing.T) {
 	run := newReplayRun(t)
 	t.Run("schema-install", func(t *testing.T) { runSchemaInstallReplay(t, run) })
+	t.Run("schema-install-extra", func(t *testing.T) { runSchemaInstallExtraReplay(t, run) })
 	run.requireRows(t, 0)
 }
 
@@ -325,6 +328,9 @@ func (r *replayRun) row(t *testing.T, shape replayShape, edit replayEdit, room s
 		OutcomeChanged: outcome.Changed,
 		OutcomeToken:   outcome.Token,
 	}
+	if editErr != nil {
+		row.Error = replayError(row.Error, artifactID, r.askNames(t, artifactID))
+	}
 	readBack, err := json.Marshal(replayReadBack{
 		Applied:        outcome.Applied,
 		Unchanged:      outcome.Unchanged,
@@ -353,6 +359,37 @@ func (r *replayRun) row(t *testing.T, shape replayShape, edit replayEdit, room s
 		}
 	}
 	r.write(t, row)
+}
+
+func (r *replayRun) askNames(t *testing.T, artifactID string) map[string]string {
+	t.Helper()
+	rows, err := r.database.Pool.Query(context.Background(), `
+		select id::text, coalesce(block_id, '') from asks where block_artifact_id = $1 or artifact_id = $1
+	`, artifactID)
+	if err != nil {
+		t.Fatalf("read the asks of %s: %v", artifactID, err)
+	}
+	defer rows.Close()
+	names := map[string]string{}
+	for rows.Next() {
+		var askID, blockID string
+		if err := rows.Scan(&askID, &blockID); err != nil {
+			t.Fatalf("read an ask of %s: %v", artifactID, err)
+		}
+		names[askID] = "ask@" + blockID
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the asks of %s: %v", artifactID, err)
+	}
+	return names
+}
+
+func replayError(text, artifactID string, askNames map[string]string) string {
+	text = strings.ReplaceAll(text, artifactID, "<document>")
+	for id, name := range askNames {
+		text = strings.ReplaceAll(text, id, name)
+	}
+	return text
 }
 
 func (r *replayRun) taskProgress(t *testing.T) (done, total, version *int) {
@@ -472,7 +509,7 @@ func (r *replayRun) versionRow(t *testing.T, artifactID string, number int) (str
 	var markdown string
 	var token *string
 	if err := r.database.Pool.QueryRow(context.Background(), `
-		select markdown, document_token from artifact_versions where artifact_id = $1 and number = $2
+		select coalesce(markdown, ''), document_token from artifact_versions where artifact_id = $1 and number = $2
 	`, artifactID, number).Scan(&markdown, &token); err != nil {
 		t.Fatalf("read version %d of %s: %v", number, artifactID, err)
 	}

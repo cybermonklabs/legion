@@ -58,7 +58,7 @@ func TestGeneratedAgentEditsStoreTheBasesVersions(t *testing.T) {
 		t.Fatal("the generated replay wrote no row: an empty run is no evidence")
 	}
 	t.Logf("the generated replay ran %d writes", run.rows)
-	t.Logf("the generated replay ended %d sequences at a write that reported a loss or refused as lost and %d at a write after which a browser's words stood outside the block typed into", run.endedLost, run.endedMoved)
+	t.Logf("the generated replay ended %d sequences at a write refused as lost and %d at a write that left a browser's words outside their block or stored read state", run.endedLost, run.endedMoved)
 	for _, kind := range generatedKinds {
 		count := run.kinds[kind]
 		t.Logf("the generated replay ran %d steps of the kind %s, and %d of them applied", count.ran, kind, count.applied)
@@ -233,12 +233,6 @@ func (g *generatedReplay) openOutput(t *testing.T) {
 
 func (g *generatedReplay) runCase(t *testing.T, c generatedReplayCase) {
 	t.Helper()
-	g.minted = 0
-	pmdoc.SetBlockIDGenerator(func() string {
-		g.minted++
-		return fmt.Sprintf("%s%08d", replayMintPrefix, g.minted)
-	})
-	defer pmdoc.SetBlockIDGenerator(nil)
 	for _, room := range replayRooms {
 		g.runDocument(t, c, room)
 	}
@@ -246,6 +240,12 @@ func (g *generatedReplay) runCase(t *testing.T, c generatedReplayCase) {
 
 func (g *generatedReplay) runDocument(t *testing.T, c generatedReplayCase, room string) {
 	t.Helper()
+	g.minted = 0
+	pmdoc.SetBlockIDGenerator(func() string {
+		g.minted++
+		return fmt.Sprintf("%s%08d", replayMintPrefix, g.minted)
+	})
+	defer pmdoc.SetBlockIDGenerator(nil)
 	seed, err := c.document()
 	if err != nil {
 		t.Fatalf("seed the document of %s: %v", c.name, err)
@@ -278,10 +278,10 @@ func (g *generatedReplay) runDocument(t *testing.T, c generatedReplayCase, room 
 		write := c.plan(rng, readPointTree(t, g.service, artifactID), index, g.openAsks(t, artifactID))
 		broken := g.runWrite(t, c.name, room, artifactID, refKey, index, write, order)
 		switch {
-		case slices.Contains(broken, "lost") || slices.Contains(broken, "refused"):
+		case slices.Contains(broken, "refused"):
 			g.endedLost++
 			return
-		case slices.Contains(broken, "typed"):
+		case slices.Contains(broken, "typed") || slices.Contains(broken, "stored"):
 			g.endedMoved++
 			return
 		}
@@ -319,7 +319,7 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 	readBacks := make([]*replayReadBack, 0, len(write.steps))
 	var lastToken string
 	changed := false
-	var versionTokenJSON string
+	var actualVersionTokenJSON string
 	tx, err := g.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin %s of %s: %v", describe[0], shape, err)
@@ -327,14 +327,14 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := g.service.Join(ctx, tx)
 	defer ledger.Discard()
-	var points [][]byte
+	var point []byte
 	var typed []generatedBrowse
 	refusedLost := false
 	stepChanged := make([]bool, len(write.steps))
 	stored := true
 	for at, step := range write.steps {
-		if open := joinedLiveWrite(joined, artifactID); open == nil || len(open.updates) == 0 {
-			points = append(points, g.readPoint(t, artifactID))
+		if open := joinedLiveWrite(joined, artifactID); open == nil || (len(open.updates) == 0 && open.fork == nil) {
+			point = g.readPoint(t, artifactID)
 		}
 		describe = append(describe, fmt.Sprintf("operation %d: %s", at, step.describe))
 		condition := precondition
@@ -349,6 +349,15 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 			stepChanged[at] = outcome.Changed
 			changed = changed || outcome.Changed
 			lastToken = outcome.Token
+			open := joinedLiveWrite(joined, artifactID)
+			if open == nil || open.fork == nil {
+				t.Fatalf("operation %d of %s %s returned a token without its write's fork", at, shape, describe[0])
+			}
+			actual, err := treeOf(open.fork)
+			if err != nil {
+				t.Fatalf("read operation %d's document of %s %s: %v", at, shape, describe[0], err)
+			}
+			row.OutcomeTokenJSON = generatedTokenJSON(t, actual)
 			readBacks = append(readBacks, &replayReadBack{Applied: outcome.Applied, Unchanged: outcome.Unchanged, Written: outcome.Written, AddedAskBlocks: outcome.AddedAskBlocks})
 		}
 		for _, browse := range step.browse {
@@ -359,10 +368,9 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 		}
 	}
 	if joinedLiveWrite(joined, artifactID) != nil {
-		replayed := g.replayedWrite(t, joined, artifactID, points, lastToken)
-		row.OutcomeTokenJSON = generatedTokenJSON(t, replayed)
+		replayed := readPointReplayOf(t, point, readPointWriteUpdates(t, joined, artifactID))
+		row.ReplayedTokenJSON = generatedTokenJSON(t, replayed)
 		if changed {
-			versionTokenJSON = row.OutcomeTokenJSON
 			row.ReplayedMarkdown = replayedVersionMarkdown(t, tx, artifactID, replayed)
 			var written VersionResult
 			var err error
@@ -372,6 +380,19 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 				written, err = g.service.SnapshotVersion(joined, artifactID, editCostActor)
 			}
 			if err == nil {
+				open := joinedLiveWrite(joined, artifactID)
+				if open == nil || open.fork == nil {
+					t.Fatalf("the version of %s %s left no write fork to read", shape, describe[0])
+				}
+				actual, readErr := treeOf(open.fork)
+				if readErr != nil {
+					t.Fatalf("read the version's actual state of %s %s: %v", shape, describe[0], readErr)
+				}
+				actual, readErr = storableVersionTree(joined, tx, artifactID, actual)
+				if readErr != nil {
+					t.Fatalf("read the version's storable state of %s %s: %v", shape, describe[0], readErr)
+				}
+				actualVersionTokenJSON = generatedTokenJSON(t, actual)
 				err = causeInWritePhase(joined, tx, written.Blocks, graphstore.NoEvent)
 			}
 			if err != nil {
@@ -388,17 +409,24 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 	}
 	lost, verdict := ledger.LostOps(artifactID)
 	row.Edit = strings.Join(describe, "; ")
-	row.Error = strings.ReplaceAll(strings.Join(refusals, "\n"), artifactID, "<document>")
+	askNames := g.askNames(t, artifactID)
+	row.Error = replayError(strings.Join(refusals, "\n"), artifactID, askNames)
 	row.OutcomeChanged = changed
-	if lastToken != "" && row.OutcomeTokenJSON != "" {
-		row.OutcomeToken = lastToken
-	}
+	row.OutcomeToken = lastToken
 	g.holdDigest(t, row.OutcomeToken, row.OutcomeTokenJSON, "the last operation's token", replayShape{name: shape}, replayEdit{name: row.Edit}, room)
 	if number := g.versionNumber(t, artifactID); number > before {
 		row.VersionMade = true
 		row.VersionMarkdown, row.DocumentToken = g.versionRow(t, artifactID, number)
-		row.VersionTokenJSON = versionTokenJSON
+		row.VersionTokenJSON = actualVersionTokenJSON
 		g.holdVersionDigest(t, number, row, replayShape{name: shape}, replayEdit{name: row.Edit})
+	}
+	storedMismatch := row.OutcomeToken != "" && row.OutcomeToken != tokenHash([]byte(row.ReplayedTokenJSON))
+	storedMismatch = storedMismatch || (row.VersionMade && (row.DocumentToken == "" || row.DocumentToken != tokenHash([]byte(row.ReplayedTokenJSON)) || row.VersionMarkdown != row.ReplayedMarkdown))
+	if storedMismatch {
+		if len(typed) == 0 {
+			t.Fatalf("%s %s %s did not return or store the read state plus the write's updates", shape, row.Edit, room)
+		}
+		row.Broken = append(row.Broken, "stored")
 	}
 	for at, step := range write.steps {
 		g.count(step.kind, stored && row.VersionMade && len(lost) == 0 && stepChanged[at])
@@ -422,7 +450,7 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 		row.Broken = append(row.Broken, "typed")
 	}
 	row.Blocks = generatedJSON(t, g.blocks(t, artifactID, order))
-	row.Tuples = generatedJSON(t, g.tuples(t, artifactID, refKey, seq, order))
+	row.Tuples = generatedJSON(t, g.tuples(t, artifactID, refKey, seq, order, askNames))
 	g.write(t, row)
 	return row.Broken
 }
@@ -534,25 +562,6 @@ func (g *generatedReplay) readPoint(t *testing.T, artifactID string) []byte {
 		return readPointRoomState(t, g.service, artifactID)
 	}
 	return readPointStoredState(t, g.service, artifactID)
-}
-
-func (g *generatedReplay) replayedWrite(t *testing.T, joined context.Context, artifactID string, points [][]byte, token string) *pmdoc.Node {
-	t.Helper()
-	updates := readPointWriteUpdates(t, joined, artifactID)
-	latest := readPointReplayOf(t, points[len(points)-1], updates)
-	if token == "" {
-		return latest
-	}
-	for at := len(points) - 1; at >= 0; at-- {
-		replayed := latest
-		if at < len(points)-1 {
-			replayed = readPointReplayOf(t, points[at], updates)
-		}
-		if tokenHash([]byte(generatedTokenJSON(t, replayed))) == token {
-			return replayed
-		}
-	}
-	return latest
 }
 
 func (g *generatedReplay) browse(t *testing.T, artifactID string, browse generatedBrowse) {
@@ -674,23 +683,9 @@ func (g *generatedReplay) blocks(t *testing.T, artifactID string, order map[stri
 	return blocks
 }
 
-func (g *generatedReplay) tuples(t *testing.T, artifactID, refKey string, seq int64, order map[string]int) []generatedTupleRow {
+func (g *generatedReplay) tuples(t *testing.T, artifactID, refKey string, seq int64, order map[string]int, askNames map[string]string) []generatedTupleRow {
 	t.Helper()
 	ctx := context.Background()
-	askRows, err := g.database.Pool.Query(ctx, `
-		select id::text, coalesce(block_id, '') from asks where block_artifact_id = $1 or artifact_id = $1
-	`, artifactID)
-	if err != nil {
-		t.Fatalf("read the asks of %s: %v", artifactID, err)
-	}
-	askBlocks := map[string]string{}
-	var askID, blockID string
-	if _, err := pgx.ForEachRow(askRows, []any{&askID, &blockID}, func() error {
-		askBlocks[askID] = blockID
-		return nil
-	}); err != nil {
-		t.Fatalf("read the asks of %s: %v", artifactID, err)
-	}
 	rows, err := g.database.Pool.Query(ctx, `
 		select from_kind, from_id, kind, to_kind, to_id, asserted from graph_tuples where seq > $1 order by seq
 	`, seq)
@@ -708,8 +703,8 @@ func (g *generatedReplay) tuples(t *testing.T, artifactID, refKey string, seq in
 		case id == refKey || strings.HasPrefix(id, refKey+"#"):
 			return id, true
 		}
-		if block, held := askBlocks[id]; held {
-			return "ask@" + block, true
+		if name, held := askNames[id]; held {
+			return name, true
 		}
 		return id, false
 	}
@@ -973,11 +968,11 @@ func generatedPlan(rng *rand.Rand, live *pmdoc.Node, write int, open map[string]
 			continue
 		}
 		if !structural && rng.IntN(3) == 0 {
-			text := fmt.Sprintf("Browser %s paragraph typed with no block id in write %d.", word(), write)
+			text := fmt.Sprintf("Keystroke%s kw%ds%de.", word(), write, at)
 			plan.steps[at].browse = append(plan.steps[at].browse, generatedBrowse{describe: fmt.Sprintf("a browser types a new paragraph %q", text), paragraph: text})
 			continue
 		}
-		if browse, ok := generatedTyping(rng, live, touched, fmt.Sprintf("Browser %s typed in write %d.%d, ", word(), write, at)); ok {
+		if browse, ok := generatedTyping(rng, live, touched, fmt.Sprintf("Keystroke%s kw%ds%de, ", word(), write, at)); ok {
 			plan.steps[at].browse = append(plan.steps[at].browse, browse)
 		}
 	}
@@ -991,19 +986,21 @@ func generatedPlan(rng *rand.Rand, live *pmdoc.Node, write int, open map[string]
 		if len(questions) > 0 {
 			question := questions[rng.IntN(len(questions))]
 			plan.before = append(plan.before, generatedBrowse{describe: "a person answers the ask of block " + question, answer: question})
-			if browse, ok := generatedTyping(rng, live, nil, fmt.Sprintf("Browser %s typed, ", word())); ok {
+			if browse, ok := generatedTyping(rng, live, nil, fmt.Sprintf("Keystroke%s kw%ds%de, ", word(), write, len(plan.steps))); ok {
 				plan.before = append(plan.before, browse)
 			}
 		}
 	}
 	switch rng.IntN(4) {
 	case 0:
-		if browse, ok := generatedTyping(rng, live, nil, fmt.Sprintf("Browser %s typed, ", word())); ok {
+		if browse, ok := generatedTyping(rng, live, nil, fmt.Sprintf("Keystroke%s kw%ds%de, ", word(), write, len(plan.steps)+1)); ok {
 			plan.before = append(plan.before, browse)
 		}
 	case 1:
-		text := fmt.Sprintf("Browser %s paragraph typed before the write.", word())
-		plan.before = append(plan.before, generatedBrowse{describe: fmt.Sprintf("a browser types a new paragraph %q", text), paragraph: text})
+		if !structural {
+			text := fmt.Sprintf("Keystroke%s kw%ds%de.", word(), write, len(plan.steps)+1)
+			plan.before = append(plan.before, generatedBrowse{describe: fmt.Sprintf("a browser types a new paragraph %q", text), paragraph: text})
+		}
 	}
 	if rng.IntN(3) == 0 {
 		plan.summary = fmt.Sprintf("Generated write %d", write)
@@ -1350,7 +1347,7 @@ func generatedRegressionRows() []generatedReplayCase {
 				return generatedWrite{
 					before: []generatedBrowse{
 						{describe: "a person answers the ask of block " + question, answer: question},
-						{describe: "a person types into the Bravo paragraph", phrase: "Bravo paragraph holds", typed: "Typed by a person, "},
+						{describe: "a person types into the Bravo paragraph", phrase: "Bravo paragraph holds", typed: "Keystrokeperson kw1s1e, "},
 					},
 					steps: []generatedStep{generatedReplace("Charlie paragraph holds", "Charlie paragraph still holds")},
 				}
@@ -1416,7 +1413,7 @@ func generatedRegressionRows() []generatedReplayCase {
 			prose+"| Key | Value | Note |\n| --- | --- | --- |\n| first | basil | one |\n| second | cedar | two |\n| third | dune | three |\n\nBravo paragraph holds ember near Bravo.\n", nil,
 			func(live *pmdoc.Node) generatedWrite {
 				table := live.Children[slices.IndexFunc(live.Children, func(block *pmdoc.Node) bool { return block.Type == "table" })].ID()
-				const typed = "Browser paragraph typed between the table's operations."
+				const typed = "Keystrokeparagraph kw0s0e."
 				return generatedWrite{steps: []generatedStep{
 					{
 						kind:     "delete_row",
@@ -1448,7 +1445,7 @@ func generatedRegressionRows() []generatedReplayCase {
 				return generatedSelfDeleted(live, []generatedBrowse{{
 					describe: "a browser types into the Bravo paragraph",
 					phrase:   "Bravo paragraph holds",
-					typed:    "Browser keystroke typed, ",
+					typed:    "Keystrokebrowser kw0s0e, ",
 					block:    generatedIDHolding(live, "Bravo paragraph"),
 				}})
 			},
