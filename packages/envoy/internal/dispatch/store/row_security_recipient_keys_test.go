@@ -180,6 +180,21 @@ func TestAReceiptIsFoundOnlyBetweenItsBounds(t *testing.T) {
 	})
 }
 
+func TestARequestMayOnlyMarkAnEventAndReadTheCatchUpCursor(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, role := range []string{RequestRole, OpenRole} {
+		got := readNames(t, database.Pool, `select c.relname || '/' || held.privilege
+			from pg_catalog.pg_class c cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE']) held(privilege)
+			where c.oid in ('public.event_recipients'::regclass, 'public.event_recipients_written'::regclass, 'public.event_recipients_catch_up'::regclass)
+				and case when held.privilege = 'DELETE' then has_table_privilege('`+role+`', c.oid, 'DELETE')
+					else has_any_column_privilege('`+role+`', c.oid, held.privilege) end`)
+		if want := []string{"event_recipients_catch_up/SELECT", "event_recipients_written/INSERT"}; !slices.Equal(got, want) {
+			t.Errorf("%s holds the rights %v, want %v", role, got, want)
+		}
+	}
+}
+
 func TestRecipientKeyMigrationMatchesItsGenerator(t *testing.T) {
 	up, err := RowSecurityRecipientKeySQL(RowSecurityClasses)
 	if err != nil {

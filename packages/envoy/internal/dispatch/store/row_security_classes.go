@@ -741,7 +741,7 @@ var RowSecurityClasses = RowSecurityList{
 	"doc_compaction_owed":                  {Class: RowSecurityServer, Holds: "a document that a worker owes a compaction", Requests: true},
 	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true},
 	"dpop_proofs":                          {Class: RowSecurityServer, Holds: "a request's URL"},
-	"event_recipients":                     {Class: RowSecurityServer, Holds: "the agent or the role that an event goes to", Requests: true},
+	"event_recipients":                     {Class: RowSecurityServer, Holds: "the agent or the role that an event goes to"},
 	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the error that quotes it", Requests: true},
 	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository", Requests: true},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person", Requests: true},

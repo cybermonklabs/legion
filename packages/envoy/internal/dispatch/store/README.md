@@ -603,6 +603,8 @@ No index of `issues` covers `last_seq`, in a key, an include or a predicate, sin
 Migration `20261227153000_issue_list_and_run_columns` adds it to `issues_never_appended`, `workflow_run_launches`, `workflow_run_launch_seals` and `workflow_run_reports`; a stamp sets it on each write, and `FillKeys` gives it to the rows that were stored without it.
 The trigger functions that keep the three tables of the lists run as the tables' owner, since the newest event of an issue can be one that its writer may not see.
 `TestIssueListAndRunRowsShowNoHiddenIssue` reads the six tables as `dispatch_app` beside a hidden issue.
+`event_recipients` is closed to requests, because a row names no project that a policy could judge.
+The write of an event stores its recipients as the tables' owner (`OwnerRecordsEventRecipients`), and a request finds an agent's events by `dispatch_recipient_event_keys`, which gives only the ids of the events that the caller may read.
 `search_builtin_ranking` is closed to requests: the server reads and writes it on its system pool.
 `search_word_counts` and `search_word_projects` are closed too: the walk and the triggers of `search_items` write them as the tables' owner.
 
