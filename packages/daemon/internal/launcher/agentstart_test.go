@@ -251,7 +251,9 @@ func TestAnAnswerOfAnEndedConnectionReachesNoCallOfTheNextOne(t *testing.T) {
 
 func TestTheEndOfTheConnectionEndsEveryCallOfTheRunner(t *testing.T) {
 	t.Parallel()
-	m := commandManager(t)
+	// The manager needs the private directory of a role: a start whose files cannot be written is
+	// refused before it ever reaches the launcher's child, and then nothing of this case happens.
+	m := agentManager(t)
 	m.acknowledged = make(chan struct{})
 	fromLauncher, toLauncher := net.Pipe()
 	defer func() { _, _ = fromLauncher.Close(), toLauncher.Close() }()
