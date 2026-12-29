@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -18,6 +19,7 @@ type RebuildSource struct {
 	Doc     *crdt.Doc
 	Refused error
 	Clients crdt.StateVector
+	waiting rebuildWaiting
 }
 
 var errNoStoredText = errors.New("the stored updates hold no document text")
@@ -32,12 +34,19 @@ func (p *PgVersioned) RebuildSource(ctx context.Context, room string) (RebuildSo
 			return err
 		}
 		guarded, err := cuts.guarded()
+		refused := make(map[crdt.ClientID]uint64)
+		source.Doc.OnGuardedRefused(func(items []crdt.ID, _ error) {
+			lowerRefusedClocks(refused, items)
+		})
+		defer source.Doc.OnGuardedRefused(nil)
 		if err == nil {
 			err = restoreGuardedScratch(source.Doc, guarded)
 		}
 		if err != nil {
 			logTo(p.logger).Warn("dispatch: a rebuild leaves out the guarded part of a document's stored updates", "room", room, "error", LoggedError(err))
+			return nil
 		}
+		source.waiting = waitingContentIn(source.Doc, guarded, refused)
 		return nil
 	})
 	if errors.Is(err, ErrDocumentUnloadable) {
@@ -47,6 +56,153 @@ func (p *PgVersioned) RebuildSource(ctx context.Context, room string) (RebuildSo
 		return RebuildSource{}, err
 	}
 	return source, nil
+}
+
+type rebuildWaiting struct {
+	read, known                    bool
+	edits, items, clients, deletes int
+	ids                            crdt.ContentIDs
+}
+
+func (w rebuildWaiting) fields() []any {
+	fields := []any{"waiting_edits_known", w.known}
+	if w.known {
+		fields = append(fields, "waiting_edits", w.edits)
+	}
+	if w.read {
+		fields = append(fields, "waiting_items", w.items, "waiting_clients", w.clients, "waiting_delete_ranges", w.deletes)
+	}
+	return fields
+}
+
+func waitingContentIn(doc *crdt.Doc, guarded []byte, refused map[crdt.ClientID]uint64) rebuildWaiting {
+	if doc == nil {
+		return rebuildWaiting{}
+	}
+	stats := doc.PendingStats()
+	waiting := rebuildWaiting{read: true, items: stats.Items + stats.Guarded, deletes: stats.DeleteRanges}
+	if waiting.items == 0 && waiting.deletes == 0 {
+		waiting.known = true
+		return waiting
+	}
+	clocks := doc.StateVector()
+	if stats.Items > 0 || stats.DeleteRanges > 0 {
+		ids, err := crdt.ContentIDsFromUpdateV1(crdt.EncodeStateAsUpdateV1(doc, clocks))
+		if err != nil {
+			return rebuildWaiting{}
+		}
+		waiting.ids = ids
+		waiting.ids.Deletes = crdt.ExcludeIDSet(ids.Deletes, crdt.DeleteSetFromDoc(doc))
+	}
+	if stats.Guarded > 0 {
+		ids, err := crdt.ContentIDsFromUpdateV1(guarded)
+		if err != nil {
+			return rebuildWaiting{}
+		}
+		waiting.ids.Inserts = crdt.MergeIDSets(waiting.ids.Inserts, unlandedGuardedIDs(ids.Inserts, clocks, refused))
+	}
+	if waiting.ids.Inserts != nil {
+		waiting.clients = len(waiting.ids.Inserts.Clients())
+	}
+	return waiting
+}
+
+func countStoredWaiting(ctx context.Context, tx pgx.Tx, room string, head int64, waiting rebuildWaiting) (rebuildWaiting, error) {
+	if !waiting.read || waiting.known {
+		return waiting, nil
+	}
+	remaining := waiting.ids
+	waiting.ids = crdt.ContentIDs{}
+	rows, err := tx.Query(ctx, `
+		select version, update from doc_updates where artifact_id = $1 and version <= $2 order by version
+	`, room, head)
+	if err != nil {
+		return waiting, err
+	}
+	defer rows.Close()
+	first, count := true, 0
+	for rows.Next() {
+		var version int64
+		var update []byte
+		if err := rows.Scan(&version, &update); err != nil {
+			return waiting, err
+		}
+		ids, err := crdt.ContentIDsFromUpdateV1(update)
+		if err != nil {
+			return waiting, err
+		}
+		inserts := crdt.IntersectIDSets(remaining.Inserts, ids.Inserts)
+		deletes := crdt.IntersectIDSets(remaining.Deletes, ids.Deletes)
+		if !inserts.IsEmpty() || !deletes.IsEmpty() {
+			if first && version > 1 {
+				return waiting, nil
+			}
+			count++
+			remaining.Inserts = crdt.ExcludeIDSet(remaining.Inserts, ids.Inserts)
+			remaining.Deletes = crdt.ExcludeIDSet(remaining.Deletes, ids.Deletes)
+			if remaining.Inserts.IsEmpty() && remaining.Deletes.IsEmpty() {
+				waiting.known, waiting.edits = true, count
+				return waiting, nil
+			}
+		}
+		first = false
+	}
+	return waiting, rows.Err()
+}
+
+func readRebuildWaiting(ctx context.Context, tx pgx.Tx, room string, head int64, waiting rebuildWaiting) rebuildWaiting {
+	if !waiting.read || waiting.known {
+		return waiting
+	}
+	read, err := tx.Begin(ctx)
+	if err != nil {
+		waiting.ids = crdt.ContentIDs{}
+		return waiting
+	}
+	defer read.Rollback(context.Background())
+	counted, err := countStoredWaiting(ctx, read, room, head, waiting)
+	if err == nil {
+		err = read.Commit(ctx)
+	}
+	if err != nil {
+		waiting.ids = crdt.ContentIDs{}
+		return waiting
+	}
+	return counted
+}
+
+func readCapRebuildWaiting(ctx context.Context, tx pgx.Tx, room string, head int64, doc *crdt.Doc, rebuilt bool) rebuildWaiting {
+	read, err := tx.Begin(ctx)
+	if err != nil {
+		return rebuildWaiting{}
+	}
+	defer read.Rollback(context.Background())
+	if !rebuilt {
+		cuts, err := readGuardedCuts(ctx, read, room, head)
+		if err != nil {
+			return rebuildWaiting{}
+		}
+		clocks := doc.StateVector()
+		for _, ranges := range cuts.rows {
+			for client, spans := range ranges {
+				for _, span := range spans {
+					if span.Clock+span.Len > clocks[client] {
+						return rebuildWaiting{}
+					}
+				}
+			}
+		}
+	}
+	waiting := waitingContentIn(doc, nil, nil)
+	counted, err := countStoredWaiting(ctx, read, room, head, waiting)
+	if err == nil {
+		err = read.Commit(ctx)
+	}
+	if err != nil {
+		waiting.ids = crdt.ContentIDs{}
+		return waiting
+	}
+	return counted
 }
 
 func readRebuildSource(updates updateSource, maxPending int) (RebuildSource, error) {

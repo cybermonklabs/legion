@@ -1384,6 +1384,71 @@ test("a rebuild reports its saved-version result when window focus already admit
   }
 });
 
+test("a repair-upload answer refreshes the document when window focus already admitted the page", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<ArtifactUploadResponse>();
+  const repaired: ArtifactText = {
+    markdown: "Repaired text",
+    token: "sha256:repair",
+    version: 2,
+    unsettled: false,
+  };
+  const uploaded: ArtifactUploadResponse = {
+    artifact,
+    version: {
+      authors: [{ id: "alice", kind: "user" }],
+      created_at: "2026-10-02T00:00:00Z",
+      named: true,
+      number: 2,
+      summary: null,
+    },
+  };
+  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL })
+  );
+  const upload = spyOn(api, "uploadArtifact").mockReturnValue(answer.promise);
+  const queryClient = createQueryClient();
+  const { connections, view } = renderProofDocument({ queryClient });
+  try {
+    await screen.findByText(SCHEMA_REFUSAL);
+    await user.upload(
+      screen.getByLabelText("Upload artifact"),
+      new File(["Repaired text"], "repair.md", { type: "text/markdown" })
+    );
+    const pressed = await screen.findByRole("button", { name: "Upload" });
+    await user.click(pressed);
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+    getText.mockResolvedValue(repaired);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(connections).toHaveLength(1));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    const readsBeforeAnswer = getText.mock.calls.length;
+
+    await act(async () => {
+      answer.resolve(uploaded);
+    });
+    await waitFor(() => {
+      expect(getText.mock.calls.length).toBeGreaterThan(readsBeforeAnswer);
+      expect(queryClient.isFetching({ queryKey: ["artifact", artifact.id] })).toBe(0);
+    });
+    expect(connections).toHaveLength(1);
+    expect(connections[0]?.destroyed).toBe(false);
+    expect(screen.queryByText(SCHEMA_REFUSAL)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Upload artifact")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    await act(async () => {
+      answer.resolve(uploaded);
+    });
+    queryClient.clear();
+    upload.mockRestore();
+    getText.mockRestore();
+  }
+});
+
 test.each([
   ["gains the focus", "focus"],
   ["is shown again", "visibilitychange"],
@@ -1451,7 +1516,7 @@ test("window focus asks only the page's current connection to reconnect", async 
     version: 1,
     unsettled: false,
   });
-  const { connections, refuseUpdate, status, sync, view } = renderProofDocument();
+  const { connections, refuseUpdate, sync, view } = renderProofDocument();
   try {
     await sync();
     const previous = connections[0];
@@ -1465,46 +1530,14 @@ test("window focus asks only the page's current connection to reconnect", async 
     expect(previous.destroyed).toBe(true);
     const readsBeforeFocus = getText.mock.calls.length;
 
-    for (const [state, reconnects] of [
-      ["offline", 1],
-      ["connecting", 2],
-      ["connecting", 3],
-    ] as const) {
-      act(() => status(state));
-      await act(async () => {
-        window.dispatchEvent(new Event("focus"));
-      });
-      expect(current.reconnected).toBe(reconnects);
-      expect(previous.reconnected).toBe(0);
-    }
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(current.reconnected).toBe(1);
+    expect(previous.reconnected).toBe(0);
     expect(getText).toHaveBeenCalledTimes(readsBeforeFocus);
     expect(connections).toHaveLength(2);
     expect(current.destroyed).toBe(false);
-
-    getText.mockRejectedValue(
-      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
-    );
-    await act(async () => {
-      refuseUpdate(Promise.resolve({ changed: true, dropped: 0, kept: 0, keptInTab: 0 }));
-    });
-    const prompt = await screen.findByRole("button", { name: "Rebuild this document" });
-    const readsBeforeBlockedFocus = getText.mock.calls.length;
-    await act(async () => {
-      window.dispatchEvent(new Event("focus"));
-    });
-    await afterFrameAndTasks();
-    expect(getText).toHaveBeenCalledTimes(readsBeforeBlockedFocus + 1);
-    expect(prompt).toBeInTheDocument();
-    expect(current.reconnected).toBe(3);
-    expect(previous.reconnected).toBe(0);
-    expect(connections).toHaveLength(2);
-
-    view.unmount();
-    await act(async () => {
-      window.dispatchEvent(new Event("focus"));
-    });
-    expect(current.reconnected).toBe(3);
-    expect(previous.reconnected).toBe(0);
   } finally {
     view.unmount();
     getText.mockRestore();

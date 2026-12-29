@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -285,6 +286,7 @@ func TestARebuildKeepsWhatTheStoredUpdatesHold(t *testing.T) {
 	if line := linesHolding(logs.String(), "rebuilt a document's history"); !strings.Contains(line, "source=stored_updates") || !strings.Contains(line, "waiting_items=0") || !strings.Contains(line, artifactID) {
 		t.Fatalf("the rebuild logged %q, want the document, its source and no waiting item", line)
 	}
+	requireWaitingLog(t, linesHolding(logs.String(), "rebuilt a document's history"), 0, 0, 0, 0)
 
 	settleCurrentGeneration(t, service, artifactID)
 	after := savedVersionsOf(t, service, artifactID)
@@ -345,6 +347,305 @@ func TestARebuildFromGivenTextLogsTheUpdatesThatWaited(t *testing.T) {
 	line := linesHolding(logs.String(), "rebuilt a document's history")
 	if !strings.Contains(line, "source=markdown") || !strings.Contains(line, "waiting_items=") || strings.Contains(line, "waiting_items=0") {
 		t.Fatalf("the rebuild logged %q, want its source and the items that waited", line)
+	}
+	if !strings.Contains(line, "waiting_edits_known=true") || !strings.Contains(line, "waiting_edits=1 ") {
+		t.Fatalf("the rebuild logged %q, want the one edit that waited", line)
+	}
+	if text, err := service.Text(context.Background(), artifactID); err != nil || text != given {
+		t.Fatalf("the rebuilt document reads %q (%v), want %q", text, err, given)
+	}
+}
+
+func requireWaitingLog(t *testing.T, line string, edits, items, clients, deletes int) {
+	t.Helper()
+	fields := make(map[string]string)
+	for _, field := range strings.Fields(line) {
+		key, value, found := strings.Cut(field, "=")
+		if found && strings.HasPrefix(key, "waiting_") {
+			fields[key] = value
+		}
+	}
+	known := edits >= 0
+	if fields["waiting_edits_known"] != strconv.FormatBool(known) {
+		t.Errorf("the rebuild logged %q, want waiting_edits_known=%t", line, known)
+	}
+	if got, present := fields["waiting_edits"]; known {
+		if !present || got != strconv.Itoa(edits) {
+			t.Errorf("the rebuild logged %q, want waiting_edits=%d", line, edits)
+		}
+	} else if present {
+		t.Errorf("the rebuild logged %q, want no scalar waiting_edits where the edit boundaries are lost", line)
+	}
+	for key, want := range map[string]int{"waiting_items": items, "waiting_clients": clients, "waiting_delete_ranges": deletes} {
+		if fields[key] != strconv.Itoa(want) {
+			t.Errorf("the rebuild logged %q, want %s=%d", line, key, want)
+		}
+	}
+}
+
+func waitingEditUpdates(t *testing.T, edits int) (updates [][]byte, missing []byte) {
+	t.Helper()
+	first := newProofHistory(t, 1).write("One.\n")
+	missing = newProofHistory(t, 2, first).write("One.\n\nTwo.\n")
+	updates = append(updates, first)
+	for edit := 1; edit <= edits; edit++ {
+		update := newProofHistory(t, crdt.ClientID(10+edit), first, missing).write(fmt.Sprintf("One.\n\nTwo.\n\nLater %d.\n", edit))
+		if items, named := updateItems(update); !named || items != 6 {
+			t.Fatalf("waiting edit %d holds %d items (%t), want six items in one edit", edit, items, named)
+		}
+		updates = append(updates, update)
+	}
+	return updates, missing
+}
+
+func TestARebuildCountsOriginalWaitingEdits(t *testing.T) {
+	t.Parallel()
+	given := "Given text.\n"
+	for _, test := range []struct {
+		name     string
+		edits    int
+		arrives  bool
+		markdown *string
+		text     string
+	}{
+		{name: "none", text: "One.\n"},
+		{name: "one edit with six items", edits: 1, text: "One.\n"},
+		{name: "two edits", edits: 2, text: "One.\n"},
+		{name: "three edits", edits: 3, text: "One.\n"},
+		{name: "the missing dependency arrives last", edits: 1, arrives: true, text: "One.\n\nTwo.\n\nLater 1.\n"},
+		{name: "two edits under supplied text", edits: 2, markdown: &given, text: given},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			updates, missing := waitingEditUpdates(t, test.edits)
+			edits, deletes := test.edits, 0
+			if edits > 0 {
+				deletes = 2
+			}
+			if test.arrives {
+				updates = append(updates, missing)
+				edits, deletes = 0, 0
+			}
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "One.\n")
+			appendUpdates(t, NewPgVersioned(database), artifactID, updates...)
+			service, held, logs := newUnloadableService(t, database)
+			held.broken.Store(true)
+			report, _, err := rebuildDocument(t, service, artifactID, test.markdown)
+			if err != nil {
+				t.Fatalf("rebuild: %v", err)
+			}
+			want := FromStoredUpdates
+			if test.markdown != nil {
+				want = FromMarkdown
+			}
+			if report.Source != want {
+				t.Fatalf("the rebuild took its text from %q, want %q", report.Source, want)
+			}
+			if text, err := service.Text(context.Background(), artifactID); err != nil || text != test.text {
+				t.Fatalf("the rebuilt document reads %q (%v), want %q", text, err, test.text)
+			}
+			requireWaitingLog(t, linesHolding(logs.String(), "rebuilt a document's history"), edits, edits*6, edits, deletes)
+		})
+	}
+}
+
+func TestARebuildCountsWaitingDeleteEditsWithoutCountingRepeatedDeleteSets(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		second  bool
+		arrives bool
+		edits   int
+	}{
+		{name: "one delete with no items", edits: 1},
+		{name: "a repeated historical delete set", second: true, edits: 1},
+		{name: "the target arrives last", second: true, arrives: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			updates, _ := waitingEditUpdates(t, 0)
+			deletion := storedOrderHex(t, "000114010101")
+			updates = append(updates, deletion)
+			if test.second {
+				other := newProofHistory(t, 9, updates[0]).write("One.\n\nIndependent.\n")
+				updates = append(updates, mergeStoredOrder(t, other, deletion))
+			}
+			if test.arrives {
+				updates = append(updates, storedOrderHex(t, "01011400040101710361626300"))
+			}
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "One.\n")
+			appendUpdates(t, NewPgVersioned(database), artifactID, updates...)
+			service, held, logs := newUnloadableService(t, database)
+			held.broken.Store(true)
+			if report, _, err := rebuildDocument(t, service, artifactID, nil); err != nil || report.Source != FromStoredUpdates {
+				t.Fatalf("rebuild source %q: %v", report.Source, err)
+			}
+			want := "One.\n"
+			if test.second {
+				want = "One.\n\nIndependent.\n"
+			}
+			if text, err := service.Text(context.Background(), artifactID); err != nil || text != want {
+				t.Fatalf("the rebuilt document reads %q (%v), want %q", text, err, want)
+			}
+			requireWaitingLog(t, linesHolding(logs.String(), "rebuilt a document's history"), test.edits, 0, 0, test.edits)
+		})
+	}
+}
+
+func TestARebuildReportsWaitingEditsUnknownAfterCompaction(t *testing.T) {
+	t.Parallel()
+	first := newProofHistory(t, 1).write("One.\n")
+	writer := crdt.New(crdt.WithClientID(20))
+	text := writer.GetText("unarrived")
+	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "a", nil) })
+	missing := crdt.EncodeStateAsUpdateV1(writer, nil)
+	before := writer.StateVector()
+	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 1, "b", nil) })
+	second := crdt.EncodeStateAsUpdateV1(writer, before)
+	before = writer.StateVector()
+	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 2, "c", nil) })
+	third := crdt.EncodeStateAsUpdateV1(writer, before)
+	for _, test := range []struct {
+		name    string
+		before  [][]byte
+		compact bool
+		after   [][]byte
+		edits   int
+		items   int
+		waits   bool
+	}{
+		{name: "two edits of one client before compaction", before: [][]byte{first, second, third}, edits: 2, items: 2, waits: true},
+		{name: "the same edits after compaction", before: [][]byte{first, second, third}, compact: true, edits: -1, items: 2, waits: true},
+		{name: "an edit that waits after a compaction of settled edits", before: [][]byte{first, first}, compact: true, after: [][]byte{second}, edits: 1, items: 1, waits: true},
+		{name: "a compacted edit and a later one that both wait", before: [][]byte{first, second}, compact: true, after: [][]byte{third}, edits: -1, items: 2, waits: true},
+		{name: "compacted edits resolved by the missing dependency", before: [][]byte{first, second, third}, compact: true, after: [][]byte{missing}},
+		{name: "resolved edits compacted with nothing waiting", before: [][]byte{first, second, third, missing}, compact: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "One.\n")
+			versioned := NewPgVersioned(database)
+			appendUpdates(t, versioned, artifactID, test.before...)
+			if test.compact {
+				if result := compactAged(t, versioned, database, artifactID); result.outcome != compactCompacted {
+					t.Fatalf("compact the stored edits: %+v", result)
+				}
+				if rows := storedUpdateCount(t, database, artifactID); rows != 1 {
+					t.Fatalf("compaction left %d rows, want one", rows)
+				}
+			}
+			appendUpdates(t, versioned, artifactID, test.after...)
+			source, err := versioned.RebuildSource(context.Background(), artifactID)
+			if err != nil || source.Doc == nil {
+				t.Fatalf("read the stored text: %+v (%v)", source, err)
+			}
+			if shown, err := renderDocument(source.Doc); err != nil || shown != "One.\n" {
+				t.Fatalf("before the rebuild the document reads %q (%v), want One.", shown, err)
+			}
+			service, held, logs := newUnloadableService(t, database)
+			held.broken.Store(true)
+			if report, _, err := rebuildDocument(t, service, artifactID, nil); err != nil || report.Source != FromStoredUpdates {
+				t.Fatalf("rebuild source %q: %v", report.Source, err)
+			}
+			if shown, err := service.Text(context.Background(), artifactID); err != nil || shown != "One.\n" {
+				t.Fatalf("after the rebuild the document reads %q (%v), want One.", shown, err)
+			}
+			clients := 0
+			if test.waits {
+				clients = 1
+			}
+			requireWaitingLog(t, linesHolding(logs.String(), "rebuilt a document's history"), test.edits, test.items, clients, 0)
+		})
+	}
+}
+
+func TestACapTriggeredRebuildLogsWaitingEdits(t *testing.T) {
+	t.Parallel()
+	for _, caller := range []struct {
+		kind capRebuildKind
+		step bool
+	}{
+		{kind: capRebuildEdit},
+		{kind: capRebuildUpload},
+		{step: true},
+	} {
+		for _, compact := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s step=%t compacted=%t", caller.kind.words().noun, caller.step, compact), func(t *testing.T) {
+				t.Parallel()
+				database := storetest.Open(t)
+				artifactID := createDocument(t, database, "One.\n")
+				versioned := NewPgVersioned(database)
+				updates, _ := waitingEditUpdates(t, 2)
+				appendUpdates(t, versioned, artifactID, updates...)
+				edits := 2
+				if compact {
+					if result := compactAged(t, versioned, database, artifactID); result.outcome != compactCompacted {
+						t.Fatalf("compact before the cap-triggered rebuild: %+v", result)
+					}
+					edits = -1
+				}
+				service, _, logs := newUnloadableService(t, database)
+				var err error
+				if caller.step {
+					err = joinedWrite(service, func(ctx context.Context) error {
+						op, err := service.openLiveOperation(ctx, artifactID)
+						if err != nil {
+							return err
+						}
+						defer op.abandon()
+						valid, err := service.readForkTree(op.fork)
+						if err != nil {
+							return err
+						}
+						op.decisionsStep = true
+						_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
+						return err
+					})
+				} else {
+					_, err = attemptRebuild(service, artifactID, caller.kind, func() {})
+				}
+				if err != nil {
+					t.Fatalf("the %s rebuild: %v", caller.kind.words().noun, err)
+				}
+				line := linesHolding(logs.String(), "past the decode cap rebuilt")
+				if !strings.Contains(line, "room="+artifactID) {
+					t.Errorf("the cap-triggered rebuild logged %q, want its document", line)
+				}
+				requireWaitingLog(t, line, edits, 12, 2, 2)
+				if shown, err := service.Text(context.Background(), artifactID); err != nil || shown != "One.\n" {
+					t.Fatalf("the rebuilt document reads %q (%v), want One.", shown, err)
+				}
+			})
+		}
+	}
+}
+
+func TestARebuildCountsTheGuardedEditThatStillWaits(t *testing.T) {
+	t.Parallel()
+	for _, compact := range []bool{false, true} {
+		t.Run(fmt.Sprintf("compacted=%t", compact), func(t *testing.T) {
+			t.Parallel()
+			database, versioned, artifactID, _ := storeGuardedHistory(t, false, false)
+			edits := 1
+			if compact {
+				if result := compactAged(t, versioned, database, artifactID); result.outcome != compactCompacted {
+					t.Fatalf("compact the guarded history: %+v", result)
+				}
+				edits = -1
+			}
+			service, held, logs := newUnloadableService(t, database)
+			held.broken.Store(true)
+			if report, _, err := rebuildDocument(t, service, artifactID, nil); err != nil || report.Source != FromStoredUpdates {
+				t.Fatalf("rebuild source %q: %v", report.Source, err)
+			}
+			requireWaitingLog(t, linesHolding(logs.String(), "rebuilt a document's history"), edits, 1, 1, 0)
+			if text, err := service.Text(context.Background(), artifactID); err != nil || text != "Earlier.\n" {
+				t.Fatalf("the rebuilt document reads %q (%v), want Earlier.", text, err)
+			}
+		})
 	}
 }
 

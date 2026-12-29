@@ -32,13 +32,15 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		return nil, 0, op.rebuildRefused(cause)
 	}
 	retired := op.fork.StateVector()
-	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
-	if err != nil {
-		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
-	}
+	marks := op.fork.GetMap(marksMapName).Entries()
 	stored, err := transactionHistoryHead(ctx, op.tx, artifactID)
 	if err != nil {
 		return nil, 0, err
+	}
+	waiting := readCapRebuildWaiting(ctx, op.tx, artifactID, stored.head, op.fork, op.write.rebuilt)
+	seed, err := encodeDocumentTreeHolding(tree, tree, marks)
+	if err != nil {
+		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}
 	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(stored.head), stored.generation, seed)
 	if err != nil {
@@ -53,18 +55,22 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	}
 	op.fork = fork
 	op.write.loss = nil
+	operation := "an " + op.capRebuild.words().noun
 	// kept for one release: decisions-step
 	if op.decisionsStep {
+		operation = "a decisions step"
 		ledger := ledgerFrom(ctx)
 		ledger.stepRebuilt = append(ledger.stepRebuilt, RebuiltDocument{
 			Artifact: artifactID, RemovedUpdates: report.RemovedUpdates, RemovedSnapshots: report.RemovedSnapshots,
 			Head: report.Head, ReplacedHistoryClients: len(retired),
 		})
-		return seed, persistence.Version(report.Head), nil
 	}
-	s.log().Info("dispatch: an "+op.capRebuild.words().noun+" past the decode cap rebuilt its document's history",
+	fields := []any{
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
-		"head", report.Head, "replaced_history_clients", len(retired))
+		"head", report.Head, "replaced_history_clients", len(retired),
+	}
+	fields = append(fields, waiting.fields()...)
+	s.log().Info("dispatch: "+operation+" past the decode cap rebuilt its document's history in its transaction", fields...)
 	return seed, persistence.Version(report.Head), nil
 }
 

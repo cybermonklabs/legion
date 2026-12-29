@@ -60,8 +60,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - React and the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols` and `@milkdown/*`) use one range per package from the root `package.json`'s `catalog`.
   Every workspace declares those packages with `catalog:`.
 
-- The host can request a reconnect when a document's window gains focus, so a waiting retry cannot leave a rebuilt document stale.
-  The transport keeps ownership of the socket and pending edits: it dials only while retries are wanted and no socket is open or handshaking, and retains the random retry as fallback.
+- The host can request a reconnect when a document's window gains focus, so a waiting retry or a socket that stopped answering cannot leave a rebuilt document stale.
+  The transport keeps ownership of the socket and pending edits: with no socket open or handshaking it dials at once while retries are wanted, and it leaves an unfinished handshake alone.
+  It asks an admitted and synced socket one question, and replaces it only when nothing arrives in two seconds, because each needless redial makes the server settle the document of its last page and hides the reader's cursor from others.
+  A replacement keeps the document, awareness and pending edits, takes the old socket's listeners off first, and leaves the random retry as fallback.
 
 - No path deletes an unsent edit the page cannot send: a row that no longer fits the document is marked parked, a row of a removed document and a row below the document's count of deletes are kept as they are, and only the person's Discard, an acknowledgement or an applied restore deletes a row (`src/pending-edits.ts`).
   A copy of the whole document that shares no client with the document is set aside, since it would add the old text a second time (`ofAnotherHistory`, `src/parking.ts`).

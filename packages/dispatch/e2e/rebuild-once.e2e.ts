@@ -132,18 +132,10 @@ async function textStandsOnce(
   open: readonly DocumentTransport[]
 ): Promise<void> {
   await expect
-    .poll(
-      async () => {
-        const { markdown, pages: shown, stored } = await textTimes(id, pages);
-        const counts = [markdown, stored, ...shown];
-        return (
-          counts.some((count) => count > 1) ||
-          (counts.every((count) => count === 1) &&
-            open.every((transport) => rebuiltCloses(transport).length > 0))
-        );
-      },
-      { message: "the pages of the old history connect again", timeout: 30_000 }
-    )
+    .poll(() => open.every((transport) => rebuiltCloses(transport).length > 0), {
+      message: "the pages of the old history connect again",
+      timeout: 30_000,
+    })
     .toBe(true);
   for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
     expect(

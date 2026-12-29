@@ -1193,28 +1193,227 @@ test("a page whose first handshake was refused dials at once when it is asked to
   );
 });
 
-test("a connected page that is asked to reconnect keeps its socket, and its next redial waits its draw of the spread", async () => {
+test("focus recovery replaces an admitted socket without a close event, receives fresh text and sends its waiting edit once", async () => {
   const artifact = artifactId();
-  await withProvider(
-    artifact,
-    async (harness) => {
-      const first = await closingSocket(harness, 0);
-      first.receive(authenticatedFrame("read-write", artifact));
+  const server = serverWith("shared", 100);
+  try {
+    await withProvider(
+      artifact,
+      async ({ connection, pending, socket, synced }) => {
+        handshake(0).accept();
+        const silent = await socket(0);
+        serveInYgoOrder(silent, server, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+        const doc = connection.doc;
+        const awareness = connection.awareness;
+        const client = doc.clientID;
+
+        typeInto(doc, " kept");
+        await waitFor(async () =>
+          expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, client, 1)])
+        );
+        appendParagraph(server, "Fresh text");
+        const sentBeforeProbe = silent.sent.length;
+
+        await onFakeClock(async () => {
+          connection.reconnect();
+          connection.reconnect();
+          expect(OpenSocket.opened, "the probe keeps the socket until its bound").toHaveLength(1);
+          expect(silent.sent.slice(sentBeforeProbe)).toEqual([frame(artifact, [3])]);
+          jest.advanceTimersByTime(1999);
+          await settle();
+          expect(OpenSocket.opened, "the probe has not expired").toHaveLength(1);
+          jest.advanceTimersByTime(1);
+          await settle();
+          expect(OpenSocket.opened, "the silent socket is retired at the bound").toHaveLength(2);
+          connection.reconnect();
+          expect(OpenSocket.opened, "the replacement handshake stays single-flight").toHaveLength(
+            2
+          );
+        });
+
+        silent.receive(syncStatusFrame(true, artifact));
+        silent.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
+        await connection.saved();
+        expect(await rowsOf(artifact), "the retired socket cannot acknowledge the edit").toEqual([
+          newFormKey(artifact, client, 1),
+        ]);
+        expect(connection.doc).toBe(doc);
+        expect(connection.awareness).toBe(awareness);
+        expect(connection.doc.clientID).toBe(client);
+
+        handshake(1).accept();
+        const replacement = await socket(1);
+        await onFakeClock(async () => {
+          connection.reconnect();
+          connection.reconnect();
+          await jump(2000);
+          expect(
+            OpenSocket.opened,
+            "an open socket awaiting admission stays single-flight"
+          ).toHaveLength(2);
+        });
+        serveInYgoOrder(replacement, server, "read-write", artifact);
+        await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
+        expect(doc.getXmlFragment("prosemirror").toString()).toBe(
+          "<paragraph>shared kept</paragraph><paragraph>Fresh text</paragraph>"
+        );
+        expect(server.getXmlFragment("prosemirror").toString()).toBe(
+          "<paragraph>shared kept</paragraph><paragraph>Fresh text</paragraph>"
+        );
+        expect(
+          payloadsOf(replacement, artifact).filter((update) => carries(update, client))
+        ).toHaveLength(1);
+        expect(silent.sent).toHaveLength(sentBeforeProbe + 1);
+        await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 0, kept: 0 }));
+
+        await onFakeClock(async () => {
+          replacement.drop();
+          await jump(1000);
+          expect(OpenSocket.opened, "its late close stops no redial").toHaveLength(3);
+        });
+      },
+      0.5,
+      HandshakeSocket
+    );
+  } finally {
+    server.destroy();
+  }
+});
+
+test("focus recovery reads a rebuilt history, keeps the silent page's waiting edit and parks its old-history copy", async () => {
+  const artifact = artifactId();
+  const old = serverWith("shared", 100);
+  const rebuilt = serverWith("shared", 200);
+  const copy = browserDoc(8201, old);
+  typeInto(copy, " old copy");
+  let typedKey: PendingKey | undefined;
+  try {
+    await withProvider(
+      artifact,
+      async ({ connection, outsideSchema, socket, synced, whenOutsideSchema }) => {
+        whenOutsideSchema(() => connection.destroy());
+        handshake(0).accept();
+        const silent = await socket(0);
+        serveInYgoOrder(silent, old, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+        typeInto(connection.doc, " waiting");
+        typedKey = newFormKey(artifact, connection.doc.clientID, 1);
+        await waitFor(async () => expect(await rowsOf(artifact)).toEqual([typedKey]));
+
+        await onFakeClock(async () => {
+          connection.reconnect();
+          connection.reconnect();
+          expect(OpenSocket.opened).toHaveLength(1);
+          await jump(2000);
+          expect(OpenSocket.opened, "a reachable network gets a replacement dial").toHaveLength(2);
+        });
+        handshake(1).accept();
+        const replacement = await socket(1);
+        connection.reconnect();
+        expect(OpenSocket.opened).toHaveLength(2);
+        replacement.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON);
+        await waitFor(() => expect(outsideSchema()).toBe(1));
+        expect(await rowsOf(artifact)).toEqual([typedKey]);
+      },
+      0.5,
+      HandshakeSocket
+    );
+    await (await storeFor(artifact, 8201)).replace({
+      add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(copy) }],
+      park: [],
+    });
+    await withProvider(artifact, async ({ connection, outsideSchema, pending, socket, synced }) => {
+      const fresh = await socket(0);
+      serveInYgoOrder(fresh, rebuilt, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 0, kept: 2 }));
+      const { rows } = await listKeptRows(artifact, "alice");
+      expect(rows.map((row) => [row.key, row.parked])).toEqual(
+        expect.arrayContaining([
+          [typedKey, true],
+          [newFormKey(artifact, 8201, 1), true],
+        ])
+      );
+      expect(rows).toHaveLength(2);
+      expect(paragraphText(connection.doc).toString()).toBe("shared");
+      expect(paragraphText(rebuilt).toString()).toBe("shared");
+      expect(payloadsOf(fresh, artifact).some((update) => carries(update, 100))).toBe(false);
+      expect(syncPayloads(fresh, artifact, 2)).toEqual([]);
+      expect(outsideSchema()).toBe(0);
+    });
+  } finally {
+    old.destroy();
+    rebuilt.destroy();
+    copy.destroy();
+  }
+});
+
+test.each(["read-write", "readonly"] as const)(
+  "focus recovery keeps a %s socket that answers its awareness question, and its next redial waits its draw of the spread",
+  async (scope) => {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    try {
+      await withProvider(
+        artifact,
+        async (harness) => {
+          const first = await closingSocket(harness, 0);
+          serveInYgoOrder(first, server, scope, artifact);
+          await waitFor(() => expect(harness.synced()).toBe(true));
+
+          await onFakeClock(async () => {
+            for (let focus = 0; focus < 4; focus += 1) {
+              const sentBeforeProbe = first.sent.length;
+              harness.connection.reconnect();
+              harness.connection.reconnect();
+              expect(first.sent.slice(sentBeforeProbe)).toEqual([frame(artifact, [3])]);
+              first.receive(frame(artifact, [1, 1, 0]));
+              await jump(3000);
+              expect(first.closes, "an empty awareness answer keeps the healthy socket").toBe(0);
+              expect(OpenSocket.opened).toHaveLength(1);
+            }
+
+            first.drop();
+            jest.advanceTimersByTime(999);
+            await settle();
+            expect(OpenSocket.opened).toHaveLength(1);
+            jest.advanceTimersByTime(1);
+            await settle();
+            expect(OpenSocket.opened).toHaveLength(2);
+          });
+        },
+        0.5,
+        ClosingSocket
+      );
+    } finally {
+      server.destroy();
+    }
+  }
+);
+
+test("focus recovery destroyed during its awareness probe dials nothing", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withProvider(artifact, async ({ connection, socket, synced }) => {
+      const first = await socket(0);
+      serveInYgoOrder(first, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      const sentBeforeProbe = first.sent.length;
 
       await onFakeClock(async () => {
-        harness.connection.reconnect();
-        expect(first.closes).toBe(0);
-
-        first.drop();
-        await jump(998);
+        connection.reconnect();
+        expect(first.sent.slice(sentBeforeProbe)).toEqual([frame(artifact, [3])]);
+        connection.destroy();
+        connection.reconnect();
+        await jump(60_000);
         expect(OpenSocket.opened).toHaveLength(1);
-        await jump(0);
-        expect(OpenSocket.opened).toHaveLength(2);
       });
-    },
-    0.5,
-    ClosingSocket
-  );
+    });
+  } finally {
+    server.destroy();
+  }
 });
 
 test.each([

@@ -1,4 +1,4 @@
-import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
+import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
   DOCUMENT_DELETED_CLOSE_CODE,
@@ -9,6 +9,7 @@ import {
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
 } from "@legion/contracts/dispatch-api-limits";
+import { createEncoder, toUint8Array, writeVarString, writeVarUint } from "lib0/encoding";
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
@@ -128,6 +129,12 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
   );
 }
 
+class DocumentWebsocket extends HocuspocusProviderWebsocket {
+  retire(): void {
+    this.emit("close", { event: { code: 1000, reason: "" } });
+  }
+}
+
 export function createDocumentConnection({
   artifactId,
   url,
@@ -141,6 +148,13 @@ export function createDocumentConnection({
   let provider: HocuspocusProvider;
   let admitted: { readOnly: boolean; socket: WebSocket } | undefined;
   let readmitOnAnswer: WebSocket | undefined;
+  let focusProbe: { socket: WebSocket; timer: ReturnType<typeof setTimeout> } | undefined;
+  const clearFocusProbe = () => {
+    if (focusProbe !== undefined) {
+      clearTimeout(focusProbe.timer);
+      focusProbe = undefined;
+    }
+  };
   const WebSocketPolyfill = class extends globalThis.WebSocket {
     constructor(socketUrl: string, protocols?: string | string[]) {
       super(socketUrl, protocols);
@@ -148,8 +162,16 @@ export function createDocumentConnection({
         websocket.setConfiguration({ initialDelay: Math.floor(reconnectDelayMs(0)) });
         sync?.socketOpened();
       });
+      this.addEventListener("message", () => {
+        if (focusProbe?.socket === this) {
+          clearFocusProbe();
+        }
+      });
       this.addEventListener("close", (event) => {
-        if (isUpdateRefusedClose(event)) {
+        if (focusProbe?.socket === this) {
+          clearFocusProbe();
+        }
+        if (websocket.webSocket === this && isUpdateRefusedClose(event)) {
           websocket.shouldConnect = false;
         }
       });
@@ -171,7 +193,7 @@ export function createDocumentConnection({
       sync?.frameWritten(outgoing);
     }
   };
-  const websocket = new HocuspocusProviderWebsocket({
+  const websocket = new DocumentWebsocket({
     WebSocketPolyfill,
     connect: false,
     parameters: {
@@ -292,6 +314,7 @@ export function createDocumentConnection({
         return;
       }
       destroyed = true;
+      clearFocusProbe();
       sync?.destroy();
       provider.destroy();
       websocket.destroy();
@@ -312,11 +335,38 @@ export function createDocumentConnection({
       }
     },
     reconnect() {
-      if (!websocket.shouldConnect || websocket.webSocket !== null) {
+      if (destroyed || !websocket.shouldConnect) {
         return;
       }
-      websocket.setConfiguration({ initialDelay: 0 });
-      void websocket.connect();
+      const socket = websocket.webSocket;
+      if (socket === null) {
+        websocket.setConfiguration({ initialDelay: 0 });
+        void websocket.connect();
+        return;
+      }
+      if (
+        focusProbe !== undefined ||
+        admitted?.socket !== socket ||
+        !provider.isSynced ||
+        !provider.isAuthenticated
+      ) {
+        return;
+      }
+      focusProbe = {
+        socket,
+        timer: setTimeout(() => {
+          focusProbe = undefined;
+          if (destroyed || !websocket.shouldConnect || websocket.webSocket !== socket) {
+            return;
+          }
+          websocket.setConfiguration({ initialDelay: 0 });
+          websocket.retire();
+        }, 2000),
+      };
+      const question = createEncoder();
+      writeVarString(question, artifactId);
+      writeVarUint(question, MessageType.QueryAwareness);
+      websocket.send(toUint8Array(question));
     },
     onUnsavedChanged(listener: () => void) {
       unsavedListeners.add(listener);

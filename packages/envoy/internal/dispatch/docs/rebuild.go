@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,10 +33,10 @@ type RebuildReport struct {
 	ValidationError    string      `json:"validation_error"`
 }
 
-// precondition carries the count of deletes the caller made supplied markdown at
-// (model.EditPrecondition.DeleteCount), and supplied markdown made at another count than the
-// document's is refused (refuseStaleContent). Its content tokens are not read: the rebuild
-// replaces a history no reader can load, which no token describes.
+// RebuildDocument reads the count of deletes the caller made supplied markdown at from
+// precondition (model.EditPrecondition.DeleteCount), and refuses supplied markdown made at
+// another count than the document's (refuseStaleContent). Its content tokens are not read:
+// the rebuild replaces a history no reader can load, which no token describes.
 func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor, precondition *model.EditPrecondition) (RebuildReport, VersionResult, error) {
 	if markdown != nil {
 		ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
@@ -90,11 +89,8 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, rebuildOfNewerContent(err)
 	}
-	var waiting *crdt.PendingStats
-	if source.Doc != nil {
-		stats := source.Doc.PendingStats()
-		waiting, source.Doc = &stats, nil
-	}
+	waiting := readRebuildWaiting(ctx, tx, artifactID, judged.head, source.waiting)
+	source.Doc, source.waiting = nil, rebuildWaiting{}
 	from := FromStoredUpdates
 	switch {
 	case markdown != nil:
@@ -257,11 +253,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	return report, VersionResult{Version: written.version, Wrote: true, Changes: written.changes, Blocks: written.blocks}, nil
 }
 
-func (s *Service) logRebuild(room string, report RebuildReport, clients int, refused error, waiting *crdt.PendingStats) {
+func (s *Service) logRebuild(room string, report RebuildReport, clients int, refused error, waiting rebuildWaiting) {
 	fields := []any{"room", room, "source", report.Source, "head", report.Head, "replaced_history_clients", clients}
-	if waiting != nil {
-		fields = append(fields, "waiting_items", waiting.Items+waiting.Guarded, "waiting_delete_ranges", waiting.DeleteRanges)
-	}
+	fields = append(fields, waiting.fields()...)
 	if report.Source == FromSavedVersion {
 		fields = append(fields, "refused", LoggedError(refused))
 	}
