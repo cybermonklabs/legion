@@ -13,6 +13,8 @@ import yaml
 
 ROOT = Path(__file__).absolute().parents[2]
 STEPS = {step.get("name"): step.get("run") for step in yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]["steps"]}
+COLD_STREAM = Path(__file__).with_name("testdata") / "bazel-cold-test-start.jsonl"
+COLD_LABEL = "//:check_ci_workflow_steps\n"
 HEAD = "a" * 40
 LIMIT, STEP_SECONDS = 1 << 20, 30
 BAZEL = r"""#!/usr/bin/env bash
@@ -21,6 +23,10 @@ printf '%s\n' "$@" > "$RUNNER_TEMP/$phase.args"
 for arg in "$@"; do case $arg in --build_event_json_file=*) events=${arg#*=} ;; esac; done
 exit_name=BAZEL_EXIT_${phase//-/_} events_name=BAZEL_EVENTS_${phase//-/_}
 status=${!exit_name:-0}
+if [[ $phase == test && -n ${BAZEL_TEST_STREAM:-} ]]; then
+    printf '%s\n' "$BAZEL_TEST_STREAM" > "$events" || exit
+    exit "$status"
+fi
 printf '{"id":{"started":{}},"started":{"command":"%s"}}\n' "$1" > "$events"
 if [[ -n ${!events_name:-} ]]; then printf '%s\n' "${!events_name}" >> "$events"; fi
 case " ${BAZEL_FULL_DISK:-} " in *" $phase "*) ln -sfn /dev/full "$RUNNER_TEMP/ci-build-and-test/$phase.exit" ;; esac
@@ -195,6 +201,37 @@ class RecorderTest(unittest.TestCase):
             self.assertIn("--flaky_test_attempts=1", (runner / "test.args").read_text().splitlines())
             self.assertIn("--package_path=%workspace%", (runner / "test.args").read_text().splitlines())
         self.assertIn("--test_size_filters=small", (self.both / "test.args").read_text().splitlines())
+
+    def test_package_check_accepts_a_cold_bazel_stream(self):
+        _, ran = self.build_and_test("cold-package", labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
+                                     BAZEL_TEST_STREAM=COLD_STREAM.read_text().rstrip("\n"))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+
+    def test_package_check_rejects_missing_start_and_premature_evidence(self):
+        progress, fetch, start, *body = COLD_STREAM.read_text().splitlines()
+        preamble = [progress, fetch]
+        attempt = next(line for line in body if "testResult" in json.loads(line)["id"])
+        unknown = '{"id":{"unknownEvent":{}}}'
+        disguised = '{"id":{"progress":{}},"testResult":{"status":"PASSED"}}'
+        fetch_event = json.loads(fetch)
+        failed_finish = {"overallSuccess": False, "exitCode": {"name": "BUILD_FAILURE", "code": 1}}
+        disguised_finish = json.dumps(dict(fetch_event, finished=failed_finish))
+        missing_fetch_payload = json.dumps({"id": fetch_event["id"]})
+        for name, lines, diagnostic in (
+            ("no-start", [*preamble, *body], "Missing Bazel test start"),
+            ("duplicate-start", [*preamble, start, start, *body], "Expected one Bazel test command"),
+            ("early-attempt", [*preamble, attempt, start, *body], "Missing Bazel test start"),
+            ("unknown-before-start", [*preamble, unknown, start, *body], "Missing Bazel test start"),
+            ("disguised-attempt", [*preamble, disguised, start, *body], "Unexpected test evidence in progress"),
+            ("disguised-finish", [progress, disguised_finish, start, *body], "Malformed Bazel fetch event before test start"),
+            ("missing-fetch-payload", [progress, missing_fetch_payload, start, *body], "Malformed Bazel fetch event before test start"),
+            ("missing-attempt", [*preamble, start, *(line for line in body if line != attempt)], "Missing test events"),
+        ):
+            with self.subTest(name):
+                _, ran = self.build_and_test(name, labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
+                                             BAZEL_TEST_STREAM="\n".join(lines))
+                self.assertEqual(ran.returncode, 1, ran.stderr)
+                self.assertIn(diagnostic, ran.stderr)
 
     def test_bazel_success_must_account_for_every_selected_package_test(self):
         passed = package_test()

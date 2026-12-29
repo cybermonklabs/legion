@@ -632,7 +632,7 @@ jobs:
                   if kind == 'started':
                       require(not started and event['started']['command'] == 'test', 'Expected one Bazel test command.')
                       started = True
-                  require(started, 'Missing Bazel test start.')
+                  require(started or kind in ('progress', 'fetch'), 'Missing Bazel test start.')
                   if kind == 'buildFinished':
                       exit_code = event['finished']['exitCode']
                       require(not finished and event['finished'].get('overallSuccess') is True
@@ -648,6 +648,10 @@ jobs:
                               if 'targetCompleted' in child or 'testResult' in child or 'testSummary' in child]
                   if kind not in payloads:
                       require(not children and not event.keys() & payloads.values(), f'Unexpected test evidence in {kind}')
+                      if not started:
+                          require(isinstance(identity, dict) and isinstance(event.get(kind), dict)
+                                  and event.keys() <= {'id', 'children', 'lastMessage', kind},
+                                  f'Malformed Bazel {kind} event before test start.')
                       continue
 
                   require(not finished and current in pending, f'Unexpected or duplicate test event: {current}')
