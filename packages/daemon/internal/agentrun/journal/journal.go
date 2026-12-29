@@ -286,7 +286,7 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 			s.Messages[id] = m
 		}
 		if message != "" {
-			s.Messages[message] = entry{Turn: begun.ID, At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Deferred: s.Messages[message].Deferred, At: now}
 		}
 		return nil
 	})
@@ -354,8 +354,9 @@ func (j *Journal) Saved(key string) error {
 
 // Stop records that a person stopped the open turn, before the launcher sends the stop to the
 // program. It holds back the message that the turn was started for, and each one that the launcher
-// answered busy for or that an earlier stop held back, unless the message has its proof. The same
-// stop again changes nothing, so a message that came after the first one is not held back.
+// answered busy for or that an earlier stop held back, also when a turn of its own was interrupted
+// since, unless the message has its proof. The same stop again changes nothing, so a message that
+// came after the first one is not held back.
 func (j *Journal) Stop(turn string) error {
 	return j.change(func(s *state, now time.Time) error {
 		if s.Open == nil || s.Open.ID != turn {

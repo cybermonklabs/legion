@@ -300,6 +300,34 @@ func TestAStopLeavesTheMessageOfAnInterruptedTurn(t *testing.T) {
 	r.wantMessage("after the stop of another turn", "message-1", Message{State: MessageOwed, Turn: interrupted})
 }
 
+func TestAStopHoldsBackAWaitingMessageWhoseOwnTurnWasInterrupted(t *testing.T) {
+	t.Parallel()
+	waits := map[string]func(r *rig){
+		"the launcher answered busy for it": func(r *rig) {
+			turn := r.begin("message-2")
+			r.busy("message-1")
+			r.end(turn, launcherwire.EndReasonCompleted)
+		},
+		"an earlier stop held it back": func(r *rig) {
+			turn := r.begin("message-1")
+			r.must(r.Stop(turn))
+			r.end(turn, launcherwire.EndReasonStopped)
+		},
+	}
+	for why, wait := range waits {
+		t.Run(why, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			wait(r)
+			own := r.begin("message-1")
+			r.end(own, launcherwire.EndReasonInterrupted)
+			r.wantMessage("after its own turn was interrupted", "message-1", Message{State: MessageOwed, Turn: own})
+			r.must(r.Stop(r.begin("message-3")))
+			r.wantMessage("after the stop of a later turn", "message-1", Message{State: MessageStopped, Turn: own})
+		})
+	}
+}
+
 func TestAStartedMessageStaysStarted(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
