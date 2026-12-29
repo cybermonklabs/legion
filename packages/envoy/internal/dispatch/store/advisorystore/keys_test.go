@@ -179,6 +179,12 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockProjectIssueDependencies(in["project"])
 	case &DeploymentIssueDependencies:
 		return LockDeploymentIssueDependencies()
+	case &DeploymentDeliveryEvidence:
+		return LockDeliveryEvidence(mode)
+	case &IssueCreateExternal:
+		return LockExternalIssueCreation(in["reference"])
+	case &RecipientsCatchUp:
+		return TryRecipientsCatchUp()
 	case &IssueRank:
 		if mode == Tried {
 			return TryIssueRanks([]string{in["project"]})
@@ -253,6 +259,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
+		if mode == Tried {
+			return TryPullRequestLinkReadShared(in["repo"], number)
+		}
 		switch statement.sql {
 		case pullRequestLinkReadsSQL:
 			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})

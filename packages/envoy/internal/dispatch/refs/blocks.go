@@ -1374,8 +1374,10 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 		return err
 	}
 	batch := &pgx.Batch{}
-	store.QueueLockWait(batch, "", lockWindows, kind, ownerKey)
-	restore := store.QueueStatementTimeout(batch, windowsStatementTimeout)
+	restore := store.QueueLiftDefaultStatementTimeout(batch)
+	batch.Queue(lockWindows, kind, ownerKey)
+	restore()
+	restore = store.QueueStatementTimeout(batch, windowsStatementTimeout)
 	batch.Queue(statement, args...)
 	restore()
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {

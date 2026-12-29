@@ -325,6 +325,14 @@
 // each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
 // A scrape opens no pool.
 //
+// envoy_dispatch_advisory_lock_wait_seconds{lock} and
+// envoy_dispatch_advisory_lock_hold_seconds{lock} time Go's advisory lock takes through
+// advisorystore, including store and api. The label is the registry row's name, never its key.
+// A hold ends with its transaction, its savepoint rollback, its session unlock or its connection
+// close. SQL-only takes inside database functions and triggers have no Go wait or hold timer.
+// envoy_dispatch_advisory_lock_cancelled_total{lock} counts traced batched takes whose context
+// ended before their answer, for keys the transaction did not already hold.
+//
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
 // logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
@@ -624,12 +632,25 @@
 //
 // Each statement whose only work is to take a lock (a row lock, a table lock or an advisory lock)
 // lifts only the session's default statement_timeout, for that statement alone. It keeps a bound
-// that its transaction set of its own, and gives the bound in force before it back after it
-// (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
-// store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait, and, outside store
-// and api, each take of the advisory lock registry that waits: advisorystore's lockwait.go). The
+// that its transaction set of its own, and gives the bound in force before it back after it. The
 // holder may rightly hold the lock past the default: a block-index pass over a large document holds
 // its owner's lock for tens of seconds.
+//
+// An advisory lock waits this way through the advisory lock registry (advisorystore's
+// lockwait.go). Take.Exec, Take.Scan and Take.Query send each take that waits in a batch, as does
+// Batch.Send for takes queued beside guarded reads or tracked on a write phase's batch. A row's
+// or a table's lock waits through the store's helpers, which queue the registry's same statements
+// (advisorystore.QueueLift, through store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
+// store.ExecLockWaitTag and store.WriteBatch.QueueLockWait). A take embedded in a caller's
+// statement (Take.Embed) runs as written, under the bound in force. A take whose save or lift fails
+// answers that failure, times no wait and starts no hold.
+//
+// The lift covers each statement's prepare too. pgx prepares uncached batch statements before
+// running the batch, and parse analysis can wait for an access share lock on a named table. The
+// wait's first statement therefore prepares its statements under the lift on the same connection:
+// in a savepoint of the caller's transaction, or in a transaction of its own if none is open. A
+// connection that has prepared them all sends nothing more. Otherwise it sends two round trips
+// more, and one for each statement it prepares.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
@@ -689,7 +710,7 @@
 //     (LockWaits), and the subscription write's lock on its person's row (lockPerson).
 //   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
 //     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
-//     snippet cache's publication (lockSnippetCachePublication); a
+//     snippet cache's publication (GitHubSnippets.Publish, advisorystore.LockGitHubSnippetCache); a
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
 //     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).

@@ -31,10 +31,10 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
 	}
 	checkedProgramSet := func(ctx context.Context, tx pgx.Tx) error {
-		return LockCheckedDeploys(ctx, tx, "example/wait", nil)
+		return LockCheckedDeploys(ctx, tx, map[string][]string{"example/wait": nil})
 	}
 	checkedPrograms := func(ctx context.Context, tx pgx.Tx) error {
-		return LockCheckedDeploys(ctx, tx, "example/wait", []string{"renderer"})
+		return LockCheckedDeploys(ctx, tx, map[string][]string{"example/wait": {"renderer"}})
 	}
 	changes := func(ctx context.Context, tx pgx.Tx) error {
 		batch := &pgx.Batch{}

@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -22,15 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each lock a request writer of this package takes waits for its holder past the role's default
-// statement_timeout and gives its transaction back the bound in force before (store.ExecLockWait,
-// store.WriteBatch.QueueLockWait, and the owner lock's own, lockIssueOwners through
-// store.LockOwnersAndRead): the write ahead holds it through its whole transaction
-// (storetest.RequireLockWaitsPastTheRolesDefault). A shared wait waits behind an exclusive hold.
-// The row locks take the rows of one message of a conversation, the caller's Inbox rows of its
-// thread, an attempt of that message and an attempt of a mention on a conversation's file, which
-// the test writes first.
-//
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
@@ -102,10 +95,21 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	githubLink := func(ctx context.Context, tx pgx.Tx) error {
 		return lockGitHubIssueLinks(ctx, tx, []string{"acme/widgets#1"})
 	}
+	goingWrites := func(ctx context.Context, tx pgx.Tx) error { return lockGoingWrites(ctx, tx, "lock-wait-run") }
+	pullReads := func(ctx context.Context, tx pgx.Tx) error {
+		reads := taskPullReads{observed: map[report.ResultPullRequest]*delivery.PullRequestHead{
+			{Repository: "example/wait", Number: 7}: nil,
+		}}
+		return reads.lock(ctx, tx)
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
 		{Name: "the deployment's issue dependencies (lockDeploymentIssueDependencies)", Hold: lockDeploymentIssueDependencies, Wait: lockDeploymentIssueDependencies},
+		{Name: "delivery evidence for admission", Hold: store.LockDeliveryEvidence, Wait: store.LockDeliveryEvidenceForAdmission},
+		{Name: "delivery evidence behind admission", Hold: store.LockDeliveryEvidenceForAdmission, Wait: store.LockDeliveryEvidence},
+		{Name: "reviewed command writes", Hold: goingWrites, Wait: goingWrites},
+		{Name: "task pull request bindings", Hold: pullReads, Wait: pullReads},
 		{Name: "a GitHub issue link (lockGitHubIssueLinks)", Hold: githubLink, Wait: githubLink},
 		{Name: "a root's spec terms (lockSpecTerms)", Hold: specTerms, Wait: specTerms},
 		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksAlone)},
@@ -183,9 +187,9 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 }
 
 // The Inbox's mark-all transaction bounds every statement at inboxReadStatementTimeout
-// (boundInboxStatements), its owner-lock waits included (store.QueueLockWait,
-// store.LiftDefaultStatementTimeout): the helper lifts only the role's default and keeps a bound
-// the transaction set of its own. With the test server's inboxStatementBound well below the role's
+// (boundInboxStatements), its owner-lock waits included (store.LockOwners,
+// advisorystore.LiftDefaultStatementTimeout): the helper lifts only the role's default and keeps
+// a bound the transaction set of its own. With the test server's inboxStatementBound well below the role's
 // default, a held issue owner lock ends the mark-all's request with SQLSTATE 57014 at that bound
 // while the holder still holds the lock, and a holder let go before a longer bound lets the same
 // request succeed and mark the thread. The test records, inside public.owner_lock, the

@@ -64,7 +64,7 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/issue_status_rights.go`)?
     Otherwise it can take the issue out of Legion.
 
-  - A write of `search_items`: does its transaction take `lockSearchItemsQuery` (`internal/dispatch/store/search_items.go`) before it reads the item, and does it run outside a person's or an agent's write?
+  - A write of `search_items`: does its transaction take `lockSearchItems` (`internal/dispatch/store/search_items.go`) before it reads the item, and does it run outside a person's or an agent's write?
     Otherwise an older read can replace a newer row, or that write waits for the worker.
     Database triggers already queue the item for the worker, so a write beside the worker's does nothing more.
 

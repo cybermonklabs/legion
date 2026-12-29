@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -82,6 +83,10 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	bm25FillRows := func(ctx context.Context, tx pgx.Tx) error {
 		return lockBM25CountsFillRows(ctx, tx, []string{"message"}, []string{"lock-wait"})
 	}
+	snippetPublication := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := advisorystore.LockGitHubSnippetCache().Exec(ctx, tx)
+		return err
+	}
 	for _, row := range []struct {
 		name       string
 		hold, wait func(context.Context, pgx.Tx) error
@@ -101,7 +106,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		{name: "a write phase's lock (WriteBatch.QueueLockWait)", hold: writePhase, wait: writePhase},
 		{name: "the search items (lockSearchItems)", hold: lockSearchItems, wait: lockSearchItems},
 		{name: "the BM25 fill batch's rows (lockBM25CountsFillRows)", hold: searchItemRow, wait: bm25FillRows},
-		{name: "the snippet cache's publication (lockSnippetCachePublication)", hold: lockSnippetCachePublication, wait: lockSnippetCachePublication},
+		{name: "the snippet cache's publication (advisorystore.LockGitHubSnippetCache)", hold: snippetPublication, wait: snippetPublication},
 		{name: "a pending GitHub link's row (lockPendingLink)", hold: pendingLink, wait: pendingLink},
 	} {
 		t.Run(row.name, func(t *testing.T) {

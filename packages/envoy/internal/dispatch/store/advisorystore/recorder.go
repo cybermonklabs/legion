@@ -49,7 +49,7 @@ const RecordEnv = "DISPATCH_LOCK_ORDER_RECORD"
 const createdSuffix = " (created)"
 
 // Taken is one class in a record and the call site that took it: the first frame outside this
-// package's non-test files.
+// package's non-test files, store/ownerlock.go and store/writebatch.go.
 type Taken struct {
 	Class string `json:"class"`
 	Site  string `json:"site"`
@@ -187,7 +187,8 @@ func callSite() string {
 	for {
 		frame, more := frames.Next()
 		file := filepath.ToSlash(frame.File)
-		wrapper := strings.Contains(file, "/store/advisorystore/") && !strings.HasSuffix(file, "_test.go")
+		wrapper := (strings.Contains(file, "/store/advisorystore/") && !strings.HasSuffix(file, "_test.go")) ||
+			strings.HasSuffix(file, "/store/ownerlock.go") || strings.HasSuffix(file, "/store/writebatch.go")
 		if !wrapper {
 			if i := strings.LastIndex(file, "/internal/"); i >= 0 {
 				file = file[i+1:]

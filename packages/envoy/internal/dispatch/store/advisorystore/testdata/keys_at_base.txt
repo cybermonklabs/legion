@@ -154,3 +154,13 @@ deploy-program|shared|transaction|repo=example/acme;program=renderer|advisory|42
 repository-default-branch|shared|transaction|repo=example/acme|advisory|589489424|3069378071|1|ShareLock
 # captured at 993265ea (internal/dispatch/delivery/repository_branches.go:190)
 repository-default-branch|exclusive|transaction|repo=example/acme|advisory|589489424|3069378071|1|ExclusiveLock
+# captured at e54d6530 (internal/dispatch/store/ownerlock.go:22)
+deployment-delivery-evidence|exclusive|transaction||advisory|2007951838|0|2|ExclusiveLock
+# captured at e54d6530 (internal/dispatch/store/ownerlock.go:32)
+deployment-delivery-evidence|shared|transaction||advisory|2007951838|0|2|ShareLock
+# captured at e54d6530 (internal/dispatch/api/opening_pull_request.go:60)
+issue-create-external|exclusive|transaction|reference=example/acme#7|advisory|800143646|404343879|1|ExclusiveLock
+# captured at e54d6530 (internal/dispatch/store/event_recipients_catch_up.go:266)
+recipients-catch-up|tried|transaction||advisory|2526024247|0|2|ExclusiveLock
+# captured at e54d6530 (internal/dispatch/api/workflow_tasks.go:1061)
+pull-request-link-read|tried|transaction|repo=example/acme;number=7|advisory|2161408850|1090505721|1|ShareLock

@@ -1213,7 +1213,7 @@ type settlementLockTrace struct {
 type ownerLockQueryKey struct{}
 
 func (tr *settlementLockTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if sweepCutoffFrom(ctx).clock != tr.wall || data.SQL != store.OwnerLockStatement {
+	if sweepCutoffFrom(ctx).clock != tr.wall || data.SQL != storetest.OwnerLockStatement {
 		return ctx
 	}
 	tr.isolate(ctx, conn)
@@ -1241,16 +1241,20 @@ func (tr *settlementLockTrace) record(err error) {
 }
 
 func (tr *settlementLockTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	queries := data.Batch.QueuedQueries
-	if sweepCutoffFrom(ctx).clock != tr.wall || len(queries) != 1 || queries[0].SQL != store.OwnerLockStatement {
+	if sweepCutoffFrom(ctx).clock != tr.wall {
 		return ctx
 	}
-	tr.isolate(ctx, conn)
+	for _, query := range data.Batch.QueuedQueries {
+		if query.SQL == storetest.OwnerLockStatement {
+			tr.isolate(ctx, conn)
+			break
+		}
+	}
 	return ctx
 }
 
 func (tr *settlementLockTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if sweepCutoffFrom(ctx).clock == tr.wall && data.SQL == store.OwnerLockStatement {
+	if sweepCutoffFrom(ctx).clock == tr.wall && data.SQL == storetest.OwnerLockStatement {
 		tr.record(data.Err)
 	}
 }

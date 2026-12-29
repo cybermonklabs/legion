@@ -259,15 +259,21 @@ const (
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
 		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
-	mergeWindowPostBudgetSQL      = `select pg_advisory_xact_lock($1,hashtext($2))`
-	gitHubGraphQLSlotKey          = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
-	gitHubGraphQLSlotSQL          = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
-	gitHubGraphQLSlotUnlock       = `select pg_advisory_unlock(` + gitHubGraphQLSlotKey + `)`
-	goingAgentSQL                 = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
-	goingRunsSQL                  = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
-	goingRunsTry                  = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
-	goingPlanWritesSQL            = `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
-	externalLinkSQL               = `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`
+	mergeWindowPostBudgetSQL         = `select pg_advisory_xact_lock($1,hashtext($2))`
+	gitHubGraphQLSlotKey             = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
+	gitHubGraphQLSlotSQL             = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
+	gitHubGraphQLSlotUnlock          = `select pg_advisory_unlock(` + gitHubGraphQLSlotKey + `)`
+	goingAgentSQL                    = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
+	goingRunsSQL                     = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
+	goingRunsTry                     = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
+	goingPlanWritesSQL               = `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
+	externalLinkSQL                  = `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`
+	issueCreateExternalSQL           = `select pg_advisory_xact_lock(hashtextextended('issue-create-external:' || $1, 0))`
+	deploymentDeliveryEvidenceSQL    = `select pg_advisory_xact_lock(hashtext('dispatch-delivery-evidence-deployment'), 0)`
+	deploymentDeliveryEvidenceShared = `select pg_advisory_xact_lock_shared(hashtext('dispatch-delivery-evidence-deployment'), 0)`
+	recipientsCatchUpTry             = `select pg_try_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0)`
+	pullRequestLinkReadSharedTry     = `select pg_try_advisory_xact_lock_shared(` + pullRequestLinkReadKey + `)
+		from (values ($2::bigint)) pr(number)`
 	provenSessionsSQL             = `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	provenSessionsShared          = `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	eventIDsRaiseTry              = `select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids'))`
@@ -385,6 +391,29 @@ var (
 		Guards:     "Cycle checks for blocker and parent changes that can traverse several projects.",
 		Why:        "Dependency paths can cross projects not named by a write, and a read before locking cannot determine the projects the check must protect.",
 		Statements: []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}},
+	}
+	DeploymentDeliveryEvidence = Row{
+		Name: "deployment-delivery-evidence", Key: pair(hashName("dispatch-delivery-evidence-deployment"), literal(0)),
+		Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Checked admission's comparison of the deployment's delivery evidence against concurrent writes of check states, task reports, pull request heads, attribution and repository branches.",
+		Why:           "An admission can depend on evidence across issues and repositories; the graph lock alone excludes graph writers but not the evidence writers whose rows its one comparison reads.",
+		KeyCapturedAt: "e54d6530",
+		Statements:    []Statement{{Exclusive, Transaction, deploymentDeliveryEvidenceSQL}, {Shared, Transaction, deploymentDeliveryEvidenceShared}},
+	}
+	IssueCreateExternal = Row{
+		Name: "issue-create-external", Key: single(extendedHash("issue-create-external:")),
+		Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "Creation or replay of an issue imported from one external GitHub reference, before the external-link reservation and dependency or owner locks.",
+		ChanceMeeting: chance64, KeyCapturedAt: "e54d6530",
+		Statements: []Statement{{Exclusive, Transaction, issueCreateExternalSQL}},
+	}
+	RecipientsCatchUp = Row{
+		Name: "recipients-catch-up", Key: pair(hashName("dispatch-recipients-catch-up"), literal(0)),
+		Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "One batch's read and advance of the recipients catch-up cursor and its recipient writes.",
+		Why:           "Every process catches up the same published events and advances one cursor, so only one batch may read and move that cursor at a time.",
+		KeyCapturedAt: "e54d6530",
+		Statements:    []Statement{{Tried, Transaction, recipientsCatchUpTry}},
 	}
 	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
 	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
@@ -605,11 +634,12 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
 	}
 	PullRequestLinkRead = Row{
-		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads and the walk of stored merged pull requests (delivery.AttributePullRequests) each take it before they read the pull request's rows, so one commits before the other reads them.",
-		ChanceMeeting: chance64,
-		KeyCapturedAt: "7481eb71",
-		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
+		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:            "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads and the walk of stored merged pull requests (delivery.AttributePullRequests) each take it before they read the pull request's rows, so one commits before the other reads them.",
+		ChanceMeeting:     chance64,
+		KeyCapturedAt:     "7481eb71",
+		Statements:        []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}, {Tried, Transaction, pullRequestLinkReadSharedTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "e54d6530"}},
 	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -825,6 +855,7 @@ var Rows = []*Row{
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
+	&DeploymentDeliveryEvidence, &IssueCreateExternal, &RecipientsCatchUp,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.

@@ -285,5 +285,5 @@ func holdRename(t *testing.T, p *dispatchProcess, database *store.Store) (<-chan
 
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
 	t.Helper()
-	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
+	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, storetest.OwnerLockStatement)
 }

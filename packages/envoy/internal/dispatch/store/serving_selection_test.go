@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -534,8 +535,8 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 				if recorded {
 					return fmt.Errorf("covered migration %d is already recorded before its statement hook", optional)
 				}
-				var freed bool
-				if err := conn.QueryRow(ctx, keyUnlock, pgx.QueryExecModeExec, deferredIndexKey).Scan(&freed); err != nil {
+				freed, err := advisorystore.LockDeferredIndexBuild().Unlock().TryInExecMode(ctx, conn)
+				if err != nil {
 					return err
 				}
 				if !freed {
