@@ -1168,11 +1168,12 @@ func TestAReplayedParkedAnswerTakesTheKeyLock(t *testing.T) {
 
 // Eight ranges a pass defers cannot keep a ninth from its read: every range a pass inspects moves to
 // the back of the queue. Eight ranges whose copies the copy stream still holds were inspected least
-// recently; the rig's range holds an owed receipt. Within two passes run 70000 is read. The release
-// before moves only the ranges it scans (fails: 0 reads).
+// recently; the rig's range, inspected after them, holds an owed receipt. Within two passes run
+// 70000 is read. The release before moves only the ranges it scans (fails: 0 reads).
 func TestEightDeferredRangesDoNotStarveANinth(t *testing.T) {
 	t.Parallel()
 	rig := newKeyRig(t, 1)
+	rig.exec(`update ci_loss_recovery set checked_at = now() where id = $1`, rig.rangeID(1))
 	for i := range 8 {
 		rig.exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, checked_at)
 			values ($1, 3, $2, $2, now(), now(), 'ready', now() - interval '1 day')`, rig.epoch, int64(3+i))
