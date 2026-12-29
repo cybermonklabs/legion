@@ -53,6 +53,8 @@ pub struct World {
     looked: RefCell<(HashSet<(PathBuf, bool)>, usize)>,
     /// How many questions were asked of which the answer of the same looks was there already.
     answered_again: Cell<usize>,
+    /// How many paths were followed to see whose output they lead to ([`Ways`]).
+    followed: Cell<usize>,
     /// Where set, a kept look from before this time is not used, but taken anew ([`World::anew_since`]).
     fresh: Cell<Option<SystemTime>>,
     /// Whether a stamp was taken that was not among those remembered.
@@ -230,8 +232,7 @@ impl<'w> Ways<'w> {
     /// Where this question asks, if it asks about a path.
     pub fn of(&mut self, question: &Question) -> Option<At> {
         let path: PathBuf = self.world.place(path_of(question)?).components().collect();
-        self.left = LINKS;
-        let way = self.follow(&path, !matches!(question, Question::Link(_)));
+        let way = self.way(&path, !matches!(question, Question::Link(_)));
         Some(At { path, has_below: !matches!(question, Question::File(_) | Question::Link(_)), way })
     }
 
@@ -239,9 +240,14 @@ impl<'w> Ways<'w> {
     /// neither unit has as its output.
     pub fn of_output(&mut self, path: &Path) -> At {
         let path: PathBuf = path.components().collect();
-        self.left = LINKS;
-        let way = self.follow(&path, false);
+        let way = self.way(&path, false);
         At { path, has_below: true, way }
+    }
+
+    fn way(&mut self, path: &Path, to_the_end: bool) -> Option<Rc<Way>> {
+        self.world.followed.set(self.world.followed.get() + 1);
+        self.left = LINKS;
+        self.follow(path, to_the_end)
     }
 
     /// The way of a path that is as [`Path::components`] gives it. A link at its end is followed where `to_the_end` says so.
@@ -362,6 +368,21 @@ impl Moment {
             }
             _ => self,
         }
+    }
+
+    /// The moment that the system clock gives as this many nanoseconds, where that is past, before or after this one. A
+    /// file whose last change was at least [`crate::clock::TICK`] before it has not changed since.
+    pub fn as_of(self, nanos: u64) -> Option<Self> {
+        let system = SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos);
+        let tick = crate::clock::TICK;
+        // The clock of the files can be behind.
+        let behind = self.system.duration_since(self.time).ok().filter(|behind| *behind > tick);
+        (system <= SystemTime::now()).then(|| Self { time: system - tick - behind.unwrap_or_default(), ..self })
+    }
+
+    /// Whether this one is earlier for the files.
+    pub fn is_before(&self, other: &Self) -> bool {
+        self.time < other.time
     }
 
     /// Whether the clock of the file times was put back since then, so that a later change can have an earlier time.
@@ -495,6 +516,7 @@ impl World {
             shares: Cell::new(false),
             looked: RefCell::default(),
             answered_again: Cell::new(0),
+            followed: Cell::new(0),
             fresh: Cell::new(None),
             learned: Cell::new(false),
             loads: RefCell::default(),
@@ -572,6 +594,11 @@ impl World {
     /// How many questions were asked of which the answer of the same looks was there already.
     pub fn answered_again(&self) -> usize {
         self.answered_again.get()
+    }
+
+    /// How many paths were followed by [`Ways`], each time that it was done.
+    pub fn followed(&self) -> usize {
+        self.followed.get()
     }
 
     /// Forgets all looks, and keeps none until [`World::begin_looks`]: the run itself wrote or may write from now on, as a
@@ -818,7 +845,12 @@ impl World {
             Question::Accepted(_) => return Some(Answer::Absent),
             Question::Place(name) => return Some(self.places.location(name).map_or(Answer::Absent, Answer::Found)),
             Question::Load(name) => return Some(self.loads.borrow().get(name).cloned().unwrap_or(Answer::Unknown)),
-            Question::Program(name) => self.program(name),
+            Question::Program(name) => {
+                self.on_path(name).and_then(|at| Ok(format!("{} {}", at.display(), self.file(&at)?)))
+            }
+            Question::OnPath(name) => {
+                self.on_path(name).map(|at| at.strip_prefix(self.root()).unwrap_or(&at).display().to_string())
+            }
             Question::Output(..)
             | Question::Made(())
             | Question::Units(_)
@@ -890,7 +922,7 @@ impl World {
                     self.look(question, &at, &mut walk);
                 }
             }
-            Question::Program(name) => {
+            Question::Program(name) | Question::OnPath(name) => {
                 let path = std::env::var_os("PATH").unwrap_or_default();
                 for dir in std::env::split_paths(&path) {
                     walk.links = LINKS;
@@ -928,7 +960,7 @@ impl World {
         } else if walk.changed(&there) {
             match question {
                 Question::DirWithout(..) | Question::OthersIn(..) => walk.see(Since::CannotTell),
-                Question::File(_) | Question::Program(_) if there.is_dir() => {}
+                Question::File(_) | Question::Program(_) | Question::OnPath(_) if there.is_dir() => {}
                 _ => walk.see(Since::Changed),
             }
         }
@@ -983,14 +1015,12 @@ impl World {
         }
     }
 
-    fn program(&self, name: &str) -> io::Result<String> {
+    fn on_path(&self, name: &str) -> io::Result<PathBuf> {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        for place in std::env::split_paths(&path).map(|dir| self.root().join(dir).join(name)) {
-            if self.there(&place, true).is_ok_and(|there| there.is_file() && runs(&there)) {
-                return Ok(format!("{} {}", place.display(), self.file(&place)?));
-            }
-        }
-        Err(ErrorKind::NotFound.into())
+        std::env::split_paths(&path)
+            .map(|dir| self.root().join(dir).join(name))
+            .find(|at| self.there(at, true).is_ok_and(|there| there.is_file() && runs(&there)))
+            .ok_or_else(|| ErrorKind::NotFound.into())
     }
 }
 

@@ -283,3 +283,77 @@ fn a_unit_has_what_a_link_leads_to_that_a_unit_of_the_run_pointed_elsewhere() {
     let ends = drive_again();
     assert_eq!(scratch.read("u.out"), "n2", "{ends:?}");
 }
+
+/// Runs until one ends well and leaves nothing to do, and gives why it does not come to that.
+fn comes_to_rest(scratch: &Scratch, who: Who, what: What, reads: &str) -> Option<String> {
+    let mut last = Ok(BTreeMap::new());
+    for _ in 0..5 {
+        last = run_once(scratch, who, what, reads, "out/m");
+        if last.as_ref().is_ok_and(|ends| ends.values().all(|end| *end == KEPT)) {
+            return None;
+        }
+    }
+    Some(format!("it does not come to rest: {last:?}"))
+}
+
+/// Every link leads where it led, so nothing runs. A link that is replaced by another one with the same end is asked nothing
+/// itself: each question is about what the path leads to, and that has the same bytes. So nobody can have got anything else,
+/// and nothing runs then either, whether the new link has the same text or reaches the end by another way.
+#[test]
+fn nothing_runs_where_every_path_leads_where_it_led_also_by_a_new_link() {
+    let same = [("link", "out/m"), ("dir", "out"), ("one", "two"), ("two", "out/m"), ("into", "out/deep")];
+    let other =
+        [("link", "./out/m"), ("dir", "sub/../out"), ("one", "out/m"), ("two", "dir/m"), ("into", "dir/../out/deep")];
+    let check = |who, what, reads: &str| {
+        let scratch = Scratch::new();
+        links(&scratch);
+        scratch.write("in", "1");
+        let mut faults: Vec<String> = comes_to_rest(&scratch, who, what, reads).into_iter().collect();
+        for (when, links) in [("unchanged", None), ("the same text", Some(same)), ("another text", Some(other))] {
+            for (name, to) in links.into_iter().flatten() {
+                fs::remove_file(scratch.path(name)).unwrap();
+                symlink(to, scratch.path(name)).unwrap();
+            }
+            let ends = run_once(&scratch, who, what, reads, "out/m");
+            if !ends.as_ref().is_ok_and(|ends| ends.values().all(|end| *end == KEPT)) {
+                faults.push(format!("{when}: {ends:?}"));
+            }
+        }
+        faults
+    };
+    let cases = WHO.into_iter().flat_map(|who| WHAT.map(|what| (who, what)));
+    let cases: Vec<_> = cases.flat_map(|(who, what)| WAYS.map(|(reads, _)| (who, what, reads))).collect();
+    let found: Vec<Vec<String>> = std::thread::scope(|scope| {
+        let check = &check;
+        let running: Vec<_> =
+            cases.iter().map(|&(who, what, reads)| scope.spawn(move || check(who, what, reads))).collect();
+        running.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    let wrong: Vec<_> = cases.iter().zip(&found).filter(|(_, faults)| !faults.is_empty()).collect();
+    assert!(wrong.is_empty(), "{} of {}: {wrong:#?}", wrong.len(), cases.len());
+}
+
+/// Only a unit that asks about the link itself, and so got its text, runs where the new link has another text.
+#[test]
+fn a_unit_that_asks_what_a_link_says_runs_where_a_new_link_says_something_else() {
+    let scratch = Scratch::new();
+    links(&scratch);
+    scratch.write("out/m", "1");
+    let run = |name: &str| {
+        let question = if name == "says" { Question::Link("link".to_owned()) } else { file("link") };
+        scratch.write(&format!("{name}.out"), "");
+        with_path(done(name, vec![Asked::Alone(question)]), "out", &format!("{name}.out"))
+    };
+    let mut plugin = Closures::new(vec![unit("says"), unit("leads")], |_, asked| yes(asked), run);
+    let mut ends_with = |to: &str| {
+        fs::remove_file(scratch.path("link")).unwrap();
+        symlink(to, scratch.path("link")).unwrap();
+        sleep(Duration::from_millis(60));
+        scratch.drive(&mut plugin)
+    };
+    ends_with("out/m");
+    let ends = ends_with("out/m");
+    assert!(ends["says"] == KEPT && ends["leads"] == KEPT, "{ends:?}");
+    let ends = ends_with("./out/m");
+    assert!(ran_for(&ends["says"], &Question::Link("link".to_owned())) && ends["leads"] == KEPT, "{ends:?}");
+}

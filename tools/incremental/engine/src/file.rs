@@ -97,6 +97,7 @@ impl Writer {
             Question::Arguments(()) => (18, ["", ""]),
             Question::Place(name) => (19, [name, ""]),
             Question::Load(name) => (20, [name, ""]),
+            Question::OnPath(name) => (21, [name, ""]),
         };
         self.0.push(kind);
         texts.into_iter().for_each(|text| self.text(text));
@@ -295,6 +296,7 @@ impl<'a> Reader<'a> {
             18 if first.is_empty() => Question::Arguments(()),
             19 => Question::Place(first),
             20 => Question::Load(first),
+            21 => Question::OnPath(first),
             _ => return None,
         })
     }

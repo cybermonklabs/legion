@@ -385,6 +385,7 @@ fn whole(
         eprintln!("nothing here can be kept: {why}");
     }
     profile::note("questions_to_the_plug_in", engine.counts().asked as u64);
+    profile::note("paths_followed", engine.followed() as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
     {
         let _span = profile::Span::new(profile::Class::Free);
@@ -493,6 +494,33 @@ fn pickle_digests(
         places: &places,
     };
     contents::contents(pickle, leaves).map_err(PyValueError::new_err)
+}
+
+/// What the host put into the newest record of each of these units with a question of its own of this kind: the second text of
+/// the question. A unit whose newest record has none is left out.
+#[pyfunction]
+fn noted(
+    py: Python,
+    store: PathBuf,
+    kind: String,
+    units: Vec<String>,
+) -> PyResult<HashMap<String, String>> {
+    let found = py.detach(|| {
+        let store = Store::open(&store)?;
+        let of = |unit: &String| {
+            let record = store.records(unit).first()?;
+            let mut notes = record.notes.iter().flat_map(|list| list.iter());
+            notes.find_map(|note| match store.facts.question(*note) {
+                Question::Own(own, text) if *own == kind => Some(text.clone()),
+                _ => None,
+            })
+        };
+        Ok(units
+            .into_iter()
+            .filter_map(|unit| of(&unit).map(|text| (unit, text)))
+            .collect())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
 /// Notes a run of `settle` in which nothing ran and nothing was put back, for [`unchanged`]: `asked` is what `settle` was
@@ -635,6 +663,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_class::<Sink>()?;
     module.add("ReadTooEarly", module.py().get_type::<ReadTooEarly>())?;
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
+    module.add_function(wrap_pyfunction!(noted, module)?)?;
     module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;
     module.add_function(wrap_pyfunction!(unchanged_since, module)?)?;
     module.add_function(wrap_pyfunction!(watch_library, module)?)?;
