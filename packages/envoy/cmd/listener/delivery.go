@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/id"
@@ -382,7 +383,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			return
 		}
 		switch {
-		case strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix):
+		case strings.HasPrefix(message.subject, contracts.RoleTopicPrefix) || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix):
 			roleTopicDelivery(cfg, message, item)
 		case strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix):
 			agentSubjectDelivery(cfg, message, item, agentSubjectSession(item.Topic))
@@ -482,7 +483,7 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 		message.finalize(false)
 		return
 	}
-	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
+	if lane, ok := strings.CutPrefix(message.subject, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
 	}
 	if forward, ok := resolveRoleForward(cfg, item, message.subject); ok {
@@ -492,7 +493,18 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 }
 
 func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, origin string) (roleForward, bool) {
-	lane := strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix)
+	if reason := copyrules.TopicRefusal(origin, item.Topic); reason != "" {
+		applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+			logger.Warn("listener role lane refused a forged topic", slog.String("subject", origin),
+				slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("reason", reason))
+		}})
+		return roleForward{}, false
+	}
+	roleSubject := origin
+	if !strings.HasPrefix(roleSubject, contracts.RoleTopicPrefix) {
+		roleSubject = item.Topic
+	}
+	lane := strings.TrimPrefix(roleSubject, contracts.RoleTopicPrefix)
 	if err := roleLaneProjectError(lane); err != nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			metricStatus: "skipped",
@@ -504,7 +516,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		})
 		return roleForward{}, false
 	}
-	role, _ := roleframe.RoleOfTopic(item.Topic)
+	role, _ := roleframe.RoleOfTopic(roleSubject)
 	resolvedAt := cfg.now()
 	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role, origin)
 	if !ok {

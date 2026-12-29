@@ -652,14 +652,18 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 	const role, sender = "lead-reviewer", "ses_priv_role_sender"
 	with, without := []string{"INFRA", "PRIV"}, []string{"INFRA"}
 	for _, row := range []struct {
-		name                    string
-		projects                []string
-		subject                 string
-		topic, key              string
-		reaches, withheld, ends bool
+		name                            string
+		projects                        []string
+		subject                         string
+		topic, key                      string
+		reaches, withheld, ends, forged bool
 	}{
-		{name: "a holder without the project", projects: without, subject: "PRIV." + role, withheld: true},
-		{name: "a holder with the project (control)", projects: with, subject: "PRIV." + role, reaches: true},
+		{name: "a holder without the project", projects: without, subject: "PRIV." + role, withheld: true, forged: true},
+		{name: "a holder with the project (control)", projects: with, subject: "PRIV." + role, forged: true},
+		{name: "genuine bare claim (control)", projects: without, subject: role, reaches: true},
+		{name: "genuine project form of the same claim (control)", projects: without, subject: "_." + role, reaches: true},
+		{name: "a role subject with an agent topic", projects: without, subject: role, topic: contracts.LegacyAgentSubject(privIntruder), forged: true},
+		{name: "a role subject with an event topic", projects: without, subject: role, topic: privEvent, forged: true},
 		{name: "a holder without the project, on a literal *", projects: without, subject: "PRIV.*", ends: true},
 		{name: "a holder without the project, on a literal >", projects: without, subject: "PRIV.>", ends: true},
 		{name: "a holder with the project, on a literal *", projects: with, subject: "PRIV.*", ends: true},
@@ -694,6 +698,21 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 				return max(int64(count), 0)
 			}
 			before := skipped()
+			if row.forged {
+				item := listenerCopy(role, sender, "for the holder of PRIV's role")
+				scope := messageScope(privIntruder, bus.SessionMessage{
+					Subject: contracts.RoleTopicPrefix + row.subject, Data: marshalListenerEnvelope(t, item),
+				})
+				verdict := privateFrameVerdict(sessionScope{known: true, projects: row.projects},
+					func() ([]string, bool) { return []string{"PRIV"}, true }, scope)
+				want := framePass
+				if row.withheld {
+					want = frameDrop
+				}
+				if verdict.action != want {
+					t.Fatalf("private verdict before topic refusal: action %d, want %d", verdict.action, want)
+				}
+			}
 			item := publish(row.subject, row.topic, row.key, "for the holder of PRIV's role")
 			next := publish(role, "", "", "for the holder of the role")
 
@@ -708,10 +727,14 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 			if !slices.Equal(got, want) {
 				t.Errorf("the holder received %v, want %v", got, want)
 			}
-			if row.withheld {
-				if count := rig.withheld(t, withheldPrivateProject); count != 1 {
-					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, count)
+			if row.forged {
+				lines := linesIn(rig.harness.logs.String(), "listener role lane refused a forged topic", map[string]any{
+					"event_id": item.EventID, "subject": contracts.RoleTopicPrefix + row.subject, "reason": "forged_topic",
+				})
+				if len(lines) != 1 || skipped()-before != 1 {
+					t.Fatalf("forged role topic logged %d refusals, skipped %d; want one each", len(lines), skipped()-before)
 				}
+				return
 			}
 			lines, ended := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": item.EventID,
 				"source": item.Source, "source_session": sender, "subject": contracts.RoleTopicPrefix + row.subject}), skipped()-before

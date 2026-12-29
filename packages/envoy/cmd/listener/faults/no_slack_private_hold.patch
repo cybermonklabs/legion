@@ -1,0 +1,9 @@
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -46,5 +46,5 @@
+ 	if strings.HasPrefix(scope.origin, "notifications.slack.") {
+ 		if _, readable := current(); !readable {
+-			return frameGivesBack()
++			return framePasses()
+ 		}
+ 	}

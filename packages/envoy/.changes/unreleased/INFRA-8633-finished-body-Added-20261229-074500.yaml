@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  With `ENVOY_LISTENER_FINISHED_BODY_LIMIT=1`, off by default, the listener's send and publish
+  routes measure a message in the form a reader receives it and refuse one whose finished body is
+  over 1,000,000 bytes: the envelope as the stream stores it, its sender stamp included, encoded
+  again as one JSON string, where a quotation mark of the text counts four times. The refusal is
+  `413`, recorded `too_large` and counted in `envoy_listener_finished_body_refused_total`,
+  separately from server payload refusals. The server's wire limit still applies. Live role
+  forwards include their prefix and holder epoch; a kept forward is measured at admission
+  with the widest epoch and time it can be given. A hand-off to a stopped agent's daemon
+  includes the real sender stamp. Off, the routes keep the server's payload-limit judgement.
+  The NATS-free `internal/copyrules` also holds the private-project text cut, lane rule,
+  source check and stored-subject topic comparison. Equivalent role claims and agent forms
+  pass; a role under another project's subject does not. Slack frames wait while the
+  private-project list cannot be read or has passed its freshness bound.
+time: 2026-12-29T07:45:00Z
+custom:
+    Issue: INFRA-8633

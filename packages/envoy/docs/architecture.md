@@ -597,10 +597,13 @@ Only a client that knows no max payload yet (0, before its first connection) ref
 The check sends nothing, and a message it refuses is refused before the sender limit or any bus request.
 On the publish route it follows the role-lane project check and precedes the read of the deployed stream's subjects.
 
-With `ENVOY_LISTENER_FINISHED_BODY_LIMIT=1` (off by default) both routes judge a message by its finished body in place of that check: the envelope as the stream stores it, encoded again as one JSON string, the form in which a copy's body and the read service's answer carry it to a reader, where a quotation mark of the text counts four times (`copyrules.FinishedBody`).
-A message over 1,000,000 bytes in that form is the `413` above, recorded `too_large`, naming `a message whose finished body in JSON is <n> bytes, past the 1000000 bytes a message may hold`, and the routes ask the bus nothing for it.
-They measure it where the check above stands, and again once they have added the sender stamp, which the stored copy carries: after the stamp of a send, of a publish, of a role send (`sendToRole`) and of a hand-off to a stopped agent's daemon (`legionHandoff.handOffToLegion`).
-Each later send keeps its own check against the server's max payload (`checkSend`, `ownTopicTooLarge`, `bus.Client.RelayFrameTooLarge`).
+With `ENVOY_LISTENER_FINISHED_BODY_LIMIT=1` (off by default) both routes also judge a message by its finished body: the envelope as the stream stores it, encoded again as one JSON string, the form in which a copy's body and the read service's answer carry it to a reader, where a quotation mark of the text counts four times (`copyrules.FinishedBody`).
+A message over 1,000,000 bytes in that form is refused `413`, recorded `too_large` and counted once in `envoy_listener_finished_body_refused_total`, separately from a refusal of the server's payload limit.
+The initial check precedes sender admission and bus requests; later checks follow sender-stamp reads and may follow a stopped target's wake.
+A live role send measures the actual forward, including its dedupe prefix and holder epoch, immediately before publication.
+A kept forward is measured at HTTP admission with its prefix and the widest epoch and time it can be given, since its eventual holder and store time are not known yet.
+A hand-off to a stopped agent's daemon measures its stamped envelope too.
+The server's max-payload checks remain alongside these checks, including the real message-id header for keyed sends and each later send's own check (`checkSend`, `ownTopicTooLarge`, `bus.Client.RelayFrameTooLarge`).
 
 A target whose entry the store holds within the gone horizon is resolved whatever its state, so a
 send to an `unresponsive` session is published to its inbox and waits there for it. The `404` is
@@ -870,6 +873,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | --- | --- | --- | --- | --- | --- |
 | `envoy_session_delivery_outcomes_total` | listener | counter | `outcome`: `sent`, `received`, `done`, `nak`, `redelivered`, `refused`, `expired`, `dead_letter`, `gap` | each outcome of a session relay's delivery, counted once by the relay that owns the frame ("Outcomes", below); `received` is the delivered count | sum |
 | `envoy_session_delivery_refusals_total` | listener | counter | `reason`: `too_large`, `not_in_project`, `project_not_held`, `ambiguous_key`, `prototype_key`, `dispatch_project_unread`, `answer_unknown`, `private_project_not_named`, `frame_unread`, `another_session_form`, `session_list`, `lane_header_block`, `lane_direct_get`, `lane_message_id`, `other` | each `refused`, by the reason of its first refusal | sum |
+| `envoy_listener_finished_body_refused_total` | listener | counter | none | send and publish requests refused by the opt-in finished-body limit, once per refusal; excludes server payload refusals | sum |
 | `envoy_session_delivery_expiries_total` | listener | counter | `reason`: `kept_hour`, `stream_removed`, `session_gone`, `other` | each `expired`, by its reason ("Expiries", below) | sum |
 | `envoy_session_delivery_handover_receipts_total` | listener | counter | none | first receipts of a relay at or below its boundary H ("Receipts and the boundary", below) | sum |
 | `envoy_session_delivery_open_receipts_total` | listener | counter | none | receipts a relay took and saw no completion for, counted when the relay ends; a run that a new run replaces adds nothing | sum |

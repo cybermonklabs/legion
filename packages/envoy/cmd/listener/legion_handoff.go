@@ -35,28 +35,28 @@ func isLegionHandoffSubject(subject string) bool {
 }
 
 type legionHandoffTarget struct {
-	envelope    contracts.Envelope
-	session     string
-	roleToken   string
-	stampSender bool
-	optedOut    bool
-	confirmMiss func() bool
-	read        *legionEntryRead
-	hold        *privateHold
-	unseen      error
+	envelope          contracts.Envelope
+	session           string
+	roleToken         string
+	stampSender       bool
+	checkFinishedBody func(contracts.Envelope) error
+	optedOut          bool
+	confirmMiss       func() bool
+	read              *legionEntryRead
+	hold              *privateHold
+	unseen            error
 }
 
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
 
 type legionHandoff struct {
-	client            *bus.Client
-	registry          *store.Registry
-	sessions          *session.SessionRegistry
-	agents            *legionAgentRegistry
-	logger            *logging.Logger
-	clock             clock.Clock
-	retain            func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error)
-	finishedBodyLimit bool
+	client   *bus.Client
+	registry *store.Registry
+	sessions *session.SessionRegistry
+	agents   *legionAgentRegistry
+	logger   *logging.Logger
+	clock    clock.Clock
+	retain   func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error)
 }
 
 func (h *legionHandoff) clk() clock.Clock {
@@ -122,8 +122,8 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	}}
 	if target.stampSender {
 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
-		if h.finishedBodyLimit {
-			if err := finishedBodyTooLarge(handoff.Envelope); err != nil {
+		if target.checkFinishedBody != nil {
+			if err := target.checkFinishedBody(handoff.Envelope); err != nil {
 				return nil, err
 			}
 		}

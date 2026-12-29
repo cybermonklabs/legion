@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -66,6 +67,7 @@ type requestRecord struct {
 	charge                      *senderCharge
 	refused                     *senderRefusal
 	legionKey                   legionKeyDecision
+	finishedBodyRefused         *metrics.Counter
 }
 
 type requestRecordKey struct{}
@@ -173,6 +175,10 @@ func (rec *requestRecord) refuseWith(w http.ResponseWriter, status int, outcome 
 }
 
 func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error) {
+	var finished *finishedBodyLimitError
+	if !rec.logged && errors.As(err, &finished) {
+		rec.finishedBodyRefused.Inc()
+	}
 	status := writeBusUnavailable(w, err)
 	outcome := outcomeBusUnavailable
 	switch {

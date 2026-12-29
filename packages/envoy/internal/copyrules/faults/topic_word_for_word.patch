@@ -1,0 +1,8 @@
+--- a/packages/envoy/internal/copyrules/topic.go
++++ b/packages/envoy/internal/copyrules/topic.go
+@@ -14,2 +14,5 @@
+ func TopicRefusal(storedSubject, envelopeTopic string) string {
++	if storedSubject != envelopeTopic {
++		return ForgedTopic
++	}
+ 	if role, ok := strings.CutPrefix(storedSubject, contracts.RoleTopicPrefix); ok {
