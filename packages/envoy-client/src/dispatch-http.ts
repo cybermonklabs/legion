@@ -1380,6 +1380,10 @@ export function writeOutcomeUnknown(error: unknown): boolean {
   return false;
 }
 
+export function writeMayBeStored(error: unknown): boolean {
+  return error instanceof DispatchWriteLandedError || writeOutcomeUnknown(error);
+}
+
 function keyNamedBack(response: Response): string {
   return (response.headers.get(IDEMPOTENCY_KEY_HEADER)?.trim() ?? "").replace(/^"(.*)"$/, "$1");
 }

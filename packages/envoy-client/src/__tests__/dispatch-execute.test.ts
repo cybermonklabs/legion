@@ -1748,6 +1748,7 @@ describe("executeDispatchTool", () => {
       env: { LEGION_ISSUE: "LEGION-3" },
       exec: repoExec("owner/repo"),
       fetchImpl,
+      writeRetry,
       layer: {
         judged: (given) => (given.headers.get("Content-Type") ?? "").includes("application/json"),
       },
@@ -1903,6 +1904,71 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(
       `Replied to comment ${NAMED_COMMENT} with comment reply-1. dispatch read --comment ${NAMED_COMMENT} reads the conversation back.`
     );
+  });
+
+  describe("an answer whose outcome Dispatch does not tell", () => {
+    const failing = (status: number, code: string) =>
+      recordingDispatch((method) =>
+        method === "GET"
+          ? response({ comment: commentAt(NAMED_COMMENT, {}), replies: [] })
+          : response({ error: "try again", code }, status)
+      );
+    const onIssue = { issue: "DSP-1", body: "On it." };
+    const readsComment = `To look first: dispatch read --comment ${NAMED_COMMENT} reads the conversation back.`;
+    const readsMessage = `To look first: dispatch read --message ${NAMED_COMMENT} reads the conversation back.`;
+
+    for (const { answer, tool, args, told } of [
+      {
+        answer: "to a direct post",
+        tool: "dispatch_comment",
+        args: bareReply("On it."),
+        told: readsComment,
+      },
+      {
+        answer: "to an issue's comment",
+        tool: "dispatch_comment",
+        args: { ...onIssue, reply_to: NAMED_COMMENT },
+        told: readsComment,
+      },
+      {
+        answer: "to a direct message",
+        tool: "dispatch_message",
+        args: { in_reply_to: NAMED_COMMENT, body: "On it." },
+        told: readsMessage,
+      },
+      {
+        answer: "to an issue's message",
+        tool: "dispatch_message",
+        args: { ...onIssue, in_reply_to: NAMED_COMMENT },
+        told: readsMessage,
+      },
+    ] as const) {
+      test(`${answer} names the read that shows it`, async () => {
+        const failure = await sessionCall(tool, args, failing(503, "UNAVAILABLE").fetchImpl).catch(
+          (error: unknown) => error
+        );
+        expect(messageFor(failure)).toEndWith(told);
+      });
+
+      test(`${answer} that Dispatch refused names no read`, async () => {
+        const failure = await sessionCall(tool, args, failing(409, "ISSUE_CLOSED").fetchImpl).catch(
+          (error: unknown) => error
+        );
+        expect(messageFor(failure)).toContain("ISSUE_CLOSED");
+        expect(messageFor(failure)).not.toContain("To look first");
+      });
+    }
+
+    test.each([
+      { tool: "dispatch_comment", args: onIssue },
+      { tool: "dispatch_message", args: onIssue },
+    ] as const)("$tool to nobody's post names no read", async ({ tool, args }) => {
+      const failure = await sessionCall(tool, args, failing(503, "UNAVAILABLE").fetchImpl).catch(
+        (error: unknown) => error
+      );
+      expect(messageFor(failure)).toContain("read the write back before you send it again");
+      expect(messageFor(failure)).not.toContain("To look first");
+    });
   });
 
   test("a bare --reply-to to a later direct post names the conversation's first post to read back", async () => {

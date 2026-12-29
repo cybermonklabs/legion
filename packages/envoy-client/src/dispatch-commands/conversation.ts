@@ -7,7 +7,7 @@ import {
   type MessageDeliveryMode,
 } from "@legion/contracts";
 import { commandLine, commandName } from "../dispatch-command";
-import type { AsOfRead, DispatchClient } from "../dispatch-http";
+import { type AsOfRead, type DispatchClient, writeMayBeStored } from "../dispatch-http";
 import {
   dispatchChildRef,
   dispatchIssueRef,
@@ -34,6 +34,7 @@ import {
   refuseMissingOfRef,
   refuseMissingPost,
   throughPostCorrections,
+  withAccount,
 } from "./failures";
 import {
   itemReplyTo,
@@ -447,6 +448,10 @@ function commentConversationReadBack(commentId: string): string {
   return `${commandLine("dispatch_read", { comment: commentId })} reads the conversation back.`;
 }
 
+function answerFailure(error: unknown, readBack: string): unknown {
+  return writeMayBeStored(error) ? withAccount(error, `to look first: ${readBack}`) : error;
+}
+
 function mentionsAndDelivery(
   args: CommandContext["args"]
 ): Pick<CreateCommentInput, "mentions" | "delivery"> {
@@ -611,7 +616,7 @@ async function directReplyCommand(
             error,
             `${ANSWERS_FOR_ITS_SESSION}, and this call runs as session ${hostSession}`
           )
-        : error;
+        : answerFailure(error, commentConversationReadBack(id));
     });
   return replyResult(reply, {
     kind: "comment",
@@ -653,10 +658,14 @@ async function ownedComment(
     ...mentionsAndDelivery(args),
     actor,
   };
-  const comment =
-    resolved?.owner.kind === "project"
-      ? await client.artifactComment(resolved.artifact.id, commentInput)
-      : await client.comment(issue(), commentInput);
+  const comment = await (resolved?.owner.kind === "project"
+    ? client.artifactComment(resolved.artifact.id, commentInput)
+    : client.comment(issue(), commentInput)
+  ).catch((error: unknown) => {
+    throw replyTo === undefined
+      ? error
+      : answerFailure(error, commentConversationReadBack(replyTo.id));
+  });
   const commentOwner = resolved === undefined ? issueTopic(issue()) : resolvedTopic(resolved);
   const commentDetails =
     resolved === undefined
@@ -777,11 +786,11 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
         client.agentArtifact(hostSession, upload)
       );
     }
-    const reply = await client.messageReply(
-      inReplyTo,
-      { body, attempt: 1, actor },
-      { followUp: true }
-    );
+    const reply = await client
+      .messageReply(inReplyTo, { body, attempt: 1, actor }, { followUp: true })
+      .catch((error: unknown) => {
+        throw answerFailure(error, conversationReadBack(inReplyTo));
+      });
     const parent = reply.in_reply_to ?? undefined;
     return replyResult(reply, {
       kind: "message",
@@ -796,12 +805,16 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
   const body = await postWithPictures(written, issueKey, (upload) =>
     client.artifact(issueKey, upload)
   );
-  const message = await client.message(issueKey, {
-    body,
-    ...(inReplyTo === undefined ? {} : { in_reply_to: inReplyTo }),
-    ...(target?.block === undefined ? {} : { in_reply_to_block: target.block }),
-    actor,
-  });
+  const message = await client
+    .message(issueKey, {
+      body,
+      ...(inReplyTo === undefined ? {} : { in_reply_to: inReplyTo }),
+      ...(target?.block === undefined ? {} : { in_reply_to_block: target.block }),
+      actor,
+    })
+    .catch((error: unknown) => {
+      throw inReplyTo === undefined ? error : answerFailure(error, conversationReadBack(inReplyTo));
+    });
   const messageRef = dispatchChildRef(dispatchIssueRef(issueKey), "message", message.id);
   const adviceLines = renderAdvice(input.tool, issueKey, message.advice, {
     legionRunsIssue: await legionRunsPostedIssue(client, input.tool, issueKey, message.advice),

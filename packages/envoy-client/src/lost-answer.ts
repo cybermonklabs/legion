@@ -6,7 +6,7 @@ import {
   messageReplyCommand,
 } from "./delivery";
 import { commandLine } from "./dispatch-command";
-import { DispatchWriteLandedError, writeOutcomeUnknown } from "./dispatch-http";
+import { writeMayBeStored } from "./dispatch-http";
 import { fenceFor } from "./human-edit";
 
 interface LostWords {
@@ -112,7 +112,7 @@ function noticeOf(
   const { what, held, again } = words;
   const post = postNamed(commands, delivery);
   const text = quotedAnswer(held, result);
-  if (!(error instanceof DispatchWriteLandedError || writeOutcomeUnknown(error))) {
+  if (!writeMayBeStored(error)) {
     return `Dispatch did not store ${what} ${post}\n${text}\nTo ${again}: ${send}`;
   }
   return `Dispatch may have stored ${what} ${post}\n${text}\nRead the conversation first: ${read}\nIf it is not there, ${again}: ${send}`;
