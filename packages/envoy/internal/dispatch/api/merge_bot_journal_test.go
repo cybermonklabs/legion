@@ -30,6 +30,7 @@ func TestMergeBotJournalAnswersOnlyTheRequestedRepositoryAndDay(t *testing.T) {
 		('acme/widgets',$1,'merge','squash-12',$3::timestamptz + interval '5 hours',null,null,'','',null,null,'','[{"number":13,"head":"head-13","commit":""}]'),
 		('acme/other',$2,'success_posted','base',$3::timestamptz,$3::timestamptz,$3::timestamptz,'','',null,null,'','[{"number":8,"head":"head-8","commit":"squash-8"}]'),
 		('acme/widgets',$1,'merge','squash-12',$3::timestamptz + interval '25 hours',null,null,'','',null,null,'','[{"number":10,"head":"head-10","commit":""}]')`, id, other, day.Add(time.Hour))
+	seedExec(t, db, "the drain's id", `update merge_bot_merges set drain_id='rollback-1' where action='drained'`)
 	ids := map[string]int64{}
 	rows, err := db.Pool.Query(t.Context(), `select id,coalesce(layers->0->>'number','drained') from merge_bot_merges where repo='acme/widgets'`)
 	if err != nil {

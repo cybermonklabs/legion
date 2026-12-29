@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `listenerwire/native` holds the Go codec of a suspended session's mark (`marks.go`): `Mark`,
+  `Complete`, `Answer` and `Projects`, the five keys with `ParseMarkKey`, and `MarkEndedTTL`, with
+  their words and bounds generated from `@legion/contracts`. The bucket `envoy_session_ends` leaves
+  the account layout, since an end is a state of the mark in `envoy_session_marks`.
+time: 2026-12-27T22:45:00Z
+custom:
+  Issue: INFRA-9512
