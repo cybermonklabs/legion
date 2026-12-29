@@ -104,6 +104,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
     ],
 )
 
