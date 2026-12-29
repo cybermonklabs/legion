@@ -143,6 +143,8 @@ class BackgroundStepsTest(unittest.TestCase):
         ]
         self.assertEqual(1, len(cleanup), "expected one background step with id free-disk")
         self.assertNotIn("if", steps[cleanup[0]], "free-disk must run in every job")
+        deleting = [i for i, step in enumerate(steps) if re.search(r"\bsudo rm\b", shell_run(step))]
+        self.assertEqual(cleanup, deleting, "the disk clean's sudo rm must run in free-disk alone")
         waits = [i for i, step in enumerate(steps) if step.get("wait") == "free-disk"]
         self.assertEqual(1, len(waits), "expected one wait for free-disk")
         names = [step.get("name") for step in steps]
