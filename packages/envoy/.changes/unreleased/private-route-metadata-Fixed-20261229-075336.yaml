@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  Authorize remembered registration times on interest and role answers with the
+  same private-project rule as session reads. Withhold last_seen, and set the
+  interest row's updated_at fallback to 0, when the caller cannot read that
+  registration. Preserve authorized public and private-project timestamps, row
+  topics and role-holder facts.
+  A direct send that cannot place its target under the private-project rule raises
+  no wake, so its no-project counter does not distinguish a missing target from a
+  hidden one. Visible-record, visible-agent and unrestricted sends keep their wakes.
+time: 2026-12-29T07:53:36Z

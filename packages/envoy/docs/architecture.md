@@ -337,6 +337,11 @@ in either view of `GET /v1/registry/<id>` and on the send route, names the final
 registry remembers only where the private-project rule shows the caller the registration that
 heartbeat is of, which the registry reads with it (`session.SessionRegistry.LastSeenEntry`).
 
+Interest reads and role answers authorize a remembered heartbeat by that same retained registration.
+When its scope is hidden or unknown, interest reads omit `last_seen` and set the row's `updated_at` to 0, so a reader cannot recover the private time from that fallback.
+Role lookups, role-publish refusals and kept role-publish answers omit `last_seen` in that case, including from a refusal's error text.
+The authorized row, topics and role-holder facts remain readable.
+
 While the deployed stream captures the exception lane of the target's agent subject through every
 attempt of a key, a send that names its `idempotency_key` takes one message id for its copy on the
 target's agent subject and for a hand-off to a Legion daemon from the session route or the role
@@ -423,8 +428,8 @@ Every other reader measures age at the current time throughout an episode: the o
 as a role resolution (`roles.ResolveHolder`), a send's recipient state or a reaper.
 
 Every list row, every one-session lookup, every send or publish refusal that names a session and
-every role answer carries that session's `state` and `last_seen`. Only the rows of
-`GET /v1/sessions` keep the stale episode's moment above; every other answer judges the session at
+every role answer carries that session's `state`, with `last_seen` where its registration is known and authorized.
+Only the rows of `GET /v1/sessions` keep the stale episode's moment above; every other answer judges the session at
 the current time. So during an episode `GET /v1/registry/<id>`, a role answer's `holder_state`,
 `last_seen` in a 404 and a Legion agent's `live` field can call a session `unresponsive` that
 `GET /v1/sessions` still lists `live`. A role answer names the holder's
@@ -3145,6 +3150,9 @@ Each listener reads a followed-topic wake's session entry at most once in each f
 A wake of no project the listener knows goes on `notifications.legion.wake` alone, and the listener counts it on `envoy_listener_wakes_without_project_total{kind,cause}`.
 The cause is `not_a_legion_role` for a role wake whose role names no Legion project, `no_entry` for an agent or followed-topic wake of a session the registry holds no entry for, and `unread` for one whose entry the listener could not read: a read that failed or ran past its bound, a registry that is not open, or an entry that does not decode or names no project token.
 Each listener counts each wake it decides, whether or not its publish then succeeds, so one message that the send route and two durables judge counts three times.
+For a send under a private-project rule that may hide a target, a target placed by neither a visible registration, a visible known record nor a visible Legion agent entry raises no wake and changes no wake counter.
+A missing target therefore has the same wake-counter effect as a hidden target for that caller.
+Visible stopped targets and callers without that restriction keep their wakes.
 The listener declares at its start, at 0, the five series that can occur (`wakesWithoutProjectSeries`): `role_message` with `not_a_legion_role`, and `agent_message` and `followed_topic` each with `no_entry` and with `unread`.
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
 

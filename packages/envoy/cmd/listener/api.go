@@ -727,7 +727,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var entryRead legionEntryRead
 		wake := func() {
 			if wakeOwed {
-				if sought.unseen == nil {
+				if !sought.unplaced(entryRead, hold) {
 					reportAgentWake(d, logger, targetSession, wakeKey, entryRead)
 				}
 				charge.woke()
@@ -1735,10 +1735,16 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 	}
 }
 
-func interestRowFor(sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
+func interestRowFor(sessions *session.SessionRegistry, hold *privateHold, item store.Interest) listenerwire.InterestRow {
 	row := listenerwire.InterestRow{Interest: item.Wire()}
 	entry, _ := sessions.Get(item.SessionID)
-	row.LastSeen = lastSeenOf(sessions, nil, item.SessionID, entry)
+	if !answersFromEntry(entry) {
+		entry = sessions.LastSeenEntry(item.SessionID)
+	}
+	row.LastSeen = lastSeenOf(sessions, hold, item.SessionID, entry)
+	if hidden, err := hold.hidesScope(entryScope(entry)); hidden || err != nil {
+		row.UpdatedAt = 0
+	}
 	return row
 }
 
@@ -1788,7 +1794,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 						continue
 					}
 				}
-				rows = append(rows, interestRowFor(sessions, item))
+				rows = append(rows, interestRowFor(sessions, hold, item))
 			}
 			writeJSON(w, http.StatusOK, rows)
 			return
@@ -1828,7 +1834,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			if subject != "" {
 				item.Topics = store.MatchingTopics(item.Topics, subject)
 			}
-			writeJSON(w, http.StatusOK, interestRowFor(sessions, item))
+			writeJSON(w, http.StatusOK, interestRowFor(sessions, hold, item))
 		case http.MethodDelete:
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
@@ -2494,6 +2500,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if hidden {
 				result = roles.Resolution{State: roles.Unclaimed}
 			}
+			result.LastSeen = lastSeenOf(d.sessions, d.privateProjects.holdOf(r), result.Holder, result.Entry)
 		}
 		if result.State != roles.Live {
 			writeJSON(w, http.StatusNotFound, roleLookupRefusal(ctx, d, role, result))
