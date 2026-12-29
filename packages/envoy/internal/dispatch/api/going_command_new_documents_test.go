@@ -201,6 +201,33 @@ func TestCommandBarWritesNoNewDocumentOnAClosedIssue(t *testing.T) {
 	}
 }
 
+func TestCommandBarWritesNoAskBlockIntoANewDocument(t *testing.T) {
+	t.Parallel()
+	f := seedNewDocument(t)
+	const ask = ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nShould a page hold 500 cards?\n:::\n"
+	uploaded := dispatchRequest(t, f.bob, http.MethodPost, "/api/v2/issues/"+f.issue+"/artifacts",
+		map[string]string{"name": "bobs-questions.md", "content": newDocumentContent + "\n" + ask}, "")
+	requireCommandStatus(t, "Bob writes a document with an ask block", uploaded, http.StatusCreated)
+	settlePendingDocuments(t, f.db, f.server)
+	var opened int
+	if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from asks where block_artifact_id = $1`,
+		decodeBody[struct{ Artifact struct{ ID string } }](t, uploaded).Artifact.ID).Scan(&opened); err != nil || opened != 1 {
+		t.Fatalf("an ask block in a new document opened %d asks, want 1 (%v)", opened, err)
+	}
+
+	created := dispatchRequest(t, f.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: newDocumentWords}, "")
+	requireCommandStatus(t, "start a run", created, http.StatusCreated)
+	client, request := e4Lease(t, f.server, decodeBody[struct{ ID string }](t, created).ID)
+	withAsk := newDocumentChange(t, "issue", f.issue)
+	withAsk.Arguments = commandJSON(t, map[string]string{"issue": f.issue, "name": newDocumentName, "content": newDocumentContent + "\n" + ask})
+	request.Proposal = &agentwire.PlanProposal{Summary: newDocumentWords, Changes: []agentwire.PlanChange{withAsk}}
+	_, err := client.Call(t.Context(), request)
+	requireAgentCode(t, err, agentwire.CodeCallRefused)
+	if !strings.Contains(err.Error(), "an ask block there opens an ask") {
+		t.Fatalf("the refusal does not say why: %v", err)
+	}
+}
+
 func TestCommandBarWritesNoNewVersionOfADocumentThatHasItsName(t *testing.T) {
 	t.Parallel()
 	f := seedNewDocument(t)
