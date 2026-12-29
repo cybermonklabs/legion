@@ -75,7 +75,7 @@ func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 		t.Fatalf("ask that waited out the close: status=%d body=%s, want 409 ISSUE_CLOSED", response.Code, response.Body.String())
 	}
 	after := databaseFingerprint(t, database)
-	for _, closed := range []string{"issues", "delivery_rank_issue_revisions"} {
+	for _, closed := range []string{"issues", "issue_list_times", "delivery_rank_issue_revisions"} {
 		delete(before, closed)
 		delete(after, closed)
 	}
