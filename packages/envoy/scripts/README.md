@@ -1371,11 +1371,12 @@ makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMa
 the deadline of every later named test, and `go test` kills the binary in the h2 run before that
 run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first named test alone.
 
-A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
-script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
-`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/cipher/sessionpath`,
-`internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`, `natscred`, `internal/bus`,
-`infra/core`, `infra/gcp` and `infra/barrierread`. Its header names each package whose tests must fail, each followed by its tests:
+A `nats-*.patch` is a NATS mutant.
+It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
+`natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `internal/cipher/natscallout`,
+`internal/cipher/sessionpath`, `internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`,
+`natscred`, `internal/bus`, `infra/core`, `infra/gcp`, `infra/barrierread` and `infra/census`.
+Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
 # nats-<defect>: what the patch breaks, and why each named test sees it.
@@ -1415,13 +1416,13 @@ with a `nats-*` mutant holds `$TMPDIR/airlock-mutants.lock` from before its firs
 exit; while another process holds it, the run exits 2 naming the lock, having built and removed
 nothing.
 
-A package under `./infra/` is built from the copy's `packages/envoy/infra` module with
-`GOWORK=off`, whose `replace` of the envoy module names the copy's own `packages/envoy`. Before
-`./infra/core/`'s test binary, whose live tests start `calloutd`, the script builds `calloutd`
-from the same tree into `<tree>/.test-bin/calloutd`, outside the test's deadline, and runs each of
-the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at
-the tree. So no test builds a command inside its deadline, and a patched tree's tests never start
-an unpatched `calloutd`.
+A package under `./infra/` is built from the copy's `packages/envoy/infra` module with `GOWORK=off`, whose `replace` of the envoy module names the copy's own `packages/envoy`.
+Before `./infra/core/`'s test binary, whose live tests start `calloutd`, the script builds `calloutd` from the same tree into `<tree>/.test-bin/calloutd`, outside the test's deadline.
+It runs each of the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at the tree.
+No test builds a command inside its deadline, and a patched tree's tests never start an unpatched `calloutd`.
+The `./infra/gcp/` test binary is built with the tag `natslive`, whose tests render the hub with Helm.
+They need the pinned Helm: the script takes the program that `CLUSTERED_HUB_HELM` names, and else fetches it with this checkout's `scripts/fetch-ci-tool.sh`.
+Where that fetch fails, a mutant that names such a test is `UNKNOWN:`, and the package's other mutants still run.
 
 ```bash
 BROKER_TEST_DATABASE_URL=<a Postgres server> \
@@ -2228,7 +2229,7 @@ investigation of the card published, and no item's text.
 ```bash
 packages/envoy/scripts/card-questions.sh read --questions <card-questions.tsv> --out <corpus> \
   --meaning-query <words> --meaning-project <key> --meaning-hit <href> [--reads 3]
-DATABASE_URL=<empty local database> packages/envoy/scripts/card-questions.sh load --corpus <corpus>
+DATABASE_URL=<empty local database> packages/envoy/scripts/card-questions.sh load --corpus <corpus> [--binary <envoy-dispatch>]
 DATABASE_URL=<that database> DISPATCH_ANSWERER=endpoint DISPATCH_CHAT_...=... packages/envoy/scripts/card-questions.sh ask \
   --questions <card-questions.tsv> --frozen-hits <corpus>/frozen-search.jsonl [--binary <envoy-dispatch>] \
   [--tries 3] [--bar 5000] [--delay-first-text 6000] [--need-thinking] [--out <dir>]
@@ -2272,11 +2273,11 @@ where no model can be called, and production's embedder does not answer a develo
 - `ask` first checks that the frozen answers can seed every question as the server takes them: a
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
-  then starts the server, this checkout's build with `-tags testhooks` or the `--binary` given
-  (also given `DISPATCH_TEST_HOOKS=1`, for a build from before that tag), with no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
-  and `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE` naming the corpus's frozen answers. It passes the
-  same path as `DISPATCH_TEST_GOING_FROZEN_SEARCH` too, the only name that older builds read,
-  since `--binary` can name any build. A run's first
+  then starts the server, this checkout's build with `-tags testhooks` or the `--binary` given,
+  with no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`) and `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE`
+  naming the corpus's frozen answers. It passes the same path as
+  `DISPATCH_TEST_GOING_FROZEN_SEARCH` too, the only name that older builds read, and
+  `DISPATCH_TEST_HOOKS=1`, since a build that lists that setting refuses the others without it. A run's first
   search with the question's words takes production's answer, held for that read's `took_ms`, and
   the server logs which read it served the run; the n-th such search of a question takes read
   ((n - 1) mod the question's reads) + 1. Every other search of a run, a later one with the same words included, is
@@ -2304,6 +2305,14 @@ where no model can be called, and production's embedder does not answer a develo
   run whose input or output tokens are 0, since the run record writes a count its provider never
   reported as 0; so does a line with no thinking tokens under `--need-thinking`, or a set with no
   question. `--server <url>` and `--server-log <file>` use a server already running instead.
+
+Before `load` or `ask` starts a `--binary`, it runs that binary's `settings` command, with no
+database address in its environment. The settings must list `DISPATCH_TEST_EMBEDDER_OFF` and, for
+`ask`, one of the two frozen-search names. A binary that lacks one, such as a production build that
+lists no test setting, is UNKNOWN before any server starts or any database is read, and so is a
+binary whose `settings` command fails. `go build -tags testhooks -o <envoy-dispatch> ./cmd/dispatch`
+in `packages/envoy` builds one that passes. A build from before the `settings` command answers that
+the subcommand is unknown, and starts unchecked. `ask --server` checks no binary.
 
 Any subcommand that cannot measure is UNKNOWN (exit 2): a server that does not build, start or
 answer, a missing tool or `DATABASE_URL`, a corpus that does not load, or any other failure. Exit 1

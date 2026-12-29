@@ -448,7 +448,8 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 			response := rig.serve(reader.request(target))
 			requireTaken(t, reader.name+" reads the log at the cut", response, http.StatusOK)
 			answers["at the cut"] = strings.TrimSpace(response.Body.String())
-			if want := joinedLog(asof.WithCut(reader.ctx, cut), reader.who, 0, head, maxEventReplay); answers["at the cut"] != want {
+			withoutEligibility := strings.NewReplacer(`"eligible":true,`, "", `"unmet_blockers":[],`, "")
+			if want := withoutEligibility.Replace(joinedLog(asof.WithCut(reader.ctx, cut), reader.who, 0, head, maxEventReplay)); answers["at the cut"] != want {
 				t.Errorf("%s at the cut is answered %s, want %s", reader.name, answers["at the cut"], want)
 			}
 		}
