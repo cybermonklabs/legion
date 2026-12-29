@@ -2,8 +2,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -298,24 +301,45 @@ func (r *flowLive) seedPhase(key string, at phase.Phase) {
 
 func (r *flowLive) waitState(what string, holds func(api.State) bool) {
 	r.t.Helper()
-	end := time.Now().Add(testwait.DefaultSpan)
-	if deadline, bounded := r.t.Deadline(); bounded && deadline.Add(-testwait.Margin()).Before(end) {
-		end = deadline.Add(-testwait.Margin())
-	}
 	testwait.Eventually(r.t, what, func() bool {
-		left := time.Until(end)
-		if left <= 0 {
+		status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
+		if stateReadNotYet(status, body) {
 			return false
 		}
-		state, err := r.d.readSettledState(left)
-		if err != nil {
-			if !time.Now().Before(end) {
-				return false
-			}
-			r.t.Fatal(err)
+		if status != http.StatusOK {
+			r.t.Fatalf("GET the state = %d; body %s", status, body)
+		}
+		var state api.State
+		if err := json.Unmarshal(body, &state); err != nil {
+			r.t.Fatalf("decode the state %s: %v", body, err)
 		}
 		return holds(state)
 	})
+}
+
+func stateReadNotYet(status int, body []byte) bool {
+	return status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading
+}
+
+func TestStateReadNotYetOnlyForAChangedRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"a changed read", http.StatusServiceUnavailable, stateChangedWhileReading, true},
+		{"a changed read as the API writes it, with a final line feed", http.StatusServiceUnavailable, stateChangedWhileReading + "\n", true},
+		{"a 503 with another body", http.StatusServiceUnavailable, `{"error":"store unavailable"}`, false},
+		{"a 500", http.StatusInternalServerError, `{"error":"state unavailable"}`, false},
+		{"a 500 with the changed body", http.StatusInternalServerError, stateChangedWhileReading, false},
+		{"a 200", http.StatusOK, `{}`, false},
+	} {
+		if got := stateReadNotYet(tc.status, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s: stateReadNotYet(%d, %s) = %t, want %t", tc.name, tc.status, tc.body, got, tc.want)
+		}
+	}
 }
 
 func (r *flowLive) waitStatus(key, status string) {
