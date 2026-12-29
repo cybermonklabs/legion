@@ -83,7 +83,7 @@ func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervi
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
-		return w.records.Enqueue(ctx, tx, row)
+		return nil
 	}); err != nil {
 		return err
 	}
