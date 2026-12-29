@@ -14,3 +14,6 @@ func SetRunnerConsumerWaitsForTest(c *RunnerConsumer, timeout func(context.Conte
 	}
 	c.nakWithDelay = nak
 }
+
+// SetRunnerConsumerReadWaitForTest changes how long ReadOne waits where its context has no deadline.
+func SetRunnerConsumerReadWaitForTest(c *RunnerConsumer, wait time.Duration) { c.readWait = wait }

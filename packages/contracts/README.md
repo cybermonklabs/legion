@@ -27,7 +27,8 @@ Change the source and regenerate; never edit these by hand.
   `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
-  `internal/dispatch/webcaps/generated.go` (the page capability that Dispatch's server alone reads),
+  `internal/dispatch/webcaps/generated.go` (the unsubscribe capability, kept out of
+  `internal/contracts` so that a change to it rebuilds only what reads it),
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
   server embeds), `internal/dispatch/api/issue_tree_history_fields_generated_test.go` (the
   inventory of the issue tree's members at a stored version, from
@@ -36,6 +37,8 @@ Change the source and regenerate; never edit these by hand.
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
   `listenerwire/delivery_ready_generated.go` (the `delivery_ready` wake report, `DeliveryReady`,
   and its reader `DecodeDeliveryReady`, from `src/legion-wake-report.ts`),
+  `listenerwire/dispatch_endpoints_generated.go` (the bodies of the endpoints that the listener
+  serves for Dispatch, from `src/envoy-dispatch-endpoints.ts`),
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
   `role_calls_generated.go`, `role_chain_generated.go`, `marks_generated.go` and
   `roles_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
@@ -43,7 +46,7 @@ Change the source and regenerate; never edit these by hand.
   connection and the saved requests, from `schemas/launcher.schema.json`),
   and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
   `src/launcher.generated.ts`.
-  `listenerwire/native/role_service_generated.go`, `token_generated.go` and
+  `listenerwire/native/role_service_generated.go`, `session_mail_generated.go`, `token_generated.go` and
   `rolecaller/question_generated.go` come from `src/envoy-native-*.ts` in the same way.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route

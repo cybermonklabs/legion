@@ -11,7 +11,7 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 
 - `e2e/` is the Playwright suite, over a real Dispatch server and the fakes, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
 
-- API types come from `@legion/contracts`, generated from the server's Go route table (`web/src/api/hand-written-shapes.md` lists the rest).
+- API types come from `@legion/contracts`, generated from the server's Go route table.
   Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
@@ -30,6 +30,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
+  One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes, but one that names a conflict, and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
   The alert of "Stop turn" reads it through `endedWithoutVerdict` too.
   The alerts of other features go by the last answer and by whether the reader stopped the write.
@@ -48,6 +49,12 @@ Each concern goes through one module (paths under `web/src/`):
   An "@" in a text, a table's own filters, which offer what stands in its rows, and the owner of a priority, which names a controller or a tree more often than a person, are not such fields.
 
 - Timestamp order: `compareTimestamps` (`lib/timestamps.ts`), since the server's fractions vary in width, which text sorts wrongly, and `Date.parse` drops microseconds.
+
+- Dispatch's clock: `api/dispatch-clock.ts` projects the `Date` of Dispatch's answer to the read of an agent's stored messages on the page's monotonic clock, so a step of the system clock moves nothing that waits on a window Dispatch keeps.
+  In the agent live view, a person's steer or aside Send that no row carries waits below the session's streamed rows in the page that sent it, once a stored read holds it, until Dispatch's accept window has passed since its latest delivery attempt opened, and then stands at its stored place (`features/agent-view/send-window.ts`).
+  A reload or another page draws it at its stored place at once.
+  When a row that carries the Send arrives, late or not, the Send stands at that row.
+  Dispatch can still accept a Send after the window, so the window's end says only where the view draws the Send, not that no turn will take it.
 
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
 
@@ -110,6 +117,12 @@ Each concern goes through one module (paths under `web/src/`):
   It comes through `@legion/proof-editor` and its entries (`@legion/proof-editor/testing` in tests), so editor code, and each fix of an editor gap, stays in `packages/proof-editor`.
 
 - Do not write a class into editor DOM, which ProseMirror reads as an edit; use `ProofEditorHandle` decorations.
+
+- Do not load a script or a worker from outside the build or from a `blob:` address, load an image or a font from another site, or turn text into code (`eval`, `new Function`).
+  The server sends each page a policy that refuses them (`packages/envoy/internal/dispatch/routes/page_headers.go`), and the page then lacks that part with no error of its own.
+  A worker follows the policy of its own script, which alone may compile WebAssembly.
+  A form that the browser sends by itself may not lead to another site, also not through a redirect: the server answers it with a page that goes on (`writeOnwardPage` in `github_link.go` beside that file).
+  A Vite development server sends no policy, so only the browser suite shows a refusal (`e2e/csp.e2e.ts`).
 
 ## Build and deploy
 
