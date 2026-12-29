@@ -738,6 +738,65 @@ func TestAClaimHoldsOnlyWhileItsOwnRangeIsReadyUnderItsBound(t *testing.T) {
 	}
 }
 
+// TestAnInteriorClaimWithNoAuthorityStillTakesItsRange pins the other side of R-4: the interior
+// scan names no work range, so its claim passes the authority gate on `interior` alone and takes
+// the debt. Two controls in the same test keep the gate live: a prefix claim of the same kind with
+// no authority takes nothing, and a prefix claim under a range that is not ready takes nothing,
+// while the same claim under that range once it is ready takes the debt.
+// Mutant: the authority gate admitting every claim (the two refusals claim; fails). Mutant: the
+// gate reading `not interior` where it reads `interior` (the interior claim takes nothing; fails).
+func TestAnInteriorClaimWithNoAuthorityStillTakesItsRange(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	t0 := now.Add(-2 * time.Hour)
+	laneRepairExec(t, pool, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
+		values ($1,0,701,20,now(),now())`, bus.DispatchCICopiesPosition)
+	// The interior debt's receipt sequence is above its copy sequence: the claim's uncovered check
+	// asks for that on the interior path alone.
+	for _, r := range applyCommitted(t, pool, NewRegistry(), splitReceipt(t, 91, "prefix-12", 701, 12, 1, 900),
+		splitReceipt(t, 94, "interior-5", 701, 5, 9, 900)) {
+		if r.Refused != "" || r.Parked != "" || len(r.Applied) != 1 {
+			t.Fatalf("commit a receipt: %+v", r)
+		}
+	}
+	waiting := laneRepairInsert(t, pool, `insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
+		values (701,10,20,20,$1,$2,'waiting') returning id`, t0, t0.Add(2*time.Minute))
+	ready := laneRepairInsert(t, pool, `insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,receipt_covered_at,receipt_covered_epoch)
+		values (701,10,14,14,$1,$2,'ready',$3,900) returning id`, t0, t0.Add(2*time.Minute), t0.Add(time.Minute))
+	publisher := &lanerepair.Publisher{RawStream: cievidence.CopiesStream}
+	step := &RepairStep{Pool: pool, Publisher: publisher}
+	page, err := step.receiptPage(ctx, 701, 1, 20, lossPosition{}, 10)
+	if err != nil || len(page) != 2 || page[0].delivery != "interior-5" || page[1].delivery != "prefix-12" {
+		t.Fatalf("the receipt page of 1..20 is %+v (%v), want the debts at copies 5 and 12", page, err)
+	}
+	interior, prefix := page[0].receiptDebt, page[1].receiptDebt
+
+	if claimed, err := step.claimExpiredReceipt(ctx, interior, 20, true, lossAuthority{}); err != nil || !claimed {
+		t.Errorf("the interior claim of the debt at copy 5 under no authority answered %t, %v; want the claim", claimed, err)
+	}
+	if got := laneRepairClaimed(t, pool, "interior-5"); got != 20 {
+		t.Errorf("the debt at copy 5 is claimed through %d, want 20", got)
+	}
+	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, lossAuthority{}); err != nil || claimed {
+		t.Errorf("control: a prefix claim of the debt at copy 12 under no authority answered %t, %v; want no claim", claimed, err)
+	}
+	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, lossAuthority{id: waiting, earliest: t0}); err != nil || claimed {
+		t.Errorf("control: a prefix claim under a range that is not ready answered %t, %v; want no claim", claimed, err)
+	}
+	if got := laneRepairClaimed(t, pool, "prefix-12"); got != 0 {
+		t.Errorf("the debt at copy 12 is claimed through %d under no ready range of its own", got)
+	}
+	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, lossAuthority{id: ready, earliest: t0}); err != nil || !claimed {
+		t.Errorf("control: a prefix claim under its own ready range answered %t, %v; want the claim", claimed, err)
+	}
+	if got := laneRepairClaimed(t, pool, "prefix-12"); got != 14 {
+		t.Errorf("the debt at copy 12 is claimed through %d, want 14", got)
+	}
+}
+
 // TestAnUnknownWindowOfAnotherExtentIsANewRowWithoutASecondLogLine pins R-5 of the design: work
 // rows have exact keys. An incomplete receipt window captured unknown for 10..12 and then for
 // 10..14 (same first copy, same reason) leaves two work rows, and only the first capture reports
