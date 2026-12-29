@@ -18,6 +18,8 @@ export NODE_COMPILE_CACHE="$real_scratch/node-compile-cache"
 export DISPATCH_E2E_LEG_NAME=$leg
 export DISPATCH_E2E_LAYOUT_SHARD=1
 export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?}"
+unset DISPATCH_E2E_CHROMIUM_NETLINK_OWNED
+export DISPATCH_E2E_CHROMIUM_NETLINK="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK:?the target must declare its Chromium network shim}"
 export DISPATCH_E2E_LEG_ROWS_DIR="$out/rows"
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"

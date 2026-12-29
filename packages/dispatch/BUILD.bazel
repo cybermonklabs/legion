@@ -1855,10 +1855,12 @@ _LAYOUT_SHARDS = 24
             "--shard=%d/%d" % (shard, _LAYOUT_SHARDS),
             "--project=chromium-layout",
         ],
-        data = _LAYOUT_DATA,
+        data = _LAYOUT_DATA + [":cross-build-chromium-netlink.so"],
         deadline = 59,
         directory = "packages/dispatch",
-        env = _UTF8_LOCALE | _BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+        env = _UTF8_LOCALE | _BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE | {
+            "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+        },
         overlay = API_GENERATED,
         tags = [
             "browser",
