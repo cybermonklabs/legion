@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
@@ -126,7 +127,7 @@ type ghPull struct {
 	computed  bool
 }
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func newWorld(t *testing.T) *world {
 	conn := testnats.Connect(t, testnats.URL(t))

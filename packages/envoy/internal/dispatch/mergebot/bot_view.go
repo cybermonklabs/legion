@@ -248,8 +248,11 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // could not decide decided it (IssueResults.RecordUndecided). A read in the event serving mode
 // (Snapshot.EventCIEvidence) folds none of those records, so Records neither keeps nor fences its
 // answer, and an answer that rests on CI (IssueResults.DependsOnCI) is read again each time: no
-// input of the digest moves when a read of its evidence starts to fail. A kept answer given again
-// notes its records as the head's read, since a read between them in the other serving mode may
+// input of the digest moves when a read of its evidence starts to fail. Nor is an answer kept that
+// rests on the pull request's own ci stopped at its limit (OwnCIStoppedAtLimit, R16): the digest
+// holds ci's name and conclusion, not its run or attempt, so that stop and a later attempt's failure
+// at the same head give the same digest, and the fact is read again at each pass. A kept answer given
+// again notes its records as the head's read, since a read between them in the other serving mode may
 // have noted none, and BotFacts.Records versions only the records the last noted read folded.
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) mergewindow.BotTake {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
@@ -284,12 +287,18 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		v.Takes.noteRead(key, pr.Head, results.RecordKeys)
 	}
 	take := takeOf(readyAtSnapshot(pr, nil, results, s), pr)
-	if cached && take.Unread == "" && len(results.RecordUndecided) == 0 && (records != nil || !results.DependsOnCI) {
+	if cached && take.Unread == "" && len(results.RecordUndecided) == 0 && (records != nil || !results.DependsOnCI) && !restsOnCIStoppedAtLimit(results) {
 		if version, unchanged := settled(results.RecordKeys); unchanged {
 			v.Takes.keep(key, digest, take.Take, results.RecordKeys, version)
 		}
 	}
 	return take
+}
+
+// restsOnCIStoppedAtLimit is whether results hold the fact on the pull request's own ci as a stop at
+// its limit, which no input of the take digest tells from a later failure of ci at the same head.
+func restsOnCIStoppedAtLimit(results IssueResults) bool {
+	return results.CI != nil && results.CI.State == OwnCIStoppedAtLimit
 }
 
 func fence(records RecordRevisions) func(keys []string) (version string, unchanged bool) {

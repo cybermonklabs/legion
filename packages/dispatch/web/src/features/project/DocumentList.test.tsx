@@ -4,12 +4,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { disarm, pressArms } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactUploadResponse, ArtifactV2 } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DocumentList } from "./DocumentList";
 
@@ -191,6 +194,28 @@ test("New document makes an empty document and opens its document page", async (
     view.unmount();
     listProjectArtifacts.mockRestore();
     uploadArtifact.mockRestore();
+  }
+});
+
+test("New document by the keyboard: Enter puts the focus in Title, and Cancel gives it back", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const { listProjectArtifacts, view } = renderList([]);
+  try {
+    const opener = await screen.findByRole("button", { name: "New document" });
+    act(() => opener.focus());
+    expect(await pressArms(() => user.keyboard("{Enter}"))).toBe(true);
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+    expect(opener).not.toBeInTheDocument();
+    act(() => screen.getByRole("button", { name: "Cancel" }).focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "New document" })).toHaveFocus();
+  } finally {
+    disarm();
+    view.unmount();
+    listProjectArtifacts.mockRestore();
+    stopFocusFixup();
   }
 });
 
