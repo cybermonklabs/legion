@@ -27,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathResult, HidesRow: missingResultV2,
 		IDs: &idRoute{Reason: "a check result id"},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, resultMissingRefusal,
+			undeclaredKeyRefusal, ownerBusyRefusal, resultMissingRefusal,
 			{Condition: apicode.ResultRetractedBefore, Code: apicode.ResultRetracted},
 			{Condition: apicode.RetractionByOther, Code: apicode.RetractionForbidden},
 			{Condition: apicode.RetractionReasonBlank, Code: apicode.RetractionInput},
