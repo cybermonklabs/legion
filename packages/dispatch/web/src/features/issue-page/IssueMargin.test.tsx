@@ -5436,6 +5436,42 @@ test("a close made elsewhere leaves the focus on the parent's link, which still 
   }
 });
 
+test("a close made elsewhere leaves the focus on the route's control, which then refuses a press and says why", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  const { queryClient, unmount } = renderDetails();
+  const stopBlurring = emulateChromiumFocusFixup();
+
+  try {
+    const control = await screen.findByRole("button", { name: "Messages default to no route" });
+    act(() => control.focus());
+    drawIssue(getIssue, queryClient, closedIssue);
+    await waitFor(() =>
+      expect(control, "the close left the route's control taking presses").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
+    );
+    expect(control, "the route's control does not say why it refuses").toHaveAccessibleDescription(
+      STATE_LINES.closed
+    );
+    await settleFocus();
+    expect(document.activeElement, "the close moved the focus off the route's control").toBe(
+      control
+    );
+    await user.keyboard("{Enter}");
+    await user.click(control);
+    expect(
+      screen.queryByLabelText(PROPERTY_LABELS.route),
+      "a press on a closed issue's route opened its editor"
+    ).toBeNull();
+  } finally {
+    stopBlurring();
+    unmount();
+    restore();
+  }
+});
+
 test("a close made elsewhere leaves the focus on the blocked-by editor's Save while its save is out", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -5462,8 +5498,8 @@ test("a close made elsewhere leaves the focus on the blocked-by editor's Save wh
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Messages default to no route" }),
-        "the close left the route's control enabled"
-      ).toBeDisabled()
+        "the close left the route's control taking presses"
+      ).toHaveAttribute("aria-disabled", "true")
     );
     expect(document.activeElement, "the close moved the focus off the busy Save").toBe(save);
   } finally {
@@ -6409,14 +6445,6 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       after: { issue: closedIssue },
       before: {},
       focused: () => screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) }),
-    },
-  ],
-  [
-    "the route's control, disabled by the issue closed in another session",
-    {
-      after: { issue: closedIssue },
-      before: {},
-      focused: () => screen.findByRole("button", { name: "Messages default to no route" }),
     },
   ],
   [
