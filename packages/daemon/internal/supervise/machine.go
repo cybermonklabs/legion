@@ -462,6 +462,7 @@ type Deps struct {
 	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
+	BeforeStartCut          func(ctx context.Context, request RequestEnd)
 	// StopRow takes an outbox row id of its own when a person or the controller stops a claim. The stop writes
 	// it as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
 	// Nil takes no row: the mark then holds back only rows up to the claim's own last start row.
@@ -896,6 +897,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if request, ending := ev.(RequestEnd); ending && !endFenced(m.Published(), request) && !m.pauseEnded(request) {
 		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 			return err
+		}
+		if m.deps.BeforeStartCut != nil {
+			m.deps.BeforeStartCut(ctx, request)
 		}
 		if m.stopStart("an end of the claim's session is waiting for its start", nil) {
 			startCancelled(ctx)
