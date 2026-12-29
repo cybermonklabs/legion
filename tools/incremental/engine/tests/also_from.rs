@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Asked, Asks, Complete, Question};
+use incremental::message::{Asked, Asks, Complete, Question};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
 use serde_json::json;
