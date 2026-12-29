@@ -443,3 +443,34 @@ test("FO17: a restarted program signs in before retrying its unanswered later to
   rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(1) } }).run();
   expect(messages(rig)).toEqual(["m1"]);
 });
+
+test("FO4: while the save of the recovered list fails, nothing signs in and no page can end the mark", () => {
+  const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] };
+  const lower = { status: "changed", list: { ...list, list_seq: 12n, topics: ["U"] } };
+  const rig = withOptions({ isNew: false, changes: [], savedList }).event({ kind: "up" }).run();
+  rig.answer("list", lower).event({
+    kind: "whole",
+    words: [
+      { id: "t", topic: "T", kind: "follow" },
+      { id: "u", topic: "U", kind: "follow" },
+    ],
+  });
+  rig.run().answer("list", lower);
+  const calls = () => rig.calls("list").length + rig.calls("mail").length;
+  const before = calls();
+  for (let tries = 0; tries < 3; tries++) {
+    const id = rig.state.saving?.id;
+    if (id === undefined) throw new Error("no save is open");
+    expect(saves(rig).at(-1)).toMatchObject({
+      news: { takenOn: [{ topic: "T", reason: "changed_elsewhere" }], takenOff: [] },
+    });
+    rig.event({ kind: "save-failed", id }).run();
+    rig.advance(rig.now + 5000);
+  }
+  expect(calls()).toBe(before);
+  saveAll(rig);
+  expect(rig.calls("list").length + rig.calls("mail").length).toBe(before + 1);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: true, whole: false, base: { log_id: "l1", list_seq: 12n } },
+  });
+});

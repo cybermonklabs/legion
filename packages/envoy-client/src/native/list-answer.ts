@@ -63,12 +63,12 @@ const isAskMarked = (state: Follows): boolean =>
 
 function askWhole(state: Follows, { base, topics }: ListCall): Follows {
   if (base !== null) {
-    const { firstPageHadGap, ...asked } = state;
+    const { firstPageHadGap, recovery, ...asked } = state;
     const at = listAt(base);
     const next: Follows = { ...asked, due: "whole", whole: { at, topics } };
     return isAskMarked(state) ? next : queueNews(next, { listWasAsked: true });
   }
-  const { base: lost, ...rest } = state;
+  const { base: lost, recovery, ...rest } = state;
   return { ...rest, due: "whole", whole: "wanted" };
 }
 
@@ -86,12 +86,15 @@ function takeChanged(
 ): Follows {
   if (isListLost(before, call, answer.list)) {
     const { base, firstList, list, ...rest } = state;
-    return { ...rest, due: "whole", whole: "wanted" };
+    return { ...rest, due: "whole", whole: "wanted", recovery: "asking" };
   }
-  const { due, ...adopted } = adopt(state, call, answer);
+  const { due, recovery, ...adopted } = adopt(state, call, answer);
   const news = { ...differences(before, call, answer), ...listNews(before, answer.list) };
   if (isRestore(call)) return queueNews({ ...adopted, whole: "none" }, news);
-  if (call.whole) return queueNews({ ...adopted, due: "start", whole: "none" }, news);
+  if (call.whole) {
+    const signsIn: Follows = { ...adopted, due: "start", whole: "none" };
+    return queueNews(recovery === undefined ? signsIn : { ...signsIn, recovery: "saving" }, news);
+  }
   return queueNews({ ...adopted, ...(due === undefined ? {} : { due }) }, news);
 }
 
@@ -103,7 +106,7 @@ function takeStored(
   now: number,
   random: () => number
 ): Follows {
-  const { due, ...adopted } = adopt(state, call, answer);
+  const { due, recovery, ...adopted } = adopt(state, call, answer);
   const { changes, answered, made } = settle(before, call, answer, now, random);
   return queueNews(
     {

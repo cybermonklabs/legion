@@ -18,7 +18,7 @@ import {
   wholeList,
 } from "../native/follows";
 import { takeAnswer } from "../native/list-answer";
-import { type TopicChange } from "../native/session-news";
+import type { TopicChange } from "../native/session-news";
 
 const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });
 const unfollow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "unfollow" });
@@ -1035,6 +1035,7 @@ test.each([
     { topic: "remote", reason: "changed_elsewhere" },
     { topic: "T", reason: "changed_elsewhere" },
   ]);
+  expect(nextList(state, 0)).toBeUndefined();
   state = saved(state);
   expect(nextList(state, 0)).toMatchObject({ start: true, base: { log_id: log, list_seq: 12n } });
   state = answer(state, stored(list(13, ["U", "remote"], log)));
@@ -1083,6 +1084,49 @@ test("rule 13: a start on another log without the mark takes the list in and add
   ]);
   state = saved(state);
   expect(nextList(state, 0)?.add ?? []).toEqual([]);
+});
+
+test("rule 13: outside that recovery no save of a list holds up a sign-in", () => {
+  let state = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
+  state = wholeList(state, [follow("t", "T")]);
+  state = answer(state, { status: "changed", list: list(12, ["U"]) });
+  expect(state.news.at(-1)?.news.list?.topics).toEqual(["U"]);
+  expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: { list_seq: 12n } });
+  const other = newFollows({
+    changes: [],
+    isNew: false,
+    savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+  });
+  const taken = answer(other, { status: "changed", list: list(12, ["U"]) });
+  expect(taken.news).toHaveLength(1);
+  expect(nextList(taken, 0)).toMatchObject({ start: true, whole: false, base: { list_seq: 12n } });
+});
+
+test.each([
+  { what: "a lower number", log: "l1" },
+  { what: "another log", log: "l2" },
+])("rule 13: a host that knows no list after $what keeps the service's", ({ log }) => {
+  let state = answer(
+    forgotten(
+      newFollows({
+        changes: [],
+        isNew: false,
+        savedList: { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] },
+      })
+    ),
+    { status: "changed", list: list(12, ["U"], log) }
+  );
+  state = wholeList(state, "not-known");
+  expect(state.news).toEqual([]);
+  expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: null, add: [] });
+  state = answer(state, { status: "changed", list: list(12, ["U"], log) });
+  expect(state.news.map(({ news }) => [news.takenOn, news.takenOff, news.followsGone])).toEqual([
+    [[], [{ topic: "T", reason: "changed_elsewhere" }], undefined],
+  ]);
+  state = saved(state);
+  expect(nextList(state, 0)).toMatchObject({ start: true, base: { log_id: log, list_seq: 12n } });
+  state = saved(answer(state, stored(list(13, ["U"], log))));
+  expect(nextList(state, 0)).toBeUndefined();
 });
 
 test("rule 13: a stored list with a lower number is taken as it is", () => {
