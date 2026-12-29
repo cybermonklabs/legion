@@ -453,3 +453,149 @@ func personsMoveWhileTheDaemonRunsOverAnOwnWriteThatNeverLanded(t *testing.T, st
 		})
 	}
 }
+
+func TestExpiredStatusKeyKeepsAnUnsettledRequestersIdentity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		committed bool
+	}{
+		{name: "lost_success", committed: true},
+		{name: "lost_refusal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			board := startScratchDispatchOn(t, scratchDispatchOptions{})
+			pool := isolatedOutboxPool(t)
+			issue := createScratchDispatchIssue(t, board.base)
+			setDispatchStatus(t, board.base, issue, "done")
+			client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+			reading, err := client.IssueRow(ctx, issue)
+			if err != nil || reading.Status != "done" || reading.LastSeq == 0 {
+				t.Fatalf("read closed issue: %+v, %v", reading, err)
+			}
+			if !tc.committed {
+				dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+					map[string]string{"body": "This write overtakes the earlier status reading."}, nil)
+			}
+
+			const person = "smoke"
+			row := record.OutboxRow{Issue: issue, ID: 816}
+			const operation = "legion:outbox:816"
+			runner := &outbox{pool: pool, records: record.NewStore(), log: quietLogger()}
+			lost := errors.New("the caller lost the first Dispatch response")
+			var original dispatch.Issue
+			var originalErr error
+			err = runner.ownWrite(ctx, row, reading, "todo", person, dispatch.Unlanded, func(asker record.OwnWriteAsker) error {
+				if asker.Operation != operation || asker.Person != person || asker.Requester != record.RequesterPerson || asker.ReadingSeq != reading.LastSeq {
+					t.Fatalf("original request = %+v", asker)
+				}
+				original, originalErr = client.SetStatusAtKeyed(ctx, reading, "todo", asker.Operation)
+				return lost
+			})
+			if !errors.Is(err, lost) {
+				t.Fatalf("first write returned %v, want the lost response", err)
+			}
+			status := http.StatusConflict
+			if tc.committed {
+				status = http.StatusOK
+				if originalErr != nil || original.Status != "todo" || original.LastSeq <= reading.LastSeq {
+					t.Fatalf("lost success was not a real committed todo: %+v, %v", original, originalErr)
+				}
+			} else {
+				assertRequestReplayFreshConflict(t, originalErr)
+			}
+			assertRequestReplayAsker(t, pool, issue, reading.LastSeq, operation, person)
+
+			conn, err := pgx.Connect(ctx, board.database)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(ctx)
+			aged, err := conn.Exec(ctx, `update request_keys set created_at = now() - interval '25 hours'
+				where login = $1 and idempotency_key = $2 and status = $3 and (committed_at is not null) = $4`,
+				scratchBrokerOperator, operation, status, tc.committed)
+			if err != nil || aged.RowsAffected() != 1 {
+				t.Fatalf("age the first HTTP answer: %v (%v), want exactly one row for status %d", aged, err, status)
+			}
+			err = runner.ownWrite(ctx, row, reading, "todo", person, dispatch.Unlanded, func(asker record.OwnWriteAsker) error {
+				if asker.Operation != operation || asker.Person != person || asker.Requester != record.RequesterPerson || asker.ReadingSeq != reading.LastSeq {
+					t.Fatalf("retry changed the unsettled request: %+v", asker)
+				}
+				_, err := client.SetStatusAtKeyed(ctx, reading, "todo", asker.Operation)
+				return err
+			})
+			assertRequestReplayFreshConflict(t, err)
+			assertRequestReplayAsker(t, pool, issue, reading.LastSeq, operation, person)
+
+			standing, err := client.IssueRow(ctx, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			events := issueFactsOf(loggedEventsAfter(t, client, issue, reading.LastSeq))
+			if tc.committed {
+				if len(events) != 1 || events[0].Seq != original.LastSeq || !events[0].DaemonActor || events[0].Requester != "" ||
+					standing.LastSeq != original.LastSeq || standing.Status != "todo" {
+					t.Fatalf("retry changed the original status event: %+v, issue %+v", events, standing)
+				}
+				seen := &factCollector{}
+				applyOwnWriteFact(t, pool, "request-replay-original-todo", events[0], seen)
+				if len(seen.facts) != 1 {
+					t.Fatalf("applied original event %d times, want once", len(seen.facts))
+				}
+				moved := seen.facts[0].(intake.DispatchIssue)
+				if moved.Requester != record.RequesterPerson || moved.PersonActor != person || moved.StatusMoveSeq != original.LastSeq {
+					t.Fatalf("committed todo lost its original requester: %+v", moved)
+				}
+			} else {
+				if len(events) != 0 || standing.Status != "done" || standing.LastSeq != reading.LastSeq+1 {
+					t.Fatalf("refused status write left a move: %+v, issue %+v", events, standing)
+				}
+				if err := intake.SettleOwnWrites(ctx, pool, issue, reading.LastSeq, events, standing.LastSeq); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if left := ownWriteRowsIn(t, pool, issue); len(left) != 0 {
+				t.Fatalf("examining the original event log left status writers %v", left)
+			}
+			const freshOperation = "request-replay-fresh-status"
+			freshStatus := "todo"
+			if tc.committed {
+				freshStatus = "backlog"
+			}
+			code, body := dispatchAnswerWith(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue,
+				map[string]any{"status": freshStatus, "expected_sequence": standing.LastSeq}, func(req *http.Request) {
+					signedInAsThePerson(req)
+					req.Header.Set("Idempotency-Key", freshOperation)
+				})
+			if code != http.StatusOK {
+				t.Fatalf("fresh request at sequence %d: HTTP %d %s", standing.LastSeq, code, body)
+			}
+			fresh := issueFactsOf(loggedEventsAfter(t, client, issue, standing.LastSeq))
+			if len(fresh) != 1 || fresh[0].Status != freshStatus || fresh[0].PersonActor != person || fresh[0].DaemonActor {
+				t.Fatalf("fresh person's move was not independently attributed: %+v", fresh)
+			}
+		})
+	}
+}
+
+func assertRequestReplayFreshConflict(t *testing.T, err error) {
+	t.Helper()
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "ISSUE_CHANGED" ||
+		!refusal.Echoed || refusal.Replayed || dispatch.VerdictOf(err) != dispatch.Refused {
+		t.Fatalf("status request returned %v, want a fresh keyed 409 ISSUE_CHANGED", err)
+	}
+}
+
+func assertRequestReplayAsker(t *testing.T, pool *store.Pool, issue string, seq int64, operation, person string) {
+	t.Helper()
+	var gotOperation, gotPerson, requester string
+	var landed int64
+	err := pool.QueryRow(t.Context(), `select operation, requester, person, landed_seq from own_write_askers
+		where issue = $1 and reading_seq = $2`, issue, seq).Scan(&gotOperation, &requester, &gotPerson, &landed)
+	if err != nil || gotOperation != operation || requester != string(record.RequesterPerson) || gotPerson != person || landed != 0 {
+		t.Fatalf("original pending request at %d = %q / %q / %q, landed at %d (%v), want %q / %q / %q still pending",
+			seq, gotOperation, requester, gotPerson, landed, err, operation, record.RequesterPerson, person)
+	}
+}
