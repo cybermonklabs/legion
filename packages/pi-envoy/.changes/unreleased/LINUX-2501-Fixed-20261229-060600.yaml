@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A picture on a subagent's page in the live view now has a cursor that the session answers. Before, the
+  session gave such a picture a cursor of its own history, so a read of it got no answer.
+time: 2026-12-29T06:06:00Z
+custom:
+  Issue: LINUX-2501
