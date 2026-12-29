@@ -34,12 +34,16 @@ func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (St
 }
 
 // StreamValue is one stored message of a key-value stream. Marker reports a deleted key, whose Data is
-// nil. The zero StreamValue is a subject that holds nothing.
+// nil. FromServer says that the server can have written the message: its header block is none that a
+// client writes (WrittenByClient). A message without a header says nothing of it. The zero StreamValue is
+// a subject that holds nothing.
 type StreamValue struct {
 	Subject string
 	Seq     uint64
 	Marker  bool
 	Data    []byte
+
+	FromServer bool
 }
 
 // LastValue reads the newest message on subject from the leader of stream. It answers the zero
@@ -112,6 +116,12 @@ type leaderAnswer struct {
 	Config jetstream.StreamConfig
 }
 
+var errNotLeader = errors.New("the copy of the stream that answered is not its leader")
+
+func leaderRuleHolds(cluster *jetstream.ClusterInfo, replicas int) bool {
+	return answeredByLeader(cluster) == nil && (cluster.LeaderSince != nil || replicas <= 1)
+}
+
 func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request any) (leaderAnswer, error) {
 	var body []byte
 	if request != nil {
@@ -129,11 +139,8 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	cluster := page.Cluster
-	if cluster == nil || cluster.Leader == "" || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
-		return peer != nil && peer.Name == cluster.Leader
-	}) {
-		return leaderAnswer{}, errors.New("the copy of the stream that answered is not its leader")
+	if !leaderRuleHolds(page.Cluster, page.Config.Replicas) {
+		return leaderAnswer{}, errNotLeader
 	}
 	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil
 }
@@ -168,6 +175,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 	}
 	value := StreamValue{Subject: got.Message.Subject, Seq: got.Message.Sequence}
 	if len(got.Message.Header) > 0 {
+		value.FromServer = !WrittenByClient(got.Message.Header)
 		header, err := nats.DecodeHeadersMsg(got.Message.Header)
 		if err != nil {
 			return StreamValue{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)
