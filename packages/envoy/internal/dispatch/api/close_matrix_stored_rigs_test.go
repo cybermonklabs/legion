@@ -809,3 +809,20 @@ func TestACloseStoresItsPreRunsWholeReadRequestsWhenALaterStatementFails(t *test
 		})
 	}
 }
+
+type refusedStatement struct {
+	match   func(sql string) bool
+	refused atomic.Int64
+}
+
+func (r *refusedStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !r.match(data.SQL) {
+		return ctx
+	}
+	r.refused.Add(1)
+	refused, cancel := context.WithCancel(ctx)
+	cancel()
+	return refused
+}
+
+func (*refusedStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
