@@ -856,8 +856,8 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
   }
 });
 
-// SLOW(>=2s): It seeds an issue with a spec, opens it on a 1366 px touch screen and measures the selection bar's buttons.
-test("on a wide touch screen each selection bar button is at least 44 px square @phone @phone-only", async ({
+// SLOW(>=2s): It seeds an issue with a spec, opens it on a 1366 px touch screen and measures the selection bar's buttons and the Edit table menu's rows.
+test("on a wide touch screen each selection bar button is at least 44 px square and each Edit table menu row 44 px high @phone @phone-only", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -880,4 +880,15 @@ test("on a wide touch screen each selection bar button is at least 44 px square 
     );
   expect(sizes.map(({ name }) => name)).toContain("Comment");
   expect(sizes.filter(({ width, height }) => width < 44 || height < 44)).toEqual([]);
+
+  await documentEditor(page).getByRole("cell", { name: "3", exact: true }).click();
+  await page.getByRole("button", { name: "Edit table", exact: true }).click();
+  const rows = await page
+    .getByRole("menu", { name: "Edit table", exact: true })
+    .getByRole("menuitem")
+    .evaluateAll((items) =>
+      items.map((item) => ({ name: item.textContent, height: item.getBoundingClientRect().height }))
+    );
+  expect(rows.map(({ name }) => name)).toContain("Delete column");
+  expect(rows.filter(({ height }) => height < 44)).toEqual([]);
 });

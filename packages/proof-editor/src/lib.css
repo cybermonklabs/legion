@@ -65,6 +65,12 @@
   max-width: 100%;
 }
 
+@media (any-pointer: coarse) {
+  .proof-editor-menu [role="menuitem"] {
+    min-height: 44px;
+  }
+}
+
 .proof-link-box {
   position: fixed;
   /* Above the editor's own floating bars and cards (the link action card stands at 280), and
@@ -88,6 +94,12 @@
 
 .proof-link-box > .proof-link-field {
   flex: 1 1 100%;
+}
+
+@media (any-pointer: coarse) and (min-width: 48rem) {
+  .proof-link-box {
+    row-gap: 16px;
+  }
 }
 
 .milkdown .editor {
