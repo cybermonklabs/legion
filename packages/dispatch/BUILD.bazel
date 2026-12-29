@@ -211,6 +211,7 @@ bun_test(
     data = [
         "e2e/configurations.ts",
         "e2e/harness-broker.ts",
+        "e2e/harness-decisions.ts",
         "e2e/harness-embedder.ts",
         "e2e/harness-github-events.ts",
         "e2e/harness-ports.ts",
@@ -556,6 +557,7 @@ filegroup(
         "e2e/fake-model-helpers.ts",
         "e2e/filters.ts",
         "e2e/harness-broker.ts",
+        "e2e/harness-decisions.ts",
         "e2e/harness-embedder.ts",
         "e2e/harness-github-events.ts",
         "e2e/harness-listeners.ts",
@@ -2262,6 +2264,7 @@ e2e_import_closure(
         "e2e/fake-broker-token.ts",
         "e2e/fake-listener-account-token",
         "e2e/harness-broker.ts",
+        "e2e/harness-decisions.ts",
         "e2e/harness-embedder.ts",
         "e2e/harness-github-events.ts",
         "e2e/harness-ports.ts",

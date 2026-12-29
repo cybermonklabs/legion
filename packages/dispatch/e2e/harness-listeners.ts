@@ -241,7 +241,7 @@ export const harnessListeners: readonly HarnessListener[] = [
           id: "fake-decider",
           key: "fakeDecider" as const,
           name: "the stand-in decision model",
-          report: /^fake decider listener on 127\.0\.0\.1:(\d+)$/,
+          report: printedPort(/^fake decider listener on 127\.0\.0\.1:(\d+)$/),
         },
       ]
     : []),
