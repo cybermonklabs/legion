@@ -30,7 +30,7 @@ The two nonempty lists build each user's protected-consumer denies; the [hub inp
 - [`envoy-infra routes`](docs/nats-hub.md#route-authorization): check a clustered hub's routes after an authorization change.
 - [`envoy-infra barrier-read` and `step-read`](docs/barrier-read.md): check a clustered hub stack, read-only, before a barrier capture or a layout step.
 - [`envoy-infra census read`](#census-read): start one UID-fenced census and report a reading or a no-reading reason.
-- [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage before recovery.
+- [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage.
 - <a name="envoy-infra-fanout"></a>[`envoy-infra fanout marks check-read`](docs/fanout-check-read.md): check, before an owner-serves file names an owner, that the turn-on read's credential reaches the owner's Deployment and is refused another.
 - <a name="nats-seeds"></a>[NATS seeds](docs/nats-seeds.md): create a seed in a secret store and verify the stored key.
 - <a name="envoy-infra-render"></a>[`envoy-infra render`](docs/render.md): print AWS startup scripts, listener environment or metric filters without Pulumi.

@@ -204,7 +204,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
 		slots:      make(chan struct{}, rs.slots),
 		delivered:  make(chan struct{}),
 		done:       make(chan struct{}),
@@ -341,6 +341,7 @@ type answerer struct {
 	drops                       *drops
 	dropped, refusals, failures *tally
 	sessions                    *refusedSessions
+	unread                      *tally
 	hub                         *hubClock
 }
 
@@ -439,6 +440,9 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		if refused.Session != "" {
 			a.sessions.add(refused.Session, refused.Label)
 		}
+	}
+	if decision.UnreadAuthority != nil {
+		a.unread.add("unread_authority", func() string { return decision.Name + ": " + decision.UnreadAuthority.Error() })
 	}
 }
 

@@ -37,6 +37,11 @@ A deny that Dispatch's grant gains goes there and not in `natsgrant.Dispatch`, w
 `Host` also takes `kept.fence.>` and `notice.>`, which the other five publish.
 No other grant takes any of them: the edge listener, session, daemon, operator, proof-frontier, topology and reader grants keep their own lists.
 Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>` and `kept.expired.>`, stays allowed.
+The role service's storage identity, `natsgrant.RoleStorage`, writes `kept.expired.>` too.
+It is the one writer of `kept.daemon.>`, writes role mail, `mailbox.role.>`, but for its stream's barrier, and is one of the writers of `notice.>` and of both project wake lanes.
+Its four buckets are families too: `$KV.envoy_role_leases.>`, of which the held operator writes three keys, `$KV.envoy_role_succession.>`, `$KV.envoy_role_groups.>` and `$KV.envoy_role_outcomes.>`.
+No grant built on the listener grant allows a subject of them, so none takes their deny.
+Nothing writes `context.>`, `mark.*.*`, `deadletter.r.*.*` or `kept.session.>`.
 
 Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
@@ -243,6 +248,8 @@ other set built on these entries:
   auth service issues it. Every other grant `natsgrant` builds either cannot publish them or denies
   both. A hub refuses to render a static user whose publish rules admit
   either unless it denies it explicitly ([The hub's users](nats-hub.md#the-hubs-users)).
+  The barrier of the role mailboxes' stream, `notifications.envoy.mailbox.role.hold.barrier`, is the
+  held operator's alone too: the protected families deny it with all role mail.
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
 deciding review from an event on GitHub's lane. The deny refuses a direct publish on each lane by
@@ -403,6 +410,32 @@ the claims' writes to `$KV.envoy_consumer_repairs.>`, each a publish that expect
 sequence. They hold none of nats.go's other key-value calls (a direct get, a watcher's consumer).
 No listener of this release makes these calls. The edge grant holds them all but the bucket's
 create, so an edge listener writes claims only in a bucket a full listener made.
+
+Then come those on `envoy_presence`, the bucket of the records that say which sessions are alive
+(`natsgrant.Presence`): the listener writes one at each registration it accepts and deletes the
+record of a process that stops. They are the two reads of a stop, which only the stream's leader
+answers, `$JS.API.STREAM.INFO.KV_envoy_presence` for the session's keys and
+`$JS.API.STREAM.MSG.GET.KV_envoy_presence` for a key's last message; and the writes of a record and
+of its delete marker to `$KV.envoy_presence.*.*`, whose two tokens are the session id and the
+session's process. They hold no create or update of the bucket's stream, so no listener makes or
+changes the bucket, and they hold no direct get and no consumer's call.
+`EdgePermissions` holds all three, since an edge listener writes its own sessions' records.
+`HostPermissions` holds none of them, and `DispatchPermissions` holds the two reads and no write
+([Dispatch grant](#dispatch-grant)). The role service reads the records to
+decide whether a role's holder is alive, and a host's sessions share its user, so with the write any
+of them could make a dead holder read as alive, or a live one as gone. A listener under either set
+has no record to write: it refuses every registration `no_grant`.
+
+Give the listeners' users these rows before their listeners write the records: first the hub and the
+broker, then the listeners. A static user holds the rows once its hub reloads, and a user of the
+auth callout from its next sign-in on, so a listener that was connected before gets them only when
+it connects again. Until then each registration and each stop of a listener waits out its 400 ms, and
+the NATS server logs one line for each publish it refuses, which is one for each heartbeat.
+
+Last of all is the listener's one call to the role service, the read of the successors of a
+role's holder, `envoy.roles.v1.successors.listener.<machine id>`, the machine id as one token
+(`bus.ListenerSpelling`). The edge grant holds it under its own machine id; `HostPermissions` and
+`DispatchPermissions` do not hold it.
 
 ### Session grant
 
@@ -662,6 +695,9 @@ What the lists do not hold back:
   cutover marker it wrote would stop every fixed-mode listener at its next connect, nor another
   listener's durable record; ending the bucket's replay mode, which rewrites the sentinel, is the
   shared listeners' sweeps' (`natsgrant/edge_selection_test.go` holds both on a real server).
+- Its presence writes, `$KV.envoy_presence.*.*`, reach every session's record, since a key names a
+  session and no project. So an edge listener can write or delete the record by which the role
+  service judges a holder of any project's role.
 
 Its read is the whole bus until subjects and keys name their project, and its writes through the
 consumer calls are as wide until something other than the edge creates its consumers. The auth
@@ -743,9 +779,11 @@ of these CI durables; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
 subscription to every session's agent-stream frames; publication and subscription on
-`dispatch.rooms.>` for document-room messages and their replies under the same prefix; the
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix; the three
+reads of the sessions' presence records, described below; the
 control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
-`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and subscription to every subject
+`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; the read of the held roles from
+the role service, `envoy.roles.v1.holders.dispatch.<machine id>`; and subscription to every subject
 under Dispatch's reply prefix, `_INBOX_envoy.dispatch.<machine id>` with the machine id spelled as
 the listener spells it (`natsgrant.DispatchReplyPrefix`), whose `outbox` token no other grant's
 allow entry reaches. A `gcp:NatsHub` user with
@@ -753,6 +791,14 @@ allow entry reaches. A `gcp:NatsHub` user with
 holds it, and the hub's duplicate-durable check reserves for that user the durables
 `core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`
 and `merge-bot-runner-events`.
+The three reads of `envoy_presence`, the bucket of the records that say which sessions are alive, are
+the ones that `presence.ReadSession`, `ReadSessions` and `ListSessions` make:
+`$JS.API.STREAM.INFO.KV_envoy_presence` for the keys and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`
+for a key's last message, which only the stream's leader answers, and
+`$JS.API.DIRECT.GET.KV_envoy_presence` for the last messages of many keys in one request, which any
+copy of the stream answers. The set holds no write of a record, and no call on a consumer of the
+bucket: the create of a consumer under a free name would also cover fan-out's reader there, and
+could change it.
 No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
@@ -786,9 +832,9 @@ client on the server gets, other listeners' durable push deliveries included. Se
 ## Broker service identities
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `audit-read`,
-`audit-drill`, `audit-drill-control` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
-entries configures a static user. List `operator` and
+`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `role-service`,
+`role-storage`, `audit-read`, `audit-drill`, `audit-drill-control`, `catchup-store`, `catchup-answer` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub
+with the auth callout, none of those entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
@@ -819,17 +865,31 @@ prefix. It can read `ENVOY_NOTIFICATIONS` stream info, stored messages, and the
 `clickhouse-notifications` consumer's info. It cannot create or pull a consumer. Its workload
 must be allowed to read message bodies from the whole notification stream. `audit-read`,
 `audit-drill` and `audit-drill-control` entries are described under
-[Audit reader and drills](#audit-reader-and-drills). List at most one
-`proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
-reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
+[Audit reader and drills](#audit-reader-and-drills).
+
+The role service keeps its stores under an identity of its own. List `role-storage/-/*=<account>`
+for it, with the CONNECT user `role-storage` and `_INBOX_envoy.role-storage.service.roleleases` as
+the inbox prefix, so its account can also hold an entry for another CONNECT user. The grant
+(`natsgrant.RoleStorage`) lets it write the role service's own buckets and the role mailboxes,
+read the records of other programs that the role service asks for, and store its
+notices and wakes. It names each stream, holds one consumer, the watch on the leases, and nothing of
+`envoy_fanout`, which holds the key of the wakes. Of `envoy_role_groups` it writes the two groups'
+records alone, to put back a spoiled value. It deletes a key of the leases, the succession or the groups
+with a purge of that key's values, which leaves no marker, so it may purge those three streams and the
+mailboxes', any key of them, since that right names no key. Its login lasts at most 10 minutes (`natsgrant.MailLoginLife`). Under an account layout its
+user sits in `ROLE`.
+
+List at most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's
+NATS reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
 answered with `natsgrant.ClickHouse`. A hub with static users admits the reader without the auth
 service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse: true`
 ([The hub's users](nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
 by that user's seed. The CONNECT user selects the grant for the account's
-verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, `audit-drill`
-or `audit-drill-control` for a drill entry of that name, and
-`service` for the other service entries.
+verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry,
+`role-service` for a role service entry, `role-storage` for a role storage entry, `audit-drill` or `audit-drill-control` for a drill entry of
+that name, `catchup-store` and `catchup-answer` for the two entries of the read service, and `service`
+for the other service entries.
 
 ### Operator grant
 
@@ -865,7 +925,8 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   holds a JetStream API request can have the server store a JetStream answer on any subject a
   stream in `$G` captures, by naming it as the request's reply. The writers of a bucket by design
   (today Listener, ListenerHost, Dispatch, and Host, which retires) can choose those bytes, by
-  writing a key of a bucket they write and direct-getting it with that reply; Measure can copy a
+  writing a key of a bucket they write and direct-getting it with that reply, as CatchupStore can
+  with `_read_service`, the one key of the presence bucket it reads; Measure can copy a
   listener lease message, with its headers, onto any captured subject; Daemon can have a
   notification it may pull stored, under the notification's own subject, in any stream that
   captures the pull's reply subject. OSSVFind can do the same with a notification its durable
@@ -897,9 +958,9 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   `ENVOY_CI_COPIES`, which `envoy-dispatch ci-purge` uses, on a hub with no layout step, to inspect and then record the range
   `dispatch-ci` may still need before purging
   ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream)); the snapshot and restore
-  of every other protected stream; and last the publishes of the two stream barriers,
-  `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier`, and of the
-  agent-input cut, `notifications.envoy.agentinput.cut`, the stored-message get of
+  of every other protected stream; and last the publishes of the three stream barriers,
+  `notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` and
+  `notifications.envoy.mailbox.role.hold.barrier`, and of the agent-input cut, `notifications.envoy.agentinput.cut`, the stored-message get of
   `ENVOY_NOTIFICATIONS`, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, with which the hold reads
   the last message of a family it moves and the storage scrub reads the stream, and the put of the
   role-lease bucket's key `$KV.envoy_role_leases.accounts.moved`, which records that a step's stores
@@ -921,7 +982,8 @@ server's step gives JetStream, which the auth service admits only while the row 
 that account, refusing it `operator_user_not_held` otherwise. Each holds `natsgrant.OperatorHeldIn`
 of the streams its account stores: every `held` entry that names one of those streams, a publish
 going with the stream that captures it (the notification stream's barrier and the agent-input cut
-with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`), and the entries that name
+with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`, the role mailboxes' barrier
+with `ENVOY_ROLE_MAILBOXES`), and the entries that name
 no stream, `$JS.API.INFO`, `STREAM.LIST`, `STREAM.NAMES`, `CONSUMER.LIST.*`, `STREAM.DELETE.*` and
 `CONSUMER.DELETE.*.*`, which reach that account's own store alone. Of the
 [protected consumers](#permission-sets), each keeps the delete of the ones the held `service` user
@@ -935,8 +997,9 @@ acknowledgements of its chunks `$JS.SNAPSHOT.ACK.<store>.>` and its delete
 which then sits in the global account, that account's side of every carried step's moves out of it,
 less what `held` already names (`natsgrant.GlobalSourceMoveRows`).
 
-No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. The one grant
-that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish
+No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. But for the role
+service's two sign-ins, which ask with `$SYS.REQ.USER.INFO` when their own logins end, the one
+grant that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish
 `$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ`, `$SYS.REQ.SERVER.PING.JSZ` and
 `$SYS.REQ.SERVER.*.KICK`, and subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's
 account asks for it with the CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth
@@ -1100,6 +1163,28 @@ both are asked for by the user `service`, and two entries of one account for tha
 refused at the broker's start, naming both. A broker older than this release refuses to start on
 either entry, as an entry of an unknown kind.
 
+### Read service grants
+
+The read service answers the heartbeats of the sessions and stores their presences.
+Its one account, a Kubernetes ServiceAccount, has two entries, `catchup-store/-/*=<account>` and `catchup-answer/-/*=<account>`, and one token signs in as both: the CONNECT user of each connection, `catchup-store` or `catchup-answer`, selects its entry and its grant.
+So the login that answers the sessions holds no right on a store, and the login that writes publishes on no session's address itself.
+The auth service ends each connection 600 seconds after its sign-in at the latest (`natsgrant.MailLoginLife`), and the same token signs in again.
+
+- `natsgrant.CatchupStore()` publishes the keys of the presence bucket, `$KV.envoy_presence.>`, and the direct get of the one key that the service keeps of itself, `$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service`.
+  It subscribes its own inbox, `_INBOX_envoy._catchup_store.>`, so the storage connection uses that inbox prefix.
+  The server sends the answer to a request to the reply address that the request names, and refuses the addresses that it reserves for itself, such as those under `_R_.` and `$JS.`.
+  On a hub with one account that can be a session's address, so this login can have its own record `_read_service` sent there (`released`, above).
+
+- `natsgrant.CatchupAnswer()` subscribes `envoy.catchup.v1.heartbeat.session.*.*` with no queue and in the queue `envoy-catchup`, and in no other queue.
+  With no queue, each replica gets a copy of every heartbeat, which does no harm, since each copy writes the same key on no condition.
+  It publishes the answers, `_INBOX_envoy.session.*.*.catchup.>`, and nothing else, so the service works out the address of each answer itself.
+
+No static user that Envoy itself makes holds either grant.
+
+An auth service from before these kinds refuses to start on either entry.
+To admit the read service, first bring the auth service to a release with these kinds, then add both entries to `BROKER_NATS_SERVICES`.
+To go back, stop the read service and take both entries out before the auth service goes back.
+
 ### Topology provisioning grant
 
 `natsgrant.Topology()` is the provisioning grant for the [public topology table](topology.md).
@@ -1128,6 +1213,41 @@ its choosing (`released`, above). The table includes CI events from all projects
 be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
 one with a machine id or with `-` at its start, naming the entry. A broker older than this release
 refuses to start on a `topology` entry, as an entry of an unknown kind.
+
+### Role service grant
+
+`natsgrant.RoleService()` is the grant of [`envoy-role-service`](../../cmd/role-service/README.md), whose entry is `role-service/-/*=<account>`.
+It subscribes `envoy.roles.v1.<verb>.>` in the queue `envoy-roles` alone, for `send`, for the six calls of a role's holder (`claim`, `read`, `catchup`, `receipt`, `refuse` and `release`), for Dispatch's `holders` and for `successors`; the monitoring subjects of that micro service (`$SRV.PING`, `$SRV.INFO` and `$SRV.STATS`), and its own inbox `_INBOX_envoy.role-service.>`.
+It publishes `envoy.roles.v1.pass.send`, by which it hands a send to a listener, and the role replies of each caller kind: `_INBOX_envoy.session.*.*.roles.>`, `_INBOX_envoy.dispatch.*.roles.>`, `_INBOX_envoy.daemon.*.roles.>` and `_INBOX_envoy.operator.*.roles.>`.
+It publishes on no other inbox of a caller, because Dispatch's outbox takes a message on its inbox for the stream's confirmation. So a listener's call of `successors` gets no answer yet.
+It asks the server with `$SYS.REQ.USER.INFO` when its own login ends.
+It holds no JetStream request and no notification topic.
+
+Three other grants of the auth service name its subjects, and no static user that Envoy itself makes holds any of them.
+A deployment can write the rules of a static user itself.
+One whose rules admit these subjects can send, and hand a send over, in any caller's name, so keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
+The three grants:
+
+- `natsgrant.RoleSession` adds to a session's grant the publish of its own send subject, `envoy.roles.v1.send.session.<session>.<context id>`, and of the same subject under each of the six calls of a role's holder; and the subscribe of its own role replies, `_INBOX_envoy.session.<session>.<context id>.roles.>`, and of its own live subject, `envoy.live.session.<session>.<context id>`, on which the role service says that mail waits.
+  A session whose id holds a character outside `-/_=A-Za-z0-9`, such as `ses:a`, gets none of these, and neither does a session about which the broker's answer names no authority.
+  Where the answer names one that the auth service cannot read, the session connects without them too, and the auth service logs a WARN with the session and the reason, at most one line a minute with the count.
+
+- `natsgrant.RoleDispatch` adds to a `dispatch` entry the publish of `envoy.roles.v1.send.dispatch.<machine id>`, and the subscribe of its role replies, `_INBOX_envoy.dispatch.<machine id>.roles.>`.
+  A machine id that is not one subject token, such as `a.b`, adds neither, so that Dispatch cannot send to a role.
+
+- `natsgrant.RolePassListener()` adds to a `listener` or `webhook-listener` entry of every project the subscribe of `envoy.roles.v1.pass.send`, in the queue `envoy-role-pass` alone, and the publish of `_INBOX_envoy.role-service.>`, where it answers.
+
+A `daemon` entry gets none of these grants, so a Legion daemon cannot send to the role service.
+Two `dispatch` entries may name one machine id, for example while Dispatch moves to another account: both accounts are that Dispatch, and each sends as it.
+
+To go back to a release from before the role service, go in this order:
+
+1. The callers, so that none sends to the role service.
+2. The role service.
+3. The listeners.
+4. `BROKER_NATS_SERVICES`: take the `role-service` and the `role-storage` entry out.
+5. The auth service.
+   An earlier release knows neither kind, and refuses to start on either.
 
 ## Release and stream compatibility
 

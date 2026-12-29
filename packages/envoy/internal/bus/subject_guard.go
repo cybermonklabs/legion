@@ -104,6 +104,9 @@ type SubjectRead struct {
 	Listed bool
 	Seq    uint64
 	Marker bool
+	// FromServer says that the server can have written the value: its header block is none that a client
+	// writes (WrittenByClient). A value without a header says nothing of it.
+	FromServer bool
 }
 
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
@@ -190,6 +193,7 @@ func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string
 	}
 	read := SubjectRead{Listed: true, Seq: got.Message.Sequence}
 	if len(got.Message.Header) > 0 {
+		read.FromServer = !WrittenByClient(got.Message.Header)
 		header, err := nats.DecodeHeadersMsg(got.Message.Header)
 		if err != nil {
 			return SubjectRead{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)
