@@ -9,14 +9,6 @@ private hostname or production service is involved.
 | File | What it is |
 | --- | --- |
 | `rig.sh` | Starts the whole stack and stays in the foreground, or runs a command against it (`rig.sh -- <command>`) and then stops it. |
-| `seed.ts` | Empties the Dispatch e2e database through the harness's own reset: the flow needs no workspace content. |
-| `flow.ts` | The flow both specs show, written once: what the rig hands its command, the demo's names and reason, what the agent machine prints, the Dispatch controls a person uses, and the broker's approval page. |
-| `agent.ts` | Drives the agent machine from a script, for the screenshots: a machine login, a secret request. |
-| `agent/` | What the agent machine mounts: its shell prompt and the demo command, `check-demo-key.sh`. |
-| `screenshots.sh`, `screenshots.spec.ts` | Retake the screenshots into `docs/site/public/media/broker/`. |
-| `walkthrough.sh`, `walkthrough.record.ts` | Record the walkthrough's raw footage into `walkthrough/raw/`. |
-| `walkthrough/` | The walkthrough's footage, cut, narration and build, which writes `docs/site/public/media/broker/walkthrough.mp4` with its captions and poster. |
-| `playwright.config.ts` | The Playwright config both specs run under; it starts no server, since the rig has. |
 
 ## The rig
 
@@ -31,7 +23,7 @@ Workspace's identity provider, serving the broker's sign-in client through `--co
 secret the rig generates into its workdir) and signing every authorization in as the request's
 approver, `alice@example.com`, through `--sign-in-as`, with no page to fill in; starts the broker
 on its development secrets file, which stands in for Secrets Manager and tags `DEMO_API_KEY`
-`owner=alice@example.com`, `tier=human`, with grants lasting 12 hours when a request names no `--ttl`, trusting
+`owner=alice@example.com`, `tier=human`, trusting
 that issuer for tokens and sign-in (`BROKER_SIGNIN_*`, which the broker requires) and listing
 Dispatch's account as its caller; starts the Dispatch e2e harness's three
 servers on `DATABASE_URL` with the server pointed at the broker
@@ -48,12 +40,7 @@ that it may empty, as the e2e harness requires: a `postgres://` URL whose host i
 or address or a unix socket directory. The rig refuses any other before it runs a single `psql`,
 and it ignores the variables that could send its SQL or seed elsewhere (`PGHOST`, `PGHOSTADDR`,
 `PGSERVICE`, and a deployed e2e run's `PLAYWRIGHT_BASE_URL`, `PLAYWRIGHT_DATABASE_URL` and
-`E2E_AGENT_TOKEN`). The broker's database is created beside it under a name of the run's own and
-dropped on exit. Every port the rig serves on is one the kernel chose, so two rigs on one machine
-never meet: a keeper holds Dispatch's from before the broker starts, which names Dispatch's
-machine-login page (`scripts/e2e/lib/rig.sh`'s `keep_port`), and Dispatch serves on that socket;
-the broker and the harness's fakes bind ports the kernel assigns and report them. The rig ignores
-a caller's `DISPATCH_E2E_PORT` and `FAKE_*_PORT`.
+`E2E_AGENT_TOKEN`).
 
 Postgres from the distribution's package serves, unpacked rather than installed (Ubuntu 24.04
 shown). It listens on no TCP port, only on a socket in a directory no other account can enter, and
@@ -106,21 +93,10 @@ into `docs/site/public/media/broker/`. Each
 shot is taken only after the state it shows is asserted, and the run fails unless the approved
 request's command ran with the secret.
 
-The current `inbox-credential-request.png`, `credential-request.png` and
-`credential-request-approved.png` were taken instead from Dispatch's browser harness, which runs
-the real broker page (`packages/dispatch/e2e/run-broker.sh`), at the viewport and scale
-`screenshots.spec.ts` sets (1280 by 800 at device scale factor 2), on a machine without the `sudo`
-the rig's agent machine needs; their request is a pod's request for the harness's
-`ALICE_DEPLOY_KEY`. A rig run replaces them with the `DEMO_API_KEY` request.
-
 ## The walkthrough
 
-The narrated video is `docs/site/public/media/broker/walkthrough.mp4`; its sources, the rebuild
-steps and its review are in `walkthrough/README.md`. Its take predates the broker's approval page
-and shows the approval flow from before it, until a new take records
-`walkthrough.record.ts`'s current flow (the Inbox row, then the broker's page) and its narration
-(`walkthrough/narration.json`) is revised to match. Recording
-the raw footage again:
+The narrated video is `docs/site/public/media/broker/walkthrough.mp4`; its sources are in
+`walkthrough/README.md`. Recording the raw footage again:
 
 ```bash
 bash docs/site/media/broker/walkthrough.sh
