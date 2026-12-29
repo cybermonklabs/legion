@@ -170,14 +170,66 @@ test("the Members pager keeps focus while loading an unread page", async () => {
   try {
     renderPage();
     const next = await screen.findByRole("button", { name: "Next members" });
+    const previous = screen.getByRole("button", { name: "Previous members" });
+    expect(previous).toHaveAccessibleDescription("This is the first page.");
+    expect(previous).not.toHaveAttribute("aria-busy");
     await user.click(next);
     expect(next).toHaveFocus();
     expect(next).toHaveAttribute("aria-disabled", "true");
+    expect(next).toHaveAttribute("aria-busy", "true");
     nextPage.resolve();
     await screen.findByText("last@example.com");
     expect(next).toHaveFocus();
+    expect(next).toHaveAccessibleDescription("This is the last page.");
+    expect(next).not.toHaveAttribute("aria-busy");
+    expect(previous).not.toHaveAccessibleDescription();
   } finally {
     nextPage.resolve();
+    cleanup();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
+test("a Members pager whose page could not be read again says so on both its steps until Retry reads it", async () => {
+  const user = userEvent.setup();
+  const unrelated = stubUnrelatedQueries(true);
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  let member = { email: "first@example.com", member_kind: "full" };
+  let broken = false;
+  answerRequests(
+    http.get("/api/v2/members", () =>
+      broken
+        ? Response.json({ code: "INVALID", error: "the members are out of reach" }, { status: 400 })
+        : Response.json({ items: [member], total: 101, offset: 0, limit: 100 })
+    ),
+    http.put("/api/v2/members/:email", () => {
+      broken = true;
+      member = { ...member, member_kind: "restricted" };
+      return Response.json(member);
+    })
+  );
+  try {
+    renderPage();
+    const kind = await screen.findByRole("combobox", { name: `Member kind for ${member.email}` });
+    await user.selectOptions(kind, "restricted");
+    const words = "the members are out of reach";
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    const steps = ["Previous members", "Next members"].map((name) =>
+      screen.getByRole("button", { name })
+    );
+    for (const step of steps) {
+      expect(step).toHaveAttribute("aria-disabled", "true");
+      expect(step.getAttribute("aria-busy")).toBeNull();
+      expect(step).toHaveAccessibleDescription(words);
+    }
+
+    broken = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(steps[0]).toHaveAccessibleDescription("This is the first page.");
+    expect(steps[1]).not.toHaveAttribute("aria-disabled");
+  } finally {
     cleanup();
     credentials.mockRestore();
     for (const spy of Object.values(unrelated)) spy.mockRestore();
