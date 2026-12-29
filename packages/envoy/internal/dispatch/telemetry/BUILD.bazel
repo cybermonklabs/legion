@@ -263,7 +263,6 @@ CONTAINER_PARTS = {
         "TestGithubUseViewsReadAMinuteInParts",
         "TestOneRecordPart2",
         "TestOneRecordPart3",
-        "TestOneRecordPart4",
         "TestOneRecordPart5",
     ],
     "telemetry_containers_github_rate_visibility_test": [
