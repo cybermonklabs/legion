@@ -14,6 +14,7 @@ pub mod native;
 pub mod opens;
 pub mod plug;
 pub mod project;
+pub mod reach;
 pub mod rule;
 pub mod taken;
 pub mod toolchain;
