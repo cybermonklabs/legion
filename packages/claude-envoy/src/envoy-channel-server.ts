@@ -4136,8 +4136,18 @@ export async function runEnvoyChannelServer(): Promise<void> {
       DISPATCH_IN_PROCESS_DEADLINE_MS,
     )
   }
+  // Detect whether the launcher socket is configured before setting up phase
+  // hooks and tool definitions.  When the launcher owns report delivery, the
+  // legacy phase reminder and the handoff_complete / declare_wait operations
+  // must not be advertised, executed or prompted through stop hooks.
+  const rawLauncherSocket = process.env[LAUNCHER_SOCKET_VARIABLE]
+  const launcherConfigured =
+    rawLauncherSocket !== undefined &&
+    !rawLauncherSocket.startsWith("${") &&
+    configuredValue(rawLauncherSocket) !== undefined
+
   const phaseHook =
-    pane === undefined || daemon === undefined
+    pane === undefined || daemon === undefined || launcherConfigured
       ? undefined
       : createPhaseHookEndpoint({
           stateFile: phaseStallFile(pane.configDir, identity.id),
@@ -4164,7 +4174,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
         })
   const toolDefinitions = [
     ...channelToolDefinitions(),
-    ...(daemon === undefined ? [] : [legionToolDefinition(), phaseHookToolDefinition()]),
+    ...(daemon === undefined
+      ? []
+      : [legionToolDefinition(), ...(launcherConfigured ? [] : [phaseHookToolDefinition()])]),
   ]
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefinitions }))
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
@@ -4172,6 +4184,15 @@ export async function runEnvoyChannelServer(): Promise<void> {
       return mcpResult(await phaseHook.handle(request.params.arguments))
     }
     if (daemon !== undefined && request.params.name === LEGION_TOOL_NAME) {
+      if (launcherConfigured) {
+        const args = request.params.arguments as Record<string, unknown> | undefined
+        const op = args?.op as string | undefined
+        if (op === "handoff_complete" || op === "declare_wait") {
+          throw new Error(
+            `${op} is not available when the launcher socket is configured: the launcher owns report delivery`,
+          )
+        }
+      }
       const legionRuntime: LegionToolRuntime = {
         daemon,
         claim: activeClaim,
