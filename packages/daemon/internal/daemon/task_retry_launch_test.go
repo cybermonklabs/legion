@@ -35,10 +35,19 @@ const taskRetryRowWaits = "outbox row waits"
 
 const taskRetryDeliveryPending = "a delivery is already pending"
 
+const taskRetryAtStopFence = "stop fence"
+
+const taskRetryAtStartRecord = "start record"
+
 type taskRetryHeldRows struct {
 	mu    sync.Mutex
 	held  map[int64]bool
-	gates map[int64]taskRetryGate
+	gates map[taskRetryGateKey]taskRetryGate
+}
+
+type taskRetryGateKey struct {
+	row   int64
+	where string
 }
 
 type taskRetryGate struct {
@@ -58,21 +67,22 @@ func (h *taskRetryHeldRows) release(id int64) {
 	h.held[id] = false
 }
 
-func (h *taskRetryHeldRows) gate(t *testing.T, id int64) (<-chan struct{}, func()) {
+func (h *taskRetryHeldRows) gate(t *testing.T, where string, id int64) (<-chan struct{}, func()) {
 	t.Helper()
 	gate, once := taskRetryGate{reached: make(chan struct{}), release: make(chan struct{})}, &sync.Once{}
 	h.mu.Lock()
-	h.gates[id] = gate
+	h.gates[taskRetryGateKey{row: id, where: where}] = gate
 	h.mu.Unlock()
 	open := func() { once.Do(func() { close(gate.release) }) }
 	t.Cleanup(open)
 	return gate.reached, open
 }
 
-func (h *taskRetryHeldRows) passedStop(ctx context.Context, row record.OutboxRow) {
+func (h *taskRetryHeldRows) wait(ctx context.Context, where string, row record.OutboxRow) {
+	key := taskRetryGateKey{row: row.ID, where: where}
 	h.mu.Lock()
-	gate, gated := h.gates[row.ID]
-	delete(h.gates, row.ID)
+	gate, gated := h.gates[key]
+	delete(h.gates, key)
 	h.mu.Unlock()
 	if !gated {
 		return
@@ -82,6 +92,14 @@ func (h *taskRetryHeldRows) passedStop(ctx context.Context, row record.OutboxRow
 	case <-gate.release:
 	case <-ctx.Done():
 	}
+}
+
+func (h *taskRetryHeldRows) passedStop(ctx context.Context, row record.OutboxRow) {
+	h.wait(ctx, taskRetryAtStopFence, row)
+}
+
+func (h *taskRetryHeldRows) beforeRecord(ctx context.Context, row record.OutboxRow) {
+	h.wait(ctx, taskRetryAtStartRecord, row)
 }
 
 type taskRetryFront struct {
@@ -189,7 +207,7 @@ func newTaskRetryRigOf(t *testing.T, tune func(*supervise.Claim)) *taskRetryRig 
 		cfg.AdmissionCap = 8
 		cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 1200, 1
 	})
-	r := &taskRetryRig{pauseDaemonRig: p, issue: p.issue(1), rows: &taskRetryHeldRows{held: map[int64]bool{}, gates: map[int64]taskRetryGate{}}}
+	r := &taskRetryRig{pauseDaemonRig: p, issue: p.issue(1), rows: &taskRetryHeldRows{held: map[int64]bool{}, gates: map[taskRetryGateKey]taskRetryGate{}}}
 	r.token = p.token(r.issue, claim.RoleImplementer)
 	root := p.root(r.issue, phase.Implementing)
 	root.LastDispatchSeq = pauseTaskWorkRevision
@@ -200,7 +218,7 @@ func newTaskRetryRigOf(t *testing.T, tune func(*supervise.Claim)) *taskRetryRig 
 	work.give(r.issue, claim.RoleImplementer)
 	r.front = newTaskRetryFront(t, p.cfg.DispatchURL)
 	p.cfg.DispatchURL = r.front.url
-	p.o.holdOutbox, p.o.passedStartStop = r.rows.holds, r.rows.passedStop
+	p.o.holdOutbox, p.o.passedStartStop, p.o.beforeStartRecord = r.rows.holds, r.rows.passedStop, r.rows.beforeRecord
 	p.boot()
 	p.eventually("the boot to bind the implementer of "+r.issue+" to the launch of its task", func() bool {
 		c := p.claim(r.token)
@@ -731,7 +749,7 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 		r := newTaskRetryRigOf(t, func(c *supervise.Claim) { c.SessionAgent = held })
 		early := r.queueStartOf(record.SuperviseRequest{Op: "start", Tree: r.issue, Role: claim.RoleImplementer, Claim: r.token,
 			Generation: 1, Phase: phase.Implementing, Agent: other})
-		passed, open := r.rows.gate(t, early)
+		passed, open := r.rows.gate(t, taskRetryAtStopFence, early)
 		r.rows.release(early)
 		select {
 		case <-passed:
@@ -795,5 +813,56 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 		}
 		t.Logf("the phase start row %d run between the bindings of launch %d, against the %s worker, said %q",
 			between, next.Launch, successor.State, r.rowSaid(between))
+	})
+
+	t.Run("a phase start of another agent that read its stopped claim before the retry starts no session after it", func(t *testing.T) {
+		t.Parallel()
+		const held, other = "key:implementer", "key:stale"
+		r := newTaskRetryRigOf(t, func(c *supervise.Claim) { c.SessionAgent = held })
+		early := r.queueStartOf(record.SuperviseRequest{Op: "start", Tree: r.issue, Role: claim.RoleImplementer, Claim: r.token,
+			Generation: 1, Phase: phase.Implementing, Agent: other})
+		passed, openFence := r.rows.gate(t, taskRetryAtStopFence, early)
+		recording, openRecord := r.rows.gate(t, taskRetryAtStartRecord, early)
+		r.rows.release(early)
+		testwait.Receive(t, fmt.Sprintf("the phase start row %d of agent %s at its claim's stop fence before the stop", early, other), passed)
+		stopped := r.stop("the operator's stop ends its session and keeps its task")
+		openFence()
+		select {
+		case <-recording:
+		case <-time.After(taskRetryStart):
+			t.Fatalf("the premise does not stand: the phase start row %d of agent %s, let on after the stop mark %d, did not reach the record of its start in %s. %s; "+
+				"want it to read its stopped claim and go on", early, other, stopped.StoppedStartRow, taskRetryStart, r.say("after the stop"))
+		}
+		heldRead, releaseRead := r.front.hold(taskRetryWorkflowRead(r.issue))
+		r.retry("the retry")
+		testwait.Receive(t, "the read the retry queued of the workflow of "+r.issue, heldRead)
+		if waiting := r.claim(r.token); waiting.State != supervise.StateQueued || waiting.StopHolds() || waiting.LastStartRow <= early {
+			t.Fatalf("the premise does not stand: the retry did not leave the worker queued with its stop lifted past row %d. %s",
+				early, r.say("after the retry"))
+		}
+		openRecord()
+		if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return r.rowRan(early) }) {
+			t.Fatalf("the phase start row %d of agent %s did not run on once let through. %s", early, other, r.say("after its gate opened"))
+		}
+		if brought := testwait.Holds(taskRetryHold, testwait.Poll, func() bool {
+			return r.launches() != r.spawned || r.claim(r.token).Locator != nil
+		}); brought {
+			t.Fatalf("the phase start row %d of agent %s, which read its claim before the retry and recorded its start after it, started the worker "+
+				"outside its task: %d runtime launches, and the row said %q. %s; want no process until the reconcile starts launch %d",
+				early, other, r.launches()-r.spawned, r.rowSaid(early), r.say("after the row ran"), r.took.Launch+1)
+		}
+		releaseRead()
+		next, successor := r.awaitNext("the retry")
+		if successor.SessionAgent != held {
+			t.Fatalf("the next launch runs the session of agent %q. %s; want %q, which the row's agent %q is not",
+				successor.SessionAgent, r.say("after the retry"), held, other)
+		}
+		if lost := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return !r.keeps(next, successor) }); lost {
+			t.Fatalf("launch %d did not keep its %s worker after the phase start row %d ran: the runtime was asked %v against its process. %s; "+
+				"want its process, its generation %d, its delivery %s and one runtime launch", next.Launch, successor.State, early,
+				taskRetryStopsOf(r, successor.Locator.Incarnation), r.say("after the row ran"), successor.Generation, next.BindingID)
+		}
+		t.Logf("the phase start row %d that read its claim before the retry, against the stop mark %d, said %q",
+			early, stopped.StoppedStartRow, r.rowSaid(early))
 	})
 }
