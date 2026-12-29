@@ -48,6 +48,8 @@ spec:
         - name: envoy-listener
           image: __LISTENER_IMAGE__
           env:
+            - name: GOMEMLIMIT
+              value: 2560MiB
             - name: PORT
               value: "9020"
             - name: ENVOY_LISTEN_HOST
@@ -112,10 +114,10 @@ spec:
             timeoutSeconds: 3
           resources:
             requests:
-              cpu: 500m
-              memory: 512Mi
+              cpu: "1"
+              memory: 3Gi
               ephemeral-storage: 1Gi
             limits:
-              cpu: 500m
-              memory: 512Mi
+              cpu: "1"
+              memory: 3Gi
               ephemeral-storage: 1Gi
