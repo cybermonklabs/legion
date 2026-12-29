@@ -5030,13 +5030,7 @@ test("a row or a cell taller than the screen keeps the Mermaid source line in ha
     browser,
     async () => {
       await createProject({ key: "MST", name: "A tall row's source line" });
-      const paragraphs = (where: string) =>
-        Array.from({ length: 40 }, (_unused, at) => `Paragraph ${at + 1} ${where} the diagram.`);
-      const words = [
-        ...paragraphs("above"),
-        "```mermaid\ngraph TD\n  Start --> Finish\n```",
-        ...paragraphs("below"),
-      ].join("\n\n");
+      const words = tallDiagramWords();
       const issue = await createIssue({
         project: "MST",
         spec: [
@@ -5060,23 +5054,26 @@ test("a row or a cell taller than the screen keeps the Mermaid source line in ha
       return { comment: comment.id, key: issue.key };
     },
     async (page, seeded) => {
-      for (const { item, open, presses, view, what } of [
+      for (const { item, open, presses, ready, view, what } of [
         {
           item: nodeRow(page, seeded.comment).first(),
           open: () => page.keyboard.press("Enter"),
           presses: ["f"],
+          ready: () => Promise.resolve(),
           view: "conversation",
           what: "the comment's row",
         },
         {
           item: page.locator("[data-spec-cell]"),
           open: async (line: Locator) => {
-            await line.hover();
-            await page.mouse.wheel(0, 20);
-            await nextFrames(page);
             await line.evaluate((summary) => summary.parentElement?.setAttribute("open", ""));
           },
           presses: ["f", "f"],
+          ready: async (line: Locator) => {
+            await line.hover();
+            await page.mouse.wheel(0, 20);
+            await nextFrames(page);
+          },
           view: "spec",
           what: "the decision's cell",
         },
@@ -5093,6 +5090,8 @@ test("a row or a cell taller than the screen keeps the Mermaid source line in ha
           (await item.boundingBox())?.height ?? 0,
           `${what} is no taller than the window, so it proves nothing`
         ).toBeGreaterThan(DESKTOP.height);
+        await ready(line);
+        const before = (await line.boundingBox())?.y ?? Number.NaN;
         await open(line);
         await expect(item.locator("pre", { hasText: "Start --> Finish" })).toBeVisible();
         await nextFrames(page);
@@ -5100,7 +5099,70 @@ test("a row or a cell taller than the screen keeps the Mermaid source line in ha
           line,
           `opening the source scrolls ${what} away from its line`
         ).toBeInViewport();
+        const after = (await line.boundingBox())?.y ?? Number.NaN;
+        expect(
+          Math.abs(after - before),
+          `opening the source moves the line of ${what} from ${before} to ${after} px from the top of the window`
+        ).toBeLessThanOrEqual(4);
       }
+    }
+  );
+});
+
+function tallDiagramWords(): string {
+  const paragraphs = (where: string) =>
+    Array.from({ length: 40 }, (_unused, at) => `Paragraph ${at + 1} ${where} the diagram.`);
+  return [
+    ...paragraphs("above"),
+    "```mermaid\ngraph TD\n  Start --> Finish\n```",
+    ...paragraphs("below"),
+  ].join("\n\n");
+}
+
+// SLOW(>=2s): one load drawing a diagram in the middle of eighty paragraphs.
+test("a row taller than the screen whose Mermaid source line in hand the reader scrolled away from shows its top, not the line, when it changes height", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "MSA", name: "A tall row read from its top" });
+      const issue = await createIssue({
+        project: "MSA",
+        title: "A diagram in the middle of a long text",
+      });
+      const comment = await createComment(issue.key, { body: tallDiagramWords() });
+      return { comment: comment.id, key: issue.key };
+    },
+    async (page, seeded) => {
+      await gotoIssue(page, presetPath(seeded.key, "conversation"));
+      const item = nodeRow(page, seeded.comment).first();
+      const line = item.locator("summary", { hasText: "Mermaid source" });
+      await expect(line, "the comment's row draws no diagram").toBeVisible();
+      await item.focus();
+      await page.keyboard.press("f");
+      await expect(line, "f does not reach the source line").toBeFocused();
+      await page.mouse.move(DESKTOP.width / 2, DESKTOP.height / 2);
+      for (let step = 0; step < 12; step += 1) {
+        await page.mouse.wheel(0, -150);
+        await nextFrames(page);
+      }
+      await expect(line, "the wheel left the source line on screen").not.toBeInViewport();
+      await line.evaluate((summary) => summary.parentElement?.setAttribute("open", ""));
+      await expect(item.locator("pre", { hasText: "Start --> Finish" })).toBeAttached();
+      await nextFrames(page);
+      await nextFrames(page);
+      await expect(
+        line,
+        "the row's change of height took the page to the source line the reader scrolled away from"
+      ).not.toBeInViewport();
+      const top = (await item.boundingBox())?.y ?? Number.NaN;
+      expect(top, "the row's change of height left its top off the screen").toBeGreaterThanOrEqual(
+        0
+      );
+      expect(top, "the row's change of height left its top off the screen").toBeLessThan(
+        DESKTOP.height
+      );
     }
   );
 });

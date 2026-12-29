@@ -60,7 +60,7 @@ import { useDocumentStage } from "../document-stage";
 import { useSetFocusedNode } from "../focused-node";
 import { type BriefCounts, ChecksNumber, IssueThreeThings } from "../IssueThreeThings";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
-import { CLEARANCE, partToPlace } from "../identity-block";
+import { CLEARANCE, partToPlace, useHeldInRoom } from "../identity-block";
 import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
@@ -660,6 +660,7 @@ function useOnScreenUnderHeads(
   placesItself = true
 ): () => void {
   const placeByRule = useRowOnScreen(item, focused, undefined, placesItself);
+  const seen = useHeldInRoom(item, focused);
   const pressed = useRef(false);
   const placing = useRef(placesItself);
   placing.current = placesItself;
@@ -667,14 +668,14 @@ function useOnScreenUnderHeads(
     const element = item.current;
     if (!focused || element === null) return;
     const place = () => {
-      if (placing.current && !pressed.current) clearOfHeads(partToPlace(element));
+      if (placing.current && !pressed.current) clearOfHeads(partToPlace(element, seen.current));
     };
     place();
     if (typeof ResizeObserver === "undefined") return;
     const grown = new ResizeObserver(place);
     grown.observe(element);
     return () => grown.disconnect();
-  }, [focused, item]);
+  }, [focused, item, seen]);
   return () => {
     placeByRule();
     pressed.current = true;

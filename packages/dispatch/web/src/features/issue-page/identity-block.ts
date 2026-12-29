@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
@@ -32,11 +32,41 @@ function roomOnScreen(): { clear: number; floor: number } {
   };
 }
 
-export function partToPlace(item: HTMLElement): HTMLElement {
+function inRoom(element: HTMLElement): boolean {
+  const { clear, floor } = roomOnScreen();
+  const box = element.getBoundingClientRect();
+  return box.bottom > clear && box.top < floor;
+}
+
+export function useHeldInRoom(
+  item: RefObject<HTMLElement | null>,
+  focused: boolean
+): RefObject<HTMLElement | null> {
+  const seen = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const element = item.current;
+    seen.current = null;
+    if (!focused || element === null) return;
+    const read = () => {
+      const held = document.activeElement;
+      seen.current =
+        held instanceof HTMLElement && held !== element && element.contains(held) && inRoom(held)
+          ? held
+          : null;
+    };
+    read();
+    const ended = new AbortController();
+    window.addEventListener("scroll", read, { capture: true, passive: true, signal: ended.signal });
+    element.addEventListener("focusin", read, { signal: ended.signal });
+    return () => ended.abort();
+  }, [focused, item]);
+  return seen;
+}
+
+export function partToPlace(item: HTMLElement, seen: HTMLElement | null): HTMLElement {
   const { clear, floor } = roomOnScreen();
   if (item.getBoundingClientRect().height <= floor - clear) return item;
-  const held = document.activeElement;
-  return held instanceof HTMLElement && item.contains(held) ? held : item;
+  return seen !== null && seen === document.activeElement ? seen : item;
 }
 
 export function bringOnScreen(element: HTMLElement): void {
