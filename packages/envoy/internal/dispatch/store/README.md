@@ -627,11 +627,18 @@ The owner repair works in batches of one transaction each and holds the owner's 
 So a read can meet an owner whose vectors are repaired in part: a search that reads this table has to expect that.
 A repaired copy no longer differs from its source, so a later pass goes on where one stopped, and no column keeps the place.
 Do not let a batch work without the key: it could read that a source is gone, wait for a writer that restores the source with the same vector, and then delete that vector and its own queue entry.
-An owner gets one second of a pass, and more only while no other owner waits.
+An owner gets one turn of a second in a pass, and further turns only once no other owner waits or the pass has taken its limit of owners.
+Until it is repaired the pass leaves all its other entries out, because an owner with a hundred of them would keep every later owner out of each pass.
 A batch that finds a writer on the key ends the turn of an owner that this pass has not begun, and an owner that it has begun is tried again after 20 ms.
+An owner that a writer keeps out of its turn does not count towards the limit, and its entries keep their place and their times.
 An entry that is gone means that another server has finished the owner, and counts as done.
 An error of one owner does not end the pass: the pass goes on with the next owner and returns the errors at its end.
-An entry that is not finished goes to the end of the queue with a new `queued_at` too, because the warning about a stalled repair takes an old one as a sign that an open transaction holds it up.
+When the turn of an unfinished or a failed owner ends, its entry goes to the end of the queue at once, also when the pass is cancelled during that turn.
+That write waits up to a second for the entry's row, because a cancelled batch lets go of it a moment after the cancel, and `skip locked` would leave the owner first.
+It gets a new `queued_at` too, because the warning about a stalled repair takes an old one as a sign that an open transaction holds it up.
+The repair deletes only copies whose own id belongs to the owner that is queued, because `owner_id` alone does not tell: a source with a mistake in its id, such as `comment/<id>/x#1`, queues an owner that names no comment, and the part behind the slash is still the id of one.
+Every writer of `meaning_vectors` gives a copy the id of its source, so an entry still reaches all copies of its owner.
+The delete asks for `owner_id` once more, because another transaction can give a copy to another owner after the repair has chosen it.
 The function `meaning_vectors_repair_owner` stays for the servers of the previous release.
 The owner repair relies on the convention that the Dispatch login writes vectors; an operator's manual vector insert under another login is not waited for.
 
