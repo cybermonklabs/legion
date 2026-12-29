@@ -90,7 +90,7 @@ func DeclaredGraphDigestOf(authConf []byte) (string, error) {
 		}
 	}
 	delete(root, "accounts")
-	for _, key := range []string{"authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags"} {
+	for _, key := range []string{"authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata"} {
 		delete(root, key)
 	}
 	if raw, present := root["mappings"]; present {
