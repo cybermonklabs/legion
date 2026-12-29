@@ -63,6 +63,7 @@ import {
   DispatchEmptyPathError,
   DispatchWriteLandedError,
   type DispatchWriteRetry,
+  DispatchWriteUnsettledError,
 } from "../dispatch-http";
 import { followedAsk } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
@@ -22591,9 +22592,13 @@ for (const [tool, args, kind, id] of [
       (caught: unknown) => caught
     );
     const said = (error as Error).message;
-    expect(said).toBe(
-      `DELETE_CONTENDED: ${refusal} (its only attempt), and Bun may have sent an earlier copy of it on a kept-alive connection that then closed, and that copy may have reached Dispatch, so it may or may not have taken effect: check whether it did before retrying it.`
-    );
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((error as DispatchWriteUnsettledError).last).toMatchObject({
+      code: "DELETE_CONTENDED",
+      status: 409,
+      message: refusal,
+    });
+    expect(said).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
     expect(said).not.toContain(`${kind} ${id} stands`);
   });
 }

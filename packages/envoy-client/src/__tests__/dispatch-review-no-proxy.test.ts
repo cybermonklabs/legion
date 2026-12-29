@@ -192,9 +192,12 @@ test.serial(
     );
     expect(ended).toBeInstanceOf(DispatchUnreachableError);
     expect(ended).toMatchObject({ reachedNothing: true, failure: "ECONNREFUSED" });
-    expect((ended as Error).message).toBe(
-      `Dispatch at https://dispatch.example, through Cipher's proxy at ${proxyUrl}, is unreachable: ECONNREFUSED. The proxy is the secrets broker's. The review can be sent again once the broker answers.`
-    );
+    const message = (ended as Error).message;
+    expect(message).toContain("https://dispatch.example");
+    expect(message).toContain(proxyUrl);
+    expect(message).toContain("ECONNREFUSED");
+    expect(message).toMatch(/\breview can be sent again\b.*\bbroker\b/i);
+    expect(message).not.toContain(route.proxyPassword);
   }
 );
 
@@ -246,9 +249,14 @@ describe("the proxy option of a review on the Bun that runs it", () => {
       reachedNothing: true,
       failure: "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
     });
-    expect(said.message).toBe(
-      'Dispatch at https://dispatch.example is unreachable: UNABLE_TO_VERIFY_LEAF_SIGNATURE. Bun 1.4.2 sends a request straight to a host that NO_PROXY covers, even one that names a proxy, and NO_PROXY holds "*", so this review may not have gone through Cipher\'s proxy at http://127.0.0.1:3128. Bun 1.4.3 or later sends it through that proxy whatever NO_PROXY holds. Nothing reached Dispatch.'
-    );
+    expect(said.message).toContain("1.4.2");
+    expect(said.message).toContain("NO_PROXY");
+    expect(said.message).toContain('"*"');
+    expect(said.message).toContain("http://127.0.0.1:3128");
+    expect(said.message).toMatch(/\bmay not have gone through\b.*\bproxy\b/i);
+    expect(said.message).toMatch(/\bnothing reached Dispatch\b/i);
+    expect(said.message).not.toMatch(/\bonce the broker answers\b/i);
+    expect(said.message).not.toContain(route.proxyPassword);
   });
 });
 

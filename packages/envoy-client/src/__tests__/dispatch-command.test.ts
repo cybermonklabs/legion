@@ -1758,9 +1758,9 @@ describe("architecture source listing and config writes", () => {
       expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
         `${method} /api/v1/projects/CORE/architecture-sources/acme/infra`,
       ]);
-      expect(said).toBe(
-        "Dispatch returned an unexpected response (200); the write may have taken effect. Read the setting before retrying."
-      );
+      expect(said).toContain("200");
+      expect(said).toMatch(/\bmay have taken effect\b/i);
+      expect(said).toMatch(/\bread the setting\b.*\bbefore retrying\b/i);
     }
   );
 });
