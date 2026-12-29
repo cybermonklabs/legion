@@ -5,11 +5,13 @@ import { cutCommand } from "./host-records-cut-command";
 import type { PiHost } from "./host-records-pi-host";
 import { piEntries, piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
+import { returnAndBack } from "./host-records-return";
 import { type Json, Refusal, until } from "./host-records-runtime";
 
 const receiptEntry = "envoy-dispatch-command-receipt";
 const attemptEntry = "envoy-dispatch-handled-attempt";
 const deliveredEntry = "envoy-replay-delivered";
+const HIDDEN_RETRY = /before its plugin was updated/;
 const earlierEntries = [
   receiptEntry,
   attemptEntry,
@@ -56,6 +58,44 @@ export async function legacyTakeover(scenarios: PiScenarios, dir: string): Promi
   await forgedBefore(scenarios, join(dir, "forged-before"));
 }
 
+/** A session of the base release goes to the head, back to the base release and forward again, and changes its follows on the way. */
+export async function returned(scenarios: PiScenarios, dir: string): Promise<void> {
+  const { relay } = scenarios;
+  if (!scenarios.rig.basePlugin)
+    throw new Refusal(
+      "upgrade/return-and-back needs --base <40-hex commit>, whose pi-envoy host-records-pi-install.sh packs"
+    );
+  const host = scenarios.pi(dir);
+  const rows = async (words: string): Promise<number> => (await scenarios.rows(host, words)).length;
+  await host.start(false, scenarios.rig.basePlugin);
+  await returnAndBack({
+    relay,
+    dir: host.dir,
+    session: () => host.id,
+    handle: async (label, from) => {
+      const words = piTag(label);
+      return {
+        words,
+        delivery: await scenarios.take(host, words, from === "person"),
+      };
+    },
+    changeBuild: (build, between) => scenarios.changeBuild(host, build, between),
+    follow: (topic) => scenarios.follow(host, topic),
+    unfollow: async (topic) => {
+      await host.prompt(`HOST-RECORDS-UNFOLLOW:${topic}`);
+      await scenarios.awaitFollow(host.id, topic, false);
+    },
+    interests: () => scenarios.topics(host.id),
+    shown: (words, expected) => scenarios.shown(host, words, expected),
+    rows,
+    again: async ({ words, delivery }, expected) => {
+      await scenarios.again(host, delivery, words, expected);
+      await relay.done(await relay.deliverDirectly(host.id, delivery.data));
+      assert.equal(await rows(words), expected, "A copy handed to the host changed what it shows");
+    },
+  });
+  await host.capture("returned-and-back");
+}
 export async function commandCut(scenarios: PiScenarios, dir: string): Promise<void> {
   if (!scenarios.rig.basePlugin)
     throw new Refusal(
@@ -133,11 +173,21 @@ async function handledBefore(scenarios: PiScenarios, dir: string): Promise<void>
   await scenarios.shown(host, backlog);
   await scenarios.again(host, card, cardWords);
   await relay.done(await relay.deliverDirectly(host.id, person.delivery.data));
-  await relay.done(await scenarios.laterAttempt(host, person.delivery, person.id, 2));
+  const wordOf = async (id: string, attempt: number): Promise<unknown> => {
+    const { message } = await relay.messageThread(id);
+    return (message.deliveries as Json[]).find((each) => each.attempt === attempt)?.error;
+  };
+  const hidden = await relay.retryDirectly(host.id, person.id, person.delivery);
+  await relay.done(hidden.delivery);
   assert.equal(
     (await scenarios.rows(host, personWords)).length,
     1,
     "A person's message that the earlier build showed was shown again"
+  );
+  assert.match(
+    String(await wordOf(person.id, hidden.attempt)),
+    HIDDEN_RETRY,
+    "The person was not told that the Retry stays hidden"
   );
   const [late] = await scenarios.shown(host, attemptWords);
   assert.equal(late!.card, true, "A message with an attempt and no line did not come as a card");
@@ -154,6 +204,17 @@ async function handledBefore(scenarios: PiScenarios, dir: string): Promise<void>
   const count = async (): Promise<number[]> =>
     Promise.all(earlierEntries.map(async (type) => (await custom(host, type)).length));
   const before = await count();
+  const ownWords = piTag("own-person");
+  const own = await scenarios.personMail(host, ownWords);
+  await scenarios.shown(host, ownWords);
+  await relay.done(own.delivery);
+  const ownRetry = await relay.retryDirectly(host.id, own.id, own.delivery);
+  await relay.done(ownRetry.delivery);
+  assert.doesNotMatch(
+    String(await wordOf(own.id, ownRetry.attempt)),
+    HIDDEN_RETRY,
+    "The person was told of a Retry whose message this build showed"
+  );
   const fresh = piTag("after-upgrade");
   const next = await scenarios.send(host, fresh);
   await scenarios.shown(host, fresh);
@@ -211,11 +272,18 @@ async function cardAlone(scenarios: PiScenarios, dir: string): Promise<void> {
         : entry
     );
     host.appendStopped([
-      { customType: deliveredEntry, data: { event_id: id, dedupe_key: key, at: Date.now() } },
+      {
+        customType: deliveredEntry,
+        data: { event_id: id, dedupe_key: key, at: Date.now() },
+      },
     ]);
   });
   await scenarios.again(host, card, words);
-  await relay.publish(host.id, listed, { event_id: id, source_event_id: id, dedupe_key: key });
+  await relay.publish(host.id, listed, {
+    event_id: id,
+    source_event_id: id,
+    dedupe_key: key,
+  });
   await scenarios.shown(host, listed);
 }
 
@@ -294,7 +362,10 @@ export async function newOldNew(scenarios: PiScenarios, dir: string): Promise<vo
   await old.kill();
   model.release(mark);
 
-  const owed = [firstTopic, secondTopic].map((topic) => ({ topic, words: piTag("rollback-owed") }));
+  const owed = [firstTopic, secondTopic].map((topic) => ({
+    topic,
+    words: piTag("rollback-owed"),
+  }));
   for (const { topic, words } of owed) await relay.publish(host.id, words, {}, topic);
   await host.start(true);
   for (const { words } of owed) await scenarios.shown(host, words);

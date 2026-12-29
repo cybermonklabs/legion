@@ -14,6 +14,14 @@ import {
   marker,
   prepareCodex,
 } from "./host-records-codex-host";
+import {
+  codexCorrectedWords,
+  codexKilledAfterTheHook,
+  codexKilledAtTheTake,
+  codexLateWhileDispatchIsAway,
+  codexOtherModeAfterTheUpgrade,
+  codexRetryWithItsOwnKey,
+} from "./host-records-codex-later-copies";
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import { podRun } from "./host-records-codex-pod";
@@ -918,6 +926,24 @@ export class CodexScenarios {
           break;
         case "handled/codex-go-back":
           await goBack(this, dir);
+          break;
+        case "upgrade/killed-after-the-hook":
+          await codexKilledAfterTheHook(this, dir);
+          break;
+        case "upgrade/killed-at-the-take":
+          await codexKilledAtTheTake(this, dir);
+          break;
+        case "upgrade/other-mode-after-the-upgrade":
+          await codexOtherModeAfterTheUpgrade(this, dir);
+          break;
+        case "handled/retry-with-its-own-key":
+          await codexRetryWithItsOwnKey(this, dir);
+          break;
+        case "handled/corrected-words":
+          await codexCorrectedWords(this, dir);
+          break;
+        case "handled/late-while-dispatch-is-away":
+          await codexLateWhileDispatchIsAway(this, dir);
           break;
         case "upgrade/legacy-takeover":
           await legacyTakeover(this, dir);
