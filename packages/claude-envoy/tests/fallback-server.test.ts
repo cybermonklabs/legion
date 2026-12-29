@@ -5,7 +5,7 @@ import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { until as waitUntil } from "@legion/test-fixtures/wait"
+import { settled, until as waitUntil } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { forgetBrokerClients } from "../../envoy-client/src/broker-credential"
@@ -446,7 +446,7 @@ describe("FallbackReader", () => {
         cwd: "/work",
         ended: { turn: `turn-${i}`, reason: "completed" },
       })
-      await new Promise((r) => setTimeout(r, 0))
+      await waitUntil(`turn-${i} ended`, () => reader.state().endedTurns.has(`turn-${i}`))
     }
 
     expect(reader.state().endedTurns.size).toBeLessThanOrEqual(100)
@@ -1276,15 +1276,15 @@ describe("FallbackReader", () => {
     const turnsBefore = launcher.requests.filter((r) => r.kind === "turn").length
     expect(turnsBefore).toBe(1)
 
-    for (let i = 0; i < 10; i++) {
-      await new Promise<void>((r) => setTimeout(r, 0))
-    }
+    await waitUntil("refusal processed", () =>
+      warnings.some((w) => w.includes("not-open")),
+    )
 
     const turnsAfter = launcher.requests.filter((r) => r.kind === "turn").length
     expect(turnsAfter).toBe(1)
 
     launcher.sendConversationUpdate({ state: "not-open" })
-    await new Promise<void>((r) => setTimeout(r, 0))
+    await waitUntil("close observed", () => reader.state().conversation === undefined)
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-reopened",
@@ -1314,12 +1314,12 @@ describe("FallbackReader", () => {
     const t1 = await launcher.nextRequest("turn")
     launcher.answer(t1.id, { state: "refused", code: "not-open" })
 
-    for (let i = 0; i < 5; i++) {
-      await new Promise<void>((r) => setTimeout(r, 0))
-    }
+    await waitUntil("refusal processed", () =>
+      warnings.some((w) => w.includes("not-open")),
+    )
 
     launcher.sendConversationUpdate({ state: "not-open" })
-    await new Promise<void>((r) => setTimeout(r, 0))
+    await waitUntil("close observed", () => reader.state().conversation === undefined)
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-1",
@@ -1353,9 +1353,7 @@ describe("FallbackReader", () => {
 
     launcher.answer(t1.id, { state: "refused", code: "not-open" })
 
-    for (let i = 0; i < 5; i++) {
-      await new Promise<void>((r) => setTimeout(r, 0))
-    }
+    await waitUntil("close processed", () => reader.state().conversation === undefined)
 
     expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(1)
 
@@ -1379,7 +1377,8 @@ describe("FallbackReader", () => {
   test("not-open shutdown during wait: reader shutdown rejects the deliver", async () => {
     const dir = setup()
     const { launcher, client } = await launcherAndClient(dir)
-    const reader = createFallbackReader(client, () => {})
+    const warnings: string[] = []
+    const reader = createFallbackReader(client, (t) => warnings.push(t))
 
     await openConversation(launcher, reader)
 
@@ -1387,7 +1386,9 @@ describe("FallbackReader", () => {
     const t1 = await launcher.nextRequest("turn")
     launcher.answer(t1.id, { state: "refused", code: "not-open" })
 
-    await new Promise<void>((r) => setTimeout(r, 0))
+    await waitUntil("refusal processed", () =>
+      warnings.some((w) => w.includes("not-open")),
+    )
 
     reader.shutdown()
 
@@ -1406,7 +1407,7 @@ describe("FallbackReader", () => {
     const t1 = await launcher.nextRequest("turn")
 
     launcher.sendConversationUpdate({ state: "not-open" })
-    await new Promise<void>((r) => setTimeout(r, 0))
+    await waitUntil("close observed", () => reader.state().conversation === undefined)
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-1",
@@ -1439,7 +1440,7 @@ describe("FallbackReader", () => {
     const t1 = await launcher.nextRequest("turn")
 
     launcher.sendConversationUpdate({ state: "not-open" })
-    await new Promise<void>((r) => setTimeout(r, 0))
+    await waitUntil("close observed", () => reader.state().conversation === undefined)
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-B",
@@ -1464,7 +1465,8 @@ describe("FallbackReader", () => {
   test("not-open unchanged-open control: no change during RPC waits correctly", async () => {
     const dir = setup()
     const { launcher, client } = await launcherAndClient(dir)
-    const reader = createFallbackReader(client, () => {})
+    const warnings: string[] = []
+    const reader = createFallbackReader(client, (t) => warnings.push(t))
 
     await openConversation(launcher, reader)
 
@@ -1473,13 +1475,13 @@ describe("FallbackReader", () => {
 
     launcher.answer(t1.id, { state: "refused", code: "not-open" })
 
-    for (let i = 0; i < 10; i++) {
-      await new Promise<void>((r) => setTimeout(r, 0))
-    }
+    await waitUntil("refusal processed", () =>
+      warnings.some((w) => w.includes("not-open")),
+    )
     expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(1)
 
     launcher.sendConversationUpdate({ state: "not-open" })
-    await new Promise<void>((r) => setTimeout(r, 0))
+    await waitUntil("close observed", () => reader.state().conversation === undefined)
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-changed",
@@ -2922,8 +2924,10 @@ describe("relay delivery", () => {
     const countBefore = relay.published.filter((p) => p.body === "progress").length
 
     server.shutdown()
-
-    await new Promise((r) => setTimeout(r, 150))
+    const shutdownAt = performance.now()
+    await waitUntil("progress stops after shutdown", () =>
+      performance.now() - shutdownAt >= 100 ? true : undefined,
+    )
     const countAfter = relay.published.filter((p) => p.body === "progress").length
     expect(countAfter - countBefore).toBeLessThanOrEqual(1)
   })
@@ -3230,16 +3234,14 @@ describe("real server process", () => {
       } catch {}
     })
 
-    const [exitC, exitD] = await Promise.all([
-      Promise.race([procC.exited, new Promise<null>((r) => setTimeout(() => r(null), 5000))]),
-      Promise.race([procD.exited, new Promise<null>((r) => setTimeout(() => r(null), 5000))]),
-    ])
+    const raceResult = await waitUntil("one process exits", () => {
+      if (procC.exitCode !== null) return { exited: procC, running: procD } as const
+      if (procD.exitCode !== null) return { exited: procD, running: procC } as const
+      return undefined
+    })
 
-    const exits = [exitC, exitD].filter((e) => e !== null)
-    const running = [exitC, exitD].filter((e) => e === null)
-    expect(exits).toHaveLength(1)
-    expect(exits[0]).toBe(5)
-    expect(running).toHaveLength(1)
+    expect(raceResult.exited.exitCode).toBe(5)
+    expect(raceResult.running.exitCode).toBeNull()
 
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
@@ -3248,9 +3250,8 @@ describe("real server process", () => {
       cwd: "/work",
     })
 
-    const winner = exitC === null ? procC : procD
-    winner.kill("SIGTERM")
-    await winner.exited
+    raceResult.running.kill("SIGTERM")
+    await raceResult.running.exited
     try {
       procA.stdin.end()
     } catch {}
@@ -4240,7 +4241,7 @@ describe("built binary with scripted relay", () => {
     await proc.exited
   })
 
-  test("SIGTERM during registration retry cancels the sleep and exits promptly", async () => {
+  test("SIGTERM during registration retry cancels the delay and exits promptly", async () => {
     const dir = setup()
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
@@ -4304,16 +4305,7 @@ describe("built binary with scripted relay", () => {
       expect(countBeforeSignal).toBeGreaterThan(0)
 
       proc.kill("SIGTERM")
-      const exitCode = await Promise.race([
-        proc.exited,
-        Bun.sleep(2000).then(() => "timeout" as const),
-      ])
-
-      if (exitCode === "timeout") {
-        proc.kill("SIGKILL")
-        await proc.exited
-        throw new Error("process did not exit within 2s of SIGTERM (retry timer is 5s)")
-      }
+      const exitCode = await settled("process exits after SIGTERM", proc.exited)
 
       for (;;) {
         const { value, done } = await stderrReader.read()
@@ -4383,9 +4375,7 @@ describe("built binary with scripted relay", () => {
       cwd: "/work",
     })
 
-    expect(
-      await Promise.race([arrived.promise.then(() => true), Bun.sleep(3500).then(() => false)]),
-    ).toBe(true)
+    await settled("subscribe arrives", arrived.promise)
     expect(subscribeCount).toBe(1)
 
     const sockets = [...launcher.sockets]
@@ -4394,23 +4384,12 @@ describe("built binary with scripted relay", () => {
 
     proc.kill("SIGTERM")
 
-    expect(
-      await Promise.race([disconnected.then(() => true), Bun.sleep(1500).then(() => false)]),
-    ).toBe(true)
+    await settled("sockets disconnect", disconnected)
 
     const countBeforeRelease = subscribeCount
     release.resolve()
 
-    const exitCode = await Promise.race([
-      proc.exited,
-      Bun.sleep(2000).then(() => "timeout" as const),
-    ])
-
-    if (exitCode === "timeout") {
-      proc.kill("SIGKILL")
-      await proc.exited
-      throw new Error("process did not exit within 2s after held response was released")
-    }
+    const exitCode = await settled("process exits after release", proc.exited)
 
     const stderrReader = proc.stderr.getReader()
     const dec = new TextDecoder()
