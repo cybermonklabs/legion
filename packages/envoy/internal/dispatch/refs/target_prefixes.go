@@ -55,8 +55,8 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, vie
 		func() error { return itemShortIDCandidates(ctx, q, who, reads, "comment", comments, origins, found) },
 		func() error { return messageShortIDCandidates(ctx, q, who, reads, messages, origins, found) },
 		func() error { return artifactShortIDCandidates(ctx, q, who, reads, documents, origins, found) },
-		func() error { return blockShortIDCandidates(ctx, q, who, reads, latest, false, origins, found) },
-		func() error { return blockShortIDCandidates(ctx, q, who, reads, pinned, true, origins, found) },
+		func() error { return blockShortIDCandidates(ctx, q, who, reads, latest, false, found) },
+		func() error { return blockShortIDCandidates(ctx, q, who, reads, pinned, true, found) },
 	} {
 		if err := read(); err != nil {
 			return nil, nil, err
@@ -206,7 +206,7 @@ func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.
 	return rows.Err()
 }
 
-func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, pinned bool, origins text.Origins, found map[ShortID][]Candidate) error {
+func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, pinned bool, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -217,11 +217,11 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 	args := queryArgs{values: []any{documents, prefixes}}
 	var query string
 	if !pinned {
-		query = `select p.n, d.block_id, d.excerpt, ` + documentColumns("a") + `
+		query = `select p.n, d.block_id, ` + documentColumns("a") + `
 		from unnest($1::text[], $2::text[]) with ordinality as p (document, prefix, n)
 		join artifacts a on a.ref_key = p.document
 		cross join lateral (
-			select d.block_id, d.excerpt
+			select d.block_id
 			from document_blocks d
 			where d.artifact_id = a.id and starts_with(lower(d.block_id), p.prefix)` +
 			args.andVisible(who, "block", `d.node_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) }) + `
@@ -234,21 +234,11 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 			pins[index] = int64(id.Scope.Version)
 		}
 		args.values = append(args.values, pins)
-		query = `select p.n, t.block_id, t.text, ` + documentColumns("a") + `
+		visible := args.andVisible(who, "block", `a.ref_key || '#' || newest.block_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) })
+		query = `select p.n, t.block_id, ` + documentColumns("a") + `
 			from unnest($1::text[], $2::text[], $3::bigint[]) with ordinality as p (document, prefix, pin, n)
 			join artifacts a on a.ref_key = p.document
-			cross join lateral (
-				select t.block_id, t.text
-				from (
-					select distinct on (b.block_id) b.block_id, b.text
-					from document_block_texts b
-					where b.artifact_id = a.id and b.version <= p.pin and starts_with(lower(b.block_id), p.prefix)
-					order by b.block_id, b.version desc
-				) t
-				where t.text is not null` +
-			args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) }) + `
-				order by t.block_id limit ` + prefixLimit + `
-			) t
+			` + blocksAtVersionLateral("p.pin", "p.prefix", visible) + `
 			where exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = p.pin)
 			order by p.n, t.block_id`
 	}
@@ -259,13 +249,13 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 	defer rows.Close()
 	for rows.Next() {
 		var ordinal int64
-		var blockID, body string
+		var blockID string
 		var document documentParent
-		if err := rows.Scan(append([]any{&ordinal, &blockID, &body}, document.targets()...)...); err != nil {
+		if err := rows.Scan(append([]any{&ordinal, &blockID}, document.targets()...)...); err != nil {
 			return fmt.Errorf("scan the blocks that %d short ids name: %w", len(ids), err)
 		}
 		short := ids[ordinal-1]
-		found[short] = append(found[short], blockCandidate(blockID, body, document, origins))
+		found[short] = append(found[short], blockNamed(blockID, document))
 	}
 	return rows.Err()
 }
