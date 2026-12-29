@@ -186,6 +186,7 @@ func TestNativeInputsHaveDistinctIdentities(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(uuid) {
 		t.Errorf("native input UUID = %q, want a version 4 UUID", uuid)
 	}
+	identityStart(b, uuid)
 	identityEcho(b, "different-input")
 	identityPending(t, answer)
 	b.fromClaude([]byte(`{"type":"user","isReplay":true,"uuid":"` + uuid + `","message":{"content":[{"type":"text","text":"different text after hooks"}]}}`))
@@ -744,6 +745,7 @@ func lateRowsAndStopDoNotAffectNextTurn(t *testing.T, inOrder bool) {
 	b := identityBridge()
 	first, a := identitySendOn(b, "first", inOrder)
 	turn := b.turn
+	identityStart(b, first)
 	identityEcho(b, first)
 	identityAnswer(t, a, true)
 	identityOwnResult(b, first)
@@ -2696,4 +2698,93 @@ func TestNativeStableInputWithdrawnUnsentCanBeSentLater(t *testing.T) {
 	if b.native.uuid != recordedInput {
 		t.Fatal("an input Claude Code never got was held as a repeat")
 	}
+}
+
+func identityCardLeftOpen(t *testing.T, b *bridge) <-chan InboxAnswer {
+	t.Helper()
+	answer := make(chan InboxAnswer, 2)
+	b.deliver(delivery{id: "card", uuid: recordedInput, content: "a card", answer: answer, correlated: true})
+	identityRow(b, recordedInput, "queued")
+	identityStop(b)
+	identityLine(b, recordedInput, zeroTurnInterrupt)
+	identityOpen(t, b, recordedInput, answer)
+	return answer
+}
+
+func TestNativeEchoOfAnInputThatHasNotStartedConfirmsNothing(t *testing.T) {
+	t.Run("its step has ended", func(t *testing.T) {
+		b := identityBridge()
+		answer := identityCardLeftOpen(t, b)
+		identityEcho(b, recordedInput)
+		identityPending(t, answer)
+		identityRow(b, recordedInput, "cancelled")
+		identityAnswer(t, answer, false)
+		identityPending(t, identityRepeat(b, recordedInput))
+		if b.native.uuid == "" {
+			t.Fatal("no later copy of a dropped card goes to Claude Code")
+		}
+	})
+	t.Run("it names no input, and is not queued yet", func(t *testing.T) {
+		b, answer := identityBridge(), make(chan InboxAnswer, 2)
+		b.deliver(delivery{id: "notice", content: "a notice", answer: answer, correlated: true})
+		identityEcho(b, b.native.uuid)
+		identityPending(t, answer)
+		identityCancelled(b)
+		identityAnswer(t, answer, false)
+	})
+}
+
+func TestNativeEchoAfterADropLeavesTheInputDropped(t *testing.T) {
+	b := identityBridge()
+	first := identityStable(b, "person", recordedInput)
+	identityRow(b, recordedInput, "queued")
+	identityCancelled(b)
+	identityAnswer(t, first, false)
+	identityEcho(b, recordedInput)
+	identityPending(t, identityRepeat(b, recordedInput))
+	if b.native.uuid == "" {
+		t.Fatal("no later copy of a dropped message goes to Claude Code")
+	}
+}
+
+func TestNativeEchoAfterTheStepCountsOnceTheInputRan(t *testing.T) {
+	echo := func(b *bridge) { identityEcho(b, recordedInput) }
+	row := func(state string) func(*bridge) { return func(b *bridge) { identityRow(b, recordedInput, state) } }
+	for _, order := range []struct {
+		name  string
+		steps []func(b *bridge)
+	}{
+		{"started, then the echo", []func(*bridge){row("started"), echo}},
+		{"the echo, then completed", []func(*bridge){echo, row("completed")}},
+		{"completed, then the echo", []func(*bridge){row("completed"), echo}},
+		{"the echo, then its own turn", []func(*bridge){echo, func(b *bridge) { identityStart(b, recordedInput) }, func(b *bridge) { identityOwnResult(b, recordedInput) }}},
+		{"another turn took it", []func(*bridge){
+			func(b *bridge) { b.fromClaude([]byte(`{"type":"system","subtype":"init"}`)) },
+			echo,
+			func(b *bridge) {
+				b.fromClaude([]byte(`{"type":"result","subtype":"success","num_turns":2,"user_message_uuids":["another-input","` + recordedInput + `"]}`))
+			},
+		}},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			b := identityBridge()
+			answer := identityCardLeftOpen(t, b)
+			for _, step := range order.steps {
+				identityPending(t, answer)
+				step(b)
+			}
+			identityAnswer(t, answer, true)
+			identityRefused(t, identityRepeat(b, recordedInput), codeRepeatPending)
+		})
+	}
+	t.Run("completed in its step, then the echo", func(t *testing.T) {
+		b := identityBridge()
+		answer := identityStable(b, "person", recordedInput)
+		identityRow(b, recordedInput, "queued")
+		identityRow(b, recordedInput, "completed")
+		identityLine(b, recordedInput, `{"type":"result","subtype":"success","num_turns":0,"user_message_uuids":["`+recordedInput+`"]}`)
+		identityPending(t, answer)
+		identityEcho(b, recordedInput)
+		identityAnswer(t, answer, true)
+	})
 }

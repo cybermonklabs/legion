@@ -715,6 +715,7 @@ func (b *bridge) openLifecycle(input, state string) {
 		}
 		d.started = true
 	case "completed":
+		d.started = true
 		if d.echoed {
 			b.confirmOpen(i)
 		}
@@ -849,19 +850,21 @@ func (b *bridge) echoed(uuid string) {
 	}
 	named := func(d delivery) bool { return d.uuid == uuid }
 	if i := slices.IndexFunc(b.unsettled, named); i >= 0 {
-		b.confirmOpen(i)
+		b.unsettled[i].echoed = true
+		if b.unsettled[i].started {
+			b.confirmOpen(i)
+		}
 		return
 	}
 	own, taking := uuid == b.native.uuid, slices.IndexFunc(b.taking, named)
 	correlated := taking >= 0 && b.taking[taking].correlated
 	given, issued := b.issued[uuid]
-	isCopy := issued && given.first != uuid
-	if own && correlated && (b.native.acknowledged || isCopy) && !b.native.started {
+	replayOnly := own && given.first == uuid && !b.native.acknowledged && !b.native.started
+	if own && correlated && !b.native.started && !replayOnly {
 		b.native.echoed, b.taking[taking].echoed = true, true
 		return
 	}
-	replayOnly := own && given.first == uuid && !b.native.acknowledged && !b.native.started
-	if issued && !replayOnly {
+	if issued && !replayOnly && (own || given.started) {
 		given.confirmed = true
 		b.issued[uuid] = given
 	}
@@ -898,7 +901,7 @@ func answerAll(deliveries []delivery, err error) {
 	}
 }
 
-func (b *bridge) endTaking(dropped, echoed bool) {
+func (b *bridge) endTaking(dropped, completed, echoed bool) {
 	for _, d := range b.taking {
 		switch {
 		case dropped || !d.correlated:
@@ -907,6 +910,7 @@ func (b *bridge) endTaking(dropped, echoed bool) {
 			d.respond(nil)
 		default:
 			b.log.Printf("Envoy delivery %s stays open: Claude Code ended its step without saying whether it took it", d.id)
+			d.started = d.started || completed
 			d.giveBackPlace()
 			b.unsettled = append(b.unsettled, d)
 		}
@@ -989,7 +993,8 @@ func (b *bridge) showFailure(res resultLine) (failure, refusal string) {
 func (b *bridge) finishStep(res resultLine, reported bool) {
 	stepped := b.stepping()
 	dropped := b.native.dropped && !b.native.started
-	echoed := b.native.echoed && b.native.ended && !b.native.dropped
+	completed := b.native.ended && !b.native.dropped
+	echoed := b.native.echoed && completed
 	if given, issued := b.issued[b.native.uuid]; issued {
 		given.confirmed, given.dropped = given.confirmed || echoed, dropped
 		b.issued[b.native.uuid] = given
@@ -999,7 +1004,7 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	pending := b.pendingStop != nil
 	aborted := pending && res.interrupted()
 	stopOutcome, withdrawn := b.settleStop(dropped, aborted, stepped)
-	b.endTaking(dropped, echoed)
+	b.endTaking(dropped, completed, echoed)
 	if !reported {
 		own := ownResult{res: res}
 		if aborted {

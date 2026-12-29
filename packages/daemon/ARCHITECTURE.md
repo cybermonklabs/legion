@@ -319,14 +319,15 @@ A fact passes through one pipeline:
   Two connections are read in no fixed order, so a message's first line can also come after its later copy.
   The later copy then keeps its place, and the first line ends as `repeat_pending`, or with the answer that a Stop already gave.
   A later copy of a message that Claude Code confirmed is refused as `repeat_pending` and never queued, so the plugin gives it back and finds the message's line in the transcript when it comes again.
-  Claude Code can echo an input and then drop it, so an echo before the input started confirms nothing by itself, also where it comes before Claude Code says that it queued the input: it counts once the input's own result ran a turn, or once Claude Code says that the input completed, also after its step.
+  Claude Code can echo an input and then drop it, so an echo confirms nothing by itself, whenever it comes: it is only noted, and it counts once Claude Code has started the input, has said that the input completed, or has named it in a result that ran a turn, also after its step.
+  An input that Claude Code dropped stays dropped, also when an echo of it comes after that, so a later copy goes to Claude Code.
   An echo of a message's first line with no other word can also mean that Claude Code had the input before, so the bridge refuses that line as `repeat_pending` and ends its step.
   It still counts the message as with Claude Code: a later copy waits for what Claude Code says of it, and a Stop that caught the line says that the outcome is not known.
   An input whose step ended without either stays open.
   Its answer can come at any later time or never, so it gives its place at its connection back; a connection has 64 places, and reads no further line while messages that wait hold all of them.
   Claude Code's later word that it dropped such an input makes the message not taken, and a Stop answers outcome-not-known.
   A Stop withdraws a message only where Claude Code never got a copy of it or confirmed that it dropped each one, and its answer names the first input of each withdrawn message (`withdrawnInputs`).
-  A later copy of a message that a Stop answered gets the same answer, `withdrawn` or `not_known`, and does not run.
+  A later copy of a message that a Stop answered gets the Stop's answer, `withdrawn` or `not_known`, and does not run; once Claude Code says that it dropped each input of the message, `not_known` becomes `withdrawn`.
   Where a copy names an input that this bridge never had, as after a move to a new pod, a Stop answers outcome-not-known, since the first copy may have run at the earlier bridge.
   A connection that asked for no capabilities gets `withdrawn` for each person's message that a Stop found with Claude Code, and never `not_known`: a plugin that does not ask takes that for a failed delivery, and the message would come again after the Stop.
   It gets `repeat_pending` only for a line that names an input (`inputUuid` or `repeats`), and such a plugin names none.
