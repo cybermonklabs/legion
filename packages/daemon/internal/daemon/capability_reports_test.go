@@ -379,7 +379,7 @@ func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
 	rebindHeldPorts(t, &cfg)
 
 	raw := capabilities.Report{
-		Claim: token, Generation: ready.Generation, Locator: *ready.Locator,
+		Claim: token, Generation: ready.Generation, Locator: *locatorFromView(ready.Locator),
 		MeasuredAt: time.Date(2026, 10, 11, 9, 0, 0, 0, time.UTC), ReportedAt: time.Date(2026, 10, 11, 9, 0, 1, 0, time.UTC),
 		ElapsedMs: 900,
 	}

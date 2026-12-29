@@ -89,8 +89,8 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 	exclusive := treelock.Exclusive()
 	const outsideGrant = `insert into task_outside_grants (team_run, issue, task_key, attempt)
 		select team_run, 'REMOTE-1', 'work', gen_random_uuid() from task_issue_custody where issue = 'B-1'`
-	const queueRoleEnd = `insert into github_role_ends (project, enrollment, step)
-		values ('test', '11111111-1111-4111-8111-111111111111', 'old-step')`
+	const queueRoleEnd = `insert into github_role_ends (project, tree, enrollment, step)
+		values ('test', 'B', '11111111-1111-4111-8111-111111111111', 'old-step')`
 	for _, write := range []fenceWrite{
 		{"tree: a row of A", &trees, []string{`update issues set title = 'a.' where key = 'A-1'`}, true},
 		{"tree: a row of B", &trees, []string{`update issues set title = 'b.' where key = 'B-1'`}, false},

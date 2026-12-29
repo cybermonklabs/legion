@@ -406,7 +406,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 		return c.Pending != nil && c.Pending.ID == acknowledged && c.Pending.DeliveredAt == nil && c.Budgets.PromptFailures == 0
 	})
 
-	loc := d.claim(token).Locator
+	loc := locatorFromView(d.claim(token).Locator)
 	rt.Emit(runtime.Observation{Locator: *loc, Kind: runtime.Gone, Detail: "pane gone"})
 	testwait.Eventually(t, "the relaunch", func() bool {
 		c := d.claim(token)
@@ -652,7 +652,7 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 
 	reconciled := second.CallsOf("ReconcileOrphans")
 	if len(reconciled) == 0 || reconciled[0].Grace != 0 ||
-		!reflect.DeepEqual(reconciled[0].Known, []runtime.Known{{Claim: token, Locator: before.Locator}}) {
+		!reflect.DeepEqual(reconciled[0].Known, []runtime.Known{{Claim: token, Locator: locatorFromView(before.Locator)}}) {
 		t.Fatalf("the restart reconciled %+v, want the live claim known with its locator, at grace 0", reconciled)
 	}
 	for _, method := range []string{"Spawn", "Resume", "Release", "Stop"} {
@@ -669,7 +669,7 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	}
 
 	dialShim(t, again.address, launch.BootToken)
-	alive := runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive}
+	alive := runtime.Observation{Locator: *locatorFromView(before.Locator), Kind: runtime.Alive}
 	second.Emit(alive, alive)
 	testwait.Eventually(t, "the restarted daemon to take both live observations", func() bool { return second.taken.Load() == 2 })
 	testwait.Receive(t, "the claim's machine to handle the reconnect and the first live observation", again.conns.(*stream.Listener).Drain(token))
@@ -1382,7 +1382,7 @@ func TestRunRelaunchesAStaleAddressChargingNothing(t *testing.T) {
 	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
 	token := d.spawn(architect())
 	readyClaim(t, d, rt, token)
-	loc := d.claim(token).Locator
+	loc := locatorFromView(d.claim(token).Locator)
 
 	rt.Emit(runtime.Observation{Locator: *loc, Kind: runtime.StaleAddress, Detail: "pod dials a stale address"})
 

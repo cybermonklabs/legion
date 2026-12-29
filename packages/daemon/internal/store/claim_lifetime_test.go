@@ -95,9 +95,7 @@ func TestTheClaimsProcessLifetimeUpgradeAndWayBackInventNoHistoricTimes(t *testi
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, death_charged, last_turn_start, last_turn_end)
 		values ('legion-legion-legion-208-architect', 'legion', 'LEGION-208', 'LEGION-208', 'architect', 1, '', '', 'working',
 		0, 0, 0, 0, true, '2026-12-01T10:00:00Z', '2026-12-01T11:00:00Z')`)
-	if _, err := st.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, st, claimProcessLifetimeVersion)
 	const columns = `select count(*)::text from information_schema.columns where table_schema = current_schema()
 		and table_name = 'claims' and column_name in ('process_ended_at', 'process_ended_generation', 'process_ended_incarnation',
 		'process_turn_start', 'process_turn_closed_at', 'process_turn_end_before', 'start_owed_since', 'start_owed_generation')`
@@ -117,8 +115,8 @@ func TestTheClaimsProcessLifetimeUpgradeAndWayBackInventNoHistoricTimes(t *testi
 		}
 	}
 	execAll(t, st, `update claims set generation = 2, state = 'launching'`)
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-		t.Fatalf("roll forward applied %d migrations, %v, want this one alone", applied, err)
+	if applied := migrateThrough(t, st, claimProcessLifetimeVersion); applied != 1 {
+		t.Fatalf("roll forward applied %d migrations, want this one alone", applied)
 	}
 	if got := rowsAsText(t, st, empty); !reflect.DeepEqual(got, []string{"true"}) {
 		t.Fatalf("the roll forward reused historic facts: %v", got)

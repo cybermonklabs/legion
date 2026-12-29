@@ -8,6 +8,12 @@ const RequestWriteMargin = 15 * time.Second
 
 const HeaderApproverBrowser = "Dispatch-Approver-Browser"
 
+// HeaderGitHubCipherUnreachable marks a relay dial failure before a GitHub request was sent.
+const HeaderGitHubCipherUnreachable = "X-Legion-Cipher-Unreachable"
+
+// GitHubSessionCapability selects the profile of the current daemon-assigned role.
+const GitHubSessionCapability = "GITHUB_SESSION"
+
 const ReleaseDeadline = 25 * time.Second
 
 const RelayedDeadline = 4 * time.Second

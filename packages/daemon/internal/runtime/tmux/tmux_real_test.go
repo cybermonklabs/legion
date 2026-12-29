@@ -464,6 +464,12 @@ func (c *stubConn) AgentSecretsToken(context.Context) (string, error) {
 	return "", errors.New("the stream stub reads no projected token")
 }
 
+func (*stubConn) SupportsGitHubRoleStep() bool { return false }
+
+func (*stubConn) GitHubSessionStep(context.Context, string, string, string, bool) error {
+	return errors.New("the stream stub does not support GitHub role steps")
+}
+
 func (c *stubConn) ModelTotals(context.Context) (runtime.LaunchTotals, error) {
 	return runtime.LaunchTotals{}, errors.New("the stream stub reads no model totals")
 }

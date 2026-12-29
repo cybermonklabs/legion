@@ -22,6 +22,7 @@ import (
 	"golang.org/x/net/http/httpproxy"
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -31,7 +32,7 @@ import (
 
 const ghRoutedDirVar = "LEGION_GH_ROUTED_DIR"
 
-const ghCipherUnavailableHeader = "X-Legion-Cipher-Unreachable"
+const ghCipherUnavailableHeader = cipherwire.HeaderGitHubCipherUnreachable
 
 var ghRelayRoots = sync.OnceValue(ghRelaySystemRoots)
 

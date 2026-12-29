@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/rulehost"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -126,7 +127,7 @@ type Profile struct {
 }
 
 // GitHubSessionCapability is resolved by Cipher from the enrolled role.
-const GitHubSessionCapability = "GITHUB_SESSION"
+const GitHubSessionCapability = wire.GitHubSessionCapability
 
 // SessionPrincipal binds a profile to a role assigned by the session's launcher.
 type SessionPrincipal struct {

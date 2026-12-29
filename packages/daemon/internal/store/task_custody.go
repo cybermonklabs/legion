@@ -406,13 +406,11 @@ const taskLaunchRows = `select ` + taskLaunchColumns + ` from task_agent_launche
 
 func readTaskLaunch(row pgx.Row) (SavedTaskLaunch, error) {
 	var l SavedTaskLaunch
-	var loc *storedLocator
 	err := row.Scan(&l.Issue, &l.Task, &l.Attempt, &l.Launch, &l.TeamRun, &l.BindingID, &l.Claim,
-		&l.Session, &l.ProcessGeneration, &loc, &l.EndedAt, &l.ExecutionEndedAt, &l.ScopeEnd, &l.RecoveryNotice)
+		&l.Session, &l.ProcessGeneration, &l.ProcessLocator, &l.EndedAt, &l.ExecutionEndedAt, &l.ScopeEnd, &l.RecoveryNotice)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SavedTaskLaunch{}, nil
 	}
-	l.ProcessLocator = loc.runtimeLocator()
 	return l, err
 }
 
@@ -474,7 +472,7 @@ func (s *Store) TaskProcessHeld(ctx context.Context, c supervise.Claim) (bool, e
 			select 1 from task_agent_launches l
 			where l.claim_token = $1 and l.process_generation = $2
 			  and l.process_locator = $3::jsonb and (l.ended_at is null or (`+unprovedOutsideScope+`))
-		)`, c.Token, c.Generation, storedLocatorOf(c.Locator)).Scan(&held)
+		)`, c.Token, c.Generation, c.Locator).Scan(&held)
 		return held, err
 	})
 }
@@ -652,15 +650,13 @@ func (s *Store) ReadTaskLaunch(ctx context.Context, launch claim.TaskLaunch, tea
 
 func readSavedTaskLaunch(ctx context.Context, tx pgx.Tx, launch claim.TaskLaunch, team string) (SavedTaskLaunch, error) {
 	saved := SavedTaskLaunch{TaskLaunch: launch, TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team}}
-	var loc *storedLocator
 	err := tx.QueryRow(ctx, `select binding_id::text, claim_token, session, process_generation, process_locator, ended_at, execution_ended_at, scope_end, recovery_notice
 		from task_agent_launches where issue = $1 and attempt = $2::uuid and launch = $3 and team_run = $4::uuid and task_key = $5`,
 		launch.Issue, launch.Attempt, launch.Launch, team, launch.Task).
-		Scan(&saved.BindingID, &saved.Claim, &saved.Session, &saved.ProcessGeneration, &loc, &saved.EndedAt, &saved.ExecutionEndedAt, &saved.ScopeEnd, &saved.RecoveryNotice)
+		Scan(&saved.BindingID, &saved.Claim, &saved.Session, &saved.ProcessGeneration, &saved.ProcessLocator, &saved.EndedAt, &saved.ExecutionEndedAt, &saved.ScopeEnd, &saved.RecoveryNotice)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SavedTaskLaunch{}, ErrTaskCustodyChanged
 	}
-	saved.ProcessLocator = loc.runtimeLocator()
 	return saved, err
 }
 
@@ -711,7 +707,7 @@ func (s *Store) bindTaskProcess(ctx context.Context, saved SavedTaskLaunch, gene
 			  and not exists (select 1 from task_agent_launches held where held.claim_token = l.claim_token
 			    and held.binding_id <> l.binding_id and held.ended_at is null and held.process_generation > 0
 			    and (held.issue <> c.issue or l.issue <> c.issue))`,
-			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.Task, saved.TeamRun, saved.Claim, storedLocatorOf(loc))
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.Task, saved.TeamRun, saved.Claim, loc)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -782,7 +778,7 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 	}
 	if _, err := tx.Exec(ctx, `update task_agent_launches set process_locator = $3::jsonb
 		where claim_token = $1 and process_generation = $2 and process_locator is null and ended_at is null`,
-		c.Token, c.Generation, storedLocatorOf(c.Locator)); err != nil {
+		c.Token, c.Generation, c.Locator); err != nil {
 		return false, err
 	}
 	if ended := c.ProcessEnded.ObservedAt; !ended.IsZero() && !c.ProcessEndedAt().IsZero() {
@@ -915,7 +911,7 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid
 			  and process_generation = $5 and process_locator = $6::jsonb and task_key = $8 and team_run = $10::uuid
 			  and claim_token = $11 returning session`,
-			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.ProcessGeneration, storedLocatorOf(saved.ProcessLocator), observed.At, saved.Task,
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.ProcessGeneration, saved.ProcessLocator, observed.At, saved.Task,
 			observed.Cause.Kind == runtime.DeathMissingCheckout, saved.TeamRun, saved.Claim).Scan(&session)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskCustodyChanged

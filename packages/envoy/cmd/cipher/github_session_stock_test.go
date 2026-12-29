@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -26,8 +27,10 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -297,6 +300,10 @@ func pilotFixtureTransport(t *testing.T, grant githubSessionGrant) *http.Transpo
 }
 
 func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest.Rig, *proxyrulestest.Service, string) {
+	return githubSessionBrokerWithRole(t, observe, "", nil)
+}
+
+func githubSessionBrokerWithRole(t *testing.T, observe func(*http.Request), role string, grantSource func(*requests.Machine) proxy.GrantSource) (*ciphertest.Rig, *proxyrulestest.Service, string) {
 	t.Helper()
 	standOptions := proxyrulestest.GitHubOptions{
 		Installations:  map[string]int64{"example-org": 7},
@@ -354,14 +361,23 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 	profiles := policytest.KindsFileOf(`[{"name":"github","hosts":["api.github.com"],"ways":["mint"]}]`,
 		`{"name":"PILOT_READ","source":"`+source+`","github":{"value":"token","accounts":["example-org"],"repositories":["`+pilotRepo+`"],"permissions":{"actions":"read","metadata":"read"}},"allow":[{"method":"GET","pathPrefix":"`+pilotPath+`"},{"method":"HEAD","pathPrefix":"`+pilotPath+`"}]}`,
 		`{"name":"PILOT_WRITE_CONTROL","source":"`+controlSource+`","github":{"value":"token","accounts":["example-org"],"repositories":["`+pilotRepo+`"],"permissions":{"statuses":"write","metadata":"read"}},"allow":[{"method":"POST","pathPrefix":"`+pilotWritePath+`"}]}`)
+	if role != "" {
+		profiles = role
+	}
 	var observers []ciphertest.Option
 	if observe != nil {
 		observers = append(observers, ciphertest.WithObserver(observe))
+	}
+	if role != "" {
+		observers = append(observers, ciphertest.WithPolicyServices("legion-daemon"))
 	}
 	app := secrets.GitHubApp{Base: mint.URL()}
 	rig := ciphertest.NewRig(t, append(observers, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.TypeMinter{
 		policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata},
 	}), ciphertest.WithAirlock(func(machine *requests.Machine) {
+		if role != "" {
+			machine.ServicesByAccount = map[string]string{ciphertest.WorkerAccount: "legion-daemon"}
+		}
 		authority, err := proxyrulestest.NewAuthority("test broker CA")
 		if err != nil {
 			t.Fatal(err)
@@ -379,7 +395,11 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 			t.Fatal(err)
 		}
 		machine.AirlockProxyURL, machine.ProxyRoots = "http://"+listener.Addr().String(), ca.ReleaseRoots
-		server := proxy.New(proxy.Options{Grants: machine, CA: ca, UpstreamRoots: upstream.Authority().Pool(),
+		var source proxy.GrantSource = machine
+		if grantSource != nil {
+			source = grantSource(machine)
+		}
+		server := proxy.New(proxy.Options{Grants: source, CA: ca, UpstreamRoots: upstream.Authority().Pool(),
 			Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
 				if host != "api.github.com" && host != pilotSignedHost {
 					return nil, &net.DNSError{Err: "not in the test stand", Name: host}
@@ -397,8 +417,12 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 			_ = server.Shutdown(ctx)
 		})
 	}))...)
+	owner := rig.Operator
+	if role != "" {
+		owner = policy.OwnerShared
+	}
 	for _, name := range []string{source, controlSource} {
-		app := policytest.Narrowed(policytest.Proxied(policytest.TypeSecret(name, rig.Operator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github"))
+		app := policytest.Narrowed(policytest.Proxied(policytest.TypeSecret(name, owner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github"))
 		app.Tags[policy.TagGitHubOwners] = "example-org"
 		rig.Secrets.Put(app)
 		if status, body := rig.Reread(t, name); status != http.StatusOK {
@@ -406,6 +430,139 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 		}
 	}
 	return rig, upstream, caFile
+}
+
+type githubSessionRollingGrantSource struct {
+	proxy.GrantSource
+	rolled  atomic.Pointer[requests.Machine]
+	refused chan<- error
+}
+
+func (s *githubSessionRollingGrantSource) AirlockConnection(ctx context.Context, password string) (requests.AirlockConnection, error) {
+	if machine := s.rolled.Load(); machine != nil {
+		conn, err := machine.AirlockConnection(ctx, password)
+		s.refused <- err
+		return conn, err
+	}
+	return s.GrantSource.AirlockConnection(ctx, password)
+}
+
+func TestGitHubSessionExitsOnTheFirstRefusalAfterARoleProfileEdit(t *testing.T) {
+	const profileName = "TESTER_GITHUB"
+	profiles := func(permissions string) string {
+		return policytest.KindsFileOf(`[{"name":"github","hosts":["api.github.com"],"ways":["mint"]}]`,
+			`{"name":"`+profileName+`","source":"PILOT_APP","tier":"agent","requesters":["legion-daemon"],"sessionPrincipal":{"role":"tester"},"github":{"value":"installations","accounts":["example-org"],"permissions":`+permissions+`},"allow":[{"method":"GET","pathPrefix":"`+pilotPath+`"}]}`)
+	}
+	refused := make(chan error, 8)
+	source := &githubSessionRollingGrantSource{refused: refused}
+	rig, upstream, ca := githubSessionBrokerWithRole(t, nil, profiles(`{"metadata":"read","actions":"read"}`),
+		func(machine *requests.Machine) proxy.GrantSource {
+			source.GrantSource = machine
+			return source
+		})
+	pods := podclient.Pods{T: t, Base: rig.URL, Context: t.Context(), HTTP: http.DefaultClient,
+		Token: func(account, podUID string) string {
+			if podUID == "" {
+				return rig.MintAccountToken(t, account, time.Hour)
+			}
+			return rig.MintAccountPodToken(t, account, podUID, time.Hour)
+		}}
+	daemon := pods.LogIn("legion-daemon", ciphertest.DaemonAccount)
+	worker := ciphertest.NewSigningKey(t)
+	thumbprint, err := proof.Thumbprint(&worker.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcherCall := func(method, path string, body any) (int, []byte) {
+		t.Helper()
+		signed, err := proof.SignLauncher(daemon.Key, daemon.CredentialID, method, rig.URL+path, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rig.Req(t, method, path, map[string]string{"Proof": signed}, body)
+	}
+	podUID := "worker-pod"
+	status, body := launcherCall(http.MethodPost, "/v1/enrollments", map[string]any{
+		"kind": "pod", "runtime_id": podUID, "slot": "tester-g1", "thumbprint": thumbprint,
+		"pod_token": rig.MintPodToken(t, podUID), "claim": "legion-example-example-1-tester",
+	})
+	var enrollment struct {
+		ID string `json:"enrollment_id"`
+	}
+	if status != http.StatusCreated || json.Unmarshal(body, &enrollment) != nil || enrollment.ID == "" {
+		t.Fatalf("enroll role worker = %d %s", status, body)
+	}
+	if status, body := launcherCall(http.MethodPut, "/v1/enrollments/"+enrollment.ID+"/github-role-step",
+		map[string]any{"step": "test-change", "role": "tester", "active": true}); status != http.StatusNoContent {
+		t.Fatalf("set worker role = %d %s", status, body)
+	}
+
+	dir := githubSessionTestDir(t)
+	cmd, ready, _, diagnostics := startGitHubSession(t, rig.URL, writeKeyDir(t, worker, enrollment.ID), dir, githubSessionAlias, "SSL_CERT_FILE="+ca)
+	if line, err := io.ReadAll(ready); err != nil || string(line) != "ready\n" {
+		_ = cmd.Wait()
+		t.Fatalf("role helper was not ready: %q, %v: %s", line, err, diagnostics)
+	}
+	hosts, err := os.ReadFile(filepath.Join(dir, "hosts.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sentinel, ok := strings.Cut(string(hosts), "oauth_token: ")
+	if !ok {
+		t.Fatal("the helper wrote no socket credential")
+	}
+	client := socketGitHubSessionClient(dir)
+	read := func() (int, error) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://api.github.com"+pilotPath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "token "+strings.TrimSpace(sentinel))
+		res, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer res.Body.Close()
+		_, err = io.Copy(io.Discard, res.Body)
+		return res.StatusCode, err
+	}
+	if status, err := read(); status != http.StatusOK || err != nil || len(upstream.Requests()) != 1 {
+		t.Fatalf("the original profile did not authorize the helper's read: %d, %v", status, err)
+	}
+	before := rig.Policy.Get().Secrets[profileName].ProfileDigest
+	next := policytest.Roll(t, rig.Policy, rig.Secrets, rig.Store, profiles(`{"metadata":"read"}`), "legion-daemon")
+	if after := next.Get().Secrets[profileName].ProfileDigest; before == "" || after == "" || before == after {
+		t.Fatal("the edited profile did not change the active policy's profile digest")
+	}
+	source.rolled.Store(&requests.Machine{Store: rig.Store, Policy: next, Secrets: rig.Secrets})
+	if status, err := read(); status != http.StatusBadGateway || err != nil || len(upstream.Requests()) != 1 {
+		t.Fatalf("the original helper read after the edit = %d, %v, upstream reads=%d", status, err, len(upstream.Requests()))
+	}
+	select {
+	case err := <-refused:
+		if !errors.Is(err, requests.ErrGrantNotLive) {
+			t.Fatalf("the edited policy answered %v, want a grant refusal", err)
+		}
+	default:
+		t.Fatal("the helper did not reach the proxy's rolled policy")
+	}
+
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		if cmd.ProcessState.ExitCode() != 1 {
+			t.Fatalf("the helper exited %d after the broker refusal: %v, %s", cmd.ProcessState.ExitCode(), err, diagnostics)
+		}
+	case <-time.After(4 * time.Second):
+		status, err := read()
+		_ = cmd.Process.Kill()
+		<-exited
+		t.Fatalf("the helper stayed alive after the first grant refusal and answered the next read with %d (%v)", status, err)
+	}
+	if status, err := read(); status != 0 || err == nil {
+		t.Fatalf("after the helper exited, its socket answered %d, %v", status, err)
+	}
 }
 
 func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
@@ -520,6 +677,13 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				if status, err := read(t.Context()); status != http.StatusBadGateway || err != nil || len(upstream.Requests()) != 1 {
 					t.Fatalf("revoked read: status=%d, error=%v, stand requests=%d; want 502 and no added stand request", status, err, len(upstream.Requests()))
 				}
+				if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 1 {
+					t.Fatalf("revoked session exit=%d, want 1: %v", cmd.ProcessState.ExitCode(), err)
+				}
+				if !time.Now().Before(expires) || len(replaced) != 0 {
+					t.Fatal("the helper tried to renew the revoked grant before exiting")
+				}
+				return
 			}
 			type exitObservation struct {
 				at   time.Time
@@ -549,15 +713,6 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				t.Fatalf("unrenewable session exited before its successor request: exit=%d", outcome.code)
 			case <-time.After(time.Until(expires) + time.Second):
 				t.Fatal("the relay did not request a successor before expiration")
-			}
-			if mode == "revoke" {
-				if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 1 {
-					t.Fatalf("revoked session exit=%d, want 1: %v", cmd.ProcessState.ExitCode(), err)
-				}
-				if !time.Now().Before(expires) {
-					t.Fatal("revoked session remained open until its deadline instead of stopping on the refusal")
-				}
-				return
 			}
 			if mode == "deadline" {
 				live, cancel := context.WithDeadline(t.Context(), expires)

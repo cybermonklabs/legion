@@ -137,6 +137,7 @@ type rigConfig struct {
 
 	holdRequiresDeadline bool
 	profiles             string
+	policyServices       []string
 	startAirlock         func(*requests.Machine)
 	edge                 bool
 	secondPodIssuer      bool
@@ -275,6 +276,10 @@ func WithProfiles(file string) Option {
 	return func(c *rigConfig) { c.profiles = file }
 }
 
+func WithPolicyServices(services ...string) Option {
+	return func(c *rigConfig) { c.policyServices = services }
+}
+
 func WithAirlock(start func(*requests.Machine)) Option {
 	return func(c *rigConfig) { c.startAirlock = start }
 }
@@ -355,11 +360,11 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if config.projectAccess != nil {
 		config.projectAccess.Keep(st, slog.Default(), registry)
 	}
-	loader := policytest.Loader(secretStore)
+	loader := policytest.Loader(secretStore, config.policyServices...)
 	loader.Configuration.Prefix = prefix
 	loader.Configuration.ProjectChecks = config.projectAccess != nil
 	if config.profiles != "" {
-		loader.Profiles = policytest.Profiles(t, config.profiles)
+		loader.Profiles = policytest.Profiles(t, config.profiles, config.policyServices...)
 	}
 	cur := policytest.BoundMetered(t, loader, st, registry, nil)
 

@@ -25,6 +25,11 @@ The three share one module, which pins their dependency versions, and one image;
   The measurement's query files, which read those lines, are in `docs/queries/`.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
+  A worker in a terminal multiplexer enrolls its launch key through the daemon's launcher credential.
+  Only the enrolling daemon can read or change the GitHub role step of an enrolled pod or pane.
+  Cipher binds each GitHub session grant to its enrollment, role step and profile digest.
+  An ended enrollment and a refused launcher have distinct responses.
+  The GitHub helper exits when the proxy refuses its current grant.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
 

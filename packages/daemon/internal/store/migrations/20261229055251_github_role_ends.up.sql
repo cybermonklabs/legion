@@ -1,7 +1,19 @@
 -- This table holds GitHub role steps that the daemon must retire in Cipher.
 --
--- It carries no way back. Earlier daemons do not read or write this table.
--- Pending retirements stay available to a daemon that can send them.
+-- Run the way back with every daemon sharing this database stopped, in reverse recorded
+-- application order (docs/kubernetes/the-ways-back-a-rollback-runs.md). It removes the stored
+-- role steps and pending retirements. Retire outstanding steps in Cipher before going back.
+--
+-- begin;
+-- drop trigger if exists claims_github_role_changed on claims;
+-- drop trigger if exists claims_github_role_deleted on claims;
+-- drop trigger if exists github_role_ends_tree_fence on github_role_ends;
+-- drop trigger if exists github_role_ends_truncate_fence on github_role_ends;
+-- drop function if exists legion_follow_github_role();
+-- alter table claims drop column if exists github_role;
+-- drop table if exists github_role_ends;
+-- delete from schema_version where version = 20261229055251;
+-- commit;
 create table github_role_ends (
     project text not null,
     tree text not null,

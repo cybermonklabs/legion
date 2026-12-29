@@ -441,7 +441,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Each managed `gh` request uses the worker's signed Cipher GitHub session when that launch enables the route.
   The daemon keeps the signed step for the role's lifetime across turns.
   A change or end of the role records the exact step that Cipher must retire.
-  An unreachable Cipher session stops managed `gh` calls while the daemon retries session startup.
+  Each task assignment records its resolved GitHub role before delivery.
+  When Cipher is unreachable, an assignment that changes a possibly active role waits for Cipher to authorize the new role.
+  An outage on the first assignment or a confirmed enrollment end leaves the worker able to receive its task without GitHub access.
   The existing caller credentials and Airlock grants keep their own routes.
   The jj overlay and `legion git` write commit attribution.
 

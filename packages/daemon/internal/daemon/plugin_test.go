@@ -658,7 +658,7 @@ func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 	launch := lastLaunch(t, rt, token)
 	var registered runtime.Locator
 	testwait.Eventually(t, "the spawned process", func() bool {
-		loc := d.claim(token).Locator
+		loc := locatorFromView(d.claim(token).Locator)
 		if loc != nil {
 			registered = *loc
 		}

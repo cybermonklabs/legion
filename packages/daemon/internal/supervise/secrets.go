@@ -33,6 +33,9 @@ type AgentSecretsIdentity struct {
 
 type Enroller interface {
 	Enroll(ctx context.Context, e PodEnrollment) (string, error)
+	EnrollTmux(ctx context.Context, claim string, generation int64, thumbprint string) (string, error)
+	GitHubRoleStep(ctx context.Context, enrollment string) (step string, active bool, err error)
+	SetGitHubRoleStep(ctx context.Context, enrollment, step, previous, role string, active bool) error
 	Revoke(ctx context.Context, id string) error
 	Carried(ctx context.Context, sessionIDs []string) ([]CarriedEnrollment, error)
 }
@@ -146,14 +149,7 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 		var id string
 		var err error
 		if tmuxKey != "" {
-			broker, ok := m.deps.Secrets.(interface {
-				EnrollTmux(context.Context, string, int64, string) (string, error)
-			})
-			if !ok {
-				cancel()
-				return errors.New("the daemon has no authority to enroll this tmux launch in Cipher")
-			}
-			id, err = broker.EnrollTmux(enrolling, string(m.claim.Token), int64(m.claim.Generation), tmuxKey)
+			id, err = m.deps.Secrets.EnrollTmux(enrolling, string(m.claim.Token), int64(m.claim.Generation), tmuxKey)
 		} else {
 			id, err = m.deps.Secrets.Enroll(enrolling, PodEnrollment{
 				PodUID: podUID, Slot: slot, Thumbprint: m.identity.Thumbprint, PodToken: m.identity.PodToken, Session: m.claim.Session,
@@ -214,16 +210,6 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 	return nil
 }
 
-type githubRoleEnroller interface {
-	GitHubRoleStep(context.Context, string) (string, bool, error)
-	SetGitHubRoleStep(context.Context, string, string, string, string, bool) error
-}
-
-type githubRoleConn interface {
-	SupportsGitHubRoleStep() bool
-	GitHubSessionStep(context.Context, string, string, string, bool, bool) error
-}
-
 func (m *Machine) gitHubEnrollmentID() string {
 	loc, enrolled := m.claim.Locator, m.claim.Enrollment
 	if m.hasGitHubEnrollmentRoute() && enrolled != nil && enrolled.Incarnation == loc.Incarnation {
@@ -241,12 +227,15 @@ func githubCipherUnreachable(err error) bool {
 }
 
 type GitHubRole struct {
-	Step        string     `json:"step"`
-	LeaseRole   string     `json:"leaseRole"`
-	TaskRole    claim.Role `json:"taskRole"`
-	ClaimRole   claim.Role `json:"claimRole"`
-	Session     string     `json:"session"`
-	Incarnation string     `json:"incarnation"`
+	Step            string     `json:"step"`
+	LeaseRole       string     `json:"leaseRole"`
+	TaskRole        claim.Role `json:"taskRole"`
+	ClaimRole       claim.Role `json:"claimRole"`
+	Session         string     `json:"session"`
+	Incarnation     string     `json:"incarnation"`
+	Unsent          bool       `json:"unsent,omitempty"`
+	PreviousStep    string     `json:"previousStep,omitempty"`
+	EndedEnrollment string     `json:"endedEnrollment,omitempty"`
 }
 
 func (r GitHubRole) holds(c Claim) bool {
@@ -257,6 +246,18 @@ func (r GitHubRole) holds(c Claim) bool {
 func (m *Machine) startGitHubDelivery(ctx context.Context, conn runtime.Conn, d *Delivery) error {
 	if !m.hasGitHubEnrollmentRoute() {
 		return nil
+	}
+	if d != nil && d.TaskLaunch == nil && d.GitHubLeaseRole == "" && d.assignsGitHubRole() {
+		next := *d
+		lease, err := m.resolveGitHubLeaseRole(ctx, cmp.Or(d.Role, m.claim.Role))
+		if err != nil {
+			return err
+		}
+		next.GitHubLeaseRole = lease
+		if err := m.writeFailed("PutDelivery", m.putDelivery(ctx, next)); err != nil {
+			return err
+		}
+		*d = next
 	}
 	if err := m.wantGitHubRole(ctx, d); err != nil {
 		return err
@@ -277,20 +278,12 @@ func (m *Machine) wantGitHubRole(ctx context.Context, d *Delivery) error {
 			return errors.New("the task's Cipher GitHub role is still pending")
 		}
 	}
-	if current.holds(m.claim) {
-		switch {
-		case d == nil, d.Role == "" && lease == "" && d.TaskLaunch == nil:
-			return nil
-		case current.TaskRole == role && current.LeaseRole == lease:
-			return nil
-		}
+	if current.holds(m.claim) && (d == nil || !d.assignsGitHubRole()) {
+		return nil
 	}
 	if lease == "" {
-		if m.deps.GitHubLeaseRole == nil {
-			return errors.New("no daemon authority for the worker's Cipher GitHub role")
-		}
 		var err error
-		lease, err = m.deps.GitHubLeaseRole(ctx, m.claim.Issue, role)
+		lease, err = m.resolveGitHubLeaseRole(ctx, role)
 		if err != nil {
 			return err
 		}
@@ -298,15 +291,32 @@ func (m *Machine) wantGitHubRole(ctx context.Context, d *Delivery) error {
 	if current.holds(m.claim) && current.TaskRole == role && current.LeaseRole == lease {
 		return nil
 	}
-	if current.Step != "" {
-		m.stopGitHubRoleStep(ctx, GitHubRoleEnd{Enrollment: m.gitHubEnrollmentID(), Step: current.Step})
+	var previous, endedEnrollment string
+	if current.holds(m.claim) {
+		previous, endedEnrollment = current.PreviousStep, current.EndedEnrollment
+		if !current.Unsent {
+			previous = current.Step
+		}
+		m.clearGitHubRetry(current.Step)
 	}
 	m.claim.GitHubRole = GitHubRole{
 		Step: rand.Text(), LeaseRole: lease, TaskRole: role, ClaimRole: m.claim.Role,
 		Session: m.claim.Session, Incarnation: loc.Incarnation,
+		Unsent: true, PreviousStep: previous, EndedEnrollment: endedEnrollment,
 	}
 	m.githubRoleWrite = true
 	return nil
+}
+
+func (m *Machine) resolveGitHubLeaseRole(ctx context.Context, role claim.Role) (string, error) {
+	if m.deps.GitHubLeaseRole == nil {
+		return "", errors.New("no daemon authority for the worker's Cipher GitHub role")
+	}
+	lease, err := m.deps.GitHubLeaseRole(ctx, m.claim.Issue, role)
+	if err == nil && lease == "" {
+		return "", errors.New("the task's Cipher GitHub role is still pending")
+	}
+	return lease, err
 }
 
 func (m *Machine) reconcileGitHubRole(ctx context.Context, conn runtime.Conn) error {
@@ -315,18 +325,17 @@ func (m *Machine) reconcileGitHubRole(ctx context.Context, conn runtime.Conn) er
 		return nil
 	}
 	step := desired.Step
-	peer, ok := conn.(githubRoleConn)
-	if !ok || !peer.SupportsGitHubRoleStep() {
+	if conn == nil || !conn.SupportsGitHubRoleStep() {
 		return errors.New("this launch requires a Cipher GitHub session, which the worker does not support")
 	}
-	broker, ok := m.deps.Secrets.(githubRoleEnroller)
-	if !ok {
+	broker := m.deps.Secrets
+	if broker == nil {
 		return errors.New("no daemon authority for the worker's Cipher GitHub session")
 	}
 	id := m.gitHubEnrollmentID()
 	if m.githubRoleWrite {
 		if err := m.persist(ctx); err != nil {
-			return m.githubRoleStartFailed(ctx, step, id, err, true)
+			return m.githubRoleStartFailed(step, err, true)
 		}
 		m.githubRoleWrite = false
 	}
@@ -334,43 +343,105 @@ func (m *Machine) reconcileGitHubRole(ctx context.Context, conn runtime.Conn) er
 	if failure := m.githubEnrollmentFailure; failure.incarnation == m.claim.Locator.Incarnation {
 		enrollmentErr = failure.err
 	}
-	unreachable := id == "" && githubCipherUnreachable(enrollmentErr)
-	if id != "" {
-		if m.claim.Enrollment != nil && !m.enrollmentSent {
-			return m.githubRoleStartFailed(ctx, step, id, fmt.Errorf("%w: the worker has not taken it yet", errGitHubEnrollmentPending), true)
+	if id == "" {
+		if githubCipherUnreachable(enrollmentErr) {
+			return m.githubRoleUnreachable(desired, enrollmentErr)
 		}
-		calling, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
-		previous, active, callErr := broker.GitHubRoleStep(calling, id)
-		if callErr == nil && (previous != step || !active) {
-			callErr = broker.SetGitHubRoleStep(calling, id, step, previous, desired.LeaseRole, true)
-		}
-		cancel()
-		unreachable = githubCipherUnreachable(callErr)
-		if callErr != nil && !unreachable {
-			return m.githubRoleStartFailed(ctx, step, id, fmt.Errorf("authorize the worker's Cipher GitHub role %s: %w", desired.LeaseRole, callErr), false)
-		}
-	} else if !unreachable {
 		err := errGitHubEnrollmentPending
 		if enrollmentErr != nil {
 			err = fmt.Errorf("%w: %w", err, enrollmentErr)
 		}
-		return m.githubRoleStartFailed(ctx, step, id, err, true)
+		return m.githubRoleStartFailed(step, err, true)
+	}
+	if id == desired.EndedEnrollment {
+		return nil
+	}
+	if !m.enrollmentSent {
+		return m.githubRoleStartFailed(step, fmt.Errorf("%w: the worker has not taken it yet", errGitHubEnrollmentPending), true)
+	}
+
+	previous, active, err := m.readGitHubRoleStep(ctx, broker, id)
+	if err == nil && (previous != step || !active) {
+		if desired.Unsent || (active && desired.PreviousStep == "") {
+			desired.Unsent = false
+			if active {
+				desired.PreviousStep = previous
+			}
+			if err := m.persistGitHubRole(ctx, desired); err != nil {
+				return m.githubRoleStartFailed(step, err, true)
+			}
+		}
+		calling, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+		err = broker.SetGitHubRoleStep(calling, id, step, previous, desired.LeaseRole, true)
+		cancel()
+	}
+	switch {
+	case githubRoleEnrollmentEnded(err):
+		old := cmp.Or(desired.PreviousStep, step)
+		desired.Unsent, desired.PreviousStep, desired.EndedEnrollment = true, "", id
+		if err := m.persistGitHubRole(ctx, desired); err != nil {
+			return m.githubRoleStartFailed(step, err, true)
+		}
+		m.stopGitHubRoleStep(ctx, GitHubRoleEnd{Enrollment: id, Step: old})
+		m.clearGitHubRetry(step)
+		return nil
+	case githubCipherUnreachable(err):
+		return m.githubRoleUnreachable(desired, err)
+	case err != nil:
+		return m.githubRoleStartFailed(step, fmt.Errorf("authorize the worker's Cipher GitHub role %s: %w", desired.LeaseRole, err), false)
+	}
+	if desired.Unsent || desired.PreviousStep != "" || desired.EndedEnrollment != "" {
+		old := desired.PreviousStep
+		desired.Unsent, desired.PreviousStep, desired.EndedEnrollment = false, "", ""
+		if err := m.persistGitHubRole(ctx, desired); err != nil {
+			return m.githubRoleStartFailed(step, err, true)
+		}
+		if old != "" && old != step {
+			m.stopGitHubRoleStep(ctx, GitHubRoleEnd{Enrollment: id, Step: old})
+		}
 	}
 
 	starting, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC+25*time.Second)
-	err := peer.GitHubSessionStep(starting, id, step, m.claim.Session, true, unreachable)
+	err = conn.GitHubSessionStep(starting, id, step, m.claim.Session, true)
 	cancel()
 	switch {
-	case githubCipherUnreachable(err), err == nil && unreachable:
-		m.githubRoleRetry = step
-		m.arm(TimerGitHubRole, gitHubRoleRetryDelay, step)
-		return nil
+	case githubCipherUnreachable(err):
+		return m.githubRoleUnreachable(desired, err)
 	case err != nil:
-		return m.githubRoleStartFailed(ctx, step, id, err, true)
+		return m.githubRoleStartFailed(step, err, true)
 	default:
 		m.clearGitHubRetry(step)
 		return nil
 	}
+}
+
+func (m *Machine) readGitHubRoleStep(ctx context.Context, broker Enroller, enrollment string) (string, bool, error) {
+	calling, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+	defer cancel()
+	return broker.GitHubRoleStep(calling, enrollment)
+}
+
+func (m *Machine) persistGitHubRole(ctx context.Context, role GitHubRole) error {
+	m.claim.GitHubRole, m.githubRoleWrite = role, true
+	if err := m.persist(ctx); err != nil {
+		return err
+	}
+	m.githubRoleWrite = false
+	return nil
+}
+
+func githubRoleEnrollmentEnded(err error) bool {
+	var refusal interface{ GitHubEnrollmentEnded() bool }
+	return errors.As(err, &refusal) && refusal.GitHubEnrollmentEnded()
+}
+
+func (m *Machine) githubRoleUnreachable(role GitHubRole, err error) error {
+	if role.PreviousStep != "" {
+		return m.githubRoleStartFailed(role.Step, err, true)
+	}
+	m.githubRoleRetry = role.Step
+	m.arm(TimerGitHubRole, gitHubRoleRetryDelay, role.Step)
+	return nil
 }
 
 const gitHubRoleRetryDelay = 5 * time.Second
@@ -392,25 +463,20 @@ func (m *Machine) clearGitHubRetry(step string) {
 	}
 }
 
-func (m *Machine) stopGitHubFallback(ctx context.Context, step, enrollment string) {
-	if m.githubRoleRetry == step {
-		m.stopGitHubRoleStep(ctx, GitHubRoleEnd{Enrollment: enrollment, Step: step})
-	}
-}
-
-func (m *Machine) githubRoleStartFailed(ctx context.Context, step, enrollment string, err error, retry bool) error {
+func (m *Machine) githubRoleStartFailed(step string, err error, retry bool) error {
 	retry = retry || m.githubRoleRetry == step
 	var permanent PermanentError
 	if errors.As(err, &permanent) {
 		retry = !permanent.Permanent()
 	}
-	m.stopGitHubFallback(ctx, step, enrollment)
 	if retry {
 		if m.claim.Role == claim.RoleController && m.claim.State == StateRegistered {
 			return ControllerReadyRetry{cause: err}
 		}
 		m.githubRoleRetry = step
 		m.arm(TimerGitHubRole, gitHubRoleRetryDelay, step)
+	} else {
+		m.clearGitHubRetry(step)
 	}
 	return err
 }
@@ -446,12 +512,12 @@ func (m *Machine) startControllerGitHub(ctx context.Context) error {
 			return err
 		}
 	}
-	conn, ok := m.deps.Conns.Conn(m.claim.Token)
-	if !ok {
-		return m.githubRoleStartFailed(ctx, "controller", m.gitHubEnrollmentID(), errGitHubConnectionPending, true)
-	}
 	if err := m.wantGitHubRole(ctx, nil); err != nil {
 		return err
+	}
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok {
+		return m.githubRoleStartFailed(m.claim.GitHubRole.Step, errGitHubConnectionPending, true)
 	}
 	return m.reconcileGitHubRole(ctx, conn)
 }
@@ -462,13 +528,12 @@ func (m *Machine) stopGitHubRoleStep(ctx context.Context, end GitHubRoleEnd) {
 	if !ok {
 		return
 	}
-	peer, ok := conn.(githubRoleConn)
-	if !ok || !peer.SupportsGitHubRoleStep() {
+	if !conn.SupportsGitHubRoleStep() {
 		return
 	}
 	stopping, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
 	defer cancel()
-	if err := peer.GitHubSessionStep(stopping, end.Enrollment, end.Step, "", false, false); err != nil {
+	if err := conn.GitHubSessionStep(stopping, end.Enrollment, end.Step, "", false); err != nil {
 		m.log.Warn("supervise: stop the worker's Cipher GitHub socket", "delivery", end.Step, "error", err)
 	}
 }

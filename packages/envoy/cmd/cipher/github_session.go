@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -38,11 +39,13 @@ const (
 	githubSessionSocket            = "github.sock"
 	githubSessionAPI               = "api.github.com"
 	githubSessionUploads           = "uploads.github.com"
-	githubSessionAlias             = "GITHUB_SESSION"
+	githubSessionAlias             = cipherwire.GitHubSessionCapability
 	githubSessionReason            = "Use GitHub through the session socket"
 	githubPilotReason              = "Read GitHub CI status and logs through the session socket"
-	githubSessionUnavailableHeader = "X-Legion-Cipher-Unreachable"
+	githubSessionUnavailableHeader = cipherwire.HeaderGitHubCipherUnreachable
 )
+
+var errGitHubSessionGrantRefused = errors.New("the broker refused the GitHub session grant")
 
 type pilotGrantDecisionError string
 
@@ -315,7 +318,7 @@ type githubSessionRoute struct {
 	close   func()
 }
 
-func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedirects, stderr io.Writer) (*githubSessionRoute, error) {
+func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedirects, stderr io.Writer, refused func()) (*githubSessionRoute, error) {
 	proxy, err := airlockProxyURL(g.airlock)
 	if err != nil {
 		return nil, err
@@ -332,7 +335,7 @@ func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedir
 	api := githubSessionTransport(proxyURL, roots)
 	download := githubSessionTransport(proxyURL, nil)
 	return &githubSessionRoute{
-		Handler: newGitHubSessionRelay(sentinel, g.airlock.ProxyPassword, g.pilot, g.uploads, api, download, redirects, stderr),
+		Handler: newGitHubSessionRelay(sentinel, g.airlock.ProxyPassword, g.pilot, g.uploads, api, download, redirects, stderr, refused),
 		expires: g.expires,
 		close: func() {
 			api.CloseIdleConnections()
@@ -347,12 +350,27 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 	}
 	sentinel := "github-session-" + rand.Text()
 	redirects := &githubSessionRedirects{urls: make(map[string]time.Time)}
-	route, err := grant.route(sentinel, redirects, stderr)
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	var active atomic.Pointer[githubSessionRoute]
+	var routes sync.Mutex
+	buildRoute := func(grant githubSessionGrant) (*githubSessionRoute, error) {
+		var route *githubSessionRoute
+		var err error
+		route, err = grant.route(sentinel, redirects, stderr, func() {
+			routes.Lock()
+			defer routes.Unlock()
+			if active.Load() == route {
+				stop(errGitHubSessionGrantRefused)
+			}
+		})
+		return route, err
+	}
+	route, err := buildRoute(grant)
 	if err != nil {
 		report(err)
 		return 1
 	}
-	var active atomic.Pointer[githubSessionRoute]
 	active.Store(route)
 	defer func() { active.Load().close() }()
 	socket := filepath.Join(dir, githubSessionSocket)
@@ -424,13 +442,24 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 		return 1
 	}
 	endStartup()
-	if err := renewGitHubSession(ctx, grant, acquire, done, func(next githubSessionGrant) error {
-		route, err := next.route(sentinel, redirects, stderr)
-		if err == nil {
-			active.Swap(route).close()
+	err = renewGitHubSession(ctx, grant, acquire, done, func(next githubSessionGrant) error {
+		route, err := buildRoute(next)
+		if err != nil {
+			return err
 		}
-		return err
-	}, stderr); err != nil {
+		routes.Lock()
+		defer routes.Unlock()
+		if ctx.Err() != nil {
+			route.close()
+			return ctx.Err()
+		}
+		active.Swap(route).close()
+		return nil
+	}, stderr)
+	if errors.Is(context.Cause(ctx), errGitHubSessionGrantRefused) {
+		err = errGitHubSessionGrantRefused
+	}
+	if err != nil {
 		report(err)
 		return 1
 	}
@@ -530,6 +559,12 @@ func githubSessionTransport(proxyURL *url.URL, roots *x509.CertPool) *http.Trans
 		MaxResponseHeaderBytes: 64 << 10, ResponseHeaderTimeout: 30 * time.Second,
 		DisableCompression: true,
 		DisableKeepAlives:  true,
+		OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, res *http.Response) error {
+			if res.StatusCode == http.StatusProxyAuthRequired {
+				return errGitHubSessionGrantRefused
+			}
+			return nil
+		},
 		GetProxyConnectHeader: func(context.Context, *url.URL, string) (http.Header, error) {
 			basic := base64.StdEncoding.EncodeToString([]byte(caller + rand.Text() + ":" + password))
 			return http.Header{"Proxy-Authorization": {"Basic " + basic}}, nil
@@ -599,13 +634,16 @@ func githubSessionDownload(u *url.URL) bool {
 		(strings.HasSuffix(u.Host, ".actions.githubusercontent.com") || strings.HasSuffix(u.Host, ".blob.core.windows.net"))
 }
 
-func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, download http.RoundTripper, redirects *githubSessionRedirects, stderr io.Writer) http.Handler {
+func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, download http.RoundTripper, redirects *githubSessionRedirects, stderr io.Writer, refused func()) http.Handler {
 	repositoryHeader := http.CanonicalHeaderKey(proxyrules.CipherRepositoryHeader)
 	proxy := func(transport http.RoundTripper, auth string) *httputil.ReverseProxy {
 		return &httputil.ReverseProxy{
 			Transport: transport,
 			ErrorLog:  log.New(io.Discard, "", 0),
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+				if errors.Is(err, errGitHubSessionGrantRefused) {
+					refused()
+				}
 				if !pilot && auth != "" && githubSessionDialFailed(err) {
 					w.Header().Set(githubSessionUnavailableHeader, "1")
 				}
@@ -635,7 +673,7 @@ func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, dow
 				res.Header.Del(githubSessionUnavailableHeader)
 				res.Trailer.Del(githubSessionUnavailableHeader)
 				if res.StatusCode == http.StatusProxyAuthRequired {
-					fmt.Fprintln(stderr, "agent-secrets github-session: the broker refused the GitHub session grant")
+					refused()
 				}
 				if res.StatusCode == http.StatusSwitchingProtocols {
 					return errors.New("the GitHub session does not permit upgrades")

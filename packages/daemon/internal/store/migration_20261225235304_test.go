@@ -127,13 +127,6 @@ func TestAQueuedCheckerOfADoneIssueIsNotOverWhileItsCheckIsOpen(t *testing.T) {
 	if got := rowsAsText(t, st, marks); !reflect.DeepEqual(got, live) {
 		t.Fatalf("the upgrade's backfill marks %q, want %q: only the checker of the open check stays live", got, live)
 	}
-	current, err := st.LiveClaims(t.Context(), "legion")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(current) != 1 || string(current[0].Token) != "legion-legion-legion-1-tester" {
-		t.Fatalf("the current claim reader returned %+v, want the one queued checker of the open check", current)
-	}
 	execAll(t, st, `update issues set status = 'in_progress' where key = 'LEGION-1'`)
 	if got, want := rowsAsText(t, st, marks), []string{
 		"legion-legion-legion-1-architect live",
@@ -166,5 +159,20 @@ func TestAQueuedCheckerOfADoneIssueIsNotOverWhileItsCheckIsOpen(t *testing.T) {
 	}
 	if got := rowsAsText(t, st, marks); !reflect.DeepEqual(got, closed) {
 		t.Fatalf("after the check closed and the claim was written the marks are %q, want %q: nothing waits for a closed check", got, closed)
+	}
+
+	execAll(t, st,
+		`delete from claims where token = 'legion-legion-legion-1-tester-2'`,
+		`update production_checks set closed_at = null, outcome = null where issue = 'LEGION-1'`,
+		`update claims set state = 'queued' where token = 'legion-legion-legion-1-tester'`)
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatalf("upgrade to the current claim reader's schema: %v", err)
+	}
+	current, err := st.LiveClaims(t.Context(), "legion")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(current) != 1 || string(current[0].Token) != "legion-legion-legion-1-tester" {
+		t.Fatalf("the current claim reader returned %+v, want the one queued checker of the open check", current)
 	}
 }

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -319,6 +321,86 @@ func TestAReusedWorkerChangesGitHubRoleBeforeItsNextAssignment(t *testing.T) {
 	if sent := peer.steps[before:]; len(sent) != 2 || sent[0].active || sent[0].step != previous || !sent[1].active || sent[1].step != broker.step {
 		t.Fatalf("socket changes for the role switch = %+v, want end of %q then start of %q", sent, previous, broker.step)
 	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+	reviewer := peer.live
+	h.must(RequestDeliver{Claim: h.token, Role: claim.RoleImplementer, ID: "implement-again",
+		Task: "Implement the requested changes."})
+	h.wantPrompts(3)
+	if broker.role != "implementer" || broker.step == reviewer || peer.live != broker.step {
+		t.Fatalf("implementer assignment kept the reviewer role: previous=%q, broker=%q/%q, socket=%q", reviewer, broker.step, broker.role, peer.live)
+	}
+}
+
+func TestGitHubRoleChangeWaitsWhileCipherHasThePreviousRole(t *testing.T) {
+	broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
+	h := githubRoleHarness(t, broker, peer)
+	h.must(askedDelivery)
+	h.wantPrompts(1)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+	old := broker.step
+	if old == "" || broker.role != "implementer" || peer.live != old {
+		t.Fatal("the initial implementer role was not activated")
+	}
+
+	broker.roleErr = runtime.ErrGitHubCipherUnreachable
+	request := RequestDeliver{Claim: h.token, Role: claim.RoleReviewer, ID: "review", Task: "Review this change."}
+	_ = h.handle(request)
+	if p := h.claim().Pending; p == nil || p.ID != request.ID {
+		t.Fatalf("role change was not queued: %+v", p)
+	}
+	if prompts := h.prompts(); len(prompts) != 1 {
+		t.Fatalf("review was delivered during the dial failure while Cipher kept %s/%s active", broker.role, broker.step)
+	}
+	if broker.step != old {
+		t.Fatal("the dial failure unexpectedly changed Cipher's role")
+	}
+
+	broker.roleErr = nil
+	h.advance(5 * time.Second)
+	h.wantPrompts(2)
+	if broker.role != "reviewer" || broker.step == old || peer.live != broker.step {
+		t.Fatalf("review was not authorized after Cipher recovered: broker=%q/%q, socket=%q", broker.step, broker.role, peer.live)
+	}
+}
+
+func TestGitHubRoleProbeFailuresLeaveTheLiveSocketRunning(t *testing.T) {
+	broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
+	h := githubRoleHarness(t, broker, peer)
+	h.must(askedDelivery)
+	h.wantPrompts(1)
+	h.must(StreamTurnStart{Claim: h.token})
+	step := peer.live
+	if step == "" {
+		t.Fatal("the worker has no live GitHub socket before the probe failures")
+	}
+
+	broker.roleErr = transientRoleError{}
+	_ = h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
+	if peer.live != step {
+		t.Fatal("the first failed probe stopped the socket")
+	}
+	h.advance(5 * time.Second)
+	if peer.live != step {
+		t.Fatalf("the second failed probe stopped the socket for %q while Cipher kept the step active", step)
+	}
+}
+
+func TestGitHubRoleEndedEnrollmentDoesNotHoldANewAssignment(t *testing.T) {
+	broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
+	h := githubRoleHarness(t, broker, peer)
+	h.must(askedDelivery)
+	h.wantPrompts(1)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+
+	broker.roleErr = &cipher.APIError{Status: http.StatusGone, Code: "GITHUB_ROLE_ENROLLMENT_ENDED"}
+	request := RequestDeliver{Claim: h.token, Role: claim.RoleReviewer, ID: "review", Task: "Review this change."}
+	if err := h.handle(request); err != nil {
+		t.Fatalf("ended enrollment blocked the next assignment: %v", err)
+	}
+	h.wantPrompts(2)
 }
 
 func TestGitHubRoleRetriesFailedSocketAndReconcilesAtTurnAndProbe(t *testing.T) {
@@ -415,16 +497,15 @@ func TestGitHubRoleRecoversDuringTheDeliveryThatStartedDuringAnEnrollmentOutage(
 	h.must(RequestDeliver{Claim: h.token, ID: delivery, Task: "implement the widget"})
 	h.wantPrompts(1)
 	h.must(StreamTurnStart{Claim: h.token})
-	if len(peer.steps) != 1 || peer.steps[0].step == "" ||
-		peer.steps[0] != (roleSessionTestStep{step: peer.steps[0].step, session: session, active: true, unreachable: true}) {
-		t.Fatalf("steps during the outage = %+v, want one step for the real session with the broker unreachable", peer.steps)
+	step := h.store.load(h.token).GitHubRole.Step
+	if len(peer.steps) != 0 || step == "" {
+		t.Fatalf("outage sent shim steps %+v or failed to record the desired step %q", peer.steps, step)
 	}
-	step := peer.steps[0].step
 
 	broker.enrollErr = errors.New("the launcher sign-in has not settled")
 	h.advance(5 * time.Second)
-	if len(peer.steps) != 2 || peer.steps[1] != (roleSessionTestStep{step: step}) {
-		t.Fatalf("steps while the login was pending = %+v, want the outage route closed", peer.steps)
+	if len(peer.steps) != 0 {
+		t.Fatalf("the pending launcher login sent shim steps %+v", peer.steps)
 	}
 
 	broker.enrollErr = nil
@@ -432,7 +513,7 @@ func TestGitHubRoleRecoversDuringTheDeliveryThatStartedDuringAnEnrollmentOutage(
 	h.wantState(StateWorking)
 	h.wantPrompts(1)
 	want := roleSessionTestStep{enrollment: "enr-1", step: step, session: session, active: true}
-	if len(peer.steps) != 3 || peer.steps[2] != want {
+	if len(peer.steps) != 1 || peer.steps[0] != want {
 		t.Fatalf("steps after recovery = %+v, want %+v for the same delivery", peer.steps, want)
 	}
 	if got := h.conn.Enrollments(); len(got) != 1 || got[0] != want.enrollment {
@@ -572,7 +653,7 @@ func (c roleSessionTestConns) Conn(token claim.Token) (runtime.Conn, bool) {
 
 type roleSessionTestStep struct {
 	enrollment, step, session string
-	active, unreachable       bool
+	active                    bool
 }
 
 type roleSessionTestPeer struct {
@@ -584,12 +665,12 @@ type roleSessionTestPeer struct {
 
 func (*roleSessionTestPeer) SupportsGitHubRoleStep() bool { return true }
 
-func (p *roleSessionTestPeer) GitHubSessionStep(_ context.Context, enrollment, step, session string, active, unreachable bool) error {
-	p.steps = append(p.steps, roleSessionTestStep{enrollment, step, session, active, unreachable})
+func (p *roleSessionTestPeer) GitHubSessionStep(_ context.Context, enrollment, step, session string, active bool) error {
+	p.steps = append(p.steps, roleSessionTestStep{enrollment, step, session, active})
 	if active && p.socketErr != nil {
 		return p.socketErr
 	}
-	if active && !unreachable {
+	if active {
 		p.live = step
 	} else if p.live == step {
 		p.live = ""

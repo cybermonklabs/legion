@@ -410,10 +410,10 @@ func (c *Conn) SupportsGitHubRoleStep() bool { return c.githubRoleStep }
 
 // GitHubSessionStep waits for the worker to publish readiness or to stop the old
 // process. The caller owns the answer bound; the socket write still takes the RPC bound.
-func (c *Conn) GitHubSessionStep(ctx context.Context, enrollmentID, stepID, session string, active, unreachable bool) error {
+func (c *Conn) GitHubSessionStep(ctx context.Context, enrollmentID, stepID, session string, active bool) error {
 	id := rand.Text()
 	frame := shimwire.GitHubSessionStep{
-		ID: id, EnrollmentID: enrollmentID, StepID: stepID, Session: session, Active: active, Unreachable: unreachable,
+		ID: id, EnrollmentID: enrollmentID, StepID: stepID, Session: session, Active: active,
 	}
 	if err := frame.Validate(); err != nil {
 		return fmt.Errorf("worker-stream: %s: %w", c.claim, err)

@@ -25,6 +25,7 @@ BACKEND_COUNT = [
 # keep
 GITHUB_SESSION = [
     "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
+    "TestGitHubSessionExitsOnTheFirstRefusalAfterARoleProfileEdit",
     "TestGitHubSessionFixtureRejectsUnsafeTempBase",
     "TestGitHubSessionRenewsOrStopsAtExpiry",
     "TestGitHubSessionReportsUnreleasedGrantDecisions",
@@ -122,6 +123,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/buildversion",
@@ -581,6 +583,7 @@ go_test(
             "//packages/envoy/internal/cipher/podperson",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/cipher/ciphertest/podclient",
             "//packages/envoy/internal/cipher/enroll",
             "//packages/envoy/internal/cipher/enroll/enrolltest",
             "//packages/envoy/internal/cipher/podperson",
@@ -605,6 +608,7 @@ go_test(
             "//packages/envoy/internal/cipher/podperson",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/cipher/ciphertest/podclient",
             "//packages/envoy/internal/cipher/enroll",
             "//packages/envoy/internal/cipher/enroll/enrolltest",
             "//packages/envoy/internal/cipher/podperson",

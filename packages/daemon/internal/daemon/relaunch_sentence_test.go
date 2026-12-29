@@ -321,7 +321,7 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	})
 
 	sh.conn.Close()
-	rt.Emit(runtime.Observation{Locator: *d.claim(token).Locator, Kind: runtime.Gone})
+	rt.Emit(runtime.Observation{Locator: *locatorFromView(d.claim(token).Locator), Kind: runtime.Gone})
 	testwait.Eventually(t, "the controller's relaunch", func() bool {
 		return lastLaunch(t, rt, token).Generation > first.Generation
 	})

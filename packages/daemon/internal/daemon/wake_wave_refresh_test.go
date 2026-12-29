@@ -416,7 +416,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 			if killedClaim.Locator == nil {
 				t.Fatalf("the claim %s whose refresh wake waits records no process to kill: %+v", killed, killedClaim)
 			}
-			rt.fake().Emit(runtime.Observation{Locator: *killedClaim.Locator, Kind: runtime.Gone, At: clock.Now()})
+			rt.fake().Emit(runtime.Observation{Locator: *locatorFromView(killedClaim.Locator), Kind: runtime.Gone, At: clock.Now()})
 			testwait.Eventually(t, fmt.Sprintf("the daemon to read the death of %s under its waiting refresh wake", killed), func() bool {
 				for _, line := range loggedLines(t, logged.String(), observationUnderLaunchLine) {
 					if line["claim"] == string(killed) {

@@ -256,6 +256,17 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 		t.Fatalf("release after its source vanished = %d %s, want refusal", status, body)
 	}
 	refuse("GITHUB_SESSION", "GITHUB_SESSION_PROFILE_ABSENT")
+	path := "/v1/enrollments/" + id + "/github-role-step"
+	if status, body := s.launcher(t, daemonKey, daemon, http.MethodGet, path, nil); status != http.StatusOK {
+		t.Fatalf("read the live enrollment's role = %d %s, want 200", status, body)
+	}
+	if _, err := s.Store.Pool.Exec(t.Context(), `update enrollments set lease_expires_at = now() - interval '1 hour' where id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := s.launcher(t, daemonKey, daemon, http.MethodGet, path, nil); status != http.StatusGone ||
+		decode[wireError](t, body).Code != "GITHUB_ROLE_ENROLLMENT_ENDED" {
+		t.Fatalf("read the ended enrollment's role = %d %s, want 410 GITHUB_ROLE_ENROLLMENT_ENDED", status, body)
+	}
 }
 
 func TestGitHubSessionPolicyRefusesMalformedOrAmbiguousRole(t *testing.T) {

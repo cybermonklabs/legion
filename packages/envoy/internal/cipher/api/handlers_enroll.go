@@ -284,7 +284,9 @@ func (s *server) getGitHubRoleStep(w http.ResponseWriter, r *http.Request, cred 
 	}
 	state, err := s.deps.Enroll.GitHubRoleStepState(r.Context(), cred, id)
 	switch {
-	case errors.Is(err, enroll.ErrNotLive), errors.Is(err, enroll.ErrNotEnrollingCredential):
+	case errors.Is(err, enroll.ErrNotLive):
+		writeError(w, http.StatusGone, "GITHUB_ROLE_ENROLLMENT_ENDED", "the claim enrollment is no longer live")
+	case errors.Is(err, enroll.ErrNotEnrollingCredential):
 		writeError(w, http.StatusForbidden, "NOT_ENROLLING_CREDENTIAL", "no live claim enrollment for this launcher")
 	case err != nil:
 		writeInternal(w, "read GitHub role step", err)

@@ -152,7 +152,7 @@ const dropBandC = `{"drop_first_task": [{"issue": "STAGE-41", "plan_task": "t-dr
 type roleStepCall struct {
 	ctx                       context.Context
 	enrollment, step, session string
-	active, unreachable       bool
+	active                    bool
 }
 
 type roleStepPeer struct {
@@ -164,17 +164,13 @@ type roleStepPeer struct {
 
 func (p *roleStepPeer) SupportsGitHubRoleStep() bool { return p.supports }
 
-func (p *roleStepPeer) GitHubSessionStep(ctx context.Context, enrollment, step, session string, active, unreachable bool) error {
-	p.calls = append(p.calls, roleStepCall{ctx, enrollment, step, session, active, unreachable})
+func (p *roleStepPeer) GitHubSessionStep(ctx context.Context, enrollment, step, session string, active bool) error {
+	p.calls = append(p.calls, roleStepCall{ctx, enrollment, step, session, active})
 	return p.err
 }
 
 func TestFaultConnectionForwardsGitHubRoleStep(t *testing.T) {
 	t.Parallel()
-	type roleStepConn interface {
-		SupportsGitHubRoleStep() bool
-		GitHubSessionStep(context.Context, string, string, string, bool, bool) error
-	}
 	a := newAgents(t)
 	token := a.pending(1, "outbox:11", taskB)
 	refused := errors.New("the worker refused to stop the GitHub session")
@@ -186,21 +182,20 @@ func TestFaultConnectionForwardsGitHubRoleStep(t *testing.T) {
 	if !ok {
 		t.Fatal("no wrapped connection")
 	}
-	peer, ok := conn.(roleStepConn)
-	if !ok || !peer.SupportsGitHubRoleStep() {
+	if !conn.SupportsGitHubRoleStep() {
 		t.Fatal("the wrapped connection lost the worker's GitHub role-step capability")
 	}
 	ctx := t.Context()
-	if err := peer.GitHubSessionStep(ctx, "enrollment-1", "step-1", "session-1", true, true); err != nil {
+	if err := conn.GitHubSessionStep(ctx, "enrollment-1", "step-1", "session-1", true); err != nil {
 		t.Fatal(err)
 	}
 	inner.err = refused
-	if err := peer.GitHubSessionStep(ctx, "enrollment-1", "step-1", "", false, false); !errors.Is(err, refused) {
+	if err := conn.GitHubSessionStep(ctx, "enrollment-1", "step-1", "", false); !errors.Is(err, refused) {
 		t.Fatalf("stopping the role step returned %v, want the worker's refusal", err)
 	}
 	want := []roleStepCall{
-		{ctx, "enrollment-1", "step-1", "session-1", true, true},
-		{ctx, "enrollment-1", "step-1", "", false, false},
+		{ctx, "enrollment-1", "step-1", "session-1", true},
+		{ctx, "enrollment-1", "step-1", "", false},
 	}
 	if !slices.Equal(inner.calls, want) {
 		t.Fatalf("the worker got role steps %+v, want %+v", inner.calls, want)
@@ -212,15 +207,15 @@ func TestFaultConnectionForwardsGitHubRoleStep(t *testing.T) {
 		t.Fatalf("withheld deliveries = %v, want outbox:11", got)
 	}
 	inner.supports = false
-	if peer.SupportsGitHubRoleStep() {
+	if conn.SupportsGitHubRoleStep() {
 		t.Error("the wrapped connection advertised GitHub role steps after the worker reported no support")
 	}
 	legacy, ok := conns.Conn(implementerToken(t, 0))
 	if !ok {
 		t.Fatal("no legacy connection")
 	}
-	if _, ok := legacy.(roleStepConn); ok {
-		t.Error("the wrapper added GitHub role-step methods to a legacy connection")
+	if legacy.SupportsGitHubRoleStep() {
+		t.Error("the wrapper advertised GitHub role steps for a legacy connection")
 	}
 }
 

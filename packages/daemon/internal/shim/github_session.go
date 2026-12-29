@@ -12,20 +12,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type gitHubSession struct {
-	dir       string
-	keyDir    string
-	brokerURL string
-	binary    string
-	tmux      bool
-	step      string
-	ready     bool
-	cancel    context.CancelFunc
-	done      chan struct{}
+	dir        string
+	keyDir     string
+	brokerURL  string
+	binary     string
+	tmux       bool
+	enrollment string
+	step       string
+	ready      bool
+	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
 func (g *gitHubSession) prepare(cfg Config) error {
@@ -82,7 +84,7 @@ func (g *gitHubSession) stop() error {
 		<-g.done
 		g.cancel, g.done = nil, nil
 	}
-	g.step = ""
+	g.enrollment, g.step = "", ""
 	g.ready = false
 	for _, name := range []string{"github.sock", "hosts.yml", "config.yml"} {
 		if err := os.Remove(filepath.Join(g.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -103,23 +105,24 @@ func (g *gitHubSession) close() {
 }
 
 func (s *shim) githubSessionStep(frame shimwire.GitHubSessionStep) error {
+	if err := frame.Validate(); err != nil {
+		return err
+	}
 	g := &s.github
 	if g.dir == "" {
 		return errors.New("the worker has no Cipher GitHub session")
 	}
 	if !frame.Active {
-		if g.step == frame.StepID {
+		if g.enrollment == frame.EnrollmentID && g.step == frame.StepID {
 			return g.stop()
 		}
 		return nil
 	}
-	if !frame.Unreachable {
-		enrollment, err := os.ReadFile(filepath.Join(g.keyDir, enrollmentFile))
-		if err != nil || strings.TrimSpace(string(enrollment)) != frame.EnrollmentID || frame.Session == "" {
-			return errors.New("the GitHub step does not identify this enrolled worker session")
-		}
+	enrollment, err := os.ReadFile(filepath.Join(g.keyDir, enrollmentFile))
+	if err != nil || strings.TrimSpace(string(enrollment)) != frame.EnrollmentID {
+		return errors.New("the GitHub step does not identify this enrolled worker session")
 	}
-	if g.step == frame.StepID && g.ready {
+	if g.enrollment == frame.EnrollmentID && g.step == frame.StepID && g.ready {
 		select {
 		case <-g.done:
 		default:
@@ -129,10 +132,7 @@ func (s *shim) githubSessionStep(frame shimwire.GitHubSessionStep) error {
 	if err := g.stop(); err != nil {
 		return err
 	}
-	g.step = frame.StepID
-	if frame.Unreachable {
-		return runtime.ErrGitHubCipherUnreachable
-	}
+	g.enrollment, g.step = frame.EnrollmentID, frame.StepID
 	ctx, cancel := context.WithCancel(s.commands)
 	g.cancel, g.done = cancel, make(chan struct{})
 	ready, done := make(chan error, 1), g.done
@@ -167,7 +167,7 @@ func (s *shim) runGitHubSession(ctx context.Context, session string, started cha
 	}
 	defer ready.Close()
 	defer writer.Close()
-	cmd := exec.Command(g.binary, "github-session", "--runtime-dir", g.dir, "--profile", "GITHUB_SESSION", "--ready-fd", "3")
+	cmd := exec.Command(g.binary, "github-session", "--runtime-dir", g.dir, "--profile", cipherwire.GitHubSessionCapability, "--ready-fd", "3")
 	cmd.Env = append(g.enrollmentEnv(s.cfg.Env), "ENVOY_SESSION_ID="+session)
 	cmd.ExtraFiles = []*os.File{writer}
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr

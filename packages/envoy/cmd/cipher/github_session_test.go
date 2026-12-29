@@ -60,7 +60,7 @@ func TestGitHubSessionSignalsOnlyADialFailureForWrites(t *testing.T) {
 					Request:    req,
 				}, nil
 			})
-			relay := newGitHubSessionRelay("fixture-marker", "fixture-proxy", false, false, upstream, nil, nil, io.Discard)
+			relay := newGitHubSessionRelay("fixture-marker", "fixture-proxy", false, false, upstream, nil, nil, io.Discard, func() {})
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
 			req.Host = "api.github.com"
 			req.Header.Set("Authorization", "Bearer fixture-marker")
@@ -420,7 +420,10 @@ func startGitHubSessionAt(t *testing.T, broker, keyDir, fixture, dir, profile st
 	t.Cleanup(func() { _ = ready.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
-	args := []string{"--runtime-dir", dir, "--profile", profile, "--target", "example-org/example-repo", "--ready-fd", "3"}
+	args := []string{"--runtime-dir", dir, "--profile", profile, "--ready-fd", "3"}
+	if profile != githubSessionAlias {
+		args = append(args, "--target", "example-org/example-repo")
+	}
 	var cmd *exec.Cmd
 	if githubSessionTestAncestorOwner(fixture) != nil {
 		self, err := os.Executable()

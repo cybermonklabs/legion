@@ -839,7 +839,7 @@ func TestADisplacedWaveOfLaunchesGoesOutAtTheOperatorsPace(t *testing.T) {
 	origin := clock.Now()
 	for _, token := range tokens {
 		c := d.claim(token)
-		rt.fake().Emit(runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: origin, Displaced: true})
+		rt.fake().Emit(runtime.Observation{Locator: *locatorFromView(c.Locator), Kind: runtime.Gone, At: origin, Displaced: true})
 	}
 
 	waiting := awaitWave(t, d, rt, tokens)
@@ -878,7 +878,7 @@ func TestWithNoPacingTheDisplacedWaveGoesOutInOneTick(t *testing.T) {
 	origin := clock.Now()
 	for _, token := range tokens {
 		c := d.claim(token)
-		rt.fake().Emit(runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: origin, Displaced: true})
+		rt.fake().Emit(runtime.Observation{Locator: *locatorFromView(c.Locator), Kind: runtime.Gone, At: origin, Displaced: true})
 	}
 
 	testwait.Eventually(t, "every relaunch of the unpaced roll", func() bool { return len(rt.launches()) == len(tokens) })
@@ -1133,7 +1133,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 			t.Fatalf("the claim %s whose relaunch waits is %s with locator %+v, want it left idle on the process it still runs",
 				wake.Claim, c.State, c.Locator)
 		}
-		running[wake.Claim] = *c.Locator
+		running[wake.Claim] = *locatorFromView(c.Locator)
 	}
 	for _, call := range rt.fake().Calls() {
 		if _, waiting := running[call.Spec.Claim]; waiting && call.Method != "ReconcileOrphans" {
@@ -1491,7 +1491,7 @@ func TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave(t *testing.T) {
 	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
 	awaitWave(t, d, rt, tokens)
 	recorded := d.claim(dead)
-	death := runtime.Observation{Locator: *recorded.Locator, Kind: runtime.Gone, At: clock.Now(), OutOfMemory: true,
+	death := runtime.Observation{Locator: *locatorFromView(recorded.Locator), Kind: runtime.Gone, At: clock.Now(), OutOfMemory: true,
 		Detail: "pod legion-acme-1 (uid 1) role implementer's launcher reports no child; container roles restarted 1 times"}
 	rt.fake().Emit(death)
 	testwait.Eventually(t, "the relaunch of the dead process to wait its turn behind the wave", func() bool {

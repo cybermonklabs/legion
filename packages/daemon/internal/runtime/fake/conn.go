@@ -266,6 +266,12 @@ func (c *Conn) TokenReads() int {
 	return c.tokenReads
 }
 
+func (*Conn) SupportsGitHubRoleStep() bool { return false }
+
+func (*Conn) GitHubSessionStep(context.Context, string, string, string, bool) error {
+	return errors.New("fake: the shim does not support GitHub role steps")
+}
+
 func (c *Conn) ModelTotals(_ context.Context) (runtime.LaunchTotals, error) {
 	return runtime.LaunchTotals{}, errors.New("fake: the shim was asked for its model totals, and the double counts none")
 }

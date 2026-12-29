@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -167,6 +168,9 @@ func (d Delivery) HasBranchStart(claimRole claim.Role) bool {
 	return d.Phase != "" && d.StartAt.Set() && RolePreparesNextChange(role, d.StartAt.ImplementationRole)
 }
 
+func (d Delivery) assignsGitHubRole() bool {
+	return d.GitHubLeaseRole != "" || d.TaskLaunch != nil || !d.NewsOnly && d.WaitID == "" && !d.RetroWake()
+}
 func (s StartAt) Set() bool { return s.Bookmark != "" }
 
 func workingCopyLine(d Delivery) string {
@@ -507,6 +511,13 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	if request.TaskLaunch != nil {
 		launch := *request.TaskLaunch
 		d.TaskLaunch, d.TaskLaunchProof = &launch, request.TaskLaunchProof
+	}
+	if m.hasGitHubEnrollmentRoute() && d.GitHubLeaseRole == "" && d.TaskLaunch == nil && d.assignsGitHubRole() {
+		lease, err := m.resolveGitHubLeaseRole(ctx, cmp.Or(request.Role, m.claim.Role))
+		if err != nil {
+			return err
+		}
+		d.GitHubLeaseRole = lease
 	}
 	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		stored := m.stored()

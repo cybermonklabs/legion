@@ -29,6 +29,7 @@ go_library(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/subreaper",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/steprecord",
     ],
 )

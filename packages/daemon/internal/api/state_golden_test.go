@@ -453,7 +453,7 @@ func operatorClaim() OperatorClaim {
 		InTurn:      true,
 		Session:     "ses_implementer_209",
 		SessionFile: "/srv/legion/state/home/.omp/agent/sessions/ses_implementer_209.jsonl",
-		Locator: &runtime.Locator{
+		Locator: &runtime.LocatorView{
 			Runtime:     runtime.RuntimeTmux,
 			Claim:       "legion-legion-legion-209-implementer",
 			Incarnation: "40217:9551230",

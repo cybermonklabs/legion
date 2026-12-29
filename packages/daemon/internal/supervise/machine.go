@@ -754,6 +754,8 @@ func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
+	m.githubEnrollmentFailure = enrollmentFailure{}
+	m.githubRoleRetry, m.githubRoleWrite = "", false
 	early := m.refusedEarly
 	if s := m.lastSend; early == nil || s == nil || early.DeliveryID != s.id || early.SendID != s.request ||
 		s.generation != c.Generation || pendingID(c.Pending) != s.id {

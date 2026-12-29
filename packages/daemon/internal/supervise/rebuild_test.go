@@ -455,6 +455,7 @@ var rebuildFields = map[string]string{
 
 	"githubEnrollmentFailure": built + ": enrollment errors belong to the observation that failed",
 	"githubRoleRetry":         built + ": the retry belongs to the timer the rebuild disarms",
+	"githubRoleWrite":         built + ": the desired role is read from the claim row",
 }
 
 func fieldValue(v reflect.Value, i int) any {

@@ -112,14 +112,12 @@ type AgentSecretsEnrollmentResult struct {
 	Error string `json:"error,omitempty"`
 }
 
-// GitHubSessionStep carries the daemon's signed role decision or its observed
-// connection failure. End waits for the named step's transport to stop.
+// GitHubSessionStep asks the worker to start a role session or stop the named step's transport.
 type GitHubSessionStep struct {
 	ID           string `json:"id"`
 	EnrollmentID string `json:"enrollmentId"`
 	StepID       string `json:"stepId"`
 	Session      string `json:"session,omitempty"`
-	Unreachable  bool   `json:"unreachable,omitempty"`
 	Active       bool   `json:"active"`
 }
 
@@ -742,6 +740,23 @@ func (f GitHubSessionStep) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeGitHubSessionStep, plain(f))
 }
 
+func (f *GitHubSessionStep) UnmarshalJSON(line []byte) error {
+	type plain GitHubSessionStep
+	var fields struct {
+		plain
+		Active *bool `json:"active"`
+	}
+	if err := json.Unmarshal(line, &fields); err != nil {
+		return err
+	}
+	if fields.Active == nil {
+		return fmt.Errorf("%w: github-session-step needs active", ErrMalformedFrame)
+	}
+	*f = GitHubSessionStep(fields.plain)
+	f.Active = *fields.Active
+	return nil
+}
+
 func (f GitHubSessionStepResult) MarshalJSON() ([]byte, error) {
 	type plain GitHubSessionStepResult
 	return marshalFrame(TypeGitHubSessionStepResult, plain(f))
@@ -1289,10 +1304,8 @@ func (f GitHubSessionStep) Validate() error {
 		return fmt.Errorf("%w: github-session-step needs id and stepId", ErrMalformedFrame)
 	case f.Active && f.Session == "":
 		return fmt.Errorf("%w: a GitHub role start needs the daemon's session id", ErrMalformedFrame)
-	case f.Active && !f.Unreachable && f.EnrollmentID == "":
-		return fmt.Errorf("%w: a reachable GitHub role start needs an enrollmentId", ErrMalformedFrame)
-	case !f.Active && f.Unreachable:
-		return fmt.Errorf("%w: a GitHub role end cannot enable outage fallback", ErrMalformedFrame)
+	case f.Active && f.EnrollmentID == "":
+		return fmt.Errorf("%w: a GitHub role start needs an enrollmentId", ErrMalformedFrame)
 	}
 	return nil
 }

@@ -123,7 +123,7 @@ func (r *ownerStepsRig) processEnds(c *stepClaimant, method string) {
 	c.mu.Lock()
 	_ = c.sh.conn.Close()
 	c.mu.Unlock()
-	r.rt.Emit(runtime.Observation{Locator: *held.Locator, Kind: runtime.Gone, At: time.Now(), Detail: "the driver ended the process"})
+	r.rt.Emit(runtime.Observation{Locator: *locatorFromView(held.Locator), Kind: runtime.Gone, At: time.Now(), Detail: "the driver ended the process"})
 	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("a %s of %s", method, c.token), func() bool {
 		return r.launchCount(c.token, method) > before
 	})

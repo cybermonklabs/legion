@@ -138,6 +138,11 @@ func (e *APIError) Permanent() bool {
 		!e.TokenExpired() && !e.MachineTokenExpired() && !e.RegistrarNotListed()
 }
 
+// GitHubEnrollmentEnded reports a confirmed end of the worker's enrollment.
+func (e *APIError) GitHubEnrollmentEnded() bool {
+	return e.Status == http.StatusGone && e.Code == "GITHUB_ROLE_ENROLLMENT_ENDED"
+}
+
 func (e *APIError) MachineTokenExpired() bool { return e.Code == "MACHINE_TOKEN_EXPIRED" }
 
 func (e *APIError) RouteUnserved() bool {

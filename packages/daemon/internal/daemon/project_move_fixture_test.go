@@ -347,7 +347,7 @@ func (m *projectMove) claimsNow() map[claim.Token]moveClaim {
 		if c.Pending != nil {
 			pending, pendingTask = c.Pending.ID, c.Pending.Task
 		}
-		now[token] = moveClaim{issue: c.Issue, state: c.State, releaseStopped: marked[token], session: c.Session, pod: podOf(c.Locator),
+		now[token] = moveClaim{issue: c.Issue, state: c.State, releaseStopped: marked[token], session: c.Session, pod: podOf(locatorFromView(c.Locator)),
 			pending: pending, pendingTask: pendingTask, generation: c.Generation, launchFailures: c.Budgets.LaunchFailures, deaths: c.Budgets.Deaths,
 			registered: role.Registered, prompts: len(role.Prompts), registeredAt: role.RegisteredAt}
 	}

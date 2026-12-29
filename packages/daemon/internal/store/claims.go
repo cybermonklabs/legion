@@ -67,7 +67,8 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
-	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, ''), c.github_role`
+	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, ''), c.github_role,
+	coalesce(d.github_lease_role, '')`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -352,7 +353,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	}
 	var locator []byte
 	if c.Locator != nil {
-		encoded, err := json.Marshal(storedLocatorOf(c.Locator))
+		encoded, err := json.Marshal(c.Locator)
 		if err != nil {
 			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its locator: %w", c.Token, err)
 		}
@@ -1212,10 +1213,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
 		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record, plugin_contract_floor, owner_step, prompt_reason,
-		answered_failures, task_launch)
+		answered_failures, task_launch, github_lease_role)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42::jsonb, $43::jsonb, $44, $45::jsonb, $46)
+		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42::jsonb, $43::jsonb, $44, $45::jsonb, $46, $47)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1240,14 +1241,14 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 				and coalesce((pending_task_deliveries.answered_failures->>'told')::boolean, false)
 			then coalesce(excluded.answered_failures, pending_task_deliveries.answered_failures) || '{"told": true}'::jsonb
 			else excluded.answered_failures end,
-		task_launch = excluded.task_launch`,
+		task_launch = excluded.task_launch, github_lease_role = excluded.github_lease_role`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
-		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, floor, ownerStep, d.Reason, answered, taskLaunch,
+		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, floor, ownerStep, d.Reason, answered, taskLaunch, d.GitHubLeaseRole,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1490,6 +1491,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		sessionAgent                                         string
 		roleEntries                                          []byte
 		deliveryRole                                         string
+		githubLeaseRole                                      string
 		waitID                                               string
 		readmissions                                         []byte
 		processEnded, endedTurn                              *time.Time
@@ -1532,7 +1534,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
-		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &githubRole)
+		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &githubRole, &githubLeaseRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1641,14 +1643,14 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		c.ActivityKinds = strings.Split(kinds, ",")
 	}
 	if locator != nil {
-		var loc storedLocator
+		var loc runtime.Locator
 		if err := json.Unmarshal(locator, &loc); err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: decode its locator: %w", token, err)
 		}
 		if err := loc.Validate(); err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 		}
-		c.Locator = loc.runtimeLocator()
+		c.Locator = &loc
 	}
 	if c.WorkingRepository, err = workingRepositoryOf(working, workingIncarnation, c.Locator); err != nil {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
@@ -1685,6 +1687,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			Generation:              uint64(orZeroInt(deliveryGeneration)),
 			Entry:                   orZeroInt(deliveryEntry),
 			Role:                    claim.Role(deliveryRole),
+			GitHubLeaseRole:         githubLeaseRole,
 			PhaseAssignment:         assignmentID != "" && assignmentID == *deliveryID,
 			PhaseAssignmentEntry:    assignmentEntry,
 			PhaseAssignmentRevision: supervise.WorkRevision(assignmentRevision),
@@ -1724,7 +1727,9 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		if taskLaunch != nil && taskLaunch.DeliveryID == *deliveryID {
 			c.Pending.TaskLaunch = &taskLaunch.TaskLaunch
 			c.Pending.TaskLaunchProof = taskLaunch.TaskLaunchProof
-			c.Pending.GitHubLeaseRole = taskLaunch.GitHubLeaseRole
+			if c.Pending.GitHubLeaseRole == "" {
+				c.Pending.GitHubLeaseRole = taskLaunch.GitHubLeaseRole
+			}
 		}
 		if !c.Pending.PhaseAssignment {
 			c.Pending.PhaseAssignmentRevision = 0
@@ -1759,33 +1764,6 @@ func workingRepositoryColumns(c supervise.Claim) (repository *string, incarnatio
 	}
 	name := c.WorkingRepository.StringOrEmpty()
 	return &name, c.Locator.Incarnation
-}
-
-type storedLocator struct {
-	runtime.Locator
-	GitHubEnrollmentThumbprint string `json:"githubEnrollmentThumbprint,omitempty"`
-	GitHubRoleSessions         bool   `json:"githubRoleSessions,omitempty"`
-}
-
-func storedLocatorOf(loc *runtime.Locator) *storedLocator {
-	if loc == nil {
-		return nil
-	}
-	return &storedLocator{
-		Locator:                    *loc,
-		GitHubEnrollmentThumbprint: loc.GitHubEnrollmentThumbprint,
-		GitHubRoleSessions:         loc.GitHubRoleSessions,
-	}
-}
-
-func (loc *storedLocator) runtimeLocator() *runtime.Locator {
-	if loc == nil {
-		return nil
-	}
-	value := loc.Locator
-	value.GitHubEnrollmentThumbprint = loc.GitHubEnrollmentThumbprint
-	value.GitHubRoleSessions = loc.GitHubRoleSessions
-	return &value
 }
 
 func workingRepositoryOf(repository *string, written string, loc *runtime.Locator) (*ghrepo.Repository, error) {

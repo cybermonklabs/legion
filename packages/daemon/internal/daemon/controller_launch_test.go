@@ -201,8 +201,14 @@ func TestTheDaemonsControllerStartsOnceWhenGitHubAuthorizationSucceeds(t *testin
 						if f.Active {
 							authorizations.Add(1)
 							socketStep.Store(&f.StepID)
-							if f.EnrollmentID != controllerReadyEnrollment || f.StepID == "" || f.Session != session || f.Unreachable {
+							if f.EnrollmentID != controllerReadyEnrollment || f.StepID == "" || f.Session != session {
 								t.Errorf("controller GitHub session = %+v, want the signed controller session for %s", f, session)
+							}
+							var request struct {
+								Unreachable json.RawMessage `json:"unreachable"`
+							}
+							if err := json.Unmarshal(line, &request); err != nil || request.Unreachable != nil {
+								t.Errorf("controller GitHub step request contains an outage status or is unreadable: %s (%v)", line, err)
 							}
 						}
 						reply = shimwire.GitHubSessionStepResult{ID: f.ID, OK: true}
@@ -625,7 +631,7 @@ func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T
 	}, false); status != http.StatusOK {
 		t.Fatalf("register the controller's first launch = %d; body %s", status, body)
 	}
-	rt.Emit(runtime.Observation{Locator: *d.claim(token).Locator, Kind: runtime.Gone, Detail: "pod gone"})
+	rt.Emit(runtime.Observation{Locator: *locatorFromView(d.claim(token).Locator), Kind: runtime.Gone, Detail: "pod gone"})
 	testwait.Eventually(t, "the controller's relaunch", func() bool {
 		c := d.claim(token)
 		return c.Generation == first.Generation+1 && claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil

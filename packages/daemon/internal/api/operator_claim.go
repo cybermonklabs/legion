@@ -15,36 +15,36 @@ import (
 )
 
 type OperatorClaim struct {
-	Token              claim.Token       `json:"token"`
-	Tree               string            `json:"tree"`
-	Issue              string            `json:"issue"`
-	Role               claim.Role        `json:"role"`
-	Generation         uint64            `json:"generation"`
-	State              string            `json:"state"`
-	InTurn             bool              `json:"inTurn"`
-	Session            string            `json:"session"`
-	SessionFile        string            `json:"sessionFile"`
-	PhaseNotRestarted  string            `json:"phaseNotRestarted,omitempty"`
-	Locator            *runtime.Locator  `json:"locator,omitempty"`
-	Budgets            BudgetsView       `json:"budgets"`
-	UncertainStreak    int               `json:"uncertainStreak"`
-	Pending            *DeliveryView     `json:"pending,omitempty"`
-	Compacting         bool              `json:"compacting,omitempty"`
-	ProcessGone        bool              `json:"processGone,omitempty"`
-	PluginContract     int               `json:"pluginContract"`
-	UpdateRound        string            `json:"updateRound,omitempty"`
-	UpdateHead         string            `json:"updateHead,omitempty"`
-	LastTurnStart      *time.Time        `json:"lastTurnStart,omitempty"`
-	LastTurnEnd        *time.Time        `json:"lastTurnEnd,omitempty"`
-	LastDeathCause     string            `json:"lastDeathCause,omitempty"`
-	LastDeathAt        *time.Time        `json:"lastDeathAt,omitempty"`
-	LastStartFailure   string            `json:"lastStartFailure,omitempty"`
-	LastStartFailureAt *time.Time        `json:"lastStartFailureAt,omitempty"`
-	LastReady          *time.Time        `json:"lastReady,omitempty"`
-	Step               *StepView         `json:"step,omitempty"`
-	Failure            *ClaimFailureView `json:"failure,omitempty"`
-	LeakCheckCause     string            `json:"leakCheckCause,omitempty"`
-	LaunchProfile      string            `json:"launchProfile,omitempty"`
+	Token              claim.Token          `json:"token"`
+	Tree               string               `json:"tree"`
+	Issue              string               `json:"issue"`
+	Role               claim.Role           `json:"role"`
+	Generation         uint64               `json:"generation"`
+	State              string               `json:"state"`
+	InTurn             bool                 `json:"inTurn"`
+	Session            string               `json:"session"`
+	SessionFile        string               `json:"sessionFile"`
+	PhaseNotRestarted  string               `json:"phaseNotRestarted,omitempty"`
+	Locator            *runtime.LocatorView `json:"locator,omitempty"`
+	Budgets            BudgetsView          `json:"budgets"`
+	UncertainStreak    int                  `json:"uncertainStreak"`
+	Pending            *DeliveryView        `json:"pending,omitempty"`
+	Compacting         bool                 `json:"compacting,omitempty"`
+	ProcessGone        bool                 `json:"processGone,omitempty"`
+	PluginContract     int                  `json:"pluginContract"`
+	UpdateRound        string               `json:"updateRound,omitempty"`
+	UpdateHead         string               `json:"updateHead,omitempty"`
+	LastTurnStart      *time.Time           `json:"lastTurnStart,omitempty"`
+	LastTurnEnd        *time.Time           `json:"lastTurnEnd,omitempty"`
+	LastDeathCause     string               `json:"lastDeathCause,omitempty"`
+	LastDeathAt        *time.Time           `json:"lastDeathAt,omitempty"`
+	LastStartFailure   string               `json:"lastStartFailure,omitempty"`
+	LastStartFailureAt *time.Time           `json:"lastStartFailureAt,omitempty"`
+	LastReady          *time.Time           `json:"lastReady,omitempty"`
+	Step               *StepView            `json:"step,omitempty"`
+	Failure            *ClaimFailureView    `json:"failure,omitempty"`
+	LeakCheckCause     string               `json:"leakCheckCause,omitempty"`
+	LaunchProfile      string               `json:"launchProfile,omitempty"`
 	stored             supervise.ClaimState
 }
 
@@ -160,7 +160,7 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		InTurn:             InTurn(c.State),
 		Session:            c.Session,
 		SessionFile:        c.SessionFile,
-		Locator:            c.Locator,
+		Locator:            c.Locator.View(),
 		Budgets:            BudgetsViewOf(c.Budgets),
 		UncertainStreak:    c.UncertainStreak,
 		Compacting:         c.Compacting,
