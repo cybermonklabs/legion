@@ -180,12 +180,14 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
 let shellDraws = 0;
 
 let browserBack = () => {};
+let browserForward = () => {};
 
 function Shell({ login }: { login: string }): ReactNode {
   shellDraws += 1;
   const workspace = useAgentWorkspace(login, false);
   const navigate = useNavigate();
   browserBack = () => navigate(-1);
+  browserForward = () => navigate(1);
   const { pathname, search } = useLocation();
   return (
     <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
@@ -456,7 +458,7 @@ test("leaving a live view hides it but keeps it watching, and coming back costs 
   expect(watched(socket)).toEqual([PLANNER]);
 });
 
-test("a live view left by Back takes the open panel of its context ring with it", async () => {
+test("a live view left by Back closes the open panel of its context ring, which stays closed when the reader is back", async () => {
   const user = userEvent.setup();
   mockDispatch();
   renderShell(`/agents/${PLANNER}/live`);
@@ -471,6 +473,10 @@ test("a live view left by Back takes the open panel of its context ring with it"
   act(() => browserBack());
   await screen.findByRole("heading", { name: "Agents" });
   expect(viewOf(PLANNER)).toHaveAttribute("data-front", "false");
+  expect(screen.queryByRole("dialog", { name: "Context window" })).toBeNull();
+
+  act(() => browserForward());
+  await waitFor(() => expect(viewOf(PLANNER)).toHaveAttribute("data-front", "true"));
   expect(screen.queryByRole("dialog", { name: "Context window" })).toBeNull();
 });
 

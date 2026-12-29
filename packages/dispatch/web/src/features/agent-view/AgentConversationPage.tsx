@@ -258,6 +258,7 @@ export function AgentConversationPage({
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
   const [contextOpen, setContextOpen] = useState(false);
+  if (contextOpen && !front) setContextOpen(false);
   const listed = sessionCommands(conversation);
   const commands =
     mode === "btw" || listed === undefined || listed.length === 0 ? undefined : listed;
@@ -617,7 +618,7 @@ export function AgentConversationPage({
           <span className="flex shrink-0 items-center">
             <ContextRing
               onOpenChange={setContextOpen}
-              open={contextOpen && front}
+              open={contextOpen}
               usage={conversation.context}
             />
           </span>
