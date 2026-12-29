@@ -167,6 +167,7 @@ async function typingKept(open: OpenDocument): Promise<void> {
 
 async function watchEditorFor(page: Page, sought: string): Promise<() => Promise<boolean>> {
   await page.addInitScript((needle) => {
+    document.documentElement.dataset.editorShowedSought = "true";
     new MutationObserver(() => {
       const editor = document.querySelector('[role="textbox"][aria-label="Document editor"]');
       if (editor?.textContent?.includes(needle)) {
