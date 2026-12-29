@@ -14,10 +14,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -201,5 +203,135 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 				t.Fatalf("the admitted root did not recover the verified close, result and exact todo: local=%+v defects=%+v", local, defects)
 			}
 		})
+	}
+}
+
+func TestNativeRootReopenStartsOneChangeAcrossEventAndSnapshot(t *testing.T) {
+	t.Parallel()
+	const (
+		key                         = "LEGION-897"
+		project                     = "LEGION"
+		closeSeq, failSeq, reopenSeq = 15, 16, 17
+		snapshotSeq                 = 18
+		check                       = "verify-doc"
+		result                      = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
+		mergeCommit                 = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
+		spec                        = "4851edba-2908-4a89-828c-f79ee1a7e434"
+		approvedVersion             = 7
+	)
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
+	live := nativeLifecycleHint(key, reopenSeq)
+	reload := intake.IssueHint{Issue: key, Revision: snapshotSeq, Reload: true}
+	for _, author := range []struct {
+		name       string
+		actor      dispatch.Actor
+		statusRole string
+		requester  claim.Role
+		person     string
+	}{
+		{name: "person", actor: person, requester: record.RequesterPerson, person: person.ID},
+		{name: "controller", actor: dispatch.Actor{Kind: "session", ID: "registered-controller"},
+			statusRole: "controller", requester: claim.RoleController},
+	} {
+		for _, order := range []struct {
+			name          string
+			first, replay intake.IssueHint
+		}{
+			{name: "event then snapshot", first: live, replay: reload},
+			{name: "snapshot then event", first: reload, replay: live},
+		} {
+			t.Run(author.name+"/"+order.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				pool, records := isolatedOutboxPool(t), record.NewStore()
+				closedAt := time.Date(2026, 10, 23, 17, 0, closeSeq, 0, time.UTC)
+				approval := record.EventMark{Seq: 12, At: closedAt.Add(-3 * time.Second)}
+				merge := record.Merge{Number: 12, Repo: "acme/widgets", Base: "main", SHA: mergeCommit, MergedAt: closedAt.Add(-time.Minute)}
+				closed := record.Issue{Key: key, Tree: key, Project: project, Title: key, Rank: "A", HandedOver: true,
+					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Phase: phase.Done, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
+					Generation: 3, LastDispatchSeq: closeSeq, ClosedOnChecksAt: &closedAt}
+				putOutboxIssue(t, pool, records, closed)
+				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					if _, err := records.PutMergeSnapshot(ctx, tx, key, merge); err != nil {
+						return err
+					}
+					return records.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec,
+						ArtifactID: spec, LatestVersion: approvedVersion, ApprovedVersion: new(approvedVersion),
+						ApprovedMark: approval, EverOpened: true})
+				})
+
+				snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: project, Revision: snapshotSeq, Status: "todo", Open: true, Labeled: true}
+				board := &perIssueBoard{
+					nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{
+						1000 + closeSeq: issueEvent(key, closeSeq, "issue.closed",
+							dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(project)}, map[string]any{
+								"key": key, "status": record.DoneStatus, "closed_at": closedAt,
+								"close": map[string]any{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"},
+							}),
+						1000 + failSeq: issueEvent(key, failSeq, "result.recorded", person, map[string]any{
+							"issue": key, "check_issue": key, "result_id": result, "check_block_id": check, "verdict": "fail", "commit_sha": mergeCommit,
+						}),
+						live.Event: nativeStatusMove(key, reopenSeq, author.actor, "todo", map[string]any{
+							"changed": []string{"status", "closed_at"}, "closed_at": nil, "status_role": author.statusRole,
+						}),
+						1000 + snapshotSeq: nativeStatusMove(key, snapshotSeq, person, "todo", map[string]any{
+							"changed": []string{"title"}, "title": "Updated root title",
+						}),
+					}},
+					snapshots: map[string]*dispatch.WorkflowSnapshot{key: &snapshot},
+				}
+				engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+				admission := admit.New(records, engine, 1, project, quietLogger())
+				work := &workflowRuntime{pool: pool, records: records, engine: engine, dispatch: board,
+					dispatchProject: project, log: quietLogger(), now: time.Now}
+				queue, err := newTaskIssueQueue(work, perIssueSnapshots{board: board},
+					func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				queue.lifecycleHandlers = admit.Handlers(records, project, engine, admission)
+				for _, hint := range []intake.IssueHint{order.first, order.replay} {
+					if err := queue.reconcile(ctx, hint); err != nil {
+						t.Fatalf("reconcile %s at %d (reload=%t): %v", key, hint.Revision, hint.Reload, err)
+					}
+					got := readIssue(t, pool, key)
+					const nextGeneration = 4
+					if got == nil || got.Generation != nextGeneration || got.NextChange != nextGeneration || got.NextChanges != 1 ||
+						got.ReadmittedGeneration != nextGeneration || got.ReadmittedSeq != reopenSeq || got.TodoMoveSeq != reopenSeq ||
+						got.Status != "todo" || got.Parent != nil || got.Tree != key ||
+						got.NextChangeFollows != merge.Number || got.NextChangeFollowsRepo != merge.Repo {
+						t.Fatalf("root after hint %+v = %+v, want one change at generation %d for the todo at %d", hint, got, nextGeneration, reopenSeq)
+					}
+					defects, err := store.ReadOnly(ctx, pool, "read the root's carried work", func(ctx context.Context, tx pgx.Tx) ([]record.Defect, error) {
+						return records.Defects(ctx, tx, key)
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(defects) != 2 || !slices.ContainsFunc(defects, func(d record.Defect) bool {
+						return d.Kind == record.DefectKindRequest && d.Open() && d.Role == author.requester && d.Person == author.person &&
+							d.Generation == closed.Generation && d.CarriedBy == nextGeneration && strings.Contains(d.Text, "Dispatch sequence 17")
+					}) || !slices.ContainsFunc(defects, func(d record.Defect) bool {
+						return d.Kind == record.DefectKindCheck && d.Open() && d.Result == result && d.Check == check && d.Head == mergeCommit &&
+							d.Generation == closed.Generation && d.CarriedBy == nextGeneration
+					}) {
+						t.Fatalf("root work after hint %+v = %+v, want one %s request and result %s carried by generation %d",
+							hint, defects, author.requester, result, nextGeneration)
+					}
+					gates, err := store.ReadOnly(ctx, pool, "read the root's prior approval", func(ctx context.Context, tx pgx.Tx) (map[record.DesignStep]record.DesignGate, error) {
+						return records.GatesOf(ctx, tx, key)
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					gate := gates[record.DesignStepSpec]
+					if gate.ArtifactID != spec || gate.ApprovedVersion == nil || *gate.ApprovedVersion != approvedVersion ||
+						gate.ApprovedMark.Seq != approval.Seq || !gate.ApprovedMark.At.Equal(approval.At) {
+						t.Fatalf("spec gate after hint %+v = %+v, want %s version %d approved at %d", hint, gate, spec, approvedVersion, approval.Seq)
+					}
+				}
+			})
+		}
 	}
 }

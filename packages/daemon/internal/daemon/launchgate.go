@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -107,17 +106,12 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if issue.Parent != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return fmt.Errorf("readmission no longer holds for root %s: %w", c.Issue, supervise.ErrLaunchWaits)
 	}
-	reader, ok := w.taskIssues.client.(interface {
-		OpenLegionRoot(context.Context, string, string) (dispatch.IssueSummary, bool, error)
-	})
-	if !ok {
-		return fmt.Errorf("the Dispatch client cannot confirm the open root %s: %w", c.Issue, supervise.ErrLaunchWaits)
-	}
-	root, found, err := reader.OpenLegionRoot(ctx, w.dispatchProject, c.Issue)
+	root, err := w.dispatch.IssueRow(ctx, c.Issue)
 	if err != nil {
 		return fmt.Errorf("confirm the open Legion root %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 	}
-	if !found || root.LastSeq < readmission.Seq || !root.HandedOver || (root.Status != "todo" && root.Status != "in_progress") {
+	if root.Key != c.Issue || root.Project != w.dispatchProject || root.Parent != nil ||
+		root.LastSeq < readmission.Seq || !root.HandedOver || (root.Status != "todo" && root.Status != "in_progress") {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.LastSeq)

@@ -679,3 +679,47 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 		})
 	}
 }
+
+func TestTheNativeBootReadsAMissedChildBacklogBeforeAnOlderStatusArrives(t *testing.T) {
+	t.Parallel()
+	rig := newBacklogStopRig(t, true)
+	const child = "CAPTURE-972"
+	parent := backlogStopRoot
+	first := record.Issue{Key: child, Tree: parent, Parent: &parent, Project: "CAPTURE", Title: child, Phase: phase.Implementing,
+		Generation: 2, NextChange: 2, NextChanges: 1, Status: "needs_review", DispatchStatus: "needs_review",
+		Rank: "C", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	putOutboxIssue(t, rig.w.pool, rig.w.records, first)
+	rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, Parent: &parent, Title: child,
+		Status: first.DispatchStatus, LastSeq: 1, Rank: "C", HandedOver: true, ResolvedRepo: first.Repo})
+	older := rig.client.move(t, child, "status", backlogStopPerson, backlogStopTo("in_progress"))
+	parked := rig.client.move(t, child, "status", backlogStopPerson, backlogStopTo("backlog"))
+	if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
+		t.Fatalf("the native boot listing: %v", err)
+	}
+	requireParked := func(when string) {
+		t.Helper()
+		got := readIssue(t, rig.w.pool, child)
+		if got == nil || got.Parent == nil || *got.Parent != parent || got.Tree != parent ||
+			got.LastDispatchSeq != parked.Seq || got.Status != "backlog" || got.DispatchStatus != "backlog" ||
+			got.StoppedBy != child || got.StopSeq != parked.Seq || got.Generation != first.Generation ||
+			got.NextChange != first.NextChange || got.NextChanges != first.NextChanges {
+			t.Fatalf("%s left %s at %+v, want backlog at %d under %s, stopped by itself at that revision, in generation %d, change %d",
+				when, child, got, parked.Seq, parent, first.Generation, first.NextChange)
+		}
+		if stopped := backlogStopActor(t, rig.w.pool, child); stopped != "user:a-person" {
+			t.Fatalf("%s left the stop of %s under %q, want user:a-person", when, child, stopped)
+		}
+		if starts := startRowsOf(t, rig.w.pool, child); len(starts) != 0 {
+			t.Fatalf("%s queued new starts for the stopped child %s: %v", when, child, starts)
+		}
+	}
+	requireParked("the native boot listing")
+	rig.settle(t)
+	ends := endSessionRows(t, rig.w, child)
+	rig.receive(t, older)
+	requireParked("the older in_progress event")
+	if got := endSessionRows(t, rig.w, child); got != ends {
+		t.Fatalf("the older active status left %d end_session rows for %s, want the %d from before its replay", got, child, ends)
+	}
+	rig.client.noWrites(t)
+}

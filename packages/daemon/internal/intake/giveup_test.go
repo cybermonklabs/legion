@@ -260,6 +260,145 @@ func giveUpNotices(t *testing.T, pool *pgxpool.Pool) (notices, count int) {
 	return notices, count
 }
 
+func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	for i, tc := range []struct {
+		name, consumer, subject, event string
+		noticeSubject, storedEvent     string
+		reason                         record.IntakeGiveUpReason
+	}{
+		{name: "a malformed issue subject with NUL", consumer: dispatchConsumerName("CAPTURE"),
+			subject:       "notifications.dispatch.issue.CAPTURE.CAPTURE-\x003.issue.updated",
+			noticeSubject: "notifications.dispatch.issue.CAPTURE.CAPTURE-\uFFFD3.issue.updated", reason: record.GiveUpUndecodable},
+		{name: "a malformed issue subject with invalid UTF-8", consumer: dispatchConsumerName("CAPTURE"),
+			subject:       "notifications.dispatch.issue.CAPTURE.CAPTURE-\xff3.issue.updated",
+			noticeSubject: "notifications.dispatch.issue.CAPTURE.CAPTURE-\uFFFD3.issue.updated", reason: record.GiveUpUndecodable},
+		{name: "a listener wake whose event ID contains NUL", consumer: WakeConsumerName("CAPTURE"),
+			subject: legionWakeSubject, event: "listener-\x00-report", storedEvent: "listener-\uFFFD-report",
+			noticeSubject: legionWakeSubject, reason: record.GiveUpBound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			registerCaptureController(t, pool)
+			clock := clocktest.New(now)
+			run := productionRun(t, pool, &lockedBuffer{}, clock)
+			seq := uint64(900 + i)
+			body := capturedIssueUpdatedEnvelope(t)
+			if tc.event != "" {
+				body = envelopeWithID(t, nativeWakeEnvelope(t, "wake"), tc.event)
+			}
+			delivery := newDelivery(t, tc.consumer, tc.subject, body, seq, now.Add(-time.Minute))
+			if _, ours, _ := taskIssueHint(run.spec.Project, delivery, nil); ours {
+				t.Fatal("the fixture would take the owned-issue recovery path")
+			}
+			calls := 0
+			consumeDelivery(t.Context(), delivery, run, failingHandler(&calls))
+			if tc.event != "" {
+				open, found := intakeRecordOf(t, pool, tc.consumer, seq)
+				if !found || open.GivenUp() || open.EndedDelivery != 1 || open.EventID != tc.storedEvent || calls != 1 {
+					t.Fatalf("first wake failure = %+v, found=%t, handler calls=%d, want one open failure with a storable event ID", open, found, calls)
+				}
+				clock.Advance(time.Hour)
+				delivery = delivery.deliveredAgain(uint64(run.spec.GiveUpDeliveries))
+				consumeDelivery(t.Context(), delivery, run, failingHandler(&calls))
+			}
+			if acks, terms, naks := delivery.asked(); acks != 0 || terms != 1 || len(naks) != 0 {
+				t.Fatalf("the deciding delivery asked for %d acknowledgements, %d terms, and naks %v, want one term", acks, terms, naks)
+			}
+			failure, found := intakeRecordOf(t, pool, tc.consumer, seq)
+			if !found || failure.GiveUpReason != tc.reason || failure.Subject != tc.subject || failure.EventID != tc.storedEvent {
+				t.Fatalf("failure = %+v, found=%t, want %s with raw subject %q and stored event ID %q",
+					failure, found, tc.reason, tc.subject, tc.storedEvent)
+			}
+			var notices int
+			var subject string
+			if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(payload->'giveUps'->0->>'subject'), '') from outbox
+				where kind = $1 and payload->>'kind' = $2`, string(record.OutboxKindControllerNotice), string(record.IntakeGaveUpNotice)).
+				Scan(&notices, &subject); err != nil || notices != 1 || subject != tc.noticeSubject {
+				t.Fatalf("give-up notices = %d naming %q, error %v, want one naming %q", notices, subject, err, tc.noticeSubject)
+			}
+		})
+	}
+}
+
+func TestTheGiveUpRule(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		delivered uint64
+		ended     int
+		failedAgo time.Duration
+		retry     time.Duration
+		stop      bool
+		succeed   bool
+		reason    record.IntakeGiveUpReason
+	}{
+		{name: "too few deliveries", delivered: 20, ended: 19, failedAgo: 2 * time.Hour},
+		{name: "too little time", delivered: 21, ended: 20, failedAgo: 59 * time.Minute},
+		{name: "both bounds reached", delivered: 21, ended: 20, failedAgo: time.Hour, reason: record.GiveUpBound},
+		{name: "the previous delivery timed out before the age bound", delivered: 22, ended: 20, failedAgo: 30 * time.Minute, succeed: true},
+		{name: "the previous delivery timed out below the count", delivered: 3, ended: 1, failedAgo: 2 * time.Hour, succeed: true},
+		{name: "the requested retry outlives retention", delivered: 5, ended: 4, failedAgo: time.Minute, retry: 80 * time.Hour, reason: record.GiveUpRetention},
+		{name: "shutdown keeps the earlier failure at the bound", delivered: 21, ended: 20, failedAgo: time.Hour, stop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+			consumer := WakeConsumerName(run.spec.Project)
+			const seq, event = 100, "wake-give-up-bound"
+			body := nativeWakeEnvelope(t, event)
+			message := record.IntakeMessage{Project: run.spec.Project, Consumer: consumer, Subject: legionWakeSubject,
+				StreamSeq: seq, StoredAt: now.Add(-tc.failedAgo), Payload: body, EventSource: "envoy", EventID: event}
+			seedFailure(t, pool, message, tc.ended, tc.delivered-1, now.Add(-tc.failedAgo))
+			delivery := newDelivery(t, consumer, message.Subject, body, seq, message.StoredAt).deliveredAgain(tc.delivered)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			consumeDelivery(ctx, delivery, run, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+				calls++
+				if tc.stop {
+					cancel()
+				}
+				if tc.succeed {
+					return Result{}, nil
+				}
+				if tc.retry != 0 {
+					return Result{}, &RetryLater{After: tc.retry, Err: errAlwaysFails}
+				}
+				return Result{}, errAlwaysFails
+			}))
+			if calls != 1 {
+				t.Fatalf("wake handler ran %d times, want once", calls)
+			}
+			failure, found := intakeRecordOf(t, pool, consumer, seq)
+			acks, terms, naks := delivery.asked()
+			switch {
+			case tc.reason != "":
+				if acks != 0 || terms != 1 || len(naks) != 0 || !found || failure.GiveUpReason != tc.reason || !failure.GivenUpAt.Equal(now) {
+					t.Fatalf("the wake got acks=%d, terms=%d, naks=%v, failure=%+v (found=%t), want one term and %s recorded", acks, terms, naks, failure, found, tc.reason)
+				}
+			case tc.succeed:
+				if acks != 1 || terms != 0 || len(naks) != 0 || found {
+					t.Fatalf("the successful wake got acks=%d, terms=%d, naks=%v, failure=%+v (found=%t), want one ack and no failure", acks, terms, naks, failure, found)
+				}
+			default:
+				ended := int(tc.delivered)
+				if tc.stop {
+					ended = tc.ended
+				}
+				if acks != 0 || terms != 0 || !slices.Equal(naks, []time.Duration{5 * time.Minute}) || !found ||
+					failure.GivenUp() || failure.Deliveries != int(tc.delivered) ||
+					failure.EndedDelivery != ended || !failure.FirstFailedAt.Equal(now.Add(-tc.failedAgo)) {
+					t.Fatalf("the wake got acks=%d, terms=%d, naks=%v, failure=%+v (found=%t), want one capped nak and the failure ended at %d",
+						acks, terms, naks, failure, found, ended)
+				}
+			}
+		})
+	}
+}
+
 func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

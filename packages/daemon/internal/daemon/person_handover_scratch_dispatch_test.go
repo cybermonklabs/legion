@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -1376,5 +1378,206 @@ func TestAPersonsResumeMadeWhileTheDaemonWasDownClearsTheStopAfterTheBootAgainst
 					root.Key, tc.mover, resumed.LastSeq, held.StoppedBy, held.Phase, held.Status, held.LastDispatchSeq, tc.cleared)
 			}
 		})
+	}
+}
+
+func TestAPersonReopeningAVerifiedRootStartsItsArchitectOnceWithTheRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newPersonHandoverRig(t, 1)
+	const title, repo = "Ledger export retries", "acme/widgets"
+	root := r.create(asPerson, title, map[string]any{"labels": []string{"legion"}}).Key
+	active := r.setStatus(root, "in_progress")
+	recordScratchProtectedMerge(t, r.scratch.database, root)
+	client := dispatch.New(r.baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, r.cfg.Project, nil))
+	closed, err := client.RequestClose(ctx, root, dispatch.CloseRequest{
+		RequestID: "41ff9f7b-0408-42f0-a2c2-2175b182f28d", ExpectedRevision: active.LastSeq,
+	})
+	if err != nil || closed.Outcome != closedOutcome {
+		t.Fatalf("verify the close of the merged root %s: %+v, %v", root, closed, err)
+	}
+	closeEvent := r.newestEvent(root, "issue.closed", func(e scratchEvent) bool { return e.Seq == closed.Revision })
+	var closePayload struct {
+		ClosedAt time.Time `json:"closed_at"`
+		Close    struct {
+			Disposition string `json:"disposition"`
+		} `json:"close"`
+	}
+	if err := json.Unmarshal(closeEvent.Payload, &closePayload); err != nil || closePayload.ClosedAt.IsZero() ||
+		closePayload.Close.Disposition != "verified" {
+		t.Fatalf("close event %d of %s: %s, %v, want a verified close with a close time", closeEvent.ID, root, closeEvent.Payload, err)
+	}
+	putOutboxIssue(t, r.pool, record.NewStore(), record.Issue{
+		Key: root, Tree: root, Project: r.cfg.Project, Title: title, Rank: "U", HandedOver: true,
+		Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Phase: phase.Done, Generation: 1,
+		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, LastDispatchSeq: closeEvent.Seq,
+		ClosedOnChecksAt: &closePayload.ClosedAt,
+	})
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		wrote, err := record.NewStore().PutMergeSnapshot(ctx, tx, root, record.Merge{
+			Repo: repo, Number: 42, Base: "main", Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40),
+			MergedAt: closePayload.ClosedAt,
+		})
+		if err == nil && !wrote {
+			return fmt.Errorf("no merge snapshot was written")
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("record the native merge snapshot for %s: %v", root, err)
+	}
+	r.boot()
+	token := r.architectToken(root)
+	if got := r.record(root); !got.VerifiedClosedRoot() || got.Merge.Number != 42 || got.Merge.Repo != repo || r.launches(string(token)) != 0 {
+		t.Fatalf("%s before the person's todo: verified closed=%t, merge=%+v, architect starts=%d, want the closed root, its merge, and no start",
+			root, got.VerifiedClosedRoot(), got.Merge, r.launches(string(token)))
+	}
+
+	reopened := r.setStatus(root, "todo")
+	move := r.newestEvent(root, "issue.updated", func(e scratchEvent) bool { return e.Seq == reopened.LastSeq })
+	if move.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || move.status() != "todo" {
+		t.Fatalf("reopen event %+v, want the person's todo", move)
+	}
+	r.applied(move)
+	wantText := fmt.Sprintf("person smoke set %s to todo (issue.updated, Dispatch sequence %d)", root, move.Seq)
+	requireChange := func() int64 {
+		t.Helper()
+		issue := r.record(root)
+		if issue.Generation != 2 || issue.NextChange != 2 || issue.NextChanges != 1 ||
+			issue.ReadmittedSeq != move.Seq || issue.NextChangeFollows != 42 || issue.NextChangeFollowsRepo != repo {
+			t.Fatalf("%s after the person's todo: generation %d, next change %d (%d total), readmitted at %d, follows %s#%d",
+				root, issue.Generation, issue.NextChange, issue.NextChanges, issue.ReadmittedSeq, issue.NextChangeFollowsRepo, issue.NextChangeFollows)
+		}
+		requests, err := store.ReadOnly(ctx, r.pool, "read the carried request", func(ctx context.Context, tx pgx.Tx) ([]record.Defect, error) {
+			return record.NewStore().Defects(ctx, tx, root)
+		})
+		if err != nil || len(requests) != 1 || requests[0].Kind != record.DefectKindRequest ||
+			requests[0].Role != record.RequesterPerson || requests[0].Person != "smoke" ||
+			requests[0].CarriedBy != 2 || !requests[0].Open() || requests[0].Text != wantText {
+			t.Fatalf("requests on %s: %+v, %v, want one open request carried into change 2 with text %q", root, requests, err, wantText)
+		}
+		return requests[0].ID
+	}
+	requestID := requireChange()
+	testwait.Eventually(t, "one architect process to start for the reopened root "+root, func() bool {
+		return r.launches(string(token)) != 0
+	})
+	if got := r.launches(string(token)); got != 1 {
+		t.Fatalf("%s started %d architect processes after the person's todo, want one", root, got)
+	}
+	if !slices.ContainsFunc(r.rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Claim == token }) {
+		t.Fatalf("%s's one architect start after the person's todo must spawn a process", root)
+	}
+	launch := lastLaunch(t, r.rt, token)
+	session, secret := registerLaunch(t, r.d, launch)
+	r.architects[root] = rigArchitect{launch: launch, session: session, secret: secret}
+	worker := dialShim(t, "unix://"+filepath.Join(r.cfg.StateDir, streamSocket), launch.BootToken)
+	r.ready(root)
+	first := worker.prompt()
+	if first.DeliveryID == "" || strings.Count(first.Message, wantText) != 1 {
+		t.Fatalf("the reopened architect's first prompt %q: %q, want the request %q once", first.DeliveryID, first.Message, wantText)
+	}
+
+	raw, found, err := client.IssueEvent(ctx, root, move.ID)
+	if err != nil || !found {
+		t.Fatalf("read the committed todo event %d for replay: found=%t, %v", move.ID, found, err)
+	}
+	subject := dispatchSubject(root, move.Type)
+	replay, err := json.Marshal(dispatchEnvelope(subject, move.ID, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := jetstream.New(testnats.Connect(t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := js.Publish(ctx, subject, replay)
+	if err != nil || published.Duplicate {
+		t.Fatalf("publish the repeat of event %d as a new stream message: %+v, %v", move.ID, published, err)
+	}
+	dispatchHandled(t, js, r.cfg.Project, published.Sequence)
+	if after := requireChange(); after != requestID {
+		t.Fatalf("replaying the person's todo replaced request %d with %d", requestID, after)
+	}
+	if got := r.launches(string(token)); got != 1 {
+		t.Fatalf("%s started %d architect processes after replaying the same todo, want the original one", root, got)
+	}
+}
+
+func TestAnAuthorizedActiveRootWaitsForAdmissionAtTheCap(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	r.boot()
+	labelled := map[string]any{"labels": []string{"legion"}}
+	occupant := r.create(asPerson, "The only admission slot is held", labelled)
+	r.admit(occupant.Key)
+	waiting := r.create(asPerson, "Move the waiting root directly to active", nil)
+	r.addLabel(waiting.Key, asPerson, "legion")
+	r.queuedByThePerson(waiting.Key, "event", 1)
+	queued := r.issue(waiting.Key)
+	before := len(linesOf(t, r.logs, loadPassMsg))
+	active := r.setStatus(waiting.Key, "in_progress")
+	if active.Status != "in_progress" || active.LastSeq <= queued.LastSeq {
+		t.Fatalf("direct active move returned %+v, want in_progress at a later revision than %d", active, queued.LastSeq)
+	}
+	move := r.newestEvent(waiting.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == active.LastSeq })
+	if move.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || move.status() != "in_progress" {
+		t.Fatalf("direct active event %+v, want the person's in_progress move", move)
+	}
+	r.onTheBus(waiting.Key, move)
+	testwait.Eventually(t, "an admission pass after the active move with the cap full", func() bool {
+		return len(linesOf(t, r.logs, loadPassMsg)) > before
+	})
+	token := r.architectToken(waiting.Key)
+	var holds, pending, occupied bool
+	if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from slots where issue = $1),
+		exists (select 1 from admission_slot_reservations where issue = $1),
+		exists (select 1 from slots where issue = $2)`, waiting.Key, occupant.Key).Scan(&holds, &pending, &occupied); err != nil {
+		t.Fatalf("read held and pending admissions for %s: %v", waiting.Key, err)
+	}
+	if !occupied {
+		t.Fatalf("the capacity control lost the slot held by %s before the release", occupant.Key)
+	}
+	if starts := r.launches(string(token)); holds || pending || starts != 0 {
+		t.Fatalf("%s at full cap holds a slot %t, reserves a slot %t, starts %d architects, want none", waiting.Key, holds, pending, starts)
+	}
+
+	parked := r.setStatus(occupant.Key, "backlog")
+	r.applied(r.newestEvent(occupant.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parked.LastSeq }))
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "give the released slot to the active root without another status change", func() bool {
+		if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from slots where issue = $1),
+			exists (select 1 from slots where issue = $2)`, waiting.Key, occupant.Key).Scan(&holds, &occupied); err != nil {
+			t.Fatalf("read admission after parking %s: %v", occupant.Key, err)
+		}
+		return holds && !occupied
+	})
+	testwait.Eventually(t, "launch the active root's architect after it holds admission", func() bool {
+		return r.launches(string(token)) > 0
+	})
+	launch := lastLaunch(t, r.rt, token)
+	session, secret := registerLaunch(t, r.d, launch)
+	r.architects[waiting.Key] = rigArchitect{launch: launch, session: session, secret: secret}
+	worker := dialShim(t, "unix://"+filepath.Join(r.cfg.StateDir, streamSocket), launch.BootToken)
+	r.ready(waiting.Key)
+	first := worker.prompt()
+	if first.DeliveryID == "" || !strings.Contains(first.Message, waiting.Key) || r.launches(string(token)) != 1 {
+		t.Fatalf("%s got prompt %q with delivery %q after %d starts, want one first turn naming the root",
+			waiting.Key, first.Message, first.DeliveryID, r.launches(string(token)))
+	}
+	if current := r.issue(waiting.Key); current.Status != "in_progress" || current.LastSeq < active.LastSeq {
+		t.Fatalf("%s was re-written to a different status on admission: %+v", waiting.Key, current)
+	}
+	for _, event := range r.issueEvents(waiting.Key) {
+		if event.Seq <= active.LastSeq || event.Type != "issue.updated" {
+			continue
+		}
+		var changed struct {
+			Fields []string `json:"changed"`
+		}
+		if err := json.Unmarshal(event.Payload, &changed); err != nil {
+			t.Fatalf("read fields changed by %s: %v", event.factID(), err)
+		}
+		if slices.Contains(changed.Fields, "status") {
+			t.Fatalf("admission changed the already active status of %s at sequence %d (%s)", waiting.Key, event.Seq, event.status())
+		}
 	}
 }
