@@ -1123,3 +1123,32 @@ func TestThePilotTakesItsOwnLegacyNameAfterItsPassLeavesTheHold(t *testing.T) {
 	accessTokenOf(t, status, body)
 	pilotHasFixedHold(t, f, "after the legacy pilot's valid bootstrap")
 }
+
+// TestARetryThroughAReplicaOfAnotherPilotAccountKeepsTheFirstAccountsName registers the pilot and
+// then retries that registration — the same registrar, actor, generation, key and grant — through
+// a replica whose settings name another pilot account, as a rollout that moves the name runs. A
+// registration records the holder from the settings of the broker that runs it, so this retry is
+// the one path that could re-point a live binding's holder and hold the name for the other
+// account. It is refused, and the binding and its hold both still name the first account: a
+// setting that moves the name takes effect only after the pilot's binding ends.
+func TestARetryThroughAReplicaOfAnotherPilotAccountKeepsTheFirstAccountsName(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	registerPilot(t, f, key, 1)
+	changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, _ *oauth.ExchangeConfig) {
+		pilot.Account, pilot.Subject = secondMachine, "110"+secondMachine
+	})
+	if _, err := changed.provider.RegisterActorBinding(t.Context(), registrar, pilotBinding(t, key, 1)); !errors.Is(err, oauthstore.ErrSessionHeld) {
+		t.Fatalf("the retry through a replica of another pilot account = %v; want ErrSessionHeld", err)
+	}
+	var holder, principal string
+	if err := f.pool.QueryRow(t.Context(), `select coalesce(actor.holder, ''), hold.principal from oauth_actor_bindings actor
+		join oauth_session_bindings hold on hold.session = actor.session
+		where actor.session = $1 and actor.ended_at is null`, pilotSession).Scan(&holder, &principal); err != nil {
+		t.Fatalf("read the binding and its hold after the retry: %v", err)
+	}
+	if want := google.Principal(signInMachine); holder != want || principal != want {
+		t.Fatalf("after the retry the binding names %q and the name is held by %q; want %s in both", holder, principal, want)
+	}
+}
