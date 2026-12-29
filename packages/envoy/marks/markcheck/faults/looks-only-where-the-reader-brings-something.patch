@@ -8,7 +8,7 @@
  	refused map[string]note
  	written map[string]write
  	// sighted is the newest number that this process has seen of each mark and answer in the last two passes, for as long as a
-@@ -320,6 +321,7 @@
+@@ -319,6 +320,7 @@
  	store, err := l.keys.Store(ctx)
  	l.mu.Lock()
  	l.isIn(store)

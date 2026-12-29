@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -1157,9 +1157,7 @@
+@@ -1155,9 +1155,7 @@
  		return nil
  	}
  	id := cmp.Or(ending.ID, marks.NewID(rand.Reader))

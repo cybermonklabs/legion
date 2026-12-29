@@ -1208,3 +1208,31 @@ func TestAKeptEndThatIsAnsweredEndsNoLaterSuspend(t *testing.T) {
 		require.Equal(r, marks.AgentSuspended, r.record.get().State)
 	})
 }
+
+// The store of the answers is made anew, and its numbers begin again below those that the owner has seen. An answer there is found
+// all the same once two passes are over, however often a look shows its lower number meanwhile.
+func TestAnAnswerWithALowerNumberIsFoundInTheEnd(t *testing.T) {
+	t.Parallel()
+	const a, c = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "cccccccccccccccccccccccccccccccc"
+	mail := keyOf(native.MarkKindMail, session)
+	begins(t, func(r *rig) {
+		r.keepsAnswers = true
+		r.revision = 1000
+		r.record.agents[session] = marks.Agent{MarkID: a, MarkStore: "one", IsMarkOver: true, MayHaveAnswers: true}
+		r.values[mail] = marks.Found{Data: r.encoded(native.Answer{ID: a, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}), Revision: 1000}
+	}, func(r *rig) {
+		r.after(markowner.PassEvery + time.Second)
+		require.Equal(r, a, r.record.get().MarkID)
+		r.hub.mu.Lock()
+		r.values[mail] = marks.Found{Data: r.encoded(native.Answer{ID: c, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}), Revision: 5}
+		r.hub.mu.Unlock()
+		began := time.Now()
+		for time.Since(began) < 10*time.Minute && r.record.get().FoundID != c && r.record.get().MarkID != c {
+			_ = r.loop.Look(r.Context(), session)
+			r.after(time.Second)
+			r.record.changes(reportsBack)
+		}
+		require.Less(r, time.Since(began), 4*markowner.PassEvery)
+		r.failures = nil
+	})
+}

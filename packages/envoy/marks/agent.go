@@ -263,13 +263,14 @@ func (f Found) isByAnother(end native.Mark) bool {
 }
 
 // Notes is the agent once the owner has found an end by somebody else under the key of its mark, whatever stands there by now. It is
-// started where that is the end of the present suspend. isNew is not set where found holds no such end, or one that the record has.
+// started where that is the end of the present suspend, also where the owner has written that end again and the record does not know it.
+// isNew is not set where found holds no such end, or one that the record has.
 func (a Agent) Notes(found Found, id string) (noted Agent, isNew bool) {
 	end, err := native.DecodeMark(found.Data)
-	if err != nil || !a.IsUnanswered(end) && !a.isNews(found, end) {
+	isOver := err == nil && a.State != AgentRunning && a.isEndedBy(end) && (a.MarkEndedAs == "" || a.IsUnanswered(end))
+	if err != nil || !isOver && !a.IsUnanswered(end) && !a.isNews(found, end) {
 		return a, false
 	}
-	isOver := a.State != AgentRunning && a.isEndedBy(end)
 	if noted = a.Ended(end, id); isOver {
 		noted = noted.Start()
 	}
