@@ -484,12 +484,10 @@ func TestNoLoss(t *testing.T) {
 	barrier.Open(t, readerHeld.Server)
 	t.Logf("k-no-loss: the insert %s, its reader killed, ended on %s as its query log says: %q", readerHeld.QueryID, readerHeld.Server, barrier.Ended(t, readerHeld, kills.deadline))
 	killed.publishRange(t, store, killReaderAt+1, startReaderAt)
-	restore := shortenAckWait(t, store, kills)
 	store.StartReader(t)
 	kills.awaitRetry(t, barrier, readerHeld)
 	t.Logf("k-no-loss: the %d messages of the held insert %s came back %s after their publish began; the shipped %s acknowledgement wait brings them back no sooner", len(readerHeld.Keys), readerHeld.QueryID, time.Since(publishing).Round(time.Millisecond), shippedAckWait)
 	requireAckWait(t, store, kills, redeliveryWait)
-	restore()
 	for _, server := range servers {
 		took, held := kills.await(t, store, killed, server, startReaderAt, time.Now())
 		t.Logf("k-no-loss: after the reader's kill %s held seq 1 to %d whole %s after the new reader's start: %s", server, startReaderAt, took, held.describe(startReaderAt))
@@ -615,14 +613,12 @@ func TestNoLossControls(t *testing.T) {
 	store.KillReader(t)
 
 	drain := newPhase(t, "control: the shipped reader drains both controls", controlBudget)
-	restore := shortenAckWait(t, store, drain)
 	store.StartReader(t)
 	for _, batch := range []noLossBatch{alone, refused} {
 		took, held := drain.await(t, store, batch, up, batch.n, time.Now())
 		t.Logf("control: the shipped reader, started in their place, stored %s on %s within %s: %s", batch.name, up, took, held.describe(batch.n))
 	}
 	requireAckWait(t, store, drain, redeliveryWait)
-	restore()
 	store.StartServer(t, down)
 	for _, batch := range []noLossBatch{alone, refused} {
 		took, held := drain.await(t, store, batch, down, batch.n, time.Now())
