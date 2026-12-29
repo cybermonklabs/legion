@@ -72,6 +72,7 @@ go_test(
         "kv_read_test.go",
         "lanes_test.go",
         "level_test.go",
+        "listener_fixture_test.go",
         "move_rows_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
