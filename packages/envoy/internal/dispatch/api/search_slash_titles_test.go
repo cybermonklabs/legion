@@ -1,9 +1,11 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -224,4 +227,76 @@ func TestAWordBetweenSlashesFindsNoTitleItsReaderMayNotRead(t *testing.T) {
 			t.Errorf("%s: a search answers %v; want %v", reader.login, found, reader.want)
 		}
 	}
+}
+
+// A document found by a word of its name alone, written between slashes, is drawn as every found
+// document is: where its plan task names an issue the reader may not open, its snippet is drawn
+// again without that issue. The word is in no vector of the document, so its title list alone finds
+// it. Before the producer's project is private, the snippet names the producer, which is the control
+// that the snippet shows the task's dependencies at all; after, an outsider finds the document with
+// nothing of the producer in the answer, and a reader of the private project still sees it.
+//
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestADocumentFoundByItsNameAloneConcealsANowPrivatePlanBinding(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	producer := rig.issue(t, privateTestProject, "Producer for the name search", nil)
+	public := rig.issue(t, brokerTestProject, "Public producer for the name search", nil)
+	consumer := rig.issue(t, brokerTestProject, "Consumer whose plan is found by its name", nil)
+	createIssueDocument(t, rig.handler, producer, "plan.md",
+		":::plan_task{#private-material role=\"implementer\"}\nPrepare the first input.\n:::\n")
+	createIssueDocument(t, rig.handler, public, "plan.md",
+		":::plan_task{#public-material role=\"implementer\"}\nPrepare the second input.\n:::\n")
+	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-private-material"
+	publicRef := "dispatch://" + public + "/artifact/plan-md#b-public-material"
+	const body = "Assemble both inputs for delivery."
+	plan := createIssueDocument(t, rig.handler, consumer, "zephyr/quokka.md",
+		fmt.Sprintf(":::plan_task{#make role=\"implementer\" needs=\"%s %s\"}\n%s\n:::\n", privateRef, publicRef, body))
+	settleServed(t, rig.served)
+	requireIndexedAt(t, rig.database, plan.ID, 1)
+
+	const q = "quokka"
+	ctx := t.Context()
+	drainSearchItems(t, ctx, rig.database)
+	var named, inVector bool
+	if err := rig.database.Pool.QueryRow(ctx, `select name @@ plainto_tsquery('english', $2), search @@ plainto_tsquery('english', $2)
+		from search_items where kind = 'document' and id = $1`, plan.ID, q).Scan(&named, &inVector); err != nil {
+		t.Fatalf("read the plan's search item: %v", err)
+	}
+	if !named || inVector {
+		t.Fatalf("control: the plan's name holds %s: %v, and its vector: %v; want the name alone", q, named, inVector)
+	}
+
+	check := func(t *testing.T, token string, seesPrivate bool) {
+		t.Helper()
+		request := rig.caller.presenting(t, http.MethodGet, "/api/v1/search/results?"+url.Values{
+			"q": {q}, "kind": {"document"}, "keywords_only": {"true"},
+		}.Encode(), token, nil)
+		request.Header.Set("Dispatch-Trees", "1")
+		response := rig.serve(request)
+		requireTaken(t, "search for the plan by its name", response, http.StatusOK)
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		if len(answer.Results) != 1 || answer.Results[0].Kind != "document" || answer.Results[0].ID != plan.ID {
+			t.Fatalf("the search did not find the one plan %s by its name: %s", plan.ID, response.Body)
+		}
+		hit := answer.Results[0]
+		for part, text := range map[string]string{"snippet": hit.Snippet, "snippet tree": string(hit.SnippetTree)} {
+			if !strings.Contains(text, publicRef) {
+				t.Errorf("the %s lost the visible dependency %q: %s", part, publicRef, text)
+			}
+			if seesPrivate && !strings.Contains(text, privateRef) {
+				t.Errorf("the %s lost the authorized pointer %q: %s", part, privateRef, text)
+			}
+		}
+		if !seesPrivate && (strings.Contains(response.Body.String(), producer) || strings.Contains(response.Body.String(), "private-material")) {
+			t.Errorf("the answer discloses the now-private producer pointer %q: %s", privateRef, response.Body)
+		}
+	}
+	t.Run("before-privacy-change", func(t *testing.T) { check(t, scopedToken, true) })
+	rig.makePrivate(t)
+	settleServed(t, rig.served)
+	requireTaken(t, "outsider can no longer read the producer",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+producer, nil), http.StatusNotFound)
+	t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, namingToken, true) })
+	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, scopedToken, false) })
 }

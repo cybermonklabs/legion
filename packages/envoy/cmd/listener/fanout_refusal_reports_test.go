@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -160,6 +162,50 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 				t.Fatalf("an attempt record of %s is there: %t, want %t", sessionID, got, tc.wantAttempt)
 			}
 		})
+	}
+}
+
+func TestAFailedFanoutToALiveSessionEndsAtTheTwentiethDeliveryOfAnOldTerm(t *testing.T) {
+	t.Parallel()
+	const consumer = "listener-fanout-last-try"
+	uri := testnats.URL(t)
+	acks, sub := watchAcks(t, uri), ackBoundSubscription(t, uri)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	const sessionID, topic = "ses_fanout_last_try", "notifications.github.acme.fanout-last-try.mention"
+	if _, err := harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
+		t.Fatalf("register %s's interest: %v", sessionID, err)
+	}
+	if err := harness.sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
+		t.Fatalf("register %s's entry: %v", sessionID, err)
+	}
+	testwait.Eventually(t, "the seeded entry of "+sessionID+" to be readable", func() bool {
+		_, err := harness.sessions.Get(sessionID)
+		return err == nil
+	})
+	harness.config.undecided.begin(0, 0, time.Now().Add(-undecidedDelayMax))
+	handler := jetStreamDeliveryHandler(harness.config)
+	item := listenerTestEnvelope(topic, "fanout-last-try")
+	hand := func(delivered uint64) ackRecord {
+		msg := ackedDelivery(sub, consumer, 7, delivered)
+		msg.Subject, msg.Data = topic, marshalListenerEnvelope(t, item)
+		handler(context.Background(), msg)
+		return acks.answer(t, consumer, 7, delivered)
+	}
+	ended := map[string]any{"level": "WARN", "event_id": item.EventID, "delivered": float64(consumerMaxDeliver)}
+
+	if answer := hand(consumerMaxDeliver - 1); !answer.waited(durableRetryDelay) {
+		t.Fatalf("the 19th delivery was answered %s, want it sent back for %s", answer, durableRetryDelay)
+	}
+	if answer := hand(consumerMaxDeliver); !answer.acknowledged() {
+		t.Fatalf("the 20th delivery was answered %s, want an acknowledgement", answer)
+	}
+	if lines := linesIn(harness.logs.String(), lastTryFailedLine, ended); len(lines) != 1 {
+		t.Fatalf("the last try logged %v, want one WARN %q:\n%s", lines, lastTryFailedLine, harness.logs.String())
 	}
 }
 

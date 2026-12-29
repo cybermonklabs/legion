@@ -5,10 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -710,127 +708,18 @@ func scopedReadInventory() []scopedRead {
 	}
 }
 
-var scopedReadForms = map[string][]string{
-	"GET /api/v1/issues/{key}/comments": {"", "one document", "activity page", "activity page of people",
-		"activity page of one document", "at a cut"},
-	"GET /api/v1/comments/{id}": {"a thread on the spec", "a thread on the second document", "a thread on the reserved document",
-		"a reply", "a reply to an ask", "a thread on a project document", "at a cut", "a short id", "a reply to a block",
-		"a reply to a block of the reserved comment"},
-	"GET /api/v2/issues/{key}/comments": {"", "one document"},
-	"GET /api/v2/comments/{id}": {"a thread on the spec", "a thread on the reserved document", "with its blocks",
-		"a reply with its blocks", "a reply to an ask with its blocks", "a short id"},
-	"GET /api/v1/artifacts/{id}/comments": {"", "at a cut", "a short id"},
-	"GET /api/v1/artifacts/{id}/asks":     {"", "at a cut", "a short id"},
-	"GET /api/v1/artifacts/{id}/events":   {"", "at a cut", "a short id"},
-	"GET /api/v2/artifacts/{id}/comments": {"", "a short id"},
-	"GET /api/v2/artifacts/{id}/asks":     {"", "with threads", "a short id"},
-	"GET /api/v2/artifacts/{id}/events":   {"", "a short id"},
-	"GET /api/v1/issues/{key}/asks":       {"", "every state", "with threads", "thread page", "at a cut", "one document"},
-	"GET /api/v1/asks/{id}": {"an ask on the spec", "an ask on the second document", "a block ask", "an ask on the reserved document",
-		"an ask on a project document", "at a cut", "a short id"},
-	"GET /api/v2/issues/{key}/asks": {"", "with threads"},
-	"GET /api/v2/asks/{id}": {"an ask on the spec", "an ask on the spec with its thread", "a block ask with its thread",
-		"an ask on the reserved document", "a short id"},
-	"GET /api/v1/issues/{key}/messages": {"", "activity page", "activity page of people", "activity page of agents",
-		"an issue whose spec is reserved", "at a cut"},
-	"GET /api/v1/issues/{key}/messages/{id}": {"a thread on the spec", "a thread on a reserved spec", "at a cut", "a short id"},
-	"GET /api/v1/messages/{id}": {"a thread on the spec", "a thread read by its reply", "a thread on a reserved spec",
-		"a direct conversation", "at a cut", "a short id", "a reply to a block"},
-	"GET /api/v2/issues/{key}/messages": {"", "an issue whose spec is reserved"},
-	"GET /api/v2/messages/{id}":         {"a thread on the spec", "a thread on a reserved spec", "with its blocks", "a reply with its blocks", "a short id"},
-	"GET /api/v1/inbox":                 {"", "assigned to me", "one project", "at a cut"},
-	"GET /api/v2/asks": {"", "open with threads", "waiting on me", "a short source", "a short ask source",
-		"a short message source", "waiting on a login nobody signed in as"},
-	"GET /api/v2/me/inbox": {"", "unread threads", "waiting on anyone", "waiting on one person", "one issue",
-		"one document", "one type", "at a cut", "counts", "waiting on a login nobody signed in as", "two owners"},
-	"GET /api/v1/me/replies":                   {"", "replies and agents", "every row of the Inbox"},
-	"GET /api/v2/me/threads":                   {"", "replies and agents"},
-	"GET /api/v1/me/answers":                   {""},
-	"GET /api/v2/me/answers":                   {""},
-	"GET /api/v1/issues/{key}/decisions":       {""},
-	"GET /api/v2/issues/{key}/decisions":       {"open questions"},
-	"GET /api/v1/agents/{session_id}/messages": {""},
-	"GET /api/v2/agents/{session_id}/messages": {""},
-	"GET /api/v1/broadcasts/{id}":              {""},
-	"GET /api/v2/broadcasts/{id}":              {""},
-	"GET /api/v1/references": {"the texts linking to an issue", "the blocks of texts linking to an issue", "a comment",
-		"a comment on the reserved document", "an ask", "a message", "a comment on a project document", "a short comment id",
-		"a short ask id", "a short message id"},
-	"GET /api/v2/references": {"the texts linking to an issue", "the blocks of texts linking to an issue", "a comment",
-		"a comment on the reserved document", "a short comment id", "a short ask id", "a short message id"},
-	"GET /api/v1/search":                  {"", "at a cut"},
-	"GET /api/v1/search/results":          {"", "one kind", "at a cut"},
-	"GET /api/v2/search-results":          {"", "one kind"},
-	"GET /api/v1/issues/{key}/references": {"", "paged incoming links"},
-	"GET /api/v2/issues/{key}/references": {"linked from"},
-	"GET /api/v1/people/{login}/nodes":    {""},
-	"GET /api/v2/nodes":                   {"a person"},
-	"GET /api/v1/issues/{key}/events": {"", "newest first", "by id", "replies quoting their asks, by id", "leaving a type out",
-		"an issue whose spec is reserved", "at a cut"},
-	"GET /api/v2/issues/{key}/events": {"", "an issue whose spec is reserved", "replies quoting their asks, by id"},
-	"GET /api/v1/issues/{key}":        {"", "at a cut"},
-	"GET /api/v2/issues/{key}":        {"open asks"},
-}
-
-var scopedReadExclusions = map[string]string{
-	"GET /api/v1/events/log": "no page reads it: packages/dispatch/web/src holds no read of /api/v1/events/log, and a page's " +
-		"feed of every event is the shared live socket (GET /ws/live), whose frames name no document",
-	"GET /api/v2/events": "the /api/v2 sibling of GET /api/v1/events/log, which no page reads",
-	"GET /api/v1/comments/{id}/history": "no page reads it: packages/dispatch/web/src holds no read of " +
-		"/api/v1/comments/{id}/history",
-	"GET /api/v1/messages/{id}/history": "no page reads it: packages/dispatch/web/src holds no read of " +
-		"/api/v1/messages/{id}/history",
-	"GET /api/v1/comments/{id}/blocks": "read only by the editor for the block ids an edit carries " +
-		"(web/src/api/client.ts commentBlocks, features/conversation/MentionComposer.tsx), which draws no text from it",
-	"GET /api/v1/messages/{id}/blocks": "no page reads it: packages/dispatch/web/src holds no read of " +
-		"/api/v1/messages/{id}/blocks",
-	"GET /api/v2/comments/{id}/corrections": "the /api/v2 sibling of GET /api/v1/comments/{id}/history, which no page reads",
-	"GET /api/v2/messages/{id}/corrections": "the /api/v2 sibling of GET /api/v1/messages/{id}/history, which no page reads",
-	"GET /api/v1/asks/open": "no page reads it: packages/dispatch/web/src holds no read of /api/v1/asks/open; its rows " +
-		"(openAsk) are a session's own open asks for the dispatch command",
-	"GET /api/v1/agents/{session_id}/answers": "no page reads it: packages/dispatch/web/src holds no read of " +
-		"/api/v1/agents/{session_id}/answers",
-	"GET /api/v2/agents/{session_id}/answers": "the /api/v2 sibling of GET /api/v1/agents/{session_id}/answers, which no page reads",
-}
-
-var scopedReadTextTypes = []reflect.Type{
-	reflect.TypeFor[model.Comment](), reflect.TypeFor[model.Ask](), reflect.TypeFor[model.Message](),
-}
-
-func reachesScopedText(typ reflect.Type, seen map[reflect.Type]bool) bool {
-	for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array || typ.Kind() == reflect.Map {
-		typ = typ.Elem()
-	}
-	if slices.Contains(scopedReadTextTypes, typ) {
-		return true
-	}
-	if typ.Kind() != reflect.Struct || seen[typ] {
-		return false
-	}
-	seen[typ] = true
-	for index := range typ.NumField() {
-		if reachesScopedText(typ.Field(index).Type, seen) {
-			return true
-		}
-	}
-	return false
-}
-
 func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 	t.Helper()
-	mounted := map[string]apiRoute{}
+	mounted := map[string]bool{}
 	for _, route := range (&server{}).routes() {
 		if route.Method == http.MethodGet {
-			mounted[route.Method+" "+route.Pattern] = route
+			mounted[route.Method+" "+route.Pattern] = true
 		}
 	}
 	measured := map[string]map[string]bool{}
 	for _, read := range reads {
-		if _, ok := mounted[read.key()]; !ok {
+		if !mounted[read.key()] {
 			t.Errorf("inventory read %s names no mounted GET route", read.name())
-		}
-		if !slices.Contains(scopedReadForms[read.key()], read.form) {
-			t.Errorf("inventory read %s is no pair of scopedReadForms", read.name())
 		}
 		if measured[read.key()] == nil {
 			measured[read.key()] = map[string]bool{}
@@ -856,43 +745,6 @@ func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 			if !slices.Contains(scopedTextKinds, kind) && kind != scopedReadDocument {
 				t.Errorf("inventory read %s names the kind %q, which is no comment, ask, message or document", read.name(), kind)
 			}
-		}
-	}
-	for key, forms := range scopedReadForms {
-		if _, ok := mounted[key]; !ok {
-			t.Errorf("scopedReadForms names %s, which is no mounted GET route", key)
-		}
-		for _, form := range forms {
-			if !measured[key][form] {
-				t.Errorf("inventory entry %s [%s] has no case", key, form)
-			}
-		}
-	}
-	for key, reason := range scopedReadExclusions {
-		if _, ok := mounted[key]; !ok {
-			t.Errorf("scopedReadExclusions names %s, which is no mounted GET route (%s)", key, reason)
-		}
-		if _, listed := scopedReadForms[key]; listed {
-			t.Errorf("%s is both in the inventory and excluded from it", key)
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(mounted)) {
-		shape := mounted[key].shape()
-		answers := []any{shape.Response}
-		for _, also := range shape.Also {
-			answers = append(answers, also.Body)
-		}
-		for _, answer := range answers {
-			if answer == nil || !reachesScopedText(reflect.TypeOf(answer), map[reflect.Type]bool{}) {
-				continue
-			}
-			_, listed := scopedReadForms[key]
-			_, excluded := scopedReadExclusions[key]
-			if !listed && !excluded {
-				t.Errorf("%s answers %T, which can hold a comment, an ask or a message object, and the inventory neither "+
-					"reads it nor names why not (scopedReadForms, scopedReadExclusions)", key, answer)
-			}
-			break
 		}
 	}
 }

@@ -2,11 +2,13 @@ package store
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -177,7 +179,9 @@ func TestASlashRequeueThatTheBoundEndsLeavesTheTransactionToGoOn(t *testing.T) {
 
 // One bound covers every statement of the requeue together: a requeue that waits 600 ms to read its
 // receipt and would wait 800 ms more to queue the items, each under 1 s, ends at its bound with no
-// queue row and no receipt, and the transaction goes on and commits.
+// queue row and no receipt, and the transaction goes on and commits. Both waits are timed from the
+// moment the requeue is seen waiting for the receipt's lock, so a stall before that moment shortens
+// neither.
 func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -195,23 +199,38 @@ func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 	}
 	receipts := hold(`lock table release_pass_receipts in access exclusive mode`)
 	queue := hold(`lock table search_items_queue in share mode`)
-	started := time.Now()
-	var released sync.WaitGroup
-	for _, held := range []struct {
-		holder pgx.Tx
-		until  time.Duration
-	}{{receipts, 600 * time.Millisecond}, {queue, 1400 * time.Millisecond}} {
-		released.Add(1)
-		go func() {
-			defer released.Done()
-			time.Sleep(time.Until(started.Add(held.until)))
-			if err := held.holder.Rollback(context.WithoutCancel(ctx)); err != nil {
-				t.Errorf("release a lock: %v", err)
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		unheld := context.WithoutCancel(ctx)
+		defer queue.Rollback(unheld)
+		defer receipts.Rollback(unheld)
+		var waits bool
+		for until := time.Now().Add(30 * time.Second); !waits && time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+			if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+				where datname = current_database() and wait_event_type = 'Lock' and query like '%release_pass_receipts%'
+				  and pid <> pg_backend_pid())`).Scan(&waits); err != nil {
+				t.Errorf("read whether the requeue waits for the receipt's lock: %v", err)
+				return
 			}
-		}()
-	}
+		}
+		if !waits {
+			t.Error("the requeue was never seen waiting for the receipt's lock")
+			return
+		}
+		seen := time.Now()
+		time.Sleep(600 * time.Millisecond)
+		if err := receipts.Rollback(unheld); err != nil {
+			t.Errorf("release the receipt's lock: %v", err)
+		}
+		time.Sleep(time.Until(seen.Add(1400 * time.Millisecond)))
+		if err := queue.Rollback(unheld); err != nil {
+			t.Errorf("release the queue's lock: %v", err)
+		}
+	}()
+	started := time.Now()
 	queued, err := requeueSlashNamesIn(t, ctx, database, "build-a")
-	released.Wait()
+	<-released
 	if err == nil || queued != 0 {
 		t.Fatalf("a requeue that waited %v in all queued %d rows (%v), want none and an error", time.Since(started), queued, err)
 	}
@@ -221,5 +240,53 @@ func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 	}
 	if inQueue := queuedSearchItemKeys(t, ctx, database); len(inQueue) != 0 {
 		t.Errorf("the ended requeue left %v in the queue, want nothing", inQueue)
+	}
+}
+
+// The requeue's rows of search_items_queue send no write stamp (search_items_queue_stamp), so the
+// release that queues thousands of items logs no SearchWriteCommittedLine for them. It sets
+// dispatch.search_write_stamps back as it found it: a write the same transaction makes after it is
+// stamped, which is also the control that this connection receives the stamps.
+func TestASlashRequeueStampsNoWrite(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	slashed := seedSlashNamedSearchItems(t, ctx, database)
+	config := database.Pool.Config().ConnConfig.Copy()
+	config.Tracer = nil
+	config.RuntimeParams[searchWriteStampsSetting] = "on"
+	config.RuntimeParams["client_min_messages"] = "notice"
+	var mu sync.Mutex
+	var stamped []string
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+		if notice.Message == queuedSearchItemNotice {
+			mu.Lock()
+			stamped = append(stamped, notice.Detail)
+			mu.Unlock()
+		}
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer conn.Close(ctx)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if queued, err := RequeueSlashNamedSearchItems(ctx, tx, "build-a"); err != nil || queued != int64(len(slashed)) {
+		t.Fatalf("the requeue queued %d rows (%v), want %d", queued, err, len(slashed))
+	}
+	if _, err := tx.Exec(ctx, `insert into search_items_queue (kind, item_id) values ('issue', 'SRCH-2')`); err != nil {
+		t.Fatalf("queue a write after the requeue: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(stamped, []string{"issue SRCH-2"}) {
+		t.Errorf("the commit stamped %v; want the write after the requeue alone, issue SRCH-2", stamped)
 	}
 }

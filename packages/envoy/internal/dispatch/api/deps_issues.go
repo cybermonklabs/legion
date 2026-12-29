@@ -18,6 +18,9 @@ type issuesDeps struct {
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
+	// AllowOmittedArchitectSession lets a proven daemon omit the session for an outside task
+	// under its active native plan grant and a proven current architect.
+	AllowOmittedArchitectSession bool
 	// OutageIssueProjects are the project keys whose proven Legion daemon may open its project's
 	// outage issue while IssueCreateScope is on (cmd/dispatch:
 	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS; outageIssueGranted). Empty grants no daemon.
@@ -41,6 +44,8 @@ type IssuesDepsInput struct {
 	NewIssueSession string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
+	// AllowOmittedArchitectSession is the compatibility phase of outside task takes.
+	AllowOmittedArchitectSession bool
 	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See Deps.OutageIssueProjects.
 	OutageIssueProjects []string
 	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND. See Deps.IssueStreamBound.
@@ -58,11 +63,12 @@ func newIssuesDeps(input IssuesDepsInput) (issuesDeps, error) {
 		return issuesDeps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_SESSION %q (expected a session id)", newIssue.Session)
 	}
 	return issuesDeps{
-		NewIssueLabel:       newIssue.Label,
-		NewIssueSession:     newIssue.Session,
-		IssueCreateScope:    input.IssueCreateScope,
-		OutageIssueProjects: input.OutageIssueProjects,
-		IssueStreamBound:    input.IssueStreamBound,
-		ParentStatusRule:    input.ParentStatusRule,
+		NewIssueLabel:                newIssue.Label,
+		NewIssueSession:              newIssue.Session,
+		IssueCreateScope:             input.IssueCreateScope,
+		AllowOmittedArchitectSession: input.AllowOmittedArchitectSession,
+		OutageIssueProjects:          input.OutageIssueProjects,
+		IssueStreamBound:             input.IssueStreamBound,
+		ParentStatusRule:             input.ParentStatusRule,
 	}, nil
 }

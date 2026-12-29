@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,9 +31,8 @@ func (tx *refusingTx) Begin(context.Context) (pgx.Tx, error) {
 // The announcer's transaction tries the requeue of the search items named with a '/' first. A
 // requeue that fails still leaves the transaction to the delivery-rank cutover, whose run after the
 // commit is answered, and its error wraps startup.ErrAgreedUndone, so the announcer commits and
-// passes again. Where neither queued a row nor answered a func, agreedOnBuild answers none, so a
-// testhooks build that holds the cutover holds at no such pass. An error of the cutover is answered
-// as it is.
+// passes again. Where neither queued a row nor answered a func, agreedOnBuild answers none. An error
+// of the cutover is answered as it is.
 func TestTheFleetsAgreementRequeuesSlashNamesThenCutsTheDeliveryRankOver(t *testing.T) {
 	tx := &refusingTx{}
 	ran, handed := false, false
@@ -67,10 +67,12 @@ func TestTheFleetsAgreementRequeuesSlashNamesThenCutsTheDeliveryRankOver(t *test
 	}
 }
 
-// The fleet's agreement requeues the search items named with a '/' and logs one line for the whole
-// requeue, with its count, after the commit, and no line that names an item it queued.
+// The fleet's agreement requeues the search items named with a '/' through the store's own pool,
+// whose sessions stamp each searchable write, and logs one line for the whole requeue, with its
+// count, after the commit: no store.SearchWriteCommittedLine and no other line that names an item it
+// queued. The control is the seeded issues' own writes, which log that line.
 //
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault), which the store writes its lines to.
 func TestTheSlashRequeueLogsOneLineWithItsCount(t *testing.T) {
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
@@ -90,6 +92,9 @@ func TestTheSlashRequeueLogsOneLineWithItsCount(t *testing.T) {
 			fmt.Sprintf("SLSH-%d", n), n, fmt.Sprintf("Dispatch/Legion/Envoy %d", n), fmt.Sprintf("%08d", n))
 	}
 	before := len(logged.String())
+	if seeded := logged.Lines(store.SearchWriteCommittedLine); !strings.Contains(seeded, `"id":"SLSH-1"`) {
+		t.Fatalf("control: the seeded issue SLSH-1 logged no committed-write line, so this pool stamps no write; logged %q", seeded)
+	}
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -107,6 +112,7 @@ func TestTheSlashRequeueLogsOneLineWithItsCount(t *testing.T) {
 
 	var counts []float64
 	var naming []string
+	stamped := 0
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()[before:]), "\n") {
 		var entry struct {
 			Msg  string   `json:"msg"`
@@ -115,15 +121,20 @@ func TestTheSlashRequeueLogsOneLineWithItsCount(t *testing.T) {
 		if line == "" || json.Unmarshal([]byte(line), &entry) != nil {
 			continue
 		}
-		if entry.Msg == slashRequeueLine && entry.Rows != nil {
-			counts = append(counts, *entry.Rows)
-		}
 		if strings.Contains(line, "SLSH-") {
 			naming = append(naming, line)
 		}
+		switch entry.Msg {
+		case store.SearchWriteCommittedLine:
+			stamped++
+		case slashRequeueLine:
+			if entry.Rows != nil {
+				counts = append(counts, *entry.Rows)
+			}
+		}
 	}
-	if len(counts) != 1 || counts[0] != titled || len(naming) != 0 {
-		t.Errorf("the requeue logged its own line with counts %v and %d lines naming a queued item %v; want one line with %d rows and none naming an item",
-			counts, len(naming), naming, titled)
+	if stamped != 0 || len(naming) != 0 || len(counts) != 1 || counts[0] != titled {
+		t.Errorf("the requeue logged %d committed-write lines, %d lines naming a queued item %v, and its own line with counts %v; want one line with %d rows and no other",
+			stamped, len(naming), naming, counts, titled)
 	}
 }

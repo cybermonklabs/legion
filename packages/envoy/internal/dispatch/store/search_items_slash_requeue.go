@@ -42,7 +42,10 @@ const slashNamedSearchItemsQuery = `
 // The requeue runs in a savepoint of tx, and slashNamesRequeueBound bounds all its statements
 // together, the read of the receipt first. A requeue that fails rolls the savepoint back, which
 // restores tx's statement_timeout, and answers its error, so tx goes on without it; the caller's
-// next call tries again.
+// next call tries again. The queue rows it writes send no write stamp (search_items_queue_stamp,
+// SearchWriteCommittedLine): they are no person's write, and a stamp of each would log a line for
+// each of thousands of items and count their wait behind one another as the keyword index's answer
+// to a write.
 func RequeueSlashNamedSearchItems(ctx context.Context, tx pgx.Tx, build string) (queued int64, err error) {
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
@@ -62,9 +65,10 @@ func RequeueSlashNamedSearchItems(ctx context.Context, tx pgx.Tx, build string) 
 
 func requeueSlashNamedSearchItems(ctx context.Context, tx pgx.Tx, build string) (int64, error) {
 	deadline := time.Now().Add(slashNamesRequeueBound)
-	var previous string
-	if err := tx.QueryRow(ctx, `select current_setting('statement_timeout')`).Scan(&previous); err != nil {
-		return 0, fmt.Errorf("read statement_timeout before the requeue of the search items named with a '/': %w", err)
+	var previous, stamps string
+	if err := tx.QueryRow(ctx, `select current_setting('statement_timeout'), coalesce(current_setting($1, true), '')`,
+		searchWriteStampsSetting).Scan(&previous, &stamps); err != nil {
+		return 0, fmt.Errorf("read statement_timeout and %s before the requeue of the search items named with a '/': %w", searchWriteStampsSetting, err)
 	}
 	bound := func() error {
 		left := time.Until(deadline)
@@ -88,9 +92,15 @@ func requeueSlashNamedSearchItems(ctx context.Context, tx pgx.Tx, build string) 
 		if err := bound(); err != nil {
 			return 0, err
 		}
+		if _, err := tx.Exec(ctx, `select set_config($1, 'off', true)`, searchWriteStampsSetting); err != nil {
+			return 0, fmt.Errorf("stamp no write of the requeue of the search items named with a '/': %w", err)
+		}
 		written, err := tx.Exec(ctx, slashNamedSearchItemsQuery)
 		if err != nil {
 			return 0, fmt.Errorf("queue the search items named with a '/': %w", err)
+		}
+		if _, err := tx.Exec(ctx, `select set_config($1, $2, true)`, searchWriteStampsSetting, stamps); err != nil {
+			return 0, fmt.Errorf("restore %s after the requeue of the search items named with a '/': %w", searchWriteStampsSetting, err)
 		}
 		if err := bound(); err != nil {
 			return 0, err

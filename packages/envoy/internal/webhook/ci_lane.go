@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -25,7 +26,8 @@ type githubOptions struct {
 	ciLane             CILane
 	ciCounted          *metrics.Counter
 	ciCopyEpoch        func() int64
-	refreshCICopyEpoch func(context.Context)
+	readCICopyEpoch    func(context.Context) (int64, error)
+	ciCopyRefreshing   *atomic.Bool
 	ciSessionFollowers func(context.Context, string) (bool, error)
 	ciCopySizes        map[string][2]*metrics.HistogramSeries
 	statusApp          string
@@ -68,7 +70,7 @@ func githubDeliveryGUID(delivery string) bool {
 	return len(delivery) == 36 && uuid.Validate(delivery) == nil
 }
 
-func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, targetID, event, action string, payload map[string]any, raw []byte) bool {
+func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, targetID, event, action string, payload map[string]any, raw []byte, published func(duplicate, resent bool)) bool {
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", result})
 	}
@@ -101,6 +103,7 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 	if ack.Duplicate && !ack.Resent {
 		result = ciLaneDuplicate
 	}
+	published(ack.Duplicate, ack.Resent)
 	count(result)
 	log.Printf("github ci lane %s delivery=%q target_id=%q subject=%s sequence=%d", result, delivery, targetID, item.Topic, ack.Sequence)
 	return true

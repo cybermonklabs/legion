@@ -40,6 +40,9 @@ func holdServingRegistry(t *testing.T, db *store.Store) func() {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if err := storetest.LetSitIdle(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
 	if err := processes.LockRegistry(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
@@ -181,15 +184,19 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	env := stepEnvironment(t, db)
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)
 	releaseProcessExit(t, startForReleaseBuild(t, binary, env, "migrate"), 0)
+	migrateSQL(t, db, `insert into projects (key, name, default_assignee) values ('SLSH', 'Slash', 'alice@d.example')`)
+	migrateSQL(t, db, `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('SLSH-1', 'SLSH', 1, 'Write the spec for Dispatch/Legion/Envoy', '{"kind":"user","id":"alice"}', 'U')`)
 	timed := timeDDLCommands(t, db)
 	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{Binary: binary, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
 	waitReadyz(t, p)
 	started := `msg="` + announcerStartLine + `"`
 	const made = `msg="dispatch: made the delivery rank cutover: one board order across projects"`
-	p.WaitForOutput(t, started, made)
+	requeued := `msg="` + slashRequeueLine + `" rows=1`
+	p.WaitForOutput(t, started, made, requeued)
 	out := p.Output.String()
 	gate := strings.Index(out, gateOpenedLine)
-	for _, line := range []string{started, made} {
+	for _, line := range []string{started, made, requeued} {
 		if at := strings.Index(out, line); gate < 0 || at < gate {
 			t.Errorf("%s is at byte %d of the log and the readiness gate opened at byte %d; want it after the gate", line, at, gate)
 		}
@@ -521,7 +528,7 @@ func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
 	migrateSQL(t, db, `delete from release_pass_receipts where pass <> all($1::text[])`, []string{
-		readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair,
+		readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair,
 	})
 	seedReleaseFill(t, db, 1)
 	const doc = "00000000-0000-0000-0000-000000000001"
@@ -607,7 +614,7 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)
-	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill} {
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill} {
 		if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, pass, bID); err != nil {
 			t.Fatal(err)
 		}

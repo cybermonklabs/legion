@@ -178,8 +178,7 @@ type Deps struct {
 	// requeue of the search items a build before named with a '/' in a word
 	// (store.RequeueSlashNamedSearchItems), then the delivery-rank cutover (api.DeliveryRankCutover),
 	// so this package imports no part of the API server.
-	Agreed                   func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
-	TestCutoverHoldDirectory string
+	Agreed func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 }
 
 // Announcer announces the fleet's build (Run) and remembers the latest announcement's commit
@@ -357,7 +356,7 @@ type announced struct {
 // answers once the transaction has committed. FleetCommit is updated, and a pass that decided logs
 // fleetRead, once the transaction has committed.
 func (a *Announcer) announce(ctx context.Context) (announced, error) {
-	ctx, cancel := context.WithTimeout(ctx, announcementTimeout(a.deps.TestCutoverHoldDirectory))
+	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
 	defer cancel()
 	tx, err := a.deps.Pool.Begin(ctx)
 	if err != nil {
@@ -402,11 +401,6 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 				slog.Info("dispatch: every live server process serves one build; announced it", "commit", commit, "seq", seq, "processes", len(live))
 				latest, read.unpublished = &commit, true
 			}
-		}
-	}
-	if CutoverTestHooks && committed != nil && a.deps.TestCutoverHoldDirectory != "" {
-		if err := holdRankCutover(ctx, a.deps.TestCutoverHoldDirectory); err != nil {
-			return announced{}, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

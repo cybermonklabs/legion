@@ -71,8 +71,12 @@ const (
 
 const accessDrainBound = 5 * time.Second
 
-func startServing(cancel context.CancelFunc, server *http.Server, listener net.Listener) <-chan error {
+func startServing(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener) <-chan error {
 	serveErr := make(chan error, 1)
+	if ctx.Err() != nil {
+		_ = listener.Close()
+		return serveErr
+	}
 	go func() {
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {

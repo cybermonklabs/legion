@@ -68,8 +68,6 @@ var _ = declareSettingGroup(settingGroup{
 				" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +
 				"its peers. A hook has a v1 path and a v2 path. For v2, remove `/api/v1` and `/_test` from its v1 " +
 				"path, then prefix `/api/v2/_test`. The v1 path stops serving when v1 ends."},
-		{Name: "DISPATCH_TEST_CUTOVER_HOLD_DIR", Required: "no",
-			Description: "Absolute directory for the delivery-rank proof's pre-commit hold. At a pass that makes the cutover, or that queues the search items named with a `/` again, the announcer writes `arrived` and waits for `release` before commit. Requires a testhooks build and `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_EXTRA_LEASE_CALLER", Required: "no",
 			Description: "Reserve one more lease caller with this name to test that startup refuses an undeclared caller. Refused without `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
