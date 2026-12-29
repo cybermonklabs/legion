@@ -110,7 +110,13 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 		joins := 0
 		for _, node := range plan.everyNode() {
 			if node.NodeType == "Recursive Union" {
-				t.Errorf("%s walks its issues' parents, whose values issue_resolved holds:\n%s", read.name, text)
+				// A blocker's delivery follows its pull request to the one that landed it, over
+				// pull_request_heads alone. A walk of parents reads some other table.
+				for _, walked := range node.everyNode() {
+					if walked.RelationName != "" && walked.RelationName != "pull_request_heads" {
+						t.Errorf("%s walks its issues' parents through %s, whose values issue_resolved holds:\n%s", read.name, walked.RelationName, text)
+					}
+				}
 			}
 			if !slices.Contains(joinTypes, node.NodeType) || node.Loops == 0 {
 				continue

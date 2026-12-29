@@ -15,6 +15,7 @@ const faceAt = (width: number) => (width >= 768 ? 28 : 36);
 
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 const SHORT_NAME = "Laptop";
+const WRAPPED_NAME = "observatory/telescope-dome-controller";
 
 const textButtons = (page: Page) => page.getByRole("region", { name: "Text buttons" });
 
@@ -386,6 +387,31 @@ test("a refused button keeps its label and focus", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Merge" })).toHaveAccessibleDescription(
     "Checks have not passed"
   );
+});
+
+test("a wrapped text button shows its whole label on more lines, beside its sibling", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const line = await textButtons(page)
+    .getByRole("button", { name: WRAPPED_NAME, exact: true })
+    .evaluate((button) => {
+      const label = button.firstElementChild;
+      const sibling = button.nextElementSibling;
+      if (label === null || sibling === null) {
+        throw new Error("A wrapped text button needs its label and a sibling");
+      }
+      return {
+        cut: label.scrollWidth > label.clientWidth || label.scrollHeight > label.clientHeight,
+        height: button.getBoundingClientRect().height,
+        lineHeight: Number.parseFloat(getComputedStyle(label).lineHeight),
+        right: button.getBoundingClientRect().right,
+        siblingLeft: sibling.getBoundingClientRect().left,
+      };
+    });
+  expect(line.cut).toBe(false);
+  expect(line.height).toBeGreaterThanOrEqual(2 * line.lineHeight - 0.5);
+  expect(line.right).toBeLessThanOrEqual(line.siblingLeft + 0.5);
 });
 
 test("a text button takes the rest of its line and cuts a long label with an ellipsis", async ({

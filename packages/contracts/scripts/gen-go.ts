@@ -287,6 +287,7 @@ import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
+import { renderLegionWakeReportGo } from "./gen-go-legion-wake-report";
 import { renderDispatchTools } from "./gen-go-tools";
 import { blockComment, goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
@@ -2332,6 +2333,11 @@ const UnsubscribeRequest = ${JSON.stringify(WEB_CAPABILITY_UNSUBSCRIBE_REQUEST)}
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
     rendered: renderLegionProjectTokenGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/delivery_ready_generated.go"),
+    rendered: renderLegionWakeReportGo(),
     language: "go",
   },
   {

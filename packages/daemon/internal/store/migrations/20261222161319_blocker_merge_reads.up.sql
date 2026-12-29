@@ -11,7 +11,7 @@
 -- Run the way back below only when every daemon sharing the database rolls back past this release,
 -- before the way back of 20261222035058_tree_fence, whose function the acceptances' triggers call.
 -- A daemon that stays on this release still needs both tables.
--- Clean each rolling-back project's state outbox as docs/rollbacks/20261222161319_blocker_merge_reads.md says.
+-- Clean each rolling-back project's state outbox.
 --
 -- Dropping these tables removes the acceptances' fence triggers and loses cached evidence and both
 -- kinds of acceptance, but leaves the issue, plan and step records intact.

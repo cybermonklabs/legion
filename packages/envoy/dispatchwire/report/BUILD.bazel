@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "report_test",
+    size = "small",
     srcs = ["commit_id_forms_test.go"],
     embed = [":report"],
 )

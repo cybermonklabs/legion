@@ -124,7 +124,7 @@ class TestTargetSharedCache(unittest.TestCase):
             "--output", self.output, succeeds=succeeds,
         )
 
-    def test_only_a_commit_of_this_repository_gets_the_shared_cache(self):
+    def test_repository_and_fork_commits_use_local_execution(self):
         self.prepare()
         path = self.fake_tool(
             "gh",
@@ -177,8 +177,10 @@ class TestTargetSharedCache(unittest.TestCase):
                     self.assertEqual(answer.read_text(), "")
                     self.assertFalse(decision.exists())
                 else:
-                    self.assertEqual(answer.read_text(), f"use={str(given).lower()}\n")
-                    self.assertEqual(json.loads(decision.read_text()), {"tested_sha": self.tested_sha, "shared_cache": given})
+                    self.assertEqual(answer.read_text(), "use=false\n")
+                    self.assertEqual(json.loads(decision.read_text()), {
+                        "tested_sha": self.tested_sha, "shared_cache": False, "repository_commit": given,
+                    })
 
     def test_moving_and_malformed_commit_inputs_are_refused(self):
         for sha in ("main", "HEAD", "a" * 39, "A" * 40):

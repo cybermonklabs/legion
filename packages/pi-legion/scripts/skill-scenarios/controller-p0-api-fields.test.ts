@@ -23,6 +23,7 @@ type Schema = {
   $ref?: string;
   properties?: Record<string, Schema>;
   items?: Schema;
+  additionalProperties?: Schema | boolean;
   type?: string | string[];
   enum?: unknown[];
   oneOf?: Schema[];
@@ -66,6 +67,8 @@ function bodyFields(api: Api, operation: Operation) {
       collect(property, [...path, key], target);
     }
     if (schema.items !== undefined) collect(schema.items, [...path, "[]"], target);
+    if (typeof schema.additionalProperties === "object")
+      collect(schema.additionalProperties, [...path, "map_key"], target);
     if (schema.$ref !== undefined)
       collect(localRef(api.components.schemas, "#/components/schemas/", schema.$ref), path, target);
     for (const branch of [
