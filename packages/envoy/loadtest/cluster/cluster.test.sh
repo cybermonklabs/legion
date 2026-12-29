@@ -238,6 +238,7 @@ trap cleanup EXIT
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
+  [ ! -s "${long_arguments:-}" ] || cat -- "$long_arguments" >&2
   if [ -f "$tmp/out" ]; then
     printf -- '--- last output:\n' >&2
     cat "$tmp/out" >&2
@@ -448,7 +449,7 @@ graph_walkable_fake() {
   stall=${stall%%[[:space:]]*}
   if [ "$stall" != "$c" ]; then
     for _ in $(seq 100); do
-      [ ! -s "$FAKE_DIR/runner$stall" ] || break
+      [ ! -s "$FAKE_DIR/runner$stall" ] || (($(wc -l <"$FAKE_DIR/runner$stall") < ${FAKE_STALL_LINES:-1})) || break
       read -r -t 0.1 <>"$FAKE_DIR/sample-hold" || :
     done
     printf '%s: %s\n' "$stall" "$(head -n1 "$FAKE_DIR/runner$stall" 2>/dev/null)" >>"$FAKE_DIR/graph-stall-logs"
@@ -1168,6 +1169,25 @@ case $verb in
         '{kind: "dump", snapshot_time: $s, build_started_at: "2026-12-19T10:00:00Z", dump_prefix: $p, manifest_sha256: "abcd", release_last_migration: "20261217112819"}' >"$FAKE_DIR/restore-source"
       echo "restore: restored the dump; the copy's source: $(cat "$FAKE_DIR/restore-source")"
       exit 0
+    fi
+    if [ -n "${FAKE_REAL_LOADGEN:-}" ] && [ "$ctr" = runner ]; then
+      case $c in
+        "/work/loadgen prewarm-rate "* | "/work/loadgen prewarm-report "* | "/work/loadgen job-files "* | 'sh -c cd "/work/steps/'* | \
+          "tar -C /work/steps/"* | "cat /work/steps/"*)
+          case $c in
+            "/work/loadgen prewarm-"*) printf '%s\n' "$c" >>"$FAKE_DIR/prewarm-runs" ;;
+            'sh -c cd '*) printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/job-files-runs" ;;
+            "/work/loadgen job-files "*)
+              if [ -n "${FAKE_HANDOVER_FAIL:-}" ]; then
+                echo 'error: unable to upgrade connection: container not found ("runner")' >&2
+                exit 1
+              fi
+              ;;
+          esac
+          "${cmd[@]//\/work/$FAKE_DIR/runner/work}"
+          exit $?
+          ;;
+      esac
     fi
     case $c in
       'date +%s%N')
@@ -2139,6 +2159,7 @@ case $verb in
         printf 'loadtest-file %s judge-input.json begin 0 %s 0\nloadtest-file %s judge-input.json end\n' \
           "${cmd[5]:-run}" "$(printf '' | sha256sum | cut -d' ' -f1)" "${cmd[5]:-run}"
         ;;
+      "/work/loadgen job-files -tree "*) ;;
       # replay-mix: copy.json, the census and the rankings copied into the runner's step dir.
       'sh -c d=/work/steps/'*) ;;
       # replay-mix: the stub embedder's log copied into the step directory, where judge-input reads
@@ -2624,6 +2645,9 @@ if [ "${FAKE_LOADGEN_FAIL:-}" = "$1" ]; then
   echo "fake loadgen: $1 failed" >&2
   exit 1
 fi
+if [ -n "${FAKE_REAL_LOADGEN:-}" ]; then
+  case $1 in prewarm-rate | prewarm-report | job-files | upkeep-lines | kept-lines) exec "$FAKE_REAL_LOADGEN" "$@" ;; esac
+fi
 out="" prev=""
 for a in "$@"; do
   [ "$prev" = -out ] && out=$a
@@ -2821,6 +2845,7 @@ case $1 in
     while [ $# -gt 0 ]; do
       case $1 in
         -step) step=$2 && shift 2 ;;
+        -tree) exit 0 ;;
         -run) run=$2 && shift 2 ;;
         *) names+=("$1") && shift ;;
       esac
@@ -3430,11 +3455,46 @@ exec $real_jq "\$@"
 EOF
 chmod +x "$bin"/* "$tmp/jq-stand-in"
 
+readonly argument_limit=100000 long_arguments=$tmp/long-arguments argument_checks=$tmp/argument-checks
+cat >"$tmp/argument-check" <<EOF
+argument_before=
+for argument do
+  [ \${#argument} -le $argument_limit ] || {
+    printf '%s was given an argument of %s bytes, after "%.60s"\n' "\${0##*/}" \${#argument} "\$argument_before" >>"$long_arguments"
+    echo "\${0##*/}: Argument list too long" >&2
+    exit 126
+  }
+  argument_before=\$argument
+done
+EOF
+sed -i "1a . '$tmp/argument-check'" "$bin"/*
+mkdir -- "$argument_checks"
+check_arguments_of() {
+  local dir name
+  local -A named=()
+  for name in "$@"; do named[$name]=1; done
+  while IFS= read -r -d : dir; do
+    for name in "${!named[@]}"; do
+      [ -f "$dir/$name" ] && [ -x "$dir/$name" ] || continue
+      printf '#!/bin/sh\n. %q\n[ ! -x %q ] || exec %q "$@"\nexec %q "$@"\n' "$tmp/argument-check" "$bin/$name" "$bin/$name" "$dir/$name" >"$argument_checks/$name"
+      unset "named[$name]"
+    done
+  done <<<"$real_path:"
+  chmod +x "$argument_checks"/*
+  hash -r
+}
+check_arguments_of_every_program() {
+  local names=()
+  mapfile -t names < <(cat -- "$here"/{cluster,shapes,scratch,standins,recall,prewindow,cilane}.sh "$here/../common.sh" | tr -cs 'A-Za-z0-9_.+-' '\n' | sort -u | grep '^[a-z]' | grep -vxE 'bash|env')
+  check_arguments_of "${names[@]}"
+}
+check_arguments_of jq
+
 export FAKE_DIR=$fake FAKE_NS=$ns FAKE_OPEN_DOCS_EMBEDDED=$here/../open-docs-2026-11-30.json
 export FAKE_REPLAY_MANIFEST=$here/../replay-2026-10-26.json FAKE_REPLAY_RESIDUAL=$here/replay-residual.md
 export LOADTEST_CLUSTER_ROOT=$tmp/root
 export POD_UID=00000000-1111-2222-3333-444444444444 LEGION_ISSUE=TEST-1
-export PATH="$bin:$PATH"
+export PATH="$argument_checks:$bin:$PATH"
 unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_FAST_SLEEP FAKE_TYPING_RC \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
@@ -3453,7 +3513,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
-  FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT
+  FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_STALL_LINES FAKE_HANDOVER_FAIL
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -3827,11 +3887,12 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals prepare-seed-refusals replay-mix-schedule-refusals "
+readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals prepare-seed-refusals replay-mix-schedule-refusals long-histories "
 check_part_end() {
   local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes count
   marked_processes_gone term >/dev/null || true
   wait_for "the remaining processes of part $label to end (PIDs at the last poll)" marked_processes_gone wait
+  [ ! -s "$long_arguments" ] || fail "part $label: a program was given an argument over $argument_limit bytes, near the $((128 * 1024)) that the kernel takes; pass it by a file or standard input"
   if [ -s "$fake_dir/kubectl-no-ns.log" ]; then
     fail "part $label: kubectl was called without -n $ns: $(head -n 5 "$fake_dir/kubectl-no-ns.log")"
   fi
@@ -12586,6 +12647,8 @@ source "$here/test-shape-readings.sh"
 source "$here/test-requests.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-fleet.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-fleet.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-long-run.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-long-run.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

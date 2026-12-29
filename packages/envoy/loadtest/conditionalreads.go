@@ -62,6 +62,8 @@ func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who)
 	return res, opts.ifNoneMatch != ""
 }
 
+const conditionalPrimeFile = "conditional-prime.json"
+
 type conditionalPrime struct {
 	Keys              int                    `json:"keys"`
 	Passes            [2]conditionalPass     `json:"passes"`
@@ -165,7 +167,7 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 			out.MissingValidators++
 		}
 	}
-	path := filepath.Join(st.cfg.out, "conditional-prime.json")
+	path := filepath.Join(st.cfg.out, conditionalPrimeFile)
 	if err := writeIndentedJSON(path, out); err != nil {
 		return err
 	}
