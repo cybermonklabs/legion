@@ -235,47 +235,6 @@ func (m *sessionDelivery) expiryRelays() *sessionRelays {
 	return relays
 }
 
-// keepSettledPosition judges a stopping session's record by its consumer, which is about to be deleted, and keeps what
-// that consumer settles of the mail that the walk has still to pass. Its losses are then due at the session's return.
-func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID string) {
-	relays := m.expiryRelays()
-	if relays == nil {
-		return
-	}
-	for again := true; again; {
-		var err error
-		if again, err = relays.judgeExpiryStop(ctx, sessionID); err != nil {
-			m.logger.Warn("listener could not save a session's position before its consumer's delete; the session can be told of mail it had read",
-				slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		}
-	}
-}
-
-func (m *sessionRelays) judgeExpiryStop(ctx context.Context, sessionID string) (again bool, err error) {
-	look, err := m.lookAtOneExpiry(ctx, sessionID)
-	if err != nil || look.answer == nil {
-		return false, err
-	}
-	stream := look.stream
-	walk, _ := m.expiryWalkOf(stream.StreamID)
-	read := m.expiryReadOf(sessionID, look)
-	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		if record.Expiry == nil {
-			record.Expiry = &session.KnownExpiry{StreamID: stream.StreamID}
-		}
-		record.Expiry.Reconcile(m.writtenExpiry(read))
-		record.Expiry.KeepSettled(session.ExpirySettled{StreamID: stream.StreamID, FirstSequence: max(stream.First, walk.Through+1), Sequence: look.answer.Position.Floor})
-		record.Expiry.Stop()
-		return nil
-	}); err != nil {
-		return false, err
-	}
-	if err := m.expiryJudged(ctx, sessionID, read); err != nil {
-		return false, err
-	}
-	return look.answer.Relay != read.Relay, nil
-}
-
 func (m *sessionDelivery) registeredExpiry(body listenerwire.SubscribeRequest, outcome sessionDeliveryOutcome) *session.KnownExpiry {
 	if m.expiryRelays() == nil || outcome.answer == nil || outcome.answer.StreamID == "" {
 		return nil

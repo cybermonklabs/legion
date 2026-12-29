@@ -2,8 +2,10 @@ kind: Fixed
 body: |-
   The listener no longer tells a session that returns after a stop of a message that it had already answered. That
   happened where the write of the answer had failed and the session's relay ended while the listener judged, at the
-  stop, what the session had read. The listener now judges again, for as long as the
-  relay changes, before it deletes the session's consumer.
+  stop, what the session had read. The listener now keeps what each relay of the session knew until the delete of the
+  session's consumer has returned. A stop that ends once the session has registered again also no longer repeats the
+  notice that the session was just given. A message that the session was handed and that was then deleted from the
+  middle of the stream no longer counts as answered, so the session can be told of it.
 time: 2026-12-29T16:15:00Z
 custom:
     Issue: INFRA-8286
