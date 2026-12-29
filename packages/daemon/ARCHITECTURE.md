@@ -37,7 +37,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
-- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`) and the agent's records on the disk (`journal`). No launcher calls it yet.
+- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`) and the agent's records on the disk (`journal`). The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_start_task` and `launcher_turn_ended` go out on it and their answers come back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   The content or the ID of a message proves that the conversation shows it, and a time only limits the search.
   The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
