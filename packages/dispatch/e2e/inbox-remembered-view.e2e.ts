@@ -16,9 +16,11 @@ import { barAction, openFilterPanel, shutDisplayMenu } from "./filters";
 import {
   clearAssigneeFilter,
   closeAssigneeFilter,
+  doneControl,
   hidePhoneOptions,
   inboxSearchBox,
   openFilterFields,
+  pressDone,
   showPhoneOptions,
 } from "./inbox-filter";
 import { inboxRow } from "./inbox-pane";
@@ -649,6 +651,48 @@ test("after a refused refresh of the replies, the Project list says its rows did
   }
 });
 
+// SLOW(>=2s): empty a search link's box beside the split's automatic row, then narrow the window.
+test("an emptied search keeps the shown view after the split's automatic row goes", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Replay order" });
+  await patchIssue(issue.key, { assignee: "alice", priority: 0 });
+  const high = await createAsk(
+    issue.key,
+    { question: "Check the mirror?", urgency: "high" },
+    asSession()
+  );
+  const low = await createAsk(
+    issue.key,
+    { question: "Check the records?", urgency: "low" },
+    asSession()
+  );
+  const context = await asUser(browser, "alice", { viewport: { width: 1440, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await chooseView(page, "Group by", "project");
+    await chooseView(page, "Sort by", "urgency");
+    await shutDisplayMenu(page);
+    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
+
+    await page.goto("/?q=records");
+    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(low.id);
+    await inboxSearchBox(page).fill("");
+    await expect(inboxRow(page, high.id)).toHaveAttribute("data-inbox-group", "P0");
+    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(low.id);
+    await page.setViewportSize({ width: 1000, height: 900 });
+    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBeNull();
+    await expect(inboxRow(page, low.id)).toHaveAttribute("data-inbox-group", "P0");
+    await expect.poll(() => drawnIds(page)).toEqual([low.id, high.id]);
+    expect(viewOf(page)).toMatchObject({ group: null, sort: null });
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): seed a full page of dismissed threads and one older, then hold the second page.
 test("while Done's second page of dismissed threads is out, the Project list says no project matches in the rows shown, and lists that page's project once it lands", async ({
   browser,
@@ -687,6 +731,61 @@ test("while Done's second page of dismissed threads is out, the Project list say
     await expect(page.getByText("No matching project.", { exact: true })).toHaveCount(0);
     release.resolve();
     await expect(options.getByRole("option", { name: /^REVD/ })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): save a view, then leave Done from a bare Done link and from a narrowed one.
+test("leaving Done opens the saved view only where the address names nothing else", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Replay order" });
+  await patchIssue(issue.key, { assignee: "alice", priority: 0 });
+  const high = await createAsk(
+    issue.key,
+    { question: "Check the mirror?", urgency: "high" },
+    asSession()
+  );
+  const low = await createAsk(
+    issue.key,
+    { question: "Check the records?", urgency: "low" },
+    asSession()
+  );
+  const context = await asUser(browser, "alice", { viewport: { width: 1000, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await chooseView(page, "Group by", "project");
+    await chooseView(page, "Sort by", "urgency");
+    await shutDisplayMenu(page);
+    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
+
+    await page.goto("/?show=done");
+    await pressDone(page, "inbox");
+    await expect(inboxRow(page, low.id)).toHaveAttribute("data-inbox-group", "KEEP");
+    await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
+    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
+
+    const agent = THREAD_SESSION.session_id;
+    await page.goto(`/?show=done&q=records&agent=${agent}&urgency=low&sort=newest&group=none`);
+    await showPhoneOptions(page);
+    await doneControl(page.getByRole("dialog", { name: "Inbox options" })).click();
+    await hidePhoneOptions(page);
+    await expect.poll(() => new URL(page.url()).searchParams.get("show")).toBeNull();
+    await expect(inboxRow(page, low.id)).toBeVisible();
+    await expect(inboxRow(page, high.id)).toHaveCount(0);
+    const params = new URL(page.url()).searchParams;
+    expect({
+      agent: params.get("agent"),
+      group: params.get("group"),
+      q: params.get("q"),
+      show: params.get("show"),
+      sort: params.get("sort"),
+      urgency: params.get("urgency"),
+    }).toEqual({ agent, group: "none", q: "records", show: null, sort: "newest", urgency: "low" });
   } finally {
     await context.close();
   }
