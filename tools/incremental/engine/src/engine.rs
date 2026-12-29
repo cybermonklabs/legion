@@ -2050,8 +2050,8 @@ impl<'a> Engine<'a> {
 
     /// What the run does with the result of a unit that [`Engine::hold`] said to restore, as a status foresees it. Nothing
     /// is written: from now on until [`Engine::forget_foreseen`], what the world answers about each output that is put
-    /// back is what the run finds once it is back.
-    pub fn foresee(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Result<Foresight> {
+    /// back is what the run finds once it is back, and the plug-in is told what that is ([`Plugin::foresees`]).
+    pub fn foresee(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Result<Foresight> {
         let mut writable = self.world.foreseen_writable();
         let puts = match self.placing(unit, outputs, &mut writable) {
             Placing::Runs(why) => return Ok(Foresight::Runs(why)),
@@ -2069,6 +2069,9 @@ impl<'a> Engine<'a> {
         let mut is_told = puts.is_empty() || !self.of_others(unit, outputs).into_iter().any(is_taken);
         for put in &puts {
             let entries = self.store.entries(&put.content).on(&put.content)?.unwrap_or_default();
+            if let Some(plugin) = self.plugin.as_deref_mut() {
+                plugin.foresees(unit, &put.name, &entries, self.store.file_of(&put.content).as_deref())?;
+            }
             is_told &= self.world.foresee(&put.at, unit, entries);
             if let Some(dir) = &put.chmod {
                 self.world.foresee_writable(dir.clone());
