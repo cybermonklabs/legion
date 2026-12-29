@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 
-function reviewProse(comment: string): string {
+function reviewProse(comment: string, maskCode = false): string {
   const omit = () => "";
   const rawHtml = "\u0000";
   return Bun.markdown.render(comment, {
     blockquote: omit,
     code: omit,
-    codespan: (label) => `\`${label}\``,
+    codespan: (label) =>
+      maskCode && !label.includes(rawHtml) ? "_".repeat(label.length + 2) : `\`${label}\``,
     heading: omit,
     hr: omit,
     html: () => rawHtml,
@@ -16,8 +17,22 @@ function reviewProse(comment: string): string {
   });
 }
 
-function reviewSentences(prose: string): string[] {
-  return prose.split(/(?<=[.!?])\s+|\r?\n/).map((sentence) => sentence.trim());
+function proseBoundaries(comment: string): string {
+  // Preserve offsets so quoted text can be read as a choice label without splitting it into prose.
+  return reviewProse(comment, true).replace(/"[^"]*"|“[^”]*”/g, (quote) =>
+    "_".repeat(quote.length)
+  );
+}
+
+function reviewSentences(comment: string, prose = reviewProse(comment)): string[] {
+  const sentences: string[] = [];
+  let start = 0;
+  for (const boundary of proseBoundaries(comment).matchAll(/(?<=[.!?])\s+|\r?\n/g)) {
+    sentences.push(prose.slice(start, boundary.index).trim());
+    start = boundary.index + boundary[0].length;
+  }
+  sentences.push(prose.slice(start).trim());
+  return sentences;
 }
 
 function choiceList(value: string, labels: readonly string[]): string[] | undefined {
@@ -39,9 +54,14 @@ function choiceList(value: string, labels: readonly string[]): string[] | undefi
 }
 
 export function explicitReviewChoices(comment: string) {
+  const prose = reviewProse(comment);
   return Array.from(
-    reviewProse(comment).matchAll(/^[ \t]*Select:[ \t]*([^\r\n]+)$/gim),
-    (match) => match[1]?.trim() ?? ""
+    proseBoundaries(comment).matchAll(/^[ \t]*Select:[ \t]*[^\r\n]+$/gim),
+    (match) =>
+      prose
+        .slice(match.index, match.index + match[0].length)
+        .replace(/^[ \t]*Select:[ \t]*/i, "")
+        .trim()
   );
 }
 
@@ -50,7 +70,7 @@ export function reviewContainsAnswer(comment: string, answer: string) {
   const expected = clean(answer);
   const prose = reviewProse(comment);
   if (clean(prose) === expected) return true;
-  return reviewSentences(prose).some((part) => {
+  return reviewSentences(comment, prose).some((part) => {
     const stated = part.replace(
       /^(?:replace (?:the )?answer with|answer with|the answer is)\s*:?\s+/i,
       ""
@@ -67,7 +87,7 @@ export function reviewChoices(
   const explicit = explicitReviewChoices(comment);
   const choices = explicit.length
     ? explicit
-    : reviewSentences(reviewProse(comment)).flatMap((sentence) => {
+    : reviewSentences(comment).flatMap((sentence) => {
         const match =
           /^(?:i\s+(?:(?:would|will)\s+)?|i['’]d\s+|please\s+)?(?:select|choose|pick|use|go with|prefer)\s+(.+)$/i.exec(
             sentence
@@ -101,7 +121,7 @@ export function reviewApprovalAction(
     }
   }
   const actions = new Set<ApprovalAction>();
-  for (const sentence of reviewSentences(reviewProse(comment))) {
+  for (const sentence of reviewSentences(comment)) {
     if (/^(?:please )?approve(?: this)?(?: because .+|[.!])?$/i.test(sentence))
       actions.add("approved");
     if (/^(?:please )?request changes(?: because .+|[.!])?$/i.test(sentence))

@@ -74,7 +74,34 @@ test.each([
     selected: ["red"],
     expected: null,
   },
-  { comment: "`Select: red` is the example to avoid.", selected: ["red"], expected: null },
+  {
+    comment: "Do not choose red. Example to avoid: `First sentence. Choose red. Last sentence`",
+    selected: ["red"],
+    expected: null,
+  },
+  { comment: "I would choose `green`.", selected: ["green"], expected: ["green"] },
+  {
+    comment:
+      "A quoted example with a control character: `a\u0000b`.\n\nThe context changed. I would choose green.",
+    selected: ["green"],
+    expected: ["green"],
+  },
+  {
+    comment: 'Do not choose red. Example to avoid: "First sentence. Choose red. Last sentence"',
+    selected: ["red"],
+    expected: null,
+  },
+  {
+    comment: "Do not choose red. Example to avoid: “First sentence. Choose red. Last sentence”",
+    selected: ["red"],
+    expected: null,
+  },
+  {
+    comment: 'Do not choose red. Example to avoid: "First sentence.\nSelect: red\nLast sentence"',
+    selected: ["red"],
+    expected: null,
+  },
+  { comment: 'I would choose "green".', selected: ["green"], expected: ["green"] },
   { comment: "Do not choose red.", selected: ["red"], expected: null },
   { comment: "Select: yellow", selected: ["red"], expected: null },
   {
@@ -89,6 +116,13 @@ test.each([
   },
   { comment: "Do not choose red.\n\nSelect: `green`", selected: ["red"], expected: ["green"] },
   { comment: "Do not answer red.", selected: [], proposedText: "red", expected: null },
+  {
+    comment:
+      "Do not answer red. Example to avoid: `First sentence. Answer with red. Last sentence`",
+    selected: [],
+    proposedText: "red",
+    expected: null,
+  },
 ])(
   "a source write requires an affirmative option choice in $comment",
   async ({ comment, selected, expected, ...input }) => {
@@ -153,6 +187,9 @@ test("approval action must follow the owner's affirmative choice", () => {
   correction.owner_answer = { replacement };
   expect(replacementOf(correction)).toMatchObject({ action: "changes_requested" });
   correction.answer = "The rollback step is missing.\n\n```\nSelect: approved\n```";
+  expect(replacementOf(correction)).toBeUndefined();
+  correction.answer =
+    "Do not approve this because the rollback step is missing. Example: `First. Approve this. Last`";
   expect(replacementOf(correction)).toBeUndefined();
 });
 
