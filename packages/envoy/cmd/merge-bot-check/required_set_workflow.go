@@ -55,6 +55,8 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	pushRead := true
 	for _, event := range triggers {
 		switch event {
+		case "workflow_call":
+			continue
 		case "pull_request":
 			hasPullRequest = true
 		case "push":
@@ -67,7 +69,7 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 				}
 			})
 		default:
-			out.fail("%s has a %s trigger; the pull-request workflow permits only pull_request and pushes to %s", target.Workflow, event, stagingBranches)
+			out.fail("%s has a %s trigger; the pull-request workflow permits only pull_request, workflow_call and pushes to %s", target.Workflow, event, stagingBranches)
 		}
 	}
 	if !hasPullRequest {

@@ -80,6 +80,8 @@ func earlyFamilyName(label string) string {
 	case "DaemonGenerationGrant":
 		connection := arguments[strings.LastIndex(arguments, " ")+1:]
 		return name + "(" + strings.TrimSuffix(connection, "/"+tableGeneration+")") + ")"
+	case "BrokerWake":
+		return "kind:broker-wake"
 	}
 	return name
 }
@@ -193,8 +195,10 @@ func TestEarlyFamilyExports(t *testing.T) {
 		names = append(names, builder.Name)
 	}
 	require.Equal(t, []string{
+		"AuditDrill", "AuditDrillControl", "AuditRead",
 		"CaptureRead", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon",
 		"DaemonGenerationGrant(legion-go-FIXTURE-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-github)",
+		"DaemonGenerationGrant(legion-go-FIXTURE-kept)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-private-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-private-project)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-private-wake)", "DaemonGenerationGrant(legion-go-FIXTURE-project)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-project-access)", "DaemonGenerationGrant(legion-go-FIXTURE-wake)",
@@ -204,7 +208,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier", "Session", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
-		"WithinProjects(Daemon)",
+		"WithinProjects(Daemon)", "kind:broker-wake",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {

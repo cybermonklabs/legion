@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The listener's known-session cache keeps one copy of a session's scope for all the rows
+  that hold it, also after a garbage collection. A row with a key, a proof hash or a
+  chunked layout kept the scope but not the shared entry, so the next row with that scope
+  got a copy of its own.
+time: 2026-12-28T21:36:00Z
+custom:
+  Issue: known-row-shared-scope

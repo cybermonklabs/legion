@@ -95,15 +95,57 @@ func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []sto
 	}
 }
 
-func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
+func (p *projectPause) Resumed(ctx context.Context, ended store.Pause, owed []store.PauseLaunch) {
 	for _, m := range p.supervisor.supervised() {
 		token := m.Published().Token
 		p.supervisor.post(token, supervise.ResumePause{Claim: token, Pause: ended.ID})
 	}
+	p.launchOwedWithNoStartRow(ended, owed)
 	p.applyResumePass(ctx, ended, fmt.Sprintf("project-resumed:%s:%d", p.project, ended.ID))
 	if r := p.workflow.outboxWake.Load(); r != nil {
 		r.wakeUnfinished(ctx)
 	}
+	if p.workflow.taskIssues != nil {
+		p.workflow.taskIssues.requestRoster()
+	}
+}
+
+func (p *projectPause) launchOwedWithNoStartRow(ended store.Pause, owed []store.PauseLaunch) {
+	for _, launch := range owed {
+		if launch.Recorded {
+			continue
+		}
+		p.supervisor.post(launch.Claim, supervise.RequestSpawn{Claim: launch.Claim})
+		p.log.Info("pause: the resume asks the launch its pause owes a worker whose issue has no record a start row could carry",
+			"pause", ended.ID, "claim", string(launch.Claim), "issue", launch.Issue)
+	}
+}
+
+func (p *projectPause) pauseStands(ctx context.Context, pauseID int64) error {
+	held, err := p.store.PauseByID(ctx, pauseID)
+	if err != nil {
+		return err
+	}
+	if held.Ended() {
+		return fmt.Errorf("pause %d: %w", pauseID, supervise.ErrPauseEnded)
+	}
+	return nil
+}
+
+func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseID int64, write func(context.Context) error) error {
+	return store.Transact(ctx, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		held, err := store.LockPauseTx(ctx, tx, pauseID)
+		if err != nil {
+			return err
+		}
+		if held.Ended() {
+			return fmt.Errorf("pause %d of %s: %w", pauseID, c.Token, supervise.ErrPauseEnded)
+		}
+		if err := store.OwePauseLaunchTx(ctx, tx, held, pauseStopClaimOf(c), p.now().UTC()); err != nil {
+			return err
+		}
+		return write(ctx)
+	})
 }
 
 func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause, eventID string) {

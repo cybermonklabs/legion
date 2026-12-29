@@ -79,6 +79,7 @@ go_library(
         "line_cursor.go",
         "line_suffix.go",
         "lines.go",
+        "link_definitions.go",
         "linkify.go",
         "list_spacing.go",
         "logged_error.go",
@@ -193,11 +194,13 @@ go_test(
         "differential_test.go",
         "directive_fence_test.go",
         "directive_like_text_test.go",
+        "display_answer_test.go",
         "display_body_test.go",
         "display_bytes_test.go",
         "display_cache_heap_test.go",
         "display_encode_test.go",
         "display_json_test.go",
+        "display_places_test.go",
         "display_test.go",
         "display_tree_version_test.go",
         "edit_quote_finder_test.go",
@@ -232,6 +235,7 @@ go_test(
         "layout_inserted_deleted_test.go",
         "layout_test.go",
         "linear_test.go",
+        "link_definitions_test.go",
         "linkify_test.go",
         "list_spacing_test.go",
         "lone_cr_compat_test.go",
@@ -331,6 +335,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
         "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
@@ -709,6 +714,7 @@ exports_files(
         "testdata/fixtures.json",
     ],
     visibility = [
+        "//packages/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
     ],
 )

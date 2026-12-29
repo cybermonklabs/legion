@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The merge bot reads each unit's readiness again just before that unit's merge, with its linked
+  issue acceptance, `before_merge` results and design gate, where before it did so only for the
+  group's first merge and for pull requests whose results rest on CI. A member whose issue facts stop passing
+  after an earlier merge of the same landing step now leaves the landing `not_ready` instead of
+  merging on the answer read before that merge. The merge window's view no longer keeps a take
+  that rests on a pull request's own `ci` stopped at its limit: the kept answer's digest cannot
+  tell that stop from a later attempt's failure at the same head, so each pass reads the fact again.
+time: 2026-12-28T19:54:03Z
+custom:
+    Issue: INFRA-7964

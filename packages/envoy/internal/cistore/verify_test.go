@@ -76,7 +76,7 @@ func dispatchWriter(t *testing.T, conn *natsgo.Conn, opts ...WriterOption) *Writ
 
 func readyHead(t *testing.T, s *Store, caches ...*Store) {
 	t.Helper()
-	if err := s.Record(context.Background(), recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
+	if _, err := s.Record(context.Background(), recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	for _, cache := range append([]*Store{s}, caches...) {
@@ -100,7 +100,7 @@ func TestTurningVerifyOffDoesNotPublishARetiredHead(t *testing.T) {
 	const currentSHA = "1234567890abcdef1234567890abcdef12345678"
 	first := recordRunsCheck("ci-ok", 2, "completed", "success", at.Format(time.RFC3339))
 	first.SHA = currentSHA
-	if err := s.Record(t.Context(), first); err != nil {
+	if _, err := s.Record(t.Context(), first); err != nil {
 		t.Fatalf("record the pull request's current head: %v", err)
 	}
 	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, currentSHA, 1)
@@ -112,7 +112,7 @@ func TestTurningVerifyOffDoesNotPublishARetiredHead(t *testing.T) {
 	h.fake.Set(at.Add(30 * time.Minute))
 	later := recordRunsCheck("lint", 3, "completed", "success", h.fake.Now().Format(time.RFC3339))
 	later.SHA = currentSHA
-	if err := s.Record(t.Context(), later); err != nil {
+	if _, err := s.Record(t.Context(), later); err != nil {
 		t.Fatalf("record another check run on the current head: %v", err)
 	}
 	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, currentSHA, 2)
@@ -298,7 +298,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 				recordRunsCheck("changes", 1, "completed", "success", "2026-11-22T00:05:00Z"),
 				mergeWindow,
 			} {
-				if err := s.Record(context.Background(), run); err != nil {
+				if _, err := s.Record(context.Background(), run); err != nil {
 					t.Fatalf("record %s: %v", run.CheckName, err)
 				}
 			}
@@ -324,7 +324,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 			}
 
 			if tc.inProgress {
-				if err := s.Record(context.Background(), recordRunsCheck("lint", 3, "in_progress", "", "2026-11-22T00:07:00Z")); err != nil {
+				if _, err := s.Record(context.Background(), recordRunsCheck("lint", 3, "in_progress", "", "2026-11-22T00:07:00Z")); err != nil {
 					t.Fatalf("record lint: %v", err)
 				}
 				waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 3)
@@ -383,12 +383,14 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("write the request: %v", err)
 	}
+	answeredRequest := listedRequest(t, writer, answered)
 	newer, err := s.requestVerify(context.Background(), st.head(), st.Generation, claimID)
 	if err != nil {
 		t.Fatalf("write the newer request: %v", err)
 	}
+	newerRequest := listedRequest(t, writer, newer)
 
-	if err := writer.DoneVerifying(context.Background(), verifyHead, answered); err != nil {
+	if err := writer.DoneVerifying(context.Background(), answeredRequest); err != nil {
 		t.Fatalf("done verifying the answered request: %v", err)
 	}
 	requests, err := writer.VerifyRequests(context.Background())
@@ -399,7 +401,7 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 		t.Fatalf("the requests after the answered one's delete are %+v, want the newer one at %d", requests, newer)
 	}
 
-	if err := writer.DoneVerifying(context.Background(), verifyHead, newer); err != nil {
+	if err := writer.DoneVerifying(context.Background(), newerRequest); err != nil {
 		t.Fatalf("done verifying the newer request: %v", err)
 	}
 	if requests, err = writer.VerifyRequests(context.Background()); err != nil || len(requests) != 0 {
@@ -478,7 +480,7 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 	requested := asked(t, z)
 	for i := 1; i <= 3; i++ {
 		if i == 3 {
-			if err := writer.DoneVerifying(context.Background(), verifyHead, requested); err != nil {
+			if err := writer.DoneVerifying(context.Background(), listedRequest(t, writer, requested)); err != nil {
 				t.Fatalf("delete the request unanswered: %v", err)
 			}
 		}
@@ -526,7 +528,7 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 		t.Fatalf("the given-up episode was claimed again: %+v", st.Claim)
 	}
 
-	if err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+	if _, err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
@@ -568,7 +570,7 @@ func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
 
 func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Conn, *summarizer, *recPub, *Store) {
 	t.Helper()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	writerConn := testnats.Connect(t, url)
 	t.Cleanup(writerConn.Close)
 	storeConn := bustest.Connect(t, url)
@@ -593,7 +595,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 	for i := range 40 {
 		other := recordRunsCheck("lint", uint64(i+1), "queued", "", "2026-11-22T00:05:00Z")
 		other.SHA = "1111111111111111111111111111111111111111"
-		if err := s.Record(ctx, other); err != nil {
+		if _, err := s.Record(ctx, other); err != nil {
 			t.Fatalf("record another head: %v", err)
 		}
 	}
@@ -682,14 +684,14 @@ func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.
 	s := openStore(t, conn)
 	writer := dispatchWriter(t, conn)
 	writerClock, steps, start := onBackoffFake(writer.store)
-	if err := s.Record(ctx, recordRunsCheck("ci-ok", 5, "completed", "failure", "2026-11-22T00:05:00Z")); err != nil {
+	if _, err := s.Record(ctx, recordRunsCheck("ci-ok", 5, "completed", "failure", "2026-11-22T00:05:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	attempts := 0
 	writer.store.casHook = func(string) {
 		attempts++
 		if attempts == 1 {
-			if err := s.Record(ctx, recordRunsCheck("ci-ok", 9, "completed", "success", "2026-11-22T00:09:00Z")); err != nil {
+			if _, err := s.Record(ctx, recordRunsCheck("ci-ok", 9, "completed", "success", "2026-11-22T00:09:00Z")); err != nil {
 				t.Errorf("the write that lands between the batch's read and its write: %v", err)
 			}
 		}
@@ -802,7 +804,7 @@ func (run *verifyRun) until(offset time.Duration) {
 			run.seen[wait.generation] = true
 			run.claims = append(run.claims, at.Sub(run.start))
 			if run.dispatch != nil && len(run.claims) <= run.giveUps {
-				if err := run.dispatch.DoneVerifying(context.Background(), verifyHead, asked(run.t, run.z)); err != nil {
+				if err := run.dispatch.DoneVerifying(context.Background(), listedRequest(run.t, run.dispatch, asked(run.t, run.z))); err != nil {
 					run.t.Fatalf("delete the request of the episode that began at %v unanswered: %v", at.Sub(run.start), err)
 				}
 			}
@@ -870,7 +872,7 @@ func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T)
 		t.Fatalf("the verify request after the TTL give-up: %v, want key not found", err)
 	}
 
-	if err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+	if _, err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
@@ -895,7 +897,7 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 	}{
 		{name: "no observation in between", want: 1},
 		{name: "an observation adds a check run", change: func(t *testing.T, s *Store, _ *Writer) {
-			if err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+			if _, err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 				t.Fatalf("record lint: %v", err)
 			}
 		}},
@@ -995,14 +997,22 @@ func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
 	z.pass(t.Context(), pub, logger, start.UnixMilli())
 	requested := asked(t, z)
 	claimed, _ := recordRunsStored(t, s)
-	if err := writer.DoneVerifying(context.Background(), verifyHead, requested); err != nil {
+	if err := writer.DoneVerifying(context.Background(), listedRequest(t, writer, requested)); err != nil {
 		t.Fatalf("delete the request unanswered: %v", err)
 	}
 
 	fake.Set(start.Add(verifyTimeout))
 	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
-	if n := strings.Count(logs.String(), `"msg":"`+verifyGaveUp+`"`); n != 1 || !strings.Contains(logs.String(), verifyDeletedUnanswered) {
-		t.Fatalf("the loop logged %d give-ups at the timeout of a request Dispatch deleted unanswered, want 1 naming that delete:\n%s", n, logs.String())
+	var gaveUp []map[string]any
+	for _, line := range logtest.JSONLines(t, logs.String()) {
+		if line["msg"] == verifyGaveUp {
+			gaveUp = append(gaveUp, line)
+		}
+	}
+	if len(gaveUp) != 1 || gaveUp[0]["level"] != "ERROR" || gaveUp[0]["owner"] != verifyHead.Owner || gaveUp[0]["repo"] != verifyHead.Repo ||
+		gaveUp[0]["number"] != verifyHead.Number || gaveUp[0]["sha"] != verifyHead.SHA || gaveUp[0]["reason"] != "Dispatch deleted the verify request unanswered" {
+		t.Fatalf("the loop logged the give-ups %v at the timeout of a request Dispatch deleted unanswered, want one ERROR naming %s/%s#%s at %s and that delete:\n%s",
+			gaveUp, verifyHead.Owner, verifyHead.Repo, verifyHead.Number, verifyHead.SHA, logs.String())
 	}
 	if wait, held := waiting(z); held {
 		t.Fatalf("the loop still waits on the given-up episode at request %d", wait.requested)
@@ -1050,7 +1060,7 @@ func TestADeletedAnsweredRequestPublishesWhileTheCacheLags(t *testing.T) {
 	if changed, err := writer.MarkVerified(t.Context(), verifyHead, requested, stream); err != nil || !changed {
 		t.Fatalf("answer the request while the cache is stopped: changed %v, %v", changed, err)
 	}
-	if err := writer.DoneVerifying(t.Context(), verifyHead, requested); err != nil {
+	if err := writer.DoneVerifying(t.Context(), listedRequest(t, writer, requested)); err != nil {
 		t.Fatalf("delete the answered request: %v", err)
 	}
 	if cached, ok := s.cached(verifyRecordKey); !ok || cached.VerifiedRev >= requested {
