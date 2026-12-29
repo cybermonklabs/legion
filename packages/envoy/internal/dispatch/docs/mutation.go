@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -2519,12 +2520,17 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	return version, nil
 }
 
+var retriedAnswerTime = regexp.MustCompile(`answered_at="[^"]*\.\d{5}Z"`)
+
 func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, taskRunStarts map[string]int) (model.Version, writequeue.Step, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
 	}
 	size := len(markdown)
+	if retriedAnswerTime.MatchString(markdown) {
+		size++
+	}
 	version := model.Version{Number: number, Named: named, Summary: summary, CreatedAt: createdAt, Size: &size}
 	if err := json.Unmarshal(encodedAuthors, &version.Authors); err != nil {
 		return model.Version{}, nil, fmt.Errorf("decode document version authors: %w", err)
