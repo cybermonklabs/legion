@@ -270,21 +270,21 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 		})
 
 		t.Run("WriteArms, a ruled tuple or claim", func(t *testing.T) {
-			if _, _, err := WriteArms(1, nil, []Tuple{hasKindAtAConstraint}, nil); !errors.Is(err, errPointerInArms) {
+			if _, _, err := WriteArms(ctx, 1, nil, []Tuple{hasKindAtAConstraint}, nil); !errors.Is(err, errPointerInArms) {
 				t.Errorf("WriteArms of a has_kind tuple = %v, want errPointerInArms", err)
 			}
 			claim := Claim{
 				FromKind: KindRisk, FromID: riskAstray, Kind: TuplePartOf, ToKind: KindLens, ToID: lensPreMortem,
 				At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 			}
-			if _, _, _, err := WriteArmsUncaused(1, nil, nil, []Claim{claim}); !errors.Is(err, errPointerInArms) {
+			if _, _, _, err := WriteArmsUncaused(ctx, 1, nil, nil, []Claim{claim}); !errors.Is(err, errPointerInArms) {
 				t.Errorf("WriteArmsUncaused of a risk's part_of claim = %v, want errPointerInArms", err)
 			}
 			page := Claim{
 				FromKind: KindPage, FromID: RolePageID("worker"), Kind: TuplePartOf, ToKind: KindRole, ToID: "worker",
 				At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 			}
-			if _, _, err := WriteArms(1, nil, nil, []Claim{page}); err != nil {
+			if _, _, err := WriteArms(ctx, 1, nil, nil, []Claim{page}); err != nil {
 				t.Errorf("WriteArms of a page's part_of = %v, want it taken", err)
 			}
 		})
@@ -395,6 +395,7 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 }
 
 func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
+	ctx := context.Background()
 	const lens = "lens-placed-in-arms"
 	document, block := "PTR-1/notes-md", "PTR-1/notes-md#paragraph"
 	tuple := func(toKind, toID string) Tuple {
@@ -412,15 +413,15 @@ func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
 		write            func() (string, error)
 	}{
 		{"WriteArms", "tuple", KindArtifact, func() (string, error) {
-			arms, _, err := WriteArms(1, nil, []Tuple{tuple(KindArtifact, document)}, nil)
+			arms, _, err := WriteArms(ctx, 1, nil, []Tuple{tuple(KindArtifact, document)}, nil)
 			return arms, err
 		}},
 		{"WriteArms", "tuple", blockKind, func() (string, error) {
-			arms, _, err := WriteArms(1, nil, []Tuple{tuple(blockKind, block)}, nil)
+			arms, _, err := WriteArms(ctx, 1, nil, []Tuple{tuple(blockKind, block)}, nil)
 			return arms, err
 		}},
 		{"WriteArmsUncaused", "claim", KindArtifact, func() (string, error) {
-			arms, _, _, err := WriteArmsUncaused(1, nil, nil, []Claim{claim})
+			arms, _, _, err := WriteArmsUncaused(ctx, 1, nil, nil, []Claim{claim})
 			return arms, err
 		}},
 	} {
@@ -432,7 +433,7 @@ func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
 		FromKind: KindPage, FromID: RolePageID("worker"), Kind: TuplePartOf, ToKind: KindRole, ToID: "worker",
 		At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 	}
-	if _, _, err := WriteArms(1, nil, nil, []Claim{page}); err != nil {
+	if _, _, err := WriteArms(ctx, 1, nil, nil, []Claim{page}); err != nil {
 		t.Errorf("WriteArms of a page's part_of claim at a role = %v, want it taken", err)
 	}
 }

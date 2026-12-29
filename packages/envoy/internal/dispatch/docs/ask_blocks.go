@@ -223,7 +223,7 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 		for index := range claims {
 			claims[index].SourceEvent = cause
 		}
-		arms, params, err := graphstore.WriteArms(1, nil, nil, claims)
+		arms, params, err := graphstore.WriteArms(ctx, 1, nil, nil, claims)
 		if err != nil {
 			return err
 		}
@@ -1070,9 +1070,10 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 }
 
 func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]model.Ask, error) {
+	source := asksOfDocuments(ctx, `d.id = $1`, `(select d.issue_key from public.artifacts d where d.id = $1)`)
 	rows, err := tx.Query(ctx, `
 		select `+AskColumns+`
-		from asks a where a.block_artifact_id = $1 and a.block_id is not null
+		from `+source+` where a.block_artifact_id = $1 and a.block_id is not null
 	`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("load ask blocks: %w", err)
@@ -1166,7 +1167,7 @@ func createAskBlock(
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'question', $11, $12, $13)
 		`, id, owner.IssueKey, ownerArtifactID, block.id, artifactID, authorJSON, block.question, options, block.multiple, block.urgency, createdAt, nodeKind, nodeAddress)
 		var err error
-		*opening.followed, err = follow.Queue(b, graphstore.NoEvent)
+		*opening.followed, err = follow.Queue(ctx, b, graphstore.NoEvent)
 		return err
 	}); err != nil {
 		return model.Ask{}, openedFollow{}, err

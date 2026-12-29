@@ -223,10 +223,11 @@ func (s *server) markInboxReadUnder(
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
 //     then issues, each statement taking its own in ascending lock-key order
 //     (lockInboxReadOwners);
-//  2. the root message of every Agent thread a dismissal writes a mark for, `for update`, in
-//     ascending id order (inboxDismissLockAgentRoots, api/inbox_dismiss.go), which the version
-//     check that follows reads each thread under (inboxDismissCheckAgentRoots) before the insert
-//     writes any mark;
+//  2. the root message of every Agent thread a dismissal writes a mark for, `for no key update`, in
+//     the order in which row security takes messages too, created_at and then id, and after them
+//     the advisory lock of each root in ascending key order (inboxDismissLockAgentRoots,
+//     api/inbox_dismiss.go), under which the version check that follows reads each thread
+//     (inboxDismissCheckAgentRoots) before the insert writes any mark;
 //  3. the caller's user_threads rows, `for no key update`, in ascending thread_id order
 //     (inboxReadLockThreads), which the update that follows re-locks;
 //  4. the caller's own user_agent_thread_dismissed rows, `for no key update`, in ascending
@@ -244,9 +245,9 @@ func (s *server) markInboxReadUnder(
 // (0095, attached by 0097) on an issue message, and on an Agent thread's reply it is the only
 // one of the two that runs at all: that other trigger returns at once for a message with no
 // issue key, and an Agent thread's messages carry none. So a session's reply takes the thread's
-// root - the row the clear trigger locks before its delete - before any row of this caller's it
-// reaches. A dismiss that took the caller's rows first and the root second would be the opposite
-// order, and the two would meet each holding what the other waits for.
+// root - the advisory lock the clear trigger takes before its delete - before any row of this
+// caller's it reaches. A dismiss that took the caller's rows first and the root second would be
+// the opposite order, and the two would meet each holding what the other waits for.
 //
 // PUT /api/v1/me/threads/{id}/read is ordered against this transaction by the owner alone, as an
 // ordinary writer is (below), and not by this list: it takes its one thread's owner lock

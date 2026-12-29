@@ -116,6 +116,8 @@ var censusExempt = []artifactColumn{
 	{table: "question_document_revisions", column: "artifact_id"},
 	{table: "question_owner_revisions", column: "artifact_id"},
 	{table: "question_version_revisions", column: "artifact_id"},
+	// It records the removal itself, by which the revisions above keep an owner.
+	{table: "question_document_removals", column: "artifact_id"},
 }
 
 func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID string) {

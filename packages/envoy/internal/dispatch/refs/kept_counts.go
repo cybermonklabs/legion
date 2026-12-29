@@ -73,7 +73,7 @@ var keptCountManifestSQL = func() string {
 		functions = append(functions, `to_regprocedure('`+signature+`')`)
 	}
 	named := `t.tgname = any(array[` + store.QuoteLiterals(triggers) + `])`
-	return `select coalesce(md5(string_agg(definition, E'\n' order by definition)), '') from (
+	return `select coalesce(md5(string_agg(definition, E'\n' order by definition collate "C")), '') from (
 		select pg_get_triggerdef(t.oid) as definition from pg_trigger t where ` + named + `
 		union all
 		select pg_get_functiondef(p.oid) from pg_proc p

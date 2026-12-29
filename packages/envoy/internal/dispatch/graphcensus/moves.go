@@ -42,7 +42,7 @@ var answeredAsk = asks.NodeValueOf("k", graphstore.TupleAnswerState) + ` = '` + 
 var RemovedByAPerson = `exists (
 		select 1 from (
 			select t.asserted from graph_tuples t
-			where t.from_kind = '` + graphstore.KindAsk + `' and t.from_id = k.id::text
+			where t.from_kind = '` + graphstore.KindAsk + `' and t.from_id = (select k.id::text offset 0)
 			  and t.kind = '` + graphstore.TupleRemovedBy + `' and t.to_kind <> '` + graphstore.KindValue + `'
 			order by t.seq desc limit 1
 		) newest

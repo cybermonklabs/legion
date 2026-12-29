@@ -124,6 +124,12 @@ func lockHeadRows(ctx context.Context, tx pgx.Tx, rows ciRows) error {
 				join pull_request_item_heads i on i.read_via <> '' and i.read_via = c.repo and i.head_sha = c.head_sha
 		) held using (repo, number, head_sha, head_ref, read_via)
 		order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via for key share of p`, rows.kinds, rows.ids, rows.repos, rows.shas)
+	store.QueueLockWait(batch, "merge groups", ciCommits+`select 1 from `+store.MergeGroupsFromTheFront("commits")+` c
+			join merge_window_merge_groups p using (repo, head_sha)
+		order by c.place, p.repo, p.head_sha for key share of p`, rows.kinds, rows.ids, rows.repos, rows.shas)
+	store.QueueLockWait(batch, "stagings", ciCommits+`select 1 from commits c
+			join merge_bot_stagings p on p.sha = c.head_sha and lower(p.repo) = c.repo
+		order by p.repo, p.id for key share of p`, rows.kinds, rows.ids, rows.repos, rows.shas)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("cievents: lock the pull requests of %d CI rows: %w", len(rows.kinds), err)
 	}
