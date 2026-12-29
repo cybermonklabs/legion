@@ -46,8 +46,6 @@ const mainAt4975VisibilityHead = `coalesce((select visible_node.visibility <> 'a
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)`
 
-// issueSearchVector is the words of an issue i, made from its key, its title and the newest version of
-// its primary document. issues.search holds the document as of the issue's last insert or retitle.
 const issueSearchVector = "issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))"
 
 const mainAt4975SearchKeywordLegs = `
