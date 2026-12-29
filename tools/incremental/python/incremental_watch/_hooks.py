@@ -2,7 +2,7 @@
 
 Python tells each file that it opens and each directory that it lists (its audit events). It does
 not tell who asks what is at a path, or for a variable, so `os.stat` and its like and `os.environ`
-get a function of ours before their own.
+get a function of ours before their own, and `os.scandir` gives entries of ours.
 """
 
 from __future__ import annotations
@@ -10,19 +10,25 @@ from __future__ import annotations
 import _collections_abc
 import builtins
 import functools
+import glob
+import importlib._bootstrap
 import importlib._bootstrap_external
 import importlib.machinery
+import itertools
 import opcode
+import operator
 import os
 import pathlib
 import posix
 import stat
+import subprocess  # noqa: F401  # before `_posixsubprocess` gets a function of ours
 import sys
 import threading
 import types
 from collections.abc import Callable, Collection, Iterator
 from typing import Any, Protocol
 
+import incremental_watch._c_code as _c_code
 import incremental_watch._texts as _texts
 from incremental_watch._places import PACKAGES, STANDARD_LIBRARY, normal, there, whole
 
@@ -35,7 +41,11 @@ _SOURCES = (".py", ".pyc", ".so")
 _IMPORT_NAME = opcode.opmap["IMPORT_NAME"]
 _MESSAGES = ("/warnings.py", "/traceback.py")
 _OF_LINES = ("/inspect.py", "/traceback.py")
-_OF_PATHS = (os.path.dirname(pathlib.__file__), "<frozen genericpath>", "<frozen posixpath>")
+_LOGGING = os.path.join(os.path.dirname(os.__file__), "logging", "")
+_OF_PATHS = (
+    *(os.path.dirname(pathlib.__file__), glob.__file__),
+    *("<frozen genericpath>", "<frozen posixpath>"),
+)
 _OF_VARIABLES = {
     "<frozen os>",
     "<frozen _collections_abc>",
@@ -52,12 +62,20 @@ _STARTS = {
     "os.forkpty",
     "pty.spawn",
 }
-# The look of an entry of `os.scandir`, which the library tells.
-_ENTRY = "incremental_watch.entry"
-_HEARD = _STARTS | {
-    _ENTRY,
+_Entry = os.DirEntry
+# Python's own classes that took functions from `os` when they were made.
+_TOOK = [kind for kind in vars(glob).values() if isinstance(kind, type)]
+# These fail where nothing is there. With the place in what Python tells of the open directory.
+_OF_WHAT_IS_THERE = {
+    **{"os.chmod": 2, "os.chown": 3, "os.utime": 3, "os.chdir": 0},
+    **dict.fromkeys(("os.getxattr", "os.setxattr", "os.listxattr", "os.removexattr"), 0),
+}
+_HEARD = {
+    *_STARTS,
+    *_OF_WHAT_IS_THERE,
     *("open", "os.listdir", "os.scandir", "os.mkdir", "os.rename", "os.link", "os.symlink"),
-    *("os.remove", "os.rmdir", "import", "ctypes.dlopen", "socket.connect", "sys._getframe"),
+    *("os.remove", "os.rmdir", "os.truncate"),
+    *("import", "ctypes.dlopen", "sqlite3.connect", "socket.connect", "sys._getframe"),
 }
 
 
@@ -70,6 +88,12 @@ class Listener(Protocol):
     def read(self, path: str) -> None: ...
     def load(self, path: str) -> None: ...
     def write(self, path: str, *, anew: bool) -> None: ...
+    def append(self, path: str, *, is_log: bool) -> None:
+        """It writes at the end of the file and can't read it. `is_log` is for one of `logging`."""
+
+    def hand_on(self, path: str) -> None:
+        """What is in the file goes on under another name."""
+
     def list(self, path: str) -> None: ...
     def ask(self, path: str) -> None: ...
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
@@ -79,10 +103,22 @@ class Listener(Protocol):
         """What a look found at a path of which `read` or `ask` told: `NOTHING`, `SOMETHING`, or the
         number of its inode."""
 
+    def is_from_here(self) -> None:
+        """The path that it is told next was given from the working directory. Only for one that
+        hears all."""
+
     def make(self, path: str) -> None: ...
+    def has_made(self, path: str) -> bool:
+        """Whether this is a directory that the stage made, and did not remove. What it asks of one
+        need not be told."""
+        ...
+
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
     def set_variable(self, name: str) -> None: ...
+    def imported(self, module: str) -> None:
+        """The import of this module is over: what it holds now, its own code gave it."""
+
     def named(self, name: str) -> None: ...
     def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
@@ -111,6 +147,8 @@ _import_system: Any = importlib._bootstrap_external
 _FINDS = importlib.machinery.FileFinder.find_spec.__code__
 _path_time: Callable[[str], os.stat_result] | None = None
 NOTHING, SOMETHING = 0, -1
+_OF_LOADERS = {"create_module", "exec_module", "load_module", "get_code", "get_source", "get_data"}
+KEEPS_COUNT = "resource_tracker import main"  # in the command of such a process
 
 
 def install(host: tuple[str, ...]) -> None:
@@ -124,10 +162,13 @@ def install(host: tuple[str, ...]) -> None:
         return
     _is_installed = True
     sys.addaudithook(_hear)
-    for name in ("stat", "lstat", "access", "readlink"):
+    for name in ("stat", "lstat", "access", "readlink", "statvfs", "pathconf"):
         _put_before(name)
     _put_before_open()
+    _put_before_starts()
+    _put_before_entries()
     _put_before_modules()
+    _put_before_ends_of_imports()
     _put_before_variables()
 
 
@@ -175,16 +216,16 @@ def _asker(depth: int = 2) -> str:
 
 
 def behind(frame: types.FrameType) -> types.FrameType | None:
-    """The host can stand in the way of each import, as a finder of `sys.meta_path` or in the place
-    of `__import__` or `import_module`. For a frame of the host: who imports through it, or None
-    where the host does."""
+    """The host can stand in the way of each import, as a finder of `sys.meta_path`, as the loader
+    of a module, or in the place of `__import__` or `import_module`. For a frame of the host: who
+    imports through it, or None where the host does."""
     last = frame
     while frame.f_code.co_filename.startswith(own) and frame.f_back is not None:
         last, frame = frame, frame.f_back
     code, imports = last.f_code, (builtins.__import__, importlib.import_module)
     is_finder = code.co_name == "find_spec" and frame.f_code.co_filename.startswith(IMPORTS)
     is_import = any(code is getattr(one, "__code__", None) for one in imports)
-    return frame if is_finder or is_import else None
+    return frame if is_finder or is_import or code.co_name in _OF_LOADERS else None
 
 
 def _is_import_of_host(depth: int) -> bool:
@@ -235,6 +276,15 @@ def _is_for_a_message(told: Listener) -> bool:
     if message.endswith("/traceback.py") and is_of_project(name):
         told.line_number()
     return bool(message)
+
+
+def _is_for_a_log() -> bool:
+    frame: types.FrameType | None = caller(2)
+    while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
+        if frame.f_code.co_filename.startswith(_LOGGING):
+            return True
+        frame = frame.f_back
+    return False
 
 
 def _is_for_a_line() -> bool:
@@ -296,6 +346,16 @@ def _source_of(path: str) -> str:
         return path
 
 
+def _is_removal() -> bool:
+    """`shutil.rmtree` goes through a directory to empty it: what was in there gives it nothing."""
+    frame: types.FrameType | None = caller(2)
+    if frame.f_code.co_filename == listening.__code__.co_filename:
+        frame = frame.f_back  # what stands before `os.open` and `os.scandir`
+    if frame is None or not frame.f_code.co_name.startswith("_rmtree"):
+        return False
+    return frame.f_code.co_filename.startswith(STANDARD_LIBRARY)
+
+
 def _is_for_packages() -> bool:
     """It lists each place of `sys.path`, and asks for its time before it takes that list again."""
     return caller(2).f_code.co_filename.endswith(_OF_PACKAGES)
@@ -307,68 +367,103 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
     try:
         if event == "open":
             path, _, flags = given
-            if path is None or type(path) is int:
+            if path is None or type(path) is int or (flags & os.O_NONBLOCK and _is_removal()):
                 return
             path = _whole_from(_here.folder, path)
+            if path.endswith(_SOURCES) and _is_import():
+                if told.hears_all or (is_of_project(path) and not _is_import_of_code()):
+                    told.load(_source_of(path))
+                return
             if not told.hears_all:
-                if path.endswith(_SOURCES) and _is_import():
-                    if is_of_project(path) and not _is_import_of_code():
-                        told.load(_source_of(path))
-                    return
                 if path.endswith(_SOURCES) and _is_for_a_message(told):
                     return
                 if _asker().startswith(own):
                     return
             if not flags & _WRITES:
                 told.read(path)
-            elif (reason := _fails_for(path, flags)) is not None:
+                return
+            at = there(path, follow=False)
+            if at is not None and stat.S_ISLNK(at.st_mode):  # it says which file is written
+                told.ask(path)
+                with quiet():
+                    path = os.path.realpath(path)
+                at = there(path, follow=False)
+            if (reason := _fails_for(path, flags, is_there=at is not None)) is not None:
                 told.ask(reason)
+            elif flags & os.O_APPEND and not flags & (os.O_RDWR | _ANEW):
+                told.append(path, is_log=_is_for_a_log())
             else:
-                goes_on = flags & os.O_RDWR or flags & os.O_APPEND
-                told.write(path, anew=bool(flags & _ANEW or not goes_on))
+                told.write(path, anew=bool(flags & _ANEW or not flags & os.O_RDWR))
         elif event in {"os.listdir", "os.scandir"}:
             path = given[0]
             if type(path) is int:
+                if _is_removal():
+                    return
                 path = posix.readlink(f"/proc/self/fd/{path}")
-            if told.hears_all or not (_is_import() or _asker().startswith(own)):
-                if told.hears_all or not _is_for_packages():
-                    told.list(whole(path or "."))
+            if not _is_import() and (told.hears_all or not _asker().startswith(own)):
+                path = _whole_from(None, path or ".")
+                if not _is_for_packages():
+                    told.list(path)
                 else:
-                    told.look_for(whole(path or "."), PACKAGES)
+                    told.look_for(path, PACKAGES)
         elif event == "os.mkdir":
             path = _whole_from(given[2], given[0])
+            if told.has_made(path):
+                return
             if there(path, follow=False) is None:
                 told.make(path)
             else:
                 _fails(told, path)
         elif event in {"os.rename", "os.link"}:
-            source = _whole_from(given[2], given[0])
+            source, made = _whole_from(given[2], given[0]), _whole_from(given[3], given[1])
             if there(source, follow=False) is None:
                 _fails(told, source)
                 return
-            told.write(_whole_from(given[3], given[1]), anew=True)
+            if event == "os.link" and there(made, follow=False) is not None:
+                _fails(told, made)
+                return
+            if told.hears_all or not _asker().startswith(own):
+                told.hand_on(source)
+            told.write(made, anew=True)
             if event == "os.rename":
                 told.remove(source)
         elif event in {"os.remove", "os.rmdir"}:
             path = _whole_from(given[1], given[0])
-            if there(path, follow=False) is None:
+            at = there(path, follow=False)
+            if at is None or stat.S_ISDIR(at.st_mode) != (event == "os.rmdir"):
                 _fails(told, path)
             else:
                 told.remove(path)
         elif event == "os.symlink":
-            told.write(_whole_from(given[2], given[1]), anew=True)
-        elif event == _ENTRY:
-            if told.hears_all or not _asker().startswith(own):
-                path, folder, mode = given
-                path = _whole_from(folder, path)
-                (told.read if stat.S_ISREG(mode) else told.ask)(path)
-                told.found(path, SOMETHING if mode else NOTHING)
-        elif event == "import" or event == "ctypes.dlopen":
-            library = given[
-                event == "import"
-            ]  # a shared one: of a module in Python, there is no path
-            if isinstance(library, str | bytes) and os.sep in os.fsdecode(library):
+            path = _whole_from(given[2], given[1])
+            if there(path, follow=False) is None:
+                told.write(path, anew=True)
+            else:
+                _fails(told, path)
+        elif event in _OF_WHAT_IS_THERE:
+            is_heard = told.hears_all or not _asker().startswith(own)
+            if type(given[0]) is not int and is_heard:
+                at = _OF_WHAT_IS_THERE[event]
+                path = _whole_from(given[at] if at else None, given[0])
+                told.ask(path)
+                told.found(path, NOTHING if there(path) is None else SOMETHING)
+        elif event == "os.truncate":
+            if type(given[0]) is not int:
+                path = whole(given[0])
+                if there(path) is None:
+                    _fails(told, path)
+                else:
+                    told.write(path, anew=not given[1])
+        elif event in {"import", "ctypes.dlopen"}:
+            # The shared one: of a module in Python there is no path.
+            library = given[event == "import"]
+            is_name = isinstance(library, str | bytes)
+            if event == "ctypes.dlopen":
+                _c_code.opens(os.fsdecode(library) if is_name else "the C library")
+            if is_name and os.sep in os.fsdecode(library):
                 told.read(whole(library))
+        elif event == "sqlite3.connect":
+            _hear_database(told, os.fsdecode(given[0]))
         elif event == "socket.connect":
             told.network(given[1])
         elif event == "sys._getframe":
@@ -401,14 +496,33 @@ def _fails(told: Listener, path: str) -> None:
         told.found(path, NOTHING if at is None else at.st_ino)
 
 
-def _fails_for(path: str, flags: int) -> str | None:
+def _fails_for(path: str, flags: int, *, is_there: bool) -> str | None:
     """Of an open to write that fails since something is there or is not: what that is."""
-    if there(path, follow=False) is not None:
+    if is_there:
         return path if flags & os.O_EXCL else None
     folder = path.rpartition("/")[0] or "/"
     if there(folder) is None:
         return folder
     return None if flags & os.O_CREAT else path
+
+
+def _hear_database(told: Listener, name: str) -> None:
+    """Whoever opens it can read it and write it. The name can be an address with a mode, such as
+    `file:words.db?mode=ro`."""
+    mode = "rwc"
+    if name.startswith("file:"):
+        with quiet():
+            from urllib.parse import parse_qs, unquote, urlsplit
+
+            address = urlsplit(name)
+            name, (mode,) = unquote(address.path), parse_qs(address.query).get("mode", [mode])
+    if name in {"", ":memory:"} or mode == "memory":
+        return
+    path = whole(name)
+    if mode == "ro" or (mode == "rw" and there(path) is None):
+        told.read(path)
+    else:
+        told.write(path, anew=False)
 
 
 def _hear_text(told: Listener, given: tuple[Any, ...]) -> None:
@@ -476,6 +590,7 @@ def _looked_for() -> str | None:
     return None
 
 
+AT_ITS_END = "it wrote at the end of {}; where that was, and so what was there, is not compared"
 REPLACED = "something else stands for {}; what was asked there is unknown"
 
 
@@ -493,6 +608,9 @@ def _whole_from(folder: int | None, path: str | bytes) -> str:
     """The path, where it can be one from an open directory. None is none, and so is a number below
     zero, as Python and the library tell it."""
     if folder is None or folder < 0:
+        told = listener
+        if told is not None and told.hears_all and not os.path.isabs(path):
+            told.is_from_here()
         return whole(path)
     return whole(os.path.join(posix.readlink(f"/proc/self/fd/{folder}"), os.fsdecode(path)))
 
@@ -502,21 +620,28 @@ def _put_before(name: str) -> None:
 
     @functools.wraps(real)
     def look(path: Any, *args: Any, **named: Any) -> Any:
-        told = listening()
+        if (told := listening()) is None:
+            return real(path, *args, **named)
         is_path = isinstance(path, str | bytes | os.PathLike)
         if is_path:
             path = os.fspath(path)
-        if told is None or not is_path or args[1:]:
+        if not is_path or args[1:]:
             return real(path, *args, **named)
         place = None
         try:
             if told.hears_all or not _asker().startswith(own):
                 place = _whole_from(named.get("dir_fd"), path)
-                if not told.hears_all and _is_for_packages():
+                if told.has_made(place):
+                    place = None
+                elif _is_for_packages():
                     told.look_for(place, PACKAGES)
                     place = None
                 elif told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):
-                    (told.read if _asks_all(name) else told.ask)(place)
+                    is_link = name == "lstat" or named.get("follow_symlinks") is False
+                    if is_link and (at := there(place, follow=False)) is not None:
+                        is_link = stat.S_ISLNK(at.st_mode)
+                    is_read = _asks_all(name) and not is_link and not _is_removal()
+                    (told.read if is_read else told.ask)(place)
                 else:
                     place = None
         except Exception as error:
@@ -555,6 +680,152 @@ def _put_before_open() -> None:
     _stand_in("open", real, look)
 
 
+def _put_before_starts() -> None:
+    """Python tells nobody of the processes of `multiprocessing` and its like. Those of
+    `subprocess`, which has taken the function already, it tells."""
+    try:
+        import _posixsubprocess as starts
+    except ImportError:
+        return
+    real = starts.fork_exec
+
+    @functools.wraps(real)
+    def fork_exec(words: Any, *args: Any) -> int:
+        told = listening()
+        if told is not None:
+            try:
+                texts = [os.fsdecode(word) for word in words]
+                if not any(KEEPS_COUNT in text for text in texts):
+                    told.start(texts[0])
+            except Exception as error:
+                told.failed(error)
+        return real(words, *args)
+
+    starts.fork_exec = fork_exec
+
+
+def _put_before_entries() -> None:
+    real = os.scandir
+
+    @functools.wraps(real)
+    def look(path: Any = None) -> Any:
+        entries = real(path)
+        told = listening()
+        if told is None or (not told.hears_all and _asker().startswith(own)) or _is_removal():
+            return entries
+        folder = posix.readlink(f"/proc/self/fd/{path}") if isinstance(path, int) else None
+        return _Entries(entries, folder)
+
+    _stand_in("scandir", real, look)
+    os.DirEntry = DirEntry  # type: ignore[misc]
+
+
+class _Entries:
+    """What `os.scandir` gives."""
+
+    __slots__ = ("_entries", "_folder")
+
+    def __init__(self, entries: Any, folder: str | None) -> None:
+        self._entries = entries
+        self._folder = folder
+
+    def __iter__(self) -> Iterator[DirEntry]:
+        return map(DirEntry, self._entries, itertools.repeat(self._folder))
+
+    def __next__(self) -> DirEntry:
+        return DirEntry(next(self._entries), self._folder)
+
+    def __enter__(self) -> _Entries:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._entries.close()
+
+    def close(self) -> None:
+        self._entries.close()
+
+
+class _KindOfEntry(type):
+    """One that Python made is one too."""
+
+    def __instancecheck__(cls, one: object) -> bool:
+        return isinstance(one, _Entry)
+
+    def __subclasscheck__(cls, kind: type) -> bool:
+        return kind is cls or issubclass(kind, _Entry)
+
+
+class DirEntry(metaclass=_KindOfEntry):
+    """An entry of `os.scandir` that says what it asks the disk. Python tells nobody of that, and
+    lets nobody make or change one of its own. Each function takes one of these too."""
+
+    __slots__ = ("_entry", "_folder")
+    __class__ = property(lambda _: _Entry)  # pyright: ignore[reportIncompatibleMethodOverride]
+    __class_getitem__ = classmethod(types.GenericAlias)
+
+    def __init__(self, entry: Any, folder: str | None) -> None:
+        self._entry = entry
+        self._folder = folder  # where the directory was given as the number of an open one
+
+    name = property(operator.attrgetter("_entry.name"))
+    path = property(operator.attrgetter("_entry.path"))
+
+    def __fspath__(self) -> Any:
+        return self._entry.path
+
+    def __repr__(self) -> str:
+        return repr(self._entry)
+
+    def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+        entry = getattr(self, "_entry", self)
+        found = None
+        try:
+            found = entry.stat(follow_symlinks=follow_symlinks)
+            return found
+        finally:
+            _hear_entry(self, found, is_file=found is not None and stat.S_ISREG(found.st_mode))
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        entry = getattr(self, "_entry", self)
+        found = entry.is_dir(follow_symlinks=follow_symlinks)
+        if follow_symlinks and entry.is_symlink():
+            _hear_entry(self, found)
+        return found
+
+    def is_file(self, *, follow_symlinks: bool = True) -> bool:
+        entry = getattr(self, "_entry", self)
+        found = entry.is_file(follow_symlinks=follow_symlinks)
+        if follow_symlinks and entry.is_symlink():
+            _hear_entry(self, found)
+        return found
+
+    def is_symlink(self) -> bool:
+        return getattr(self, "_entry", self).is_symlink()
+
+    def is_junction(self) -> bool:
+        return getattr(self, "_entry", self).is_junction()
+
+    def inode(self) -> int:
+        return getattr(self, "_entry", self).inode()
+
+
+DirEntry.__module__ = "os"  # where pickle finds it
+
+
+def _hear_entry(entry: DirEntry, answer: object, *, is_file: bool = False) -> None:
+    """The list of the names says of all others what they are. Where a link leads, it does not."""
+    told = listening()
+    if told is None or (not told.hears_all and _asker().startswith(own)):
+        return
+    try:
+        folder = getattr(entry, "_folder", None)
+        path = whole(os.path.join(folder or "", os.fsdecode(entry.path)))
+        (told.read if is_file else told.ask)(path)
+        told.found(path, _number(path, answer))
+    except Exception as error:
+        told.failed(error)
+
+
 def _stand_in(name: str, real: Callable[..., Any], look: Callable[..., Any]) -> None:
     look.__module__ = "os"  # where pickle finds it
     setattr(os, name, look)
@@ -564,6 +835,9 @@ def _stand_in(name: str, real: Callable[..., Any], look: Callable[..., Any]) -> 
             getattr(os, group).add(look)
     if real in os.supports_effective_ids:
         os.supports_effective_ids.add(look)
+    for kind in _TOOK:
+        if getattr(vars(kind).get(name), "__func__", None) is real:
+            setattr(kind, name, staticmethod(look))
 
 
 def _number(place: str, answer: object) -> int:
@@ -608,14 +882,33 @@ def _put_before_modules() -> None:
     _import_system._path_stat = _path_time = _path_stat
 
 
+def _put_before_ends_of_imports() -> None:
+    """The import system has a word for whoever wants to hear of each import that is over."""
+    bootstrap: Any = importlib._bootstrap
+    say = getattr(bootstrap, "_verbose_message", None)
+    if say is None:
+        return
+
+    @functools.wraps(say)
+    def _verbose_message(message: str, *args: Any, **named: Any) -> None:
+        told = listening()
+        if told is not None and args and message.startswith("import "):
+            try:
+                told.imported(args[0])
+            except Exception as error:
+                told.failed(error)
+        say(message, *args, **named)
+
+    bootstrap._verbose_message = _verbose_message
+
+
 def _names_for(finder: Any, time: float) -> Collection[str] | None:
     """The names in which the import system looks for the module: it lists the directory again
     where this is another time than at its last look. That is done for it here, so that nobody can
     change the directory before it is known what the import system finds."""
     try:
         if finder._path_mtime != time:
-            with quiet():
-                finder._fill_cache()
+            finder._fill_cache()
             finder._path_mtime = time
         return finder._path_cache
     except AttributeError:

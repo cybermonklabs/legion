@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 import types
 import zlib
@@ -23,6 +24,7 @@ from importlib.machinery import ModuleSpec
 from typing import Any
 
 from incremental_watch._hooks import IMPORTS, behind
+from incremental_watch._places import whole
 
 type _Space = Mapping[Any, Any]
 
@@ -44,7 +46,7 @@ _LEAVES = {
     *(str, bytes, int, float, bool, type(None), re.Pattern, types.CodeType),
     *(types.BuiltinFunctionType, types.GetSetDescriptorType, types.MemberDescriptorType),
 }
-_HOST, _LIBRARY, _OTHER = 1, 2, 3
+_HOST, _LIBRARY, _PROJECT, _OTHER = 1, 2, 3, 4
 _NOBODY = frozenset[int]()
 _LEADS_ON = 1 << 14  # `Py_TPFLAGS_HAVE_GC`
 
@@ -63,6 +65,10 @@ class Kept:
         self._others: dict[int, bool] = {}
         self._askers: dict[str, frozenset[int]] = {}
         self._kinds: dict[int, tuple[int, _Space]] = {}
+        # Of each module of the project that this stage imported: what it held at the end of that.
+        self._new: dict[int, tuple[_Space, list[int]]] = {}
+        self._for_imports: set[str] = set()  # the paths that were looked at for such an import
+        self._thread = 0
         self._sent: dict[int, list[int]] = {}
         self._variables: dict[bytes, bytes] = {}
         self._changed: set[bytes] = set()
@@ -75,6 +81,9 @@ class Kept:
         self._others.clear()
         self._askers.clear()
         self._kinds.clear()
+        self._new.clear()
+        self._for_imports.clear()
+        self._thread = threading.get_ident()
         spaces = self._spaces()
         if self._before is not None and not spaces.keys() <= self._before.keys():
             new = {at: space for at, space in spaces.items() if at not in self._before}
@@ -91,6 +100,8 @@ class Kept:
         `linecache` does not: who takes a line from there looks first whether the file changed. And
         what the import system gives is in the modules."""
         kinds, askers = self._kinds, set[int]()
+        # Who started another thread is not to be seen from there.
+        is_for_import = threading.get_ident() != self._thread and self._is_importing()
         while frame is not None:
             space = frame.f_globals
             at = _address(space)
@@ -105,7 +116,10 @@ class Kept:
                 if at not in self._libraries:
                     before = None if _is_being_imported(space) else _state(space, set())
                     self._libraries[at] = space, before
+            is_for_import |= kind == _PROJECT and _is_being_imported(space)
             frame = frame.f_back
+        if is_for_import:
+            self._for_imports.add(path)
         self._askers[path] = self._askers.get(path, _NOBODY) | askers
 
     def _kind_of(self, frame: types.FrameType, own: tuple[str, ...]) -> int:
@@ -117,11 +131,36 @@ class Kept:
             file = code
         if file.startswith(own):
             return _HOST
-        return _OTHER if file.startswith(_KEEP_NOTHING) or self._is_of_project(file) else _LIBRARY
+        if file.startswith(_KEEP_NOTHING):
+            return _OTHER
+        return _PROJECT if self._is_of_project(file) else _LIBRARY
 
-    def is_kept_by_library(self, path: str) -> bool | None:
-        """Whether one of the libraries that looked at it holds something else now. None where nobody
-        knows who looked, as for what C code read."""
+    def _is_importing(self) -> bool:
+        return any(map(_is_being_imported, self._spaces().values()))
+
+    def imported(self, name: str) -> None:
+        """The import system is done with this module."""
+        module: Any = sys.modules.get(name)
+        if not issubclass(type(module), types.ModuleType):
+            return
+        space = _names_in(module)
+        if isinstance(file := space.get("__file__"), str) and self._is_of_project(file):
+            self._for_imports.add(whole(file))
+            seen = set[int]()
+            state = _state(space, seen)
+            if len(seen) < _MOST:
+                self._new[_address(module)] = space, state
+
+    def is_new(self) -> bool:
+        """Whether the stage imported a module of the project."""
+        return bool(self._new)
+
+    def is_kept(self, path: str) -> bool | None:
+        """Whether it was looked at for a module of the project that was imported, or one of the
+        libraries that looked at it holds something else now. None where nobody knows who looked,
+        as for what C code read."""
+        if path in self._for_imports:
+            return True
         askers = self._askers.get(path)
         return None if askers is None else any(map(self._is_other, askers))
 
@@ -145,14 +184,22 @@ class Kept:
         now = self._states({at: spaces[at] for at in {**before, **spaces} if at in spaces})
         self._before = now
         # What is gone holds nothing for anybody.
-        is_changed = any(before.get(at) != state for at, state in now.items())
+        is_changed = any(
+            before.get(at) != state and not (at not in before and self._is_as_imported(at))
+            for at, state in now.items()
+        )
         self._forget_too_much()
         return (
             is_changed
-            or self._before is None
             or not self._changed.isdisjoint(map(os.fsencode, variables))
             or any(self._sent.get(at) != state for at, state in _of_sent().items())
         )
+
+    def _is_as_imported(self, at: int) -> bool:
+        if at not in self._new:
+            return False
+        space, state = self._new[at]
+        return _state(space, set()) == state
 
     def _states(self, spaces: Mapping[int, _Space]) -> dict[int, list[int]]:
         return {at: _state(space, self._seen) for at, space in spaces.items()}
