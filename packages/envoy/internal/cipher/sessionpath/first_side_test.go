@@ -94,6 +94,34 @@ func TestAListenersWordStoresNothingWhereTheHubWouldNotStoreTheOldPath(t *testin
 	}
 }
 
+func TestAListenersWordUnderWayBringsNoOlderLinkBack(t *testing.T) {
+	s := fixture(t)
+	older := connect(t, s, served, Legacy).Link
+	mine, read, _ := oneConnection(t, s, afterItsFirstRead)
+	away(t, s, served, "30 days")
+	type answer struct {
+		standing Standing
+		err      error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		standing, err := mine.Serves(t.Context(), offered, Login{Session: served, Holder: owner})
+		answered <- answer{standing, err}
+	}()
+	testwait.Receive(t, "the listener's word to read the path", read.entered)
+	away(t, s, served, "34 days")
+	refuseExactly(t, s, offered, forANewLink(served, Legacy, older), RefusedNoPath)
+	read.open()
+	got := testwait.Receive(t, "the answer to the listener's word", answered)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	servedOn(t, got.standing, "legacy", 0)
+	if now, err := s.Read(t.Context(), served); err != nil || now.Path != "legacy" || now.Link == older {
+		t.Fatalf("after the listener's word the path is %+v, %v; want legacy with another link than %s", now, err, older)
+	}
+}
+
 func TestAListenersWordAndAFirstLoginStoreOnePath(t *testing.T) {
 	word := Login{Session: served, Holder: owner}
 	login := Login{Session: served, Holder: owner, Told: Told{Path: Native}, Programs: both}

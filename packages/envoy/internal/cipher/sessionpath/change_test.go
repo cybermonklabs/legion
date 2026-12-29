@@ -160,7 +160,7 @@ func TestTheLinkerSetsTheSpanOfATestBuild(t *testing.T) {
 func TestTheSameRequestAgainGetsTheFirstChange(t *testing.T) {
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
-	request := change("example-session", 1, Legacy, Native)
+	request := asRead(t, s, change("example-session", 1, Legacy, Native))
 	first := move(t, s, offered, request)
 	again := func(t *testing.T, rules Rules, path string) {
 		t.Helper()
