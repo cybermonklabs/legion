@@ -38,15 +38,17 @@ harness_test(
     tags = ["block-network"],
 )
 
-# The go_library rules of each program that a Dockerfile copies package by package, on any platform.
+# The go_library rules of each program that a Dockerfile copies package by package, on any platform,
+# and their srcs and embedsrcs, each line "<kind> <label>".
 # keep
 [
     genquery(
         name = name + "_dockerfile_packages",
-        expression = "kind('go_library rule', deps(%s))" % program,
+        expression = "let libs = kind('go_library rule', deps(%s)) in $libs + labels(srcs, $libs) + labels(embedsrcs, $libs)" % program,
         opts = [
             "--noimplicit_deps",
             "--notool_deps",
+            "--output=label_kind",
         ],
         scope = [program],
     )
@@ -67,11 +69,12 @@ harness_test(
     ],
     data = [
         "docker/dockerfile_packages_test.py",
-        "docker/intake-receiver.Dockerfile",
-        "docker/merge-window.Dockerfile",
         ":intake_receiver_dockerfile_packages",
         ":merge_window_dockerfile_packages",
-    ],
+    ] + glob([
+        "docker/Dockerfile",
+        "docker/*.Dockerfile",
+    ]),
     tags = ["block-network"],
 )
 
