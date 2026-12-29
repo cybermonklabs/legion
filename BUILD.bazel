@@ -388,6 +388,25 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "check_private_names_pr_history_test",
+    size = "small",
+    src = ".github/scripts/check-private-names-pr-history.test.sh",
+    data = [
+        ".github/scripts/check-pr-text.sh",
+        ".github/scripts/check-pr-title.sh",
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/check-private-names-test-lib.sh",
+        ".github/scripts/gh-read.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = [
+        "git",
+        "jq",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "check_private_names_pr_lists_test",
     size = "small",
     src = ".github/scripts/check-private-names-pr-lists.test.sh",
@@ -880,7 +899,6 @@ filegroup(
     ] + glob([
         "docs/kubernetes/*.md",
         "docs/rollbacks/*.md",
-        "docs/rollbacks/sections/*.md",
         "docs/testing/*.md",
     ]),
     visibility = ["//scripts:__pkg__"],
