@@ -319,7 +319,8 @@ func TestEachRawCIReaderAnswersGitHubsBodyAndStatus(t *testing.T) {
 
 // A raw CI read GitHub refuses with a rate limit is that *RateLimitError and no answer: 403 with
 // no requests remaining, 403 with GitHub's secondary-limit wording and a Retry-After, a 403 whose
-// only evidence is that wording with a JSON escape in it, 429, and a 429 whose body is cut off
+// only evidence is that wording with a JSON escape in it, a 403 whose wording comes after a JSON
+// syntax error, 429, and a 429 whose body is cut off
 // before its declared length. The repair tells a refusal from an answer by it, and publishes no
 // answer for a refusal. The controls: a reader that answered the refusal's status as GitHub's
 // answer returns no error, and a client that returned the cut-off body's read error returns no
@@ -339,6 +340,10 @@ func TestARawCIReadGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 		{"secondary limit, escaped", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			fmt.Fprint(w, `{"message":"You have exceeded a secondary rate\u0020limit."}`)
+		}},
+		{"secondary limit after a JSON syntax error", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"Forbidden" You have exceeded a secondary rate limit.}`)
 		}},
 		{"too many requests", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -574,8 +579,10 @@ func TestAStatusQueryGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 // secondary limit, cut off after that whole message or not. A 429, and a 403, whose entry's
 // secondary-limit message is cut off inside its string beside a spent type hold as the secondary
 // limit too, also when the wording holds a JSON escape: a refusal at those statuses carries no
-// data, so the decoded text of its body names the limit. A 502 whose entry's type says the points
-// are spent holds the installation's points, whole or cut off after that type.
+// data, so the decoded text of its body names the limit, and a cut inside an escape after the
+// wording leaves the wording before it. A 502 whose entry's type says the points are spent holds
+// the installation's points, and a 502 whose top-level message names a secondary limit holds the
+// App's queries and the installation, whole or cut off after that type or message.
 func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T) {
 	const spent = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]`
 	const secondary = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]`
@@ -583,6 +590,9 @@ func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T)
 	const insideMessage = `{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit.`
 	const escaped = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate\u0020limit."}]`
 	const insideEscaped = `{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate\u0020limit.`
+	const afterWording = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit.\u0020Wait."}]`
+	const insideEscape = `{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit.\u00`
+	const topLevel = `{"message":"You have exceeded a secondary rate limit.","errors":[{"type":"OTHER"}]`
 	reset := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
 	for _, row := range []struct {
 		name   string
@@ -610,6 +620,10 @@ func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T)
 			[]string{GraphQLScope, InstallationScope(7)}, insideEscaped},
 		{"a 502 whose entry's type says the points are spent", http.StatusBadGateway, nil, spent,
 			[]string{GraphQLInstallationScope(7)}, `{"data":null,"errors":[{"type":"RATE\u005fLIMITED"`},
+		{"a 429 whose entry's secondary-limit message is cut inside an escape after its wording", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, afterWording,
+			[]string{GraphQLScope, InstallationScope(7)}, insideEscape},
+		{"a 502 whose top-level message names a secondary limit", http.StatusBadGateway, nil, topLevel,
+			[]string{GraphQLScope, InstallationScope(7)}, `{"message":"You have exceeded a secondary rate limit.","errors":[`},
 	} {
 		for _, cut := range []bool{false, true} {
 			name := row.name + ", whole"
