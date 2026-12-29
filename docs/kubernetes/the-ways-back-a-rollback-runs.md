@@ -65,7 +65,8 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 **How to run them.**
 
 1. Read the header of each migration the command printed, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start.
-   Do not roll back past `20261224031757_task_workflow_imports`. Once a project's work is in Dispatch's task workflow, Dispatch holds its current work, and no earlier release can take it back: keep that project on the task release.
+   Do not roll back past `20261224031757_task_workflow_imports`.
+   Once a project's work is in Dispatch's task workflow, Dispatch holds its current work, and no earlier release can take it back: keep that project on the task release.
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
 
