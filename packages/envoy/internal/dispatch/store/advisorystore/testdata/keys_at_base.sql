@@ -519,6 +519,14 @@ select pg_try_advisory_lock(0x5245544952454958) \g /dev/null
 select 'index-retirement', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
+-- 7dc9c07d internal/dispatch/store/search_index_compaction.go:167, the try of a search index
+-- compaction step's key
+begin;
+select pg_try_advisory_xact_lock(0x53524348434D5054) \g /dev/null
+\echo '# captured at 7dc9c07d (internal/dispatch/store/search_index_compaction.go:167)'
+select 'search-index-compaction', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
 -- 848e8ab9 internal/dispatch/refs/kept_counts_worker.go:197, the kept backlink counts' try of the
 -- expansion of the pending rows
 begin;
