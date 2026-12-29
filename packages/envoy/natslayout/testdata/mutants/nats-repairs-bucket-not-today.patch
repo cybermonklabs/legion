@@ -5,7 +5,7 @@
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -75,7 +75,7 @@
+@@ -97,7 +97,7 @@
  	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
  	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
  	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
@@ -13,4 +13,4 @@
 +	bucket(bus.ConsumerRepairsBucket, StoreAccount, flowReplies)
  	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
  	bucket(native.MarksBucket, StoreAccount, noCalls)
- 	bucket(native.EndsBucket, StoreAccount, noCalls)
+ 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
