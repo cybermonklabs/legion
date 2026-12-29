@@ -492,7 +492,7 @@ func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit the backstop's picks: %w", err)
 	}
-	return picks, nil
+	return nil, nil
 }
 
 // MarkCommitPullReread marks the stored answer of repoFull at sha taken by the backstop now
