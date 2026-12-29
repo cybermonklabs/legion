@@ -148,16 +148,38 @@ func TestClaudeKeeperAdoptionRepeatsTheWordsThenSourcesRead(t *testing.T) {
 func TestClaudeKeeperFailedSourceSaveCannotRestoreTheOldPrefixAfterARewrite(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_keeper_rewrite_source_failure")
-	for _, fault := range []rowFault{connectionLost, answerLost} {
-		t.Run(fmt.Sprintf("source fault %d", fault), func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		fault         rowFault
+		pendingAppend bool
+	}{
+		{fmt.Sprintf("source fault %d", connectionLost), connectionLost, false},
+		{fmt.Sprintf("source fault %d", answerLost), answerLost, false},
+		{"source connection lost after unanswered transcript append", connectionLost, true},
+		{"source answer lost after unanswered transcript append", answerLost, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			c := newKeeperRig(t, dsnFile)
 			const first = "{\"session\":\"first\",\"complete\":true,\"sources\":[]}\n"
 			const second = "{\"session\":\"second\",\"complete\":true,\"sources\":[]}\n"
 			const a, b, last = "{\"n\":1}\n", "{\"n\":2}\n", "{\"n\":3}\n"
 			long := "{\"text\":\"" + strings.Repeat("x", tailWindow+128) + "\"}\n"
 			write(t, c.sources, first, time.Now())
-			write(t, c.transcript, a+long, time.Now())
+			initial := a + long
+			if tc.pendingAppend {
+				initial = a
+			}
+			write(t, c.transcript, initial, time.Now())
 			c.save()
+			if tc.pendingAppend {
+				appendTo(t, c.transcript, long)
+				c.fault = answerLost
+				c.save()
+				if c.fault != noFault || len(c.k.transcript.pending) != 1 || len(c.k.sources.pending) != 0 {
+					t.Fatal("the unanswered append did not leave only the transcript write pending")
+				}
+				c.wantConversation("after the long transcript append commits without an answer", strings.TrimSpace(a), strings.TrimSpace(long))
+			}
 			rewrite := func(content string) {
 				t.Helper()
 				file, err := os.OpenFile(c.transcript, os.O_WRONLY|os.O_TRUNC, 0)
@@ -171,12 +193,121 @@ func TestClaudeKeeperFailedSourceSaveCannotRestoreTheOldPrefixAfterARewrite(t *t
 			}
 			rewrite(b)
 			appendTo(t, c.sources, second)
-			c.fault = fault
+			c.fault = tc.fault
 			c.save()
+			if c.fault != noFault || len(c.k.sources.pending) == 0 {
+				t.Fatal("the source save did not consume its injected fault")
+			}
 			c.wantConversation("while the source save of a detected rewrite is unconfirmed", strings.TrimSpace(a), strings.TrimSpace(long))
 			rewrite(b + long + last)
+			adoptionReached := false
+			if tc.pendingAppend {
+				replace := c.k.replaceRow
+				c.k.replaceRow = func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, at time.Time) error {
+					err := replace(ctx, conn, path, saved, content, at)
+					var moved *ompsessions.MovedError
+					if path == c.transcript && errors.As(err, &moved) {
+						adoptionReached = true
+					}
+					return err
+				}
+			}
 			c.save()
+			if tc.pendingAppend && (!adoptionReached || len(c.k.transcript.pending) != 0) {
+				t.Fatal("the rewrite did not reach and settle the pending transcript append")
+			}
 			c.wantConversation("after the rewrite grows across the old saved tail", strings.TrimSpace(b), strings.TrimSpace(long), strings.TrimSpace(last))
+		})
+	}
+}
+
+func TestClaudeKeeperAcquisitionMarksAnUnreadableTranscriptIncompleteBeforeRestore(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_unreadable_acquisition")
+	const first = "{\"session\":\"first\",\"complete\":true,\"sources\":[\"first-source\"]}\n"
+	const second = "{\"session\":\"second\",\"complete\":true,\"sources\":[\"second-source\"]}\n"
+	const incomplete = "{\"session\":\"" + claudeSession + "\",\"complete\":false,\"sources\":[]}\n"
+	const original = "{\"n\":1}\n"
+	const replacement = "{\"n\":2,\"text\":\"a newer different transcript\"}\n"
+	for _, unreadable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("unreadable %t", unreadable), func(t *testing.T) {
+			ctx := context.Background()
+			c := newKeeperRig(t, dsnFile)
+			at := time.Unix(1700000000, 0)
+			write(t, c.sources, first+second, at)
+			write(t, c.transcript, original, at)
+			c.save()
+			saved, ok, err := ompsessions.Read(ctx, c.conn, c.sources)
+			if err != nil || !ok || semanticTranscript(string(saved)) != semanticTranscript(first+second) {
+				t.Fatalf("the initial saved source list is not known complete: %q, row %t, %v", saved, ok, err)
+			}
+			if err := os.Remove(c.transcript); err != nil {
+				t.Fatal(err)
+			}
+			if unreadable {
+				if err := os.Mkdir(c.transcript, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, _, err = readHead(c.transcript, 1)
+			if err == nil || errors.Is(err, os.ErrNotExist) == unreadable {
+				t.Fatalf("the initial transcript read = %v, want unreadable %t and missing %t", err, unreadable, !unreadable)
+			}
+			k, err := newClaudeKeeper(c.env, c.transcript, "", c.log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			k.own(c.k.fence.Claim, 2, claudelaunch.NewSessionID())
+			t.Cleanup(k.interrupt)
+			k.readLocals()
+			wantWords, wantList := original, first+second
+			if unreadable {
+				if err := os.Remove(c.transcript); err != nil {
+					t.Fatal(err)
+				}
+				write(t, c.transcript, replacement, at.Add(time.Hour))
+				wantWords, wantList = replacement, wantList+incomplete
+			}
+			if err := k.acquire(ctx, c.conn); err != nil {
+				t.Fatal(err)
+			}
+			k.conn, k.locals = c.conn, nil
+			wantSources := func(when string) {
+				t.Helper()
+				saved, ok, err := ompsessions.Read(ctx, c.conn, c.sources)
+				if err != nil || !ok {
+					t.Fatalf("%s the saved source list cannot be read: row %t, %v", when, ok, err)
+				}
+				if semanticTranscript(string(saved)) != semanticTranscript(wantList) {
+					t.Errorf("%s the saved source list = %q, want %q", when, saved, wantList)
+				}
+			}
+			wantSources("after acquisition, before restore can take the later transcript")
+			c.wantConversation("after acquisition, before restoring the transcript", strings.TrimSpace(original))
+			for _, file := range []*keptFile{k.sources, k.transcript} {
+				if err := k.restore(ctx, file); err != nil {
+					t.Fatal(err)
+				}
+			}
+			k.claimed = nil
+			c.k = k
+			if got := semanticTranscript(local(t, c.transcript)); got != strings.TrimSpace(wantWords) {
+				t.Fatalf("the restored transcript = %q, want %q", got, wantWords)
+			}
+			c.save()
+			c.wantBoth(t, "after saving the restored transcript", strings.TrimSpace(wantWords))
+			wantSources("after saving the restored transcript")
+			for _, path := range []string{c.transcript, c.sources} {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c = c.next(t, dsnFile, 3)
+			c.wantBoth(t, "after takeover restores both files onto a new disk", strings.TrimSpace(wantWords))
+			wantSources("after takeover")
+			if got := semanticTranscript(local(t, c.sources)); got != semanticTranscript(wantList) {
+				t.Errorf("the source list restored by takeover = %q, want %q", got, wantList)
+			}
 		})
 	}
 }
