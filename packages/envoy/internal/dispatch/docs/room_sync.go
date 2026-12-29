@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -229,6 +230,7 @@ type roomSyncSender struct {
 	turn   chan struct{}
 	conn   *pgx.Conn
 	closed bool
+	sent   *metrics.Counter
 }
 
 func newRoomSyncSender(service *Service) *roomSyncSender {
@@ -238,6 +240,7 @@ func newRoomSyncSender(service *Service) *roomSyncSender {
 			return service.store.Pool.Dedicated(ctx, name)
 		},
 		turn: make(chan struct{}, 1),
+		sent: service.metered.syncSends,
 	}
 }
 
@@ -255,6 +258,9 @@ func (s *roomSyncSender) Notify(ctx context.Context, channel, payload string) er
 	err := s.send(ctx, channel, payload)
 	if err != nil && reused && s.conn == nil && ctx.Err() == nil {
 		err = s.send(ctx, channel, payload)
+	}
+	if err == nil {
+		countRoomSyncSends(s.sent, channel, 1)
 	}
 	return err
 }
@@ -319,6 +325,60 @@ func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
 
 const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
 
-func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	return writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID)
+func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) (RoomSyncSends, error) {
+	if err := writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID); err != nil {
+		return RoomSyncSends{}, err
+	}
+	if noteRoomSyncSends(ctx, tx, documentRemovedChannel, 1) {
+		return RoomSyncSends{}, nil
+	}
+	return RoomSyncSends{removed: 1}, nil
+}
+
+// RoomSyncSends is what a transaction no ledger knows sent to the other processes' rooms
+// (AnnounceDocumentRemoved), for its writer to count once that transaction's commit has returned
+// (Service.CountRoomSyncSends): Postgres delivers a transaction's notifications at its commit and
+// drops them at its rollback. A ledger's commit counts the sends of the transaction it knows, so
+// such a transaction is handed the zero value, which counts nothing.
+type RoomSyncSends struct {
+	removed int
+}
+
+// CountRoomSyncSends counts sent in the service's room-sync counter (roomMetrics.syncSends).
+func (s *Service) CountRoomSyncSends(sent RoomSyncSends) {
+	countRoomSyncSends(s.metered.syncSends, documentRemovedChannel, sent.removed)
+}
+
+func noteRoomSyncSends(ctx context.Context, tx pgx.Tx, channel string, n int) bool {
+	ledger := ledgerFrom(ctx)
+	if ledger == nil || tx == nil || !ledger.knows(tx) {
+		return false
+	}
+	ledger.noteRoomSyncSends(channel, n)
+	return true
+}
+
+func (l *Ledger) knows(tx pgx.Tx) bool {
+	if l.writes == nil {
+		return l.tx == tx || l.ownTx
+	}
+	return l.tx == tx || l.writes.Tx() == tx
+}
+
+func (l *Ledger) noteRoomSyncSends(channel string, n int) {
+	if l.roomSyncSends == nil {
+		l.roomSyncSends = make(map[string]int)
+	}
+	l.roomSyncSends[channel] += n
+}
+
+func noteDocumentChanges(ctx context.Context, tx pgx.Tx, documents int) {
+	noteRoomSyncSends(ctx, tx, documentHeadChannel, documents)
+	noteRoomSyncSends(ctx, tx, documentChangedChannel, documents)
+}
+
+func (p *PgVersioned) countDocumentChange() {
+	counter := p.roomSyncSends.Load()
+	countRoomSyncSends(counter, documentHeadChannel, 1)
+	countRoomSyncSends(counter, documentChangedChannel, 1)
 }

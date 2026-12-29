@@ -1,6 +1,9 @@
 import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
+import { jetstreamManager } from "@nats-io/jetstream";
+import type { NatsConnection, Subscription } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type {
   Browser,
   BrowserContext,
@@ -10,7 +13,6 @@ import type {
   Page,
   Route,
 } from "@playwright/test";
-import { connect, type NatsConnection, StringCodec, type Subscription } from "nats";
 import {
   claudeCommandOutput,
   claudeEchoedCommandLine,
@@ -27,6 +29,7 @@ import {
 } from "../../../packages/contracts/src/agent-stream";
 import { deliverSubject } from "../../../packages/envoy-client/src/consumer-delivery";
 import { STOP_WITHDRAWN_ENTRY } from "../../../packages/pi-envoy/src/stop-withdrawn";
+import { dispatchJsonLogLine, wholeNumber } from "./dispatch-log-line";
 import {
   ClaudeHost,
   type ClaudeInputs,
@@ -139,7 +142,6 @@ const STAND_IN_PLUGIN = "@legion/live-stop-stand-in";
 const PAIR: readonly [string, string] = ["The first queued fixture", "The second queued fixture"];
 const STOP_LIMIT_MS = 2_000;
 const UI_MS = 30_000;
-const codec = StringCodec();
 const alice = { "X-Dispatch-User": "alice" };
 const bob = { "X-Dispatch-User": "bob" };
 
@@ -187,7 +189,7 @@ class Proof {
     return this.nc.subscribe(agentStreamControlSubject("*"), {
       callback: (error, message) => {
         if (error) throw error;
-        const interrupt = parseAgentStreamInterrupt(JSON.parse(codec.decode(message.data)));
+        const interrupt = parseAgentStreamInterrupt(message.json());
         if (interrupt === null) return;
         const [, session] = message.subject.split(".");
         if (session === undefined) fail(`Unexpected control subject: ${message.subject}`);
@@ -216,9 +218,9 @@ class Proof {
         if (error) throw error;
         appendFileSync(
           `${this.rig.evidence}/session-frames.jsonl`,
-          `${JSON.stringify({ subject: message.subject, at: Date.now(), data: codec.decode(message.data) })}\n`
+          `${JSON.stringify({ subject: message.subject, at: Date.now(), data: message.string() })}\n`
         );
-        const frame: unknown = JSON.parse(codec.decode(message.data));
+        const frame: unknown = message.json();
         if (!isAgentStreamTurnFrame(frame)) return;
         const [, id] = message.subject.split(".");
         if (id === undefined) fail(`Unexpected frame subject: ${message.subject}`);
@@ -249,7 +251,7 @@ class Proof {
           const seen = {
             at: Date.now(),
             session,
-            data: codec.decode(message.data),
+            data: message.string(),
             reply: message.reply ?? "",
           };
           if (seen.reply) deliveryReplies.add(seen.reply);
@@ -265,7 +267,7 @@ class Proof {
             const seen = {
               at: Date.now(),
               subject: message.subject,
-              data: codec.decode(message.data),
+              data: message.string(),
             };
             this.acknowledgements.push(seen);
             appendFileSync(
@@ -318,7 +320,7 @@ class Proof {
 
   async sessions(): Promise<[StandIn, StandIn]> {
     if (!this.standIns) {
-      const js = await this.nc.jetstreamManager();
+      const js = await jetstreamManager(this.nc);
       const first = await StandIn.start(this.rig, this.nc, js, true);
       try {
         this.standIns = [first, await StandIn.start(this.rig, this.nc, js, false)];
@@ -1368,10 +1370,10 @@ async function releasedNegative(proof: Proof): Promise<void> {
   await finished(host, turn.after, "stop", 80_000);
   const answer = await proof.nc.request(
     agentStreamControlSubject(host.id),
-    codec.encode(JSON.stringify({ type: "replay", v })),
+    JSON.stringify({ type: "replay", v }),
     { timeout: 5_000 }
   );
-  const replay: AgentStreamReplay = JSON.parse(codec.decode(answer.data));
+  const replay = answer.json<AgentStreamReplay>();
   expect(
     replay.session_id === host.id &&
       replay.v === v &&
@@ -1509,18 +1511,9 @@ function routeStopLines(proof: Proof): string[] {
     return existsSync(file)
       ? readFileSync(file, "utf8")
           .split("\n")
-          .filter((line) => line.includes('msg="dispatch: agent stop"'))
+          .filter((line) => dispatchJsonLogLine(line)?.message === "dispatch: agent stop")
       : [];
   });
-}
-
-function stopLogFields(line: string): Record<string, string> {
-  return Object.fromEntries(
-    Array.from(line.matchAll(/(?:^| )([a-z_]+)=("(?:[^"\\]|\\.)*"|\S+)/g), ([, key, value]) => [
-      key,
-      value?.startsWith('"') ? JSON.parse(value) : value,
-    ])
-  );
 }
 
 async function noResponderPage(proof: Proof, control = false): Promise<void> {
@@ -1557,9 +1550,9 @@ async function noResponderPage(proof: Proof, control = false): Promise<void> {
     });
     const line = await until("the matching no_responder route log", UI_MS, () =>
       routeStopLines(proof).find((line) => {
-        const fields = stopLogFields(line);
+        const fields = dispatchJsonLogLine(line)?.fields;
         return (
-          fields.session_id === host.id &&
+          fields?.session_id === host.id &&
           fields.turn_id === turn.id &&
           fields.outcome === "no_answer" &&
           fields.cause === "no_responder"
@@ -1632,7 +1625,7 @@ async function logLines(proof: Proof): Promise<void> {
     lines.length === count,
     `got ${lines.length} stop lines for ${count} admitted Stop requests`
   );
-  const rows = lines.map(stopLogFields);
+  const rows = lines.map(dispatchJsonLogLine);
   await proof.nc.flush();
   const observedStops = proof.stopLogs.filter((row) => !proof.unobservedStops.has(row));
   expect(
@@ -1666,10 +1659,10 @@ async function logLines(proof: Proof): Promise<void> {
   for (const row of proof.stopLogs) {
     const i = remaining.findIndex(
       (observed) =>
-        observed.session_id === row.session_id &&
-        observed.turn_id === row.turn_id &&
-        observed.outcome === row.outcome &&
-        observed.person === row.person
+        observed?.fields.session_id === row.session_id &&
+        observed.fields.turn_id === row.turn_id &&
+        observed.fields.outcome === row.outcome &&
+        observed.fields.person === row.person
     );
     expect(i >= 0, `no stop line for ${JSON.stringify(row)}`);
     const [observed] = remaining.splice(i, 1);
@@ -1678,24 +1671,25 @@ async function logLines(proof: Proof): Promise<void> {
       withdrawn_skipped: 0,
       ...row,
     })) {
+      const value = observed?.fields[key];
       expect(
-        observed?.[key] === String(expected),
-        `wrong ${key} in the stop line for ${row.session_id}/${row.turn_id}: ${observed?.[key]}`
+        (typeof expected === "number" ? wholeNumber(value) : value) === expected,
+        `wrong ${key} in the stop line for ${row.session_id}/${row.turn_id}: ${value}`
       );
     }
     expect(
-      observed?.level === "INFO" &&
-        observed.acting_session === "" &&
-        Boolean(observed.session_plugin_version) &&
-        ["withdrawn_recorded", "withdrawn_skipped", "elapsed_ms"].every((field) =>
-          /^\d+$/.test(observed[field] ?? "")
+      observed?.severity === "INFO" &&
+        observed.fields.acting_session === "" &&
+        Boolean(observed.fields.session_plugin_version) &&
+        ["withdrawn_recorded", "withdrawn_skipped", "elapsed_ms"].every(
+          (field) => wholeNumber(observed.fields[field]) !== undefined
         ),
       `incomplete stop log fields: ${JSON.stringify(observed)}`
     );
     expect(
-      observed?.record_error === undefined &&
-        observed?.session_plugin_error === undefined &&
-        observed?.cause === row.cause,
+      observed?.fields.record_error === undefined &&
+        observed?.fields.session_plugin_error === undefined &&
+        observed?.fields.cause === row.cause,
       `unexpected stop log error fields: ${JSON.stringify(observed)}`
     );
   }
@@ -1929,7 +1923,7 @@ async function claudeStartAttempt(
         running.reject(error);
         return;
       }
-      const frame: unknown = JSON.parse(codec.decode(message.data));
+      const frame: unknown = message.json();
       if (isAgentStreamTurnFrame(frame) && frame.running && frame.stoppable) {
         running.resolve({ id: frame.turnId, frameAt: Date.now() });
       }
@@ -2157,10 +2151,10 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
     await claudeAck(proof, host, sent.id);
     const answer = await proof.nc.request(
       agentStreamControlSubject(host.id),
-      codec.encode(JSON.stringify({ type: "replay", v })),
+      JSON.stringify({ type: "replay", v }),
       { timeout: UI_MS }
     );
-    const replay: AgentStreamReplay = JSON.parse(codec.decode(answer.data));
+    const replay = answer.json<AgentStreamReplay>();
     const echoedLine = claudeEchoedCommandLine(command.echo.message.content);
     expect(
       replay.session_id === host.id &&

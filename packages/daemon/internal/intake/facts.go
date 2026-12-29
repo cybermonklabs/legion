@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -1600,6 +1602,13 @@ const (
 	ListenerWakeFollowed = "followed_topic"
 )
 
+type KeptNotice struct {
+	ID        string
+	Exception listenerwire.RoleLaneException
+}
+
+func (KeptNotice) namedIssue() (string, bool) { return "", false }
+
 type OlderPluginTask struct {
 	Issue string
 	Role  claim.Role
@@ -1931,6 +1940,12 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
 
+		if stale, err := staleClaimGeneration(ctx, tx, fact); err != nil {
+			return err
+		} else if stale != nil {
+			result = Result{Refusal: stale}
+			return nil
+		}
 		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
 		ctx = withRecording(ctx, rec)
 		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
