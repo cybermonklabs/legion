@@ -660,6 +660,7 @@ console.log(JSON.stringify(answers));
     }, 180_000);
 
     test("A2: a write around the proxy cannot authenticate", async () => {
+      useRowGuard(120_000);
       const at = "a2".repeat(20);
       const checkRunId = 202;
       const env = running().jobEnv(runAt(at, checkRunId));
@@ -861,16 +862,18 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
               running()
                 .linesSince(mark)
                 .access.filter((record) => record.method === "POST" && record.path === resultsPath);
-            const access = withPlaceholder
-              ? await step.until(
-                  "Dispatch's access log to show the job's write",
-                  unforwarded,
-                  () => {
-                    const lines = resultPosts();
-                    return lines.length > 0 && lines;
-                  }
-                )
-              : await observeQuietWindow(resultPosts, (lines) => lines.length > 0, 2_000);
+            if (!withPlaceholder) {
+              await running().accessWritten();
+              return { answer, access: resultPosts() };
+            }
+            const access = await step.until(
+              "Dispatch's access log to show the job's write",
+              unforwarded,
+              () => {
+                const lines = resultPosts();
+                return lines.length > 0 && lines;
+              }
+            );
             return { answer, access };
           }
         );
