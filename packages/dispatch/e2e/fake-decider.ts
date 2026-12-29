@@ -31,7 +31,7 @@ function decide(id: string, question: WireQuestion): Record<string, unknown> {
     return { confidence: 1, noul: decisions.yes.includes(id) ? 1 : 0, type: "noul" };
   }
   const options = Object.keys(question.criteria ?? {}).sort();
-  const picked = decisions.picks[id];
+  const picked = decisions.picks[id] ?? decisions.picks[`${id.split(":")[0]}:*`];
   const choice =
     picked !== undefined && options.includes(picked)
       ? picked
