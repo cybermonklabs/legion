@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ServerClock } from "./server-clock";
+import { ServerClock } from "../server-clock";
 
 const NOW = Date.parse("2026-10-31T11:12:18Z");
 const BEHIND = 4 * 3_600_000 + 45 * 60_000;

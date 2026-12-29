@@ -98,7 +98,7 @@ function connectInbox(
   return socket
 }
 
-interface InboxCapabilities {
+export interface InboxCapabilities {
   readonly inputUuid: boolean
   readonly correlatedAnswers: boolean
 }
@@ -120,7 +120,7 @@ interface InboxRepeatPending {
 
 type InboxNotificationOutcome = ChannelNotificationOutcome | InboxNotKnown | InboxRepeatPending
 
-class InboxCapabilityMissingError extends Error {
+export class InboxCapabilityMissingError extends Error {
   override readonly name = "InboxCapabilityMissingError"
 
   constructor(readonly capability: keyof InboxCapabilities) {
