@@ -252,7 +252,6 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
 	}
 
-	// The refusal is specific: the same connection string without the parameter still opens.
 	store, err := Open(context.Background(), base)
 	if err != nil {
 		t.Fatalf("open without %s: %v", poolSizeParam, err)
@@ -484,6 +483,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_refs_naming_no_node",
 		"events_person_words_destinations",
 		"events_person_words_published",
+		"person_answers_page",
 		"events_delivery_receipts",
 		"events_backlog_moves",
 		"doc_room_state_removed_at",

@@ -36,6 +36,7 @@
   --color-success: var(--color-emerald-700);
   --color-progress: var(--color-sky-500);
   --color-merged: #57534e;
+  --color-surface-recessed: var(--color-white);
   /* Issue rings match the issue page's palette. Keep them in @theme so a build that does not
      use the forms does not emit a separate dark-palette override for them. */
   --color-issue-ring-idle: light-dark(#6b7280, #99a1af);
@@ -63,6 +64,7 @@
     --color-danger: var(--color-rose-400);
     --color-success: var(--color-emerald-400);
     --color-merged: #cad5e2;
+    --color-surface-recessed: var(--color-slate-950);
   }
 }
 
