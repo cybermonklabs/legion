@@ -203,7 +203,7 @@ func bootClaimConsumersOn(t *testing.T, pool *store.Pool) (*intake.Consumers, je
 		t.Fatalf("open JetStream: %v", err)
 	}
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
-		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
+		Project: "CAPTURE",
 		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "bootClaimConsumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "bootClaimConsumers"),
 	})

@@ -52,7 +52,7 @@ func newWindow(t *testing.T, f *fakeServerRuntime, spec runtime.SpawnSpec) ([]st
 	return nil, nil
 }
 
-func TestAMemoryGroupPaneNamesTheMemoryOverlaysLast(t *testing.T) {
+func TestAMemoryGroupPaneNamesTheMemoryOverlaysBeforeTheWorkerOverlay(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	instructions := filepath.Join(t.TempDir(), "memory-instructions.md")
@@ -65,12 +65,9 @@ func TestAMemoryGroupPaneNamesTheMemoryOverlaysLast(t *testing.T) {
 	spec.Prompt.VariantInstructions = []runtime.VariantInstruction{{Experiment: "memory", Arm: "memory", Path: instructions}}
 
 	argv, pairs := newWindow(t, f, spec)
-	want := "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml:/etc/legion-operator/tester.yml:" +
-		"/etc/legion-memory/memory.yml:/etc/legion-memory/recall.yml"
-	if !slices.Contains(pairs, want) {
-		t.Errorf("the memory pane's pairs = %q, want %q", pairs, want)
-	}
-	want = "You are the stand-in.\n\n# Memory instructions (omp)\n\nRead the tree's memory."
+	checkWorkerPaneOverlays(t, pairs, stateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/tester.yml",
+		"/etc/legion-memory/memory.yml", "/etc/legion-memory/recall.yml")
+	want := "You are the stand-in.\n\n# Memory instructions (omp)\n\nRead the tree's memory."
 	if prompt := panePrompt(t, claim.RoleTester, argv); prompt != want {
 		t.Errorf("the memory pane's system prompt =\n%s\nwant\n%s", prompt, want)
 	}
@@ -99,11 +96,8 @@ func TestNoMemoryBeforeOrAfterTheBlockBuildsTheSamePane(t *testing.T) {
 	if withPrompt := panePrompt(t, claim.RoleTester, with); withPrompt != withoutPrompt {
 		t.Errorf("a no-memory tree's system prompt under the block =\n%s\nwant the one a daemon with no block writes:\n%s", withPrompt, withoutPrompt)
 	}
-	want := "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml:/etc/legion-operator/tester.yml"
 	for _, pairs := range [][]string{withoutPairs, withPairs} {
-		if !slices.Contains(pairs, want) {
-			t.Errorf("a no-memory tree's pairs = %q, want %q", pairs, want)
-		}
+		checkWorkerPaneOverlays(t, pairs, stateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/tester.yml")
 	}
 }
 
@@ -157,13 +151,14 @@ func TestPaneVariablesCarryTheMemoryOverlays(t *testing.T) {
 		StateDir: t.TempDir(), PiConfigFiles: []string{"/etc/legion-operator/overlay.yml"},
 		RoleConfigFiles: []string{"/etc/legion-operator/tester.yml"}, Variants: memoryDraw(),
 	}
-	variables, err := PaneVariables(testSpec(), in, nil)
+	spec := testSpec()
+	variables, err := PaneVariables(spec, in, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml:/etc/legion-operator/tester.yml:" +
+	const want = "/etc/legion-operator/overlay.yml:/etc/legion-operator/tester.yml:" +
 		"/etc/legion-memory/memory.yml:/etc/legion-memory/recall.yml"
-	if !slices.Contains(variables, want) {
-		t.Errorf("PaneVariables = %q, want %q", variables, want)
+	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != want {
+		t.Errorf("PI_CONFIG_FILES=%q (set %t), want %q", got, set, want)
 	}
 }
