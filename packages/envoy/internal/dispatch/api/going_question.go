@@ -54,6 +54,14 @@ func (w *changeWork) repliedWith(ctx context.Context, thenPlan bool) (bool, erro
 	return replied, err
 }
 
+func (w *changeWork) shownUnreplied(ctx context.Context) (bool, error) {
+	var shown bool
+	err := w.a.s.deps.Store.Pool.QueryRow(ctx, `select exists (select from going_run_events where run_id = $1::uuid and name = any($2::text[])
+		and sequence > coalesce((select max(sequence) from going_run_events where run_id = $1::uuid and name = $3), 0))`,
+		w.run.ID, []string{question.FrameText, question.FrameBlock}, question.FrameReply).Scan(&shown)
+	return shown, err
+}
+
 func (w *changeWork) answerAs(ctx context.Context, login string, thenPlan bool) (string, error) {
 	page, err := goingrun.ReadContext(ctx, w.a.s.deps.Store.Pool, w.run.ID, login)
 	if err != nil {
@@ -63,7 +71,11 @@ func (w *changeWork) answerAs(ctx context.Context, login string, thenPlan bool) 
 	if err != nil {
 		return "", err
 	}
-	request := question.Request{Words: w.run.Words, Now: w.a.s.clock().Now(), ThenPlan: thenPlan}
+	shown, err := w.shownUnreplied(ctx)
+	if err != nil {
+		return "", err
+	}
+	request := question.Request{Words: w.run.Words, Now: w.a.s.clock().Now(), ThenPlan: thenPlan, Shown: shown}
 	for _, turn := range turns {
 		request.Earlier = append(request.Earlier, question.Turn{Words: turn.Words, Answer: turn.Reply, Withheld: turn.Withheld})
 	}
