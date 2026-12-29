@@ -217,12 +217,18 @@ An explicit `external` tag supplied on that target still wins; a part's opt-out 
 Bazel supplies the manifest and archives as runfiles.
 The test uses those imports to type-check both the checked-in workflow source and the source with a planted fault.
 
-## Go module proxy selection
+## Go module selection
 
 The four non-pinned `go_module_proxy_repository` declarations (`@go_module_proxy`, `@go_module_proxy_served`, `@go_module_proxy_go_licenses` and `@go_module_proxy_graph`) take a finite source-set `kind` instead of main-repository target labels.
 Repository setup writes only their generated `BUILD.bazel` files, while each generated `go_module_proxy` action still declares the exact manifests, checksum files and graph inputs it reads.
 `pinned_go_module_proxy` keeps its source-label attributes because repository setup reads those files directly.
 
-Both `.github/workflows/ci.yaml` and `.github/workflows/main-cache.yaml` pass `--fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph` to both the base and head `bazel-diff generate-hashes` captures.
-That option queries each named proxy repository's targets directly and matches repositories by complete apparent or mapped canonical name, so manifest edits inside or outside `//:go_work` (including the NATS fixture module) reach their actual proxy consumers without fanning out across sibling root repositories.
-Other external repositories keep their existing hashing.
+The `@legion_release_modules` repository reads the release manifest at setup.
+Only its `:modcache` action needs `//:go_work` and the release import skeleton, so the generated `BUILD.bazel` declares those inputs.
+Passing them as repository attributes would make `bazel-diff` treat them as inputs of other repositories that can refer to this one, including `@bun`.
+
+Both `.github/workflows/ci.yaml` and `.github/workflows/main-cache.yaml` pass the four proxies and `@legion_release_modules` to `--fineGrainedHashExternalRepos` for both base and head.
+This lets `bazel-diff` follow the action inputs to their consumers, including the NATS fixture module's proxy and the release dependency checks.
+
+The Gazelle patch in `bazel/patches/gazelle-order-importpaths.patch` sorts the resolved import map by repository name.
+The generated files already use sorted names, but `bazel-diff` also compares the repository attributes, where a change in insertion order would otherwise select unrelated Go targets.

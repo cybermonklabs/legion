@@ -7,6 +7,12 @@ bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
 single_version_override(
+    module_name = "gazelle",
+    patch_strip = 1,
+    patches = ["//bazel/patches:gazelle-order-importpaths.patch"],
+)
+
+single_version_override(
     module_name = "hermetic_cc_toolchain",
     patch_strip = 1,
     patches = ["//bazel/patches:hermetic_cc_toolchain-zig-0.17.1.patch"],
@@ -692,17 +698,9 @@ pmdoc_comparison_proxy(
     head_pins = pmdoc_module_pins,
 )
 
-go_module_cache_repository = use_repo_rule("//bazel/go:module_cache.bzl", "go_module_cache_repository")
+legion_release_modules_repository = use_repo_rule("//bazel/go:module_cache.bzl", "legion_release_modules_repository")
 
-go_module_cache_repository(
+legion_release_modules_repository(
     name = "legion_release_modules",
-    module = "packages/daemon",
-    module_files = ["@@//:go_work"],
-    packages = [
-        "./cmd/legion",
-        "./cmd/legiond",
-    ],
-    platform_key = "legion",
     platform_manifest = "//:.github/go-release-targets.json",
-    skeleton = "@@//packages/daemon/cmd/legion:release_import_skeleton",
 )

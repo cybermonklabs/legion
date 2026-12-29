@@ -33,7 +33,7 @@ the test, and go refuses to embed a link ("cannot embed irregular file"), so wit
 the directory the link of the tree's legion-module-cache file points into, whose files are
 Bazel's own.
 
-go_module_cache_repository supplies :modcache and the platforms read from the release manifest.
+legion_release_modules_repository supplies :modcache and the platforms read from the release manifest.
 The tree sits in a repository of its own so source_tree copies the main runfiles without it.
 """
 
@@ -156,40 +156,30 @@ go_module_cache = rule(
     doc = "A read-only GOMODCACHE holding what `go list -deps` of packages reads on each platform (the module docstring).",
 )
 
-def _go_module_cache_repository_impl(rctx):
+def _legion_release_modules_repository_impl(rctx):
     manifest = rctx.attr.platform_manifest
-    platforms = json.decode(rctx.read(manifest)).get(rctx.attr.platform_key)
+    platforms = json.decode(rctx.read(manifest)).get("legion")
     if type(platforms) != "list" or not platforms:
-        fail("%s lists no platforms for %s" % (manifest, rctx.attr.platform_key))
+        fail("%s lists no platforms for legion" % manifest)
     rctx.file("platforms.bzl", "PLATFORMS = %s\n" % json.encode(platforms))
     rctx.file("BUILD.bazel", """load("@@//bazel/go:module_cache.bzl", "go_module_cache")
 load(":platforms.bzl", "PLATFORMS")
 
 go_module_cache(
     name = "modcache",
-    module = {module},
-    module_files = {module_files},
-    packages = {packages},
+    module = "packages/daemon",
+    module_files = ["@@//:go_work"],
+    packages = ["./cmd/legion", "./cmd/legiond"],
     platforms = PLATFORMS,
-    skeleton = {skeleton},
+    skeleton = "@@//packages/daemon/cmd/legion:release_import_skeleton",
     visibility = ["//visibility:public"],
 )
-""".format(
-        module = json.encode(rctx.attr.module),
-        module_files = json.encode(rctx.attr.module_files),
-        packages = json.encode(rctx.attr.packages),
-        skeleton = json.encode(rctx.attr.skeleton),
-    ))
+""")
 
-go_module_cache_repository = repository_rule(
-    implementation = _go_module_cache_repository_impl,
+legion_release_modules_repository = repository_rule(
+    implementation = _legion_release_modules_repository_impl,
     attrs = {
-        "module": attr.string(mandatory = True, doc = "The module path within the workspace, as in go_module_cache."),
-        "module_files": attr.string_list(mandatory = True, doc = "Canonical labels of workspace and module files, for example @@//:go_work."),
-        "packages": attr.string_list(mandatory = True, doc = "The package patterns listed, relative to module."),
-        "platform_key": attr.string(mandatory = True, doc = "The key of the GOOS/GOARCH list in the release manifest."),
         "platform_manifest": attr.label(allow_single_file = True, mandatory = True, doc = "The release target JSON file."),
-        "skeleton": attr.string(mandatory = True, doc = "The canonical label of the import skeleton."),
     },
-    doc = "A repository with :modcache and the manifest's release platforms for the tests that read it.",
+    doc = "The module cache and release platforms for the legion and legiond dependency checks.",
 )
