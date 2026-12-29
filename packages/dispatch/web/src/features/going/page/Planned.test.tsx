@@ -1,0 +1,171 @@
+import { afterEach, expect, test } from "bun:test";
+import { act, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+
+import { changePlan, planRow } from "../plan-card/plan-fixture";
+import type { Ticks } from "../plan-card/plan-review";
+import type { ChangePlan } from "../plan-card/run-api";
+import { PlannedChanges, PlannedDocument, PlannedNewIssues } from "./Planned";
+import { drawnOnPage, resetPagePlan, setPagePlan } from "./page-plan";
+
+afterEach(() => {
+  act(() => {
+    resetPagePlan();
+  });
+});
+
+function showPlan(plan: ChangePlan, ticks: Ticks = {}): void {
+  act(() => {
+    setPagePlan({ plan, runId: plan.run, ticks });
+  });
+}
+
+function drawn(node: React.ReactNode): void {
+  render(<MemoryRouter>{node}</MemoryRouter>);
+}
+
+test("a page that shows the issue draws the value now and the new value", () => {
+  showPlan(changePlan([planRow(0)]));
+  drawn(<PlannedChanges item="DEMO-15" />);
+  const here = screen.getByTestId("going-planned");
+  expect(here).toHaveTextContent("Priority");
+  expect(here).toHaveTextContent("No priority");
+  expect(here).toHaveTextContent("P1");
+});
+
+test("a drawn change names its number in the plan", () => {
+  showPlan(changePlan([planRow(0), planRow(1, { issue: "DEMO-1", item: "DEMO-1" })]));
+  drawn(<PlannedChanges item="DEMO-1" />);
+  expect(screen.getByTitle("Change 2 of the plan")).toBeInTheDocument();
+});
+
+test("an issue the plan leaves alone draws nothing", () => {
+  showPlan(changePlan([planRow(0)]));
+  drawn(<PlannedChanges item="DEMO-1" />);
+  expect(screen.queryByTestId("going-planned")).toBeNull();
+});
+
+test("a page draws nothing while no plan waits", () => {
+  drawn(<PlannedChanges item="DEMO-15" />);
+  expect(screen.queryByTestId("going-planned")).toBeNull();
+});
+
+test("a planned new issue is drawn under the parent the page shows", () => {
+  showPlan(
+    changePlan([
+      planRow(0, {
+        after: { parent: "DEMO-1", title: "Parse footnotes" },
+        class: "create_plain",
+        issue: undefined,
+        item: "DEMO",
+      }),
+    ])
+  );
+  drawn(<PlannedChanges item="DEMO-1" />);
+  const here = screen.getByTestId("going-planned-new");
+  expect(here).toHaveTextContent("new");
+  expect(here).toHaveTextContent("Parse footnotes");
+});
+
+test("a planned new issue is drawn under no other issue of the page", () => {
+  showPlan(
+    changePlan([
+      planRow(0, {
+        after: { parent: "DEMO-1", title: "Parse footnotes" },
+        class: "create_plain",
+        issue: undefined,
+        item: "DEMO",
+      }),
+    ])
+  );
+  drawn(<PlannedChanges item="DEMO-2" />);
+  expect(screen.queryByTestId("going-planned-new")).toBeNull();
+});
+
+test("a planned new issue with no parent is drawn in its project's list", () => {
+  showPlan(
+    changePlan([
+      planRow(0, {
+        after: { title: "Parse footnotes" },
+        class: "create_plain",
+        issue: undefined,
+        item: "DEMO",
+      }),
+    ])
+  );
+  drawn(<PlannedNewIssues project="DEMO" />);
+  expect(screen.getByTestId("going-planned-new")).toHaveTextContent("Parse footnotes");
+});
+
+test("another project's list draws no planned new issue of this one", () => {
+  showPlan(
+    changePlan([
+      planRow(0, {
+        after: { title: "Parse footnotes" },
+        class: "create_plain",
+        issue: undefined,
+        item: "DEMO",
+      }),
+    ])
+  );
+  drawn(<PlannedNewIssues project="CORE" />);
+  expect(screen.queryByTestId("going-planned-new")).toBeNull();
+});
+
+test("a document page draws what the change says, and keeps its diff closed", () => {
+  showPlan(
+    changePlan([
+      planRow(0, {
+        after: {
+          diff: "@@ -1 +1 @@\n-old line\n+new line\n",
+          summary: "It renames the two fields.",
+          title: "spec.md",
+        },
+        class: "document",
+        fields: ["document_edit"],
+        issue: "DEMO-15",
+        item: "artifact-7",
+      }),
+    ])
+  );
+  drawn(<PlannedDocument artifact="artifact-7" />);
+  const here = screen.getByTestId("going-planned-document");
+  expect(here).toHaveTextContent("It renames the two fields.");
+  expect(here.querySelector("details")?.open).toBe(false);
+});
+
+test("a change that landed is drawn no longer, since the page holds its new value", () => {
+  showPlan(changePlan([planRow(0, { state: "done" })], { state: "approved" }));
+  drawn(<PlannedChanges item="DEMO-15" />);
+  expect(screen.queryByTestId("going-planned")).toBeNull();
+});
+
+test("a change the person unticked is drawn no longer", () => {
+  showPlan(changePlan([planRow(0)]), { 0: false });
+  drawn(<PlannedChanges item="DEMO-15" />);
+  expect(screen.queryByTestId("going-planned")).toBeNull();
+});
+
+test("a message to an agent is drawn on no page", () => {
+  showPlan(changePlan([planRow(0, { class: "send" })]));
+  drawn(<PlannedChanges item="DEMO-15" />);
+  expect(screen.queryByTestId("going-planned")).toBeNull();
+});
+
+test("the page tells the plan bar which rows it drew", () => {
+  showPlan(changePlan([planRow(0), planRow(1, { issue: "DEMO-1", item: "DEMO-1" })]));
+  drawn(<PlannedChanges item="DEMO-15" />);
+  expect(drawnOnPage()).toEqual([0]);
+});
+
+test("a drawn change stops counting when its page part goes", () => {
+  showPlan(changePlan([planRow(0)]));
+  const view = render(
+    <MemoryRouter>
+      <PlannedChanges item="DEMO-15" />
+    </MemoryRouter>
+  );
+  expect(drawnOnPage()).toEqual([0]);
+  view.unmount();
+  expect(drawnOnPage()).toEqual([]);
+});

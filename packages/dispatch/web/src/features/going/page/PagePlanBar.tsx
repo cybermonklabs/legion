@@ -1,0 +1,122 @@
+import { Button } from "@legion/design/ui";
+import type { ReactNode } from "react";
+
+import { textPrimaryOnSurface } from "../../../theme/classes";
+import {
+  borderDefault,
+  surfaceBg,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../../theme/shell-classes";
+import type { RunPhase } from "../plan-card/PlanCard";
+import { Spinner } from "../plan-card/plan-parts";
+import {
+  approveHeld,
+  approveWords,
+  inReview,
+  isTicked,
+  type Ticks,
+} from "../plan-card/plan-review";
+import { planCount, type RowEdits } from "../plan-card/plan-rows";
+import type { ChangePlan } from "../plan-card/run-api";
+import { drawnWords } from "./going-words";
+
+export interface PageBarModel {
+  readonly approve: () => void;
+  readonly busy: string | undefined;
+  readonly drawn: number;
+  readonly edits: RowEdits;
+  readonly onOpen: () => void;
+  readonly phase: RunPhase;
+  readonly plan: ChangePlan;
+  readonly readable: boolean;
+  readonly reject: () => void;
+  readonly undo: (() => void) | undefined;
+  readonly ticks: Ticks;
+}
+
+function madeWords(plan: ChangePlan): string {
+  const rows = plan.rows ?? [];
+  const made = rows.filter((row) => row.state === "done").length;
+  return `Made ${made} of ${rows.length} ${rows.length === 1 ? "change" : "changes"}`;
+}
+
+function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
+  const rows = (model.plan.rows ?? []).filter(inReview);
+  const ticked = rows.filter((row) => isTicked(model.ticks, row.row));
+  const busy = model.busy !== undefined;
+  return (
+    <>
+      <span className="flex min-w-0 flex-col">
+        <span className={`text-sm font-semibold ${textPrimaryOnSurface}`}>
+          {planCount(ticked)} planned
+        </span>
+        <span className={`text-xs ${textMutedOnSurface}`} data-testid="going-page-bar-drawn">
+          {drawnWords(model.drawn, ticked.length)}
+        </span>
+      </span>
+      <Button
+        onClick={model.approve}
+        pending={busy && model.busy === "approve"}
+        refused={
+          busy && model.busy !== "approve"
+            ? "Dispatch is answering."
+            : (approveHeld(rows, model.ticks, model.edits) ??
+              (model.readable ? undefined : "Read the plan first."))
+        }
+        variant="primary"
+      >
+        {approveWords(rows, model.ticks)}
+      </Button>
+      <Button
+        onClick={model.reject}
+        pending={model.busy === "reject"}
+        refused={busy && model.busy !== "reject" ? "Dispatch is answering." : undefined}
+        variant="secondary"
+      >
+        Reject
+      </Button>
+    </>
+  );
+}
+
+export function PagePlanBar({ model }: { readonly model: PageBarModel }): ReactNode {
+  let body: ReactNode;
+  switch (model.phase) {
+    case "review":
+      body = <Waiting model={model} />;
+      break;
+    case "landing":
+      body = (
+        <span className={`flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
+          <Spinner />
+          Making the changes…
+        </span>
+      );
+      break;
+    default:
+      body = (
+        <>
+          <span className={`text-sm ${textPrimaryOnSurface}`}>{madeWords(model.plan)}</span>
+          {model.undo === undefined ? null : (
+            <Button onClick={model.undo} variant="secondary">
+              Undo
+            </Button>
+          )}
+        </>
+      );
+  }
+  return (
+    <section
+      aria-label="Planned changes"
+      className={`pointer-events-auto flex max-w-[min(44rem,calc(100vw-2rem))] flex-wrap items-center gap-3 rounded-lg border px-4 py-2.5 shadow-xl ${borderDefault} ${surfaceBg}`}
+      data-phase={model.phase}
+      data-testid="going-page-bar"
+    >
+      {body}
+      <Button onClick={model.onOpen} variant="secondary">
+        Conversation
+      </Button>
+    </section>
+  );
+}
