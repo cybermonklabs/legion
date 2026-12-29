@@ -15,7 +15,7 @@ var tool_dispatch_comment = dispatchToolEntry{
 			{Name: "project", Kind: ToolFieldString, Description: "Project key owning the document."},
 			{Name: "artifact", Kind: ToolFieldString, Description: "Document ID, slug, or filename. A quote needs a document named here or in ref."},
 			{Name: "ref", Kind: ToolFieldString, Description: "Optional dispatch:// issue or document reference."},
-			{Name: "under", Kind: ToolFieldString, Description: "Pass the dispatch:// address of the issue, or of an ask, comment or message of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."},
+			{Name: "under", Kind: ToolFieldString, Description: "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply, and a requirement's or check's address names no issue, so give issue with it."},
 			{Name: "quote", Kind: ToolFieldString, Description: "Optional exact passage. Dispatch marks the quoted text."},
 			{Name: "occurrence", Kind: ToolFieldNumber, Description: "Optional zero-based occurrence of quote.", Min: new(float64(0))},
 			{Name: "body", Kind: ToolFieldString, Required: true, Description: "Write the comment. Use at most 32000 UTF-16 units per block and 32768 blocks per body. Dispatch refuses larger bodies. Run dispatch limits for the bounds. For an ask, add a :::ask block to the issue's document or use dispatch ask. Comments and messages reject ask blocks. The lines images appends count toward it. Links to agents and roles notify them. Put a link in code formatting to cite it without notifying."},

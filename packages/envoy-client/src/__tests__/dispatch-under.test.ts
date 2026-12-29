@@ -321,7 +321,7 @@ describe("dispatch comment --under", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).toContain("--under");
     expect(stdout).toContain(
-      "Pass the dispatch:// address of the issue, or of an ask, comment or message of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."
+      "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply, and a requirement's or check's address names no issue, so give issue with it."
     );
   });
 });
@@ -377,7 +377,7 @@ describe("dispatch ask --under", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).toContain("--under");
     expect(stdout).toContain(
-      "Pass the dispatch:// address of the issue, or of an ask, comment or message of it, to write the ask under that node of the issue's conversation tree."
+      "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write the ask under that node of the issue's conversation tree; a requirement's or check's address names no issue, so give issue with it."
     );
   });
 });

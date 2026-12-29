@@ -1492,7 +1492,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       under: z
         .string()
         .describe(
-          "Pass the dispatch:// address of the issue, or of an ask, comment or message of it, to write the ask under that node of the issue's conversation tree."
+          "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write the ask under that node of the issue's conversation tree; a requirement's or check's address names no issue, so give issue with it."
         )
         .optional(),
       question: z
@@ -1754,7 +1754,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       under: z
         .string()
         .describe(
-          "Pass the dispatch:// address of the issue, or of an ask, comment or message of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."
+          "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply, and a requirement's or check's address names no issue, so give issue with it."
         )
         .optional(),
       quote: z
