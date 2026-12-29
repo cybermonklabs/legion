@@ -11,12 +11,7 @@ import { armHeldClick, heldOrDisabled, useHeldThroughAnswer } from "../../compon
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
-import {
-  backdrop40,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-} from "../../theme/classes";
+import { backdrop40, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   card,
   dangerText,
@@ -174,7 +169,7 @@ function DeclineDialog({
         <div
           aria-label={ASK_DECLINE_WORDS.decline}
           aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${tones.dialog}`}
+          className={`pointer-events-auto flex max-h-full w-full max-w-sm flex-col gap-3 rounded-lg border p-4 shadow-xl ${tones.dialog}`}
           ref={dialog.containerRef}
           role="dialog"
           {...marks?.authorText}
@@ -182,31 +177,33 @@ function DeclineDialog({
           <h2 className={`text-sm font-semibold ${tones.heading}`} {...marks?.pageChrome}>
             {ASK_DECLINE_WORDS.decline}
           </h2>
-          <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
-            {ASK_DECLINE_WORDS.explained}
-          </p>
-          <MentionField
-            body={note}
-            className="[--growing-limit:20dvh]"
-            describedBy={[countId]}
-            fieldRef={(handle) => {
-              textareaRef.current = handle?.textarea() ?? null;
-            }}
-            held={held}
-            issueKey={issueKey}
-            label={ASK_DECLINE_WORDS.note}
-            labelClassName={tones.label}
-            maxLength={DISPATCH_EVENT_BODY_MAX}
-            onChange={(change) => setNote(change.body)}
-            onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
-            project={project}
-            writing={dispatchWritingBox("ask-decline-note", "ask-decline")}
-          />
-          <p className={`text-xs ${tones.count}`} id={countId} {...marks?.pageChrome}>
-            {authored(marks, left)}{" "}
-            {left === 1 ? ASK_DECLINE_WORDS.character : ASK_DECLINE_WORDS.characters}
-            {` ${ASK_DECLINE_WORDS.left}`}
-          </p>
+          <div className="-m-1 min-h-0 space-y-3 overflow-y-auto p-1">
+            <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
+              {ASK_DECLINE_WORDS.explained}
+            </p>
+            <MentionField
+              body={note}
+              className="[--growing-limit:20dvh]"
+              describedBy={[countId]}
+              fieldRef={(handle) => {
+                textareaRef.current = handle?.textarea() ?? null;
+              }}
+              held={held}
+              issueKey={issueKey}
+              label={ASK_DECLINE_WORDS.note}
+              labelClassName={tones.label}
+              maxLength={DISPATCH_EVENT_BODY_MAX}
+              onChange={(change) => setNote(change.body)}
+              onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
+              project={project}
+              writing={dispatchWritingBox("ask-decline-note", "ask-decline")}
+            />
+            <p className={`text-xs ${tones.count}`} id={countId} {...marks?.pageChrome}>
+              {authored(marks, left)}{" "}
+              {left === 1 ? ASK_DECLINE_WORDS.character : ASK_DECLINE_WORDS.characters}
+              {` ${ASK_DECLINE_WORDS.left}`}
+            </p>
+          </div>
           {error === null ? null : (
             <p className={`text-sm ${tones.failed}`} role="alert">
               {declineRefusal(error)}

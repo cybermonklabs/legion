@@ -1,4 +1,5 @@
 import type { CreateMessageInput } from "@legion/contracts";
+import { GrowingTextarea } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
@@ -14,7 +15,7 @@ import {
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
-import { bgTransparent, pageComposer, pageFailedText, pageSend } from "../../../theme/classes";
+import { pageComposer, pageFailedText, pageSend } from "../../../theme/classes";
 import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
@@ -139,26 +140,29 @@ export function MessageBox({
     >
       {}
       <div className="flex min-w-0 items-end gap-2">
-        <textarea
-          aria-label={label}
-          className={`block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 py-px text-[15px] leading-6 outline-none ${bgTransparent} ${pageInkText}`}
-          {...heldField(held)}
-          onChange={(event) => writeBody(event.target.value)}
-          onKeyDown={(event) => {
-            if (textareaListKey(event, event.currentTarget)) return;
-            if (submitOnModifiedEnter(event)) return;
-            if (textareaListNewline(event, event.currentTarget, "Enter")) return;
-            if (event.key !== "Escape" || inputMethodKey(event)) return;
-            const blocked = escapeHeld();
-            if (onLeave === undefined && !blocked) return;
-            event.preventDefault();
-            event.stopPropagation();
-            if (!blocked) onLeave?.();
-          }}
-          ref={fieldRef}
-          rows={1}
-          value={body}
-        />
+        <div
+          className={`min-w-0 flex-1 text-[15px] leading-6 [--growing-limit:150px] ${pageInkText}`}
+        >
+          <GrowingTextarea
+            focusShownBy="container"
+            label={label}
+            {...heldField(held)}
+            onChange={(event) => writeBody(event.target.value)}
+            onKeyDown={(event) => {
+              if (textareaListKey(event, event.currentTarget)) return;
+              if (submitOnModifiedEnter(event)) return;
+              if (textareaListNewline(event, event.currentTarget, "Enter")) return;
+              if (event.key !== "Escape" || inputMethodKey(event)) return;
+              const blocked = escapeHeld();
+              if (onLeave === undefined && !blocked) return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (!blocked) onLeave?.();
+            }}
+            ref={fieldRef}
+            value={body}
+          />
+        </div>
         <div className={pageComposer.controls}>
           <button
             className={`${pageSend} refused:opacity-50`}

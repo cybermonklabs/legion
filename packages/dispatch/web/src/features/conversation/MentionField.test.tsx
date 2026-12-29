@@ -41,12 +41,14 @@ function Host({
   held,
   initialBody = "",
   keys,
+  look,
   writing,
 }: {
   doors?: readonly RefPickerDoor[];
   held?: HeldWrites;
   initialBody?: string;
   keys: HostKeys;
+  look?: string;
   writing: DispatchWritingBoxRow;
 }): ReactNode {
   const [body, setBody] = useState(initialBody);
@@ -57,6 +59,7 @@ function Host({
         doors={doors}
         issueKey="CORE-1"
         label="Comment"
+        look={look}
         onChange={(change) => {
           if (held?.holding) {
             held.draw = () => setBody(change.body);
@@ -79,7 +82,12 @@ function renderField(
   {
     doors,
     hits = [],
-  }: { readonly doors?: readonly RefPickerDoor[]; readonly hits?: readonly SearchResult[] } = {}
+    look,
+  }: {
+    readonly doors?: readonly RefPickerDoor[];
+    readonly hits?: readonly SearchResult[];
+    readonly look?: string;
+  } = {}
 ) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
@@ -102,7 +110,14 @@ function renderField(
           })
         }
       >
-        <Host doors={doors} held={held} initialBody={initialBody} keys={keys} writing={writing} />
+        <Host
+          doors={doors}
+          held={held}
+          initialBody={initialBody}
+          keys={keys}
+          look={look}
+          writing={writing}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -404,6 +419,40 @@ test("with the list open, a field that a new width makes taller brings the highl
     placed.mockRestore();
     sizes.restore();
   }
+});
+
+async function placeOnResize(
+  look: string | undefined,
+  size: "offsetHeight" | "offsetWidth",
+  to: number
+) {
+  const sizes = installResizeObserver();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => {});
+  const { restore } = renderField(undefined, undefined, "", { look });
+  try {
+    const user = userEvent.setup();
+    const field = screen.getByRole("textbox", { name: "Comment" });
+    await user.type(field, "@Plan");
+    const row = await screen.findByRole("option", PLANNER_ROW);
+    expect(placed.mock.lastCall?.[0] === row).toBe(true);
+    placed.mockClear();
+
+    Object.defineProperty(field, size, { configurable: true, value: to });
+    sizes.resize(field);
+    return placed.mock.calls.map(([element]) => element === row);
+  } finally {
+    restore();
+    placed.mockRestore();
+    sizes.restore();
+  }
+}
+
+test("with the list open, a field that a new width makes narrower brings the highlighted row back into view", async () => {
+  expect(await placeOnResize(undefined, "offsetWidth", 240)).toEqual([true]);
+});
+
+test("with the list open under a field of its own look, a new width brings the highlighted row back into view", async () => {
+  expect(await placeOnResize("flex min-w-0 flex-wrap", "offsetWidth", 240)).toEqual([true]);
 });
 
 test("a field is named by its visible label, and by the same words where the label is hidden", () => {

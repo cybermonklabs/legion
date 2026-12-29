@@ -119,6 +119,18 @@ test("a growing text area starts at the height that its place sets, and grows fr
   expect(await drawn(page, field)).toEqual({ height: 18 + 20 * 5, scrolls: false });
 });
 
+test("in a window with little room a growing text area starts no taller than its limit", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const field = page.getByRole("textbox", { name: "Notes that start taller" });
+  expect(await drawn(page, field)).toEqual({ height: 96, scrolls: false });
+  await page.setViewportSize({ height: 200, width: 1440 });
+  expect(await drawn(page, field)).toEqual({ height: 80, scrolls: false });
+  await field.fill("word\n".repeat(40));
+  expect(await drawn(page, field)).toEqual({ height: 80, scrolls: true });
+});
+
 test("a growing text area whose container shows the focus draws no edge, face or outline, and takes the container's type", async ({
   page,
 }) => {

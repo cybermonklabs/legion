@@ -72,6 +72,10 @@ export interface MentionFieldHandle {
   readonly textarea: () => HTMLTextAreaElement | null;
 }
 
+function sizeOf(field: HTMLTextAreaElement): string {
+  return `${field.offsetWidth}x${field.offsetHeight}`;
+}
+
 export function MentionField({
   askAnswer = false,
   body,
@@ -251,17 +255,19 @@ export function MentionField({
     [attachHistory]
   );
 
-  const [height, setHeight] = useState(0);
+  const [size, setSize] = useState("");
   useLayoutEffect(() => {
-    if (open && element.current?.value === body) setHeight(element.current.offsetHeight);
+    if (open && element.current?.value === body) setSize(sizeOf(element.current));
   }, [body, open]);
   useEffect(() => {
     const node = element.current;
     if (!open || node === null) return;
-    const observer = new ResizeObserver(() => setHeight(node.offsetHeight));
+    const observer = new ResizeObserver(() => setSize(sizeOf(node)));
     observer.observe(node);
     return () => observer.disconnect();
   }, [open]);
+
+  const layoutAbove = `${size} ${parties.join(" ")}`;
 
   return (
     <>
@@ -335,14 +341,20 @@ export function MentionField({
       {look === undefined ? (
         <RefPickerList
           id={listboxId}
-          layoutAbove={`${height} ${parties.join(" ")}`}
+          layoutAbove={layoutAbove}
           onTake={takePick}
           picker={picker}
           words={words}
         />
       ) : open ? (
         <div className="order-last min-w-0 basis-full">
-          <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={words} />
+          <RefPickerList
+            id={listboxId}
+            layoutAbove={layoutAbove}
+            onTake={takePick}
+            picker={picker}
+            words={words}
+          />
         </div>
       ) : null}
     </>
