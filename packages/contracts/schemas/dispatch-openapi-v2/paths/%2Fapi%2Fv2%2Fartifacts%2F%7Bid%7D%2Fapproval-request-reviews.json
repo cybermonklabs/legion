@@ -1,0 +1,152 @@
+{
+  "post": {
+    "description": "Approve or request changes on the open approval ask named by ask_id. Give every document exactly once as {artifact_id, version} in documents, including the artifact in the path. Order does not matter. Send state approved or changes_requested, with a reason for changes_requested. Returns 201 with the review of the path document. The request is answered and every document receives a review in one transaction. Returns 409 REVIEW_VERSION_MOVED if the request is no longer current or its documents or their settled versions differ. A stored edit after a settled version also returns that conflict. Reread the request and its documents before reviewing again. Send expected_waiting_on_person to require the same effective recipient. A different recipient returns 409 ASK_WAITING_PERSON_CHANGED. An approval can also return 409 SPEC_FORM when a covered document breaks The Spec's form. List GET /api/v2/artifacts/{id}/reviews for each document to check the recorded ask_id, version, reason and actor. GET /api/v1/asks/{id} returns the answer.",
+    "operationId": "postApiV2ArtifactsByIdApprovalRequestReviews",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ApprovalRequestReviewInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ArtifactReview"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SpecFormError"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDError"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person",
+      "approve"
+    ],
+    "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_DELETED": 410,
+      "ARTIFACT_NOT_FOUND": 404,
+      "ASK_WAITING_PERSON_CHANGED": 409,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "ID_AMBIGUOUS": 409,
+      "INTERNAL": 500,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_REVIEW": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_CLOSED": 409,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NOT_DOCUMENT": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_SCOPE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REASON_REQUIRED": 400,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "REVIEW_VERSION_MOVED": 409,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "SPEC_FORM": 409,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "project"
+  }
+}

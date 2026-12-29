@@ -1,0 +1,149 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+	"slices"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/approval-request-reviews", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
+		Sight: sightPath,
+		Description: "Approve or request changes on the open approval ask named by ask_id. " +
+			"Give every document exactly once as {artifact_id, version} in documents, including the artifact in the path. " +
+			"Order does not matter. Send state approved or changes_requested, with a reason for changes_requested. " +
+			"Returns 201 with the review of the path document. The request is answered and every document receives a review in one transaction. " +
+			"Returns 409 REVIEW_VERSION_MOVED if the request is no longer current or its documents or their settled versions differ. " +
+			"A stored edit after a settled version also returns that conflict. Reread the request and its documents before reviewing again. " +
+			"Send expected_waiting_on_person to require the same effective recipient. A different recipient returns 409 ASK_WAITING_PERSON_CHANGED. " +
+			"An approval can also return 409 SPEC_FORM when a covered document breaks The Spec's form. " +
+			"List GET /api/v2/artifacts/{id}/reviews for each document to check the recorded ask_id, version, reason and actor. " +
+			"GET /api/v1/asks/{id} returns the answer.",
+		Handler:  s.createApprovalRequestReview,
+		Resource: "approval-request-reviews", Kind: kindCollection, Key: "{id}",
+		Body: requestBody{Kind: bodyJSON, Type: approvalRequestReviewInput{}},
+		Shape: routeShape{
+			Status: http.StatusCreated, Response: model.ArtifactReview{},
+			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
+		},
+		Scope: scopeProject, ProjectOf: projectPathArtifact,
+		IDs: v2DocumentIDs(),
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
+			valuePastBoundRefusal, reviewInvalidRefusal, reasonMissingRefusal,
+			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
+			{Condition: apicode.WaitingPersonMoved, Code: apicode.AskWaitingPersonChanged},
+			specFormBrokenRefusal,
+		},
+		DecisionBlockExempt: reviewExemption,
+	}
+})
+
+type approvalRequestReviewInput struct {
+	createArtifactReviewInput
+	AskID                   string                  `json:"ask_id" required:"true"`
+	Documents               []approvalReviewVersion `json:"documents" required:"true"`
+	ExpectedWaitingOnPerson *string                 `json:"expected_waiting_on_person"`
+}
+
+type approvalReviewVersion struct {
+	ArtifactID string `json:"artifact_id" required:"true"`
+	Version    int    `json:"version" required:"true"`
+}
+
+type approvalReviewSnapshot struct {
+	askID           string
+	versions        map[string]int
+	waitingOnPerson *string
+}
+
+func (s *server) createApprovalRequestReview(w http.ResponseWriter, r *http.Request) {
+	input := v2Body[approvalRequestReviewInput](r)
+	actor, ok := s.actingPerson(w, r)
+	if !ok {
+		return
+	}
+	actor, ok = s.actSessionFromBody(w, r, actor, input.Actor)
+	if !ok {
+		return
+	}
+	ask, err := uuid.Parse(input.AskID)
+	if err != nil || len(input.Documents) == 0 {
+		writeError(w, r, apicode.InvalidReview, "ask_id must name an approval ask and documents must contain the versions reviewed")
+		return
+	}
+	snapshot := approvalReviewSnapshot{
+		askID: ask.String(), versions: make(map[string]int, len(input.Documents)), waitingOnPerson: input.ExpectedWaitingOnPerson,
+	}
+	for _, document := range input.Documents {
+		id, err := uuid.Parse(document.ArtifactID)
+		if err != nil || document.Version < 1 {
+			writeError(w, r, apicode.InvalidReview, "each document needs an artifact_id and a version of 1 or more")
+			return
+		}
+		if _, repeated := snapshot.versions[id.String()]; repeated {
+			writeError(w, r, apicode.InvalidReview, "each document must appear exactly once")
+			return
+		}
+		snapshot.versions[id.String()] = document.Version
+	}
+	s.recordReview(w, r, actor, input.createArtifactReviewInput, nil, &snapshot)
+}
+
+func (expected approvalReviewSnapshot) check(ctx context.Context, tx pgx.Tx, artifact model.Artifact, open *model.Ask) error {
+	moved := errorf(apicode.ReviewVersionMoved, "the approval request or its document versions changed. Reread the request before reviewing it")
+	if open == nil || open.ID != expected.askID || open.Approval == nil || len(open.Approval.Documents) != len(expected.versions) {
+		return moved
+	}
+	own := ownerForArtifact(artifact)
+	if deref(own.IssueKey) != deref(open.IssueKey) || deref(own.ArtifactID) != deref(open.ArtifactID) {
+		return moved
+	}
+	ids := slices.Sorted(maps.Keys(expected.versions))
+	for _, id := range ids {
+		if entry := open.Approval.Document(id); entry == nil || entry.Version != expected.versions[id] {
+			return moved
+		}
+	}
+	if len(ids) > 1 {
+		current, err := docs.OpenApprovalAskForDocuments(ctx, tx, ids)
+		if err != nil {
+			return err
+		}
+		if current == nil || current.ID != open.ID {
+			return moved
+		}
+	}
+	for _, id := range ids {
+		member, err := artifactMetadata(ctx, tx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return moved
+		}
+		if err != nil {
+			return err
+		}
+		memberOwner := ownerForArtifact(member)
+		if member.Kind != "doc" || member.DeletedAt != nil || member.Retired ||
+			deref(own.IssueKey) != deref(memberOwner.IssueKey) || deref(own.ArtifactID) != deref(memberOwner.ArtifactID) {
+			return moved
+		}
+		current, err := docs.LockApprovalVersion(ctx, tx, member.ID, expected.versions[id])
+		if err != nil {
+			return err
+		}
+		if !current {
+			return moved
+		}
+	}
+	return nil
+}

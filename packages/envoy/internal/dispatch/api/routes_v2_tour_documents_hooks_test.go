@@ -123,6 +123,16 @@ func documentsTourSteps() []tourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/approval-request-reviews", Status: http.StatusCreated,
+			Setup: onSpec(nil, func(t *testing.T, tour *routeTour, issue tourIssue) any {
+				return map[string]any{
+					"ask_id": tour.approvalRequest(t, issue), "state": "changes_requested", "reason": "Add the tour's example.",
+					"documents": []map[string]any{{"artifact_id": issue.Document, "version": tour.latestVersion(t, issue.Document)}},
+				}
+			}),
+			Missing: documentMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/approval-requests", Status: http.StatusCreated,
 			Setup: onSpec(nil, func(*testing.T, *routeTour, tourIssue) any {
 				return map[string]any{"summary": "The tour asks for the spec's approval."}

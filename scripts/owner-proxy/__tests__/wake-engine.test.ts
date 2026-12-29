@@ -134,7 +134,7 @@ describe("one owner-proxy wake", () => {
         kind: "code_owner_reviews",
         readGitHubEvent: async (event) => {
           calls.push(event);
-          return item;
+          return { item };
         },
       },
     });
@@ -189,6 +189,37 @@ describe("one owner-proxy wake", () => {
     });
     expect((await run.execute()).work).toMatchObject([
       { item: first.item, entry_id: "sent-claim", reason: "overdue" },
+    ]);
+  });
+
+  test("returns both an interrupted act and its item's sending follow-through claim", async () => {
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        {
+          ...first,
+          type: "sending",
+          intent_id: "act-intent",
+          id: "act-sending",
+          kind: "questions",
+          at,
+        },
+        { ...first, type: "next_due", id: "old-due", kind: "questions", at, due: waited },
+        {
+          ...first,
+          type: "follow_claim",
+          state: "sending",
+          id: "sent-claim",
+          kind: "questions",
+          at,
+        },
+      ],
+      overdueWork: async () => new Set(["sent-claim"]),
+    });
+    const work = (await run.execute()).work.map(({ entry_id, reason }) => [entry_id, reason]);
+    expect(work.sort()).toEqual([
+      ["act-sending", "intent"],
+      ["sent-claim", "overdue"],
     ]);
   });
 
@@ -278,7 +309,7 @@ describe("one owner-proxy wake", () => {
         records: [...fakeRecords, entry],
         source: {
           kind: "code_owner_reviews",
-          readGitHubEvent: async () => null,
+          readGitHubEvent: async () => ({ item: null }),
           allowsWork: async (item, project) => {
             checked.push([item, project]);
             return allowed;
@@ -320,7 +351,7 @@ describe("one owner-proxy wake", () => {
       ],
       source: {
         kind: "code_owner_reviews",
-        readGitHubEvent: async () => item,
+        readGitHubEvent: async () => ({ item }),
         allowsWork: async (_, project) => project === item.project,
       },
       githubDelivery: { repository: "example/service", number: 1, at, action: "review_requested" },
@@ -615,4 +646,44 @@ describe("one owner-proxy wake", () => {
         .map(({ item, verdict }) => [item, verdict])
     ).toEqual([[first.item, "hold"]]);
   });
+
+  test.each(["stopped", "disabled"])(
+    "reports a prior stale and unknown act while %s",
+    async (phase) => {
+      const replacement = "https://github.com/example/service/actions/runs/42#environment-7";
+      const records = [
+        start,
+        ...(phase === "stopped" ? [{ type: "stop", kind: "proxy", id: "stop", at }] : []),
+        {
+          type: "stale_caught",
+          id: "released",
+          kind: "deployments",
+          state: "final",
+          at,
+          item: "https://github.com/example/service/actions/runs/41#environment-7",
+          project: "SAMPLE",
+          reason: `Job released before its replacement ${replacement}`,
+        },
+        {
+          ...first,
+          type: "unknown",
+          kind: "questions",
+          id: "unconfirmed",
+          at,
+          reason: "The source did not confirm the answer",
+        },
+      ];
+      const run = fixture({ records, active: phase !== "disabled" });
+      const wake = await run.execute();
+      expect(wake.work).toEqual([]);
+      expect(run.calls).toEqual([]);
+      expect(wake.reports.map(({ key }) => key)).toEqual([
+        "stale_caught:released",
+        "unknown_write:unconfirmed",
+      ]);
+      expect(wake.reports[0]?.message).toContain(replacement);
+      expect((await run.execute()).reports).toEqual([]);
+      expect(run.notices).toEqual(["stale_caught", "unknown_write"]);
+    }
+  );
 });

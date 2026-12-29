@@ -327,6 +327,7 @@ test.each([{ state: "unmet" }, { state: "unmeasured" }, { owner_answers: 19 }])(
     );
     expect(result.mode).toBe("shadow");
     expect(result.reason).toBeTruthy();
+    expect(result).not.toHaveProperty("scope");
   }
 );
 
@@ -350,7 +351,10 @@ test("a project prefers its own round even when the owner round is met", () => {
   const local = round({ project: "LOCAL", state: "unmet" });
   const loaded = config(base + projects + dispatchCredentials);
   const ownerRecords = [owner, report(owner), ...checkedGrant()];
-  expect(effectiveMode(loaded, ownerRecords, "approvals", "LOCAL")).toBe("decide");
+  expect(effectiveModeResult(loaded, ownerRecords, "approvals", "LOCAL")).toEqual({
+    mode: "decide",
+    scope: "owner",
+  });
   expect(effectiveMode(loaded, [...ownerRecords, local, report(local)], "approvals", "LOCAL")).toBe(
     "shadow"
   );
@@ -367,6 +371,10 @@ test("a met project round can enable its own decide override while the owner is 
   );
   const records = [local, report(local), ...checkedGrant()];
   expect(effectiveMode(loaded, records, "approvals", "LOCAL")).toBe("decide");
+  const owner = round();
+  expect(
+    effectiveModeResult(loaded, [owner, report(owner), ...records], "approvals", "LOCAL")
+  ).toEqual({ mode: "decide", scope: "project" });
   expect(effectiveMode(loaded, records, "approvals", "OTHER")).toBe("shadow");
 });
 

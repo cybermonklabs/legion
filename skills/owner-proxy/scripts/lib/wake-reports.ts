@@ -59,8 +59,11 @@ export function* pendingReports(records: readonly WakeEntry[]) {
   }
 }
 
-export async function retryWakeReports(state: WakeState): Promise<void> {
+export async function retryWakeReports(
+  state: WakeState,
+  include: (failure: ProxyFailure) => boolean = () => true
+): Promise<void> {
   for (const { failure, previous, retryOf } of pendingReports(state.records)) {
-    await sendWakeReport(state, failure, previous, retryOf);
+    if (include(failure)) await sendWakeReport(state, failure, previous, retryOf);
   }
 }

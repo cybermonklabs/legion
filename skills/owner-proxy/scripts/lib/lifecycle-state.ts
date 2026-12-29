@@ -44,6 +44,8 @@ export function stopAction(entry?: {
     case "sending":
     case "sent":
       return "read_back";
+    case "stale_caught":
+      return entry.state === "undo_pending" ? "read_back" : "stop";
     case "follow_claim":
       return isSendingFollowClaim(entry) ? "read_back" : "stop";
     default:
@@ -81,6 +83,7 @@ function revisionKey(entry: ProxyEntry): string {
 
 export function itemPhases(records: readonly ProxyEntry[]) {
   const revisions = new Map<string, { entry: ProxyEntry; judge?: string }>();
+  const acts = new Map<string, { entry: ProxyEntry; judge?: string }>();
   const sending = new Map<string, { entry: ProxyEntry; judge?: string }>();
   for (const entry of records) {
     if (!entry.item || !ITEM_PHASES.includes(entry.type)) continue;
@@ -88,6 +91,12 @@ export function itemPhases(records: readonly ProxyEntry[]) {
     const key = revisionKey(entry);
     const prior = revisions.get(key);
     const judge = typeof entry.judge_session === "string" ? entry.judge_session : prior?.judge;
+    if (
+      typeof entry.intent_id === "string" &&
+      ["sending", "sent", "stale_caught", "confirmed", "unknown", "cancelled"].includes(entry.type)
+    ) {
+      acts.set(entry.intent_id, { entry, judge });
+    }
     if (isSendingFollowClaim(entry)) sending.set(entry.id, { entry, judge });
     if (entry.type === "followed" && typeof entry.claim_id === "string") {
       const claim = sending.get(entry.claim_id);
@@ -98,6 +107,13 @@ export function itemPhases(records: readonly ProxyEntry[]) {
   const latest = [...revisions.values()];
   for (const claim of sending.values()) {
     if (revisions.get(revisionKey(claim.entry))?.entry.id !== claim.entry.id) latest.push(claim);
+  }
+  for (const act of acts.values()) {
+    if (
+      stopAction(act.entry) === "read_back" &&
+      revisions.get(revisionKey(act.entry))?.entry.id !== act.entry.id
+    )
+      latest.push(act);
   }
   return latest;
 }

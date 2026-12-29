@@ -364,7 +364,7 @@ type router struct {
 	assets        *assetCache
 	eventHead     func(context.Context) (int64, error)
 	pagePolicies  pagePolicies
-	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
+	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login, tokenID string, signIn, ok bool)
 	cspReportRate *rate.Limiter
 	apiV1Ending   apiV1Ending
 }
@@ -619,6 +619,7 @@ type whoamiAnswer struct {
 	Login        string   `json:"login"`
 	Origins      []string `json:"origins,omitempty"`
 	PrincipalKey string   `json:"principal_key,omitempty"`
+	TokenID      string   `json:"token_id,omitempty"`
 }
 
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
@@ -627,11 +628,11 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	if former {
 		formerHostOrigins = r.ctx.hosts.origins[:1]
 	}
-	email, signIn, ok := r.pageLogin(w, req, formerHostOrigins)
+	email, tokenID, signIn, ok := r.pageLogin(w, req, formerHostOrigins)
 	if !ok {
 		return
 	}
-	answer := whoamiAnswer{Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	answer := whoamiAnswer{Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins, TokenID: tokenID}
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {

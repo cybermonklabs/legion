@@ -1,0 +1,214 @@
+import { expect, test } from "bun:test";
+import {
+  prepareDispatchAct,
+  verifyDispatchAct,
+} from "../../../skills/owner-proxy/scripts/kinds/dispatch/acts.ts";
+import type { ActContext } from "../../../skills/owner-proxy/scripts/lib/act-types.ts";
+import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+
+const askId = "13f26125-837a-41fd-842b-e547ae4f391c";
+const item = `dispatch://DEMO-1/ask/${askId}`;
+const judge = "3d66c368-31f4-4563-8d7e-8d45a24dd2b7";
+const other = "0e5cb241-934f-4c68-ade7-aa9e58438801";
+const at = "2026-11-26T00:58:11.450230Z";
+const owner = "owner@example.com";
+const token = "personal-token-7";
+const words = "Proceed.\n\nThe owner's proxy wrote this.\n\nOwner proxy act distinct-intent.";
+const readPath = `/api/v1/asks/${askId}`;
+
+function fixture(overrides?: Record<string, unknown>): ActContext {
+  return {
+    config: { owner: { email: owner, github: "owner" }, always_ask: [] } as unknown as ProxyConfig,
+    entry: newEntry({
+      type: "intent",
+      kind: "questions",
+      project: "DEMO",
+      item,
+      mode: "decide",
+      session: judge,
+      actor: judge,
+      judge_session: judge,
+      token_id: token,
+      action: "answer",
+      selected: ["Proceed"],
+      revision: null,
+      ...overrides,
+    }),
+    records: [],
+    text: words,
+  };
+}
+
+const waiting = {
+  id: askId,
+  issue_key: "DEMO-1",
+  state: "open",
+  kind: "question",
+  created_at: at,
+  waiting_on_person: owner,
+  edited_at: null,
+  options: [{ label: "Proceed" }, { label: "Later" }],
+};
+
+test("the question write carries the exact ask revision and offered selection", async () => {
+  const bound = fixture();
+  const result = await prepareDispatchAct(bound, async (path) => {
+    expect(path).toBe(readPath);
+    return { ask: waiting };
+  });
+  expect(result).toEqual({
+    status: "ready",
+    write: {
+      method: "POST",
+      path: `${readPath}/answer`,
+      body: {
+        actor: { kind: "session", id: judge },
+        selected: ["Proceed"],
+        text: words,
+        expected_edited_at: null,
+        expected_waiting_on_person: waiting.waiting_on_person,
+      },
+    },
+  });
+  expect(
+    (await prepareDispatchAct(bound, async () => ({ ask: { ...waiting, edited_at: at } }))).status
+  ).toBe("changed");
+  expect(
+    (
+      await prepareDispatchAct(bound, async () => ({
+        ask: { ...waiting, state: "answered", answer: { user: owner } },
+      }))
+    ).status
+  ).toBe("answered");
+  const freeform = await prepareDispatchAct(fixture({ selected: [] }), async () => ({
+    ask: waiting,
+  }));
+  expect(freeform.status === "ready" && freeform.write.body.selected).toEqual([]);
+});
+
+test("a hold added for a sibling document blocks the queued Dispatch approval", async () => {
+  const spec = "11111111-1111-4111-8111-111111111111";
+  const checks = "22222222-2222-4222-8222-222222222222";
+  const documents = [
+    { artifact_id: spec, version: 5 },
+    { artifact_id: checks, version: 2 },
+  ];
+  const source = {
+    ...waiting,
+    kind: "approval",
+    approval: {
+      documents: [documents[0], { ...documents[1], slug: "verification", name: "Verification.md" }],
+    },
+  };
+  const bound = fixture({ kind: "approvals", action: "approve", revision: { documents } });
+  const reads: string[] = [];
+  const get = async (path: string) => {
+    reads.push(path);
+    if (path === readPath) return { ask: source };
+    const doc = documents.find(({ artifact_id }) => path === `/api/v1/artifacts/${artifact_id}`);
+    if (doc) return { id: doc.artifact_id, versions: [{ number: doc.version }] };
+    throw new Error(`Unexpected source read ${path}`);
+  };
+  expect((await prepareDispatchAct(bound, get)).status).toBe("ready");
+  expect(reads.slice(1)).toHaveLength(2);
+  for (const key of [checks, "verification", "Verification.md"]) {
+    reads.length = 0;
+    const newer = { ...bound, config: { ...bound.config, always_ask: [key] } };
+    expect((await prepareDispatchAct(newer, get)).status).toBe("wait");
+    expect(reads).toEqual([readPath]);
+  }
+});
+
+test("a hold on the question's document name blocks an otherwise valid answer", async () => {
+  const ctx = fixture();
+  const get = async () => ({ ask: { ...waiting, anchor_artifact: { name: "Release procedure" } } });
+  expect((await prepareDispatchAct(ctx, get)).status).toBe("ready");
+  const config = { ...ctx.config, always_ask: ["Release procedure"] };
+  expect((await prepareDispatchAct({ ...ctx, config }, get)).status).toBe("wait");
+});
+
+test("confirmation identifies the original answer after the source changes", async () => {
+  const answer = {
+    user: owner,
+    text: words,
+    at,
+    act: { session: judge, token_id: token },
+  };
+  const correction = { id: "changed", user: owner, text: "Wait", at: "2026-11-26T00:59:32Z" };
+  const changed = { ...waiting, state: "answered", answer: correction };
+  const match = await verifyDispatchAct(
+    fixture({ write_event_ids: [2711, 2712] }),
+    async (path) => {
+      if (path === readPath) return { ask: changed, answers: [answer, correction] };
+      const url = new URL(path, "https://dispatch.example");
+      expect(url.searchParams.get("assignee")).toBe("me");
+      expect(url.searchParams.get("kind")).toBe("ask");
+      expect(url.searchParams.get("project")).toBe("DEMO");
+      const id = Number(url.pathname.split("/").at(-1));
+      const act = id === 2712 ? answer.act : { ...answer.act, session: other };
+      return {
+        id,
+        type: "ask.answered",
+        project: "DEMO",
+        actor: { kind: "user", id: owner, act },
+        payload: { id: askId, answer: { ...answer, act } },
+      };
+    }
+  );
+  expect(match).toMatchObject({
+    status: "confirmed",
+    receipt: {
+      source_id: "2712",
+      source_id_kind: "event",
+      source_event_id: 2712,
+      acted_at: at,
+      read_back: { ask: { answer: correction } },
+    },
+  });
+  const differentSender = { ...answer, act: { session: other, token_id: token } };
+  const onlyOther = await verifyDispatchAct(fixture(), async () => ({
+    ask: changed,
+    answers: [differentSender, correction],
+  }));
+  expect(onlyOther.status).toBe("unknown");
+  const differentToken = { ...answer, act: { session: judge, token_id: "another-token" } };
+  expect(
+    (await verifyDispatchAct(fixture(), async () => ({ ask: changed, answers: [differentToken] })))
+      .status
+  ).toBe("unknown");
+  const missingEvent = await verifyDispatchAct(fixture(), async () => ({
+    ask: changed,
+    answers: [{ ...answer, id: "native-block-only" }],
+  }));
+  expect(missingEvent.status).toBe("unknown");
+});
+
+test("a lost write response recovers the exact event from the pre-send horizon", async () => {
+  const act = { session: judge, token_id: token };
+  const answer = { user: owner, text: words, at, act };
+  const paths: string[] = [];
+  const match = await verifyDispatchAct(fixture({ source_event_head: 2690 }), async (path) => {
+    paths.push(path);
+    if (path === readPath) return { ask: { ...waiting, state: "answered", answer } };
+    if (path.startsWith("/api/v1/events/log?"))
+      return [
+        { id: 2691, type: "ask.answered", kind: "question", project: "OFF" },
+        { id: 2692, type: "ask.opened", kind: "question", project: "DEMO" },
+        { id: 2693, type: "ask.answered", kind: "question", project: "DEMO" },
+      ];
+    return {
+      id: 2693,
+      type: "ask.answered",
+      project: "DEMO",
+      actor: { kind: "user", id: owner, act },
+      payload: { id: askId, answer },
+    };
+  });
+  expect(paths).toEqual([
+    readPath,
+    "/api/v1/events/log?view=ids&after=2690&limit=1000",
+    "/api/v2/events/2693?assignee=me&kind=ask&project=DEMO",
+  ]);
+  expect(match).toMatchObject({ status: "confirmed", receipt: { source_event_id: 2693 } });
+});

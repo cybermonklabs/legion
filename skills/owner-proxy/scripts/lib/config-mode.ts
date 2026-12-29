@@ -3,7 +3,9 @@ import { credentialFor } from "./config-credentials.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field, stringField } from "./json.ts";
 
-export type EffectiveModeResult = { mode: Mode; reason?: string };
+export type EffectiveModeResult =
+  | { mode: "decide"; scope: "owner" | "project"; reason?: never }
+  | { mode: Exclude<Mode, "decide">; scope?: never; reason?: string };
 
 type ModeRecords = { round?: ProxyEntry; hold?: ProxyEntry };
 
@@ -79,7 +81,7 @@ function measuredMode(
     return { mode: "shadow", reason: "Owner mode hold is active" };
   if (local.hold?.type === "mode_hold")
     return { mode: "shadow", reason: `Mode hold is active for ${project}` };
-  return { mode: "decide" };
+  return { mode: "decide", scope: round.project === undefined ? "owner" : "project" };
 }
 
 export function modeForGrantRequests(

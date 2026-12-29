@@ -1,6 +1,50 @@
 import type { WorkItem } from "../kinds/registry.ts";
+import type { ProxyFailure } from "./failure-report.ts";
+import { stringField } from "./json.ts";
 import { VERDICT_AFTER_ARRIVAL_MS, VERDICT_AFTER_FREE_MS } from "./wake-queue.ts";
 import { itemKey, stableRevision, type WakeState } from "./wake-state.ts";
+
+export function isActNotice({ type }: ProxyFailure) {
+  return type === "unknown_write" || type === "stale_caught" || type === "pre_send_failure";
+}
+
+export async function reportActNotices(state: WakeState): Promise<void> {
+  const attempted = new Set(
+    state.records
+      .filter(({ type }) => type === "report")
+      .flatMap((row) => [row.attempted_key, row.failure_key])
+  );
+  for (const entry of state.records) {
+    const item = stringField(entry, "item");
+    if (!item) continue;
+    const type =
+      entry.type === "unknown"
+        ? "unknown_write"
+        : entry.type === "stale_caught" && entry.state !== "undo_pending"
+          ? "stale_caught"
+          : entry.act_failure === "pre_send_failure"
+            ? "pre_send_failure"
+            : undefined;
+    if (!type) continue;
+    const key = `${type}:${entry.id}`;
+    if (attempted.has(key)) continue;
+    const message = [
+      stringField(entry, "reason") || `The write for ${item} has no confirmed source receipt.`,
+      type === "stale_caught" && stringField(entry, "undo_state"),
+    ]
+      .filter(Boolean)
+      .join(". ");
+    await state.report({
+      type,
+      key,
+      message,
+      at: entry.at,
+      item,
+      kind: entry.kind,
+      session: stringField(entry, "judge_session") || undefined,
+    });
+  }
+}
 
 export async function reportJudgmentFailures(state: WakeState): Promise<void> {
   const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
@@ -27,14 +71,6 @@ export async function reportJudgmentFailures(state: WakeState): Promise<void> {
         type: "judge_failed",
         key: `judge_failed:${entry.id}`,
         message: `Judgement failed three times: ${String(entry.reason ?? "No error was recorded")}`,
-      });
-    }
-    if (entry.type === "unknown") {
-      await state.report({
-        ...fields,
-        type: "unknown_write",
-        key: `unknown_write:${entry.id}`,
-        message: `The write for ${entry.item} has no confirmed source receipt.`,
       });
     }
   }

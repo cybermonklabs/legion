@@ -1,7 +1,12 @@
 import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
 import { replayEvents } from "./wake-events.ts";
-import { reportDeadlines, reportJudgmentFailures } from "./wake-notices.ts";
+import {
+  isActNotice,
+  reportActNotices,
+  reportDeadlines,
+  reportJudgmentFailures,
+} from "./wake-notices.ts";
 import { administrativeAskFilter, applyOwnerHolds } from "./wake-owner-holds.ts";
 import { retryWakeReports } from "./wake-reports.ts";
 import { readSources, type SourceStatus } from "./wake-sources.ts";
@@ -27,7 +32,10 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
   const start = lastOf(state.records, "start");
   const stop = lastOf(state.records, "stop");
   const stopped = stop !== undefined && (start === undefined || stop.at >= start.at);
-  if (stopped || runtime.sources.length === 0) {
+  const idle = stopped || runtime.sources.length === 0;
+  await retryWakeReports(state, idle ? isActNotice : undefined);
+  await reportActNotices(state);
+  if (idle) {
     const last = lastOf(state.records, "cursor")?.cursor;
     return {
       wake: null,
@@ -36,17 +44,17 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
       work: [],
       running: 0,
       limit: 4,
-      reports: [],
+      reports: state.reports,
       stopped,
     };
   }
-  await retryWakeReports(state);
   await runtime.reportActiveGrants?.(state);
   const delivery = runtime.githubDelivery;
   const source = delivery && runtime.sources.find((scope) => scope.kind === "code_owner_reviews");
   let cursor: number | null;
   let sources: WakeResult["sources"];
   let fullSources: string[];
+  let eventProjectAmbiguities: Record<string, readonly string[]> | undefined;
   if (delivery) {
     const prior = lastOf(state.records, "cursor")?.cursor;
     cursor = typeof prior === "number" ? prior : null;
@@ -54,7 +62,10 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     fullSources = [];
     if (source?.readGitHubEvent) {
       try {
-        const item = await source.readGitHubEvent(delivery);
+        const { item, projectAmbiguity } = await source.readGitHubEvent(delivery);
+        if (projectAmbiguity) {
+          eventProjectAmbiguities = { [delivery.repository.toLowerCase()]: projectAmbiguity };
+        }
         if (item) await state.discover(source, item, "event");
       } catch (error) {
         await state.report({
@@ -81,6 +92,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     type: "wake",
     cursor,
     sources,
+    ...(eventProjectAmbiguities && { project_ambiguities: eventProjectAmbiguities }),
     ...work,
     full: fullSources.length > 0,
     full_sources: fullSources,

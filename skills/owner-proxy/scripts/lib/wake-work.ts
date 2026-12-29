@@ -1,4 +1,6 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
+import { deploymentDependency } from "./act-dependency.ts";
+import { workCandidates } from "./act-wake.ts";
 import { isSendingFollowClaim } from "./lifecycle-state.ts";
 import { type JudgeActivity, planQueue } from "./wake-queue.ts";
 import { itemKey, lastOf, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
@@ -13,7 +15,12 @@ function workReason(
       return found.reason === "changed" ? "changed" : "new";
     case "cancelled":
     case "stale_caught":
-      return "changed";
+      if (entry.state === "undo_pending") return "intent";
+      return entry.state === "retry" ||
+        entry.stop_id ||
+        (!entry.intent_id && !entry.blocked_dependency)
+        ? "changed"
+        : undefined;
     case "retry":
     case "judging":
       return "resume";
@@ -87,19 +94,7 @@ export async function listWork(
       recordedSlots.set(keyForRevision(entry), entry.free_at);
     }
   }
-  const candidates = [...state.latest];
-  if (eligibleOverdue?.size) {
-    for (const due of state.records) {
-      if (
-        (due.type !== "next_due" && !isSendingFollowClaim(due)) ||
-        typeof due.item !== "string" ||
-        !eligibleOverdue.has(due.id)
-      )
-        continue;
-      const key = itemKey(due.kind, due.item);
-      if (state.latest.get(key)?.id !== due.id) candidates.push([key, due]);
-    }
-  }
+  const { candidates, pendingLinks } = workCandidates(state, eligibleOverdue);
   const work = new Map<string, WorkItem>();
   const inFlight: WorkItem[] = [];
   const followThrough: WorkItem[] = [];
@@ -125,10 +120,16 @@ export async function listWork(
     const observedAt = typeof found.observed_at === "string" ? found.observed_at : undefined;
     const time = arrived ?? observedAt;
     if (time === undefined) continue;
-    const reason =
-      eligibleOverdue?.has(entry.id) && isSendingFollowClaim(entry)
-        ? "overdue"
-        : workReason(entry, found, now);
+    const recoveringFollow = eligibleOverdue?.has(entry.id) && isSendingFollowClaim(entry);
+    const reason = recoveringFollow
+      ? "overdue"
+      : pendingLinks.has(entry.id)
+        ? "intent"
+        : entry.state === "waiting_dependency"
+          ? deploymentDependency(entry, state.records) === "ready"
+            ? "changed"
+            : undefined
+          : workReason(entry, found, now);
     const judgeSession = typeof entry.judge_session === "string" ? entry.judge_session : undefined;
     if (!reason || (reason === "overdue" && eligibleOverdue && !eligibleOverdue.has(entry.id)))
       continue;

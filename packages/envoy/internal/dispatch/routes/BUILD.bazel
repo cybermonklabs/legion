@@ -63,6 +63,7 @@ go_test(
         "access_log_test.go",
         "agent_bearer_page_test.go",
         "api_v1_end_test.go",
+        "approval_request_review_test.go",
         "assets_encoding_test.go",
         "assets_test.go",
         "auth_series_test.go",

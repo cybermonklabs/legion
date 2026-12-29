@@ -39,11 +39,12 @@ type answerRevision struct {
 }
 
 type answerOptions struct {
-	Revision         *answerRevision
-	ReplacesAnswer   *time.Time
-	ReviewCorrection func(context.Context, pgx.Tx, model.Ask) error
-	WriteBlock       func(context.Context, pgx.Tx, model.Ask, model.AskAnswer) error
-	NamedTargets     []string
+	Revision                *answerRevision
+	ReplacesAnswer          *time.Time
+	ReviewCorrection        func(context.Context, pgx.Tx, model.Ask) error
+	WriteBlock              func(context.Context, pgx.Tx, model.Ask, model.AskAnswer) error
+	NamedTargets            []string
+	ExpectedWaitingOnPerson *string
 }
 
 func answerTransition(actor model.Actor, selected []string, text *string, options answerOptions) askTransition {
@@ -52,6 +53,15 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 		EventType:      "ask.answered",
 		ReplacesAnswer: options.ReplacesAnswer,
 		Apply: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+			if ask.State == "open" && options.ExpectedWaitingOnPerson != nil {
+				person, err := askWaitingOnPerson(ctx, tx, ownerOf(ask.IssueKey, ask.ArtifactID), ask.AskedOf)
+				if err != nil {
+					return model.Ask{}, err
+				}
+				if model.CanonicalLogin(person) != model.CanonicalLogin(*options.ExpectedWaitingOnPerson) {
+					return model.Ask{}, errorf(apicode.AskWaitingPersonChanged, "the ask now waits for a different person")
+				}
+			}
 			if options.Revision != nil && !stringPointersEqual(options.Revision.EditedAt, ask.EditedAt) {
 				return model.Ask{}, errorf(
 					apicode.AskEdited,
@@ -152,11 +162,12 @@ func parseReplacesAnswer(raw json.RawMessage) (*time.Time, error) {
 }
 
 type answerAskInput struct {
-	Selected         []string        `json:"selected"`
-	Text             *string         `json:"text"`
-	ExpectedEditedAt json.RawMessage `json:"expected_edited_at" required:"true"`
-	ExpectedAnswerAt json.RawMessage `json:"expected_answer_at"`
-	Actor            *model.Actor    `json:"actor"`
+	Selected                []string        `json:"selected"`
+	Text                    *string         `json:"text"`
+	ExpectedEditedAt        json.RawMessage `json:"expected_edited_at" required:"true"`
+	ExpectedAnswerAt        json.RawMessage `json:"expected_answer_at"`
+	ExpectedWaitingOnPerson *string         `json:"expected_waiting_on_person"`
+	Actor                   *model.Actor    `json:"actor"`
 }
 
 func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
@@ -220,9 +231,10 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*input.Text, s.deps.Origins))
 	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
-		Revision:       &answerRevision{EditedAt: expectedEditedAt},
-		ReplacesAnswer: replacesAnswer,
-		NamedTargets:   named.targets,
+		Revision:                &answerRevision{EditedAt: expectedEditedAt},
+		ReplacesAnswer:          replacesAnswer,
+		NamedTargets:            named.targets,
+		ExpectedWaitingOnPerson: input.ExpectedWaitingOnPerson,
 		WriteBlock: func(ctx context.Context, tx pgx.Tx, ask model.Ask, answer model.AskAnswer) error {
 			if ask.BlockID == nil {
 				return nil

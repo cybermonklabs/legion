@@ -40,7 +40,7 @@ func (page pageCaller) person() model.Actor {
 	return personActor(page.caller, page.caller.Credential.Session)
 }
 
-func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool) {
+func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login, tokenID string, signIn, ok bool) {
 	r = s.resolvePersonalToken(r)
 	w = nameTokenExpiry(w, r)
 	page, err := s.pageCallerOf(r)
@@ -56,9 +56,9 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOri
 	case !page.caller.Credential.Cut.IsZero():
 		writeError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+cutText(page.caller.Credential.Cut)+"; "+authWhoamiRoute+" holds no past answer")
 	default:
-		return page.person().ID, page.human, true
+		return page.person().ID, page.caller.Credential.TokenID, page.human, true
 	}
-	return "", false, false
+	return "", "", false, false
 }
 
 const authWhoamiRoute = http.MethodGet + " /auth/whoami"

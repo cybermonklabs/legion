@@ -1,5 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { promptFor, verdictFor } from "../kinds/github/judgement.ts";
+import { GitHubAuthorityChanged, githubVerdictValidator } from "../kinds/github/register.ts";
+import { actForEntry } from "./act.ts";
 import { effectiveMode, loadConfig } from "./config.ts";
 import { newEntry } from "./entry.ts";
 import { stringField } from "./json.ts";
@@ -9,7 +12,7 @@ import {
   readLoggedJudgeArgument,
 } from "./judge-files.ts";
 import { finalJudgeMode } from "./judge-instructions.ts";
-import { FIRST_PROMPT, type JudgeModelSession, judgeModel, parseVerdict } from "./judge-model.ts";
+import { type JudgeModelSession, judgeModel } from "./judge-model.ts";
 import { judgeDirectory, withJudgeLedger } from "./judge-runtime.ts";
 import { type JudgeVerdict, judgeInStages, REVISION_PROMPT } from "./judge-stages.ts";
 import {
@@ -21,7 +24,7 @@ import {
   stopIsCurrent,
 } from "./judge-work.ts";
 import { LedgerConflictError, openLedger } from "./ledger.ts";
-import { appendVerdict } from "./record.ts";
+import { appendVerdict, firstVerdict } from "./record.ts";
 
 async function runJudge(job: JudgeJob) {
   const { session, work } = job;
@@ -75,8 +78,10 @@ async function runJudge(job: JudgeJob) {
       config,
       records
     );
-    const first = records.find(
-      (entry) => entry.type === "verdict_before" && matchesWork(entry, work)
+    const prompt = promptFor(work.kind);
+    const first = firstVerdict(
+      records.filter((entry) => matchesWork(entry, work)),
+      work.project
     );
     const judgedRevision = first
       ? stringField(first, "instructions_revision")
@@ -98,11 +103,9 @@ async function runJudge(job: JudgeJob) {
         const previous = (await Bun.file(logPath).exists())
           ? (await readFile(logPath, "utf8")).length
           : 0;
-        const output = await activeModel.prompt(FIRST_PROMPT);
+        const output = await activeModel.prompt(prompt);
         initialReads = await readInitialJudgeReads(logPath, previous);
-        if (facts.cannotRead)
-          return { verdict: "cannot_judge", cannot_judge_reason: facts.cannotRead, evidence: [] };
-        return parseVerdict(output, config.always_ask);
+        return verdictFor(work.kind, facts, output, config.always_ask);
       },
       initialReads: () => initialReads,
       resume: fixed,
@@ -138,10 +141,10 @@ async function runJudge(job: JudgeJob) {
         )
           return { verdict: before };
         const output = await activeModel.prompt(
-          `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: item.item })}`
+          `${fixed ? `${prompt}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: item.item })}`
         );
         return {
-          verdict: parseVerdict(output, config.always_ask),
+          verdict: verdictFor(work.kind, facts, output, config.always_ask),
           new_fact: stringField(output, "new_fact"),
           new_fact_span: stringField(output, "new_fact_span"),
         };
@@ -163,6 +166,7 @@ async function runJudge(job: JudgeJob) {
       await cancel();
       return;
     }
+    const validate = githubVerdictValidator({ ...work, mode }, job.configPath);
     const { verdict, ...prior } = result;
     const sampleDraw = Math.random();
     latest = await appendVerdict(
@@ -183,11 +187,15 @@ async function runJudge(job: JudgeJob) {
         cost: activeModel.cost(),
         new_fact_link: result.new_fact ? item.item : undefined,
       }),
-      latestRecords
+      latestRecords,
+      validate
     );
-    if (stopIsCurrent(await ledger.readDays())) await cancel();
   } catch (error) {
     if (model) finished = await model.close();
+    if (error instanceof GitHubAuthorityChanged) {
+      await cancel();
+      return;
+    }
     if (stopIsCurrent(await ledger.readDays())) {
       await cancel();
       return;
@@ -212,6 +220,7 @@ async function runJudge(job: JudgeJob) {
     );
     throw error;
   }
+  await actForEntry(latest.id, job.configPath, session);
 }
 
 if (import.meta.main) {

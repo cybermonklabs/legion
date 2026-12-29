@@ -1,6 +1,7 @@
 import type {
   EventIndexRow,
   GitHubReviewDelivery,
+  GitHubReviewEventResult,
   JsonValue,
   SourceEvent,
   SourceItem,
@@ -29,7 +30,7 @@ export interface WakeScope {
   waiting(): Promise<SourceResult>;
   full(): Promise<SourceResult>;
   fromEvent?(event: EventIndexRow): Promise<SourceEvent | null>;
-  readGitHubEvent?(delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
+  readGitHubEvent?(delivery: GitHubReviewDelivery): Promise<GitHubReviewEventResult>;
   allowsWork?(item: string, project: string): Promise<boolean>;
   cap?: number;
   verdictDueMs?: number;

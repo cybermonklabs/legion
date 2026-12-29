@@ -814,7 +814,7 @@ func (s *server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, apicode.InvalidReview, "version must name a version of the document, 1 or more")
 		return
 	}
-	s.recordReview(w, r, actor, input.createArtifactReviewInput, input.Version)
+	s.recordReview(w, r, actor, input.createArtifactReviewInput, input.Version, nil)
 }
 
 type artifactSubscribersV2Query struct {

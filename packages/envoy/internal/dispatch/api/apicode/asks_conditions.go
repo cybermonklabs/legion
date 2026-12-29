@@ -1,8 +1,8 @@
 package apicode
 
 var (
-	AskMissing        = Condition{"ask missing"}
-	EventIDMalformed  = Condition{"event id is not a positive integer"}
+	AskMissing         = Condition{"ask missing"}
+	EventIDMalformed   = Condition{"event id is not a positive integer"}
 	AskEventOutOfScope = Condition{"ask event missing or outside the requested scope"}
 )
 
@@ -59,6 +59,7 @@ var (
 	AnswerMoved             = Condition{"answer changed since it was read"}
 	ApprovalAnsweredBefore  = Condition{"answer change of an approval"}
 	QuestionEditedSinceRead = Condition{"question edited since it was read"}
+	WaitingPersonMoved      = Condition{"the ask now waits for a different person"}
 	ApprovalDeclined        = Condition{"decline of an approval request"}
 	RevisionMissing         = Condition{"answer naming no revision"}
 	AnswerInvalid           = Condition{"answer invalid"}

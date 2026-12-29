@@ -128,3 +128,32 @@ test("keeps a follow-through send pending until its result is recorded", async (
   });
   expect(await stopLifecycle(store, "Owner requested stop")).toEqual([]);
 });
+
+test("a source observation does not hide an interrupted GitHub reversal from stop", async () => {
+  const { records, store } = scenario("confirmed");
+  const reversing = {
+    ...identity,
+    kind: "code_owner_reviews",
+    item: "https://github.com/example/service/pull/19",
+    revision: "judged HEAD",
+    type: "stale_caught",
+    id: "reversal-in-flight",
+    state: "undo_pending",
+    undo_state: "sending",
+    judge_session: judge,
+    intent_id: "original-review",
+  };
+  records.push(reversing, {
+    ...identity,
+    item: reversing.item,
+    revision: reversing.revision,
+    kind: reversing.kind,
+    type: "owner_answer",
+    id: "concurrent-source-observation",
+  });
+  expect(await stopLifecycle(store, "Owner requested stop")).toMatchObject([
+    { entry_id: reversing.id, judge_session: judge, action: "read_back" },
+  ]);
+  records.push({ ...reversing, id: "reversal-confirmed", state: "retry", undo_state: "reversed" });
+  expect(await stopLifecycle(store, "Owner requested stop")).toEqual([]);
+});

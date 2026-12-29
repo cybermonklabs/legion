@@ -326,10 +326,10 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 		}
 		readVersion = &number
 	}
-	s.recordReview(w, r, actor, input, readVersion)
+	s.recordReview(w, r, actor, input, readVersion, nil)
 }
 
-func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
+func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int, expected *approvalReviewSnapshot) {
 	state := strings.TrimSpace(input.State)
 	if state != "approved" && state != "changes_requested" {
 		writeError(w, r, apicode.InvalidReview, "state must be approved or changes_requested")
@@ -377,7 +377,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if version == 0 {
+	if version == 0 && expected == nil {
 		writeError(w, r, apicode.NoVersion, "the document has no settled version to review yet")
 		return
 	}
@@ -385,6 +385,12 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if expected != nil {
+		if err := expected.check(documentCtx, tx, artifact, open); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	reviewed := model.AskApprovalDocument{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}
 	var request *model.AskApproval
@@ -411,7 +417,11 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		if state == "changes_requested" {
 			selected = docs.ApprovalOptionRequestChanges
 		}
-		answered, answeredEvents, err := s.closeAskTx(documentCtx, tx, ledger, open.ID, actor, answerTransition(actor, []string{selected}, reason, answerOptions{}))
+		options := answerOptions{}
+		if expected != nil {
+			options.ExpectedWaitingOnPerson = expected.waitingOnPerson
+		}
+		answered, answeredEvents, err := s.closeAskTx(documentCtx, tx, ledger, open.ID, actor, answerTransition(actor, []string{selected}, reason, options))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
