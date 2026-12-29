@@ -15,8 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
@@ -60,6 +62,45 @@ func miscTourSteps() []tourStep {
 				tour.set(t, sidebyside.State{History: &sidebyside.History{Session: plannerSessionID, Before: "probe", Frame: json.RawMessage(agentHistoryEmptyPage)}})
 				return tourRequest{
 					Path: map[string]string{"session_id": plannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/unsubscribe-requests", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				caller := newBrokerCaller(t)
+				token := "unsub-tour-get-" + uuid.NewString()
+				answer := liveNamedToken(caller.jkt)
+				answer.Session = "ses-unsub-tour-" + uuid.NewString()[:8]
+				tour.brokerSays(token, answer)
+				user := model.Actor{Kind: "user", ID: "alice"}
+				seedUnsubscribeEvent(t, tour.database, issueOwner(issue.Key), "subscription.removed", user, map[string]any{
+					"session_id": answer.Session, "by": user, "topics": []string{issueSubscriberBase(issue.Key) + ".>"},
+				}, time.Time{})
+				return tourRequest{
+					Path: map[string]string{"session_id": answer.Session},
+					As:   tourCaller{Token: token, Broker: caller},
+				}
+			},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/agents/{session_id}/unsubscribe-requests/{event_id}/report", Status: http.StatusNoContent,
+			Missing: []tourMissing{{Param: "event_id", Value: "dispatch-999999999", Code: apicode.UnsubscribeRequestNotFound}},
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				caller := newBrokerCaller(t)
+				token := "unsub-tour-put-" + uuid.NewString()
+				answer := liveNamedToken(caller.jkt)
+				answer.Session = "ses-unsub-report-" + uuid.NewString()[:8]
+				tour.brokerSays(token, answer)
+				user := model.Actor{Kind: "user", ID: "alice"}
+				req := seedUnsubscribeEvent(t, tour.database, issueOwner(issue.Key), "subscription.removed", user, map[string]any{
+					"session_id": answer.Session, "by": user, "topics": []string{issueSubscriberBase(issue.Key) + ".>"},
+				}, time.Time{})
+				return tourRequest{
+					Path: map[string]string{"session_id": answer.Session, "event_id": events.EnvelopeEventID(req.ID)},
+					As:   tourCaller{Token: token, Broker: caller},
 				}
 			},
 		},
@@ -496,3 +537,5 @@ func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	awaitBackgroundWrites(t, tour.served)
 	return answer.SearchID, answer.Items[0]
 }
+
+const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"

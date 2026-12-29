@@ -542,9 +542,6 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	if err := e.basisArtifact(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.verificationChanged(ctx, tx, fact); err != nil {
-		return intake.Result{}, err
-	}
 	handover, err := e.personHandover(ctx, tx, fact)
 	if err != nil {
 		return intake.Result{}, err
@@ -578,7 +575,11 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		if err != nil || pending {
 			return intake.Result{}, err
 		}
-		if err := e.enqueue(ctx, tx, fact.Key, record.PersonHandoverStatusWrite("todo", fact.Issue.Status)); err != nil {
+		write := record.PersonHandoverStatusWrite("todo", fact.Issue.Status)
+		if handover.root != nil && handover.root.StoppedBy != "" {
+			write.ApprovalSeq = fact.Mark.Seq
+		}
+		if err := e.enqueue(ctx, tx, fact.Key, write); err != nil {
 			return intake.Result{}, err
 		}
 		e.logOnCommit(ctx, "admission: queued a person's handover", "issue", fact.Key, "source", "approval")

@@ -2141,6 +2141,7 @@ path spec-sources/{repo} none
 path steps/{id} none
 path subscribers/{session_id} none
 path threads/{id} none
+path unsubscribe-requests/{event_id} none
 path versions/{number} none
 path write-pauses/{point} none
 report.Binding binding_id none
