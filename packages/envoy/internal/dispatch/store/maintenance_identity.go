@@ -3,7 +3,7 @@ package store
 // MaintenanceApplicationPrefix begins the application_name of every maintenance backend of this
 // server: a server-side index build and the meaning vector prewarm pass's own transactions. The
 // meaning vector owner repair's wait for older transactions leaves out a backend whose name begins
-// with it (MaintenanceBackend).
+// with it (MaintenanceBackend) while that backend holds no transaction id.
 const MaintenanceApplicationPrefix = "dispatch-maintenance:"
 
 const (

@@ -687,27 +687,21 @@ Queue one for every owner that changes project too, because the delete and clear
 Keep `force_custom_plan` on the sync and the delete and clear triggers of `embeddings`, because a generic plan locks every partition before it prunes them.
 PostgreSQL allows no column list on a trigger with transition tables, so the clear trigger runs after every update of `embeddings` and must return at once when no vector was cleared.
 
-The owner repair works in batches of one transaction each and holds the owner's key for about 150 ms and one vector more, so a write of a vector waits for one batch and not for the whole owner.
-So a read can meet an owner whose vectors are repaired in part: a search that reads this table has to expect that.
-A repaired copy no longer differs from its source, so a later pass goes on where one stopped, and no column keeps the place.
-Do not let a batch work without the key: it could read that a source is gone, wait for a writer that restores the source with the same vector, and then delete that vector and its own queue entry.
-An owner gets one turn of a second in a pass, and further turns only once no other owner waits or the pass has taken its limit of owners.
-Until it is repaired the pass leaves all its other entries out, because an owner with a hundred of them would keep every later owner out of each pass.
-A batch that finds a writer on the key ends the turn of an owner that this pass has not begun, and an owner that it has begun is tried again after 20 ms.
-An owner that a writer keeps out of its turn does not count towards the limit, and its entries keep their place and their times.
-An entry that is gone means that another server has finished the owner, and counts as done.
-An error of one owner does not end the pass: the pass goes on with the next owner and returns the errors at its end.
-When the turn of an unfinished or a failed owner ends, its entry goes to the end of the queue at once, also when the pass is cancelled during that turn.
-That write waits up to a second for the entry's row, because a cancelled batch lets go of it a moment after the cancel, and `skip locked` would leave the owner first.
-It gets a new `queued_at` too, because the warning about a stalled repair takes an old one as a sign that an open transaction holds it up.
-The repair deletes only copies whose own id belongs to the owner that is queued, because `owner_id` alone does not tell: a source with a mistake in its id, such as `comment/<id>/x#1`, queues an owner that names no comment, and the part behind the slash is still the id of one.
-Every writer of `meaning_vectors` gives a copy the id of its source, so an entry still reaches all copies of its owner.
-The delete asks for `owner_id` once more, because another transaction can give a copy to another owner after the repair has chosen it.
-Whether more copies wait goes by the number that the repair has chosen, not by the number deleted: a full batch that loses one copy that way would end the repair and leave the rest for good.
-The function `meaning_vectors_repair_owner(text, text)` stays unchanged for servers of the previous release, which call it once and delete the queue row.
+The owner repair copies a whole owner in one SQL statement of at most five seconds.
+Before that statement the repair tries the owner's advisory key, and the statement first locks the owner's source rows `FOR SHARE NOWAIT`.
+Keep the key: a write that hides an owner and leaves its sources meets no row lock of the repair, so without the key the repair could write a copy after the hide has deleted them all.
+The previous release's repair tries no key: its locks on the source rows hold it apart from the product's deletes of posts and removal of documents, which delete those rows, but not from a manual SQL statement that hides an owner.
+So during a rolling release an older server can leave a copy of an owner that such a statement hides at that moment.
+The background sweep passes each owner once and is then done, so it does not delete a copy that an older server leaves behind its cursor.
+No search finds or counts such a copy, because each meaning arm tests the copy's owner and its source row.
+An owner whose key or source rows another transaction holds keeps its place in the queue, and the pass goes on with the next one.
+Any other error ends the pass and leaves that entry first in the queue.
+An owner with some hundreds of windows to copy beside a large built graph can exceed the five seconds: its repair then copies nothing and stays first in the queue, and no repair behind it runs.
+A source with a malformed id can cost another owner's copy, because the repair takes the owner from the text between the id's first two slashes.
+The repair does not split an owner's work over several transactions, and does not move a failed entry back.
 The owner repair relies on the convention that the Dispatch login writes vectors; an operator's manual vector insert under another login is not waited for.
 It claims only entries whose `seen_at` precedes the oldest such transaction's start.
-Its wait for older transactions leaves out a `VACUUM`, a concurrent index build and each session whose application name begins with `store.MaintenanceApplicationPrefix`, because these write no vectors and can run for hours.
+Its wait for older transactions leaves out a `VACUUM`, a concurrent index build and its parallel workers, and each session with no assigned transaction id whose application name begins with `store.MaintenanceApplicationPrefix`, because these maintenance operations write no vectors and can run for hours.
 Give that prefix to no session that writes vectors.
 
 To run the first fill:
