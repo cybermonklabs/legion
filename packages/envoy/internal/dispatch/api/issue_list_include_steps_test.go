@@ -789,6 +789,25 @@ func TestIssueListIncludeStepsRefusesAChangedAfterPollForTheStepsRoute(t *testin
 	}
 }
 
+func TestIssueListIncludeStepsRefusesMalformedRefsBeforeReadingTheList(t *testing.T) {
+	t.Parallel()
+	roster := &fakeRoster{}
+	roster.down.Store(true)
+	handler, _ := routeStatusServer(t, roster)
+	for _, suffix := range []string{"claim=takeable", "changed_after=0"} {
+		path := "/api/v2/issues?ref=not-a-ref&include=steps&" + suffix
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_ISSUE_REF" {
+			t.Errorf("%s: got %d %s, want 400 INVALID_ISSUE_REF", path, response.Code, response.Body.String())
+		}
+	}
+	path := "/api/v2/issues?ref=LEG-1&include=steps&claim=takeable"
+	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "ENVOY_UNAVAILABLE" {
+		t.Errorf("%s: got %d %s, want 503 ENVOY_UNAVAILABLE", path, response.Code, response.Body.String())
+	}
+}
+
 func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
 	t.Parallel()
 	for _, route := range []struct {
