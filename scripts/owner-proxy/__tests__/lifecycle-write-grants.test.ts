@@ -40,8 +40,12 @@ case "$1 $2" in
 esac
 `;
 
-for (const loss of ["lost-list", "lost-release"] as const) {
-  test(`wake reports ${loss} once and gates writes before reading work`, async () => {
+for (const [loss, project] of [
+  ["lost-list", undefined],
+  ["lost-release", undefined],
+  ["lost-release", "EXAMPLE"],
+] as const) {
+  test(`wake reports ${loss} once and gates ${project ?? "owner-wide"} writes before reading work`, async () => {
     const dir = mkdtempSync(join(tmpdir(), "owner-proxy-write-grants-"));
     try {
       const config = join(dir, "config.yaml");
@@ -63,6 +67,7 @@ for (const loss of ["lost-list", "lost-release"] as const) {
         newEntry({
           type: "round",
           kind: "questions",
+          project,
           actor: session,
           session,
           at: at(-3000),
@@ -74,6 +79,7 @@ for (const loss of ["lost-list", "lost-release"] as const) {
         newEntry({
           type: "shadow_report",
           kind: "questions",
+          project,
           actor: session,
           session,
           at: at(-2000),

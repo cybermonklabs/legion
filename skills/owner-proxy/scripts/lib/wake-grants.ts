@@ -91,7 +91,7 @@ export async function refreshWriteGrants(
     });
     return;
   }
-  const plan = planGrants(config, mode, repos);
+  const plan = planGrants(config, mode, repos, records);
   const observed = await liveGrants(start, records, plan.size > 0, state.runtime.session);
   const now = state.runtime.now.valueOf();
   const receipts = observed.grants?.filter((grant) => expires(grant) > now) ?? [];

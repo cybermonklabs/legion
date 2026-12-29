@@ -1,6 +1,7 @@
 import type { Kind, Mode, ProxyConfig } from "./config.ts";
+import { credentialFor } from "./config-credentials.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { asObject } from "./json.ts";
+import { asObject, stringField } from "./json.ts";
 
 export type EffectiveModeResult = { mode: Mode; reason?: string };
 
@@ -114,7 +115,13 @@ export function effectiveModeResult(
   if (!status)
     return { mode: "shadow", reason: "Write grants have not been checked for this start" };
   const reason = asObject(status.write_holds)?.[kind];
-  return typeof reason === "string" ? { mode: "shadow", reason } : measured;
+  if (typeof reason === "string") return { mode: "shadow", reason };
+  if (kind === "approvals" || kind === "questions") {
+    const secret = credentialFor(config, "dispatch", "write");
+    if (!secret || !stringField(status.write_grants, secret))
+      return { mode: "shadow", reason: "No verified Dispatch write grant for this start" };
+  }
+  return measured;
 }
 
 export function effectiveMode(
