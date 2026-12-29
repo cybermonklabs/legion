@@ -8,7 +8,7 @@ import { type ReactNode, useCallback, useSyncExternalStore } from "react";
 import { exactTimeLabel } from "../../components/list/age";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { dangerText, pressClearanceAbove, textSecondaryOnSurface } from "../../theme/shell-classes";
 
 function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNode {
   const { text } = entry;
@@ -33,7 +33,7 @@ function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNo
         <p className={`whitespace-pre-wrap break-words ${textPrimaryOnSurface}`}>{text}</p>
       )}
       {text === undefined ? null : (
-        <div className="flex items-center justify-end gap-2 pr-1">
+        <div className={`flex items-center justify-end gap-2 pr-1 ${pressClearanceAbove}`}>
           <p
             className={`text-xs ${typeof status === "object" ? dangerText : textSecondaryOnSurface}`}
             role="status"

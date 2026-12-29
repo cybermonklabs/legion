@@ -21,6 +21,8 @@ import {
   dangerText,
   linkHoverText,
   linkText,
+  pressClearance,
+  pressClearanceStack,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -273,7 +275,7 @@ function UnassignedRow({
   };
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 ${pressClearance}`}>
         <RowHead issue={issue} />
         <ComponentPicker
           components={tree.components ?? []}
@@ -298,7 +300,7 @@ function UnassignedRow({
         {write.pending ? <SavingNote /> : null}
       </div>
       {reasonOpen ? (
-        <form className="flex flex-wrap items-end gap-2" onSubmit={declareNone}>
+        <form className={`flex flex-wrap items-end gap-2 ${pressClearance}`} onSubmit={declareNone}>
           {}
           <MentionField
             body={reason}
@@ -339,8 +341,8 @@ function NotArchitecturalRow({
 }): ReactNode {
   const write = useListWrite(issue, project, registry);
   return (
-    <div className="space-y-1 xl:any-pointer-coarse:space-y-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+    <div className={`space-y-1 ${pressClearanceStack}`}>
+      <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 ${pressClearance}`}>
         <RowHead issue={issue} />
         {issue.inherited_from !== null ? (
           <span className={`text-xs ${textMutedOnSurface}`}>
@@ -404,7 +406,7 @@ function RetiredRow({
     .map((component) => component.id);
   return (
     <div className="space-y-1">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 ${pressClearance}`}>
         <RowHead issue={issue} />
         {(issue.ids ?? []).map((id) => (
           <span

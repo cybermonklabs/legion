@@ -22,6 +22,7 @@ import {
   pageLineBorder,
   pageMutedText,
   pageQuietText,
+  pressClearance,
 } from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
@@ -397,7 +398,7 @@ function ItemControls({
       }}
       onKeyDown={hear}
     >
-      <p className="flex flex-wrap items-center gap-2" data-focused-controls="">
+      <p className={`flex flex-wrap items-center gap-2 ${pressClearance}`} data-focused-controls="">
         <PageButton
           aria-pressed={pinned}
           onClick={() =>
@@ -469,7 +470,7 @@ function ItemControls({
             const guidance = failureGuidance(delivery, delivery.surface);
             return (
               <li
-                className="flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere]"
+                className={`flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere] ${pressClearance}`}
                 key={delivery.key}
                 {...authorText}
               >

@@ -28,6 +28,7 @@ import {
   borderDefault,
   card,
   dangerText,
+  pressClearance,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -549,7 +550,7 @@ export function ThreadCard({
     !expanded &&
     !decidedWithNoSend &&
     (heldReply?.status === "refused" || unsentReply) ? (
-      <div className="mt-2 flex flex-wrap items-center gap-3">
+      <div className={`mt-2 flex flex-wrap items-center gap-3 ${pressClearance}`}>
         <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
           <KeptReply actor={root.author} press={reopenControl ?? "Reply"} />
         </p>
@@ -704,7 +705,9 @@ export function ThreadCard({
               </>
             )}
             {isClosed ? null : (
-              <div className="mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
+              <div
+                className={`mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3 ${pressClearance}`}
+              >
                 {actionableSuggestion ? null : thread.resolved && !terminalSuggestion ? (
                   <Button onClick={() => onAction(root.id, "reopen")} variant="link">
                     Reopen

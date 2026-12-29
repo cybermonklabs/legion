@@ -4,7 +4,12 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } f
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { borderStrongHover, focusWithinBorder } from "../../theme/classes";
-import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+import {
+  borderTransparent,
+  focusVisibleRing,
+  pageInkText,
+  pressClearanceAboveAnyWidth,
+} from "../../theme/shell-classes";
 import { useTextareaHistory } from "../conversation/textarea-history";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { hearPresses } from "./focus-keeper";
@@ -126,7 +131,7 @@ export function IssueTitleRow({
   const whole = editing || held;
 
   return (
-    <div className="-mx-[5px] mt-px -mb-px grid min-w-0">
+    <div className={`-mx-[5px] mt-px -mb-px grid min-w-0 ${pressClearanceAboveAnyWidth}`}>
       <h1
         aria-hidden={editing ? true : undefined}
         className={`${box} ${borderTransparent} ${whole ? "" : "min-[761px]:line-clamp-2"} ${

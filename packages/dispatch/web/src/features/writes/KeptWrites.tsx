@@ -2,7 +2,12 @@ import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { focusableIn } from "../../components/focus-place";
-import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
+import {
+  dangerText,
+  pressClearance,
+  pressClearanceStack,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
 import { endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
 import { EVERY_WRITE } from "./write-groups";
@@ -41,12 +46,12 @@ export function KeptWrites(): ReactNode {
       {logins.map((login) => (
         <div key={login}>
           <p className={textSecondaryOnSurface}>Kept until you sign in again as {login}:</p>
-          <ul className="mt-2 space-y-1 xl:any-pointer-coarse:space-y-3">
+          <ul className={`mt-2 space-y-1 ${pressClearanceStack}`}>
             {rows
               .filter((row) => row.login === login)
               .map((row) => (
                 <li
-                  className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
+                  className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
                   data-kept-write={row.id}
                   key={row.id}
                 >

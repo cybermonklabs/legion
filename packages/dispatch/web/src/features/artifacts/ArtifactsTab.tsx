@@ -33,6 +33,7 @@ import {
   dangerText,
   linkHoverText,
   linkText,
+  pressClearanceStack,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -397,7 +398,7 @@ function PagedReferenceDisclosure({
   return (
     <ReferencesDisclosure count={count} label={label} onOpenChange={setOpen}>
       {open ? (
-        <section aria-label={label} className="mt-3 space-y-2">
+        <section aria-label={label} className={`mt-3 space-y-2 ${pressClearanceStack}`}>
           {rows.length > 0 ? (
             <ul className="space-y-2">
               {rows.map(({ row, also_references }) => (

@@ -19,7 +19,7 @@ import { roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
 import type { ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
 import { pageHairBorder, textMutedOnCanvas } from "../../../theme/classes";
-import { pageMutedText } from "../../../theme/shell-classes";
+import { pageMutedText, pressClearance } from "../../../theme/shell-classes";
 import {
   type KnownReferences,
   namesBlockByLine,
@@ -293,7 +293,7 @@ export function PlanFilterBody({
         // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
         <div
           aria-label={PRESET_NAMES.plan}
-          className="mb-2.5 flex min-w-0 flex-wrap gap-1.5"
+          className={`mb-2.5 flex min-w-0 flex-wrap gap-1.5 ${pressClearance}`}
           data-plan-switch=""
           role="group"
         >
