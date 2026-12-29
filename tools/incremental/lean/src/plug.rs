@@ -432,6 +432,8 @@ impl Shared {
         ran.ended = Ended::Done;
         ran.outputs = compiled.outputs;
         ran.asked = compiled.asked;
+        let at_root = |path| incremental::place::Below { place: String::new(), path };
+        ran.touched = compiled.touched.into_iter().map(at_root).collect();
         ran.asked.extend(loads.into_iter().map(Input::asked));
         ran.asked.push(Asked::Got(own("toolchain", ""), self.toolchain()));
         ran.asked.push(Asked::Got(own("inputs", name), self.inputs(node).map_or(Answer::Unknown, Answer::Found)));

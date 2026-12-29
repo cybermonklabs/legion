@@ -37,6 +37,10 @@ pub struct Compiled {
     pub outputs: BTreeMap<String, Output>,
     /// What its read record says that it used besides its imports, its source and its own directory.
     pub asked: Vec<Asked>,
+    /// The paths below the root that it made, took away or renamed, and that no output of it stands for: what
+    /// compile-time code wrote (`IO.FS.writeFile`, `createDir`, `removeFile`). The engine takes them for the order
+    /// alone ([`incremental::message::Ran::touched`]).
+    pub touched: Vec<String>,
     /// The bytes of its key record, whose file goes with the compile's directory where it is no output.
     pub keys: Option<Vec<u8>>,
     /// What may be missing from what it says that it used, each a sentence.
@@ -133,7 +137,7 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
     }
     let handed = LazyCell::new(|| setup.paths().collect::<HashSet<String>>());
     let is_handed = |path: &str| handed.contains(path);
-    let (asked, unread) = reads_of(project, &reads, is_handed, &stage.dir, &setup_file, &began);
+    let (asked, touched, unread) = reads_of(project, &reads, is_handed, &stage.dir, &setup_file, &began);
     missing.extend(unread);
     let keys = std::fs::read(staged(&files.qkeys)).ok();
     match &keys {
@@ -172,7 +176,7 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
         }
     }
     incremental::clock::settle(&placed);
-    Ok(Compiled { failed: None, outputs, asked, keys, missing, took_ms: millis(start) })
+    Ok(Compiled { failed: None, outputs, asked, touched, keys, missing, took_ms: millis(start) })
 }
 
 /// Writes the setup file of the module at `node` where Lake keeps it (`ir/<module>.setup.json`), for a module whose
@@ -1327,8 +1331,8 @@ fn reads_of(
     stage: &Path,
     setup_file: &Path,
     began: &Began,
-) -> (Vec<Asked>, Vec<String>) {
-    let bad = |why: &str| (Vec::new(), vec![why.to_owned()]);
+) -> (Vec<Asked>, Vec<String>, Vec<String>) {
+    let bad = |why: &str| (Vec::new(), Vec::new(), vec![why.to_owned()]);
     let Some(record) = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok())
     else {
         return bad("it left no list of the files that it read");
@@ -1350,9 +1354,10 @@ fn reads_of(
     let mut used: Vec<Asked> = Vec::new();
     let mut seen: HashSet<(u8, String)> = HashSet::new();
     let mut missing = Vec::new();
+    let mut touched: Vec<String> = Vec::new();
     let mut knows_place = false;
     for row in &rows {
-        let [path, op, phases, state, dev, ino, _, read] = row.as_slice() else {
+        let [path, op, phases, state, dev, ino, created, read] = row.as_slice() else {
             return bad("its list of read files is damaged");
         };
         if op == "getenv" {
@@ -1368,6 +1373,17 @@ fn reads_of(
         }
         if scratch.has(path, op, state, dev, ino) {
             continue;
+        }
+        // What it made, took away or moved where no directory of its own holds it: compile-time code writes such a
+        // file (`IO.FS.writeFile`, `createDir`, `removeFile`), and no output of the module stands for it. They are
+        // there for the order alone: whoever asks about such a path reads from this compile, and the engine decides
+        // that one again at its end (`Ran::touched`). A rename says only where it came from, and the record has no
+        // row of a write by a program that the compile ran, so this is what Lean saw, not all that happened.
+        if created == "1" || ["remove", "rmdir", "rename", "link", "chmod"].contains(&op.as_str()) {
+            let name = project.name(Path::new(path)).display().to_string();
+            if !Path::new(&name).is_absolute() && !touched.contains(&name) {
+                touched.push(name);
+            }
         }
         if (phases == "h" || path.ends_with(".so")) && is_handed(path) {
             continue;
@@ -1438,7 +1454,7 @@ fn reads_of(
     if knows_place {
         used.push(Asked::Alone(Question::Place(ROOT.to_owned())));
     }
-    (used, missing)
+    (used, touched, missing)
 }
 
 #[cfg(test)]
