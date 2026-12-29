@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 )
@@ -113,7 +114,83 @@ func TestEverythingAskedForIsARowAQuestionOrALine(t *testing.T) {
 		}
 	}
 	for _, g := range cases {
-		check(t, g)
+		within(t, 5*time.Second, func() { check(t, g) })
+	}
+}
+
+// within fails the test when run does not end in the time given, so a planner that loops forever
+// fails at once instead of at the test binary's deadline. run may report only with t.Errorf.
+func within(t *testing.T, limit time.Duration, run func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run()
+	}()
+	select {
+	case <-done:
+	case <-time.After(limit):
+		t.Fatalf("still running after %s", limit)
+	}
+}
+
+// Whatever waits for what, inNeededOrder ends in time and places every item; a wait that is not
+// part of a ring stays and is kept in the order, and only waits inside a ring are cut.
+func TestTheOrderPlacesEveryItemAndCutsOnlyRings(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(7, 1588))
+	reaches := func(graph map[string][]string, from, to string) bool {
+		seen, next := map[string]bool{from: true}, []string{from}
+		for len(next) != 0 {
+			id := next[0]
+			next = next[1:]
+			for _, other := range graph[id] {
+				if other == to {
+					return true
+				}
+				if !seen[other] {
+					seen[other] = true
+					next = append(next, other)
+				}
+			}
+		}
+		return false
+	}
+	for round := range 400 {
+		count, chance := 1+random.IntN(12), random.Float64()*0.5
+		picked := make([]chosen, count)
+		for at := range picked {
+			picked[at] = chosen{&actions[0], target{id: fmt.Sprintf("DEMO-%d", at+1)}}
+		}
+		before, waits := map[string][]string{}, map[string][]string{}
+		for _, c := range picked {
+			for _, other := range picked {
+				if other.id() != c.id() && random.Float64() < chance {
+					before[c.id()] = append(before[c.id()], other.id())
+				}
+			}
+			waits[c.id()] = slices.Clone(before[c.id()])
+		}
+		var ordered, stuck []chosen
+		within(t, time.Second, func() { ordered, stuck = inNeededOrder(picked, waits) })
+		if len(stuck) != 0 || len(ordered) != count {
+			t.Fatalf("round %d: placed %d of %d, %d stuck; waits %q", round, len(ordered), count, len(stuck), before)
+		}
+		at := map[string]int{}
+		for position, c := range ordered {
+			at[c.id()] = position
+		}
+		for item, others := range before {
+			for _, other := range others {
+				kept := slices.Contains(waits[item], other)
+				if !kept && !reaches(before, other, item) {
+					t.Errorf("round %d: %s lost its wait for %s, which does not wait for it back; waits %q", round, item, other, before)
+				}
+				if kept && at[other] > at[item] {
+					t.Errorf("round %d: %s comes before %s, which it waits for; waits %q", round, item, other, before)
+				}
+			}
+		}
 	}
 }
 
@@ -290,7 +367,8 @@ func check(t *testing.T, g generated) {
 	*g.world.batches = nil
 	outcome, err := Plan(t.Context(), g.world, g.request)
 	if err != nil {
-		t.Fatalf("%s: %v", g.name, err)
+		t.Errorf("%s: %v", g.name, err)
+		return
 	}
 	if outcome.Proposal == nil {
 		if outcome.Question == "" {
