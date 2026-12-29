@@ -205,7 +205,7 @@ func TestCapturedSchemaLeavesTheOuterReadItsOnlyRetryBudget(t *testing.T) {
 		reads++
 		since := 1
 		if reads%2 == 0 {
-			since = pmdoc.BuiltSchemaVersion()+1
+			since = pmdoc.BuiltSchemaVersion() + 1
 		}
 		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
 			t.Error(err)

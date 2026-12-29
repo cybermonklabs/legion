@@ -214,4 +214,3 @@ func storedClasses(read prefixRead, room string, window shadowWindow, classes []
 	}
 	return stored
 }
-

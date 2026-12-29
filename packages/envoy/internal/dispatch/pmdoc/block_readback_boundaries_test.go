@@ -8,21 +8,23 @@ import (
 
 func TestTouchedReadbackDeclinesUncontainedVerbatimChanges(t *testing.T) {
 	t.Parallel()
-	html := func(value string) *Node { return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}} }
+	html := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	}
 	for _, row := range []struct {
 		name   string
 		before *Node
 		after  *Node
 	}{
 		{
-			name: "multiline HTML changes a following block",
+			name:   "multiline HTML changes a following block",
 			before: &Node{Type: "doc", Children: []*Node{paragraph("before"), paragraph("after")}},
-			after: &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{html("<div>\nopened")}}, paragraph("after")}},
+			after:  &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{html("<div>\nopened")}}, paragraph("after")}},
 		},
 		{
-			name: "code language opens another fence",
+			name:   "code language opens another fence",
 			before: &Node{Type: "doc", Children: []*Node{paragraph("before"), paragraph("after")}},
-			after: &Node{Type: "doc", Children: []*Node{{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some("go\n```\n<div>")}}, Children: []*Node{{Type: "text", Text: "body"}}}, paragraph("after")}},
+			after:  &Node{Type: "doc", Children: []*Node{{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some("go\n```\n<div>")}}, Children: []*Node{{Type: "text", Text: "body"}}}, paragraph("after")}},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

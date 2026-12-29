@@ -40,13 +40,13 @@ type listAnswerKey struct {
 type listAnswerBytes []byte
 
 type preparedListAnswer struct {
-	key listAnswerKey
-	etag string
-	body listAnswerBytes
+	key         listAnswerKey
+	etag        string
+	body        listAnswerBytes
 	notModified bool
-	cached bool
-	keep bool
-	private bool
+	cached      bool
+	keep        bool
+	private     bool
 }
 
 func (s *server) prepareListAnswer(r *http.Request, key listAnswerKey) (preparedListAnswer, bool) {

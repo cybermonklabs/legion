@@ -191,7 +191,6 @@ func TestMeasuredReadbackSharesUntouchedRecords(t *testing.T) {
 	}
 }
 
-
 func BenchmarkTouchedBlockReadback(b *testing.B) {
 	for _, size := range []int{100 << 10, 1 << 20} {
 		b.Run(fmt.Sprint(size), func(b *testing.B) {

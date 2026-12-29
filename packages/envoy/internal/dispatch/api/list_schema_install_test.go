@@ -68,8 +68,8 @@ func TestACommentListAfterASchemaInstallAnswersANewETag(t *testing.T) {
 }
 
 type commentSchemaInstalls struct {
-	mu sync.Mutex
-	match string
+	mu      sync.Mutex
+	match   string
 	install func()
 }
 
@@ -144,7 +144,7 @@ func TestACommentListTwoInstallsOvertakeReturnsNoStaleAnswer(t *testing.T) {
 		reads++
 		since := 1
 		if reads == 2 {
-			since = pmdoc.BuiltSchemaVersion()+1
+			since = pmdoc.BuiltSchemaVersion() + 1
 		}
 		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
 			t.Error(err)
@@ -171,7 +171,7 @@ func TestEveryConditionalListRetriesItsValidatorUnderTheInstalledSchema(t *testi
 		t.Fatalf("post a document comment: %d %s", response.Code, response.Body.Bytes())
 	}
 	for _, row := range []struct {
-		path string
+		path  string
 		match string
 	}{
 		{"/api/v1/issues/" + issue + "/comments", "comment_watermarks"},
@@ -218,7 +218,7 @@ func TestEveryConditionalListRetriesItsValidatorUnderTheInstalledSchema(t *testi
 				reads++
 				since := 1
 				if reads == 2 {
-					since = pmdoc.BuiltSchemaVersion()+1
+					since = pmdoc.BuiltSchemaVersion() + 1
 				}
 				if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
 					t.Error(err)

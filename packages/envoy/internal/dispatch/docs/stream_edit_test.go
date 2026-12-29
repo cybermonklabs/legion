@@ -15,7 +15,7 @@ import (
 
 func TestTransactionMarkQuotePreservesWholeRangesAndRefusals(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct { name, markdown, quote string }{
+	for _, row := range []struct{ name, markdown, quote string }{
 		{"unicode positions", "😀 **去吧**.\n", "**去吧**"},
 		{"heading selector", "## Heading\n\nHeading\n", "# Heading"},
 		{"normalized whitespace", "A  B\n", "A B"},
@@ -25,12 +25,18 @@ func TestTransactionMarkQuotePreservesWholeRangesAndRefusals(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			tree, err := pmdoc.ParseRendering(row.markdown)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			doc := crdt.New()
 			fragment := doc.GetXmlFragment(fragmentName)
-			if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil { t.Fatal(err) }
+			if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
+				t.Fatal(err)
+			}
 			valid, err := pmdoc.ReadUnshared(fragment)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			want, wantErr := valid.QuoteFinder().Find(row.quote, nil, nil)
 			if err := doc.TransactE(func(txn *crdt.Transaction) error {
 				got, gotErr := markQuoteInTxn(txn, fragment, row.quote, nil, nil, MarkSpec{Kind: MarkComment, ID: "streamed-comment", By: model.Actor{Kind: "user", ID: "reader"}})
@@ -38,35 +44,53 @@ func TestTransactionMarkQuotePreservesWholeRangesAndRefusals(t *testing.T) {
 					t.Fatalf("streamed %+v, %v; whole %+v, %v", got, gotErr, want, wantErr)
 				}
 				return nil
-			}); err != nil { t.Fatal(err) }
+			}); err != nil {
+				t.Fatal(err)
+			}
 			if wantErr == nil {
 				written, err := pmdoc.ReadUnshared(fragment)
-				if err != nil { t.Fatal(err) }
+				if err != nil {
+					t.Fatal(err)
+				}
 				got, _, found := pmdoc.FindMark(written.Node(), string(MarkComment), "streamed-comment")
-				if !found || got != want { t.Fatalf("written mark %+v, found=%v; want %+v", got, found, want) }
+				if !found || got != want {
+					t.Fatalf("written mark %+v, found=%v; want %+v", got, found, want)
+				}
 			}
 		})
 	}
 }
 
 func sameTransactionQuoteError(got, want error) bool {
-	if got == nil || want == nil { return got == nil && want == nil }
+	if got == nil || want == nil {
+		return got == nil && want == nil
+	}
 	return reflect.TypeOf(got) == reflect.TypeOf(want) && got.Error() == want.Error()
 }
 
 func TestTransactionPreconditionsEqualWholeEncoding(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.Parse("# Heading\n\n[去吧](https://example.com/one)\n\n- first\n- second\n")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
-	if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil { t.Fatal(err) }
+	if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
+		t.Fatal(err)
+	}
 	valid, err := pmdoc.ReadUnshared(fragment)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	before, blocks, err := encodedTokens(valid.Node())
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	var guarded []model.EditBlockPrecondition
-	for id, token := range blocks { guarded = append(guarded, model.EditBlockPrecondition{ID: id, Token: token}) }
+	for id, token := range blocks {
+		guarded = append(guarded, model.EditBlockPrecondition{ID: id, Token: token})
+	}
 	for _, precondition := range []model.EditPrecondition{
 		{Document: before},
 		{Blocks: guarded},
@@ -76,30 +100,48 @@ func TestTransactionPreconditionsEqualWholeEncoding(t *testing.T) {
 		want, wantErr := checkEditPrecondition(valid.Node(), precondition)
 		if err := doc.TransactE(func(txn *crdt.Transaction) error {
 			got, gotErr := checkStreamedEditPrecondition(txn, fragment, precondition)
-			if got != want || !sameTransactionQuoteError(gotErr, wantErr) { t.Fatalf("precondition %+v: token %q, %v; want %q, %v", precondition, got, gotErr, want, wantErr) }
+			if got != want || !sameTransactionQuoteError(gotErr, wantErr) {
+				t.Fatalf("precondition %+v: token %q, %v; want %q, %v", precondition, got, gotErr, want, wantErr)
+			}
 			return nil
-		}); err != nil { t.Fatal(err) }
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
 func TestTransactionReviewedTokenRefusesChangedContent(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.Parse("Before.\n")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	token, err := nodeToken(tree)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
-	if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil { t.Fatal(err) }
+	if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
+		t.Fatal(err)
+	}
 	ctx := WithReviewedDocument(context.Background(), token)
-	if err := doc.TransactE(func(txn *crdt.Transaction) error { return checkReviewedTransaction(ctx, txn, fragment) }); err != nil { t.Fatal(err) }
+	if err := doc.TransactE(func(txn *crdt.Transaction) error { return checkReviewedTransaction(ctx, txn, fragment) }); err != nil {
+		t.Fatal(err)
+	}
 	tree.Children[0].Children[0].Text = "After."
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		if err := pmdoc.Update(txn, fragment, tree); err != nil { return err }
+		if err := pmdoc.Update(txn, fragment, tree); err != nil {
+			return err
+		}
 		err := checkReviewedTransaction(ctx, txn, fragment)
-		if _, ok := err.(*ErrPreconditionFailed); !ok { t.Fatalf("review error %v; want content precondition refusal", err) }
+		if _, ok := err.(*ErrPreconditionFailed); !ok {
+			t.Fatalf("review error %v; want content precondition refusal", err)
+		}
 		return nil
-	}); err != nil { t.Fatal(err) }
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestStreamedApplyOpsPreconditionsStoreTheWholeToken(t *testing.T) {
@@ -148,14 +190,22 @@ func TestStreamedApplyOpsPreconditionsStoreTheWholeToken(t *testing.T) {
 func BenchmarkTransactionEditFindAndToken(b *testing.B) {
 	for _, size := range []int{100 << 10, 1 << 20} {
 		tree, err := pmdoc.Parse(strings.Repeat("kept text words ", size/16) + "unique target\n")
-		if err != nil { b.Fatal(err) }
+		if err != nil {
+			b.Fatal(err)
+		}
 		doc := crdt.New()
 		fragment := doc.GetXmlFragment(fragmentName)
-		if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil { b.Fatal(err) }
+		if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
+			b.Fatal(err)
+		}
 		valid, err := pmdoc.ReadUnshared(fragment)
-		if err != nil { b.Fatal(err) }
+		if err != nil {
+			b.Fatal(err)
+		}
 		token, err := validToken(valid)
-		if err != nil { b.Fatal(err) }
+		if err != nil {
+			b.Fatal(err)
+		}
 		precondition := model.EditPrecondition{Document: token}
 		for _, streamed := range []bool{false, true} {
 			b.Run(fmt.Sprintf("%dKiB/streamed=%v", size>>10, streamed), func(b *testing.B) {
@@ -163,14 +213,20 @@ func BenchmarkTransactionEditFindAndToken(b *testing.B) {
 				for b.Loop() {
 					if err := doc.TransactE(func(txn *crdt.Transaction) error {
 						if streamed {
-							if _, err := pmdoc.NewLiveFinder(txn, fragment).Quote("unique target", nil, nil); err != nil { return err }
+							if _, err := pmdoc.NewLiveFinder(txn, fragment).Quote("unique target", nil, nil); err != nil {
+								return err
+							}
 							_, err := checkStreamedEditPrecondition(txn, fragment, precondition)
 							return err
 						}
-						if _, err := valid.QuoteFinder().Find("unique target", nil, nil); err != nil { return err }
+						if _, err := valid.QuoteFinder().Find("unique target", nil, nil); err != nil {
+							return err
+						}
 						_, err := checkEditPrecondition(valid.Node(), precondition)
 						return err
-					}); err != nil { b.Fatal(err) }
+					}); err != nil {
+						b.Fatal(err)
+					}
 				}
 			})
 		}

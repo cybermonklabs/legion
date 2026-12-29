@@ -1149,7 +1149,7 @@ func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error
 
 func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
 	type conversationRead struct {
-		rows []agentConversationRead
+		rows  []agentConversationRead
 		total int
 	}
 	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (conversationRead, error) {

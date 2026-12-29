@@ -623,7 +623,7 @@ type noQuote struct{}
 
 func (noQuote) collect(func(quoteMatch))               {}
 func (noQuote) take(rune, int, int, int, inlineMarkup) {}
-func (noQuote) throughEndSpace() bool                 { return false }
+func (noQuote) throughEndSpace() bool                  { return false }
 
 func quoteText(parsed *Node) flattenedText {
 	recorder := &textRecorder{marked: true}
@@ -752,8 +752,8 @@ func (s Spelling) writes(mark Mark, from, to int) (markup, own bool) {
 	}
 	return written && !bare, own
 }
-type quoteMatcher func(text *documentText, quote string) []quoteMatch
 
+type quoteMatcher func(text *documentText, quote string) []quoteMatch
 
 var (
 	quoteCascade   = [...]quoteMatcher{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
@@ -822,7 +822,6 @@ func hasInlineMarkup(marks []inlineMarkup) bool {
 	}
 	return false
 }
-
 
 func markupInRange(marks []inlineMarkup, span range16) inlineMarkup {
 	var markup inlineMarkup
@@ -956,7 +955,6 @@ func firstRunes(value string, count int) string {
 	}
 	return value
 }
-
 
 func normalizedRanges(value string) ([]rune, []range16) {
 	out := make([]rune, 0, len(value))

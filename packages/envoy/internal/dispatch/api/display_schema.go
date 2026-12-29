@@ -12,12 +12,12 @@ import (
 type displaySchemaKey struct{}
 
 type displaySchemaState struct {
-	mu sync.Mutex
-	schema pmdoc.Schema
-	pinned bool
+	mu       sync.Mutex
+	schema   pmdoc.Schema
+	pinned   bool
 	accepted bool
-	err error
-	keeps []func()
+	err      error
+	keeps    []func()
 }
 
 func displayState(ctx context.Context) *displaySchemaState {
@@ -142,10 +142,10 @@ func (s *server) guardDisplayAnswer(handler http.HandlerFunc) http.HandlerFunc {
 
 type displaySchemaWriter struct {
 	http.ResponseWriter
-	server *server
+	server  *server
 	request *http.Request
-	state *displaySchemaState
-	began bool
+	state   *displaySchemaState
+	began   bool
 	failure error
 	refused bool
 }

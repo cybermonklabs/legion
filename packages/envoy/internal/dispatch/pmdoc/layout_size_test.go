@@ -145,7 +145,7 @@ func TestLayoutSizeCountsRetainedSourceFacts(t *testing.T) {
 				id: id, typ: strings.Repeat("t", 29),
 				attrs: Attrs{
 					BlockID: Some(id),
-					Core: CodeBlockAttrs{Language: Some(strings.Repeat("l", 17))},
+					Core:    CodeBlockAttrs{Language: Some(strings.Repeat("l", 17))},
 					carried: carriedAttrs{"future": map[string]any{"payload": strings.Repeat("c", 43)}},
 				},
 				block: append(make([]carryAttr, 0, 3), carryAttr{name: strings.Repeat("a", 19), value: pointers}),

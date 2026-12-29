@@ -388,7 +388,7 @@ type ciAtHead struct {
 
 type ciRecordKey struct {
 	owner, repo, sha string
-	number          int
+	number           int
 }
 
 type ciRecordObservation struct {

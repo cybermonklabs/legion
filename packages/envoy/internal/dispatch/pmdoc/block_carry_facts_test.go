@@ -303,7 +303,7 @@ func TestLayoutSourceFactsDeclineUnavailableAndChangedSchema(t *testing.T) {
 	if err := json.Unmarshal(SchemaJSON(), &schema); err != nil {
 		t.Fatal(err)
 	}
-	changeManifestAttribute(t, &schema, "callout", "kind", func(attribute *BlockAttributeSchema) { attribute.CreatableSince = schema.Version+1 })
+	changeManifestAttribute(t, &schema, "callout", "kind", func(attribute *BlockAttributeSchema) { attribute.CreatableSince = schema.Version + 1 })
 	if err := Install(schema); err != nil {
 		t.Fatal(err)
 	}

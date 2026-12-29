@@ -80,7 +80,7 @@ type carryUnit struct {
 	more                           *carryUnitMore
 	vary                           *carryVariants
 	simple, root, flipOpaque, rule bool
-	browserDrops                  bool
+	browserDrops                   bool
 }
 
 type carryUnitMore struct {
@@ -394,14 +394,14 @@ func carryUnitOf(index int, block, source *Node, r *renderer, own string) *carry
 	sourceFacts := carrySourceOf(source, schema)
 	root := len(nodes) > 0 && nodes[0].id == block.ID() && nodes[0].typ == block.Type
 	unit := &carryUnit{
-		nodes:      nodes,
-		source:     sourceFacts,
-		rule:       block.Type == "hr",
+		nodes:        nodes,
+		source:       sourceFacts,
+		rule:         block.Type == "hr",
 		browserDrops: browserDrops,
-		root:       root,
-		simple:     root && len(nodes) == 1 && compactCarryShape(block),
-		flip:       slices.Clone(r.carryFlips),
-		flipOpaque: r.carryOpaque,
+		root:         root,
+		simple:       root && len(nodes) == 1 && compactCarryShape(block),
+		flip:         slices.Clone(r.carryFlips),
+		flipOpaque:   r.carryOpaque,
 	}
 	var leadingWriting *carryWriting
 	if leading {
@@ -590,16 +590,16 @@ func (l *Layout) MarkedCheckIDs() (ids []string, ok bool) {
 
 type carrySource struct {
 	schema Schema
-	nodes []carrySourceNode
+	nodes  []carrySourceNode
 }
 
 type carrySourceNode struct {
-	id, typ string
-	attrs Attrs
-	block []carryAttr
-	parts []carryAskPart
+	id, typ  string
+	attrs    Attrs
+	block    []carryAttr
+	parts    []carryAskPart
 	readings []string
-	ask bool
+	ask      bool
 }
 
 func carrySourceOf(node *Node, schema Schema) *carrySource {
@@ -757,4 +757,3 @@ func (l *Layout) sourceBlockPointers(includeIssueNeeds bool) ([]BlockPointer, bo
 	}
 	return pointers, true
 }
-

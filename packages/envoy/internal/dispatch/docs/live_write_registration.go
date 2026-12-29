@@ -22,9 +22,9 @@ type liveWriteRegistration struct {
 	unknown          bool
 
 	parked, changedFragment, marginOnly int
-	unkinded                           []registeredCommit
-	deletes                            int64
-	deletesRead                        bool
+	unkinded                            []registeredCommit
+	deletes                             int64
+	deletesRead                         bool
 }
 
 func (held *liveWriteRegistration) readAt(deletes int64) {

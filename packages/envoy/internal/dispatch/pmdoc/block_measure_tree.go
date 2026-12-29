@@ -37,7 +37,7 @@ type blockTotals struct {
 	weight, nodes, padding, spanless, written int64
 	tasks, checked, reads, blocksWritten      int64
 	unrenderable, refused, uncounted          int64
-	paddingRefused, unaligned, exceptional   int64
+	paddingRefused, unaligned, exceptional    int64
 }
 
 func (t blockTotals) plus(other blockTotals) blockTotals {
@@ -221,13 +221,13 @@ func (n *measuredRecords) eachAt(offset int, visit func(int, *measuredBlock) boo
 }
 
 type layoutRecords struct {
-	mu       sync.Mutex
-	measured atomic.Pointer[measuredRecords]
-	schema   Schema
-	rootEmpty bool
-	readAlone bool
+	mu            sync.Mutex
+	measured      atomic.Pointer[measuredRecords]
+	schema        Schema
+	rootEmpty     bool
+	readAlone     bool
 	bareEmptyCode bool
-	stamped map[int]blockStored
+	stamped       map[int]blockStored
 }
 
 func heldRecords(records *measuredRecords) *layoutRecords {
