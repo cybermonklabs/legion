@@ -1049,6 +1049,9 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	if splitting := indexesSplittingReaders(searchRowNodeKinds, graphstore.Visibilities(), rowVisibilityAdmitted); len(splitting) > 0 {
+		panic("api.Register: the search indexes would hold rows that only some readers of their project may read: " + strings.Join(splitting, "; "))
+	}
 	set := deps.ProcessRoles
 	if set == 0 {
 		set = roles.All

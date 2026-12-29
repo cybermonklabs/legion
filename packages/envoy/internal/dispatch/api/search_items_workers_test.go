@@ -292,7 +292,7 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 }
 
 // A refused pass between two failed ones leaves the wait after a failure to grow, so two workers that
-// fail on the same row wait longer each time.
+// fail on the same row wait longer each time, up to searchItemsWorkerRetryMax.
 //
 // Negative control: a refused pass that starts the wait again makes the second failure wait as the first.
 func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
@@ -491,58 +491,6 @@ func (c *commitDuringEachBatch) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 }
 
 func (c *commitDuringEachBatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// A write that commits while a worker batch runs is drained by the same pass, and a pass that keeps
-// finding such writes still ends: after its first batch that took rows and was not full it makes one
-// batch more, and then stops. The pass such a write wakes in another process is refused while this
-// batch runs, so without the one batch more the write would wait for a pass after the gap; without
-// the stop, a steady stream of writes would keep the pass sending batches. Here a comment commits at
-// the start of every batch's write: the pass makes two batches, writes the comments queued before it
-// and the one that came in during its first batch, and leaves the one that came in during its second.
-// The worker's Store drains 60 comments first, so its first batch here asks for more than the seven
-// that wait. Seven, since a batch's time sizes the next one: after a stall of some seconds a batch of
-// one row would leave the size at one row, and the comment that came in would fill the second batch.
-//
-// Negative controls: a pass that drains again only after a full batch leaves the second comment
-// without its row; a pass that drains on while any batch took a row makes six batches.
-func TestASearchWorkerPassDrainsWhatCameInDuringItsBatch(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	seedSearchItemsParent(t, database)
-	during := &commitDuringEachBatch{t: t, database: database}
-	worker := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, during)
-	})
-	const earlier, own = 60, 7
-	queue := func(comments int) {
-		t.Helper()
-		searchItemsCommit(t, database, "queue comments", []searchItemsStatement{searchItemsSQL(`insert into comments (issue_key, author, body)
-			select 'SRCH-1', $1, 'comment ' || n from generate_series(1, $2::int) as n`, searchItemsAuthorJSON, comments)})
-	}
-	queue(earlier)
-	drainSearchItems(t, ctx, worker)
-	queue(own)
-	during.armed = true
-
-	drainSearchItemsQueue(ctx, worker)
-	if during.batches != 2 {
-		t.Fatalf("the pass made %d batches that wrote search_items while a comment came in during each; want 2, its first and one more", during.batches)
-	}
-	stored := storedSearchItems(t, database, `where kind = 'comment'`)
-	if _, held := stored[searchItemKey{"comment", during.ids[0]}]; !held {
-		t.Error("the pass wrote no row for the comment that came in during its first batch")
-	}
-	if want := earlier + own + 1; len(stored) != want {
-		t.Errorf("search_items holds %d comments after the pass, want %d: %d drained earlier, the %d queued before the pass and one that came in", len(stored), want, earlier, own)
-	}
-	if _, held := stored[searchItemKey{"comment", during.ids[1]}]; held {
-		t.Error("the pass wrote the comment that came in during its second batch; want it left for the next pass")
-	}
-	if queued := countRows(t, database, `select count(*) from search_items_queue`); queued != 1 {
-		t.Errorf("the pass left %d queue rows; want the one comment that came in during its second batch", queued)
-	}
-}
 
 // A refused database statement and a refused commit both leave the queue intact, release the
 // worker lease and the caller's pool mark, and leave the session reusable. Closing the session

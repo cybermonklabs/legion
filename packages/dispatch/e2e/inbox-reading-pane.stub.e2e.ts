@@ -174,8 +174,8 @@ async function belowTheSplitWidth(page: Page, scene: Seed): Promise<void> {
 
 async function markSquare(page: Page, askId: string) {
   return page
-    .locator(`[data-inbox-row="${askId}"] input[type="checkbox"]`)
-    .evaluate((box: HTMLInputElement) => {
+    .locator(`[data-inbox-row="${askId}"] [role="checkbox"]`)
+    .evaluate((box: HTMLElement) => {
       box.scrollIntoView({ block: "center" });
       const label = box.closest("label");
       const rect = box.getBoundingClientRect();

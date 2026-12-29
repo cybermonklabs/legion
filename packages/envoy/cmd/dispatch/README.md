@@ -22,7 +22,7 @@ bun run dispatch:local
 
 The version-size measurement and the repack command's copy and source-timeout checks run in an external build Job with the `versionmeasure` build tag.
 The Bazel vet targets compile these files, but no Bazel target runs them: the size measurement exceeds the 60-second case cap, and the repack checks start their own PostgreSQL 18 cluster with pgvector and pg_textsearch.
-Run each by name from `packages/envoy`: `go test -tags versionmeasure -count=1 -timeout 90m -run '^<name>$' ./cmd/dispatch`, with `DISPATCH_TEST_DATABASE_URL` naming a test PostgreSQL server and `pg_config` on `PATH` naming a PostgreSQL 18 whose library holds pgvector and pg_textsearch.
+Run each by name from `packages/envoy`: `go test -tags versionmeasure,testhooks -count=1 -timeout 90m -run '^<name>$' ./cmd/dispatch`, with `DISPATCH_TEST_DATABASE_URL` naming a test PostgreSQL server and `pg_config` on `PATH` naming a PostgreSQL 18 whose library holds pgvector and pg_textsearch.
 
 ## Tests
 
