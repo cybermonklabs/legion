@@ -183,7 +183,7 @@ function EditPart({ part, tool }: SlotProps): ReactNode {
   return (
     <ToolRow part={part} title={part.title ?? call?.path ?? part.toolName} tool={tool}>
       {diff === undefined ? null : <DiffBody diff={diff} />}
-      {diff === undefined || tool.status !== "completed" ? (
+      {diff === undefined || diff.files.length === 0 || tool.status !== "completed" ? (
         <PlainOutput text={outputOf(part)} />
       ) : null}
     </ToolRow>
