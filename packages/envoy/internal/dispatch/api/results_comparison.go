@@ -979,7 +979,7 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		return commitDiscovery{learned: written > 0, failed: true}
 	case !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls):
 		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
-			c.recordAnswered(ctx, recordOn, repo, sha, delivery.CommitPullHeldForGood)
+			c.recordAnswered(ctx, recordOn, repo, sha, delivery.CommitPullHeldUntil(sha, claimed))
 		}
 	case written > 0 && !pulls.AtHead:
 		if until, accepted := claims.Settle(repo, sha, claimed); accepted {
