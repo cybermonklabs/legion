@@ -292,36 +292,6 @@ pub fn now() -> u64 {
     now.tv_sec.unsigned_abs() * ticks + now.tv_nsec.unsigned_abs() * ticks / 1_000_000_000
 }
 
-/// Whether a process has a terminal that can send signals to it. Also where it has ended and nobody can tell.
-pub fn has_terminal(pid: i32) -> bool {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-    let words = text.rfind(')').map(|at| text[at + 1..].split_ascii_whitespace());
-    words.and_then(|mut words| words.nth(4)).is_none_or(|terminal| terminal != "0")
-}
-
-/// The children of a process that have not ended. `None` where it has ended itself or has a second thread, or where the
-/// kernel does not tell. The kernel can leave one out where another one ends meanwhile.
-pub fn children(pid: i32) -> Option<Vec<i32>> {
-    if !threads(pid).eq([pid]) {
-        return None;
-    }
-    let list = || std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).ok();
-    let all: Vec<i32> = list()?.split_ascii_whitespace().filter_map(|child| child.parse().ok()).collect();
-    let alive = all.into_iter().filter(|child| !has_ended(*child)).collect();
-    // The kernel marks a child as ended and sends the signal under one lock, and it takes that lock to make this list. So
-    // once the list is made again, each child that was found to have ended has sent its signal.
-    list()?;
-    Some(alive)
-}
-
-/// Whether the one thread of a process sleeps in a call that only a signal ends, or that a child of it ends. The recorder
-/// lets these calls pass.
-pub fn waits(pid: i32) -> bool {
-    let call = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/syscall")).unwrap_or_default();
-    let number = call.split(' ').next().and_then(|number| number.parse().ok());
-    number.is_some_and(|number| [SYS_wait4, SYS_waitid, SYS_rt_sigsuspend, SYS_pause].contains(&number))
-}
-
 /// Every process that is there now, with its parent and when it began.
 fn tree() -> HashMap<i32, (i32, u64)> {
     let names = std::fs::read_dir("/proc").into_iter().flatten();
@@ -391,7 +361,14 @@ pub fn is_work_left() -> bool {
     orphans().into_iter().any(|pid| !has_ended(pid))
 }
 
-fn status(pid: i32, key: &str) -> Option<i32> {
+/// A set of signals that the kernel says of a thread, with the lowest bit for signal 1.
+pub fn signals(tid: i32, key: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
+    let line = text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?;
+    u64::from_str_radix(line.trim(), 16).ok()
+}
+
+pub fn status(pid: i32, key: &str) -> Option<i32> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     s.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.trim().parse().ok())
 }
@@ -443,45 +420,8 @@ pub fn parents(tid: i32) -> Vec<(i32, Option<(u64, u64)>)> {
     chain
 }
 
-/// That no thread of a process has a processor.
-#[derive(Clone)]
-pub struct Rest {
-    pid: i32,
-    began: u64,
-    /// Its threads, and how often each was given a processor until then.
-    turns: Vec<(i32, u64)>,
-}
-
-impl Rest {
-    /// `None` where one is at work, or where the kernel does not count that.
-    pub fn of(pid: i32) -> Option<Self> {
-        let (_, began) = process(pid)?;
-        let turns = threads(pid).map(|tid| Some((tid, Self::turns(pid, tid)?))).collect::<Option<Vec<_>>>()?;
-        // The kernel says in which call a thread waits only while it has no processor. That comes after the count. So
-        // any call that it makes later comes with a higher one.
-        let rests = |tid: i32| {
-            let call = std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/syscall"));
-            call.is_ok_and(|call| !call.starts_with("running"))
-        };
-        let is_so = !turns.is_empty() && turns.iter().all(|(tid, _)| rests(*tid));
-        let is_all = is_so && threads(pid).eq(turns.iter().map(|(tid, _)| *tid));
-        is_all.then_some(Self { pid, began, turns })
-    }
-
-    /// Whether no thread of it had a processor since then, so that it made no call and no thread.
-    pub fn goes_on(&self) -> bool {
-        self.turns.iter().all(|(tid, turns)| Self::turns(self.pid, *tid) == Some(*turns)) && lives(self.pid, self.began)
-    }
-
-    /// How often a thread was given a processor.
-    fn turns(pid: i32, tid: i32) -> Option<u64> {
-        let text = std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/schedstat")).ok()?;
-        text.split_ascii_whitespace().nth(2)?.parse().ok().filter(|turns| *turns > 0)
-    }
-}
-
 /// The threads of a process. None where it has ended and is buried.
-fn threads(pid: i32) -> impl Iterator<Item = i32> {
+pub fn threads(pid: i32) -> impl Iterator<Item = i32> {
     let all = std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten();
     all.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
 }
@@ -489,11 +429,6 @@ fn threads(pid: i32) -> impl Iterator<Item = i32> {
 /// Whether a process has ended, also where nobody has buried it yet. Its first thread can end before the others.
 fn has_ended(pid: i32) -> bool {
     is_dead(pid) && threads(pid).all(is_dead)
-}
-
-/// Whether the process with this number is still the one that began then, and has not ended.
-pub fn lives(pid: i32, began: u64) -> bool {
-    process(pid).is_some_and(|(_, now)| now == began) && !has_ended(pid)
 }
 
 /// Whether a thread has ended, also where nobody has buried it yet.
@@ -522,6 +457,22 @@ pub fn own(make: impl FnOnce() -> std::io::Result<i32>) -> std::io::Result<i32> 
     Ok(pid)
 }
 
+/// How a process ended that somebody waits for, where the guard heard of it first.
+static ENDED: std::sync::Mutex<Vec<(i32, i32)>> = std::sync::Mutex::new(Vec::new());
+
+/// The guard heard how a process ended, and nobody else can hear it any more.
+pub fn heard(pid: i32, status: i32) {
+    if is_owned(pid) {
+        ENDED.lock().unwrap_or_else(|held| held.into_inner()).push((pid, status));
+    }
+}
+
+/// What the guard heard of the end of a process. It is told once.
+pub fn ended(pid: i32) -> Option<i32> {
+    let mut all = ENDED.lock().unwrap_or_else(|held| held.into_inner());
+    all.iter().position(|(one, _)| *one == pid).map(|at| all.swap_remove(at).1)
+}
+
 /// Says that nobody waits for it any more.
 pub fn disown(pid: i32) {
     OWNED.lock().unwrap_or_else(|held| held.into_inner()).retain(|other| *other != pid);
@@ -541,7 +492,8 @@ pub fn bury() {
             return;
         }
         let pid = unsafe { about.si_pid() };
-        if pid == 0 || is_owned(pid) {
+        // The wait also shows each stop of an orphan that the guard traces ([`crate::guard`]), and that is the guard's.
+        if pid == 0 || is_owned(pid) || ![CLD_EXITED, CLD_KILLED, CLD_DUMPED].contains(&about.si_code) {
             return;
         }
         let mut status = 0;

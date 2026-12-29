@@ -819,6 +819,7 @@ fn watched() -> Vec<(String, i64)> {
 
 /// Calls that no case can rest on, each with the reason.
 const NOT_TRIED: &[(&str, &str)] = &[
+    ("SYS_rt_sigaction", "it brings nothing in, and tests/signals.rs has what comes of it"),
     ("SYS_faccessat", "the recorder's own test look, so every record is incomplete without it"),
     ("SYS_fork", "only units have use for it, and tests/marks.rs has them"),
     ("SYS_vfork", "as fork"),
@@ -883,10 +884,6 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 println!("{way}: {name} not tried: {why}");
                 continue;
             }
-            if way == "trace" && name == "SYS_rt_sigaction" {
-                println!("{way}: {name} does not stop there, since no signal ends a call that a tracer watches");
-                continue;
-            }
             // The cases that name this call come first, since one of them is the likely one to notice.
             let short = name.trim_start_matches("SYS_").trim_end_matches("64");
             let mut good = good.clone();
@@ -905,25 +902,6 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
         println!("{way}: left out, since they fail with nothing hidden: {bad:?}; refused by the kernel: {refused:?}");
     }
     assert!(unseen.is_empty(), "no case rests on these calls: {unseen:?}");
-}
-
-/// It is a race between the signal and the recorder, so one run says little. In half of these the look that was ended
-/// is the last call of the work.
-#[test]
-fn a_signal_that_ends_a_call_is_a_gap_each_time() {
-    if !observer::can_notify() {
-        return println!("not tried: no signal ends a call that a tracer watches");
-    }
-    let one =
-        |then: &&str| odd("a signal that ended a call", &["ended", "0", "14", then], gap("signal: one ended a call"));
-    // And a shell that takes a file for absent since a child of it ended at that moment. It does not look again.
-    let line = "at=0; while [ $at -lt 4000 ]; do (:) & [ -e a ] && [ -e a ] && [ -e a ] || break; wait; at=$((at + 1)); done; echo $at";
-    let shell = |_| sh("a shell that says that a file is not there", line, gap("signal: one ended a call"));
-    let mut all: Vec<Case> = ["", "exit_group"].iter().cycle().take(400).map(one).collect();
-    all.extend((0..40).map(shell).map(|case| case.setup(file("a", "old"))));
-    all.extend(outside::HEARD.iter().flat_map(|from| (0..20).map(|_| outside::hears(from))));
-    let (bad, _) = run_all(&all, &places(&all, "notify"), "notify", None, false);
-    assert!(bad.is_empty(), "{} of {}: {:?}", bad.len(), all.len(), bad.first());
 }
 
 /// A program whose threads end while they ask loses those calls. The shell that waits for it and then looks has lost none.

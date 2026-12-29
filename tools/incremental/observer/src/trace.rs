@@ -90,7 +90,7 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
         let (mut how, mut deliver) = (PTRACE_CONT, 0);
         match event {
             EVENT_SECCOMP => match stopped_call(tid) {
-                Ok(call) => drop(world.take(&call)),
+                Ok(call) => world.take(&call),
                 // The kernel skips the call of a thread that is killed while it is stopped at it.
                 Err(error) if error.raw_os_error() == Some(ESRCH) => {}
                 Err(_) => world.blind("a stopped call could not be read".to_owned()),

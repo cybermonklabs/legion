@@ -4,14 +4,13 @@
 //! seen, or on the process itself. Every other call stops, also one that no list here names, so a
 //! call this file does not know becomes a named gap and never passes unseen.
 
-use crate::signal;
 use libc::*;
 
 pub const RET_TRACE: u32 = 0x7ff0_0000;
 pub const RET_ALLOW: u32 = 0x7fff_0000;
 const RET_ERRNO: u32 = 0x0005_0000;
 pub const RET_USER_NOTIF: u32 = 0x7fc0_0000;
-const ARCH_X86_64: u32 = 0xc000_003e;
+pub const ARCH_X86_64: u32 = 0xc000_003e;
 const X32_BIT: u32 = 0x4000_0000;
 
 #[rustfmt::skip]
@@ -154,23 +153,18 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     }
     // fcntl stops to take a lock, and to ask who has one. flock stops only to take one, not to give it back.
     const F_OFD_GETLK: c_int = 36;
-    let locks = [F_SETLK, F_SETLKW, F_OFD_SETLK, F_OFD_SETLKW, F_GETLK, F_OFD_GETLK, F_SETLEASE, signal::F_SETSIG]
-        .map(|c| c as u32);
+    let locks = [F_SETLK, F_SETLKW, F_OFD_SETLK, F_OFD_SETLKW, F_GETLK, F_OFD_GETLK, F_SETLEASE].map(|c| c as u32);
     let mut body = vec![i(LD, 0, 0, 24)];
     body.extend(locks.iter().enumerate().map(|(at, lock)| i(JEQ, (locks.len() - at) as u8, 0, *lock)));
     body.extend([go, no]);
     block(&mut p, SYS_fcntl, &body);
     block(&mut p, SYS_flock, &[i(LD, 0, 0, 24), i(JEQ, 0, 1, LOCK_UN as u32), go, no]);
     // ioctl 0x89xx asks about network interfaces; the rest works on a descriptor already seen.
-    block(
-        &mut p,
-        SYS_ioctl,
-        &[i(LD, 0, 0, 24), i(JEQ, 2, 0, TIOCSCTTY as u32), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go],
-    );
+    block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go]);
     // clone stops where it makes a process and no thread. clone3 has its flags in memory, so it always stops.
     block(&mut p, SYS_clone, &[i(LD, 0, 0, 16), i(JSET, 0, 1, CLONE_THREAD as u32), go, no]);
-    // rt_sigaction stops where it sets a handler. A signal ends a call that the recorder has not taken yet, but none
-    // that a tracer watches. Without a new handler it only asks for the one that is there.
+    // rt_sigaction stops where it sets a handler. A signal ends a call that the recorder has not taken yet
+    // ([`crate::guard`]), but none that a tracer watches. Without a new handler it only asks for the one that is there.
     if stop == RET_USER_NOTIF {
         let mut body = vec![i(LD, 0, 0, 16)];
         let to_go = |at: usize| (OF_A_FAULT.len() - at + 3) as u8;
@@ -182,18 +176,17 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     }
     // prctl stops where a process says that it takes in the orphans below it, and where it changes what a later program of
     // it may do.
-    let stops = [PR_SET_CHILD_SUBREAPER, PR_SET_PDEATHSIG, PR_CAPBSET_DROP, PR_SET_SECUREBITS, PR_CAP_AMBIENT];
+    let stops = [PR_SET_CHILD_SUBREAPER, PR_CAPBSET_DROP, PR_SET_SECUREBITS, PR_CAP_AMBIENT];
     let mut body = vec![i(LD, 0, 0, 16)];
     body.extend(stops.iter().enumerate().map(|(at, what)| i(JEQ, (stops.len() - at) as u8, 0, *what as u32)));
     body.extend([go, no]);
     block(&mut p, SYS_prctl, &body);
     // unshare stops where it makes a user namespace: there a process has other capabilities.
-    block(&mut p, SYS_unshare, &[i(LD, 0, 0, 16), i(JSET, 1, 0, (CLONE_NEWUSER | CLONE_NEWPID) as u32), go, no]);
+    block(&mut p, SYS_unshare, &[i(LD, 0, 0, 16), i(JSET, 1, 0, CLONE_NEWUSER as u32), go, no]);
     // ptrace stops where it takes hold of a process, which may be a stranger's.
     #[allow(clippy::unnecessary_cast)] // musl gives these another type than glibc
-    let (own, attach, seize) = (PTRACE_TRACEME as u32, PTRACE_ATTACH as u32, PTRACE_SEIZE as u32);
-    let body = [i(LD, 0, 0, 16), i(JEQ, 3, 0, own), i(JEQ, 2, 0, attach), i(JEQ, 1, 0, seize), go, no];
-    block(&mut p, SYS_ptrace, &body);
+    let (attach, seize) = (PTRACE_ATTACH as u32, PTRACE_SEIZE as u32);
+    block(&mut p, SYS_ptrace, &[i(LD, 0, 0, 16), i(JEQ, 2, 0, attach), i(JEQ, 1, 0, seize), go, no]);
     // Runs of neighbouring numbers. Linux 5.11 and later caches the answer for each number that
     // these decide alone, so a harmless call does not run the program at all.
     let mut nrs: Vec<u32> = HARMLESS.iter().map(|n| *n as u32).collect();
@@ -214,7 +207,6 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     Filter(p)
 }
 
-#[cfg(test)]
 impl Filter {
     /// What the program answers for one call.
     pub fn answer(&self, nr: u32, arch: u32, args: [u64; 6]) -> u32 {
@@ -285,7 +277,6 @@ mod tests {
             (SYS_prctl, PR_SET_SECUREBITS, RET_USER_NOTIF),
             (SYS_prctl, PR_CAP_AMBIENT, RET_USER_NOTIF),
             (SYS_prctl, PR_SET_NAME, RET_ALLOW),
-            (SYS_prctl, PR_SET_PDEATHSIG, RET_USER_NOTIF),
         ] {
             assert_eq!(answer(call, what as u64), wants, "call {call} with {what}");
         }

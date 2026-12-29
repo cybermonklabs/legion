@@ -126,39 +126,28 @@ Three things are different for the work when it is watched:
 - `io_uring` seems not to be there (`ENOSYS`), since files that are opened through a ring make no call that stops. Node and
   others do without then, as they do in most containers.
 - A program gets no rights from its file (set-user-ID, capabilities), since the filter needs that. It is a named gap.
-- A signal can end a call that never fails for that else, such as a look at a path, if it comes before the recorder has
-  taken the call. The kernel then does nothing of what was asked. If the handler has `SA_RESTART`, the kernel makes the
-  call again and nobody notices. Else the program sees `EINTR`, and that is a named gap (`signal`), since programs take it
-  for an answer: `[ -e FILE ]` in `dash`, or `os.path.exists` in Python, then says that a file is not there which is. In
-  Python, `signal.siginterrupt(number, False)` sets the flag. Under `ptrace` no signal does that.
+- A signal can come before the recorder has taken a call. The kernel then ends the call and does nothing of what was asked. A
+  look at a path would then say `EINTR`, which it never does when nobody watches, and programs take it for an answer: `[ -e
+  FILE ]` in `dash` said so of 109 in 12,000 looks that a file is not there which was. So no program gets to see that.
 
-How no such call is missed (`src/notify.rs`, `src/span.rs`):
+How a signal ends no such call (`src/guard.rs`):
 
-- The kernel numbers the calls that it holds, in the order in which it hands them out. A number that is passed over is that
-  of a call that ended before the recorder took it. The recorder makes one last call of its own after the work has ended, so
-  a number comes after each call of the work.
-- A number does not say whose call it was, and that process can have ended. So the gap goes to each unit for which a process
-  was at work that has such a handler and to which such a signal can have come. A process has the handlers of the one that
-  forked it, and one that outlived that one has those of its program.
-- Which signals can have come is known by what sends one (`src/signal.rs`): a process of the work that sends it, a timer of the
-  process itself, a terminal, a descriptor that is ready, the end of the process above. For the end of a child the kernel is
-  asked which children there are: where each that was there at the last call of a process is there now, none has ended. And
-  where a process was seen to wait for them, the signal of the first one that ends comes in that wait and ends no look. So a
-  Python (`SIGINT`) or a `dash` (`SIGCHLD`) that is at work beside a Go program gets no gap for the calls of that one.
+- After a handler with `SA_RESTART`, and where there is no handler, the kernel makes the call again by itself.
+- A process that sets another handler is traced (`ptrace`) from before the handler is there, with all that it forks, until it
+  starts another program. It stops where a signal is about to come. If that ended a call before the recorder took it, the
+  recorder changes what the kernel noted of the call, so that the kernel makes it again after the handler. For the program the
+  signal then came just before the call. A call that waits for something itself, such as for a lock, still ends by a signal.
+- Beside its signals and its forks nothing of such a process stops for that. A Go program sets no such handler; `dash`, `bash`,
+  Python and Node do.
+- A process has one tracer. Before one of the work traces such a process, the recorder lets it go, and that is a named gap
+  (`signal`), as it is where the kernel does not let the recorder trace.
 - A handler for a signal of a fault (`SIGSEGV`, `SIGBUS` and their like) does not count, since a thread that waits makes no
   fault, and each program in Rust has such a handler. Where one process sends another such a signal, that is the gap.
-- Only a process that surely made no call is left out: the kernel counts how often each thread got a processor
-  (`/proc/<thread>/schedstat`), and that did not change since the recorder saw all its threads wait. A shell or a Python
-  that waits for a Go program is such a one. Go sends its own threads a signal every 10 ms, so most builds lose a call that
-  the kernel makes again.
 - Before Linux 6.17 a signal can also end a call that the recorder has taken, if the answer comes at the same moment. Below
-  6.18, which was tried, a thread with such a handler so first gets something to do there, after which only a fatal signal
-  ends its wait.
+  6.18, which was tried, a call that can wait first gets something to do there, after which only a fatal signal ends its wait.
 
-What stays: a process to which such a signal can have come, at work beside a Go program, can get the gap for a call of that
-one, which the kernel made again. So it is for a shell between the end of a child and its own next call, and at a terminal,
-since who types there is not of the work. That costs a run and keeps nothing wrong. A signal that somebody outside of the work
-sends is not known (`NEVER_SEEN` in `src/lib.rs`).
+What stays: two equal calls for a lock or a connection, one right after the other and with nothing between them that the
+recorder sees. If a signal ends the second one before the recorder took it, it says `EINTR`, though it had nothing to wait for.
 
 ## Try it
 

@@ -62,6 +62,22 @@ unsafe fn handle(signal: c_int, restarts: bool) {
     }
 }
 
+/// How many looks of this program and of all that it forks were ended by a signal ([`count`]).
+static ENDED: std::sync::atomic::AtomicPtr<std::sync::atomic::AtomicU32> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// The memory of that count, which every process that comes from this one shares.
+fn count() -> &'static std::sync::atomic::AtomicU32 {
+    use std::sync::atomic::Ordering::SeqCst;
+    unsafe {
+        if ENDED.load(SeqCst).is_null() {
+            let shared = mmap(std::ptr::null_mut(), 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+            ENDED.store(shared.cast(), SeqCst);
+        }
+        &*ENDED.load(SeqCst)
+    }
+}
+
 /// Looks at a path until this signal ends a look. One comes every 0.3 ms. Then it goes on, or it ends right there with
 /// this call, and makes no other one that stops. With `later` the signals only come once the program that started this
 /// one waits for it.
@@ -77,10 +93,10 @@ unsafe fn ended(restarts: bool, signal: c_int, then: &str) {
         let mut timer = 0i32;
         must(syscall(SYS_timer_create, CLOCK_MONOTONIC, &raw mut event, &raw mut timer), "timer_create");
         must(syscall(SYS_timer_settime, timer, 0, [0i64, 300_000, 0, 300_000].as_ptr(), 0), "timer_settime");
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(400);
         let mut was_ended = false;
         while !was_ended && std::time::Instant::now() < until {
-            was_ended = access(c"/".as_ptr(), F_OK) != 0;
+            was_ended = is_ended(1);
         }
         match then {
             "exit" => syscall(SYS_exit, 0),
@@ -93,7 +109,9 @@ unsafe fn ended(restarts: bool, signal: c_int, then: &str) {
 
 /// Whether a signal ended one of these many looks.
 unsafe fn is_ended(looks: usize) -> bool {
-    unsafe { (0..looks).any(|_| access(c"/".as_ptr(), F_OK) != 0 && *__errno_location() == EINTR) }
+    let is_ended = unsafe { (0..looks).any(|_| access(c"/".as_ptr(), F_OK) != 0 && *__errno_location() == EINTR) };
+    count().fetch_add(u32::from(is_ended), std::sync::atomic::Ordering::SeqCst);
+    is_ended
 }
 
 /// Makes a process that does this again and again, until the one that made it ends or kills it.
@@ -114,9 +132,10 @@ unsafe fn beside(what: impl Fn()) -> i32 {
 /// Looks at a path until a signal ended a look, which comes to it in this way. Says whether one did.
 unsafe fn hears(from: &str) {
     unsafe {
+        count(); // before any fork
         let me = getpid();
         let nap = || _ = usleep(100);
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(400);
         let is_early = || std::time::Instant::now() < until;
         let looks = || while !is_ended(50) && is_early() {};
         // A child ends after a moment, with this signal for the one that made it.
@@ -272,9 +291,131 @@ unsafe fn hears(from: &str) {
                     nap();
                 }
             }
+            // The signals come already when it sets the handler, and other threads of it look all the time. Then it starts
+            // itself again, as a new program, 20 times.
+            "early" => {
+                let (round, before): (u32, u32) = std::env::var("EARLY")
+                    .ok()
+                    .and_then(|text| {
+                        let (round, before) = text.split_once(' ')?;
+                        Some((round.parse().ok()?, before.parse().ok()?))
+                    })
+                    .unwrap_or_default();
+                signal(SIGALRM, SIG_IGN);
+                setitimer_real(200);
+                for _ in 0..3 {
+                    std::thread::spawn(|| {
+                        loop {
+                            is_ended(100);
+                        }
+                    });
+                }
+                usleep(500);
+                handle(SIGALRM, false);
+                is_ended(300);
+                let ended = before + count().load(std::sync::atomic::Ordering::SeqCst);
+                if round < 20 {
+                    signal(SIGALRM, SIG_IGN);
+                    let again = Command::new("/proc/self/exe")
+                        .args(["hears", "early"])
+                        .env("EARLY", format!("{} {ended}", round + 1))
+                        .exec();
+                    panic!("{again}");
+                }
+                println!("{ended}");
+                return;
+            }
             other => panic!("odd: no way to hear by {other}"),
         }
-        println!("it ended by {from}");
+        println!("{}", count().load(std::sync::atomic::Ordering::SeqCst));
+    }
+}
+
+/// Waits with a handler for something, and says what the wait gives. A signal ends such a wait for good also when nobody
+/// watches, or it comes and has to end nothing.
+unsafe fn waits(what: &str, path: &str) {
+    unsafe {
+        let error = |done: i64| if done < 0 { *__errno_location() } else { 0 };
+        let after = |ms: i64| {
+            let timer = [0i64, 0, 0, ms * 1000];
+            must(syscall(SYS_setitimer, ITIMER_REAL, timer.as_ptr(), 0), "setitimer");
+        };
+        handle(SIGALRM, false);
+        let said: Vec<i32> = match what {
+            // The same call twice, from the same place.
+            "a named pipe" => {
+                must(mkfifo(c(path).as_ptr(), 0o600) as _, "mkfifo");
+                let path = c(path);
+                (0..2)
+                    .map(|_| {
+                        after(50);
+                        error(open(path.as_ptr(), O_RDONLY).into())
+                    })
+                    .collect()
+            }
+            "a lock" => {
+                let open = |_| must(open(c(path).as_ptr(), O_RDWR | O_CREAT, 0o600) as _, "open") as i32;
+                let (one, other) = (open(0), open(1));
+                flock(one, LOCK_EX);
+                (0..2)
+                    .map(|_| {
+                        after(50);
+                        error(flock(other, LOCK_EX).into())
+                    })
+                    .collect()
+            }
+            "a pause" => {
+                after(50);
+                vec![error(pause().into())]
+            }
+            "a sleep" => {
+                after(50);
+                vec![error(usleep(2_000_000).into())]
+            }
+            // A child ends, and the process has no handler for that, so nothing wakes it.
+            "events" => {
+                let events = epoll_create1(0);
+                if fork() == 0 {
+                    usleep(50_000);
+                    _exit(0);
+                }
+                let mut one: epoll_event = std::mem::zeroed();
+                let done = epoll_wait(events, &raw mut one, 1, 200);
+                vec![done, error(done.into())]
+            }
+            // One that it has a handler for comes too.
+            "events and a signal" => {
+                let events = epoll_create1(0);
+                after(50);
+                let mut one: epoll_event = std::mem::zeroed();
+                vec![error(epoll_wait(events, &raw mut one, 1, 1000).into())]
+            }
+            // It stops and goes on, and its parent sees both.
+            "a stop" => {
+                let child = fork();
+                if child == 0 {
+                    raise(SIGSTOP);
+                    _exit(7);
+                }
+                let mut how = 0;
+                waitpid(child, &raw mut how, WUNTRACED);
+                let is_stopped = WIFSTOPPED(how);
+                kill(child, SIGCONT);
+                waitpid(child, &raw mut how, 0);
+                vec![i32::from(is_stopped), WEXITSTATUS(how)]
+            }
+            "its end" => {
+                println!("ends");
+                _exit(7)
+            }
+            "its death" => {
+                println!("dies");
+                raise(SIGKILL);
+                vec![]
+            }
+            other => panic!("odd: no wait for {other}"),
+        };
+        println!("{said:?}");
     }
 }
 
@@ -878,6 +1019,7 @@ pub fn main() {
             println!("{}", Command::new(s(1)).args(&a[2..]).status().unwrap());
         },
         "loses" => unsafe { loses(s(1), s(2)) },
+        "waits-for" => unsafe { waits(s(1), s(2)) },
         "hears" => unsafe { hears(s(1)) },
         "looks-beside" => unsafe { looks_beside(s(1).parse().unwrap(), s(2) == "after") },
         // Ends while all its threads ask, so that their last calls are lost.

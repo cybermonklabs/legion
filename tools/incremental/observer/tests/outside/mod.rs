@@ -23,35 +23,8 @@ fn held(d: &std::path::Path) {
     hold(d, lock);
 }
 
-/// The ways in which a signal can come to a process, so that it can end a call there.
-pub const HEARD: [&str; 14] = [
-    "kill",
-    "tgkill",
-    "rt_sigqueueinfo",
-    "pidfd_send_signal",
-    "setitimer",
-    "ready",
-    "ready-by-another",
-    "child",
-    "child-by-another",
-    "child-by-clone3",
-    "child-stops",
-    "child-is-traced",
-    "parent-ends",
-    "terminal",
-];
-
-pub fn hears(from: &str) -> Case {
-    odd("a signal that comes in this way ended a call", &["hears", from], ended()).only_by("notify")
-}
-
 /// The number of SIGALRM.
 const ALARM: &str = "14";
-
-/// What the record says where a signal ended a call for good.
-fn ended() -> Want {
-    gap("signal: one ended a call")
-}
 
 /// The number of a process that has ended, and that nobody else has.
 fn dead() -> String {
@@ -153,11 +126,10 @@ pub fn cases() -> Vec<Case> {
                 fs::write(d.join("s"), "").unwrap();
             }),
         // A signal that ends a call.
-        odd("a signal that ended a call", &["ended", "0", ALARM], ended()).only_by("notify"),
-        odd("a signal that ended the last call", &["ended", "0", ALARM, "exit_group"], ended()).only_by("notify"),
-        odd("a signal that ended the last call of a thread", &["ended", "0", ALARM, "exit"], ended()).only_by("notify"),
-        odd("a signal after which the call was made again", &["ended", "restart", ALARM], Want::Same).only_by("notify"),
-        odd("a signal while a tracer watches", &["ended", "0", ALARM], Want::Same).only_by("trace"),
+        odd("a signal at a call", &["ended", "0", ALARM], Want::Same),
+        odd("a signal at the last call", &["ended", "0", ALARM, "exit_group"], Want::Same),
+        odd("a signal at the last call of a thread", &["ended", "0", ALARM, "exit"], Want::Same),
+        odd("a signal after which the kernel makes the call again", &["ended", "restart", ALARM], Want::Same),
         odd(
             "the same below a program that has a handler and waits",
             &["waits", super::ODD, "ended", "restart", ALARM, "later"],
@@ -201,20 +173,6 @@ pub fn cases() -> Vec<Case> {
     for line in ["cat /proc/self/stat > /dev/null", "cat /proc/self/sched > /dev/null 2>&1; true"] {
         all.push(has(sh("its own priority in /proc", line, Want::Same), NICE));
     }
-    // SIGHUP, SIGINT, SIGTERM, and one that only programs use.
-    for signal in ["1", "2", "15", "40"] {
-        all.push(odd("another signal that ended a call", &["ended", "0", signal], ended()).only_by("notify"));
-    }
-    all.extend(HEARD.iter().map(|from| hears(from)));
-    // Who only has a handler gets no gap for the calls that another one loses beside it. SIGINT, as each Python has one, and
-    // SIGCHLD, as dash.
-    for (signal, after) in [("2", ""), ("17", ""), ("17", "after")] {
-        let looks = &["looks-beside", signal, after];
-        all.push(odd("looks beside one that loses calls", looks, Want::Same).only_by("notify"));
-    }
-    let line =
-        format!("{} loses-for 400 & at=0; while [ $at -lt 1500 ]; do [ -e a ]; at=$((at + 1)); done; wait", super::ODD);
-    all.push(sh("a shell that looks beside one that loses calls", &line, Want::Same).only_by("notify"));
     for call in ["kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_send_signal"] {
         all.push(odd("a signal of a fault that is sent", &["sends", call], gap("signal: signal 11 was sent")));
     }

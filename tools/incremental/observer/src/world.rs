@@ -14,10 +14,11 @@
 
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
+use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::own::{Owned, Owner, below, join, split, ups};
 use crate::span::{FILE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, WRITE, right};
-use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net, signal};
+use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
 use libc::*;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -26,7 +27,7 @@ use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
 const RESOLVE_IN_ROOT: u64 = 0x10;
@@ -97,6 +98,8 @@ struct State {
     canary: bool,
     /// Whether the work ever made a netlink socket.
     has_netlink: bool,
+    /// The processes that set a timer. Its signal ends a wait.
+    timers: HashSet<i32>,
 }
 
 /// What one watched process used.
@@ -113,8 +116,8 @@ pub struct World {
     pub calls: AtomicU64,
     /// How many of them asked something that was not asked before.
     pub first: AtomicU64,
-    /// How many programs set a handler after which a signal ends a call for good.
-    changes: AtomicU64,
+    /// Keeps each call of a process that a signal could end for good. Only a kernel that holds the calls needs one.
+    pub guard: OnceLock<Guard>,
     /// Whether some process of the work took rights from itself that the client has.
     gave_away: AtomicBool,
 }
@@ -139,6 +142,7 @@ impl World {
             own_sockets: HashMap::new(),
             canary: false,
             has_netlink: false,
+            timers: HashSet::new(),
         };
         Self {
             mark: settings.mark.as_deref().map(Mark::new),
@@ -149,7 +153,7 @@ impl World {
             given,
             calls: AtomicU64::new(0),
             first: AtomicU64::new(0),
-            changes: AtomicU64::new(0),
+            guard: OnceLock::new(),
             gave_away: AtomicBool::new(false),
         }
     }
@@ -703,16 +707,6 @@ impl World {
     }
 
     fn open(&self, tid: i32, path: &[u8], flags: i32) {
-        // `/dev/tty` is the one that the process has already.
-        let is_terminal = |name: &[u8]| {
-            name == b"ptmx"
-                || name == b"console"
-                || name.starts_with(b"pts/")
-                || (name.starts_with(b"tty") && name != b"tty")
-        };
-        if path.strip_prefix(b"/dev/").is_some_and(is_terminal) {
-            self.comes(signal::ALL);
-        }
         if flags & O_PATH != 0 {
             if flags & O_NOFOLLOW == 0 {
                 self.look(tid, path);
@@ -1052,28 +1046,21 @@ impl World {
     }
 
     /// Takes one stopped call. A fault of the recorder itself goes into the record, and is never a call that nobody
-    /// read. Says whether a signal can end the call for good.
-    pub fn take(&self, call: &Call) -> bool {
+    /// read.
+    pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
-        let read = || {
-            let can_end = self.state().spans.calls(call.tid);
-            self.read(call);
-            can_end
-        };
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| {
-            self.blind(format!("the recorder failed at call {}", call.nr));
-            true
-        })
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.read(call)))
+            .unwrap_or_else(|_| self.blind(format!("the recorder failed at call {}", call.nr)));
     }
 
-    /// Goes up each time that a signal can end more calls for good than before.
-    pub fn changes(&self) -> u64 {
-        self.changes.load(SeqCst)
+    /// A signal can end a call of this process before the recorder has taken it, and nothing makes it again. Such a call says
+    /// what it never says when nobody watches.
+    pub fn is_unguarded(&self, tid: i32) {
+        self.gap(tid, "signal", "one can end a call of a process that the recorder may not trace".to_owned());
     }
 
     fn read(&self, call: &Call) {
         if call.arch != 0xc000_003e || call.nr as u32 & 0x4000_0000 != 0 {
-            self.comes(signal::ALL);
             return self.gap(call.tid, "call", "a 32-bit call: its numbers are not read here".to_owned());
         }
         let args = &call.args;
@@ -1213,30 +1200,25 @@ impl World {
                 }
             }
             SYS_prctl if args[0] == PR_SET_CHILD_SUBREAPER as u64 => self.state().spans.reaps(tid),
-            SYS_prctl if args[0] == PR_SET_PDEATHSIG as u64 => self.comes(signal::only(args[1])),
             // What a process is allowed goes by its user, its groups and its capabilities, and those a user namespace of its
             // own has no more. Who has less than the client can be refused where the client is not.
             SYS_prctl | SYS_capset | SYS_setuid | SYS_setgid | SYS_setreuid | SYS_setregid | SYS_setresuid
             | SYS_setresgid | SYS_setgroups | SYS_setfsuid | SYS_setfsgid => self.gave_away.store(true, Relaxed),
-            SYS_unshare => {
-                self.gave_away.fetch_or(args[0] & CLONE_NEWUSER as u64 != 0, Relaxed);
-                // The first process of a new space for numbers takes in the orphans there.
-                self.comes(signal::CHILD);
-            }
+            SYS_unshare => self.gave_away.store(true, Relaxed),
             SYS_rt_sigaction => match mem::words::<2>(tid, args[1]) {
                 Ok([handler, _]) if handler <= SIG_IGN as u64 => {}
-                Ok([_, flags]) if flags & SA_RESTART as u64 != 0 => self.state().spans.restarts(tid),
+                Ok([_, flags]) if flags & SA_RESTART as u64 != 0 => {}
                 Ok(_) => {
-                    let is_new = self.state().spans.handles(tid, args[0]);
-                    self.changes.fetch_add(u64::from(is_new), SeqCst);
+                    if !self.guard.get().is_some_and(|guard| guard.holds(tid)) {
+                        self.is_unguarded(tid);
+                    }
                 }
                 Err(error) => self.unread(call, error),
             },
             SYS_fork | SYS_vfork => self.state().spans.fork(tid),
             SYS_clone => self.fork(tid, args[0]),
-            SYS_clone3 => match mem::words::<5>(tid, args[0]) {
-                // The number of the signal at its end lies apart here. `clone` has it in the lowest byte.
-                Ok([flags, _, _, _, signal]) => self.fork(tid, flags | signal & 0xff),
+            SYS_clone3 => match mem::words::<1>(tid, args[0]) {
+                Ok([flags]) => self.fork(tid, flags),
                 Err(error) => self.unread(call, error),
             },
             SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path)),
@@ -1369,7 +1351,6 @@ impl World {
                 self.gap(tid, "namespace", what);
             }
             SYS_flock => self.lock(call, args[1] as i32 & LOCK_NB != 0),
-            SYS_fcntl if args[1] as i32 == signal::F_SETSIG => self.comes(signal::only(args[2])),
             SYS_fcntl if args[1] as i32 == F_SETLEASE => self.lock(call, true),
             SYS_fcntl => match mem::words::<1>(tid, args[2]) {
                 Ok([lock]) if lock as u16 as i32 == F_UNLCK => {}
@@ -1381,7 +1362,6 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_ioctl if INTERFACES.contains(&args[1]) => self.interfaces(tid),
-            SYS_ioctl if args[1] as u32 == TIOCSCTTY as u32 => self.comes(signal::OF_A_TERMINAL),
             SYS_ioctl => self.gap(tid, "host", format!("a question about the network, ioctl {:#x}", args[1])),
             SYS_kill | SYS_tkill | SYS_rt_sigqueueinfo => {
                 self.sends(tid, args[0], args[1]);
@@ -1415,26 +1395,15 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_alarm | SYS_setitimer | SYS_timer_settime => {
-                let signals = match (call.nr as c_long, args[0] as i32) {
-                    (SYS_alarm, _) | (SYS_setitimer, ITIMER_REAL) => signal::only(SIGALRM as u64),
-                    (SYS_setitimer, ITIMER_VIRTUAL) => signal::only(SIGVTALRM as u64),
-                    (SYS_setitimer, _) => signal::only(SIGPROF as u64),
-                    // Which one that is was said where the timer was made.
-                    _ => signal::ALL,
-                };
-                self.state().spans.times(tid, signals);
+                let who = mem::group(tid);
+                self.state().timers.insert(who);
             }
-            // Who traces another one hears of each stop as of the end of a child.
-            SYS_ptrace if args[0] == PTRACE_TRACEME as u64 => self.comes(signal::CHILD),
-            SYS_ptrace if mem::whose(args[1] as i32) == Whose::Work => self.comes(signal::CHILD),
+            SYS_ptrace if mem::whose(args[1] as i32) == Whose::Work => {}
             SYS_process_vm_readv | SYS_process_vm_writev if mem::whose(args[0] as i32) == Whose::Work => {}
             SYS_ptrace | SYS_process_vm_readv | SYS_process_vm_writev => {
                 self.gap(tid, "process", "it takes hold of a process that is not the work's".to_owned());
             }
-            number => {
-                self.comes(signal::ALL);
-                self.gap(tid, "call", format!("call {number} is not known to the recorder"));
-            }
+            number => self.gap(tid, "call", format!("call {number} is not known to the recorder")),
         }
     }
 
@@ -1511,32 +1480,10 @@ impl World {
         }
     }
 
-    /// A call ended that the recorder never took. Its caller died, or a signal came, and that ends also a call which
-    /// never fails for a signal when nobody watches, such as a look. With SA_RESTART the kernel makes the call again.
-    /// A process with a handler that has not got that can have gone another way than it goes else.
-    pub fn lost(&self) {
-        let mut state = self.state();
-        for target in state.spans.losers() {
-            let what =
-                "one ended a call before the recorder took it, in a process whose handler has no SA_RESTART".to_owned();
-            state.spans.gap(target, "signal", b"", what);
-        }
-    }
-
-    fn comes(&self, signals: signal::Signals) {
-        self.state().spans.comes(signals);
-    }
-
     /// A process or a thread is made.
     fn fork(&self, tid: i32, flags: u64) {
         if flags & CLONE_THREAD as u64 != 0 {
             return;
-        }
-        if flags & (CLONE_PARENT | CLONE_NEWPID) as u64 != 0 {
-            self.comes(signal::CHILD); // of a child that it did not make
-        }
-        if flags & 0xff != SIGCHLD as u64 {
-            self.comes(signal::only(flags & 0xff));
         }
         if flags & CLONE_PARENT as u64 != 0 {
             self.gap(
@@ -1582,7 +1529,6 @@ impl World {
     /// fault does not count ([`crate::filter::OF_A_FAULT`]), and yet such a signal can end a call of another one than
     /// the sender.
     fn sends(&self, tid: i32, to: u64, signal: u64) {
-        self.comes(signal::only(signal & 0xffff_ffff));
         if crate::filter::OF_A_FAULT.contains(&(signal as i32)) && to as i32 != tid {
             let what = format!("signal {signal} was sent, and nobody sees whether it ended a call");
             self.state().spans.gap(SHARED, "signal", b"", what);
@@ -1644,7 +1590,7 @@ impl World {
             Err(EBADF | ENOENT) => return,
             Err(error) => return self.unread(call, error),
         };
-        let has_timer = || self.state().spans.has_timer(call.tid);
+        let has_timer = || self.state().timers.contains(&mem::group(call.tid));
         if (tries || has_timer()) && path.starts_with(b"/") && !self.is_new(call.tid, &path) {
             self.gap_at(call.tid, "lock", &path, "whether another process held a lock on it");
         }
