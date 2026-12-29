@@ -98,7 +98,6 @@ func asOfAbsentDescription(absent []asof.AbsentField) string {
 		" header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null."
 }
 
-// read-only token that carries a cut (asOfGate, refuseLimitedToken).
 const asOfCallerDescription = "This route describes the caller now and keeps no history. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +
 	"It answers a read-only token that carries a cut, and its cut member names that cut. " +
@@ -112,12 +111,10 @@ const asOfMemberReadsDescription = "This route keeps no history of its own and a
 	"A read-only token that carries a cut reaches each single read named, which answers it as its own route answers that token: " +
 	"at the cut where that route answers as_of, otherwise 403 " + contracts.DispatchAsOfTokenNotServed + " in that member's body."
 
-// refuseLimitedToken).
 const asOfNoHistoryDescription = "This route keeps no history and answers the present only. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", and a read-only token that carries a cut with 403 " +
 	contracts.DispatchAsOfTokenNotServed + "."
 
-// history (asOfNoHistory), says of as_of and of a read-only token (asOfGate, refuseLimitedToken).
 const asOfNoHistoryWriteDescription = "This route keeps no history and answers the present only. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ". " +
 	"As a GET that writes, it refuses every read-only token with 403 " + contracts.DispatchReadOnlyToken + ", a token that carries a cut too."

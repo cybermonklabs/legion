@@ -1,5 +1,9 @@
 import { PROJECT_KEY_PATTERN } from "../src/dispatch-tools";
-import { ENVOY_CONTEXT_DOMAIN } from "../src/envoy-native-context";
+import {
+  ENVOY_CONTEXT_DOMAIN,
+  ENVOY_CONTEXT_OWNER_MAX_BYTES,
+  ENVOY_CONTEXT_OWNER_PATTERN,
+} from "../src/envoy-native-context";
 import {
   AGENT_INPUT_CUT_SUBJECT,
   AGENT_INPUT_IN_FAMILY,
@@ -44,6 +48,7 @@ import {
   ENVOY_ROLE_DEAD_LETTER_PREFIX,
   ENVOY_ROLE_HOLDERS_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
+  ENVOY_ROLE_MAX_BYTES,
   ENVOY_ROLE_SERVICE_PREFIX,
   ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_ID_PATTERN,
@@ -139,6 +144,10 @@ const (
 	LegacySessionIDMaxBytes = ${ENVOY_SESSION_ID_MAX_BYTES}
 )
 
+// RoleMaxBytes is the most bytes a role holds: the longest role whose mailbox subject fits
+// SubjectMaxBytes, under the shortest project token. Generated from ENVOY_ROLE_MAX_BYTES.
+const RoleMaxBytes = ${ENVOY_ROLE_MAX_BYTES}
+
 // SessionIDShape is the characters of a session id of either path, which a NATS KV key token
 // holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and
 // Postgres's read the shape alike. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives
@@ -218,6 +227,13 @@ ${goWordList("AgentInputRefusal", "agentInputRefusalCases", "case", "AGENT_INPUT
 // ContextDomain is the first member of the array a context id hashes. Generated from
 // ENVOY_CONTEXT_DOMAIN.
 const ContextDomain = ${JSON.stringify(ENVOY_CONTEXT_DOMAIN)}
+
+// ContextOwnerMaxBytes is the most bytes a session's owner holds, which a context id binds, and
+// contextOwnerPattern is an owner: 1 to that many bytes of lowercase ASCII letters, digits and -.
+// Generated from ENVOY_CONTEXT_OWNER_MAX_BYTES and ENVOY_CONTEXT_OWNER_PATTERN.
+const ContextOwnerMaxBytes = ${ENVOY_CONTEXT_OWNER_MAX_BYTES}
+
+var contextOwnerPattern = ${goRegexp(ENVOY_CONTEXT_OWNER_PATTERN)}
 
 // The words of other contracts the builders read: the Legion lane's prefix
 // (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), a project key
