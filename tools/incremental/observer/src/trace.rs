@@ -83,6 +83,7 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
         if !WIFSTOPPED(status) {
             if tid == first {
                 ended = Some((child::code(status), Instant::now()));
+                crate::mem::disown(first);
             }
             continue;
         }

@@ -478,7 +478,7 @@ pub fn disown(pid: i32) {
     OWNED.lock().unwrap_or_else(|held| held.into_inner()).retain(|other| *other != pid);
 }
 
-fn is_owned(pid: i32) -> bool {
+pub fn is_owned(pid: i32) -> bool {
     OWNED.lock().unwrap_or_else(|held| held.into_inner()).contains(&pid)
 }
 

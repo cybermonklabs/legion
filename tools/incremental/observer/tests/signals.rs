@@ -123,3 +123,23 @@ fn without_the_guard_a_signal_ends_a_look() {
     let is_ended = |_| said(&["ended", "0", "14"], Way::Notify, &[13 /* rt_sigaction */]).0 != "false";
     assert!((0..100).any(is_ended), "no look was ended, so the tests above say nothing");
 }
+
+/// The end of a process is heard once, by whoever waits for it first, and then nobody waits for it again. The quickest of five,
+/// so that a busy machine does not count.
+#[test]
+fn a_run_ends_as_soon_as_its_process_has_ended() {
+    let ways =
+        if observer::can_notify() { vec![Way::None, Way::Notify, Way::Trace] } else { vec![Way::None, Way::Trace] };
+    for way in ways {
+        for words in [["sh", "-c", ":"], ["sh", "-c", "trap : ALRM"]] {
+            let took = |_| {
+                let start = std::time::Instant::now();
+                assert_eq!(said(&words, way, &[]).1, 0);
+                start.elapsed()
+            };
+            let quickest = (0..5).map(took).min().unwrap();
+            println!("{words:?}, {way:?}: {quickest:?}");
+            assert!(quickest < std::time::Duration::from_millis(900), "{words:?}, {way:?}: {quickest:?}");
+        }
+    }
+}

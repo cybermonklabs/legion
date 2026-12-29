@@ -353,8 +353,8 @@ pub fn wait(pid: i32) -> i32 {
             _ if ended == pid => break Some(status),
             Some(status) => break Some(status),
             None if error == Some(EINTR) => {}
-            // The guard has it, and says it in a moment.
-            None if error == Some(ECHILD) && tries < 10_000 => {
+            // The guard has it, and says it in a moment. Where somebody has heard of the end before, it is owned no more.
+            None if error == Some(ECHILD) && crate::mem::is_owned(pid) && tries < 10_000 => {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_micros(100));
             }
