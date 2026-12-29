@@ -170,6 +170,7 @@ const pathAskEvery = 250 * time.Millisecond
 
 func (s *pathStand) moved(t *testing.T, session string, asked pathAsked) {
 	t.Helper()
+	asked = s.asRead(t, s.brokers[0], session, asked)
 	testwait.UntilPolling(t, pathAskEvery, "the end of the path before the change", func() (map[string]any, bool) {
 		status, answer := s.ask(t, session, asked)
 		if status != http.StatusOK || answer["path"] != asked.To {
@@ -186,6 +187,7 @@ func (s *pathStand) move(t *testing.T, session string, asked pathAsked) {
 
 func (s *pathStand) moveAs(t *testing.T, bearer, session string, asked pathAsked) {
 	t.Helper()
+	asked = s.asRead(t, s.brokers[0], session, asked)
 	testwait.UntilPolling(t, pathAskEvery, "the change of "+session+" to "+asked.To, func() (map[string]any, bool) {
 		status, answer := s.askAs(t, s.brokers[0], bearer, session, asked)
 		if status == http.StatusConflict && answer["error"] == "change_open" {
