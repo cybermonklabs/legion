@@ -28,6 +28,7 @@ const (
 	issueFactAdvance
 	issueFactAdvanceRevision
 	issueFactRankRevision
+	issueFactSeenRankRevision
 	issueFactOwner
 	issueFactOwnerComponent
 	issueFactProjectRepo
@@ -76,7 +77,11 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 	issueFactRankRevision: {
 		places: `k.place`, number: `r.revision`,
-		from: `listed k join delivery_rank_issue_revisions r on r.issue_key = k.key`,
+		from: `listed k join delivery_rank_issue_revisions r on r.issue_key = k.key and not (select dispatch_request_role())`,
+	},
+	issueFactSeenRankRevision: {
+		places: `k.place`, number: `r.revision`,
+		from: `listed k join dispatch_issue_rank_revisions((select $1::text[] where (select dispatch_request_role()))) r on r.issue_key = k.key`,
 	},
 	issueFactOwner: {
 		first: `ic.issue_key`, second: `ic.mode`, optional: `ic.reason`,
@@ -313,9 +318,11 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 		row.advances.revision = max(row.advances.revision, revisions.number[at])
 	}
 	var rankRevision int64
-	ranks := &facts[issueFactRankRevision]
-	for _, at := range ranks.at(place) {
-		rankRevision = ranks.number[at]
+	for _, fact := range []issueFact{issueFactRankRevision, issueFactSeenRankRevision} {
+		ranks := &facts[fact]
+		for _, at := range ranks.at(place) {
+			rankRevision = ranks.number[at]
+		}
 	}
 	row.issue.RankRevision = &rankRevision
 }
