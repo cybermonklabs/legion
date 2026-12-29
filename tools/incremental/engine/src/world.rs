@@ -18,7 +18,7 @@ use std::io::{self, ErrorKind, Read, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Once, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The answer for something that is there and may not be read.
@@ -741,11 +741,36 @@ fn hex(hash: Sha256) -> String {
     })
 }
 
+/// The files that this process never opens, in all its threads.
+static NEVER_OPENED: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
+
+/// Names a file that this process must not open from now on, so that a question about it has no answer. A host keeps a
+/// database open in the same process, and marks that by a lock of `fcntl(2)`. The process loses it as soon as it closes any
+/// handle of that file, also one that was opened only to read. The next process that opens the database then takes itself for
+/// the only one, and damages it.
+pub fn never_open(path: PathBuf) {
+    let mut held = NEVER_OPENED.write().unwrap_or_else(PoisonError::into_inner);
+    if !held.contains(&path) {
+        held.push(path);
+    }
+}
+
+/// By what the file is and not by its name, since a link can lead there.
+fn is_never_opened(path: &Path) -> bool {
+    let held = NEVER_OPENED.read().unwrap_or_else(PoisonError::into_inner);
+    let file = |path: &Path| fs::metadata(path).ok().map(|there| (there.dev(), there.ino()));
+    !held.is_empty() && file(path).is_some_and(|this| held.iter().any(|one| file(one) == Some(this)))
+}
+
 /// Opens a file to read it, and says whether somebody has it open for writing: what is read of it can be another thing than
 /// what it holds later, and its time does not show that. A read of a file of somebody else, about which the kernel answers
 /// nobody else, is as one of a file that nobody writes to. So is one on a file system that can't tell, which is said once.
+/// Fails for a file that this process may not open ([`never_open`]).
 pub fn open(path: &Path) -> io::Result<(File, bool)> {
     static SAID: Once = Once::new();
+    if is_never_opened(path) {
+        return Err(ErrorKind::ResourceBusy.into());
+    }
     let file = File::open(path)?;
     let is_written_to = is_open_for_writing(&file).unwrap_or_else(|error| {
         if error != libc::EACCES {

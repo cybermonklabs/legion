@@ -520,6 +520,12 @@ fn noted(
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
+/// Names files that this process never opens from now on: those of a database that the host has open ([`world::never_open`]).
+#[pyfunction]
+fn never_open(paths: Vec<PathBuf>) {
+    paths.into_iter().for_each(world::never_open);
+}
+
 /// Notes a run of `settle` in which nothing ran and nothing was put back, for [`unchanged`]: `asked` is what `settle` was
 /// given and what the host answered ([`unchanged::Asked`]), and `read` what the host read since `read_since`. False where
 /// something that it read changed since, or can have.
@@ -661,6 +667,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add("ReadTooEarly", module.py().get_type::<ReadTooEarly>())?;
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
     module.add_function(wrap_pyfunction!(noted, module)?)?;
+    module.add_function(wrap_pyfunction!(never_open, module)?)?;
     module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;
     module.add_function(wrap_pyfunction!(unchanged_since, module)?)?;
     module.add_function(wrap_pyfunction!(watch_library, module)?)?;
