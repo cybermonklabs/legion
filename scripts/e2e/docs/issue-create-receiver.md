@@ -115,6 +115,7 @@ Neither probe setup nor baseline execution grants `issue-create` to a personal t
 ## Controls
 
 Each patch under `scripts/e2e/testdata/issue-create-receiver-*.patch` changes one production decision in a private source copy.
+The `backfill` patch also sets the pin of migration `20261211035406` in the newest baseline to the SHA-256 of the file it makes, since the store refuses a covered file whose text its pin does not name.
 The script restores that copy before applying the next patch.
 A control must fail the actual real-process test at its named assertion and retain the unrelated public-project read.
 A build failure, missing assertion, skip or harness error does not count.
