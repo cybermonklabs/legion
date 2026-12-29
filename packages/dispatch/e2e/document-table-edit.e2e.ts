@@ -128,6 +128,21 @@ async function openTableMenu(page: Page) {
   return menu;
 }
 
+async function expectOnlyColoured(page: Page, name: string) {
+  await expect
+    .poll(() =>
+      tableMenu(page)
+        .getByRole("menuitem")
+        .evaluateAll((rows) => {
+          const colours = rows.map((row) => getComputedStyle(row).backgroundColor);
+          return rows
+            .filter((_, at) => colours.filter((colour) => colour === colours[at]).length === 1)
+            .map((row) => row.textContent);
+        })
+    )
+    .toEqual([name]);
+}
+
 async function pickTableItem(page: Page, name: string) {
   await item(await openTableMenu(page), name).click();
   await expect(tableMenu(page)).toHaveCount(0);
@@ -448,7 +463,7 @@ test("table menu: keyboard add and delete, Escape, header promotion and minimum 
 
   await tableChord(page);
   await page.keyboard.press("ArrowDown");
-  await expect(item(tableMenu(page), "Add row below")).toHaveAttribute("data-highlighted", "");
+  await expectOnlyColoured(page, "Add row below");
   await page.keyboard.press("Enter");
   const added = add(rows, 3, emptyCells(3));
   await expectGrid(page, added);
@@ -458,7 +473,7 @@ test("table menu: keyboard add and delete, Escape, header promotion and minimum 
   await tableChord(page);
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowUp");
-  await expect(item(tableMenu(page), "Delete row")).toHaveAttribute("data-highlighted", "");
+  await expectOnlyColoured(page, "Delete row");
   await page.keyboard.press("Enter");
   await expectGrid(page, rows);
   await expectSaved(page, document, specWithTable(rows, alignment));
@@ -537,6 +552,31 @@ test("table menu: a tap and a drag that start on the first cell's text reach the
   await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 10 });
   await page.mouse.up();
   await expect(table(page).locator(".selectedCell")).toHaveCount(4);
+  await expect(tableMenu(page)).toHaveCount(0);
+});
+
+test("table menu: a window narrowed across 768 px keeps the button off the cell's text", async ({
+  page,
+}) => {
+  const document = await spec.seed(specWithTable(rows, alignment));
+  await page.setViewportSize({ height: 900, width: 800 });
+  await openDocument(page, document);
+  const text = cell(page, 1, 0).locator("p");
+  await placeCaret(page, "after", "A one");
+  const place = async () => {
+    const button = await tableButton(page).boundingBox();
+    const words = await text.boundingBox();
+    if (button === null || words === null) throw new Error("the button or the text has no layout");
+    const covered = Math.floor(button.x + button.width - words.x);
+    return { covers: Math.max(0, covered), width: button.width };
+  };
+  await expect.poll(place).toEqual({ covers: 0, width: 28 });
+  await page.setViewportSize({ height: 900, width: 760 });
+  await expect.poll(place).toEqual({ covers: 0, width: 36 });
+  const words = await text.boundingBox();
+  if (words === null) throw new Error("the text has no layout");
+  await page.mouse.click(words.x + 2, words.y + words.height / 2);
+  await expectCaretIn(cell(page, 1, 0));
   await expect(tableMenu(page)).toHaveCount(0);
 });
 

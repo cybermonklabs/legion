@@ -51,7 +51,7 @@ test("B1: the Edit table button is outside the table and level with the caret's 
     view.dispatch(view.state.tr);
     expect(button.closest("table, td, th, .ProseMirror")).toBeNull();
     expect(button.parentElement).toBe(container);
-    expect(button.style.left).toBe("-32px");
+    expect(Number.parseFloat(button.style.left) - 28).toBe(-32);
     expect(button.style.top).toBe("82px");
   });
 });
@@ -77,8 +77,8 @@ test("B1: without room, Edit table ends at the first cell's text", async () => {
     firstCell.style.paddingLeft = "12px";
     Object.defineProperty(button, "offsetWidth", { value: width });
     view.dispatch(view.state.tr);
-    const buttonLeft = 50 + Number.parseFloat(button.style.left);
-    const buttonRight = buttonLeft + width;
+    const buttonRight = 50 + Number.parseFloat(button.style.left);
+    const buttonLeft = buttonRight - width;
     const textLeft = 51 + 1 + 12;
     expect(buttonRight).toBe(textLeft);
     const pressX = textLeft + 5;

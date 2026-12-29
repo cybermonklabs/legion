@@ -92,6 +92,25 @@ test.each([...ICON_NAMES])("an icon-only %s button is the markup of IconButton",
   );
 });
 
+test("a held Enter presses a button once, as it presses Button once", () => {
+  const { container } = render(<Button>Apply</Button>);
+  const stopped = (button: Element, key: string, repeat: boolean) => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, repeat });
+    button.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const made = createButton(document, { label: "Apply" });
+  container.append(made);
+  const presses = [
+    ["Enter", false],
+    ["Enter", true],
+    ["Tab", true],
+  ] as const;
+  const react = drawn(container.firstElementChild);
+  expect(presses.map(([key, repeat]) => stopped(made, key, repeat))).toEqual([false, true, false]);
+  expect(presses.map(([key, repeat]) => stopped(react, key, repeat))).toEqual([false, true, false]);
+});
+
 test("a menu list and its item have the classes, role and name of MenuPopup and MenuItem", async () => {
   render(
     <Menu defaultOpen>
