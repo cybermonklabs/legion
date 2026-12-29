@@ -22,12 +22,12 @@ var processDSN string
 
 func ProcessDSN() string { return processDSN }
 
-func Main(m *testing.M, idleRigChild bool, withFixtures func(func() int) int) {
+func Main(m *testing.M, skipFixtures bool, withFixtures func(func() int) int) {
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	if idleRigChild {
+	if skipFixtures {
 		os.Exit(testnats.Main(m))
 	}
 	testtransport.Install()

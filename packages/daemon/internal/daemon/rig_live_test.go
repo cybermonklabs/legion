@@ -525,7 +525,8 @@ func (r *rig) lastSeen(session string) int64 {
 }
 
 func (r *rig) roleHolder(token claim.Token) (holder, state string, err error) {
-	return notify.New(r.listenerURL, r.listenerToken).RoleHolder(context.Background(), string(token))
+	named, err := notify.New(r.listenerURL, r.listenerToken).RoleHolder(context.Background(), string(token))
+	return named.Session, named.State, err
 }
 
 func (r *rig) storedFor(session string) []storedMessage {

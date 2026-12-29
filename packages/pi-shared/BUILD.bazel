@@ -18,6 +18,7 @@ bun_test(
     ),
     data = _LANE_DATA + [
         "//scripts:pi-plugin-prepack.sh",
+        "//scripts:plugin-skills.ts",
         "//skills:tree",
     ],
     script = "test:main",

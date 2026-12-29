@@ -26,6 +26,7 @@ go_library(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/statelock",
         "//packages/daemon/internal/versioninfo",
+        "//packages/envoy/eventline",
         "//packages/envoy/listenfd",
         "@com_github_spf13_cobra//:cobra",
     ],
@@ -34,6 +35,21 @@ go_library(
 go_test(
     name = "app_test",
     size = "small",
-    srcs = ["app_test.go"],
+    srcs = [
+        "app_test.go",
+        "main_test.go",
+        "start_test.go",
+    ],
     embed = [":app"],
+    deps = [
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/control",
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
+        "//packages/envoy/programfile",
+    ],
 )

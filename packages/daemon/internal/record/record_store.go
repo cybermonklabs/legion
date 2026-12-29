@@ -274,6 +274,7 @@ type Store interface {
 	TreeMembersRun(ctx context.Context, tx pgx.Tx, tree string) (bool, error)
 
 	KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
+	OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
 
 	DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error
 	ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error)
@@ -700,6 +701,9 @@ type Store interface {
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 
 	NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
+	SettleSendFault(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, met *SendFault) error
+	SendFaults(ctx context.Context, tx pgx.Tx, project string) ([]WaitingFault, error)
+	DropSendFaults(ctx context.Context, tx pgx.Tx, project string) error
 	HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
 	ExpediteReleaseHeldStarts(ctx context.Context, tx pgx.Tx, project, held string, now time.Time) (int64, error)
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)

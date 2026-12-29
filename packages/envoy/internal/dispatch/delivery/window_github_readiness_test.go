@@ -248,10 +248,10 @@ func readinessTestPull(mergeable, parent string) map[string]any {
 	p := windowTestPull(7, "main")
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
 	p["reviewDecision"], p["mergeable"] = "APPROVED", mergeable
-	p["readinessHead"] = nil
+	p["statusCheckRollup"] = nil
 	p["potentialMergeCommit"] = map[string]any{
 		"oid": "test-merge", "parents": map[string]any{"nodes": []any{map[string]any{"oid": parent}, map[string]any{"oid": "head-7"}}},
-		"readinessMerge": nil,
+		"statusCheckRollup": nil,
 	}
 	return p
 }
@@ -297,6 +297,9 @@ func TestGitHubReadinessRepair(t *testing.T) {
 			}
 			if got["rules"] == nil {
 				t.Fatalf("the already-read rules for main were not attached: %v", got)
+			}
+			if tc.name == "stale_base" && (got["merge_commit"] != nil || got["merge_checks"] != nil || got["head_checks"] == nil) {
+				t.Fatalf("a stale test merge supplied evidence, or the current head's checks were lost: %v", got)
 			}
 		})
 	}
@@ -482,7 +485,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", ReadAt: started,
+	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", MergeabilityPending: true, ReadAt: started,
 		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
 			Checks: mergewindow.BranchRules{CheckApps: map[string][]int64{"ci-ok": {15368}}}},
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
@@ -610,7 +613,7 @@ func raceChecksEventWithSweepCommit(t *testing.T, ctx context.Context, pool *sto
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", ReadAt: started,
+	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", MergeabilityPending: true, ReadAt: started,
 		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
 			Checks: mergewindow.BranchRules{CheckApps: map[string][]int64{"ci-ok": {15368}}}},
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
@@ -776,8 +779,9 @@ func TestGitHubReadinessRejectsAnInFlightAnswerAndRepairsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
-	if err := r.storeReadinessSubjects(ctx, scope, []windowReadinessSubject{{pull: old, started: started}}, &windowPassCost{}); err != nil {
-		t.Fatalf("a durable invalidation did not cover the subject: %v", err)
+	uncovered, err := r.storeReadinessSubjects(ctx, scope, []windowReadinessSubject{{pull: old, started: started}}, &windowPassCost{})
+	if err != nil || len(uncovered) != 0 {
+		t.Fatalf("a durable invalidation did not cover the subject: %v, %v", uncovered, err)
 	}
 	if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
 		t.Fatalf("late read restored the old review: %v", got)
@@ -812,7 +816,7 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 	case "policy":
 		fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
 	case "status":
-		fresh["readinessHead"] = map[string]any{
+		fresh["statusCheckRollup"] = map[string]any{
 			"commit": map[string]any{"oid": "head-7"},
 			"contexts": map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false},
 				"nodes": []any{map[string]any{"__typename": "StatusContext", "id": "status-31",
@@ -913,7 +917,7 @@ func TestGitHubReadinessCoverage(t *testing.T) {
 				}
 				return
 			case "incomplete_page":
-				p["readinessHead"] = map[string]any{"commit": map[string]any{"oid": "head-7"},
+				p["statusCheckRollup"] = map[string]any{"commit": map[string]any{"oid": "head-7"},
 					"contexts": map[string]any{"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true}, "nodes": []any{}}}
 			case "lost_event":
 				p["reviewDecision"] = "CHANGES_REQUESTED"
@@ -1044,6 +1048,31 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	}
 }
 
+func TestGitHubReadinessTargetPushClearsPendingMerge(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	pull := readinessTestPull("UNKNOWN", "base")
+	pull["baseRefName"] = "release"
+	pull["potentialMergeCommit"] = nil
+	fake.pulls = []map[string]any{pull}
+	primeReadiness(t, r)
+	if got := readGitHubReadinessTest(t, r); got["mergeability_pending"] != true || got["base_ref"] != "release" {
+		t.Fatalf("expected a pending observation targeting release before the push: %v", got)
+	}
+
+	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	body := windowPushBody("base", "base-2", "unrelated.txt")
+	body["ref"] = "refs/heads/release"
+	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "release-push", "push.branch.release", "push", body)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGitHubReadinessTest(t, r); got["mergeability_pending"] == true || got["conflict"] != "UNKNOWN" || got["head"] != "head-7" {
+		t.Fatalf("target push did not clear the pending merge while preserving the observed head: %v", got)
+	}
+}
+
 // TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial keeps a review fence
 // until the observation accounts for the earlier change request.
 func TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial(t *testing.T) {
@@ -1131,7 +1160,7 @@ func TestGitHubReadinessContinuesAfterAnIncompleteRollup(t *testing.T) {
 	if err := r.pool.QueryRow(ctx, coverage).Scan(&first); err != nil {
 		t.Fatal(err)
 	}
-	firstPull["readinessHead"] = map[string]any{"commit": map[string]any{"oid": "head-7"},
+	firstPull["statusCheckRollup"] = map[string]any{"commit": map[string]any{"oid": "head-7"},
 		"contexts": map[string]any{"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true}, "nodes": []any{}}}
 	for n := 8; n <= 107; n++ {
 		p := readinessTestPull("UNKNOWN", "base")

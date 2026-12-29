@@ -191,14 +191,16 @@ type fakeRoleListener struct {
 	holders map[string]string
 }
 
-func (l *fakeRoleListener) RoleHolder(_ context.Context, role string) (string, string, error) {
+func (l *fakeRoleListener) RoleHolder(_ context.Context, role string) (notify.Holder, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if session, ok := l.holders[role]; ok {
-		return session, notify.StateLive, nil
+		return notify.Holder{Session: session, State: notify.StateLive, Side: notify.Listener}, nil
 	}
-	return "", "", nil
+	return notify.Holder{}, nil
 }
+
+func (l *fakeRoleListener) WaitsForAnswer() bool { return false }
 
 func (l *fakeRoleListener) holds(role, session string) {
 	l.mu.Lock()
@@ -217,7 +219,7 @@ func (l *fakeRoleListener) free(role string) {
 
 type heldTopicsOptions struct {
 	launched          bool
-	roleHolder        func(ctx context.Context, role string) (string, string, error)
+	roleHolder        func(ctx context.Context, role string) (notify.Holder, error)
 	log               *slog.Logger
 	controllerSession string
 }

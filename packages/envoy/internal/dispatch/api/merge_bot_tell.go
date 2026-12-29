@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -60,14 +61,13 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	if err != nil {
 		return false, err
 	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
-	created, stored, err := s.queueIssueComment(ctx, tx, ledger, left.IssueKey, model.Actor{Kind: "system", ID: "merge-bot"}, body)
+	writes := writequeue.New(tx, writequeue.Hooks{})
+	created, stored, err := s.queueIssueComment(ctx, tx, writes, issueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
 	if err != nil {
 		return false, err
 	}
 	var commentID string
-	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+	if err := writes.AfterWrites(func(b *store.WriteBatch) error {
 		payload, ok := created.Payload.(model.CommentEventPayload)
 		if !ok {
 			return fmt.Errorf("queued issue comment carries a %T payload, not a comment", created.Payload)
@@ -78,7 +78,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	}); err != nil {
 		return false, err
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := writes.Commit(ctx); err != nil {
 		return false, err
 	}
 	s.publish(ctx, appendedEvents(created)...)

@@ -39,7 +39,11 @@ _PROJECT_MOVE = [
     ("daemon_project_move_interruption_test", "TestAProjectRestartDistinguishesAnInterruptedReleaseFromHandDeletion"),
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + [test for _, test in _PROJECT_MOVE]
+_WORKER_STREAM_TLS = [
+    "TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort",
+]
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + [test for _, test in _PROJECT_MOVE] + _WORKER_STREAM_TLS
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
@@ -86,6 +90,24 @@ def daemon_test_parts(daemon_test_env):
                 "tmux",
             ],
         )
+
+    go_test_part(
+        name = "daemon_worker_stream_tls_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_WORKER_STREAM_TLS),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
 
     go_test_part(
         name = "daemon_nats_grant_servers_test",

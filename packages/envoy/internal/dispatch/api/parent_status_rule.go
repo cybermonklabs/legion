@@ -651,7 +651,7 @@ func (s *server) queueReopenAboveEvents(
 			}
 			appended = append(appended, child)
 		}
-		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, parentStatusRuleActor, fmt.Sprintf(
+		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, issueOwner(key), parentStatusRuleActor, fmt.Sprintf(
 			"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
 			move.before.Status, issueBelowForComment(move.before.Project, above.cause), statusChangeRuleSentence))
 		if err != nil {
