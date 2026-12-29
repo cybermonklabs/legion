@@ -188,6 +188,57 @@ func TestRepositoryBranchRefreshBacksOffARefusedRepository(t *testing.T) {
 	}
 }
 
+func TestARepositoryWhoseWriteFailsLeavesTheNextPassToTheOthers(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const failing, following = "acme/a-failing", "acme/b-following"
+	seedProjectRepository(t, ctx, pool, "FAIL", "A repository whose write fails", failing)
+	seedProjectRepository(t, ctx, pool, "NEXT", "The repository after it", following)
+	fake := newFakeGitHub(t)
+	reads := map[string]*atomic.Int32{failing: {}, following: {}}
+	for repo, count := range reads {
+		fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+			count.Add(1)
+			fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repo)
+		})
+	}
+	refusal := errors.New("refuse the failing repository's branch")
+	refused := store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var writes bool
+		if err := tx.QueryRow(ctx, `select exists (select from repository_default_branches where repo = $1)`, failing).Scan(&writes); err != nil {
+			return err
+		}
+		if writes {
+			return refusal
+		}
+		return nil
+	})
+	client, broker := fake.newTestClient(), events.NewBroker()
+	if err := RefreshRepositoryBranches(refused, pool, broker, client); !errors.Is(err, refusal) {
+		t.Fatalf("the pass answered %v, want the refused write", err)
+	}
+	if err := RefreshRepositoryBranches(refused, pool, broker, client); err != nil {
+		t.Fatalf("the next pass answered %v, want none: the failed repository waits for its retry", err)
+	}
+	if first, second := reads[failing].Load(), reads[following].Load(); first != 1 || second != 1 {
+		t.Errorf("two passes read %s %d times and %s %d times, want each once", failing, first, following, second)
+	}
+	if _, err := pool.Exec(ctx, `update repository_default_branch_read_retries set retry_at = now() - interval '1 minute'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
+		t.Fatal(err)
+	}
+	var recorded, waiting int
+	if err := pool.QueryRow(ctx, `select (select count(*) from repository_default_branches where default_branch = 'main'),
+		(select count(*) from repository_default_branch_read_retries)`).Scan(&recorded, &waiting); err != nil {
+		t.Fatal(err)
+	}
+	if recorded != 2 || waiting != 0 {
+		t.Errorf("after the retry %d repositories hold their branch and %d wait, want 2 and 0", recorded, waiting)
+	}
+}
+
 func TestAMergeWindowDefaultBranchChangeCorrectsFinalization(t *testing.T) {
 	t.Parallel()
 	reconcile, _ := newWindowTestReconcile(t, &windowTestCI{present: true})

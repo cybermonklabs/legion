@@ -286,6 +286,7 @@ go_test(
         "population_test.go",
         "production_warnings_test.go",
         "projections_test.go",
+        "pull_request_finalized_plan_test.go",
         "pull_request_finalized_test.go",
         "pull_request_heads_attribution_complete_test.go",
         "pull_request_heads_edited_test.go",

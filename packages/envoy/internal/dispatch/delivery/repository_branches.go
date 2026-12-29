@@ -83,21 +83,29 @@ func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *ev
 			} else {
 				failures = append(failures, fmt.Errorf("read the default branch of %s: %w", repo, err))
 			}
-			if _, err := pool.Exec(ctx, `
-				insert into repository_default_branch_read_retries (repo, retry_at) values ($1, $2)
-				on conflict (repo) do update set retry_at = excluded.retry_at`, repo, readAt.Add(delay)); err != nil {
-				failures = append(failures, fmt.Errorf("delay the next default branch read of %s: %w", repo, err))
+			if err := delayRepositoryRead(ctx, pool, repo, readAt.Add(delay)); err != nil {
+				failures = append(failures, err)
 			}
 			continue
 		}
-		if err := recordRepositoryBranch(ctx, pool, broker, repo, answer.DefaultBranch, readAt); err != nil {
+		if err := errors.Join(recordRepositoryBranch(ctx, pool, broker, repo, answer.DefaultBranch, readAt),
+			recordProjectRepositoryIDs(ctx, pool, repo, answer.ID)); err != nil {
 			failures = append(failures, err)
-		}
-		if err := recordProjectRepositoryIDs(ctx, pool, repo, answer.ID); err != nil {
-			failures = append(failures, err)
+			if ctx.Err() == nil {
+				failures = append(failures, delayRepositoryRead(ctx, pool, repo, readAt.Add(repositoryBranchRetryAfter)))
+			}
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func delayRepositoryRead(ctx context.Context, pool *store.Pool, repo string, until time.Time) error {
+	if _, err := pool.Exec(ctx, `
+		insert into repository_default_branch_read_retries (repo, retry_at) values ($1, $2)
+		on conflict (repo) do update set retry_at = excluded.retry_at`, repo, until); err != nil {
+		return fmt.Errorf("delay the next default branch read of %s: %w", repo, err)
+	}
+	return nil
 }
 
 // recordProjectRepositoryIDs records GitHub's id of repo, from its repository read, for each project
