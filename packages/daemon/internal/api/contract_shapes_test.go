@@ -1103,11 +1103,11 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 	{answer: AnswerState, path: "issues.*.architectStalls.*"}: architectStallsNoLongerWritten,
 	{answer: AnswerIssueRecord, path: "architectStalls"}:      architectStallsNoLongerWritten,
 	{answer: AnswerIssueRecord, path: "architectStalls.*"}:    architectStallsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims"}:            strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*"}:          strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*.issue"}:    strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*.role"}:     strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*.state"}:    strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims"}:             strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*"}:           strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.issue"}:     strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.role"}:      strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.state"}:     strandedClaimsNoLongerWritten,
 }
 
 func optionalKeyNoLongerWritten(answer AnswerID, path string) bool {
