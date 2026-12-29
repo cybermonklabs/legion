@@ -160,7 +160,7 @@ const pruneChangeBatch = `
 	with aged as materialized (
 		select ctid as place, at from delivery_changes
 		where at >= $1 and at < now() - $2::interval
-		order by at, seq limit $3 for update nowait
+		order by at limit $3 for update nowait
 	), pruned as (
 		delete from delivery_changes using aged where delivery_changes.ctid = aged.place returning aged.at
 	)
