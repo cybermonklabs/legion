@@ -121,7 +121,7 @@ test("the architecture files keep the layout", () => {
   expect(exitCode).toBe(0);
 });
 
-test("runbook links to rollback procedures resolve", () => {
+test("runbook links to Kubernetes and rollback procedures resolve", () => {
   const sources = markdownFiles(REPO_ROOT, ROLLBACKS);
   const cache = new Map<string, MarkdownNode[]>();
   function read(file: string): MarkdownNode[] {
