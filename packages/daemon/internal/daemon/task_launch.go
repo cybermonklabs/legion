@@ -80,7 +80,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		}
 		return nil
 	}
-	if !slot.LaunchReady || slot.Attempt == "" || slot.ClosedAt != nil || slot.Cancelled {
+	if !slot.LaunchReady || slot.Attempt == "" || slot.ClosedAt != nil {
 		return nil
 	}
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
