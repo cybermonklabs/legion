@@ -11,8 +11,10 @@ const timestampSyntax = "Use an RFC 3339 timestamp with seconds and an offset.";
  * Dispatch's own `/api/v2`, which a conformance driver compares them against.
  */
 export function utcNanos(value: string): bigint | string {
+  // RFC 3339's year is four digits, so an extended year (`+010000-01-01T00:00:00Z`) is not one of
+  // its timestamps and is refused here rather than in each caller.
   const match =
-    /^((?:\d{4}|[+-]\d{6})-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60))(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(
+    /^(\d{4}-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60))(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(
       value
     );
   if (match === null) return timestampSyntax;
@@ -60,7 +62,6 @@ export const experimentWindowSchema = z
   .refine((window) => experimentBounds(window) !== null);
 
 export function parseExperimentWindow(from: string, to: string): Window {
-  if (/^[+-]/.test(from) || /^[+-]/.test(to)) throw new SelectionError(timestampSyntax);
   const bounds = readBounds(from, to);
   if (bounds.message !== undefined) throw new SelectionError(bounds.message, bounds.field);
   return { from: formatExperimentTime(bounds.from), to: formatExperimentTime(bounds.to) };

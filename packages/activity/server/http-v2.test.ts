@@ -288,6 +288,8 @@ test.each([
   ["from with a one-digit hour", { from: "2026-12-26T9:00:00Z" }, notTime],
   ["from with an offset of +24:00", { from: "2026-12-26T19:00:00+24:00" }, notTime],
   ["from with an offset minute of 60", { from: "2026-12-26T19:00:00+00:60" }, notTime],
+  ["from with an extended year", { from: "+010000-01-01T00:00:00Z" }, notTime],
+  ["from with a negative extended year", { from: "-000001-01-01T00:00:00Z" }, notTime],
   ["from at a leap second", { from: "2026-12-26T23:59:60Z" }, leapSecond],
   [
     "from equal to to",
