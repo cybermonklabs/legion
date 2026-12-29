@@ -426,7 +426,14 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       >
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
         {dismiss === undefined ? null : (
-          <DismissControl mute={mute !== undefined && !muteInMenu} place="head" shown thread={dismiss} />
+          <RefusalHost.Provider value={refusalHost}>
+            <DismissControl
+              mute={mute !== undefined && !muteInMenu}
+              place="head"
+              shown
+              thread={dismiss}
+            />
+          </RefusalHost.Provider>
         )}
         <More
           assign={assign?.inMenu === true ? assign.facts : undefined}
