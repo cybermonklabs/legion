@@ -230,6 +230,7 @@ with_tools_test(
     name = "nats_callout_sessions_test",
     size = "medium",
     args = ["scripts/e2e/nats-callout-sessions.sh"],
+    command_case = True,
     data = [
         "e2e/nats-callout-sessions.sh",
         "//:bazel_pins",
@@ -288,6 +289,7 @@ bun_build(
     with_tools_test(
         name = "verification_results_" + part + "_test",
         size = "small",
+        command_case = True,
         data = [
             ":verification_results_bundle",
             "//:bazel_pins",
@@ -354,6 +356,7 @@ _BROKER_PROOFS = {
         name = "dispatch_broker_" + part + "_test",
         size = "small",
         args = [test_name],
+        command_case = True,
         data = [
             ":dispatch_broker_clients_bundle",
             "//:bazel_pins",
@@ -433,6 +436,7 @@ bun_build(
         name = "dispatch_delivery_intents_" + case.replace("-", "_") + "_test",
         size = "small",
         args = ["scripts/e2e/dispatch-delivery-intents.sh"],
+        command_case = True,
         data = [
             "e2e/dispatch-delivery-intents.sh",
             ":delivery_intents_driver_bundle",

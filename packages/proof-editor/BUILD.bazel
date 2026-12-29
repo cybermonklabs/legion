@@ -314,6 +314,7 @@ filegroup(
 with_tools_test(
     name = "proof_sdk_offline",
     size = "small",
+    command_case = True,
     args = [
         "bazel/bun/proof-sdk-offline.sh",
         "check",

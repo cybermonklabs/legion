@@ -3,6 +3,7 @@
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+load("//bazel/sh:command_result.bzl", "command_rule_test")
 load("//bazel/sh:defs.bzl", "docker_refusal", "test_tags")
 load("//bazel/tools:defs.bzl", "tools_refusal")
 
@@ -71,7 +72,7 @@ _timed_launcher_test = unittest.make(
 )
 
 def wrapper_contract_tests():
-    _declaration_test(name = "declaration_test", size = "small")
+    command_rule_test(_declaration_test, name = "declaration_test", size = "small")
     go_test(
         name = "pipeline_test",
         size = "small",
@@ -115,7 +116,8 @@ def wrapper_contract_tests():
         target_compatible_with = _LINUX,
         tools = ["go"],
     )
-    _timed_launcher_test(
+    command_rule_test(
+        _timed_launcher_test,
         name = "timed_launcher_contract_test",
         size = "small",
         launcher = ":service_pipeline_test_service",

@@ -63,6 +63,7 @@ exports_files(
 with_tools_test(
     name = "differential",
     size = "medium",
+    command_case = True,
     args = [
         "--in",
         "packages/envoy/internal/dispatch/pmdoc",

@@ -291,7 +291,16 @@ if [[ $group == all || $group == query-graph ]]; then
 echo "case: shard inventory does not count as another Go test runner"
 defaults
 extra="$(RULE_SRCS='//bazel/go:shard-partition-check.sh' rule "$pkg:daemon_shards_test" \
-  sh_test - - "$pkg:daemon_test_inner" "\$(rootpath :daemon_test_inner)" 8)"$'\n'
+  sh_test - - "$pkg:daemon_test_inner" '$(rootpath :daemon_test_inner)' 8)
+$(RULE_SRCS='//bazel/sh:command-result.sh' rule "$pkg:daemon_reported_shards_test" sh_test - - \
+  "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" \
+  '$(rlocationpath //bazel/go:shard-partition-check.sh)' '$(rootpath :daemon_test_inner)' 8)
+$(RULE_SRCS='//bazel/sh:command-result.sh' RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/go:shard-partition-check.sh)' \
+  rule "$pkg:daemon_tools_shards_test" sh_test - - "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" \
+  '$(rlocationpath //bazel/tools:with-tools.sh)' '$(rootpath :daemon_test_inner)' 8)
+$(RULE_SRCS='//bazel/sh:command-result.sh' rule "$pkg:daemon_reported_test" sh_test - - \
+  "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" \
+  '$(rlocationpath :daemon_test_inner)' -test.run '^TestA$$')"$'\n'
 run_check shard_inventory
 check "the shard inventory is not a second Go test target" "$(is "$status:$out" '0:')"
 status=0
@@ -302,10 +311,14 @@ from go_name_lists import go_tests
 
 graph, package = sys.argv[1:]
 targets = go_tests(graph)
-print(package + ":daemon_test" in targets, package + ":daemon_shards_test" in targets)
+print(f"{package}:daemon_test" in targets)
+print(*(f"{name}={f'{package}:daemon_{name}_test' in targets}"
+        for name in ("shards", "reported_shards", "tools_shards")))
+print(targets[f"{package}:daemon_reported_test"].args)
 PY
 ) || status=$?
-check "the ordinary target is present but the shard inventory target is not" "$(is "$status:$out" '0:True False')"
+check "all partition checks are excluded and the reported Go runner keeps its selector" \
+  "$(is "$status:$out" $'0:True\nshards=False reported_shards=False tools_shards=False\n[\'-test.run\', \'^TestA$$\']')"
 
 echo "case: a wrapper's --test names the one test its inner runs, unless the inner's own -test.run replaces it"
 inner='$(rootpath :daemon_test_inner)'

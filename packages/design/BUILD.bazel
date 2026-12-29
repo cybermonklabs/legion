@@ -95,6 +95,7 @@ _CONSUMER_SHARDS = [
     bun_script_test(
         name = "consumer_browser_shard_%d" % target,
         size = "small",
+        command_case = False,
         command = [
             "scripts/consumer-browser.sh",
             "%d" % target,
@@ -115,6 +116,7 @@ _CONSUMER_SHARDS = [
             "scripts/shard-weights.json",
             "tsconfig.json",
             ":consumer_page",
+            "//packages/dispatch:playwright_case_timing",
         ],
         directory = "packages/design",
         env = {

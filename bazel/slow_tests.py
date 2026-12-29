@@ -2,17 +2,17 @@
 """No slow test comes back: a test case over 60 s, or a raise of a test target's limit, fails.
 
 `slow_tests.py cases [--bep FILE] [--exceptions FILE] DIR...` reads every test.xml under each DIR
-(a bazel-testlogs tree, or ci's collected test-reports and failed-tests). For Go, Bazel identifies
-the cap fragment declared by the tested action, and test-case-exceptions.tsv beside the exceptions
-file supplies its caps. A lower entry in the timing exceptions still applies. With neither entry
-the limit is 60 s. With --bep, Bazel's build event file says which attempts ran, which came from the
-cache and which tests never started. Each case counts once per target, at its slowest report:
+(a bazel-testlogs tree, or ci's collected test-reports and failed-tests). Go and Bun use the cap
+fragment of the executed Bazel action. Playwright reports the effective timeout of each try.
+A lower entry in the timing exceptions still applies. With neither entry the limit is 60 s.
+With --bep, Bazel's build event file also identifies native Go records and says which attempts
+ran, which came from the cache and which tests never started:
   0  every case it timed took no more than its limit;
   1  it refused a case (the case is named);
   2  it refused nothing, but could not read everything it had to: a test.xml that does not parse,
      holds no case or gives a time that is no finite number of seconds; an attempt that ran and left
-     no test.xml; a target that timed out with Bazel's own report alone; a build event file without
-     Bazel's last event; or no test.xml at all.
+     no test.xml; an attempt with Bazel's own report alone; a build event file without Bazel's
+     last event; or no test.xml at all.
 
 A Go top-level test's time is its <testsuite time> (RUN to PASS, its parallel subtests included)
 when it never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait,
@@ -37,6 +37,7 @@ import contextlib
 import json
 import math
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -56,12 +57,14 @@ WHOLE = "*"  # the case column of a row for the time of a target whose test.xml 
 MOVED = re.compile(r"moved from (//\S+)(?: (.+))?")
 ATTEMPT_DIR = re.compile(r"run-\d+-shard-\d+-attempt-\d+|[0-9a-f]{64}|shard_\d+_of_\d+|run_\d+_of_\d+|test_attempts")
 REPORT = re.compile(r"test\.xml|attempt_\d+\.xml")
+RIG_REPORT = re.compile(r"test\.outputs/casecap/go-[0-9]+\.jsonl")
 MISSING_LOG = "test.log is missing, so it is read as paused: the longest case of its suite"
 SHARD_PART = r"_shard_\d+$"
 GO_CASE_NAME = r"(?:Test|Fuzz|Example)\w*"
 GO_CASE_ID = re.compile(r'\["(' + GO_CASE_NAME + r')"\]')
-GO_CAP_FRAGMENTS = "//bazel/casecap/fragments:"
-GO_SERVICE_LINK = {"timed_service_test": "service", "service_test": "test", "service_test_binary": "test"}
+CAP_FRAGMENTS = "//bazel/casecap/fragments:"
+SERVICE_LINK = {"timed_service_test": "service", "service_test": "test", "service_test_binary": "test"}
+BUN_EXECUTABLE = "$(rlocationpath @bun//:bun)"
 CACHED = " (a cached result: this job did not run it; the time is its earlier run's)"
 
 
@@ -108,8 +111,8 @@ def label_of(target):
 
 
 def read_case_caps(path):
-    """Return the Go caps and the full fragment rows of each public target."""
-    go_caps, fragments = defaultdict(dict), defaultdict(dict)
+    """Return runner-specific caps and the full fragment rows of each public target."""
+    caps, fragments = defaultdict(dict), defaultdict(dict)
     for number, line in enumerate(path.read_bytes().decode("utf-8").split("\n"), 1):
         if not line or (number == 1 and line == "public_target\trunner\tcase_id\tcap_seconds\tfrom"):
             continue
@@ -126,15 +129,16 @@ def read_case_caps(path):
             case = GO_CASE_ID.fullmatch(case_id)
             if not case:
                 raise ValueError(f"{path}:{number}: malformed Go case identity")
-            go_caps[label][case[1]] = int(limit)
-    return go_caps, fragments
+            case_id = case[1]
+        caps[label, runner][case_id] = int(limit)
+    return caps, fragments
 
 
 def fragment_bytes(rows):
     return "".join(f"{case}\t{limit}\n" for case, limit in sorted(rows.items())).encode("utf-8")
 
 
-def query_go_case_rules(labels, workspace):
+def query_case_rules(labels, workspace):
     """Read the exact test rules and their service launchers from the tested checkout."""
     targets = " ".join(json.dumps(label) for label in labels)
     query = (f"let tests = set({targets}) in let runners = $tests + labels(service, $tests) in "
@@ -147,15 +151,15 @@ def query_go_case_rules(labels, workspace):
             result = subprocess.run(
                 [bazel, "query", "--lockfile_mode=error", "--output=streamed_jsonproto", "--noproto:locations",
                  "--noproto:rule_inputs_and_outputs", "--noproto:flatten_selects",
-                 "--proto:output_rule_attrs=env,env_inherit,service,test", f"--query_file={request.name}"],
+                 "--proto:output_rule_attrs=env,env_inherit,args,service,test", f"--query_file={request.name}"],
                 cwd=workspace, capture_output=True, text=True, timeout=75,
             )
         except subprocess.TimeoutExpired as error:
-            raise ValueError("Bazel query for Go case caps did not finish in 75 seconds") from error
+            raise ValueError("Bazel query for case caps did not finish in 75 seconds") from error
     if result.returncode:
         errors = result.stderr.strip().splitlines()
         reason = errors[-1] if errors else f"exit {result.returncode}"
-        raise ValueError(f"Bazel query for Go case caps failed: {reason}")
+        raise ValueError(f"Bazel query for case caps failed: {reason}")
     rules = {}
     for line in result.stdout.splitlines():
         record = json.loads(line)
@@ -165,65 +169,86 @@ def query_go_case_rules(labels, workspace):
     return rules
 
 
-def go_case_fragment(rules, label):
-    """Find the fragment the Go wrapper receives on this rule's execution route."""
-    fields = {"LEGION_CASE_CAP_TARGET", "LEGION_CASE_CAPS"}
-    declarations, visited, current = [], set(), label
+def case_declaration(rules, label, runner):
+    """Find the cap fragment and Bun directory on the report's execution route."""
+    prefix = "LEGION_GO_RIG_CASE_CAP" if runner == "go-rig" else "LEGION_CASE_CAP"
+    identity, cap_field = prefix + "_TARGET", prefix + "S"
+    fields = {identity, cap_field}
+    declarations, directories, visited, current = [], set(), set(), label
     while current:
         if current in visited or current not in rules:
             raise ValueError(f"{label}: no unique Bazel test rule at {current}")
         visited.add(current)
         kind, attrs = rules[current]
-        link = attrs.get(GO_SERVICE_LINK.get(kind), {})
+        link = attrs.get(SERVICE_LINK.get(kind), {})
         env = attrs.get("env", {})
         inherit = attrs.get("env_inherit", {})
         if any("selectorList" in attr for attr in (env, inherit, link)):
-            raise ValueError(f"{current}: configurable Go cap attributes have no single declaration")
+            raise ValueError(f"{current}: configurable {runner} cap attributes have no single declaration")
         if fields.intersection(inherit.get("stringListValue", ())):
             raise ValueError(f"{label}: case cap cannot come from inherited environment")
         values = {pair["key"]: pair["value"] for pair in env.get("stringDictValue", ())}
         if fields.intersection(values):
             declarations.append(values)
+        if runner == "bun":
+            arguments = attrs.get("args", {}).get("stringListValue", [])
+            if BUN_EXECUTABLE in arguments:
+                index = arguments.index(BUN_EXECUTABLE)
+                if len(arguments) <= index + 2 or "--junit" not in arguments[index + 3:]:
+                    raise ValueError(f"{current}: no Bun JUnit command directory")
+                directories.add(arguments[index + 2])
         current = link.get("stringValue")
-    if not declarations:
+    directory = None
+    if runner == "bun":
+        if len(directories) != 1:
+            raise ValueError(f"{label}: no unique Bun command directory on its execution route")
+        directory, = directories
+        if directory != "." and not repo_path(directory):
+            raise ValueError(f"{label}: invalid Bun command directory {directory!r}")
+    if not declarations and runner == "go-rig":
         return None
-    if len(declarations) != 1 or declarations[0].get("LEGION_CASE_CAP_TARGET") != label:
-        raise ValueError(f"{label}: missing or conflicting Go case cap target declaration")
-    reference = declarations[0].get("LEGION_CASE_CAPS")
+    if not declarations and runner == "go":
+        return None, directory
+    if len(declarations) != 1 or declarations[0].get(identity) != label:
+        raise ValueError(f"{label}: missing or conflicting {runner} case cap target declaration")
+    reference = declarations[0].get(cap_field)
     if reference == "default":
-        return None
+        return None, directory
     fragment = re.fullmatch(r"\$\(rlocationpath (//bazel/casecap/fragments:[^\s)]+)\)", reference or "")
     if not fragment:
-        raise ValueError(f"{label}: invalid Go case cap fragment declaration")
-    return fragment[1]
+        raise ValueError(f"{label}: invalid {runner} case cap fragment declaration")
+    return fragment[1], directory
 
 
-def go_caps_for_reports(labels, ledger):
-    if not labels or ledger is None or not ledger.is_file():
+def case_caps_for_reports(actions, ledger):
+    if not actions or ledger is None or not ledger.is_file():
         return {}
-    rules = query_go_case_rules(sorted(labels), ledger.resolve().parent.parent)
-    go_caps, fragments = read_case_caps(ledger)
+    rules = query_case_rules(sorted({label for label, _ in actions}), ledger.resolve().parent.parent)
+    caps, fragments = read_case_caps(ledger)
     owners = defaultdict(list)
     for owner in fragments:
-        owners[GO_CAP_FRAGMENTS + path_of(owner) + ".tsv"].append(owner)
+        owners[CAP_FRAGMENTS + path_of(owner) + ".tsv"].append(owner)
     caps_by_action, checked = {}, set()
-    for label in labels:
+    for label, runner in sorted(actions):
         try:
-            fragment = go_case_fragment(rules, label)
+            declaration = case_declaration(rules, label, runner)
+            if declaration is None:
+                continue
+            fragment, directory = declaration
             if fragment is None:
-                caps_by_action[label] = label, {}
+                caps_by_action[label, runner] = label, {}, directory
                 continue
             if len(owners[fragment]) != 1:
                 raise ValueError(f"{fragment}: no unique public target in {ledger}")
             owner, = owners[fragment]
             if fragment not in checked:
-                file = ledger.parent / "casecap/fragments" / fragment.removeprefix(GO_CAP_FRAGMENTS)
+                file = ledger.parent / "casecap/fragments" / fragment.removeprefix(CAP_FRAGMENTS)
                 if file.read_bytes() != fragment_bytes(fragments[owner]):
                     raise ValueError(f"{file}: case caps differ from {ledger}")
                 checked.add(fragment)
-            caps_by_action[label] = owner, go_caps[owner]
+            caps_by_action[label, runner] = owner, caps[owner, "bun" if runner == "bun" else "go"], directory
         except (OSError, ValueError) as error:
-            caps_by_action[label] = str(error)
+            caps_by_action[label, runner] = str(error)
     return caps_by_action
 
 
@@ -269,7 +294,7 @@ def go_times(samples, log, threshold, caps):
     paused = None
     for top, whole, longest, how in samples:
         if whole is None:
-            yield top, None, how
+            yield top, top, None, how
             continue
         if whole > min(threshold, caps.get(top, LIMIT)) and whole > longest:
             if paused is None:
@@ -279,7 +304,7 @@ def go_times(samples, log, threshold, caps):
                 whole = longest
             elif top in paused:
                 whole = longest
-        yield top, whole, how
+        yield top, top, whole, how
 
 
 def read_paused(log):
@@ -294,34 +319,136 @@ def read_paused(log):
     return names
 
 
-def bun_times(element, path=()):
+def repo_path(path):
+    return (bool(path) and path not in (".", "..") and not path.startswith(("/", "../"))
+            and not any(char in path for char in "\\\0") and posixpath.normpath(path) == path)
+
+
+def junit_samples(element, path=()):
     for child in element:
         if child.tag == "testsuite":
-            yield from bun_times(child, (*path, child.get("name", "")))
-        elif child.tag == "testcase" and not (child.get("time") is None and child.find("skipped") is not None):
-            name = " > ".join((*path, child.get("name", "")))  # a skipped case with no time did not run
+            yield from junit_samples(child, (*path, child.get("name", "")))
+        elif child.tag == "testcase":
+            skipped = child.find("skipped") is not None
+            title = child.get("name", "")
+            if skipped and (child.get("time") is None or title == "(unnamed)" and not child.get("line")):
+                continue
+            name = " > ".join((*path, title))
+            identity = (child.get("file", ""), *path[1:], title)
             try:
-                yield name, seconds(child), ""
+                yield name, identity, seconds(child), ""
             except ValueError as error:
-                yield name, None, str(error)  # the other cases are still timed
+                yield name, identity, None, str(error)
+
+
+def junit_times(samples, directory, caps):
+    seen = set()
+    for name, (file, *titles), took, how in samples:
+        identity = name
+        if directory is not None:
+            relative = posixpath.normpath(posixpath.join(directory, file))
+            if not file or posixpath.isabs(file) or not repo_path(relative):
+                yield name, name, None, f"{name}: invalid Bun case file {file!r}"
+                continue
+            identity = json.dumps([relative, *titles], ensure_ascii=False, separators=(",", ":"))
+            identity = identity.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+            if identity in caps:
+                if identity in seen:
+                    yield name, identity, None, f"{name}: ambiguous Bun case cap for duplicate {identity}"
+                    continue
+                seen.add(identity)
+        yield name, identity, took, how
+
+
+def native_output_names(names):
+    if names is None:
+        raise ValueError("Bun report has no native Go report names")
+    outputs = [f"test.outputs/casecap/{name}" for name in names.split()]
+    if len(set(outputs)) != len(outputs) or any(not RIG_REPORT.fullmatch(name) for name in outputs):
+        raise ValueError("Bun report has invalid native Go report names")
+    return set(outputs)
+
+
+def nested_go_cases(path):
+    cases, complete = [], False
+    with path.open(encoding="utf-8") as lines:
+        for line in lines:
+            row = json.loads(line)
+            if complete or not isinstance(row, dict):
+                raise ValueError("invalid nested Go case record")
+            if len(row) == 1 and row.get("complete") is True:
+                complete = True
+                continue
+            name, status, took, wait = row.get("case"), row.get("status"), row.get("seconds"), row.get("wait", 0)
+            if (row.keys() - {"case", "status", "seconds", "wait"}
+                    or not isinstance(name, str) or not re.fullmatch(GO_CASE_NAME, name)
+                    or status not in ("pass", "fail", "skip")
+                    or not all(type(value) in (int, float) and math.isfinite(value) for value in (took, wait))
+                    or not 0 <= wait <= took):
+                raise ValueError(f"invalid nested Go case record for {name!r}")
+            cases.append((name, took - wait, status))
+    if not complete:
+        raise ValueError("nested Go report is missing completion footer")
+    if not cases:
+        raise ValueError("nested Go report holds no case")
+    return cases
+
+
+PLAYWRIGHT_TIMING_PROPERTY = "property[@name='legion.case-timing']"
+
+
+def playwright_times(suites):
+    for suite in suites:
+        for case in suite.findall("testcase"):
+            name = f"{suite.get('name', '')} > {case.get('name', '')}"
+            properties = case.findall(f"properties/{PLAYWRIGHT_TIMING_PROPERTY}")
+            skipped = case.find("skipped") is not None
+            if skipped and not properties:
+                continue
+            try:
+                if not skipped:
+                    seconds(case)
+                if len(properties) != 1:
+                    raise ValueError("missing Playwright case timing" if not properties else "duplicate Playwright case timing")
+                records = json.loads(properties[0].get("value", ""))
+                if not isinstance(records, list) or not records:
+                    raise ValueError("empty Playwright case timing")
+                seen = set()
+                for row in records:
+                    if (not isinstance(row, dict) or row.keys() != {"retry", "timeout", "duration"}
+                            or not all(type(value) is int and 0 <= value < 2**53 for value in row.values())
+                            or row["retry"] in seen):
+                        raise ValueError("invalid Playwright case timing")
+                    retry, timeout, duration = row["retry"], row["timeout"], row["duration"]
+                    seen.add(retry)
+                    yield name, (retry, timeout), duration / 1000, "", timeout / 1000 or LIMIT
+            except ValueError as error:
+                yield name, (), None, f"{name}: {error}", None
 
 
 def read_case_report(xml):
-    """Read the runner, its case durations, and failed case names from one XML report."""
+    """Read the runner, case durations, failed case names, and native Go report names."""
     try:
         root = ElementTree.parse(xml).getroot()
     except (ElementTree.ParseError, OSError, LookupError, UnicodeError) as error:
         raise ValueError(f"{xml} does not parse: {error!r}") from error
-    if root.get("name") == "bun test":
-        return "bun", list(bun_times(root)), failed_cases(root, "bun")
     cases, suites = list(root.iter("testcase")), list(root.iter("testsuite"))
-    if (len(cases) == len(suites) == 1 and cases[0].get("duration") is not None
+    marked_playwright = any(case.find(f".//{PLAYWRIGHT_TIMING_PROPERTY}") is not None for case in cases)
+    playwright_envelope = (root.tag == "testsuites"
+                           and {"id", "tests", "failures", "skipped", "errors", "time"} <= root.attrib.keys())
+    if marked_playwright and not playwright_envelope:
+        raise ValueError(f"{xml}: invalid Playwright JUnit envelope")
+    if not marked_playwright and root.get("name") == "bun test":
+        return "bun", list(junit_samples(root)), failed_cases(root, "bun"), root.get("legion.native-go-reports")
+    if (not marked_playwright and len(cases) == len(suites) == 1 and cases[0].get("duration") is not None
             and cases[0].get("name") == suites[0].get("name")):
-        return "bazel", [], None  # Bazel's own report has one case named as its suite.
+        return "bazel", [], None, None  # Bazel's own report has one case named as its suite.
+    if playwright_envelope:
+        return "browser", list(playwright_times(suites)), failed_cases(root, "other"), None
     if root.tag != "testsuites" or root.attrib:
         content = [root] if root.tag == "testsuite" else root
-        return "other", list(bun_times(content)), failed_cases(root, "other")
-    return "go", list(go_samples(root)), failed_cases(root, "go")
+        return "other", list(junit_samples(content)), failed_cases(root, "other"), None
+    return "go", list(go_samples(root)), failed_cases(root, "go"), None
 
 
 def failed_cases(root, kind):
@@ -342,17 +469,18 @@ def failed_cases(root, kind):
 
 
 def read_case_reports(reports, report_labels):
-    parsed, go_labels = {}, set()
+    parsed, actions = {}, set()
     for target, found in reports.items():
         for xml in chain.from_iterable(found.values()):
             if xml not in parsed:
                 try:
                     parsed[xml] = read_case_report(xml)
                 except ValueError as error:
-                    parsed[xml] = "unreadable", (), str(error)
-            if parsed[xml][0] == "go":
-                go_labels.add(report_labels[target])
-    return parsed, go_labels
+                    parsed[xml] = "unreadable", (), str(error), None
+            kind = parsed[xml][0]
+            if kind in ("go", "bun"):
+                actions.add((report_labels[target], kind))
+    return parsed, actions
 
 
 def found_reports(dirs, bep=None):
@@ -411,7 +539,9 @@ def read_bep(path):
                 ids = event["id"]["testResult"]
                 label, key = ids["label"], tuple(int(ids.get(field, 0)) for field in ("run", "shard", "attempt"))
                 config = (ids.get("configuration") or {}).get("id", "")
-                wrote = any(output.get("name") == "test.xml" for output in result.get("testActionOutput") or [])
+                outputs = [output.get("name", "") for output in result.get("testActionOutput") or []]
+                wrote = "test.xml" in outputs
+                rig = sorted({name for name in outputs if isinstance(name, str) and RIG_REPORT.fullmatch(name)})
                 cached = bool(result.get("cachedLocally") or (result.get("executionInfo") or {}).get("cachedRemotely"))
                 millis = result.get("testAttemptDurationMillis")
                 if millis is not None and (isinstance(millis, bool) or not re.fullmatch(r"\d{1,18}", str(millis))):
@@ -423,7 +553,9 @@ def read_bep(path):
             entry["keys"][key] += 1
             entry["cached"][key] += cached
             entry["results"].append({"key": key, "config": config, "wrote": wrote, "status": result.get("status", ""),
+                                     "cached": cached,
                                      "millis": None if millis is None else int(millis),
+                                     "rig": rig,
                                      "hash": hashlib.sha256(config.encode()).hexdigest()})  # ci's report path names it
     if not read:
         raise ValueError(f"{path} holds no build event")
@@ -483,19 +615,21 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
         reports = {target: found for target, found in reports.items() if target in attempts}
     report_labels = {target: re.sub(r"^@@?", "", attempts[target]["label"] if bep else label_of(target))
                      for target in reports}
-    parsed, go_labels = read_case_reports(reports, report_labels)
-    action_caps = go_caps_for_reports(go_labels, case_exceptions)
+    parsed, actions = read_case_reports(reports, report_labels)
+    native_kinds = {label: "go-rig" for label, runner in actions if runner == "bun"}
+    for entry in attempts.values():
+        if any(result["rig"] for result in entry["results"]):
+            native_kinds.setdefault(re.sub(r"^@@?", "", entry["label"]), "go-native")
+    actions.update(native_kinds.items())
+    action_caps = case_caps_for_reports(actions, case_exceptions)
     for target in sorted(set(reports) | set(attempts) | (set(bare) & set(attempts) if bep else set(bare))):
         found, entry = reports.get(target, {}), attempts.get(target)
         label = entry["label"] if entry else label_of(target)
-        row_label = unshard(re.sub(r"^@@?", "", label))
-        go_policy = action_caps.get(report_labels.get(target), (row_label, {}))
-        go_problem = isinstance(go_policy, str)
-        if go_problem:
-            unreadable.append(f"{label}: {go_policy}")
-            go_label, go_caps = row_label, {}
-        else:
-            go_label, go_caps = go_policy
+        exact_label = re.sub(r"^@@?", "", label)
+        row_label = unshard(exact_label)
+        native_kind = native_kinds.get(exact_label)
+        native_policy = action_caps.get((exact_label, native_kind))
+        policy_problems = set()
         cached_targets += bool(entry and +entry["cached"])
         results, final = (entry["results"], entry["final"]) if entry else ([], {})
 
@@ -550,13 +684,32 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
         for directory in bare.get(target, ()):
             problems.append((owner_of(f"{directory}/test.xml"), f"{directory} holds test.log and no test.xml"))
         failed = defaultdict(list)  # (key, configuration) of each owned attempt that failed itself: its failing cases
+        report_dirs = defaultdict(set)
+        native_files = set()
+
+        def find_native_files(index, names, directories):
+            for name in sorted(names):
+                relative = name.removeprefix("test.outputs/")
+                paths = [directory / relative for directory in directories if (directory / relative).is_file()]
+                if not paths:
+                    attempt = f"attempt {results[index]['key']}" if index is not None else "report"
+                    problems.append((index, f"{attempt} wrote a nested Go report that the directories do not hold: {name}"))
+                else:
+                    native_files.update((index, path) for path in paths)
+
+        def remember(case, identity, kind, cap_owner, took, how, cached, declared):
+            key = case, kind, identity, cap_owner
+            if key not in slowest or took > slowest[key][0]:
+                slowest[key] = took, how, cached, declared
+
         for report, copies in sorted(found.items()):
             index = owner.get(report)
             key = results[index]["key"] if index is not None else attempt_of(within(report, target), entry["keys"]) if entry else None
             cached = bool(entry) and (entry["cached"][key] == entry["keys"][key] > 0 if key else
                                       +entry["cached"] == entry["keys"])
             for xml in copies:
-                kind, times, failure_names = parsed[xml]
+                report_dirs[index].add(xml.with_suffix(".outputs"))
+                kind, times, failure_names, native_names = parsed[xml]
                 if kind == "unreadable":
                     problems.append((index, failure_names))
                     continue
@@ -567,18 +720,70 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
                     problems.append((index, f"{xml} holds no case"))
                     continue
                 if kind == "bazel":
+                    if native_kind != "go-native" or index is None or not results[index]["rig"]:
+                        problems.append((index, f"{xml} is Bazel's own report and holds no runner case"))
                     continue
+                if kind == "bun" and isinstance(native_policy, tuple):
+                    try:
+                        expected = native_output_names(native_names)
+                        if not bep:
+                            find_native_files(None, expected, (xml.with_suffix(".outputs"),))
+                        elif index is not None:
+                            advertised = set(results[index]["rig"])
+                            absent = expected - advertised
+                            unexpected = advertised - expected
+                            if absent:
+                                raise ValueError(f"Bazel did not advertise native Go report(s): {', '.join(sorted(absent))}")
+                            if unexpected:
+                                raise ValueError(f"unexpected native Go report(s): {', '.join(sorted(unexpected))}")
+                    except ValueError as error:
+                        problems.append((index, f"{xml}: {error}"))
+                elif kind == "bun" and native_names is not None and native_policy is None:
+                    problems.append((index, f"{xml}: Bun report lists native Go reports without a Bazel rig declaration"))
+                if kind == "browser":
+                    for case, identity, took, how, declared in times:
+                        if took is None:
+                            problems.append((index, how))
+                        else:
+                            remember(case, identity, kind, exact_label, took, how, cached, declared)
+                    continue
+                policy = action_caps.get((report_labels[target], kind), (row_label, {}, None))
+                if isinstance(policy, str):
+                    policy_problems.add(policy)
+                    continue
+                cap_owner, caps, directory = policy
                 if kind == "go":
-                    if go_problem:
-                        continue
-                    times = go_times(times, xml.with_suffix(".log"), lowest[go_label], go_caps)
-                for case, took, how in times:
+                    times = go_times(times, xml.with_suffix(".log"), lowest[cap_owner], caps)
+                else:
+                    times = junit_times(times, directory, caps)
+                for case, identity, took, how in times:
                     if took is None:
                         problems.append((index, how))
                         continue
-                    case_key = case, kind == "go" and (go_label != row_label or case in go_caps)
-                    if case_key not in slowest or took > slowest[case_key][0]:
-                        slowest[case_key] = (took, how, cached)
+                    remember(case, identity, kind, cap_owner, took, how, cached, caps.get(identity))
+        if isinstance(native_policy, str):
+            policy_problems.add(native_policy)
+        else:
+            for index, result in enumerate(results):
+                if result["rig"] and native_policy is None:
+                    problems.append((index, "native Go reports have no Bazel case cap declaration"))
+                else:
+                    find_native_files(index, result["rig"], report_dirs[index])
+        if isinstance(native_policy, tuple):
+            cap_owner, caps, _ = native_policy
+            for index, path in sorted(native_files, key=lambda item: (item[0] or 0, item[1])):
+                try:
+                    records = nested_go_cases(path)
+                except (OSError, ValueError, OverflowError) as error:
+                    problems.append((index, f"{path}: {error}"))
+                    continue
+                result = results[index] if index is not None else None
+                kinds[native_kind] += 1
+                for case, took, status in records:
+                    if result and status == "fail" and failed_itself(result):
+                        failed[result["key"], result["config"]].append([case])
+                    remember(case, case, native_kind, cap_owner, took, "", bool(result and result["cached"]), caps.get(case))
+        unreadable.extend(f"{label}: {reason}" for reason in sorted(policy_problems))
         for (key, config), found_names in sorted(failed.items()):
             status = next(result["status"] for result in results if (result["key"], result["config"]) == (key, config))
             where = f" in configuration {config[:12]}" if sum(result["key"] == key for result in results) > 1 else ""
@@ -613,43 +818,42 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
             known = [result["millis"] for result in group if result["millis"] is not None]
             reasons = "; ".join(sorted({reason for found_reasons in by_time.values() for reason in found_reasons}))
             if lacking:
-                unreadable.append(f"{label}: {reasons}, and {bep} gives no time for attempt(s) {', '.join(map(str, lacking))}")
-            if known:  # a known time over the limit is refused even when another attempt's time is unknown
+                reasons += f", and {bep} gives no time for attempt(s) {', '.join(map(str, lacking))}"
+            unreadable.append(f"{label}: {reasons}")
+            if known:  # keep an overlong-attempt diagnostic even without readable cases
                 target_timed += 1
                 took, limit = max(known) / 1000, limits.get((row_label, WHOLE))
                 allowed = LIMIT if limit is None else limit
-                listed = f", listed in {EXCEPTIONS} for {limit} s" if limit is not None else ""
                 if took <= allowed:
-                    if not lacking:
-                        print(f"slow tests: {label}: {reasons}; judged by its attempt time: {took:.1f} s{listed}")
+                    print(f"slow tests: {label}: attempt took {took:.1f} s, but its cases could not be judged")
                 elif limit is None:
                     refused.append(f"{label} took {took:.1f} s in one attempt ({reasons}): over {LIMIT} s, and "
                                    f"{EXCEPTIONS} has no row `{label} {WHOLE}`: cut it to {LIMIT} s or less")
                 else:
                     refused.append(f"{label} took {took:.1f} s in one attempt ({reasons}): over the {limit} s its "
                                    f"row `{label} {WHOLE}` gives: cut it to {limit} s or less")
-        for (case, uses_go_caps), (took, how, cached) in sorted(slowest.items()):
+        for (case, runner, _, cap_owner), (took, how, cached, declared) in sorted(slowest.items()):
             timed += 1
             unknown += how == MISSING_LOG
             over += took > LIMIT
-            limit = limits.get((go_label if uses_go_caps else row_label, case))
+            limit = limits.get((cap_owner, case))
             source = EXCEPTIONS
-            declared = go_caps.get(case) if uses_go_caps else None
             if declared is not None and (limit is None or declared < limit):
-                limit, source = declared, case_exceptions
+                limit = declared
+                source = "the Playwright report" if runner == "browser" else case_exceptions
             allowed = LIMIT if limit is None else limit
             note = (f" ({how})" if how else "") + (CACHED if cached else "")
             if took <= allowed:
                 if took > LIMIT:
                     print(f"slow tests: {label} {case} took {took:.1f} s and is listed in {source} "
-                          f"for {limit} s{note}")
+                          f"for {limit:g} s{note}")
                 elif how:
                     print(f"slow tests: {label} {case}: {how} ({took:.1f} s)")
             elif limit is None:
                 refused.append(f"{label} {case} took {took:.1f} s, over {LIMIT} s, and {EXCEPTIONS} "
                                f"does not name it: cut it to {LIMIT} s or less{note}")
             else:
-                refused.append(f"{label} {case} took {took:.1f} s, over the {limit} s its row in {source} "
+                refused.append(f"{label} {case} took {took:.1f} s, over the {limit:g} s its row in {source} "
                                f"gives: cut it to {limit} s or less{note}")
     if bep and attempts and not timed and not target_timed and not kinds["bazel"] and not failed_named:
         unreadable.append(f"{bep} names {len(attempts)} test target(s) that ran, and the step judged none of them "
@@ -663,11 +867,16 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
         print(f"{annotate}slow tests UNREADABLE: {line}")
     if never:
         print(f"slow tests: {len(never)} test(s) never started, so none is judged: {', '.join(never[:10])}")
-    print(f"slow tests: timed {timed} cases in {sum(kinds.values())} test.xml of {len(reports)} targets "
-          f"(Go {kinds['go']}, Bun {kinds['bun']}, other runners' {kinds['other']}; not timed: Bazel's own {kinds['bazel']}); "
+    native_count = kinds["go-rig"] + kinds["go-native"]
+    xml_count = sum(kinds.values()) - native_count
+    print(f"slow tests: timed {timed} cases in {xml_count} test.xml of {len(reports)} targets "
+          f"(Go {kinds['go']}, Bun {kinds['bun']}, Playwright {kinds['browser']}, other runners' {kinds['other']}; "
+          f"not timed: Bazel's own {kinds['bazel']}); "
+          f"{native_count} native Go report(s); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
           f"{unknown} unknown (a parallel test whose suite exceeded a timing limit and whose test.log is missing); "
-          f"{target_timed} target(s) judged by an attempt's time; {failed_named} failed target(s) named, not judged; "
+          f"{target_timed} target(s) with an unreadable report and a recorded attempt time; "
+          f"{failed_named} failed target(s) named, not judged; "
           f"{cached_targets} target(s) with at least one attempt from the cache")
     return 2 if not complete else 1 if refused else 2 if unreadable else 0  # a cut file leaves the run unknown
 

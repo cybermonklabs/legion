@@ -987,6 +987,7 @@ _PG_TEMPLATE_RUNFILE = {
     bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
         size = group.get("size", "medium"),
+        command_case = False,
         command = [
             "e2e/run-browser-shard.sh",
         ] + (_BUILT if group["mode"] == "real" else []) + [
@@ -1110,6 +1111,7 @@ filegroup(
     bun_script_test(
         name = "e2e_" + project.replace("-", "_"),
         size = "small",
+        command_case = False,
         command = [
             "e2e/run-browser-shard.sh",
             "bash",
@@ -1163,6 +1165,7 @@ bun_script_test(
     name = "e2e_chromium_alone",
     timeout = "long",
     before = _HOST_BROWSER_BEFORE,
+    command_case = False,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1190,6 +1193,7 @@ bun_script_test(
     name = "e2e_chromium_bus",
     size = "small",
     before = _SEALED_BROWSER_BEFORE,
+    command_case = False,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1220,6 +1224,7 @@ bun_script_test(
     name = "e2e_firefox_alone",
     timeout = "moderate",
     before = _SEALED_BROWSER_BEFORE,
+    command_case = False,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1253,6 +1258,7 @@ bun_script_test(
     name = "e2e_webkit_alone",
     timeout = "moderate",
     before = _HOST_BROWSER_BEFORE,
+    command_case = False,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1285,6 +1291,7 @@ bun_script_test(
     name = "e2e_multiprocess_witness",
     timeout = "eternal",
     before = _HOST_BROWSER_BEFORE,
+    command_case = False,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1321,6 +1328,7 @@ bun_script_test(
     name = "e2e_embedder",
     size = "small",
     before = _WORKSPACE_COPIED,
+    command_case = False,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1402,11 +1410,13 @@ bun_script_test(
     name = "e2e_going_agent",
     size = "small",
     before = _SEALED_BROWSER_BEFORE,
+    command_case = False,
     command = _BUILT + ["e2e/going-card-ci.sh"],
     data = _BUILT_DATA + [
         "e2e/going-agent-answer.e2e.ts",
         "e2e/going-answer.e2e.ts",
         "e2e/going-card-ci.sh",
+        "e2e/playwright-junit.sh",
         ":e2e_harness_data",
         ":layout_postgres_template",
     ],
@@ -1512,6 +1522,7 @@ _MULTIPROCESS_PHASES = [
     bun_script_test(
         name = "e2e_multiprocess_" + phase,
         size = "small",
+        command_case = False,
         command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
         data = (_BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
             ":e2e_group_inputs",
@@ -1590,6 +1601,7 @@ _VERIFIED_GITHUB_SHARDS = [
     bun_script_test(
         name = "e2e_verified_github_%s_%d" % (lane, shard),
         size = "small",
+        command_case = False,
         command = _BUILT_OPTIONS + [
             "--verified-github-binaries",
             "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
@@ -1741,6 +1753,7 @@ _CROSS_BUILD_PHASES = [
     bun_script_test(
         name = "e2e_cross_build_previous" + suffix,
         size = "small",
+        command_case = False,
         command = _BUILT + [
             "e2e/cross-build-run.sh",
             filter_flag,
@@ -1810,6 +1823,7 @@ bun_script_test(
     name = "e2e_github_bodies",
     size = "medium",
     before = _HOST_BROWSER_BEFORE,
+    command_case = False,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1825,6 +1839,7 @@ bun_script_test(
     data = _VERIFIED_GITHUB_BUILT_DATA + [
         "e2e/github-bodies.multiprocess.e2e.ts",
         "e2e/github-bodies-run.sh",
+        "e2e/playwright-junit.sh",
         ":e2e_harness_data",
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     ],
@@ -1841,6 +1856,16 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+filegroup(
+    name = "playwright_case_timing",
+    testonly = True,
+    srcs = [
+        "e2e/failure-reporter.ts",
+        "e2e/run-outcome.ts",
+    ],
+    visibility = ["//packages/design:__pkg__"],
+)
+
 visual_runtime(
     name = "e2e_visual_runtime",
     testonly = True,
@@ -1855,6 +1880,7 @@ bun_script_test(
     name = "e2e_visual",
     size = "medium",
     before = _HOST_BROWSER_BEFORE,
+    command_case = False,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1939,6 +1965,7 @@ _LAYOUT_SHARDS = 24
     bun_script_test(
         name = "e2e_layout_shard_%d" % shard,
         size = "small",
+        command_case = False,
         command = _BUILT + [
             "e2e/layout-shard-run.sh",
             "--shard=%d/%d" % (shard, _LAYOUT_SHARDS),

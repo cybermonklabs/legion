@@ -1,7 +1,6 @@
 load("@rules_go//go:def.bzl", "nogo")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files", "go_test")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
@@ -141,17 +140,19 @@ harness_test(
     tags = ["block-network"],
 )
 
-sh_test(
+deadline_test(
     name = "required_cases_check_test",
     size = "small",
-    srcs = ["required-cases-check.test.sh"],
+    src = "required-cases-check.test.sh",
+    command_case = True,
     data = ["required-cases-check.sh"],
 )
 
-sh_test(
+deadline_test(
     name = "wrapper_test",
     size = "small",
-    srcs = ["wrapper.test.sh"],
+    src = "wrapper.test.sh",
+    command_case = True,
     data = ["wrapper.sh"],
 )
 
@@ -177,10 +178,11 @@ go_test(
     deps = ["//packages/envoy/testwait"],
 )
 
-sh_test(
+deadline_test(
     name = "shard_partition_check_test",
     size = "small",
-    srcs = ["shard-partition-check.test.sh"],
+    src = "shard-partition-check.test.sh",
+    command_case = True,
     args = ["$(rootpath :shard_fixture_test_inner)"],
     data = [
         "shard-partition-check.sh",

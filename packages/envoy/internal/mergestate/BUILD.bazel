@@ -166,6 +166,7 @@ go_test(
 with_tools_test(
     name = "formal_model_stall_notice_envoy_quint",
     size = "medium",
+    command_case = True,
     args = [
         "--",
         "bash",

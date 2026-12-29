@@ -33,10 +33,15 @@ For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks 
 ## Slow test cases
 
 After the tests, `ci` runs the comparison base's `bazel/slow_tests.py` on the collected reports.
-It refuses a test case over 60 seconds that the tested tree's `bazel/slow-tests.tsv` does not allow, also when the result came from the cache.
-If a target passed and its report is missing, is unreadable or holds no case, the step judges the time of the whole attempt.
-If Bazel failed the target, the step names such a report and does not judge it.
-This step fails the job on its own, and does not change the result of `Build and test`.
+It reads the case limits selected by the Go and Bun test actions and the effective timeout of each Playwright try.
+An applicable row in `bazel/slow-tests.tsv` can supply a limit or lower the runner's limit.
+The default is 60 seconds when neither supplies a limit.
+These checks apply to cached reports too.
+The step reports a passing attempt as unreadable when its report is missing, malformed, or contains no runner cases.
+CI keeps native Go case files beside the corresponding XML.
+The timing check reads them for a native Go action with Bazel's placeholder XML and for the native runs listed in a Bun report.
+For an unreadable failed attempt in a failed target, it names the attempt and leaves its timing unjudged.
+The timing step can fail the job independently of `Build and test`.
 
 ## Failed targets and interruptions
 

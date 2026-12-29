@@ -179,11 +179,16 @@ if [ -n "$native" ]; then
   record=$outputs/casecap/go-$$.jsonl
 fi
 [ ! -e "$record" ] || case_error "$target: stale report $record"
+if [ -n "$native" ] && [ -n "${LEGION_BUN_NATIVE_GO_REPORTS:-}" ]; then
+  [ -f "$LEGION_BUN_NATIVE_GO_REPORTS" ] &&
+    printf '%s\n' "${record##*/}" >> "$LEGION_BUN_NATIVE_GO_REPORTS" ||
+    case_error "$target: could not record the native Go report name"
+fi
 # Catch TERM rather than ignoring it: the converter gets the default disposition.
 trap : TERM
 run_inner() {
   unset LEGION_CASE_CAPS LEGION_CASE_CAP_TARGET LEGION_CASE_CAP_CHECK \
-    LEGION_GO_CASE_RUNFILES LEGION_GO_CASE_ADAPTER
+    LEGION_GO_CASE_RUNFILES LEGION_GO_CASE_ADAPTER LEGION_BUN_NATIVE_GO_REPORTS
   if [ -n "$native" ]; then
     (
       unset XML_OUTPUT_FILE

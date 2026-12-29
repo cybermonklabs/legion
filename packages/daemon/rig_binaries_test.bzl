@@ -2,6 +2,7 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("//bazel/go:defs.bzl", "go_test", "go_test_part")
+load("//bazel/sh:command_result.bzl", "command_rule_test")
 load(":rig_binaries.bzl", "rig_binaries")
 
 def _refused_test_impl(ctx):
@@ -92,12 +93,14 @@ def rig_binaries_guard_test(name, collector, untagged):
         binaries = {":" + binary + "_inner": "binary.test"},
         tags = ["manual"],
     )
-    _taken_test(
+    command_rule_test(
+        _taken_test,
         name = name + "_takes_binary_test",
         size = "small",
         target_under_test = ":" + name + "_takes_binary",
     )
-    _checked_sources_test(
+    command_rule_test(
+        _checked_sources_test,
         name = name + "_checks_sources_test",
         size = "small",
         packages = untagged,
@@ -115,7 +118,8 @@ def rig_binaries_guard_test(name, collector, untagged):
             binaries = {":%s_%s_part" % (name, part): part + ".test"},
             tags = ["manual"],
         )
-        _refused_test(
+        command_rule_test(
+            _refused_test,
             name = fixture + "_test",
             size = "small",
             target_under_test = ":" + fixture,

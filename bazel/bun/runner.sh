@@ -274,6 +274,7 @@ capped_command() {
 cd "$ws/$directory"
 command=("$@")
 [ "${command[0]}" = bun ] && command[0]=$bun
+native_go_reports=
 if [ "$junit" = true ]; then
   report=$TEST_TMPDIR/bun-case-cap-report.xml
   if [ -e "$report" ] || [ -L "$report" ]; then
@@ -285,6 +286,14 @@ if [ "$junit" = true ]; then
   capped_command "$@" || exit $?
   command+=(--preload "$case_preload" --reporter=junit "--reporter-outfile=$report")
   export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
+  if [ -n "${LEGION_GO_RIG_CASE_CAP_TARGET:-}" ]; then
+    native_go_reports=$TEST_TMPDIR/bun-native-go-reports
+    if ! (set -o noclobber; : > "$native_go_reports"); then
+      echo "runner.sh: could not open the private native Go report list" >&2
+      exit 2
+    fi
+    export LEGION_BUN_NATIVE_GO_REPORTS=$native_go_reports
+  fi
 fi
 
 trap '' TERM INT HUP
@@ -301,6 +310,25 @@ if [ "$junit" = true ]; then
     # checker applies the separate 60-second policy cap to the completed record.
     "$case_checker" --runner bun --target "$LEGION_CASE_CAP_TARGET" --caps "$caps" \
       --bun-directory "$directory" --records "$report" || status=$?
+  fi
+  if [ -n "$native_go_reports" ] && [ -f "$report" ]; then
+    with_native_reports=$TEST_TMPDIR/bun-case-cap-report-with-native.xml
+    if python3 -I - "$report" "$native_go_reports" "$with_native_reports" <<'PY'
+from pathlib import Path
+from sys import argv
+from xml.etree import ElementTree
+
+report = ElementTree.parse(argv[1])
+names = Path(argv[2]).read_text(encoding="utf-8").splitlines()
+report.getroot().set("legion.native-go-reports", " ".join(names))
+report.write(argv[3], encoding="utf-8", xml_declaration=True)
+PY
+    then
+      report=$with_native_reports
+    else
+      echo "runner.sh: could not retain the names of this action's native Go reports" >&2
+      [ "$status" -ne 0 ] || status=2
+    fi
   fi
   if [ -f "$report" ] && ! mv -fT -- "$report" "$XML_OUTPUT_FILE"; then
     echo "runner.sh: could not retain Bun's report at $XML_OUTPUT_FILE" >&2

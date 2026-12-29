@@ -102,6 +102,7 @@ filegroup(
 with_tools_test(
     name = "formal_models_validate",
     size = "small",
+    command_case = True,
     args = [
         "--",
         "bash",
@@ -131,6 +132,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
     with_tools_test(
         name = "formal_model_" + leg.replace("-", "_").replace("/", "_"),
         size = "small",
+        command_case = True,
         args = [
             "--",
             "bash",
@@ -175,6 +177,7 @@ exports_files(
     with_tools_test(
         name = "formal_model_" + model.replace("-", "_") + "_typecheck",
         size = "small",
+        command_case = True,
         args = [
             "--",
             "quint",
@@ -233,6 +236,7 @@ sh_binary(
 with_tools_test(
     name = "formal_model_notice_delivery",
     size = "small",
+    command_case = True,
     args = [
         "--",
         "env",

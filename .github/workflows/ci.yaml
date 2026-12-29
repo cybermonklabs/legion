@@ -485,6 +485,7 @@ jobs:
           fi
           bazel_flags=(--config=ci --remote_download_minimal
             --flaky_test_attempts=1
+            --nozip_undeclared_test_outputs
             --package_path=%workspace%
             --nobuild_runfile_links
             --skip_incompatible_explicit_targets
@@ -718,6 +719,7 @@ jobs:
           import hashlib
           import json
           import os
+          import re
           import shutil
           from pathlib import Path
           from concurrent.futures import ThreadPoolExecutor
@@ -734,6 +736,7 @@ jobs:
           attempts = []
           report_keys = set()
           repeated_keys = set()
+          retried = set()
           with (dest / 'bep.json').open() as events:
               for line in events:
                   try:
@@ -753,6 +756,8 @@ jobs:
                       if key in report_keys:
                           repeated_keys.add(key)
                       report_keys.add(key)
+                      if isinstance(key[-1], int) and key[-1] > 1:
+                          retried.add(key[:-1])
                       attempts.append((identity, result))
 
           def collect(entry):
@@ -769,14 +774,16 @@ jobs:
               run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
               if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
                   return
-              # Only the first unsharded attempt uses the historical unsuffixed path.
-              suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
-              if report_key(identity) in repeated_keys:
+              # A first attempt also needs an explicit path when a retry has one.
+              key = report_key(identity)
+              suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) or key[:-1] in retried else Path()
+              if key in repeated_keys:
                   suffix /= hashlib.sha256(identity.get('configuration', {}).get('id', '').encode()).hexdigest()
               xml = None
               for output in result.get('testActionOutput', []):
                   name = output.get('name')
-                  if name not in reports or (name == 'test.log' and not failed_attempt):
+                  rig_report = isinstance(name, str) and re.fullmatch(r'test\.outputs/casecap/go-[0-9]+\.jsonl', name)
+                  if (name not in reports and not rig_report) or (name == 'test.log' and not failed_attempt):
                       continue
                   uri = output.get('uri', '')
                   report = root / relative / suffix / name

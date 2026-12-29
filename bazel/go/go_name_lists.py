@@ -927,6 +927,19 @@ def target_args(label: str, args) -> list:
         return list(args)
 
 
+def is_shard_listing(attributes):
+    checker = "//bazel/go:shard-partition-check.sh"
+    tools = "//bazel/tools:with-tools.sh"
+    sources = strings(attributes, "srcs")
+    args = strings(attributes, "args") if "//bazel/sh:command-result.sh" in sources else ()
+    command = args[0] if args else ""
+    checker_runfile = f"$(rlocationpath {checker})"
+    if checker in sources or command == checker_runfile:
+        return True
+    return ((tools in sources or command == f"$(rlocationpath {tools})")
+            and env_of(attributes).get("LEGION_WRAPPED_TEST") == checker_runfile)
+
+
 def go_tests(saved=None, *, graph=None) -> dict:
     """Each public Go test run, including by-hand entry points, by label: label -> GoTest.
 
@@ -958,7 +971,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
 
-        if "//bazel/go:shard-partition-check.sh" in strings(attributes, "srcs"):
+        if is_shard_listing(attributes):
             continue
         tags = strings(attributes, "tags")
         if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")

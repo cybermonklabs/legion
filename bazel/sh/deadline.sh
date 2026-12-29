@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+if [[ -n ${LEGION_COMMAND_CASE:-} ]]; then
+  report_runner=$LEGION_COMMAND_CASE
+  unset LEGION_COMMAND_CASE
+  if [[ -n ${XML_OUTPUT_FILE:-} ]]; then
+    # shellcheck source=bazel/sh/command-result.sh
+    source "${TEST_SRCDIR:?}/$report_runner"
+    command_result_start
+    trap 'command_result_finish "$?"; exit "$?"' EXIT
+  fi
+fi
+
 usage='usage: deadline.sh <seconds> <command> [<argument>...]'
 if [ "$#" -lt 2 ]; then
   echo "$usage" >&2
@@ -33,6 +44,9 @@ while [ "$status" -gt 128 ] && kill -0 "$pid" 2>/dev/null; do
   status=0
   wait "$pid" || status=$?
 done
+if [ "$status" -ne 0 ]; then
+  kill -KILL -- "-$pid" 2>/dev/null || :
+fi
 
 if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ $((SECONDS - start)) -ge "$seconds" ]; then
   echo "deadline.sh: $1 ran past its deadline of $seconds s (setup and cleanup included): it was sent TERM at $seconds s, and KILL 30 s later if it still ran" >&2

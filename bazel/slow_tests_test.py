@@ -70,7 +70,7 @@ class CaseTimes(unittest.TestCase):
                 events.write_text(bep_text if bep_text is not None else "".join(json.dumps(e) + "\n" for e in bep))
             output = io.StringIO()
             with contextlib.redirect_stdout(output), mock.patch.object(
-                slow_tests, "query_go_case_rules", return_value=rules or {},
+                slow_tests, "query_case_rules", return_value=rules or {},
             ) as query:
                 status = slow_tests.judge(
                     [Path(top, d) for d in dirs], slow_tests.read_rows(rows, "rows"), events,
@@ -142,7 +142,7 @@ class CaseTimes(unittest.TestCase):
                 parsed = sorted(call.args[0].parent.name for call in parse.call_args_list)
                 self.assertEqual(parsed, ["browser_test", "go_test"])
                 self.assertEqual(status, expected, output)
-                self.assertIn("Go 1, Bun 0, other runners' 1", output)
+                self.assertIn("Go 1, Bun 0, Playwright 0, other runners' 1", output)
                 self.assertIn("TestSlow took 80.0 s and is listed", output)
                 self.assertIn("stub > layout took 70.0 s" + (", over 60 s" if expected else " and is listed"), output)
         rules[go] = (kind, {"env": {"selectorList": {}}})
@@ -259,12 +259,202 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("test.log is missing", output)
 
     def test_an_unlisted_bun_case_over_60_s_is_refused_by_name(self):
+        label = "//pkg:bun_test"
+        kind, attrs = go_action_rule(label)
+        attrs["args"] = {"stringListValue": ["$(rlocationpath @bun//:bun)", "-", "pkg", "--junit"]}
+        report = BUN_REPORT.replace('classname="group"', 'classname="group" file="a.test.ts"')
         status, output = self.judge({
-            GO_ROWS_FILE: '//pkg:bun_test\tbun\t["a.test.ts","group","slow"]\t90\t-\n',
-            "logs/pkg/bun_test/shard_1_of_2/test.xml": BUN_REPORT,
-        })
+            GO_ROWS_FILE: '//pkg:bun_test\tbun\t["pkg/a.test.ts","group","slow"]\t90\t-\n',
+            "logs/pkg/bun_test/shard_1_of_2/test.xml": report,
+        }, rules={label: (kind, attrs)})
         self.assertEqual(status, 1)
         self.assertIn("//pkg:bun_test a.test.ts > group > slow took 61.5 s", output)
+
+    def test_bun_uses_the_executed_actions_fragment_and_case_path(self):
+        label = "//pkg:bun_test"
+        fragment = "//bazel/casecap/fragments:pkg/bun_test.tsv"
+        fragment_file = "bazel/casecap/fragments/pkg/bun_test.tsv"
+        identity = '["packages/example/a.test.ts","group","slow"]'
+        kind, attrs = go_action_rule(label, fragment)
+        attrs["args"] = {"stringListValue": ["$(rlocationpath @bun//:bun)", "-", "packages/example", "--junit"]}
+        report = BUN_REPORT.replace('classname="group"', 'classname="group" file="a.test.ts"')
+        for cap, duration, fragment_text, expected in (
+            (300, 80, f"{identity}\t300\n", 0),
+            (30, 45, f"{identity}\t30\n", 1),
+            (300, 25, f"{identity}\t45\r\n{identity}\t90\r\n", 2),
+        ):
+            with self.subTest(cap=cap, expected=expected):
+                status, output = self.judge({
+                    GO_ROWS_FILE: f"{label}\tbun\t{identity}\t{cap}\t-\n",
+                    fragment_file: fragment_text,
+                    "logs/pkg/bun_test/test.xml": report.replace("61.5", str(duration)),
+                }, rules={label: (kind, attrs)})
+                self.assertEqual(status, expected, output)
+                if expected == 2:
+                    self.assertIn("case caps differ", output)
+                else:
+                    self.assertIn(f"for {cap} s" if expected == 0 else f"over the {cap} s", output)
+
+    def test_an_unrelated_bun_suffix_does_not_get_the_parents_cap(self):
+        label = "//pkg:bun_test_shard_13"
+        kind, attrs = go_action_rule(label)
+        attrs["args"] = {"stringListValue": ["$(rlocationpath @bun//:bun)", "-", "pkg", "--junit"]}
+        report = BUN_REPORT.replace('classname="group"', 'classname="group" file="a.test.ts"')
+        status, output = self.judge({
+            GO_ROWS_FILE: '//pkg:bun_test\tbun\t["pkg/a.test.ts","group","slow"]\t1800\t-\n',
+            "logs/pkg/bun_test_shard_13/test.xml": report,
+        }, rows="//pkg:bun_test\ta.test.ts > group > slow\t1800\tstale row\n", rules={label: (kind, attrs)})
+        self.assertEqual(status, 1, output)
+        self.assertIn("over 60 s", output)
+
+    def test_nested_go_is_judged_with_its_action_cap_alongside_bun(self):
+        label = "//pkg:bun_test"
+        fragment = "//bazel/casecap/fragments:pkg/bun_test.tsv"
+        kind, attrs = go_action_rule(label)
+        attrs["args"] = {"stringListValue": ["$(rlocationpath @bun//:bun)", "-", "pkg", "--junit"]}
+        attrs["env"]["stringDictValue"] += [
+            {"key": "LEGION_GO_RIG_CASE_CAP_TARGET", "value": label},
+            {"key": "LEGION_GO_RIG_CASE_CAPS", "value": f"$(rlocationpath {fragment})"},
+        ]
+        report = BUN_REPORT.replace('classname="group"', 'classname="group" file="a.test.ts"').replace("61.5", "5")
+        sidecar = "test.outputs/casecap/go-123.jsonl"
+        report = report.replace('<testsuites name="bun test">', '<testsuites name="bun test" legion.native-go-reports="go-123.jsonl">')
+        attempt = result(label, status="PASSED", testActionOutput=[{"name": "test.xml"}, {"name": sidecar}])
+        files = {
+            GO_ROWS_FILE: f'{label}\tgo\t["TestNested"]\t30\t-\n',
+            "bazel/casecap/fragments/pkg/bun_test.tsv": '["TestNested"]\t30\n',
+            "logs/pkg/bun_test/test.xml": report,
+        }
+        row = '{"case":"TestNested","status":"pass","seconds":45'
+        for records, expected, diagnostic in (
+            (row + '}\n{"complete":true}\n', 1, "TestNested took 45.0 s, over the 30 s"),
+            (row + ',"wait":20}\n{"complete":true}\n', 0, "timed 2 cases"),
+            (row + '}\n', 2, "missing completion footer"),
+            (None, 2, "wrote a nested Go report that the directories do not hold"),
+        ):
+            with self.subTest(expected=expected, diagnostic=diagnostic):
+                found = files if records is None else {**files, f"logs/pkg/bun_test/{sidecar}": records}
+                status, output = self.judge(found, bep=[attempt, summary(label, "PASSED")], rules={label: (kind, attrs)})
+                self.assertEqual(status, expected, output)
+                self.assertIn(diagnostic, output)
+
+    def test_mixed_bun_records_the_go_reports_each_attempt_owes(self):
+        label = "//pkg:bun_test"
+        kind, attrs = go_action_rule(label)
+        attrs["args"] = {"stringListValue": ["$(rlocationpath @bun//:bun)", "-", "pkg", "--junit"]}
+        attrs["env"]["stringDictValue"] += [
+            {"key": "LEGION_GO_RIG_CASE_CAP_TARGET", "value": label},
+            {"key": "LEGION_GO_RIG_CASE_CAPS", "value": "default"},
+        ]
+        report = BUN_REPORT.replace('classname="group"', 'classname="group" file="a.test.ts"').replace("61.5", "5")
+        for names, expected, diagnostic in (
+            ("", 0, "timed 1 cases"),
+            (None, 2, "no native Go report names"),
+            ("go-123.jsonl", 2, "Bazel did not advertise"),
+            ("go-123.jsonl go-123.jsonl", 2, "invalid native Go report names"),
+            ("../go-123.jsonl", 2, "invalid native Go report names"),
+        ):
+            with self.subTest(names=names):
+                xml = report if names is None else report.replace(
+                    '<testsuites name="bun test">', f'<testsuites name="bun test" legion.native-go-reports="{names}">',
+                )
+                status, output = self.judge(
+                    {GO_ROWS_FILE: "", "logs/pkg/bun_test/test.xml": xml},
+                    bep=[result(label, status="PASSED"), summary(label, "PASSED")],
+                    rules={label: (kind, attrs)},
+                )
+                self.assertEqual(status, expected, output)
+                self.assertIn(diagnostic, output)
+
+    def test_native_go_uses_its_own_cap_and_does_not_need_a_second_report(self):
+        label = "//pkg:go_test"
+        kind, attrs = go_action_rule(label, GO_FRAGMENT)
+        sidecar = "test.outputs/casecap/go-123.jsonl"
+        attempt = result(label, status="PASSED", testActionOutput=[{"name": "test.xml"}, {"name": sidecar}])
+        files = {
+            GO_ROWS_FILE: GO_ROW.format(30),
+            GO_FRAGMENT_FILE: '["TestSlow"]\t30\n',
+            "logs/pkg/go_test/test.xml": ('<testsuites><testsuite name="pkg/go_test"><testcase name="pkg/go_test" '
+                                         'status="run" duration="5" time="5"/></testsuite></testsuites>'),
+        }
+        for duration, expected in ((25, 0), (45, 1)):
+            with self.subTest(duration=duration):
+                record = json.dumps({"case": "TestSlow", "status": "pass", "seconds": duration})
+                status, output = self.judge(
+                    {**files, f"logs/pkg/go_test/{sidecar}": record + '\n{"complete":true}\n'},
+                    bep=[attempt, summary(label, "PASSED")], rules={label: (kind, attrs)},
+                )
+                self.assertEqual(status, expected, output)
+                self.assertIn("timed 1 cases", output)
+                self.assertIn("0 unreadable", output)
+
+    def test_native_go_reads_the_retry_record_beside_its_raw_bazel_xml(self):
+        label = "//pkg:go_test"
+        attempts = [
+            result(label, attempt=number, status=status, testActionOutput=[
+                {"name": "test.xml"}, {"name": f"test.outputs/casecap/go-{number}.jsonl"},
+            ])
+            for number, status in enumerate(("FAILED", "PASSED"), 1)
+        ]
+        placeholder = ('<testsuites><testsuite name="pkg/go_test"><testcase name="pkg/go_test" '
+                       'status="run" duration="5" time="5"/></testsuite></testsuites>')
+        files = {
+            GO_ROWS_FILE: "",
+            "logs/pkg/go_test/test_attempts/attempt_1.xml": placeholder,
+            "logs/pkg/go_test/test.xml": placeholder,
+            "logs/pkg/go_test/test.outputs/casecap/go-2.jsonl":
+                '{"case":"TestSecond","status":"pass","seconds":3}\n{"complete":true}\n',
+        }
+        record = '{"case":"TestFirst","status":"fail","seconds":4}\n{"complete":true}\n'
+        for folder, expected in (("test.outputs", 2), ("attempt_1.outputs", 0)):
+            with self.subTest(folder=folder):
+                status, output = self.judge(
+                    {**files, f"logs/pkg/go_test/test_attempts/{folder}/casecap/go-1.jsonl": record},
+                    bep=[*attempts, summary(label, "FLAKY")], rules={label: go_action_rule(label)},
+                )
+                self.assertEqual(status, expected, output)
+                if expected == 0:
+                    self.assertIn("timed 2 cases", output)
+
+    def test_playwright_report_uses_the_effective_timeout_for_each_retry(self):
+        label = "//pkg:e2e_test"
+        opening = ('<testsuites id="" name="" tests="1" failures="0" skipped="0" errors="0" time="50">'
+                   '<testsuite name="route.e2e.ts"><testcase name="[chromium] route" time="45">')
+        for timing, expected, diagnostic in (
+            ('[{"retry":0,"timeout":40000,"duration":45000}]', 1, "took 45.0 s, over the 40 s"),
+            ('[{"retry":0,"timeout":30000,"duration":35000},{"retry":1,"timeout":50000,"duration":45000}]',
+             1, "took 35.0 s, over the 30 s"),
+            ('[{"retry":0,"timeout":50000,"duration":45000}]', 0, "timed 1 cases"),
+            (None, 2, "missing Playwright case timing"),
+        ):
+            with self.subTest(timing=timing):
+                properties = (f"<properties><property name='legion.case-timing' value='{timing}'/></properties>"
+                              if timing is not None else "")
+                report = opening + properties + "</testcase></testsuite></testsuites>"
+                status, output = self.judge({"logs/pkg/e2e_test/test.xml": report},
+                                            bep=[result(label, status="PASSED"), summary(label, "PASSED")])
+                self.assertEqual(status, expected, output)
+                self.assertIn(diagnostic, output)
+
+    def test_playwright_case_timing_keeps_an_incomplete_envelope_unreadable(self):
+        label = "//pkg:e2e_test"
+        path = "logs/pkg/e2e_test/test.xml"
+        report = ('<testsuites id="" name="" tests="1" failures="0" skipped="0" errors="0" time="2.4">'
+                  '<testsuite name="route.spec.ts"><testcase name="[chromium] route" time="45.0">'
+                  '<properties><property name="legion.case-timing" '
+                  """value='[{"retry":0,"timeout":30000,"duration":14}, """
+                  """{"retry":1,"timeout":40000,"duration":45000}]'/></properties>"""
+                  '</testcase></testsuite></testsuites>')
+        bep = [result(label, status="PASSED", testAttemptDurationMillis="45000"), summary(label, "PASSED")]
+        status, output = self.judge({path: report}, bep=bep)
+        self.assertEqual(status, 1, output)
+        self.assertIn("took 45.0 s, over the 40 s", output)
+
+        for damaged in (report.replace(' id=""', ''), report.replace(' errors="0"', '').replace('name=""', 'name="bun test"')):
+            with self.subTest(envelope=damaged.split(">", 1)[0]):
+                status, output = self.judge({path: damaged}, bep=bep)
+                self.assertEqual(status, 2, output)
+                self.assertIn("invalid Playwright JUnit envelope", output)
 
     def test_a_target_that_ran_and_left_no_report_is_unreadable(self):
         status, output = self.judge({"logs/pkg/go_test/test.log": "PASS\n"})
@@ -368,24 +558,44 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("timed out", output)
 
-    def test_a_target_whose_report_holds_no_case_is_judged_by_its_time(self):
+    def test_a_passing_attempt_with_no_readable_case_is_unreadable(self):
+        label = "//pkg:go_test"
+        passing = [result(label, status="PASSED", testAttemptDurationMillis="5000"), summary(label, "PASSED")]
+        reports = {
+            "does not parse": "<testsuites>",
+            "holds no case": "<testsuites/>",
+            "Bazel's own report": (
+                '<testsuites><testsuite name="pkg/go_test"><testcase name="pkg/go_test" '
+                'status="run" duration="5" time="5"/></testsuite></testsuites>'
+            ),
+        }
+        for reason, report in reports.items():
+            with self.subTest(reason=reason):
+                status, output = self.judge({"logs/pkg/go_test/test.xml": report}, bep=passing)
+                self.assertEqual(status, 2, output)
+                self.assertIn(f"UNREADABLE: {label}:", output)
+                self.assertIn(reason, output)
+
+    def test_attempt_time_cannot_clear_a_report_with_no_case(self):
         empty = {"logs/pkg/go_test/test.xml": "<testsuites></testsuites>"}
         whole = "//pkg:go_test\t*\t75\tINFRA-0 cuts it\n"
-        for millis, rows, expected, line in (("10000", "", 0, "holds no case; judged by its attempt time: 10.0 s"),
+        for millis, rows, expected, line in (("10000", "", 2, "attempt took 10.0 s"),
                                              ("61000", "", 1, "took 61.0 s in one attempt"),
-                                             ("61000", whole, 0, "listed in bazel/slow-tests.tsv for 75 s")):
+                                             ("61000", whole, 2, "attempt took 61.0 s")):
             with self.subTest(millis=millis, rows=rows):
                 status, output = self.judge(empty, rows, bep=[result("//pkg:go_test", testAttemptDurationMillis=millis)])
                 self.assertEqual(status, expected)
                 self.assertIn(line, output)
+                self.assertIn("UNREADABLE: //pkg:go_test:", output)
 
-    def test_a_passing_target_whose_report_is_missing_is_judged_by_its_attempt_time(self):
-        for millis, expected in (("1000", 0), (None, 2)):
+    def test_a_passing_target_whose_report_is_missing_is_unreadable(self):
+        for millis in ("1000", None):
             with self.subTest(millis=millis):
                 fields = {"testAttemptDurationMillis": millis} if millis else {}
                 status, output = self.judge({"logs/README": ""}, bep=[result("//pkg:go_test", **fields),
                                                                       summary("//pkg:go_test", "PASSED")])
-                self.assertEqual(status, expected)
+                self.assertEqual(status, 2)
+                self.assertIn("UNREADABLE: //pkg:go_test:", output)
                 self.assertIn("wrote a test.xml that the directories do not hold", output)
 
     def test_a_row_matches_its_own_label_not_one_with_the_same_path(self):
@@ -527,8 +737,8 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("TestSlow took 61.0 s", output)
 
-    def test_a_flaky_targets_attempt_without_a_report_is_judged_by_its_time(self):
-        for millis, expected in (("61000", 1), ("30000", 0)):
+    def test_a_missing_report_from_a_flaky_attempt_is_still_unreadable(self):
+        for millis, expected in (("61000", 1), ("30000", 2)):
             with self.subTest(millis=millis):
                 first = result("//pkg:go_test", status="FAILED", testActionOutput=[], testAttemptDurationMillis=millis)
                 second = result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis="5000")
@@ -536,6 +746,7 @@ class CaseTimes(unittest.TestCase):
                                             bep=[first, second, summary("//pkg:go_test", "FLAKY")])
                 self.assertEqual(status, expected)
                 self.assertIn("attempt (1, 1, 1) ran and left no test.xml", output)
+                self.assertIn("UNREADABLE: //pkg:go_test:", output)
 
     def test_two_configurations_of_one_attempt_each_need_a_time(self):
         first, second = result("//pkg:go_test", testAttemptDurationMillis="31000"), result("//pkg:go_test")
@@ -561,17 +772,20 @@ class CaseTimes(unittest.TestCase):
                 self.assertEqual(status, expected)
                 self.assertIn("has the statuses PASSED, TIMEOUT", output)
 
-    def test_a_playwright_case_over_60_s_needs_its_row_and_a_skipped_case_is_not_timed(self):
+    def test_a_lower_timing_row_still_applies_to_a_playwright_case(self):
         report = ('<testsuites id="" name="" tests="2" failures="0" skipped="1" errors="0" time="71.0">'
                   '<testsuite name="board.e2e.ts" hostname="chromium" tests="2" failures="0" skipped="1" time="70.0" errors="0">'
-                  '<testcase name="[chromium] the board draws" classname="board.e2e.ts" time="70.0"></testcase>'
+                  '<testcase name="[chromium] the board draws" classname="board.e2e.ts" time="70.0">'
+                  '<properties><property name="legion.case-timing" '
+                  """value='[{"retry":0,"timeout":90000,"duration":70000}]'/></properties></testcase>"""
                   '<testcase name="[chromium] a later case" classname="board.e2e.ts"><properties></properties><skipped/></testcase>'
                   '</testsuite></testsuites>')
-        for rows, expected in (("", 1), ("//pkg:e2e_test\tboard.e2e.ts > [chromium] the board draws\t300\tslow\n", 0)):
+        for rows, expected in (("", 0), ("//pkg:e2e_test\tboard.e2e.ts > [chromium] the board draws\t60\tslow\n", 1)):
             with self.subTest(rows=rows):
                 status, output = self.judge({"logs/pkg/e2e_test/test.xml": report}, rows=rows)
                 self.assertEqual(status, expected)
                 self.assertIn("//pkg:e2e_test board.e2e.ts > [chromium] the board draws took 70.0 s", output)
+                self.assertIn("timed 1 cases", output)
 
     def test_a_timed_case_beside_cases_without_a_time_is_still_judged(self):
         report = ('<testsuites id="" name="" tests="3"><testsuite name="board.e2e.ts" tests="3">'
@@ -584,8 +798,8 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("board.e2e.ts > [chromium] slow took 104.0 s", output)
         self.assertIn("lost two", output)
 
-    def test_each_configuration_of_an_attempt_needs_its_own_report_and_is_judged_by_its_own_time(self):
-        for missing, present, expected in (("104000", "3000", 1), ("31000", "104000", 0)):
+    def test_each_configuration_needs_its_own_report(self):
+        for missing, present, expected in (("104000", "3000", 1), ("31000", "104000", 2)):
             with self.subTest(missing=missing, present=present):
                 first = result("//pkg:go_test", testAttemptDurationMillis=present)
                 second = result("//pkg:go_test", testAttemptDurationMillis=missing)
@@ -596,6 +810,7 @@ class CaseTimes(unittest.TestCase):
                 self.assertEqual(status, expected)
                 self.assertIn("wrote a test.xml that the directories do not hold", output)
                 self.assertIn(f"{int(missing) / 1000:.1f} s", output)
+                self.assertIn("UNREADABLE: //pkg:go_test:", output)
 
     def test_a_failed_configuration_is_named_and_a_passing_one_is_judged(self):
         report = {"logs/pkg/go_test/test.xml": "<testsuites></testsuites>"}
@@ -619,12 +834,14 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("slow test case: //pkg:go_test TestSlow took 104.0 s, over 60 s", output)  # the refusal is named
         self.assertIn("ends before Bazel's last event", output)  # and so is the cut
 
-    def test_only_bazels_own_report_shape_goes_untimed(self):
+    def test_bazels_placeholder_is_unreadable_but_a_runner_report_is_timed(self):
         bazels = ('<testsuites><testsuite name="pkg/e2e_test" tests="1"><testcase name="pkg/e2e_test" status="run" '
                   'duration="104" time="104"></testcase></testsuite></testsuites>')
         other = ('<testsuites name="runner"><testsuite name="a.test.ts" tests="2"><testcase name="slow" duration="104" '
                  'time="104"></testcase><testcase name="fast" time="1"></testcase></testsuite></testsuites>')
-        self.assertEqual(self.judge({"logs/pkg/e2e_test/test.xml": bazels})[0], 0)
+        status, output = self.judge({"logs/pkg/e2e_test/test.xml": bazels})
+        self.assertEqual(status, 2)
+        self.assertIn("UNREADABLE: //pkg:e2e_test:", output)
         status, output = self.judge({"logs/pkg/e2e_test/test.xml": other})
         self.assertEqual(status, 1)
         self.assertIn("a.test.ts > slow took 104.0 s", output)

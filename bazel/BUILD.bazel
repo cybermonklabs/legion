@@ -116,6 +116,8 @@ harness_test(
         "size_ratchet.py",
         "//:.bazelrc",
         "//:.github/workflows/ci.yaml",
+        "//bazel/sh:command-result.sh",
+        "//bazel/sh:deadline.sh",
     ],
 )
 

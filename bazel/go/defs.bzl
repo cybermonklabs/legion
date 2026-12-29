@@ -100,7 +100,7 @@ load(
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
 load("//bazel/go:vet.bzl", "vet_twin")
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "test_tags", "without_docker")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 load("//packages/envoy:test_tags.bzl", "envoy_test_tags")
 
@@ -361,9 +361,9 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             target_compatible_with = attrs.get("target_compatible_with"),
         )
         if tools:
-            with_tools_test(test = checker, tools = tools, **partition)
+            with_tools_test(test = checker, tools = tools, command_case = True, **partition)
         else:
-            sh_test(srcs = [checker], **partition)
+            deadline_test(src = checker, command_case = True, **partition)
 
 def anchored(names):
     """The `-test.run` or `-test.skip` pattern that takes exactly the top-level tests names, as

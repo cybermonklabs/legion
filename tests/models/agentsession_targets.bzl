@@ -35,6 +35,7 @@ def agentsession_targets(catalog_reads):
         with_tools_test(
             name = "formal_model_agentsession_" + part.replace("-", "_"),
             size = "small",
+            command_case = True,
             args = [
                 "--",
                 "bash",
@@ -59,6 +60,7 @@ def agentsession_targets(catalog_reads):
         name = "agentsession_steps",
         size = "small",
         src = "agentsession/steps-agree.sh",
+        command_case = True,
         args = [
             "$(rootpath agentsession/protocol.qnt)",
             "$(rootpath agentsession/agentsession.qnt)",
@@ -76,6 +78,7 @@ def agentsession_targets(catalog_reads):
         name = "agentsession_proof_controls_apply",
         size = "small",
         src = "agentsession/proof-controls-applies.sh",
+        command_case = True,
         data = [
             "manifest.json",
             "//:bazel_pins",
