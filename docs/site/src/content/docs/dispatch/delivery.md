@@ -147,6 +147,12 @@ Dispatch answers a delivery view with:
 - `heartbeat`, every 15 seconds. While nothing the view shows changes, the heartbeat is the only
   frame sent.
 
+A `github_head_changed` frame names the repository, pull request number and head commit of a linked pull request.
+A pull request change includes its state.
+A CI notice can mark the stored record whole, so the card checks GitHub for its final verdict.
+After any gap or socket reopen, the page rereads mounted GitHub cards once.
+These notices are live only and do not replay with the event log.
+
 An events subscription first receives `events_start` with the decimal id it starts after and
 `replay_complete`, then `event` frames with their id and event. A page that has no cursor or whose
 replay is incomplete adopts `events_start.since`, even when it is lower than its old cursor, so the

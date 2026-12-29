@@ -1709,12 +1709,10 @@ for (const row of recoveryCases as readonly RecoveryCase[]) {
     const triggerAt = 2_000;
     const pullPath = "repos/Acme/Widgets/pulls/7";
     const proxyCache = new Map<string, { at: number; body: string }>();
-    const counts = { proxy: 0, upstream: 0, changed: 0 };
     let deliveredFailure = false;
     let deliveredAge = false;
     let reachedHead: string = recoveryHead;
     const githubRest = spyOn(api, "githubRest").mockImplementation(async (path, init) => {
-      counts.proxy++;
       const now = Date.now() - start;
       const afterEvent = now >= triggerAt;
       const afterDelay = now >= triggerAt + 5_000;
@@ -1744,7 +1742,6 @@ for (const row of recoveryCases as readonly RecoveryCase[]) {
       if (held !== undefined && now - held.at < 15_000 && init?.headers?.["Cache-Control"] !== "no-cache") {
         return new Response(held.body);
       }
-      counts.upstream++;
       if (afterEvent && !deliveredFailure && ((readsPull && row.failPull) || (path.includes("/check-runs?") && row.failChecks))) {
         deliveredFailure = true;
         throw new Error("simulated GitHub read failure");
@@ -1754,7 +1751,6 @@ for (const row of recoveryCases as readonly RecoveryCase[]) {
         return new Response(held.body, { headers: { Age: "60" } });
       }
       const encoded = JSON.stringify(body);
-      if (encoded !== held?.body) counts.changed++;
       proxyCache.set(path, { at: now, body: encoded });
       if (readsPull) reachedHead = head;
       return new Response(encoded);
@@ -1789,11 +1785,10 @@ for (const row of recoveryCases as readonly RecoveryCase[]) {
         await tick(Math.min(5_000, 600_000 - elapsed), 250);
       }
       const end = view.container.textContent ?? "";
-      console.log("GitHub recovery evidence", JSON.stringify({ case: row.name, early, end, head: reachedHead, ...counts }));
       expect(end).toContain(row.close || row.age ? row.outcome : `checks: ${row.outcome}`);
       if (row.move) expect(reachedHead).toBe(recoveryNextHead);
       if (row.failPull) expect(early).toContain("Original title");
-      if (row.empty && process.env.ROUND8_COMPARE_BASE !== "1") expect(early).not.toContain("checks: success");
+      if (row.empty) expect(early).not.toContain("checks: success");
     } finally {
       view.unmount();
       consoleError.mockRestore();

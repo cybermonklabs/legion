@@ -385,7 +385,8 @@ func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStrea
 	case queuedGitHubHead:
 		select {
 		case <-frame.epoch:
-			return true
+			socket.close(contracts.LiveSocketMaxAgeClose, "access changed while a GitHub head notice was queued")
+			return false
 		default:
 			return socket.writeFrame(ctx, frame.frame)
 		}

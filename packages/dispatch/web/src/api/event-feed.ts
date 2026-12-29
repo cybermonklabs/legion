@@ -27,6 +27,7 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
+import { recordGitHubGap } from "./github-recovery";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 const inboxQueryKey = inboxQuery().queryKey;
@@ -185,14 +186,14 @@ export function useEventFeed({
         }
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
-        if (missedReplay) {
-          refreshEverything();
-        } else if (afterGap) {
+        if (afterGap || missedReplay) {
           const cards = queryClient.getQueryCache().findAll({
             type: "active",
             predicate: (query) => query.meta?.github === true,
           });
-          queueRefresh(cards.map(({ queryKey }) => ({ queryKey, exact: true })));
+          for (const card of cards) recordGitHubGap(card);
+          if (missedReplay) refreshEverything();
+          else queueRefresh(cards.map(({ queryKey }) => ({ queryKey, exact: true })));
         }
         if (!afterGap && !missedReplay) return;
         reaskHeldCredentialList(queryClient);

@@ -236,6 +236,11 @@ func InvalidateHead(repository, head string, number int) {
 	})
 }
 
+// InvalidateAll expires this process's proxy answers when a notice may have been missed.
+func InvalidateAll() {
+	proxyResponses.invalidate(func(string) bool { return true })
+}
+
 // ProxyREST answers a GitHub read of the dashboard: from facts where facts holds the answer (nil
 // holds none), else from GitHub as the App's installation.
 func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
@@ -348,6 +353,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		const kept = "dispatch: GitHub proxy served a kept answer"
 		switch {
 		case answer.limited != nil:
+			w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(answer.limited.Wait)))
 			slog.Warn(kept, "path", target, "age_seconds", seconds, "limit", answer.limited)
 		case answer.failedErr != nil:
 			slog.Warn(kept, "path", target, "age_seconds", seconds, "error", answer.failedErr)

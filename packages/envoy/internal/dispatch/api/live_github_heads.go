@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const githubHeadNoticeChannel = "dispatch_github_head_changed"
@@ -48,6 +47,7 @@ type githubHeadNotices struct {
 	feeds    map[chan []visibleGitHubHead]struct{}
 	verdicts map[githubHeadKey]sentGitHubCIVerdict
 	sent     uint64
+	epoch    uint64
 }
 
 type githubCIVerdict struct {
@@ -71,6 +71,20 @@ func (notices *githubHeadNotices) subscribe() (<-chan []visibleGitHubHead, func(
 	return feed, func() {
 		notices.mu.Lock()
 		defer notices.mu.Unlock()
+		delete(notices.feeds, feed)
+	}
+}
+
+func (notices *githubHeadNotices) reset() {
+	notices.mu.Lock()
+	defer notices.mu.Unlock()
+	if invalidate := notices.server.deps.invalidateGitHubAnswers; invalidate != nil {
+		invalidate()
+	}
+	notices.epoch++
+	clear(notices.verdicts)
+	for feed := range notices.feeds {
+		close(feed)
 		delete(notices.feeds, feed)
 	}
 }
@@ -187,6 +201,7 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 	batch := notices.queued[key]
 	delete(notices.queued, key)
 	needed := len(notices.feeds) != 0
+	epoch := notices.epoch
 	notices.mu.Unlock()
 	if !needed || batch == nil {
 		return
@@ -196,6 +211,7 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 	heads, err := notices.server.linkedGitHubHeads(ctx, key, *batch)
 	if err != nil {
 		notices.server.log().Warn("dispatch: read linked GitHub head changes", "error", err)
+		notices.reset()
 		return
 	}
 	if len(heads) == 0 {
@@ -213,18 +229,27 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 	}
 	notices.mu.Lock()
 	defer notices.mu.Unlock()
+	if notices.epoch != epoch {
+		return
+	}
+	whole := false
 	if haveVerdict {
 		previous, remembered := notices.verdicts[key]
 		if remembered && previous.verdict == verdict.verdict && (previous.whole || !verdict.whole) {
 			previous.whole = verdict.whole
 			notices.verdicts[key] = previous
 			heads = slices.DeleteFunc(heads, func(head visibleGitHubHead) bool { return head.frame.State == "" })
-		} else if len(notices.feeds) != 0 {
-			notices.rememberVerdict(key, verdict)
+		} else {
+			whole = verdict.whole && (!remembered || !previous.whole)
 		}
 	}
 	if len(heads) == 0 {
 		return
+	}
+	if whole {
+		for i := range heads {
+			heads[i].frame.Whole = true
+		}
 	}
 	if invalidate := notices.server.deps.invalidateGitHubHead; invalidate != nil {
 		for _, head := range heads {
@@ -233,13 +258,18 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 			}
 		}
 	}
+	sent := false
 	for feed := range notices.feeds {
 		select {
 		case feed <- heads:
+			sent = true
 		default:
 			close(feed)
 			delete(notices.feeds, feed)
 		}
+	}
+	if sent && haveVerdict {
+		notices.rememberVerdict(key, verdict)
 	}
 }
 
@@ -250,10 +280,10 @@ func (s *server) linkedGitHubHeads(ctx context.Context, key githubHeadKey, batch
 		targets as (
 		    select h.repo, h.number from pull_request_heads h, spellings
 		    where lower(h.repo) = any(spellings.repos) and h.head_sha = $2
-		        and (($3 and h.state = 'open') or coalesce(h.number = any($4::integer[]), false))
+		        and ($3 or coalesce(h.number = any($4::integer[]), false))
 		    union
 		    select h.repo, h.number from pull_request_heads h, spellings
-		    where $3 and h.head_sha = $2 and h.state = 'open' and h.read_via is not null
+		    where $3 and h.head_sha = $2 and h.read_via is not null
 		        and lower(h.read_via) = any(spellings.repos)
 		)
 		select lower(h.repo), h.number, h.head_sha,
@@ -268,8 +298,18 @@ func (s *server) linkedGitHubHeads(ctx context.Context, key githubHeadKey, batch
 		    union
 		    select l.issue_key
 		    from unnest(check_states_repo_spellings(h.repo)) as name(repo)
-		    join issue_external_links l on lower(l.url) = 'https://github.com/' || name.repo || '/pull/' || h.number
-		    where l.url ~ '`+refs.PullRequestURLPattern+`' and split_part(name.repo, '/', 2) not in ('.', '..')
+		    join issue_external_links l on
+		        lower(regexp_replace(
+		            regexp_replace(
+		                btrim(split_part(split_part(l.url, '?', 1), '#', 1), E' \t\r\n'),
+		                '^https?://([^/?#@]+@)?github[.]com(:[0-9]{1,5})?/', '', 'i'
+		            ), '/$', ''
+		        )) = name.repo || '/pull/' || h.number
+		        and split_part(l.url, '/', 6) = 'pull'
+		    where l.url ~* '^[[:space:]]*https?://([^/?#@]+@)?github[.]com(:[0-9]{1,5})?/'
+		        and coalesce(substring(l.url from '[?#].*$'), '') !~* 'github[.]com'
+		        and l.url !~ '(^|[^[:alnum:]_&/#])#[1-9][0-9]{1,5}([^[:alnum:]_]|$)'
+		        and split_part(name.repo, '/', 2) not in ('.', '..')
 		) holders
 		join issues i on i.key = holders.issue_key
 		group by h.repo, h.number, h.head_sha, h.state, spellings.repos

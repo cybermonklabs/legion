@@ -1,9 +1,9 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useMemo } from "react";
-import { acceptGitHubPull, expectedGitHubPullFor, useGitHubRecovery } from "../../api/github-recovery";
+import { acceptGitHubPull, githubRetryAt, useGitHubRecovery } from "../../api/github-recovery";
 import { dispatchOrigins } from "../../api/origins";
 import { GITHUB, readGitHubQuery } from "../../api/queries";
 import { cardHoverBorder } from "../../theme/classes";
@@ -118,31 +118,23 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
 }
 
 function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
-  const client = useQueryClient();
   const queryKey = ["github", path] as const;
   const issue = useQuery({
     ...GITHUB,
     queryKey,
     queryFn: async (context) => {
-      const response = await readGitHubQuery(context, path);
+      const response = await readGitHubQuery(context, path, false, parseGitHubAddress(href)?.kind === "pull");
       const body = (await response.json()) as GitHubIssue;
       const state = body.pull_request?.merged_at ? "merged" : body.state;
       const kept = response.headers.has("Age");
       if (state !== undefined && !kept) {
         acceptGitHubPull(context.client, context.queryKey, { state });
       }
-      return { ...body, kept, state };
+      return { ...body, kept, state, retryAt: githubRetryAt(response) };
     },
     retry: false,
   });
-  const expected = expectedGitHubPullFor(client, queryKey)?.pending.state;
-  const state = issue.data?.state;
-  useGitHubRecovery(
-    path,
-    true,
-    issue,
-    issue.data?.kept === true || (state !== undefined && expected !== undefined && state !== expected)
-  );
+  useGitHubRecovery(queryKey, true);
   return (
     <ReferenceHostIs host="control">
       <a

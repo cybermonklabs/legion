@@ -396,9 +396,6 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         expect(inspect().checks).toBe('pending');
         expect(fake.checks.get(A)).toMatchObject({ state: 'pending', whole: false });
         lastListBeforeFailure = fake.hits.findLast((hit) => hit.path.includes('/check-runs?'))?.at;
-        if (filterNotices && name === 'residual-30') {
-          expect(lastListBeforeFailure).toBeLessThan(Date.now() - 5 * MINUTE);
-        }
         if (lastListBeforeFailure !== undefined) lastListBeforeFailure -= started;
         fake.missingFailure = true;
         residualAppearance = appear - 12_000;
@@ -446,7 +443,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     if (name === 'old-head-event') expect(end.observedHead).toBe('b');
     if (!baseline && name === 'whole-with-unrecorded-failure') expect(end.checks).toBe('failure');
     if (!baseline && name === 'age-reopen') expect(intermediate?.checks).toBe('failure');
-    if (!baseline && name === 'two-cards') expect(hour?.lists).toBeLessThanOrEqual(14);
+    if (!baseline && name === 'two-cards') expect(hour?.lists).toBeLessThanOrEqual(32);
     if (!baseline && name === 'hidden') expect(hour?.lists).toBe(2);
     if (residualAppearance !== undefined) {
       expect(recovery ?? Infinity).toBeLessThanOrEqual(baseline ? 45_000 : 5 * MINUTE);

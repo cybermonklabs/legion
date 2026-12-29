@@ -9,7 +9,7 @@ import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
-import { expectGitHubPull } from "./github-recovery";
+import { recordCheckEvent, recordPullNotice } from "./github-recovery";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
@@ -1926,25 +1926,14 @@ function expectPulls(
   refs: readonly { repo: string; number: number }[],
   expected: { head?: string; state?: string }
 ): void {
-  const cache = queryClient?.getQueryCache();
-  if (cache === undefined || refs.some(({ repo }) => typeof repo !== "string")) return;
-  const links = cache.findAll({
-    queryKey: ["github-link"],
-    predicate: pullRequestLinkMatch(refs),
-  });
-  for (const query of links) expectGitHubPull(query, expected);
-  if (expected.state !== undefined) {
-    const unfurls = cache.findAll({
-      queryKey: ["github"],
-      predicate: pullRequestUnfurlMatch(refs),
-    });
-    for (const query of unfurls) expectGitHubPull(query, { state: expected.state });
+  if (queryClient !== undefined && refs.every(({ repo }) => typeof repo === "string")) {
+    recordPullNotice(queryClient, refs, expected);
   }
 }
 
 export function githubHeadChangeTargets(
   client: QueryClient,
-  { repo, number, head, state }: LiveGitHubHeadChanged
+  { repo, number, head, state, whole }: LiveGitHubHeadChanged
 ): RefreshTarget[] {
   if (
     typeof repo !== "string" ||
@@ -1953,7 +1942,7 @@ export function githubHeadChangeTargets(
     typeof head !== "string"
   ) return [];
   const refs = [{ repo, number }];
-  expectPulls(client, refs, state === undefined ? { head } : { head, state });
+  recordPullNotice(client, refs, state === undefined ? { head } : { head, state }, whole ? head : undefined);
   const checks: RefreshTarget = {
     queryKey: ["github-link-checks"],
     match: pullRequestLinkMatch(refs, head),
@@ -1984,13 +1973,19 @@ function githubCardTargets(event: DispatchEvent, client?: QueryClient): RefreshT
         return [];
       }
       const refs = pull_request_refs ?? pull_requests.map((number) => ({ repo, number }));
-      expectPulls(client, refs, { head });
+      if (client !== undefined) {
+        recordPullNotice(client, refs);
+        for (const query of client.getQueryCache().findAll({ queryKey: ["github-link"], predicate: pullRequestLinkMatch(refs) })) {
+          recordCheckEvent(client, query, head);
+        }
+      }
       return [
         { queryKey: ["github-link"], match: pullRequestLinkMatch(refs) },
         { queryKey: ["github-link-checks"], match: pullRequestLinkMatch(refs, head) },
       ];
     }
     case "issue.pull_request_attribution_changed":
+      expectPulls(client, [event.payload], {});
       return pullRequestCardTargets(event.payload.repo, event.payload.number);
     case "issue.pull_request_closed": {
       const { repo, number } = event.payload;

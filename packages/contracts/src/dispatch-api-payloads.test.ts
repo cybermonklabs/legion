@@ -39,7 +39,8 @@ describe("check.state_changed as Go writes it", () => {
 
   test("the schema still reads events written without pull request refs", () => {
     const payload = readFixture("check-state-changed.json").check_form;
-    expect(CheckStateChangedEventPayloadSchema.parse(payload)).toEqual(payload);
+    const parsed: unknown = CheckStateChangedEventPayloadSchema.parse(payload);
+    expect(parsed).toEqual(payload);
   });
 
   test("a notice names failed runs apart from the results that count", () => {

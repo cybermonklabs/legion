@@ -256,6 +256,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 			App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource,
 			GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate,
 			GitHubConditional: opts.GitHubConditional, InvalidateGitHubHead: githubapi.InvalidateHead,
+			InvalidateGitHubAnswers: githubapi.InvalidateAll,
 		},
 		DeliveryDepsInput: opts.DeliveryDepsInput,
 		IdentityDepsInput: opts.IdentityDepsInput,

@@ -1132,6 +1132,9 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		})
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
 		deps.Notices.OnConnected(s.sessionRecords.forget)
+		if s.githubHeadNotices != nil {
+			deps.Notices.OnConnected(s.githubHeadNotices.reset)
+		}
 	}
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names

@@ -1121,13 +1121,14 @@ func TestGitHubHeadNoticesAreCoalescedLiveAndScopedToLinkedIssues(t *testing.T) 
 			t.Fatalf("frame for %s = %+v, want %+v", sub, frame, expected)
 		}
 	}
-	flush := func(repo string) {
+	flush := func(repo string, number int) {
 		t.Helper()
 		notices := rig.served.githubHeadNotices
 		horizontest.PollInProcess(t, "the GitHub notice reaches the listener", db, func() bool {
 			notices.mu.Lock()
 			defer notices.mu.Unlock()
-			return notices.queued[githubHeadKey{repo: repo, head: head}] != nil
+			batch := notices.queued[githubHeadKey{repo: repo, head: head}]
+			return batch != nil && slices.Contains(batch.pulls, number)
 		})
 		clock.Advance(githubHeadNoticeWait)
 	}
@@ -1140,7 +1141,12 @@ func TestGitHubHeadNoticesAreCoalescedLiveAndScopedToLinkedIssues(t *testing.T) 
 			update ci_head_evidence set generation = $3 where repo = $1 and head_sha = $2`,
 			forkRepo, head, generation)
 	}
-	flush(forkRepo)
+	const marker = 99
+	seedExec(t, db, "mark the end of the CI notice batch", `
+		select pg_notify('dispatch_github_head_changed',
+		    json_build_object('repo', $1::text, 'head', $2::text, 'number', $3::int)::text)`,
+		forkRepo, head, marker)
+	flush(forkRepo, marker)
 	want(alice, "alice", 7, "")
 	want(alice, "alice", 8, "")
 	want(bob, "bob", 8, "")
@@ -1152,7 +1158,7 @@ func TestGitHubHeadNoticesAreCoalescedLiveAndScopedToLinkedIssues(t *testing.T) 
 		seedExec(t, db, "the pull's close or reopen", `
 			update pull_request_heads set state = $3, event_at = event_at + interval '1 second'
 			where repo = $1 and head_sha = $2 and number = 7`, baseRepo, head, state)
-		flush(baseRepo)
+		flush(baseRepo, 7)
 		want(alice, "alice", 7, state)
 	}
 }

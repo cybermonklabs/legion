@@ -9,6 +9,10 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 - Each page or surface is a feature of its own, and every record it shows is the server's; a page may show a pending change before the server answers, and takes it back on a refusal.
   What every page shares, the requests, the query cache, the live socket that says what changed and the controls, sits outside the features, so a page adds no transport or control of its own (Modules).
 
+- A `github_head_changed` notice rereads GitHub cards linked to its pull request.
+  After a gap in the live socket, the page rereads mounted GitHub cards once because notices do not replay with the event log.
+  The page shares recovery by query and pauses it while the page is hidden.
+
 - `e2e/` is the Playwright suite, over a real Dispatch server and the fakes, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
 
 - API types come from `@legion/contracts`, generated from the server's Go route table (`web/src/api/hand-written-shapes.md` lists the rest).

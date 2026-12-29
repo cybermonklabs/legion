@@ -553,6 +553,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       return;
     }
     if (wasOpen && code === LIVE_SOCKET_MAX_AGE_CLOSE) {
+      markGap();
       open();
       return;
     }

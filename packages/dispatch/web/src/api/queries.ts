@@ -23,6 +23,7 @@ import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { queryRetry } from "./query-client";
+import { pullAnswerNeedsRevalidation, takeGitHubGap } from "./github-recovery";
 import type {
   ArtifactV2,
   DeliveryLiveView,
@@ -579,6 +580,7 @@ const LIVE = {
 } as const;
 
 const GITHUB = {
+  refetchOnWindowFocus: false,
   meta: { github: true },
   refetchOnReconnect: false,
 } as const;
@@ -592,19 +594,17 @@ const GITHUB_PULL_REVALIDATION_HEADERS = {
 export function readGitHubQuery(
   { client, queryKey }: QueryFunctionContext,
   path: string,
-  pull = false
+  pull = false,
+  validateFirst = pull
 ): Promise<Response> {
   const state = client.getQueryState(queryKey);
-  // A retry can start before a failed attempt becomes the query's final error.
-  if (
-    state !== undefined &&
-    (state.data !== undefined || state.errorUpdateCount > 0 || state.fetchFailureCount > 0)
-  ) {
+  if (takeGitHubGap(client, queryKey) || pullAnswerNeedsRevalidation(client, queryKey) ||
+    (state !== undefined && (state.data !== undefined || state.errorUpdateCount > 0))) {
     return api.githubRest(path, {
       headers: pull ? GITHUB_PULL_REVALIDATION_HEADERS : GITHUB_REVALIDATION_HEADERS,
     });
   }
-  return api.githubRest(path);
+  return validateFirst ? api.githubRest(path, { headers: GITHUB_REVALIDATION_HEADERS }) : api.githubRest(path);
 }
 
 interface DeliveryLiveBodies {

@@ -141,6 +141,7 @@ type LiveEventFrame struct {
 
 // LiveGitHubHeadChanged names a linked pull request whose head, state or CI data changed.
 // It is delivered live and has no event id. State is present for pull request changes.
+// Whole asks the page to check GitHub when the stored CI record becomes whole.
 type LiveGitHubHeadChanged struct {
 	Type   string `json:"type"`
 	Sub    string `json:"sub"`
@@ -148,6 +149,7 @@ type LiveGitHubHeadChanged struct {
 	Number int    `json:"number"`
 	Head   string `json:"head"`
 	State  string `json:"state,omitempty"`
+	Whole  bool   `json:"whole,omitempty"`
 }
 
 // LiveEnded says Dispatch ended the subscription Sub: it fell behind or lost frames ("behind"), as

@@ -4,14 +4,15 @@ body: |-
   and CI changes can refresh its card through a live socket notice. Notices group changes to the
   same head. Dispatch check-state events identify the pull request's base repository, including
   when checks run in a fork. Finalization, attribution changes, and Dispatch's automatic closes
-  also refresh matching pull links and unfurls. Finalization requires completed attribution and
+  also refresh matching pull links and unfurls. Finalization requires completed attribution to a Dispatch issue and
   a closed or merged pull request. Removing attribution sends an event to the former issue.
   A cross-repository link can qualify an open pull request for check-state events.
   After a socket gap, Dispatch rereads mounted GitHub cards once because live notices cannot be replayed.
 
-  Pull request rereads ask GitHub to revalidate. Check lists can use complete stored CI data.
-  A card rereads an unsettled answer with a bounded, increasing wait. An empty check list displays
-  “no checks yet.”
+  Check lists can use complete stored CI data. When the record first becomes whole, the card
+  checks GitHub for the final verdict. Recovery rereads only an unsettled answer. A visible card
+  with pending checks waits up to five minutes between reads, and a settled card stops rereading.
+  An empty check list displays “no checks yet.”
 
   Known gap: GitHub issue cards have no matching content event. A title or body edit alone can
   leave even an attributed pull request's unfurl stale until a later refresh.

@@ -126,7 +126,14 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "the GitHub head feed fell behind"})
 				return
 			}
-			if !delivery.refresh(ctx) || !delivery.sendGitHubHeads(ctx, heads) {
+			if !delivery.refresh(ctx) {
+				return
+			}
+			if len(heads) != 0 && heads[0].epoch != delivery.epoch {
+				endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "access changed while a GitHub head notice was in flight"})
+				return
+			}
+			if !delivery.sendGitHubHeads(ctx, heads) {
 				return
 			}
 			continue
