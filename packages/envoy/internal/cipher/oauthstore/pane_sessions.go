@@ -12,21 +12,23 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-// ErrPaneSessionHeld is what RegisterPaneSession's refusal (*PaneSessionHeldError) is: the session
-// name belongs to another person, the one the machine whose daemon first registered it acted for,
-// whose machines alone register it, whatever the name's rows.
-var ErrPaneSessionHeld = errors.New("another person holds this pane session name")
+// ErrPaneSessionHeld is what each *PaneSessionHeldError is: the refusal of a pane session name
+// that the registering machine's person does not hold. The name belongs to another person, whatever
+// the name's rows; or it was bound, before names were bound to a person, to another machine that no
+// exchange entry lists now or whose entry names no person now, and no other machine registers it; or
+// (Bound) an identity acting for another person holds its live session binding.
+var ErrPaneSessionHeld = errors.New("the registering machine's person does not hold this pane session name")
 
 // PaneSessionHeldError is RegisterPaneSession's refusal of a session name that belongs to another
 // person than the registering machine's, whether the name's rows are live, lapsed, released or
 // swept. It is ErrPaneSessionHeld (errors.Is). Session is the name, Holder the machine that first
-// registered it, and Person the person the name belongs to, or "" for a name bound before names
-// were bound to a person whose machine's exchange entry names no person now, which no other
-// machine registers. With Bound set it is instead the refusal of a name whose session binding
-// (oauth_session_bindings) Holder holds (PaneSessionHold), which acts for Person, another person
-// than the machine's, or, with Person "", of a name held with no expiry or for a live actor
-// binding, where the broker cannot tell the person it is held for; Holder is then "" where no
-// binding row of the name is left (oauth.Provider.RegisterPaneSession).
+// registered it, and Person the person the name belongs to, or "" for a name bound, before names
+// were bound to a person, to a machine that no exchange entry lists now or whose entry names no
+// person now, which no other machine registers. With Bound set it is instead the refusal of a name
+// whose session binding (oauth_session_bindings) Holder holds (PaneSessionHold), which acts for
+// Person, another person than the machine's, or, with Person "", of a name held with no expiry or
+// for a live actor binding, where the broker cannot tell the person it is held for; Holder is then
+// "" where no binding row of the name is left (oauth.Provider.RegisterPaneSession).
 type PaneSessionHeldError struct {
 	Session, Holder, Person string
 	Bound                   bool
@@ -39,7 +41,7 @@ func (e *PaneSessionHeldError) Error() string {
 	case e.Bound:
 		return fmt.Sprintf("%s: %s is held by %s, which acts for %s, under its session binding", ErrPaneSessionHeld, e.Session, e.Holder, e.Person)
 	case e.Person == "":
-		return fmt.Sprintf("%s: %s is bound to %s, which registered it first and whose exchange entry names no person now", ErrPaneSessionHeld, e.Session, e.Holder)
+		return fmt.Sprintf("%s: %s is bound to %s, which registered it first and which no exchange entry lists now or whose entry names no person now", ErrPaneSessionHeld, e.Session, e.Holder)
 	}
 	return fmt.Sprintf("%s: %s belongs to %s, the person of %s, which registered it first", ErrPaneSessionHeld, e.Session, e.Person, e.Holder)
 }
@@ -75,7 +77,7 @@ type PaneSessionRegistration struct {
 	// The generation of the write that last set it.
 	Generation int64
 	// Whether the write set it: false for a write of a lower generation than the live row's,
-	// which changed nothing.
+	// which left the row as it stood.
 	Applied bool
 	// The thumbprint of the key the write took off the row, empty when it kept the row's key,
 	// created the row or was not applied.
@@ -96,14 +98,18 @@ type PaneSessionRegistration struct {
 // nothing. Persons are compared as fold.Login folds them. A name bound before names were bound to
 // a person, a row with no person, belongs to the person its machine's entry names now
 // (registrant.PersonOf), and the first write it lets through records registrant.Person on it; when
-// that machine's entry names no person now, only that machine writes it. Each machine's own row of
-// the name keeps the generation rule: a write of a lower generation than a live, unreleased row's
-// changes nothing and is answered the row as it stands, so a write an old incarnation of a role
-// sent that commits after the new incarnation's leaves the new key in place. Every other write
-// sets the row whole: its key, its generation and an expiry PodSessionRetention from now, or the
-// row's own expiry where that is later, and clears its release. A release moves no expiry, so a
-// write over a released row keeps that row's expiry where it is the later one; nothing else of a
-// lapsed or released row stays.
+// no exchange entry lists that machine now or its entry names no person now, only that machine
+// writes it. A write that read the name with no person, and whose record finds a person another
+// write recorded since, as a broker whose settings map the name's machine to another person can,
+// is judged by that person instead: it is refused for another person, and writes nothing. Each
+// machine's own row of the name keeps the generation rule: a write of a lower generation than a
+// live, unreleased row's leaves that row as it stands and is answered it, though it still records
+// registrant.Person on a name that records none, so a write an old incarnation of a role sent that
+// commits after the new incarnation's leaves the new key in place. Every other write sets the row
+// whole: its key, its generation and an expiry PodSessionRetention from now, or the row's own
+// expiry where that is later, and clears its release. A release moves no expiry, so a write over a
+// released row keeps that row's expiry where it is the later one; nothing else of a lapsed or
+// released row stays.
 //
 // With registrant.Hold set, the write first takes the name's hold lock (lockSessionHold), which an
 // actor binding's registration takes too, then reads who holds the name (PaneSessionHold) in a
@@ -144,9 +150,11 @@ func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistra
 // writePaneSession is RegisterPaneSession's write, in the transaction ctx carries: it has
 // registrant.Hold judge who holds the name under the name's hold lock; it binds the name to
 // registrant's machine and person when nothing is bound to it yet, refuses a name that belongs to
-// another person, and records registrant's person on a name bound with none; then it locks the
-// machine's row of the name and inserts it, applies the generation rule to a live, unreleased row,
-// or sets a lapsed or released row whole.
+// another person, and records registrant's person on a name bound with none. Where that record
+// changes no row, another write recorded a person on the name after this one read it: a statement
+// of its own then reads that person, and the write refuses the name where it is another person
+// than registrant's. Then it locks the machine's row of the name and inserts it, applies the
+// generation rule to a live, unreleased row, or sets a lapsed or released row whole.
 func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant, session, jkt string, generation int64) (PaneSessionRegistration, error) {
 	machine := registrant.Machine
 	if registrant.Hold != nil {
@@ -181,8 +189,17 @@ func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant,
 		return PaneSessionRegistration{}, &PaneSessionHeldError{Session: session, Holder: holder, Person: owner}
 	}
 	if person == "" {
-		if _, err := s.db(ctx).Exec(ctx, `update pane_session_registrars set person = $2 where session_name = $1 and person is null`, session, registrant.Person); err != nil {
+		recorded, err := s.db(ctx).Exec(ctx, `update pane_session_registrars set person = $2 where session_name = $1 and person is null`, session, registrant.Person)
+		if err != nil {
 			return PaneSessionRegistration{}, fmt.Errorf("record the person the session name belongs to: %w", err)
+		}
+		if recorded.RowsAffected() == 0 {
+			if err := s.db(ctx).QueryRow(ctx, `select coalesce(person, '') from pane_session_registrars where session_name = $1`, session).Scan(&person); err != nil {
+				return PaneSessionRegistration{}, fmt.Errorf("read the person the session name belongs to: %w", err)
+			}
+			if fold.Login(person) != fold.Login(registrant.Person) {
+				return PaneSessionRegistration{}, &PaneSessionHeldError{Session: session, Holder: holder, Person: person}
+			}
 		}
 	}
 	var row PaneSessionRegistration
@@ -215,9 +232,9 @@ func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant,
 // PaneSessionRegistered answers the thumbprint of the key the machine machine's live, unreleased
 // registration of session is bound to, or "" when there is none, and the person the name belongs
 // to (pane_session_registrars), or "" for a name bound before names were bound to a person, which
-// belongs to the person its machine's entry names now. The exchange admits a trade of that machine
-// naming session only when this is the key the trade's DPoP proof presented and that person is
-// the one the machine's entry names now (oauth.Provider's pane admission). A name
+// records none. The exchange admits a trade of that machine naming session only when this is the
+// key the trade's DPoP proof presented and, where a person is answered, that person is the one the
+// machine's entry names now (oauth.Provider's pane admission). A name
 // exchange.ValidSession refuses is one the registration route never wrote a row of, so it is
 // answered "" without a query, which also keeps a NUL byte, which Postgres refuses in text, out of
 // it.

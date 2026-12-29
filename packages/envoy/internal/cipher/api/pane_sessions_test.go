@@ -333,6 +333,33 @@ func TestAPaneSessionNameBoundToAMachineIsHeldByItsMachinesPerson(t *testing.T) 
 	}
 }
 
+// A write of a lower generation than the machine's live registration leaves that registration as
+// it stands and is answered it. On a name bound before names were bound to a person it still
+// records the machine's person, as every write the name's person check lets through does.
+func TestALowerGenerationWriteLeavesTheRegistrationAndRecordsALegacyNamesPerson(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	const session = "implementer-pane-g1"
+	daemon := kubernetes.Principal(ciphertest.DaemonExchangeAccount)
+	token := ts.machineToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
+	k1, k2 := thumbprintOf(t, newSigningKey(t)), thumbprintOf(t, newSigningKey(t))
+	expiry := func() []string {
+		return ts.column(t, `select expires_at::text from oauth_pane_sessions where machine = $1 and session = $2`, daemon, session)
+	}
+	ts.registersPane(t, "the registration at generation 2", token, session, k2, 2, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k2, Generation: 2})
+	if tag, err := ts.Store.Pool.Exec(t.Context(), `update pane_session_registrars set person = null where session_name = $1`, session); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("take the person off %s, as a broker before migration 0073 left it: %d rows, %v; want 1 row", session, tag.RowsAffected(), err)
+	}
+	before := expiry()
+	ts.registersPane(t, "the registration at generation 1", token, session, k1, 1, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k2, Generation: 2})
+	if after := expiry(); len(before) != 1 || !slices.Equal(after, before) {
+		t.Fatalf("after the lower generation's write %s's registration expires at %v, want %v, as before the write", session, after, before)
+	}
+	if got := ts.column(t, `select coalesce(person, '') from pane_session_registrars where session_name = $1`, session); !slices.Equal(got, []string{ciphertest.ExchangePerson}) {
+		t.Fatalf("after the lower generation's write %s records the person %v, want %s", session, got, ciphertest.ExchangePerson)
+	}
+}
+
 // A pane trades for the person its machine's entry names now, so a registration the machine wrote
 // while its entry named the person the session name is bound to admits no trade once the entry
 // names another.
@@ -379,10 +406,10 @@ func (ts *testServer) paneRefused(t *testing.T, what string, key *ecdsa.PrivateK
 	}
 }
 
-// A pane's trade takes a session name only from another machine of its person that holds it
-// through a pane's trade. A pod of that person holds its name through its own trade, so the pane
-// of a machine of that person is refused and the pod trades under the name again, whether or not
-// BROKER_PANE_REGISTRARS lists the pod's account.
+// A pane's trade takes a live session name from another machine of its person (the same-person
+// take) only while that machine holds it through a pane's trade. A pod of that person holds its
+// name through its own trade, so the pane of a machine of that person is refused and the pod trades
+// under the name again, whether or not BROKER_PANE_REGISTRARS lists the pod's account.
 func TestAPaneTakesNoNameAPodOfItsPersonHolds(t *testing.T) {
 	t.Parallel()
 	ts := newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithPaneRegistrar(panePodAccount, ciphertest.ExchangePerson, ""))
