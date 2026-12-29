@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,9 +27,7 @@ func retireFixture(t *testing.T) (Consumer, string, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if output, err := exec.Command("git", "init", "-q", checkout).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, output)
-	}
+	initConsumerGitFixture(t, checkout)
 	index := filepath.Join(checkout, ".fixture-index")
 	for _, suffix := range []string{"", "-wal", "-shm", ".flock"} {
 		lifecycleWrite(t, filepath.Join(index, "codegraph.db"+suffix), "legacy")

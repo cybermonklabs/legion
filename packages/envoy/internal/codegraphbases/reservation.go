@@ -226,7 +226,7 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, 
 	if err != nil {
 		return Prepared{}, true, fmt.Errorf("recheck withdrawal for %s from %s: %w", best.id, best.bucket, err)
 	}
-	if err := c.markFromIndex(repo, engine, best.bucket, index); err != nil {
+	if err := c.markFromIndex(repo, engine, allWithdrawalSuppliers, index); err != nil {
 		return Prepared{}, false, err
 	}
 	if baseIsWithdrawn(repoDir, best.id) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -13,7 +14,24 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/fixtureenv"
 )
+
+func initConsumerGitFixture(t *testing.T, checkout string) {
+	t.Helper()
+	fixtureenv.Unset(t,
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+		"GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE",
+		"GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE",
+		"GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
+	)
+	cmd := exec.CommandContext(t.Context(), "git", "init", "--quiet")
+	cmd.Dir = checkout
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
+}
 
 func prepareFixtureIndex(t *testing.T, fake *objectTestServer, fixture objectTestGenerationFixture, entry Entry) {
 	t.Helper()
@@ -31,9 +49,7 @@ func TestPrepareInstallsTheVersionNamedByTheIndex(t *testing.T) {
 	fake.put(fixture.entry.Database.Object, []byte("wrong live version"))
 	fake.put(fixture.entry.Manifest.Object, []byte("different live manifest"))
 	checkout := t.TempDir()
-	if output, err := exec.Command("git", "-C", checkout, "init", "--quiet").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, output)
-	}
+	initConsumerGitFixture(t, checkout)
 	c := Consumer{Root: t.TempDir(), Objects: objects}
 	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, fixture.engine.Hash, []string{objectTestBucket})
 	if err != nil {
@@ -56,6 +72,39 @@ func TestPrepareInstallsTheVersionNamedByTheIndex(t *testing.T) {
 	if err != nil || json.Unmarshal(body, &registration) != nil || registration.Generation != result.Generation {
 		t.Fatalf("missing or wrong checkout registration: %s %v", body, err)
 	}
+}
+
+func TestPrepareRefusesLocalFallbackWithdrawnInTheOtherBucket(t *testing.T) {
+	fake, objects := newObjectTestStore(t)
+	fixture := seedObjectTestGeneration(t, fake)
+	prepareFixtureIndex(t, fake, fixture, fixture.entry)
+	const regionalBucket = "example-west"
+	c := Consumer{
+		Root: t.TempDir(), Objects: objects,
+		Buckets: BucketPair{"us-west1": regionalBucket, "us-central1": objectTestBucket},
+	}
+	repoDir := filepath.Join(c.Root, fixture.engine.Hash, objectTestRepo)
+	base := filepath.Join(repoDir, "bases", fixture.entry.Generation)
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/b/"+regionalBucket+"/o/"+objectTestIndexName()) {
+			writeMarksIndex(w, fixture.engine.Hash, fixture.entry.Generation)
+			return true
+		}
+		return false
+	}
+	if _, err := objects.Download(t.Context(), objectTestBucket, objectTestRepo, fixture.engine.Hash, fixture.entry, base); err != nil {
+		t.Fatal(err)
+	}
+	checkout := t.TempDir()
+	initConsumerGitFixture(t, checkout)
+	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, fixture.engine.Hash, []string{regionalBucket, objectTestBucket})
+	if !errors.Is(err, ErrBaseMissing) {
+		t.Errorf("prepare returned generation %q with %v after reading its withdrawal", result.Generation, err)
+	}
+	lifecycleExists(t, filepath.Join(repoDir, "withdrawn", fixture.entry.Generation), true)
 }
 
 func TestPrepareDoesNotInstallWhenFinalIndexReadFailsDuringMarks(t *testing.T) {
@@ -187,12 +236,11 @@ func TestFetchLeavesNoGenerationOrStageOnIntegrityError(t *testing.T) {
 func TestPrepareReportsDiskLowBeforeStartingTheDownload(t *testing.T) {
 	fake, objects := newObjectTestStore(t)
 	fixture := seedObjectTestGeneration(t, fake)
-	fixture.entry.Raw.Size = 1 << 62
+	// Use the largest valid object size so the control also exceeds gVisor's synthetic tmpfs capacity.
+	fixture.entry.Raw.Size = math.MaxInt64 - 1
 	prepareFixtureIndex(t, fake, fixture, fixture.entry)
 	checkout := t.TempDir()
-	if output, err := exec.Command("git", "-C", checkout, "init", "--quiet").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, output)
-	}
+	initConsumerGitFixture(t, checkout)
 	c := Consumer{Root: t.TempDir(), Objects: objects}
 	_, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, fixture.engine.Hash, []string{objectTestBucket})
 	if !errors.Is(err, ErrDiskLow) {

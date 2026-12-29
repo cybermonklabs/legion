@@ -367,7 +367,7 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo, engine string
 			c.log("index for %s from %s names engine %s, expected %s", repo, bucket, index.Engine.Hash, engine)
 			continue
 		}
-		if err := c.markFromIndex(repo, engine, bucket, index); err != nil {
+		if err := c.markFromIndex(repo, engine, allWithdrawalSuppliers, index); err != nil {
 			return Prepared{}, err
 		}
 		indices[bucket] = index
@@ -416,7 +416,10 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo, engine string
 	return Prepared{}, fmt.Errorf("%w: %s engine %s", ErrBaseMissing, repo, engine)
 }
 
-func (c Consumer) markFromIndex(repo, engine, bucket string, index Index) error {
+// Selection must honor a withdrawal it has read from either index.
+const allWithdrawalSuppliers = ""
+
+func (c Consumer) markFromIndex(repo, engine, onlyFromBucket string, index Index) error {
 	repoDir := filepath.Join(c.Root, engine, repo)
 	withdrawn := make(map[string]bool)
 	for _, id := range index.Withdrawn {
@@ -434,7 +437,7 @@ func (c Consumer) markFromIndex(repo, engine, bucket string, index Index) error 
 		base := filepath.Join(repoDir, "bases", id)
 		source, err := os.ReadFile(filepath.Join(base, "source-bucket"))
 		switch {
-		case err == nil && strings.TrimSpace(string(source)) != bucket:
+		case err == nil && onlyFromBucket != allWithdrawalSuppliers && strings.TrimSpace(string(source)) != onlyFromBucket:
 			continue
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
 			return err
