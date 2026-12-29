@@ -105,10 +105,15 @@ func (r *replayRig) deliverBy(by string, bySeq int64) error {
 
 func (r *replayRig) deliverTo(issue, by string, bySeq int64) error {
 	r.t.Helper()
-	r.facts++
 	r.seq++
+	return r.deliverAt(issue, by, bySeq, r.seq)
+}
+
+func (r *replayRig) deliverAt(issue, by string, bySeq, recipientSeq int64) error {
+	r.t.Helper()
+	r.facts++
 	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "dispatch", fmt.Sprintf("stop-%d", r.facts),
-		intake.StopReached{Issue: issue, By: by, Cause: record.StopBacklog, BySeq: bySeq, Seq: r.seq},
+		intake.StopReached{Issue: issue, By: by, Cause: record.StopBacklog, BySeq: bySeq, Seq: recipientSeq},
 		r.engine, admissionStub{}, custodyStopNotice{r.engine.store})
 	return err
 }
