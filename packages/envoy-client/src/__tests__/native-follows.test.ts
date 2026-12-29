@@ -1071,6 +1071,20 @@ test.each([
   expect(nextList(state, 0)?.add).toEqual(["T", "U"]);
 });
 
+test("rule 13: a topic that the host has ended since is not told as added again", () => {
+  const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] };
+  let state = answer(
+    newFollows({ changes: [unfollow("end-t", "T")], isNew: false, savedList }),
+    changed(list(12))
+  );
+  state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
+  expect(state.news.map(({ news }) => [news.takenOn, news.takenOff])).toEqual([
+    [[{ topic: "U", reason: "changed_elsewhere" }], []],
+  ]);
+  state = saved(answer(saved(state), stored(list(13))));
+  expect(nextList(state, 0)).toMatchObject({ add: ["U"], remove: ["T"] });
+});
+
 test("rule 13: a start on another log without the mark takes the list in and adds nothing", () => {
   let state = newFollows({
     changes: [],

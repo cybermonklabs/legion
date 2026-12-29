@@ -1,6 +1,6 @@
 import type { CanonicalScope, EnvoyPresence } from "@legion/contracts/envoy-native";
-import type { RoleHost } from "../../src/native/host";
-import { openRoleMail, type SignedIn } from "../../src/native/role-links";
+import type { MailHost } from "../../src/native/host";
+import { openNativeMail, type SignedIn } from "../../src/native/mail-links";
 import { StandInRoleService, type Verb } from "./hub-service";
 import { type MemoryConnection, MemoryHub } from "./memory-nats";
 import { Timeline } from "./role-mail-runs/timeline";
@@ -53,7 +53,7 @@ export class Bench {
     let rights = options.rights === "none" ? undefined : (options.rights ?? rightsTo("ACME"));
     let changed = () => {};
     let connection: MemoryConnection | undefined;
-    const host: RoleHost = {
+    const host: MailHost = {
       give: (item) => {
         const text = item.kind === "copy" ? item.envelope.payload_summary : "gap";
         this.said.push(item.kind === "copy" && item.mail.repeat ? `${text}, maybe again` : text);
@@ -62,7 +62,7 @@ export class Bench {
       tell: ({ role }, { kind }) => this.said.push(`${role} ${kind}`),
       tellSession: ({ kind }) => this.said.push(kind),
     };
-    const mail = openRoleMail({
+    const mail = openNativeMail({
       session: SESSION,
       process: "process-1",
       host,

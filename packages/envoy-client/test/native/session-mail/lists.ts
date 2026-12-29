@@ -166,12 +166,12 @@ export class Lists {
       current !== undefined &&
       (change.whole || base?.list_seq !== current.list.list_seq)
     )
-      return { status: "changed", list: current.list };
+      return { status: "changed", list: current.list, context_id: current.context };
     const result = this.#topics(session, change, noList, isNew);
     if ("code" in result) return result;
     if ((gapDue || result.gaps.length > 0) && !this.ledger.state.settings.canNoteGaps)
       return { code: "unavailable", retry_after_ms: 1_000 };
-    if (gapDue) this.ledger.note(session);
+    if (gapDue) this.ledger.note(session, { open_start: true });
     for (const since of result.gaps) this.ledger.note(session, { since });
     record.context = context;
     if (change.start) record.stated_records_id = this.ledger.state.records.id;

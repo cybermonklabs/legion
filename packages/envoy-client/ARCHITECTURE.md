@@ -13,8 +13,8 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
   No plugin keeps durable host records (`src/host/`) yet: each still answers a repeat from the delivery ledger.
   With records, a host adapter stores them and finds or confirms exact conversation rows, shared policy decides whether a delivery is handled, and the ledger's saved file or entries are read only to take them over.
 
-- Role mail (`src/native/`): the session's side of the role service, by which a session holds a role, reads its mailbox and confirms what its host has handled.
-  "Role mail" below says how it is divided.
+- Native mail (`src/native/`): the session's side of the role service, by which a session holds a role, reads its mailbox and confirms what its host has handled, and of the read service, by which it gets its own mail and says what it follows.
+  "Role mail", "Session mail" and "One connection for roles and session" below say how it is divided.
   Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
@@ -114,7 +114,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 ## Role mail
 
-`RoleMail` holds one `RoleActor` for each role of the session, and the session's heartbeat.
+`NativeMail` holds one `RoleActor` for each role of the session, one `SessionActor` if the host takes session mail, and the session's heartbeat.
 An actor carries out what `step` (`role.ts`) says, and `step` joins two parts: the lease (who holds the role) and the hand-over (what the host has of its mail).
 Three parts know nothing of a role, so that session mail can use them as they are.
 The row (`row.ts`) alone decides which item the host gets next and when: 16 open at most, in the order that its caller names, and again 5 seconds after a "not now".
@@ -127,7 +127,7 @@ An event only changes what is known, and calls go out at the next `time` event, 
 The target `native_lint` refuses them the usual globals and imports that would, by a rule in `biome.json`; its list is not complete, and it cannot name `Math.random`.
 `native-role-orders.test.ts` plays every order of two events after each of 28 starts on a real `RoleActor`, against a small role service (`test/native/role-orders/`).
 Its judge sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library, so it does not follow a change of the lease.
-It ends the program with the same `endTimes` and `hasEnded` as `RoleMail`.
+It ends the program with the same `endTimes` and `hasEnded` as `NativeMail`.
 `LEGION_TEST_ROLE_DEPTH=3` plays the orders of three events, which take minutes.
 `native-role-mail-runs.test.ts` plays the scripts and faults of `packages/contracts/fixtures/envoy-native/role-mail-runs.json`, which the Go library plays too, on a model of the role service (`test/native/role-mail-runs/`).
 It judges a run by what the host is called with, what goes out and what is left in the mailbox.
@@ -136,10 +136,10 @@ It also plays the host's words for one role in every order, as the block `words`
 `LEGION_TEST_EVERY_CALL=1 bun test --timeout 600000 src/__tests__/native-role-mail-runs.test.ts` plays each fault at every call that goes out, and not only at those that the file names, and adds the longer orders of the words.
 The Bazel targets do not pass that variable on, since the full set takes longer than a small test may.
 The host in these runs makes one claim by force of two calls, `holder` and then `take`, so it takes nothing where the holder is its own session and process.
-The case tests (`native-role-cases*.test.ts`) use `RoleMail` and `RoleWire` alone, on the same driven clock.
+The case tests (`native-role-cases*.test.ts`) use `NativeMail` and `MailWire` alone, on the same driven clock.
 Their mailbox service extends the lease model of the orders tests, adding pages, liveness and scheduled faults rather than another set of lease rules.
-`RoleWire` is the one way out to the services.
-`RoleLinks` keeps the active NATS connection and replaces it when its sign-in changes.
+`MailWire` is the one way out to the services.
+`MailLinks` keeps the active NATS connection and replaces it when its sign-in changes.
 The replacement listens on its context's live and reply subjects before the first heartbeat and role claims.
 It reports the initial disconnected state before it dials, bounds a sign-in attempt to 20 seconds, and varies repeated pauses up to 30 seconds.
 The old connection keeps the session's heartbeat while a replacement sign-in waits, but sends no role call under ended rights.
@@ -175,7 +175,7 @@ A conclusion such as "lost" or "a `read` is due" is right only until the next ev
 | Why a `read` is due: a loss, a refusal, a heartbeat, a question of the host | For each reason, a definite answer to a `read` that went out later. The answer to a claim that counts ends the loss and the heartbeat too |
 | How long each kind of call pauses, and since when it has had no answer | Its own kind of call alone |
 | What the host heard last, and after which of its words | A word to the host |
-| The program's end, with its bounds | `close`. A second one can only shorten it. `RoleMail` keeps it, and every role reads it there: a role goes into its ending with the first event after it, whichever that is, and has not ended before |
+| The program's end, with its bounds | `close`. A second one can only shorten it. `NativeMail` keeps it, and every role reads it there: a role goes into its ending with the first event after it, whichever that is, and has not ended before |
 
 Four functions work out the rest: `nextCall` which call goes and when to look again, `canStillWin` whether a claim can still make the session a holder, `isGivenBack` whether the role is surely gone, and `concluded` what the host hears.
 The lease also answers whether a holder call can still go before a deadline, from the same scheduling rules as `nextCall`.
@@ -294,7 +294,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   A host's `never` supplies no arbitrary reason: it becomes `host_refused`, or `agent_input_refused` with the instruction's refusal case.
   A message that cannot be read is refused as `unreadable`, and the host hears its id once during a hold, with no content.
   Each time a message is due for the host, also after it was put off, the library checks its payload's delivery mode against the capabilities of the last presence written.
-  The wire supplies those capabilities through the required `RoleMailOptions.capabilities` callback.
+  The wire supplies those capabilities through the required `NativeMailOptions.capabilities` callback.
   A missing capability or an unreadable delivery request ends that copy as `host_refused` and holds up no later copy.
 
 ## Session mail
@@ -317,6 +317,38 @@ The tests of session mail have a stand-in of the read service of their own (`tes
 It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so the library and its stand-in cannot share a mistake about the wire.
 It also judges its callers, by the calls and by what the test tells it of the host (`callers.ts`), and never by the state of the library.
 Its state is plain data without a function, so a search can copy it at any moment and go on in two ways.
+
+## One connection for roles and session
+
+`NativeMail` (`native-mail.ts`) starts and ends the actors: one for each role (`mail-roles.ts`), and one for the session's own mail (`session-actor.ts`).
+They share one connection, one heartbeat and one ending, and each has a row of 16 host calls of its own, so a full row or a "not now" of one kind holds back nothing of the other.
+`SessionActor` decides nothing: it carries out what the session's `step` says, and a host call that throws or rejects comes back as one failure.
+
+- One function (`mail-calls.ts`) sends the heartbeat and the session's four calls: a fresh `request_id` for each try, no reply address, and an answer counts only with the id of its request.
+  The first answer to a request counts, and a second one changes nothing.
+  An answer that cannot be read ends its call as malformed, and a heartbeat goes on waiting.
+
+- A message with `Nats-Stream` on the live subject is a copy of the session's mail (`mail-live.ts`), and one without it is a push for a role.
+  Whose mail it is shows in `Nats-Subject` alone, since every other header of another session's copy can be right.
+  A copy whose headers cannot be read still names its mailbox and number where these two can be read, so that a page brings it.
+
+- A connection has one order: the presence, then the list if one is due, then the first page.
+  The step hears the capabilities of a presence once it is written, so a write that fails changes nothing.
+  New rights end the reading of the old connection before the new one is dialled, and from then on no answer and no live copy of the old one reaches the step.
+
+- `signInAgain` asks for a token that is requested after the call: callers share one request, and a caller that comes while one is on its way needs the next.
+  The broker's sign-in drops the token in hand for it.
+  With the same rights the connection stays, and mail goes on while the token is on its way; with others the new connection comes as after each change.
+  A sign-in that cannot ask for a new token answers at once.
+
+- The heartbeat (`mail-heartbeat.ts`) carries the `mail` part only for a session with session mail.
+  Its answer goes to the step with the fence of the moment at which that request went out.
+  Roles and session hear a regular heartbeat when it goes out, so a lost answer holds back nothing that waits for it.
+  `beat-by` sets one more try after `unknown` and moves no deadline of the presence.
+
+- `close` and `end` share one bound for all actors, and the roles have two seconds less of it where there is session mail.
+  The step hears `close` first, and `end` only when the end of the presence goes out.
+  Else the end of the list goes out at the call while a role still waits for its host, and the end of the presence up to the bound later.
 
 ## Decisions
 

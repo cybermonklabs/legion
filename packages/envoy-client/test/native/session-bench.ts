@@ -71,9 +71,9 @@ export class Rig {
     this.state = newSession({
       session,
       options: { changes: [], isNew: false },
-      capabilities: ["steer"],
       limits: { hostCalls: limit },
     });
+    this.event({ kind: "capabilities", capabilities: ["steer"] });
   }
   event(event: SessionEvent): this {
     const result = step(this.state, event, this.now, () => 0);
@@ -194,7 +194,8 @@ export const known = (newest = 0n): Extract<HeartbeatMail, { state: "known" }> =
 
 export function withOptions(options: SessionMailOptions): Rig {
   const rig = new Rig();
-  rig.state = newSession({ session, options, capabilities: ["steer"] });
+  rig.state = newSession({ session, options });
+  rig.event({ kind: "capabilities", capabilities: ["steer"] });
   return rig;
 }
 

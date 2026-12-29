@@ -13,7 +13,7 @@ import { cut, isNext, newMailbox } from "./mailbox";
 import { EMPTY_ROW, forget, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
 import { answer, malformed } from "./session-answers";
 import { callEnds, callList, callRead, callReceipt, callRefusals } from "./session-calls";
-import { give, live, movedStore, restore, word } from "./session-delivery";
+import { give, live, movedStore, restore, takeCapabilities, word } from "./session-delivery";
 import { paced, reconnect as reconnectRefusals } from "./session-refusals";
 import {
   type HeartbeatFence,
@@ -45,12 +45,11 @@ const ENDS_MS = 2_000;
 export function newSession(inputs: {
   readonly session: string;
   readonly options: SessionMailOptions;
-  readonly capabilities: readonly string[];
   readonly limits?: { readonly hostCalls: number };
 }): Session {
   return {
     name: inputs.session,
-    capabilities: inputs.capabilities,
+    capabilities: [],
     limits: { hostCalls: inputs.limits?.hostCalls ?? HOST_CALLS_MAX },
     up: false,
     barred: false,
@@ -193,7 +192,6 @@ function regularBeat(turn: Turn): void {
 
 function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" }>): void {
   if (event.fence.connection !== turn.state.version || turn.state.end?.sent) return;
-  if (event.regular) regularBeat(turn);
   if (event.mail === undefined || event.mail.state === "unknown") {
     update(turn, { unknownSince: turn.state.unknownSince ?? turn.now });
     if (event.mail !== undefined)
@@ -292,6 +290,9 @@ function take(turn: Turn, event: SessionEvent): void {
       word(turn, event.call, "not-now");
       return;
     }
+    case "capabilities":
+      takeCapabilities(turn, event.capabilities);
+      return;
     case "changes":
       update(turn, { follows: change(turn.state.follows, event.changes) });
       return;

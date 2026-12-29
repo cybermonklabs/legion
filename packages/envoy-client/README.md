@@ -434,12 +434,12 @@ every subscribe call, so a caller that names a followed topic again is shown its
 
 ## Role mail
 
-`RoleMail` (`src/native/role-mail.ts`) holds the roles of one session in one process.
+`NativeMail` (`src/native/native-mail.ts`) holds a program's roles and its optional session mailbox.
 No host uses it yet.
-`openRoleMail` (`src/native/role-links.ts`) gives it the NATS `RoleWire`.
+`openNativeMail` (`src/native/mail-links.ts`) gives it the NATS `MailWire`.
 The host supplies its session id, process id, host callbacks, logger, presence callback and sign-in function.
 It throws for a session id that no native session can have, since no later dial cures that.
-`RoleLinks` can also be constructed separately: pass it as `wire`, pass `links.capabilities` to the mail's `capabilities` option, and call `links.start(mail)` once.
+`MailLinks` can also be constructed separately: pass it as `wire`, pass `links.capabilities` to the mail's `capabilities` option, and call `links.start(mail)` once.
 `capabilities()` returns the capabilities of the presence last written on the connection.
 It is empty until that first write, and a change to the presence callback alone does not change it.
 
@@ -451,9 +451,16 @@ File credentials state no role rights and leave all mail with the listener.
 The host must have a native-session NATS grant that permits heartbeats and the context-bound role and catchup reply subjects.
 No plugin starts this wire automatically.
 
-A custom sign-in returns `SignedIn`: `connection`, `rights`, `current()` and `follow(changed)`.
+A custom sign-in returns `SignedIn`: `connection`, `rights`, `current()`, and optional `follow(changed)`, `refresh(signal)` and `pathChange`.
 `current()` must be false if the rights changed during the dial.
-`follow` starts credential renewal and reports a change of rights; its returned function stops that work.
+`follow` starts credential renewal and reports a change of rights.
+Its returned function stops that work.
+`refresh` requests a new token and returns whether its rights still match this connection.
+`signInAgain(done)` retains the connection for matching rights and waits for a replacement otherwise.
+Callers during a token request wait for the next request.
+Without `refresh`, `done` runs without another sign-in.
+`pathChange` goes only beside `start` in a session list.
+An absent number stays absent, while `0n` means that the session never moved.
 The wire owns and closes each supplied connection.
 The old connection keeps heartbeats while a replacement waits, and redials only with a token of its own rights until the replacement stands.
 The host ends role mail with `close(withinMs)` or `crash()`, not by releasing every wanted role.
@@ -481,7 +488,7 @@ One for a role that the host has let go, before its release went out, gives `hel
 After the word `lost`, the library claims the role only when the host asks for it again.
 Where the host had asked again before that word came, that claim goes on.
 
-The library calls `RoleHost.give` with one item of a role, whose `kind` says what it is: a message (`copy`, with its decoded `envelope`), or the word that messages of the role expired or can have been lost, and when (`gap`).
+The library calls `MailHost.give` with one item of a role, whose `kind` says what it is: a message (`copy`, with its decoded `envelope`), or the word that messages of the role expired or can have been lost, and when (`gap`).
 The calls of a role start in stored order, and at most 16 of them are open.
 The host answers each one through `answer`, once:
 
@@ -495,7 +502,7 @@ The host answers each one through `answer`, once:
 
 The host supplies no refusal text or other reason.
 It records a refusal as a refusal, not as handled, so that after a restart it answers `never` again.
-`RoleMailOptions.capabilities` is required: it returns the `capabilities` of the presence that the wire wrote last.
+`NativeMailOptions.capabilities` is required: it returns the `capabilities` of the presence that the wire wrote last.
 The library refuses a message as `host_refused`, without calling the host, when its payload's `delivery.mode` cannot be read or is not among those capabilities.
 A payload with no delivery request needs no capability.
 
@@ -531,6 +538,40 @@ One log line names each changed field and its original byte length, never its te
 None of these ends a role.
 Its word `no-rights` means that the session's sign-in states no rights: the library makes no call for a role, and the session's mail stays with the listener.
 The host hears it once, and the roles go on by themselves as soon as a renewed token states rights.
+
+## Session mail
+
+Pass `sessionMail: SessionMailOptions` and a `SessionMailHost` to enable the session's own mailbox and topics.
+A role-only host needs neither `save` nor `wholeList`.
+The session and each role have separate rows of at most 16 host calls.
+A full row or `not-now` in one kind does not pause the other.
+
+Session items have no `role`.
+Their kinds are `message`, `unreadable` and `gap`.
+The host answers through `answer` after its record is durable.
+A gap keeps the service's fields, including `open_start`.
+The library removes `open_start` from its receipt.
+
+The host supplies its unanswered topic changes in order and its last saved list through `sessionMail`.
+It saves new changes before calling `change(changes)`.
+`save(news)` saves list answers in order, one write at a time.
+`wholeList()` supplies durable topic changes or `not-known` when the service and library need the host's list.
+A failed durable call retries after five seconds without pausing mail.
+`ready` resolves when the first list is stored, before a subagent may send under its own name.
+`status()` returns session-mail progress, or `undefined` when session mail is disabled.
+
+One heartbeat carries presence and the optional mail part.
+Unreadable mail never invalidates readable presence.
+The library retries `unknown` mail after its named wait without moving the regular presence schedule.
+Capabilities change only after a presence is written.
+Waiting and put-off copies are checked against those capabilities too.
+
+`close(withinMs)` stops the program and leaves the topics in force.
+`end(withinMs)` also ends the list by its `list_id`.
+Both share one bound for roles and session mail.
+With session mail enabled, the last two seconds belong to the presence and list ends.
+These ends start together, after the role work has finished or reached its bound.
+`end` returns `{ handled }`, the message ids handled by the host that no answered receipt covers.
 
 ## NATS connection
 

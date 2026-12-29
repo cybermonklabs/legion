@@ -251,7 +251,9 @@ function differences(
   ]);
   const again = new Set(
     addsBack
-      ? [...before].filter((topic) => !now.has(topic) && asksTo("follow", state.changes.get(topic)))
+      ? [...before].filter(
+          (topic) => !now.has(topic) && state.changes.get(topic)?.kind === "follow"
+        )
       : []
   );
   const gone = [...before].filter(

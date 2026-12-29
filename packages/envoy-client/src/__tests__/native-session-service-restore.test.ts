@@ -8,6 +8,7 @@ import {
   digest,
   lost,
   numbers,
+  openLost,
   Program,
   SESSION,
   TRY_AGAIN,
@@ -43,7 +44,7 @@ describe("a store set back to an earlier moment", () => {
       status: "changed",
       list: { list_seq: 4n, topics: [A, B] },
     });
-    expect(service.gaps(SESSION)).toEqual([lost(0)]);
+    expect(service.gaps(SESSION)).toEqual([openLost(0)]);
   });
 
   test("the records alone: the log's list counts, the place is the old one, and a start is asked for", async () => {
@@ -65,7 +66,7 @@ describe("a store set back to an earlier moment", () => {
     const base = { log_id, list_seq: 3n };
     expect((await program.stored({ base })).list.topics).toEqual([A, B]);
     expect((await program.known()).replaces_wanted).toBe(false);
-    expect(service.gaps(SESSION)).toEqual([lost(0)]);
+    expect(service.gaps(SESSION)).toEqual([openLost(0)]);
   });
 
   test("the records from before the session: its record is lost and not taken for a new session's", async () => {
@@ -102,7 +103,7 @@ describe("a store set back to an earlier moment", () => {
     service.growLog(2n);
     expect(await program.list({ base })).toEqual({ status: "no_list" });
     expect(await program.list({ base })).toEqual({ status: "no_list" });
-    expect(service.gaps(SESSION)).toEqual([lost(0)]);
+    expect(service.gaps(SESSION)).toEqual([openLost(0)]);
     const other = new Program(service, clock, "program-2");
     expect(await other.list()).toMatchObject({ status: "changed", list: { list_seq: 1n } });
     expect(await program.stored({ whole: true, base, add: [A, B] })).toMatchObject({
@@ -124,7 +125,7 @@ describe("a store set back to an earlier moment", () => {
     });
     const other = new Program(service, clock, "program-2");
     expect(await other.list()).toMatchObject({ status: "changed", list: { topics: [B] } });
-    expect(service.gaps(SESSION)).toEqual([lost(0)]);
+    expect(service.gaps(SESSION)).toEqual([openLost(0)]);
   });
 
   test("the mailboxes: a noted number keeps the place up to it, and a second loss keeps nothing", async () => {

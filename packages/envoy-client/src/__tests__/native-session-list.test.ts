@@ -440,6 +440,26 @@ test("FO17: a restarted program signs in before retrying its unanswered later to
   expect(messages(rig)).toEqual(["m1"]);
 });
 
+test("FO5: a first page that names only a gap which the host has saved already ends the mark", () => {
+  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: ["T"] };
+  const whole = { ...list, topics: ["T"] };
+  const rig = withOptions({ isNew: false, changes: [], savedList }).event({ kind: "up" }).run();
+  rig.answer("list", { ...STORED, list: whole }).answer("mail", page([], 0n, { gaps: [gap()] }));
+  saveAll(rig);
+  giveGap(rig, "handled");
+  expect(rig.state.mailbox.savedGaps).toEqual([gap()]);
+  const mail = { ...known(1n), list_seq: null, gaps: true };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.answer("list", { status: "no_list" });
+  saveAll(rig);
+  rig.answer("list", { ...STORED, list: { ...whole, list_seq: 2n } });
+  saveAll(rig);
+  const before = rig.given().length;
+  rig.answer("mail", page([copy(1)], 1n, { gaps: [gap()] }));
+  expect(rig.given().slice(before)).toMatchObject([{ item: { kind: "message" } }]);
+  expect(saves(rig).at(-1)?.news.listAskIsOver).toBe(true);
+});
+
 test("FO4: while the save of the recovered list fails, nothing signs in and no page can end the mark", () => {
   const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] };
   const lower = { status: "changed", list: { ...list, list_seq: 12n, topics: ["U"] } };

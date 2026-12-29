@@ -163,6 +163,19 @@ _NATIVE_HUB = [
     "src/__tests__/native-reply-inbox.test.ts",
     "src/__tests__/native-role-link.test.ts",
     "src/__tests__/native-role-links.test.ts",
+    "src/__tests__/native-session-actor.test.ts",
+    "src/__tests__/native-session-beat.test.ts",
+    "src/__tests__/native-session-broker.test.ts",
+    "src/__tests__/native-session-capabilities-link.test.ts",
+    "src/__tests__/native-session-connection.test.ts",
+    "src/__tests__/native-session-continuation.test.ts",
+    "src/__tests__/native-session-heartbeat-link.test.ts",
+    "src/__tests__/native-session-link-lifecycle.test.ts",
+    "src/__tests__/native-session-link.test.ts",
+    "src/__tests__/native-session-live-link.test.ts",
+    "src/__tests__/native-session-project-word.test.ts",
+    "src/__tests__/native-session-sign-in-start.test.ts",
+    "src/__tests__/native-session-sign-in.test.ts",
 ]
 
 _NATIVE_HUB_LIVE = ["src/__tests__/native-roles-hub.test.ts"]
@@ -173,7 +186,10 @@ _NATIVE_ROLE_ORDERS = ["src/__tests__/native-role-orders.test.ts"]
 
 _NATIVE_ROLE_CASES = glob(["src/__tests__/native-role-cases*.test.ts"])
 
-_NATIVE_SESSION = glob(["src/__tests__/native-session*.test.ts"]) + [
+_NATIVE_SESSION = glob(
+    ["src/__tests__/native-session*.test.ts"],
+    exclude = _NATIVE_HUB,
+) + [
     "src/__tests__/native-follows.test.ts",
     "src/__tests__/native-mailbox.test.ts",
     "src/__tests__/native-read-session-copy.test.ts",

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Connect native session mail to NATS through NativeMail, alongside its role actors. Share one heartbeat, connection and ending while keeping each mailbox's host-call row independent. Add durable list saves, topic changes, readiness, status and bounded session end with unconfirmed handled ids. Check live-copy ownership, request ids and written capabilities. Refresh broker tokens without interrupting mail when rights stay the same. Add driven memory-hub tests and planted-fault evidence.
+time: 2026-12-29T18:00:00Z
+custom:
+  Issue: INFRA-9025
