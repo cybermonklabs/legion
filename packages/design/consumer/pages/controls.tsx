@@ -144,6 +144,14 @@ export function Page() {
           <Radio label="High" value="high" />
         </RadioGroup>
       </Section>
+      <Section heading="Radio list">
+        <div className="w-64" data-testid="radio-list">
+          <RadioGroup defaultValue="urgency" label="Sort by" layout="list">
+            <Radio label="Newest first" value="newest" />
+            <Radio detail="3 open" label="Urgency first" value="urgency" />
+          </RadioGroup>
+        </div>
+      </Section>
       <Section heading="Long choices">
         <div className="flex flex-col items-start gap-2">
           <Checkbox label={LONG_CHOICE} />

@@ -1809,9 +1809,13 @@ test("on a phone the row draws the page's bar in its first line's place, and its
     const panel = screen.getByRole("dialog", { name: "Options" });
     expect(options).toHaveAttribute("aria-expanded", "true");
     expect(options).toHaveAttribute("aria-controls", panel.id);
-    expect(panel.parentElement).toBe(document.body);
-    expect(row().contains(panel)).toBe(false);
-    expectSameElements(Array.from(row().children), [bar]);
+    expect(view.container.contains(panel)).toBe(false);
+    expectSameElements(
+      Array.from(row().children).filter(
+        (each) => !each.matches("[data-base-ui-focus-guard], span[aria-owns]")
+      ),
+      [bar]
+    );
     const line = panel.lastElementChild;
     expect(line).not.toBeNull();
     expect(document.querySelectorAll('[data-control="control-row"]')).toHaveLength(1);

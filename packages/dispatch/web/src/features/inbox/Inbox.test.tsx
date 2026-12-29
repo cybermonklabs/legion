@@ -12799,6 +12799,7 @@ function flowAboveList(): string[] {
   for (const element of document.body.querySelectorAll("*")) {
     if (element === first) break;
     if (first.contains(element) || element.contains(first)) continue;
+    if (element.matches("[data-base-ui-focus-guard], span[aria-owns]")) continue;
     const marks = [...element.attributes]
       .filter((mark) => mark.name.startsWith("data-") || mark.name === "role")
       .map((mark) => `[${mark.name}=${mark.value}]`)
@@ -12819,7 +12820,7 @@ test("on a phone, Inbox options opens its panel over the list, and nothing above
     const panel = screen.getByRole("dialog", { name: "Inbox options" });
     expect(options).toHaveAttribute("aria-expanded", "true");
     expect(options).toHaveAttribute("aria-controls", panel.id);
-    expect(panel.parentElement).toBe(document.body);
+    expect(panel.closest("body > *")).not.toBe(options.closest("body > *"));
     expect(
       panel.compareDocumentPosition(shortRow("ask-a")) & Node.DOCUMENT_POSITION_PRECEDING
     ).toBe(Node.DOCUMENT_POSITION_PRECEDING);
