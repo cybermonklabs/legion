@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -20,10 +22,14 @@ func TestAnUnfinishedRepairGoesToTheEndAndBlamesNoTransaction(t *testing.T) {
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 8)
 	seedOwnerToRepair(t, ctx, db, documentBehind, 1)
 	execFixture(t, ctx, db, "age both entries", `update meaning_vectors_owner_repairs set queued_at = clock_timestamp() - interval '11 minutes'`)
-	slowCopies(t, ctx, db, "0.3", "")
-	repairs := meaningVectorOwnerRepairs{pool: db.Pool, hold: time.Millisecond, turn: time.Millisecond, pass: 700 * time.Millisecond}
-	if n, err := repairs.run(ctx, 1); err != nil || n != 0 {
-		t.Fatalf("a short pass: repaired %d, %v; want the long owner begun and not done", n, err)
+	passClock := clocktest.New(time.Unix(0, 0))
+	repairs := meaningVectorOwnerRepairs{pool: tracedPool(t, db, func(sql string) {
+		if strings.Contains(sql, writeOfACopy) {
+			passClock.Advance(25 * time.Minute)
+		}
+	}), clock: passClock, pass: time.Hour}
+	if n, err := repairs.run(ctx, 1); err != nil || n != 0 || copiesOf(t, db, repairedDocument, "second") != 3 {
+		t.Fatalf("a pass that ends in the third copy: repaired %d owners, %v, and %d copies of the long one; want none and 3", n, err, copiesOf(t, db, repairedDocument, "second"))
 	}
 	if queued := queuedOwners(t, ctx, db); !slices.Equal(queued, []string{documentBehind, repairedDocument}) {
 		t.Errorf("after the pass the queue is %q, want the unfinished owner last", queued)
@@ -66,7 +72,7 @@ func TestAPassLeavesAnOwnerThatAnotherServerFinished(t *testing.T) {
 	}
 	ended := make(chan result, 1)
 	go func() {
-		repaired, err := meaningVectorOwnerRepairs{pool: db.Pool, hold: time.Millisecond, turn: 10 * time.Second, pass: 10 * time.Second}.run(ctx, 1)
+		repaired, err := meaningVectorOwnerRepairs{pool: db.Pool, clock: clock.Real(), hold: time.Millisecond, turn: 10 * time.Second, pass: 10 * time.Second}.run(ctx, 1)
 		ended <- result{repaired, err}
 	}()
 	testwait.Until(t, "the pass to begin the owner", func() (int, bool) {
@@ -81,7 +87,7 @@ func TestAPassLeavesAnOwnerThatAnotherServerFinished(t *testing.T) {
 
 func TestAnEntryGoesLastWhenItsTurnEnds(t *testing.T) {
 	t.Parallel()
-	const holdKey, documentLast = "7815264099346", "33333333-3333-4333-8333-333333333333"
+	const holdKey = "7815264099346"
 	for _, cancels := range []bool{false, true} {
 		t.Run(map[bool]string{false: "and the next claim fails", true: "with the pass"}[cancels], func(t *testing.T) {
 			t.Parallel()
@@ -117,15 +123,15 @@ func TestAnEntryGoesLastWhenItsTurnEnds(t *testing.T) {
 			defer func() { _ = hidden.Rollback(context.WithoutCancel(ctx)) }()
 			pass, cancel := context.WithCancel(ctx)
 			defer cancel()
+			one, pid := singleConnection(t, db)
 			ended := make(chan error, 1)
 			go func() {
-				_, err := meaningVectorOwnerRepairs{pool: db.Pool, hold: time.Nanosecond, turn: time.Nanosecond, pass: time.Minute}.run(pass, 10)
+				_, err := meaningVectorOwnerRepairs{pool: one.Pool, clock: clock.Real(), hold: time.Nanosecond, turn: time.Nanosecond, pass: time.Minute}.run(pass, 10)
 				ended <- err
 			}()
-			testwait.Until(t, "the pass to stand in the second owner's turn", func() (int, bool) {
-				waiting := repairCount(t, db, `select count(*) from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, int(holder.Conn().PgConn().PID()))
-				return waiting, waiting != 0
-			})
+			if err, early := awaitBlockedBy(t, db, holder.Conn().PgConn().PID(), pid, ended); early {
+				t.Fatalf("the pass answers %v before it stands in the second owner's turn", err)
+			}
 			if cancels {
 				cancel()
 			} else {

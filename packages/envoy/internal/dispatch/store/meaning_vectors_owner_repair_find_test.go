@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,7 +30,7 @@ func claimedRepair(t *testing.T, ctx context.Context, db *Store) *meaningVectorO
 func foundRepair(t *testing.T, ctx context.Context, db *Store) *meaningVectorOwnerRepair {
 	t.Helper()
 	repair := claimedRepair(t, ctx, db)
-	if done, err := repair.find(ctx, db.Pool, time.Now().Add(time.Minute)); err != nil || done || len(repair.stale)+len(repair.differ) == 0 {
+	if done, err := (meaningVectorOwnerRepairs{pool: db.Pool, clock: clock.Real()}).find(ctx, repair, time.Now().Add(time.Minute)); err != nil || done || len(repair.stale)+len(repair.differ) == 0 {
 		t.Fatalf("find what to repair: done = %t, %v, %d stale and %d different", done, err, len(repair.stale), len(repair.differ))
 	}
 	return repair
@@ -36,27 +38,41 @@ func foundRepair(t *testing.T, ctx context.Context, db *Store) *meaningVectorOwn
 
 func finishTurn(t *testing.T, ctx context.Context, db *Store, repair *meaningVectorOwnerRepair) {
 	t.Helper()
-	repairs := meaningVectorOwnerRepairs{pool: db.Pool, hold: time.Minute, turn: time.Minute}
+	repairs := meaningVectorOwnerRepairs{pool: db.Pool, clock: clock.Real(), hold: time.Minute, turn: time.Minute}
 	if done, err := repairs.takeTurn(ctx, repair, time.Now().Add(time.Minute)); err != nil || !done {
 		t.Fatalf("the turn ends with done = %t, %v; want it done", done, err)
 	}
 }
 
-func beforeEachReadOf(t *testing.T, ctx context.Context, db *Store, owners map[string]string) {
-	t.Helper()
-	var do strings.Builder
-	for owner, statements := range owners {
-		do.WriteString("if p_id = '" + owner + "' then " + statements + " end if; ")
-	}
-	execFixture(t, ctx, db, "do something before the repair reads an owner", `create sequence public.owner_reads;
-		alter function public.meaning_vectors_owner(text, text) rename to meaning_vectors_owner_at_once;
-		create function public.meaning_vectors_owner(p_kind text, p_id text) returns table (owner_id text, project_key text, author_kind text) language plpgsql as $$ begin
-			`+do.String()+`
-			return query select * from public.meaning_vectors_owner_at_once(p_kind, p_id);
-		end $$`)
+type statementTracer func(sql string)
+
+func (before statementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	before(data.SQL)
+	return ctx
 }
 
-const slowFirstRead = `if nextval('public.owner_reads') = 1 then perform pg_sleep(1.1); end if;`
+func (statementTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+const (
+	readOfPreparedTransactions = "from pg_prepared_xacts"
+	readOfTheOwner             = "array_agg(v.project_key"
+	questionForSources         = "cross join lateral (select from public.embeddings"
+	writeOfACopy               = "insert into public.meaning_vectors as v"
+	endOfARepair               = "delete from public.meaning_vectors_owner_repairs where id"
+)
+
+func tracedPool(t *testing.T, db *Store, before statementTracer) *Pool {
+	t.Helper()
+	config := db.Pool.Config()
+	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	config.ConnConfig.Tracer = before
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { testwait.Returns(t, "the connection of the traced pool to come back", pool.Close) })
+	return NewPool(pool)
+}
 
 func seedOtherDocuments(t *testing.T, ctx context.Context, db *Store, windows int) {
 	t.Helper()
@@ -84,7 +100,7 @@ func TestAnOwnerOfManyWindowsIsDoneInOneTurn(t *testing.T) {
 			execFixture(t, ctx, db, "make every copy right but one", `with missing as (delete from meaning_vectors where id = $2)
 				update meaning_vectors set model = 'second' where owner_id = $1 and id <> $2`, repairedDocument, wrong)
 			seedOwnerToRepair(t, ctx, db, documentBehind, 1)
-			repairs := meaningVectorOwnerRepairs{pool: db.Pool, hold: time.Nanosecond, turn: time.Nanosecond}
+			repairs := meaningVectorOwnerRepairs{pool: db.Pool, clock: clock.Real(), hold: time.Nanosecond, turn: time.Nanosecond}
 			if done, err := repairs.takeTurn(ctx, claimedRepair(t, ctx, db), time.Now().Add(time.Minute)); err != nil || !done {
 				t.Errorf("the first turn of the owner of %d windows ends with done = %t, %v; want it done", windowsOfThreeReads, done, err)
 			}
@@ -143,7 +159,7 @@ func TestTheReadOfAnOwnerReadsNoOtherOwner(t *testing.T) {
 				}
 				repair := claimedRepair(t, ctx, db)
 				before := reads()
-				if _, err := repair.find(ctx, one, time.Now().Add(time.Minute)); err != nil || len(repair.differ) != windowsOfThreeReads {
+				if _, err := (meaningVectorOwnerRepairs{pool: one, clock: clock.Real()}).find(ctx, repair, time.Now().Add(time.Minute)); err != nil || len(repair.differ) != windowsOfThreeReads {
 					t.Fatalf("the read found %d different copies, %v; want %d", len(repair.differ), err, windowsOfThreeReads)
 				}
 				for name, read := range reads() {
@@ -161,9 +177,14 @@ func TestTheTurnOfAnOwnerBeginsAfterItsRead(t *testing.T) {
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 5)
-	beforeEachReadOf(t, ctx, db, map[string]string{repairedDocument: slowFirstRead})
-	repairs := meaningVectorOwnerRepairs{pool: db.Pool, hold: time.Nanosecond, turn: time.Second}
-	if done, err := repairs.takeTurn(ctx, claimedRepair(t, ctx, db), time.Now().Add(time.Minute)); err != nil || !done {
+	passClock := clocktest.New(time.Unix(0, 0))
+	pool := tracedPool(t, db, func(sql string) {
+		if strings.Contains(sql, readOfTheOwner) {
+			passClock.Advance(2 * time.Hour)
+		}
+	})
+	repairs := meaningVectorOwnerRepairs{pool: pool, clock: passClock, turn: time.Hour}
+	if done, err := repairs.takeTurn(ctx, claimedRepair(t, ctx, db), passClock.Now().Add(24*time.Hour)); err != nil || !done {
 		t.Errorf("the turn after a read that takes longer than a turn ends with done = %t, %v and %d of 5 copies repaired; want it done", done, err, copiesOf(t, db, repairedDocument, "second"))
 	}
 }
@@ -180,13 +201,20 @@ func TestAnOwnerUnderAnOpenWriteIsNotRead(t *testing.T) {
 	}
 	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
 	readerSQL(t, writer, `update embeddings set model = 'third' where id = '`+repairedDocument+`#b01'`)
-	beforeEachReadOf(t, ctx, db, map[string]string{repairedDocument: slowFirstRead})
-	repairRun(t, db, 1, 1)
+	reads := 0
+	repairs := meaningVectorOwnerRepairs{pool: tracedPool(t, db, func(sql string) {
+		if strings.Contains(sql, readOfTheOwner) {
+			reads++
+		}
+	}), clock: clock.Real(), hold: time.Minute, turn: time.Minute, pass: time.Minute}
+	if repaired, err := repairs.run(ctx, 1); err != nil || repaired != 1 {
+		t.Errorf("the pass repaired %d owners, %v; want the one behind", repaired, err)
+	}
 	if copies := copiesOf(t, db, documentBehind, "second"); copies != 1 {
 		t.Errorf("the pass repaired %d copies of the owner behind the one under a write, want 1", copies)
 	}
-	if reads := repairCount(t, db, `select case when is_called then last_value else 0 end from owner_reads`); reads != 0 {
-		t.Errorf("the pass read the owner under a write %d times, want it to try the key first", reads)
+	if reads != 1 {
+		t.Errorf("the pass read %d owners, want only the one behind", reads)
 	}
 	if queued := queuedOwners(t, ctx, db); !slices.Equal(queued, []string{repairedDocument}) {
 		t.Errorf("after the pass the queue is %q, want the owner under a write", queued)
@@ -195,43 +223,64 @@ func TestAnOwnerUnderAnOpenWriteIsNotRead(t *testing.T) {
 
 func TestAReadThatThePassCutsOff(t *testing.T) {
 	t.Parallel()
-	const documentLast = "33333333-3333-4333-8333-333333333333"
-	const late = `if nextval('public.owner_reads') = 1 then perform pg_sleep(0.6); raise exception 'busy' using errcode = 'lock_not_available'; end if;`
-	const slow = `if nextval('public.owner_reads') <= 2 then perform pg_sleep(1.1); end if;`
 	for _, read := range []struct {
-		name          string
-		owners        []string
-		before        map[string]string
-		named         int
-		queued, after []string
+		name string
+		left time.Duration
+		want error
 	}{
-		{"had less than half of it, behind a busy owner", []string{repairedDocument, documentBehind, documentLast}, map[string]string{repairedDocument: late, documentBehind: slow}, 0,
-			[]string{repairedDocument, documentBehind, documentLast}, []string{documentLast}},
-		{"had more than half of it", []string{documentBehind, documentLast}, map[string]string{documentBehind: slow}, 1, []string{documentLast, documentBehind}, nil},
+		{"had half of the pass", 30 * time.Minute, errMeaningVectorReadCutOff},
+		{"had less than half of it", 30*time.Minute - time.Nanosecond, errMeaningVectorOwnerKeepsPlace},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
-			for _, document := range read.owners {
-				seedOwnerToRepair(t, ctx, db, document, 1)
-			}
-			beforeEachReadOf(t, ctx, db, read.before)
-			repaired, err := meaningVectorOwnerRepairs{pool: db.Pool, hold: time.Minute, turn: time.Minute, pass: time.Second}.run(ctx, 10)
-			named := 0
-			if err != nil {
-				named = strings.Count(err.Error(), documentBehind)
-			}
-			if queued := queuedOwners(t, ctx, db); repaired != 0 || named != read.named || !slices.Equal(queued, read.queued) {
-				t.Errorf("the pass that ends in the read repaired %d owners, %v, and left %q; want none, %d errors that name the owner, and %q", repaired, err, queued, read.named, read.queued)
-			}
-			if _, err := (meaningVectorOwnerRepairs{pool: db.Pool, hold: time.Minute, turn: time.Minute, pass: time.Minute}).run(ctx, 2); err != nil {
-				t.Fatal(err)
-			}
-			if queued := queuedOwners(t, ctx, db); !slices.Equal(queued, read.after) || copiesOf(t, db, documentBehind, "second") != 1 {
-				t.Errorf("the next pass leaves %q and %d repaired copies of the owner, want %q and 1", queued, copiesOf(t, db, documentBehind, "second"), read.after)
+			seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+			passClock := clocktest.New(time.Unix(0, 0))
+			pool := tracedPool(t, db, func(sql string) {
+				if strings.Contains(sql, readOfTheOwner) {
+					passClock.Advance(read.left)
+				}
+			})
+			repairs := meaningVectorOwnerRepairs{pool: pool, clock: passClock, pass: time.Hour}
+			if done, err := repairs.takeTurn(ctx, claimedRepair(t, ctx, db), passClock.Now().Add(read.left)); done || !errors.Is(err, read.want) {
+				t.Errorf("the turn whose read is cut off ends with done = %t, %v; want %v", done, err, read.want)
 			}
 		})
+	}
+}
+
+func TestAnOwnerWhoseReadIsCutOffGoesFirstOnceAndThenLast(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	for _, document := range []string{repairedDocument, documentBehind, documentLast} {
+		seedOwnerToRepair(t, ctx, db, document, 1)
+	}
+	passClock := clocktest.New(time.Unix(0, 0))
+	pool := tracedPool(t, db, func(sql string) {
+		if strings.Contains(sql, readOfTheOwner) {
+			passClock.Advance(40 * time.Minute)
+		}
+	})
+	for _, pass := range []struct {
+		name             string
+		length           time.Duration
+		repaired, errors int
+		left             []string
+	}{
+		{"the first pass, which ends in the second read", time.Hour, 1, 0, []string{documentBehind, documentLast}},
+		{"the pass that this read fills", 40 * time.Minute, 0, 1, []string{documentLast, documentBehind}},
+		{"a pass with time for both", 24 * time.Hour, 2, 0, nil},
+	} {
+		repaired, err := meaningVectorOwnerRepairs{pool: pool, clock: passClock, turn: time.Hour, pass: pass.length}.run(ctx, 10)
+		named := 0
+		if err != nil {
+			named = strings.Count(err.Error(), documentBehind)
+		}
+		if queued := queuedOwners(t, ctx, db); repaired != pass.repaired || named != pass.errors || !slices.Equal(queued, pass.left) {
+			t.Errorf("%s repaired %d owners, %v, and left %q; want %d, %d errors that name the owner, and %q", pass.name, repaired, err, queued, pass.repaired, pass.errors, pass.left)
+		}
 	}
 }
 
@@ -254,7 +303,7 @@ func TestAnOwnerWithNothingToRepairWaitsForNoWriter(t *testing.T) {
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
 	execFixture(t, ctx, db, "make its copy right", `update meaning_vectors set model = 'second' where owner_id = $1`, repairedDocument)
 	repair := claimedRepair(t, ctx, db)
-	if done, err := repair.find(ctx, db.Pool, time.Now().Add(time.Minute)); err != nil || done {
+	if done, err := (meaningVectorOwnerRepairs{pool: db.Pool, clock: clock.Real()}).find(ctx, repair, time.Now().Add(time.Minute)); err != nil || done {
 		t.Fatalf("the read ends with done = %t, %v", done, err)
 	}
 	writer, err := db.Pool.Begin(ctx)
@@ -263,7 +312,7 @@ func TestAnOwnerWithNothingToRepairWaitsForNoWriter(t *testing.T) {
 	}
 	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
 	readerSQL(t, writer, `update embeddings set model = 'third' where id = '`+repairedDocument+`#b01'`)
-	repairs := meaningVectorOwnerRepairs{pool: db.Pool, hold: time.Nanosecond, turn: time.Nanosecond}
+	repairs := meaningVectorOwnerRepairs{pool: db.Pool, clock: clock.Real(), hold: time.Nanosecond, turn: time.Nanosecond}
 	if done, err := repairs.takeTurn(ctx, repair, time.Now().Add(time.Minute)); err != nil || !done {
 		t.Errorf("the turn beside a writer that came after the read ends with done = %t, %v; want it done", done, err)
 	}
@@ -294,6 +343,15 @@ func TestARepairEndsEveryEntryThatItsReadCovers(t *testing.T) {
 	}
 }
 
+func writtenCopy(t *testing.T, db *Store) string {
+	t.Helper()
+	var row string
+	if err := db.Pool.QueryRow(context.Background(), `select coalesce(string_agg(model || ' ' || ctid || ' ' || xmin, ', '), 'none') from meaning_vectors where owner_id = $1`, repairedDocument).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
 func TestASourceRestoredAfterTheReadKeepsItsCopy(t *testing.T) {
 	t.Parallel()
 	for _, open := range []bool{false, true} {
@@ -304,6 +362,7 @@ func TestASourceRestoredAfterTheReadKeepsItsCopy(t *testing.T) {
 			seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
 			withoutTriggers(t, ctx, db, `delete from embeddings where split_part(id, '#', 1) = '`+repairedDocument+`'`)
 			repair := foundRepair(t, ctx, db)
+			before := writtenCopy(t, db)
 			writer, err := db.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -314,27 +373,24 @@ func TestASourceRestoredAfterTheReadKeepsItsCopy(t *testing.T) {
 				t.Fatal(err)
 			}
 			if open {
+				one, pid := singleConnection(t, db)
 				ended := make(chan error, 1)
 				go func() {
-					_, err := repair.batch(ctx, db.Pool, time.Minute)
+					_, err := meaningVectorOwnerRepairs{pool: one.Pool, clock: clock.Real(), hold: time.Minute}.batch(ctx, repair)
 					ended <- err
 				}()
-				testwait.Until(t, "the batch to end or to wait for the writer", func() (int, bool) {
-					waiting := repairCount(t, db, `select count(*) from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, int(writer.Conn().PgConn().PID()))
-					return waiting, waiting != 0 || len(ended) != 0
-				})
+				if err, early := awaitBlockedBy(t, db, writer.Conn().PgConn().PID(), pid, ended); !early || !errors.Is(err, errMeaningVectorOwnerBusy) {
+					t.Errorf("the batch beside the writer waits for it = %t, or answers %v; want the answer that the owner is busy", !early, err)
+				}
 				if err := writer.Commit(ctx); err != nil {
 					t.Fatal(err)
-				}
-				if err := testwait.Receive(t, "the batch beside the writer", ended); !errors.Is(err, errMeaningVectorOwnerBusy) {
-					t.Errorf("the batch beside the writer answers %v, want that the owner is busy", err)
 				}
 			} else if err := writer.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
 			finishTurn(t, ctx, db, repair)
-			if copies := copiesOf(t, db, repairedDocument, "first"); copies != 1 {
-				t.Errorf("after the repair the restored source has %d copies, want 1", copies)
+			if after := writtenCopy(t, db); after != before {
+				t.Errorf("after the repair the copy of the restored source is %s, want the one that was there: %s", after, before)
 			}
 		})
 	}
@@ -378,17 +434,9 @@ func TestACopyThatAWriterMadeRightAfterTheReadIsNotWrittenAgain(t *testing.T) {
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
 	repair := foundRepair(t, ctx, db)
 	execFixture(t, ctx, db, "write the source", `update embeddings set model = 'third' where split_part(id, '#', 1) = $1`, repairedDocument)
-	written := func() string {
-		t.Helper()
-		var row string
-		if err := db.Pool.QueryRow(ctx, `select model || ' ' || ctid || ' ' || xmin from meaning_vectors where owner_id = $1`, repairedDocument).Scan(&row); err != nil {
-			t.Fatal(err)
-		}
-		return row
-	}
-	before := written()
+	before := writtenCopy(t, db)
 	finishTurn(t, ctx, db, repair)
-	if after := written(); after != before || !strings.HasPrefix(after, "third ") {
+	if after := writtenCopy(t, db); after != before || !strings.HasPrefix(after, "third ") {
 		t.Errorf("after the repair the copy is %s, want it as the writer left it: %s", after, before)
 	}
 }
