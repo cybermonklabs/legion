@@ -209,6 +209,7 @@ Both candidates returning 10059 mean not provisioned and no head.
 Two successes, one missing candidate, a refused request, no responders, a timeout, an API error or a malformed or leaderless success leave the observation unread.
 A 10059 alone never replaces the other candidate's answer in paired mode.
 In either mode, a row leaves its observation unread where it lacks `started_at` or `completed_at`, or where its `mode` disagrees with the reader accounts that its declaration gives `JETSTREAM` and `STORE`.
+So does a row whose `account` is a declared reader's while its `store_account` is not that reader's store.
 
 For UTC candidate day D, ordinary observations have request start times in `[D - 72 hours, D + 24 hours)`.
 Each day also needs its own terminal observation, whose requests all start at or after D + 24 hours and complete no later than 60 seconds afterward.

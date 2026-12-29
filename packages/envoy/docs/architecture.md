@@ -1458,7 +1458,7 @@ The listener writes an `envoy.delivery` line for each outcome that `envoy_sessio
 - `expired` with `reason` `kept_hour` (`keptRoleDroppedReport`) and `dead_letter` (`reportKeptCopyEnd`), in `role_keep.go`: one role line for the kept copy, at its stored sequence, with `delivery_count` 0.
 
 An outcome of a role message, a role subject or a role mark as `roleframe.Read` reads it, is the role recipient's, named by the role; every other outcome is the session's, named by its session id.
-So is the refusal of a copy of another session's per-session subject (`another_session_form`), whatever the copy holds, since the relay judges it by its subject alone.
+So are the refusals of a copy of another session's per-session subject (`another_session_form`) and of a session's list (`session_list`), whatever the copy holds, since the relay judges both by their subject alone.
 Such an outcome's `delivery_count` is the relay's own count, which the copy's frame carries as `Envoy-Delivered`: it starts again at 1 after a restart that has the server put messages back, although the server's count goes on.
 A `nak` names the message of the copy it answers, from the relay's frame, also where the relay holds no identity for it, as for the replay of a message already completed; a `received` or `done` of such a copy counts nothing and writes nothing.
 What the outcome counter does not count writes no line: a relay's move, the presence backlog, the receipts after a hand-over and the open receipts.
@@ -1757,6 +1757,7 @@ It reads every kept record of the copy, past each bound of the day, and takes th
 - A tail after a lifetime's last kept record stays unproven until a later kept record bounds it.
   After a stopping record that starts a tail, the reading names it to 60 seconds after that record, or to the start of the replica's next lifetime where that comes first.
   A lifetime with no kept stopping record, as a killed process's, has a tail from its last kept record to the start of the replica's next lifetime, or to the day's end.
+  The records name that start in whole seconds, rounded down, so the reading ends the tail one second after it.
 
 - The lifetime's end is the stopping record's time where no tail follows it, and the tail's end otherwise.
 
