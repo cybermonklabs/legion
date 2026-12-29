@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestEveryFaultOnlyRefusalIsACause(t *testing.T) {
+	t.Parallel()
+	for _, cause := range faultOnlyRefusals {
+		if !slices.Contains(registrationRefusalCauses, cause) {
+			t.Errorf("cause %s is marked fault-only and is no cause of registrationRefusalCauses", cause)
+		}
+	}
+}
 
 // A refusal of another route, by the startup gate or the auth middleware that serve every /v1
 // route, counts nothing: the writers count the registration route's refusals alone, and the route
