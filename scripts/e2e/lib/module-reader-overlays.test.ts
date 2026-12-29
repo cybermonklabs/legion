@@ -1,4 +1,5 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -15,10 +16,26 @@ import {
 } from "./module-reader-fixture";
 import { scriptAssignments, scriptFunctions, shellQuote } from "./script-functions";
 
-setDefaultTimeout(30_000);
-
 const { scratch, parserScratch, run, shell, git, commit, daemonTree, goTest } =
   moduleReaderHarness("module-reader-overlays");
+
+if (!process.env.LEGION_GO_STDLIB) {
+  const env = {
+    ...process.env,
+    GOENV: "off",
+    GOFLAGS: "",
+    GOWORK: "off",
+    GOTOOLCHAIN: "local",
+    GOPROXY: "off",
+  };
+  const options = { cwd: repository, timeout: 15_000, env };
+  execFileSync("go", ["build", "-trimpath", "fmt", "go/parser"], {
+    ...options,
+    env: { ...env, CGO_ENABLED: "0" },
+  });
+  execFileSync("go", ["build", "encoding/json", "testing"], options);
+}
+
 const contractID = "20261201000000";
 const broker = join(repository, "scripts/e2e/broker-boot-recovery.sh");
 const news = join(repository, "scripts/e2e/approved-version-news.sh");
