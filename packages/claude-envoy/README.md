@@ -260,6 +260,12 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   still carries that id or none, and every topic hand-back names it too, so a release frees only
   the role claims this process holds; a release the holder's own renewal beat under each of the
   route's three conditional deletes fails rather than reporting one it did not make.
+- The SessionStart hook writes `<session-id>.envoy-sources.ndjson` beside the session's transcript in
+  `~/.claude/projects/<project>/`, and the Codex hook writes the same file beside a rollout. It holds
+  session ids alone, one JSON object per line for each start that says something new: which Envoy
+  sessions wrote the transcript, which ones it was forked from, and whether these are proven to be
+  all (`ARCHITECTURE.md` has the proofs of each host). The hook removes one that is 30 days old
+  and whose transcript Claude Code has deleted.
 - `/clear` mints a new Claude session id, but a stdio MCP server keeps the `CLAUDE_CODE_SESSION_ID`
   it was spawned with. The SessionStart hook writes the current id to
   `${CLAUDE_PLUGIN_DATA}/sessions/<claude-pid>/session-id` (keyed by the `claude` process both the
