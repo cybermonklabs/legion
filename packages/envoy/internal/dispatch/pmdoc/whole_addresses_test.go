@@ -269,7 +269,7 @@ func TestTextBesideATypedAddressKeepsItsBackslash(t *testing.T) {
 		{"after an open bracket in an address that its host ends", paragraph, []*Node{typedText("https://a_b.c_.d.e/[ https://x.test/a*b*c")}, `https://a_b.c\_.d.e/[ https://x.test/a\*b\*c` + "\n", nil},
 		{"inside brackets that open in an address that its host ends", paragraph, []*Node{typedText("https://a_b.c_.d.e/[ https://x.test/a*b*c]")}, `https://a_b.c\_.d.e/[ https://x.test/a\*b\*c]` + "\n", nil},
 		{"after closed brackets in an address that its host ends", paragraph, []*Node{typedText("https://a_b.c_.d.e/[x] https://x.test/a*b*c")}, `https://a_b.c\_.d.e/[x] https://x.test/a*b*c` + "\n", nil},
-		{"tildes in an address that its host ends", paragraph, []*Node{typedText("https://a_b.c_.d.e/~a~ https://x.test/a*b*c")}, `https://a_b.c\_.d.e/~a~ https://x.test/a*b*c` + "\n", nil},
+		{"tildes in an address that its host ends, which strike what stands between them", paragraph, []*Node{typedText("https://a_b.c_.d.e/~a~ https://x.test/a*b*c")}, `https://a_b.c\_.d.e/~a~ https://x.test/a*b*c` + "\n", nil},
 		{"a host with no dot, which is no link as text", paragraph, []*Node{typedText("https://localhost/Go_(a)_b")}, `https\://localhost/Go\_(a)\_b` + "\n", nil},
 		{"a pipe in a table cell", cell, []*Node{typedText("https://x.test/?a|b")}, "| h |\n| --- |\n| https://x.test/?a\\|b |\n", nil},
 		{"a last blank after another word", paragraph, []*Node{typedText("https://x.test/a now ")}, "https://x.test/a now&#32;\n", nil},
