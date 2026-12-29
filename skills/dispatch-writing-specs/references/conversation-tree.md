@@ -33,7 +33,7 @@ Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, 
    With three open, hold the next question until the person answers one, however long that takes.
    Propose nothing that an unanswered question decides until the person answers it, and put no vague word or step in a requirement or check in place of that answer.
    Ask each question by itself, under the answer or post that raised it.
-   A question in the tree goes to a person, so `skill://asking-well`, `skill://plain-words` and `skill://dispatch-decision-support` bind it. Do their fresh reader's work yourself, because the person waits: check that it asks one thing, also in each option, in the person's words, defines each other term, and holds nothing the person does not need to answer it.
+   A question in the tree goes to a person, so `skill://asking-well`, `skill://plain-words` and `skill://dispatch-decision-support` bind it. Do their fresh reader's work yourself, because the person waits: check that it asks one thing, also in each option, in the person's words and with no node address, defines each other term, and holds nothing the person does not need to answer it.
    When the person's own words answer an open question of yours, close it with `dispatch resolve-ask` and the reason "Answered in <the address of their words>", and propose the requirement under those words. Ask there only what stays open; never ask the person to answer the question too.
    Meanwhile, do work that needs no answer.
 
@@ -69,8 +69,8 @@ Write no `verification.md` and no `:::requirement` or `:::check` block: the view
 Once each requirement is accepted and has its accepted checks, and none of your questions is open:
 
 1. Have one fresh subagent read the Spec and Verification views, or the same nodes in `dispatch read --issue KEY --view conversation`, for gaps and contradictions.
-   Drop each finding that the tree shows false or that the person's answer already decides.
-   Take each other finding to the person in the tree: a question when they must choose, else a proposal, never a report.
+   Drop each finding the tree shows false or the person's answer decides.
+   Take the others to the person in the tree: a question when they must choose, else a proposal, never a report.
    When one shows that an accepted check would pass under its `--negative-control`, or no longer fits its requirement, change its words and that field, one check at a time, and write the line of step 4 under it.
    Go on below once the condition above holds again.
 2. Put one line in the issue's `spec.md` that links to the issue's Spec view, `<Dispatch base URL>/issues/KEY/spec`. Put no other text in `spec.md`.
