@@ -607,24 +607,22 @@ fragments_of() {
   fi
 }
 
-# unlisted_files <package-dir>...: set unlisted to every path HEAD's tree holds
-# under the .changes/ of a package no <package-dir> names, sorted; an empty
-# array when there is none. fold-orphans refuses them (the header's paragraph
-# for it). It reads HEAD's tree, as fragments_of does, never the working tree,
-# and the package a path belongs to is read from the path with a bash regex, so
-# the only pathspecs are packages/ and plugins/, which hold no magic.
 unlisted_files() {
-  local dir path listed=' '
+  local dir path
+  local -A listed=()
   unlisted=()
   for dir in "$@"; do
-    listed+="$dir "
+    listed[$dir]=1
   done
   # pipefail gives git's status: a listing git could not make read no file, and
   # is refused rather than taken for a tree holding none.
   if ! git ls-tree -r -z --name-only HEAD -- packages/ plugins/ |
     while IFS= read -r -d '' path; do
-      [[ $path =~ ^((packages|plugins)/[^/]+)/\.changes/ ]] || continue
-      [[ $listed == *" ${BASH_REMATCH[1]} "* ]] || unlisted+=("$path")
+      [[ $path == */.changes/* ]] || continue
+      # A path's package is the whole path above its first .changes, so a package nested in
+      # another is judged as itself, and a .changes deeper down, as in an installed
+      # node_modules, names no other package.
+      [ -n "${listed[${path%%/.changes/*}]-}" ] || unlisted+=("$path")
     done; then
     fail_error "listing the files HEAD holds under packages/ and plugins/ failed, so none of them was read"
   fi
