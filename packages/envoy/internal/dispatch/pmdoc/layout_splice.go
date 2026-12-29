@@ -252,7 +252,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	next.compactStructure()
 	out := s.r.b.Bytes()
 	rendered := unsafe.String(unsafe.SliceData(out), len(out))
-	l.carryMeasurements(next, rendered, runs, read, s.rendered)
+	l.carryMeasurements(next, markdown, rendered, runs, read, s.rendered)
 	return &splicedRendering{
 		markdown: rendered,
 		offsets:  answered, layout: next, rendered: s.rendered,

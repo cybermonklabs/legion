@@ -100,6 +100,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A document edit's block read-back takes unchanged blocks' measurements from the rendering that wrote their bytes.
   The records retain counts, fingerprints and exceptional differences, not a second decoded document.
   A splice shares unchanged record ranges and measures only the blocks it renders again.
+  Totals retain each exceptional stored reading in document order, including unchanged differences that the stored verdict excuses.
   The write's spanless verdict and the stored-byte verdict stay separate.
   A contextual parse, a parser refusal, a label change or an incomplete measurement leaves the verdict to the exact whole-document check.
   Each set of measurements names its rendering's schema; an operation overtaken by an install discards its result under the write's schema check.

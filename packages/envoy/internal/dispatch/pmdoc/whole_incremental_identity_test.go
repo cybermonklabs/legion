@@ -38,6 +38,17 @@ func (a parityAnswer) renamed(names map[string]string, minted string) parityAnsw
 		a.records[index] = replace(a.records[index])
 	}
 	a.found, a.refusal, a.verdict, a.stored, a.markdown = replace(a.found), replace(a.refusal), replace(a.verdict), replace(a.stored), replace(a.markdown)
+	a.totals = a.totals.clone()
+	for index := range a.totals.Stored {
+		reading := &a.totals.Stored[index]
+		for at := range reading.Misreads {
+			difference := &reading.Misreads[at]
+			difference.ID, difference.Differs = replace(difference.ID), replace(difference.Differs)
+		}
+		for at := range reading.Spreads {
+			reading.Spreads[at] = replace(reading.Spreads[at])
+		}
+	}
 	return a
 }
 

@@ -30,6 +30,16 @@ func (l *Layout) touchedBlocks(runs []BlockRun) ([]int, bool) {
 }
 
 func (l *Layout) keptMeasurements(runs []BlockRun) (blockTotals, bool) {
+	if l.HoldsDocumentTotals() {
+		totals, ok := l.keptTotals(runs)
+		if !ok {
+			return blockTotals{}, false
+		}
+		return blockTotals{
+			spanless: totals.ReadSpanless, written: totals.ReadWritten,
+			unrenderable: totals.Unrenderable, refused: totals.NotReadingBack,
+		}, true
+	}
 	if !l.BlocksMeasured() {
 		return blockTotals{}, false
 	}
@@ -73,7 +83,7 @@ func (l *Layout) WriteReadsBackFromBlocks(beforeDoc, afterDoc *SparseDocument, r
 
 // WriteReadsBackWithLayout uses the candidate rendering's contextual block classification.
 func (l *Layout) WriteReadsBackWithLayout(next *Layout, beforeDoc, afterDoc *SparseDocument, runs []BlockRun) bool {
-	if next == nil || !next.BlocksMeasured() || !next.blocksReadAlone() || next.Schema() != l.Schema() {
+	if next == nil || !next.BlocksMeasured() && !next.HoldsDocumentTotals() || !next.blocksReadAlone() || next.Schema() != l.Schema() {
 		return false
 	}
 	return l.writeReadsBackFromBlocks(next, beforeDoc.node(), afterDoc.node(), runs)
@@ -91,8 +101,14 @@ func (l *Layout) writeReadsBackFromBlocks(next *Layout, before, after *Node, run
 	if !ok || kept.unrenderable != 0 {
 		return false
 	}
-	totals := l.measurements().totals
-	if totals.unrenderable != 0 || totals.spanless > int64(maxSpanCells) {
+	unrenderable, spanless := int64(0), int64(0)
+	if l.HoldsDocumentTotals() {
+		unrenderable, spanless = l.partial.totals.Unrenderable, l.partial.totals.ReadSpanless
+	} else {
+		totals := l.measurements().totals
+		unrenderable, spanless = totals.unrenderable, totals.spanless
+	}
+	if unrenderable != 0 || spanless > int64(maxSpanCells) {
 		return false
 	}
 	padding := kept.spanless
@@ -122,10 +138,7 @@ func (l *Layout) ReadsBackFromBlocks(before, after *Node, runs []BlockRun) (read
 		return false, false
 	}
 	kept, ok := l.keptMeasurements(runs)
-	if !ok || kept.unrenderable != 0 {
-		return false, false
-	}
-	if kept.refused != 0 {
+	if !ok || kept.unrenderable != 0 || kept.refused != 0 {
 		return false, false
 	}
 	padding := kept.written
@@ -159,7 +172,7 @@ func (l *Layout) blocksDecide(before, after *Node, runs []BlockRun) bool {
 }
 
 func (l *Layout) blocksDecideWithLayout(next *Layout, before, after *Node, runs []BlockRun) bool {
-	if before == nil || after == nil || !l.BlocksMeasured() || !l.blocksReadAlone() || len(l.ends) != len(before.Children) {
+	if before == nil || after == nil || !l.BlocksMeasured() && !l.HoldsDocumentTotals() || !l.blocksReadAlone() || len(l.ends) != len(before.Children) {
 		return false
 	}
 	if !l.records.rootEmpty || len(writtenAttrs(after)) != 0 {
@@ -264,6 +277,9 @@ func (l *Layout) recordedType(before *Node, index int) string {
 	}
 	if record := l.measurements().at(index); record != nil {
 		return record.record.typ
+	}
+	if block, held := l.measuredAt(index); held {
+		return block.record.typ
 	}
 	return ""
 }

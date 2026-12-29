@@ -136,3 +136,71 @@ func TestMeasuredEditRenderingRefusesAnUnreadOrDifferentBlock(t *testing.T) {
 		t.Fatal("a failed measurement published records")
 	}
 }
+
+func TestEditedReadbackDispatchUsesCarriedTotalsOnSparseDocument(t *testing.T) {
+	t.Parallel()
+	before, err := pmdoc.Parse("First.\n\nSecond.\n\nThird.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous, measured := measuredReadbackDocument(t, before)
+	totals, held := measured.DocumentTotals()
+	if !held {
+		t.Fatal("whole layout has no totals")
+	}
+	_, offsets, layout, err := pmdoc.RenderWithLayout(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := layout.WithDocumentTotals(totals)
+	var bounds []pmdoc.Range
+	position := 0
+	for _, block := range before.Children {
+		size := pmdoc.Size(block)
+		bounds = append(bounds, pmdoc.Range{From: position, To: position + size})
+		position += size
+	}
+	sparse, err := pmdoc.NewSparseDocument(bounds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sparse.Fill(1, before.Children[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := from.MeasureBlock(previous, 1, before.Children[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := measuredEditRendering(sparse, previous, from); err != nil {
+		t.Fatalf("carried totals triggered a whole measurement: %v", err)
+	}
+	replacement, err := pmdoc.Parse("Changed.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := sparse.Replacing(map[int]*pmdoc.Node{1: replacement.Children[0]})
+	runs, _ := after.Runs(len(before.Children))
+	markdown, _, now, ok, cause, _ := from.AgentSplice(previous, offsets, runs, func(index int) (*pmdoc.Node, error) {
+		block, read := after.Block(index)
+		if !read {
+			return nil, pmdoc.ErrStandIn
+		}
+		return block, nil
+	})
+	if !ok || !now.HoldsDocumentTotals() {
+		t.Fatalf("splice=%t cause=%q", ok, cause)
+	}
+	if err := measuredEditRendering(after, markdown, now); err != nil {
+		t.Fatalf("candidate totals triggered a whole measurement: %v", err)
+	}
+	if err := refuseEditedReadback(from, now, sparse, after, runs); err != nil {
+		t.Fatal(err)
+	}
+	if verdict, err := storedEditReadback(from, now, sparse, after, previous, markdown); err != nil || verdict.Refusal != nil {
+		t.Fatalf("sparse stored verdict %+v, %v", verdict, err)
+	}
+	for _, index := range []int{0, 2} {
+		if _, read := sparse.Block(index); read {
+			t.Fatalf("read unchanged block %d", index)
+		}
+	}
+}

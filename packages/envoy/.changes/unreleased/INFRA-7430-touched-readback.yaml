@@ -1,8 +1,10 @@
 kind: Changed
 body: |-
   Document edits can read back the blocks they change using measurements from their
-  rendering. Stored differences, parser refusals and table-padding limits retain
-  the whole-document verdict when block-local facts cannot decide it.
+  rendering. Carried totals retain unchanged stored differences, so the read-back
+  preserves the whole-document verdict and its excused differences without
+  reading unchanged blocks. Parser refusals and table-padding limits still use
+  the whole-document check when block-local facts cannot decide it.
 time: 2026-12-29T00:00:00Z
 custom:
     Issue: INFRA-7430

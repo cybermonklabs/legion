@@ -1,6 +1,9 @@
 package pmdoc
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 type blockStored struct {
 	block          int32
@@ -9,6 +12,49 @@ type blockStored struct {
 	read           []storedFingerprint
 	writtenSpreads []storedSpread
 	readSpreads    [][]storedSpread
+}
+
+type StoredBlockReading struct {
+	Block    int32                     `json:"block"`
+	Misreads []StoredReadingDifference `json:"misreads,omitempty"`
+	Spreads  []string                  `json:"spreads,omitempty"`
+	Measure  *StoredBlockMeasure        `json:"measure,omitempty"`
+}
+
+type StoredReadingDifference struct {
+	ID          string `json:"id"`
+	Differs     string `json:"differs"`
+	Kind        string `json:"kind"`
+	SpreadAlone bool   `json:"spread_alone,omitempty"`
+}
+
+type StoredBlockMeasure struct {
+	Spanless    int32     `json:"spanless"`
+	Written     int32     `json:"written"`
+	Tasks       int32     `json:"tasks"`
+	Checked     int32     `json:"checked"`
+	Since       int32     `json:"since"`
+	Uncreatable []Element `json:"uncreatable,omitempty"`
+}
+
+func (s blockStored) reading() StoredBlockReading {
+	reading := StoredBlockReading{Block: s.block, Spreads: slices.Clone(s.spreads)}
+	for _, found := range s.found {
+		reading.Misreads = append(reading.Misreads, StoredReadingDifference{
+			ID: found.id, Differs: found.differs, Kind: found.kind, SpreadAlone: found.spreadAlone,
+		})
+	}
+	return reading
+}
+
+func (r StoredBlockReading) stored() blockStored {
+	stored := blockStored{block: r.Block, spreads: r.Spreads}
+	for _, found := range r.Misreads {
+		stored.found = append(stored.found, misread{
+			id: found.ID, differs: found.Differs, kind: found.Kind, spreadAlone: found.SpreadAlone,
+		})
+	}
+	return stored
 }
 
 type storedSpread struct {
@@ -87,21 +133,27 @@ func (l *Layout) WithStampedStoredIDs(markdown string, sparse *SparseDocument, i
 	if l == nil || len(indexes) == 0 {
 		return l, nil
 	}
-	if !l.BlocksMeasured() {
-		return nil, fmt.Errorf("%w: the stamped layout has no complete block measurements", ErrSchema)
+	if !l.BlocksMeasured() && !l.HoldsDocumentTotals() {
+		return nil, fmt.Errorf("%w: the stamped layout has no block measurements or totals", ErrSchema)
+	}
+	if l.Schema() != ServedSchema() {
+		return nil, ErrSchemaChangedTwice
 	}
 	before := sparse.node()
 	next := *l
 	next.records = heldRecords(l.measurements())
 	next.records.schema, next.records.rootEmpty = l.records.schema, l.records.rootEmpty
 	next.records.readAlone, next.records.bareEmptyCode = l.records.readAlone, l.records.bareEmptyCode
-	next.records.stamped = make(map[int]blockStored, len(indexes))
+	next.records.stamped = make(map[int]blockStored, len(l.records.stamped)+len(indexes))
+	for index, stored := range l.records.stamped {
+		next.records.stamped[index] = stored
+	}
 	for _, index := range indexes {
-		if index < 0 || index >= len(l.ends) || index >= len(before.Children) || int(l.ends[index]) > len(markdown) {
+		if before == nil || index < 0 || index >= len(l.ends) || index >= len(before.Children) || int(l.ends[index]) > len(markdown) {
 			return nil, fmt.Errorf("%w: stamped block %d is outside its prior rendering", ErrSchema, index)
 		}
 		block := before.Children[index]
-		if block.unfilled() {
+		if block == nil || block.unfilled() {
 			return nil, fmt.Errorf("%w: stamped block %d was not read", ErrStandIn, index)
 		}
 		own := markdown[l.start(index):l.ends[index]]
@@ -114,11 +166,17 @@ func (l *Layout) WithStampedStoredIDs(markdown string, sparse *SparseDocument, i
 		stored.block = int32(index)
 		next.records.stamped[index] = stored
 	}
+	if l.Schema() != ServedSchema() {
+		return nil, ErrSchemaChangedTwice
+	}
 	return &next, nil
 }
 
 // StoredVerdictFromBlocks returns the stored verdict or a cause requiring the exact whole check.
 func (l *Layout) StoredVerdictFromBlocks(from *Layout, beforeDoc, afterDoc *SparseDocument) (StoredVerdict, string) {
+	if l.HoldsDocumentTotals() || from.HoldsDocumentTotals() {
+		return l.storedVerdictFromTotals(from, beforeDoc.node(), afterDoc.node())
+	}
 	for _, layout := range []*Layout{l, from} {
 		if cause := layout.storedGuard(); cause != "" {
 			return StoredVerdict{}, cause
@@ -175,6 +233,97 @@ func (l *Layout) StoredVerdictFromBlocks(from *Layout, beforeDoc, afterDoc *Spar
 		return StoredVerdict{}, "refusal candidate"
 	}
 	return verdict, ""
+}
+
+func (l *Layout) storedVerdictFromTotals(from *Layout, before, after *Node) (StoredVerdict, string) {
+	now, cause := l.totalsStored()
+	if cause != "" {
+		return StoredVerdict{}, cause
+	}
+	was, cause := from.totalsStored()
+	if cause != "" {
+		return StoredVerdict{}, cause
+	}
+	known := &storedMisreads{}
+	if before != nil {
+		known.same, known.spreads = map[sameMisread]bool{}, map[string]bool{}
+		for _, old := range was {
+			if from.writtenAt(int(old.block)) {
+				for _, stale := range old.found {
+					known.same[sameMisread{stale.id, stale.differs}] = true
+				}
+			}
+			for _, id := range old.spreads {
+				known.spreads[id] = true
+			}
+		}
+	}
+	var verdict StoredVerdict
+	for _, stored := range now {
+		if !l.writtenAt(int(stored.block)) {
+			continue
+		}
+		for _, entry := range stored.found {
+			if entry.id == "" || !known.same[sameMisread{entry.id, entry.differs}] && !known.keptSpread(entry, before, after) {
+				return StoredVerdict{}, "refusal candidate"
+			}
+			verdict.Excused = append(verdict.Excused, StoredMisread{Block: entry.id, Kind: entry.kind})
+		}
+	}
+	if l.Schema() != ServedSchema() || from.Schema() != ServedSchema() {
+		return StoredVerdict{}, "schema changed"
+	}
+	return verdict, ""
+}
+
+func (l *Layout) totalsStored() ([]blockStored, string) {
+	if !l.HoldsDocumentTotals() {
+		if cause := l.storedGuard(); cause != "" {
+			return nil, cause
+		}
+		if l.measurements().totals.unaligned != 0 {
+			return nil, "unaligned blocks"
+		}
+		var stored []blockStored
+		l.eachStored(func(index int, _ *measuredBlock, block blockStored) bool {
+			block.block = int32(index)
+			stored = append(stored, block)
+			return true
+		})
+		return stored, ""
+	}
+	totals := l.partial.totals
+	switch {
+	case l.Schema() != ServedSchema() || !l.blocksReadAlone():
+		return nil, "unmeasured blocks"
+	case !l.records.rootEmpty:
+		return nil, "doc attributes"
+	case l.folded || foldedLabels(l.FootnoteLabels()):
+		return nil, "folded labels"
+	case totals.PaddingRefused != 0 || totals.Padding > int64(maxSpanCells):
+		return nil, "spans past budget"
+	case totals.NotReadingBack != 0:
+		return nil, "refused block"
+	case totals.Unaligned != 0 || totals.Reads == 0:
+		return nil, "unaligned blocks"
+	}
+	stored := make([]blockStored, 0, len(totals.Stored)+len(l.records.stamped))
+	for _, reading := range totals.Stored {
+		block := reading.stored()
+		if stamped, held := l.records.stamped[int(reading.Block)]; held {
+			block = stamped
+		}
+		stored = append(stored, block)
+	}
+	for index, stamped := range l.records.stamped {
+		at, held := slices.BinarySearchFunc(stored, int32(index), func(block blockStored, index int32) int {
+			return int(block.block - index)
+		})
+		if !held && stamped.nonEmpty() {
+			stored = slices.Insert(stored, at, stamped)
+		}
+	}
+	return stored, ""
 }
 
 func (l *Layout) storedGuard() string {

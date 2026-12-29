@@ -131,7 +131,10 @@ func (l *Layout) writtenBlock(index int) bool {
 	return len(l.ends) == 1 || l.flags[index]&blockEmptyParagraph == 0
 }
 
-func (l *Layout) carryMeasurements(next *Layout, markdown string, runs []BlockRun, read func(int) (*Node, error), rendered []int) bool {
+func (l *Layout) carryMeasurements(next *Layout, oldMarkdown, markdown string, runs []BlockRun, read func(int) (*Node, error), rendered []int) bool {
+	if l.HoldsDocumentTotals() {
+		return l.carryPartialMeasurements(next, oldMarkdown, markdown, runs, read, rendered)
+	}
 	if !l.BlocksMeasured() || next == nil || next.records == nil || next.Schema() != l.Schema() {
 		return false
 	}
@@ -200,8 +203,173 @@ func (l *Layout) carryMeasurements(next *Layout, markdown string, runs []BlockRu
 	return true
 }
 
+func (l *Layout) carryPartialMeasurements(next *Layout, oldMarkdown, markdown string, runs []BlockRun, read func(int) (*Node, error), rendered []int) bool {
+	if next == nil || next.records == nil || next.Schema() != l.Schema() || l.Schema() != ServedSchema() {
+		return false
+	}
+	totals := l.partial.totals.clone()
+	for index, stamped := range l.records.stamped {
+		at, found := slices.BinarySearchFunc(totals.Stored, int32(index), func(reading StoredBlockReading, index int32) int {
+			return int(reading.Block - index)
+		})
+		if found {
+			reading := stamped.reading()
+			reading.Measure = totals.Stored[at].Measure
+			totals.Stored[at] = reading
+		} else if len(stamped.found) > 0 || len(stamped.spreads) > 0 {
+			totals.Stored = slices.Insert(totals.Stored, at, stamped.reading())
+		}
+	}
+	blocks := make(map[int]measuredBlock)
+	subtract := func(index int) bool {
+		block, held := l.measuredAt(index)
+		if !held {
+			var ok bool
+			if block, ok = l.measuredFromBytes(oldMarkdown, index); !ok {
+				return false
+			}
+		}
+		block.stored.block = int32(index)
+		totals.add(block, l.writtenAt(index), -1)
+		return true
+	}
+	measure := func(index int) bool {
+		block, err := read(index)
+		if err != nil || block == nil || block.unfilled() {
+			return false
+		}
+		own := markdown[next.start(index):next.ends[index]]
+		measured := next.measuredBlockAt(asWritten(block), own, index, next.footnoteKeys())
+		measured.written = next.writtenAt(index)
+		measured.stored.block = int32(index)
+		blocks[index] = measured
+		return true
+	}
+	old, index, renderedAt := 0, 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockChanged, BlockDeleted:
+			for at := old; at < old+run.Blocks; at++ {
+				if !subtract(at) {
+					return false
+				}
+			}
+			old += run.Blocks
+			if run.Edit == BlockDeleted {
+				continue
+			}
+			for end := index + run.Blocks; index < end; index++ {
+				if !measure(index) {
+					return false
+				}
+			}
+		case BlockInserted:
+			for end := index + run.Blocks; index < end; index++ {
+				if !measure(index) {
+					return false
+				}
+			}
+		case BlockKept:
+			end := index + run.Blocks
+			for index < end {
+				for renderedAt < len(rendered) && rendered[renderedAt] < index {
+					renderedAt++
+				}
+				stop := end
+				if renderedAt < len(rendered) {
+					stop = min(stop, rendered[renderedAt])
+				}
+				if (old == 0) != (index == 0) {
+					stop = index
+				}
+				if stop > index {
+					old += stop - index
+					index = stop
+					continue
+				}
+				if !subtract(old) || !measure(index) {
+					return false
+				}
+				old++
+				index++
+			}
+		}
+	}
+	if old != len(l.ends) || index != len(next.ends) {
+		return false
+	}
+	remapStoredReadings(totals.Stored, runs)
+	indexes := make([]int, 0, len(blocks))
+	for index := range blocks {
+		indexes = append(indexes, index)
+	}
+	slices.Sort(indexes)
+	for _, index := range indexes {
+		totals.add(blocks[index], next.writtenAt(index), 1)
+	}
+	if totals.Blocks != int64(len(next.ends)) || !totals.valid() || l.Schema() != ServedSchema() {
+		return false
+	}
+	next.records.rootEmpty = l.records.rootEmpty
+	next.records.readAlone = l.records.readAlone
+	next.records.bareEmptyCode = l.records.bareEmptyCode
+	next.partial = &partialRecords{totals: totals, blocks: blocks}
+	return true
+}
+
+func (l *Layout) measuredFromBytes(markdown string, index int) (measuredBlock, bool) {
+	if !l.blocksReadAlone() || index < 0 || index >= len(l.ends) || len(markdown) != int(l.ends[len(l.ends)-1])+1 {
+		return measuredBlock{}, false
+	}
+	own := markdown[l.start(index):l.ends[index]]
+	written := &Node{Type: "paragraph"}
+	if own != "" {
+		nodes, measure := readRenderingBlock(own, index == 0, blockStandIns(own, l.footnoteKeys()))
+		if measure.read != nil || len(nodes) != 1 {
+			return measuredBlock{}, false
+		}
+		written = asWritten(nodes[0])
+	}
+	block := l.measuredBlockAt(written, own, index, l.footnoteKeys())
+	block.written = l.writtenAt(index)
+	if at, found := slices.BinarySearchFunc(l.partial.totals.Stored, int32(index), func(reading StoredBlockReading, index int32) int {
+		return int(reading.Block - index)
+	}); found {
+		reading := l.partial.totals.Stored[at]
+		if reading.Measure == nil {
+			return measuredBlock{}, false
+		}
+		block.stored = reading.stored()
+		block.record.spanless, block.record.written = reading.Measure.Spanless, reading.Measure.Written
+		block.record.tasks, block.record.checked = reading.Measure.Tasks, reading.Measure.Checked
+		block.since, block.uncreatable = reading.Measure.Since, reading.Measure.Uncreatable
+	}
+	return block, true
+}
+
+func remapStoredReadings(stored []StoredBlockReading, runs []BlockRun) {
+	old, index, at := 0, 0, 0
+	for _, run := range runs {
+		if run.Edit == BlockKept {
+			for at < len(stored) && int(stored[at].Block) < old+run.Blocks {
+				stored[at].Block += int32(index - old)
+				at++
+			}
+		}
+		if run.Edit != BlockInserted {
+			old += run.Blocks
+		}
+		if run.Edit != BlockDeleted {
+			index += run.Blocks
+		}
+	}
+}
+
 // TasksRecorded returns task counts from this rendering's measured blocks.
 func (l *Layout) TasksRecorded() (TaskProgress, bool) {
+	if l.HoldsDocumentTotals() {
+		return TaskProgress{Total: int(l.partial.totals.Tasks), Done: int(l.partial.totals.Checked)}, true
+	}
 	if !l.BlocksMeasured() {
 		return TaskProgress{}, false
 	}
@@ -211,6 +379,15 @@ func (l *Layout) TasksRecorded() (TaskProgress, bool) {
 
 // Measure returns the parser counts of the rendering, using measured blocks where they decide.
 func (l *Layout) Measure(markdown string) (weight, nodes, padding int, size DocumentSize) {
+	if l.HoldsDocumentTotals() && l.blocksReadAlone() && l.partial.totals.Uncounted == 0 {
+		totals := l.partial.totals
+		weight, nodes, padding = int(totals.Weight), int(totals.Nodes), int(totals.Padding)
+		size.Bytes = len(markdown)
+		if nodes <= nodeGuard*MaxDocumentElements && padding <= maxTablePaddingCells {
+			size.Elements, size.Counted = weight, true
+		}
+		return weight, nodes, padding, size
+	}
 	if !l.BlocksMeasured() || !l.blocksReadAlone() || l.measurements().totals.uncounted != 0 {
 		return measureMarkdown(markdown)
 	}

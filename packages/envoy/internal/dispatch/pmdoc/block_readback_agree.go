@@ -166,10 +166,23 @@ func (l *Layout) agreeWithReadBackAt(before, doc *Node, tops [2]*Node) (*Node, b
 }
 
 func (l *Layout) readBackWindow(doc *Node, first, last, beforeLast int) ([][]*Node, bool) {
-	if !l.BlocksMeasured() || first < 0 || last >= len(doc.Children) || last < first-1 || beforeLast < first-1 || beforeLast >= len(l.ends) {
+	if !l.BlocksMeasured() && !l.HoldsDocumentTotals() || first < 0 || last >= len(doc.Children) || last < first-1 || beforeLast < first-1 || beforeLast >= len(l.ends) {
 		return nil, false
 	}
-	kept := l.measurements().rangeTotals(0, first).plus(l.measurements().rangeTotals(beforeLast+1, len(l.ends)))
+	var runs []BlockRun
+	for _, run := range []BlockRun{
+		{Edit: BlockKept, Blocks: first},
+		{Edit: BlockDeleted, Blocks: beforeLast - first + 1},
+		{Edit: BlockKept, Blocks: len(l.ends) - beforeLast - 1},
+	} {
+		if run.Blocks > 0 {
+			runs = append(runs, run)
+		}
+	}
+	kept, ok := l.keptMeasurements(runs)
+	if !ok {
+		return nil, false
+	}
 	if kept.refused != 0 || kept.unrenderable != 0 {
 		return nil, false
 	}
