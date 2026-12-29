@@ -1275,6 +1275,9 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal, a ta
 		m.answered(r.DeliveryID)
 		err := m.takeBackPending(ctx, taskUnread)
 		m.disownTurn()
+		if err == nil {
+			err = m.restoreGitHubRole(ctx)
+		}
 		return true, errors.Join(err, m.settleAnswer(ctx, late))
 	case !held && m.waitedOutOf(r.DeliveryID):
 		return true, m.waitedOutAnswer(ctx, a, taskUnread, outcome, "refused: "+r.Error)
@@ -1322,6 +1325,9 @@ func (m *Machine) unansweredRefused(ctx context.Context, r StreamLateRefusal, a 
 	m.answered(r.DeliveryID)
 	err := m.takeBackPending(ctx, taskUnread)
 	m.disownTurn()
+	if err == nil {
+		err = m.restoreGitHubRole(ctx)
+	}
 	return errors.Join(err, m.settleAnswer(ctx, a))
 }
 

@@ -127,7 +127,10 @@ func (m *Machine) AskCarried(ctx context.Context, asker Claim, id string) error 
 	m.askConfirmed = id
 	m.log.Info("supervise: the claim's own session says its turn carries the task its ask was answered; the task is confirmed by that turn",
 		"delivery", id, "issue", m.claim.Issue)
-	return m.durableWrite(ctx, StateWorking, func(ctx context.Context) error { return m.confirmCarrying(ctx, news) })
+	if err := m.durableWrite(ctx, StateWorking, func(ctx context.Context) error { return m.confirmCarrying(ctx, news) }); err != nil {
+		return err
+	}
+	return m.restoreGitHubRole(ctx)
 }
 
 func (m *Machine) settleAskedOutcome(id string) {

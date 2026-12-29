@@ -27,8 +27,9 @@ type GitHubRole struct {
 
 // GitHubRoleDelivery keeps a delivery's attempted role until that delivery settles.
 type GitHubRoleDelivery struct {
-	ID   string     `json:"id"`
-	Role GitHubRole `json:"role"`
+	ID    string     `json:"id"`
+	Role  GitHubRole `json:"role"`
+	Asked bool       `json:"asked,omitempty"`
 }
 
 // HasStep reports whether the claim records an active or attempted step.
@@ -168,8 +169,29 @@ func (m *Machine) resolveGitHubLeaseRole(ctx context.Context, role claim.Role) (
 }
 
 func (m *Machine) gitHubDeliveryWasNotIssued(d *Delivery) bool {
-	return d != nil && d.TaskLaunch == nil && m.hasGitHubEnrollmentRoute() && d.assignsGitHubRole() &&
-		!d.Prompted && d.DeliveredAt.IsZero() && len(m.issuedOf(d.ID)) == 0
+	if d == nil || !m.hasGitHubEnrollmentRoute() || !d.assignsGitHubRole() ||
+		d.Prompted || !d.DeliveredAt.IsZero() || len(m.issuedOf(d.ID)) != 0 {
+		return false
+	}
+	if d.TaskLaunch == nil {
+		return true
+	}
+	// An exact ask can hand out a native launch without leaving a prompt record.
+	// A launch with no role attempt still uses the ordinary turn attribution.
+	pending := m.claim.GitHubRole.Pending
+	return pending != nil && pending.ID == d.ID && !pending.Asked
+}
+
+func (m *Machine) markGitHubRoleAsked(ctx context.Context, id string) error {
+	current := m.claim.GitHubRole
+	pending := current.Pending
+	if !m.hasGitHubEnrollmentRoute() || pending == nil || pending.ID != id || pending.Asked {
+		return nil
+	}
+	asked := *pending
+	asked.Asked = true
+	current.Pending = &asked
+	return m.persistGitHubRole(ctx, current)
 }
 
 func (m *Machine) discardGitHubDelivery(ctx context.Context) error {
@@ -305,7 +327,8 @@ func (m *Machine) persistGitHubRoleAttempt(ctx context.Context, role GitHubRole,
 		if !current.holds(m.claim) {
 			current = GitHubRole{ClaimRole: role.ClaimRole, Session: role.Session, Incarnation: role.Incarnation}
 		}
-		current.Pending = &GitHubRoleDelivery{ID: delivery, Role: role}
+		asked := current.Pending != nil && current.Pending.ID == delivery && current.Pending.Asked
+		current.Pending = &GitHubRoleDelivery{ID: delivery, Role: role, Asked: asked}
 		current.EndedEnrollment = role.EndedEnrollment
 		role = current
 	}
@@ -377,6 +400,11 @@ func (m *Machine) restoreGitHubRole(ctx context.Context) error {
 		return nil
 	}
 	p := m.claim.Pending
+	if p != nil && !p.ConfirmedAt.IsZero() && m.claim.State == StateWorking && p.assignsGitHubRole() && !m.waitsForTaskGitHubRole(p) {
+		if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
+			return m.startGitHubDelivery(ctx, conn, p)
+		}
+	}
 	desired, delivery := m.claim.GitHubRole, ""
 	if pending := desired.Pending; pending != nil {
 		switch {

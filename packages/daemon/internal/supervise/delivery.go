@@ -1024,6 +1024,9 @@ func (m *Machine) AskExactTask(ctx context.Context, asker Claim, id string, laun
 			return AskedTask{}, err
 		}
 	}
+	if err := m.markGitHubRoleAsked(ctx, id); err != nil {
+		return AskedTask{}, err
+	}
 	m.asked = askedTask{delivery: id}
 	return AskedTask{Task: p.Task, DeliveryID: id}, nil
 }

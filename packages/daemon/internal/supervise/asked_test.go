@@ -56,6 +56,98 @@ func TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore(t *testing.T) {
 	}
 }
 
+func TestGitHubRoleFollowsATaskTheAgentAskedFor(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		native  bool
+		refused bool
+	}{
+		{name: "PhaseAfterRefusedPrompt", refused: true},
+		{name: "PhaseBeforeAnyPrompt"},
+		{name: "NativeAfterRefusedPrompt", native: true, refused: true},
+		{name: "NativeBeforeAnyPrompt", native: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, order := range []string{"TurnStartFirst", "AskCarriedFirst"} {
+				t.Run(order, func(t *testing.T) {
+					h, broker := roleOnImplement(t)
+					if broker.role != "implementer" || broker.step == "" {
+						t.Fatalf("the earlier implementer turn left Cipher with role %q and step %q", broker.role, broker.step)
+					}
+					review := RequestDeliver{Claim: h.token, ID: "review", Role: claim.RoleReviewer,
+						Task: "Review this change.", Phase: phase.Reviewing, Generation: 3, Entry: 3}
+					if tc.native {
+						review = nativeReviewDelivery(h)
+					}
+
+					promptCount := 1
+					if tc.refused {
+						h.must(review)
+						promptCount++
+						sent := h.wantPrompts(promptCount)[1]
+						if sent.DeliveryID != review.ID {
+							t.Fatalf("the second prompt names %q, want %q", sent.DeliveryID, review.ID)
+						}
+						h.must(StreamLateRefusal{Claim: h.token, DeliveryID: sent.DeliveryID, SendID: sent.SendID,
+							ConnSequence: h.conn.Sequence(), Outcome: runtime.OutcomePromptRefused, Error: "the provider refused the review prompt"})
+						if p := h.pending(); p.AnsweredFailures != 1 {
+							t.Fatalf("the refusal did not answer the review prompt: %+v", p)
+						}
+					} else {
+						queueReviewDuringCipherOutage(t, h, broker, review)
+						broker.roleErr = nil
+					}
+					if p := h.pending(); p.ID != review.ID || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
+						t.Fatalf("before the ask the review must be waiting unread: %+v", p)
+					}
+					if outstanding := h.outstanding(); len(outstanding) != 0 || h.armed(TimerTurn) {
+						t.Fatalf("the ask still has an earlier prompt in flight: outstanding=%v, waiting for a turn=%t",
+							outstanding, h.armed(TimerTurn))
+					}
+
+					var answer AskedTask
+					var err error
+					if tc.native {
+						answer, err = h.m.AskExactTask(h.ctx, h.claim(), review.ID, *review.TaskLaunch, func() bool { return false })
+					} else {
+						answer, err = h.m.AskTask(h.ctx, h.claim(), review.Generation, review.Phase, nil)
+					}
+					if err != nil || answer.DeliveryID != review.ID || answer.Task == "" {
+						t.Fatalf("ask for the review = %+v, %v; want a task under %q", answer, err, review.ID)
+					}
+					if broker.role != "reviewer" {
+						t.Fatalf("answering the review ask gave Cipher role %q, want reviewer", broker.role)
+					}
+
+					carry := func() {
+						t.Helper()
+						if err := h.m.AskCarried(h.ctx, h.claim(), answer.DeliveryID); err != nil {
+							t.Fatalf("AskCarried: %v", err)
+						}
+					}
+					if order == "AskCarriedFirst" {
+						carry()
+					}
+					h.must(StreamTurnStart{Claim: h.token})
+					if order == "TurnStartFirst" {
+						if p := h.pending(); !p.ConfirmedAt.IsZero() {
+							t.Fatalf("the turn start alone confirmed the review before AskCarried: %+v", p)
+						}
+						carry()
+					}
+					h.wantPrompts(promptCount)
+					if p := h.store.load(h.token).Pending; p == nil || p.ID != review.ID || p.ConfirmedAt.IsZero() {
+						t.Fatalf("the turn did not confirm the matching review delivery %q: %+v", review.ID, p)
+					}
+					if broker.role != "reviewer" {
+						t.Fatalf("the turn confirmed review %q but Cipher has role %q, want reviewer", review.ID, broker.role)
+					}
+				})
+			}
+		})
+	}
+}
+
 func askedTurnRetiresTheTask(t *testing.T, h *harness) {
 	t.Helper()
 	if p := h.pending(); p.ID != askedDelivery.ID || p.ConfirmedAt.IsZero() {

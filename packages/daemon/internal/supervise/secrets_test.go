@@ -418,6 +418,33 @@ func roleOnImplement(t *testing.T) (*harness, *roleSessionTestBroker) {
 	return h, broker
 }
 
+func nativeReviewDelivery(h *harness) RequestDeliver {
+	return RequestDeliver{
+		Claim: h.token, ID: "review", Role: claim.RoleReviewer, Task: "Review this change.", GitHubLeaseRole: "reviewer",
+		TaskLaunch:      &claim.TaskLaunch{Issue: h.claim().Issue, Task: "review", Attempt: "attempt-1", Launch: 1},
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: "team-run-1", BindingID: "binding-1"},
+	}
+}
+
+func queueReviewDuringCipherOutage(t *testing.T, h *harness, broker *roleSessionTestBroker, review RequestDeliver) {
+	t.Helper()
+	previous := broker.step
+	if broker.role != "implementer" || previous == "" {
+		t.Fatalf("the earlier implementer turn left Cipher with role %q and step %q", broker.role, previous)
+	}
+	broker.roleErr = runtime.ErrGitHubCipherUnreachable
+	if err := h.handle(review); !errors.Is(err, runtime.ErrGitHubCipherUnreachable) {
+		t.Fatalf("queue the review during the Cipher outage: %v", err)
+	}
+	h.wantPrompts(1)
+	if broker.role != "implementer" || broker.step != previous {
+		t.Fatalf("the unsent review changed Cipher to role %q and step %q", broker.role, broker.step)
+	}
+	if p := h.store.load(h.token).Pending; p == nil || p.ID != review.ID || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
+		t.Fatalf("the store does not hold the waiting unread review %q: %+v", review.ID, p)
+	}
+}
+
 func TestGitHubRoleStaysWithTheRunningTurnWhileAnotherTaskWaits(t *testing.T) {
 	h, broker := roleOnImplement(t)
 	broker.roleErr = runtime.ErrGitHubCipherUnreachable
@@ -458,6 +485,62 @@ func TestGitHubRoleRestartDoesNotAttributeAnOwnTurnToAnUnsentDelivery(t *testing
 	h.wantPrompts(2)
 	if broker.role != "reviewer" {
 		t.Fatalf("the review was sent with role %q", broker.role)
+	}
+}
+
+func TestGitHubRoleRestartDoesNotAttributeAnOwnTurnToAnUnsentLaunch(t *testing.T) {
+	h, broker := roleOnImplement(t)
+	review := nativeReviewDelivery(h)
+	queueReviewDuringCipherOutage(t, h, broker, review)
+	previous := broker.step
+
+	h.restart()
+	h.conns.Remove(h.token)
+	h.conn.SetStreaming(true)
+	h.must(StreamTurnStart{Claim: h.token})
+	broker.roleErr = nil
+	h.helloWithIdentity()
+
+	h.wantState(StateWorking)
+	h.wantPrompts(1)
+	if p := h.store.load(h.token).Pending; p == nil || p.ID != review.ID || !p.ConfirmedAt.IsZero() ||
+		broker.role != "implementer" || broker.step != previous {
+		t.Fatalf("the worker's own turn after restart left Cipher with role %q, step %q and pending delivery %+v; want implementer, step %q and unconfirmed launch %q",
+			broker.role, broker.step, p, previous, review.ID)
+	}
+}
+
+func TestGitHubRoleRestartConfirmsANativeTaskTheAgentAskedFor(t *testing.T) {
+	h, broker := roleOnImplement(t)
+	review := nativeReviewDelivery(h)
+	queueReviewDuringCipherOutage(t, h, broker, review)
+	broker.roleErr = nil
+
+	answer, err := h.m.AskExactTask(h.ctx, h.claim(), review.ID, *review.TaskLaunch, func() bool { return false })
+	if err != nil || answer != (AskedTask{Task: review.Task, DeliveryID: review.ID}) {
+		t.Fatalf("ask for the native review = %+v, %v; want the review task under %q", answer, err, review.ID)
+	}
+	if broker.role != "reviewer" {
+		t.Fatalf("answering the native review ask gave Cipher role %q, want reviewer", broker.role)
+	}
+	h.wantPrompts(1)
+	if p := h.pending(); !p.ConfirmedAt.IsZero() {
+		t.Fatalf("the ask alone confirmed the native launch: %+v", p)
+	}
+
+	h.restart()
+	h.conns.Remove(h.token)
+	h.conn.SetStreaming(true)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.helloWithIdentity()
+
+	h.wantState(StateWorking)
+	h.wantPrompts(1)
+	if p := h.store.load(h.token).Pending; p == nil || p.ID != review.ID || p.ConfirmedAt.IsZero() {
+		t.Fatalf("the asked turn started after restart without confirming the native launch %q: %+v", review.ID, p)
+	}
+	if broker.role != "reviewer" {
+		t.Fatalf("the asked turn after restart gave Cipher role %q, want reviewer", broker.role)
 	}
 }
 
@@ -524,6 +607,31 @@ func TestGitHubRoleReturnsToTheBusyTurnsWorkWhenThePromptIsRefused(t *testing.T)
 	h.wantState(StateWorking)
 	if p := h.claim().Pending; p == nil || !p.ConfirmedAt.IsZero() || broker.role != "implementer" {
 		t.Fatalf("the busy turn has role %q and pending delivery %+v", broker.role, p)
+	}
+}
+
+func TestGitHubRoleReturnsWhenAReplayedRefusalTakesTheTaskBack(t *testing.T) {
+	h, broker := roleOnImplement(t)
+	h.must(RequestDeliver{Claim: h.token, ID: "review", Role: claim.RoleReviewer, Task: "Review this change."})
+	review := h.wantPrompts(2)[1]
+	h.conn.SetStreaming(true)
+	h.must(StreamTurnStart{Claim: h.token})
+	if p := h.pending(); p.ID != review.DeliveryID || p.ConfirmedAt.IsZero() || broker.role != "reviewer" {
+		t.Fatalf("the turn provisionally confirmed the review with Cipher role %q and pending delivery %+v; want reviewer and %q confirmed",
+			broker.role, p, review.DeliveryID)
+	}
+
+	h.helloWithIdentity()
+	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: review.DeliveryID, SendID: review.SendID,
+		Outcome: runtime.OutcomeAgentBusy, Error: busyWords, Replayed: true, ConnSequence: h.conn.Sequence()})
+
+	h.wantState(StateWorking)
+	h.wantPrompts(2)
+	if p := h.pending(); p.ID != review.DeliveryID || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
+		t.Fatalf("the replayed busy refusal left %+v, want %q waiting unread", p, review.DeliveryID)
+	}
+	if broker.role != "implementer" {
+		t.Fatalf("the worker's own turn still has Cipher role %q after the replayed refusal, want implementer", broker.role)
 	}
 }
 

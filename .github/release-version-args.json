@@ -175,6 +175,7 @@
       "packages/envoy/cipheraddr/",
       "packages/envoy/cipherappops/",
       "packages/envoy/cipherclient/",
+      "packages/envoy/cipherwire/",
       "packages/envoy/clock/",
       "packages/envoy/consumernames/",
       "packages/envoy/consumernames/pgstore/",
