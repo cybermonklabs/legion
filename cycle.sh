@@ -6,8 +6,8 @@ BRANCH=infra-7377-search-rank; PAR=infra-7377-par-wip; SMALL=infra-7377-small-po
 tip() { git ls-remote $URL refs/heads/$1 2>/dev/null | cut -c1-40; }
 PINS=$(grep "^$N " $L/PINS 2>/dev/null); H=$(cut -d' ' -f2 <<< "$PINS"); [ -n "$PINS" ] || H=$(tip $BRANCH); [ ${#H} = 40 ] || exit 0  # a pinned round runs two named commits, whatever a branch does
 [ $N != Rp ] || [ -n "$PINS" ] || exit 0
-REF=$(grep -oE ' ref=[0-9a-f]{40}$' <<< "$PINS" | cut -d= -f2)  # <name> <head> ref=<main whose answers are the right ones>: one head, held to a main that it need not have branched from
-P=; [ -n "$PINS" ] && { [ -n "$REF" ] || P=$(cut -d' ' -f3 <<< "$PINS"); } || { [ -e $L/WITH-PAR ] && P=$(tip $PAR); }; [ "$P" = "$H" ] && P=
+REF=$(grep -oE ' ref=[0-9a-f]{40}$' <<< "$PINS" | cut -d= -f2)  # <name> <head> [<second head>] ref=<main whose answers are the right ones>: heads held to a main that they need not have branched from
+P=; [ -n "$PINS" ] && { P=$(cut -d' ' -f3 <<< "$PINS"); [ ${#P} = 40 ] || P=; } || { [ -e $L/WITH-PAR ] && P=$(tip $PAR); }; [ "$P" = "$H" ] && P=
 TS=par TP=18202; [ -n "$P" ] || TS=rank TP=18203  # the head that can have the table of the vectors
 E=$(grep "^$N " $L/EPOCH 2>/dev/null | cut -d' ' -f2); E=${E:-1}; T=$N-${H:0:8}; [ $E = 1 ] || T=$T-e$E
 F=$(grep "^$N " $L/FIXTURE 2>/dev/null | cut -d' ' -f2); F=${F:-0}; [ $F = 0 ] || T=$T-f$F; RP=$O/replay-$N.json; [ $F = 0 ] || RP=$O/replay-$N-f$F.json
@@ -27,8 +27,8 @@ down() { touch $Z_STOP; wait; rm -f $Z_STOP; }
 say() { stdbuf -oL sed "s/^/NAMED $1 /" | stdbuf -oL cut -c1-420; }
 again() { local name=$1; shift; python3 $L/replay.py "$@" 2>&1 | tee $O/$name.txt | say $name; [ ${PIPESTATUS[0]} = 0 ] || { echo "PROVES NOTHING: $name"; rc=1; }; }
 emit() { local f; for f; do [ -s $f ] && gzip -9c $f | base64 -w 3000 | awk -v n="$(basename $f)" '{printf "DATA %s %04d %s\n", n, NR, $0} END {printf "DATA %s end %d\n", n, NR}'; done; }
-tabled() { ls /work/tmp/$TS/packages/envoy/internal/dispatch/store/migrations/*_search_vectors.up.sql > /dev/null 2>&1; }  # whether the head that can have the table has it: its migration says so
-notable() { [ -n "$PINS" ] && [ -z "$REF" ] && { echo "PROVES NOTHING: $1, and the second head of a pinned round is there for its table"; return 1; }; echo "NAMED NO TABLE: $1"; return 0; }
+tabled() { { [ $TS = rank ] || [ -n "$P" ]; } && ls /work/tmp/$TS/packages/envoy/internal/dispatch/store/migrations/*_search_vectors.up.sql > /dev/null 2>&1; }  # whether the head that can have the table has it: its migration says so
+notable() { [ $(wc -w <<< "${PINS% ref=*}") = 3 ] && { echo "PROVES NOTHING: $1, and the second head of a pinned round is there for its table"; return 1; }; echo "NAMED NO TABLE: $1"; return 0; }
 tree() { local side=$1 sha=$2 c t; git fetch -q --no-tags $URL $sha 2>/dev/null; git cat-file -e "$sha^{commit}" || { echo "PROVES NOTHING: no $sha"; return 1; }
   git worktree remove --force /work/tmp/$side 2>/dev/null; rm -rf /work/tmp/$side; git worktree prune
   t=$(git merge-tree --write-tree $B $sha | head -1) && c=$(mc $t $B $sha) || { echo "PROVES NOTHING: $sha conflicts with $B"; return 1; }
@@ -56,9 +56,9 @@ migrate() { local tree=$1 dir=packages/envoy/internal/dispatch/store/migrations 
     case $N$f in Rs*_search_vectors.up.sql) if grep -qx "$f" $S/applied 2>/dev/null && ! grep -qx "$f $(sha256sum < /work/tmp/$tree/$dir/$f | cut -c1-64)" $S/applied-text 2>/dev/null; then # the small database held an earlier text of this one
         q z_kept_$N -f /work/tmp/$tree/$dir/${f%.up.sql}.down.sql > /dev/null && sed -i "/^$f$/d" $S/applied && echo "NAMED migration $f: its earlier text is taken back" || { echo "PROVES NOTHING: the way back of $f"; return 1; }; fi;; esac
     grep -qx "$f" $S/applied 2>/dev/null && continue; q z_kept_$N -f /work/tmp/$tree/$dir/$f > /dev/null && echo "$f" >> $S/applied && echo "$f $(sha256sum < /work/tmp/$tree/$dir/$f | cut -c1-64)" >> $S/applied-text && echo "NAMED migration $f of $tree is applied" || { echo "PROVES NOTHING: migration $f"; return 1; }; done; }
-forward() { local tree=$1 k; k=$(ls /work/tmp/$tree/packages/envoy/internal/dispatch/store/migrations | sha256sum | cut -c1-12); [ "$(cat $S/forward 2>/dev/null)" = "$H $k" ] && return 0; local t0=$SECONDS
+forward() { local tree=$1 k; k=$(ls /work/tmp/$tree/packages/envoy/internal/dispatch/store/migrations | sha256sum | cut -c1-12); grep -qx "$k" $S/forward 2>/dev/null && return 0; local t0=$SECONDS
   (cd /work/tmp/$tree/packages/envoy && go build -o /work/tmp/bins/migrate-$tree ./cmd/dispatch-migrate) && DSN_KEPT="$(dsn)" /work/tmp/bins/migrate-$tree --database-url-env DSN_KEPT 2>&1 | tail -60 | say "$T-forward"; [ ${PIPESTATUS[0]} = 0 ] || { echo "PROVES NOTHING: the head's own command does not migrate the database"; return 1; }
-  q z_kept_$N -c 'analyze' > /dev/null; echo "$H $k" > $S/forward; echo "NAMED FORWARD: the head's own command has migrated the database, $(q z_kept_$N -c 'select count(*) from public.schema_migrations') migrations, $((SECONDS - t0)) s"; }  # a head far ahead of the reference: its migrations are run as a release runs them
+  q z_kept_$N -c 'analyze' > /dev/null; echo "$k" >> $S/forward; echo "NAMED FORWARD: the head's own command has migrated the database, $(q z_kept_$N -c 'select count(*) from public.schema_migrations') migrations, $((SECONDS - t0)) s"; }  # a head far ahead of the reference: its migrations are run as a release runs them
 current() { [ -z "$PINS" ] || return 0; local now=$(tip $BRANCH); [ ${#now} != 40 ] || [ "$now" = "$H" ] || { echo "NAMED MOVED: $BRANCH stands at $now, so the round of $H ends"; exit 0; }; }
 stage() { local s=$1 d=; case " $WANT " in *" $s "*) ;; *) return 0;; esac; [ -e $(mark $s) ] && return 0; case "$DECIDES" in *" $s "*) d=1;; esac; current; echo "NAMED STAGE $s of $T starts $(date -u +%T)"; local was=$rc; rc=0; touch $(mark $s)-begun || [ -z "$d" ] || over "stage $s could not be marked"; do_$s; local c=$?
   [ $c = 0 ] && [ $rc = 0 ] || { down 2>/dev/null; echo "PROVES NOTHING: stage $s of $T ended $c, rc $rc $(date -u +%T)"; [ -z "$d" ] || over "stage $s failed $(date -u +%T)"; touch $(mark $s); [ $s = trees ] && exit 0; rc=1; return 1; }
@@ -71,8 +71,9 @@ ready() { local mt mb was ph; git fetch -q --no-tags $URL refs/heads/main && mt=
   plans; echo "NAMED ROUND $T, fixture $F: head $H of $BRANCH, which holds main at $mb; answers are compared with main $B; kit $KITSHA; $(date -u +%T)"
   ph=$(cat $L/probe/*.go | sha256sum | cut -c1-12); pp=$(cat $L/probe-par/*.go | sha256sum | cut -c1-12); was=$(cat $S/base 2>/dev/null); if [ "$was" != "$B $ph" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo "$B $ph" > $S/base || return 1; fi; migrate base || return 1
   [ "$(cat $S/tree-rank 2>/dev/null)" = "$H $B $ph" ] || { tree rank $H && echo "$H $B $ph" > $S/tree-rank || return 1; }; if [ -n "$REF" ]; then forward rank || return 1; else migrate rank || return 1; fi
-  if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B $ph $pp tabled" ] || { tree par $P && echo "$P $B $ph $pp tabled" > $S/tree-par || P=; }; fi; [ -z "$P" ] || migrate par || P=
-  if [ -n "$PINS" ] && [ -z "$REF" ]; then [ $(wc -w <<< "$PINS") = 3 ] && [ -n "$P" ] || { echo 'PROVES NOTHING: two pinned heads are not built'; return 1; }; echo "NAMED HEADS $H and $P: $(git diff --stat $H $P -- . ':!*_test.go' | tail -1)"; git diff --name-status $H $P | sed 's/^/NAMED HEADS DIFFER /' | head -60
+  if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B $ph $pp tabled" ] || { tree par $P && echo "$P $B $ph $pp tabled" > $S/tree-par || P=; }; fi; [ -z "$P" ] || { if [ -n "$REF" ]; then forward par; else migrate par; fi; } || P=
+  if [ -n "$PINS" ] && [ -z "$REF$P" ]; then echo 'PROVES NOTHING: a pinned round names two heads, or one and its reference'; return 1; fi
+  if [ $(wc -w <<< "${PINS% ref=*}") = 3 ]; then [ -n "$P" ] || { echo 'PROVES NOTHING: two pinned heads are not built'; return 1; }; echo "NAMED HEADS $H and $P: $(git diff --stat $H $P -- . ':!*_test.go' | tail -1)"; git diff --name-status $H $P | sed 's/^/NAMED HEADS DIFFER /' | head -60
     diff -rq /work/tmp/rank/$A /work/tmp/par/$A | grep -E 'z_tester_|zz_|as_of_meaning_cost' | grep -v 'z_tester_fill_test.go' && { echo 'PROVES NOTHING: the rig is not the same in the two heads'; return 1; }; echo "NAMED HEADS: the tester's rig is the same in both"; fi
   q z_kept_$N -F $'\t' -c 'select name, setting, coalesce(unit, chr(32)) from pg_settings' > $O/settings-here.tsv; python3 $L/settings.py $L/production-settings.tsv $O/settings-here.tsv || [ $N != Rp ] || { echo 'PROVES NOTHING: a setting of this server is not production'"'"'s'; return 1; }
   q z_kept_$N -c "select 'NAMED SETTINGS $N: ' || string_agg(name || '=' || setting, ' ' order by name) from pg_settings where source <> 'default' or name like '%parallel%' or name in ('max_worker_processes', 'work_mem', 'effective_cache_size', 'jit', 'effective_io_concurrency')" | cut -c1-1800
