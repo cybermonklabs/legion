@@ -414,27 +414,54 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 				c.owes(reason, record.KeptApproval{}, owed...)
 			})
 		}
-		t.Run("a catch-up, "+reason+" once the answer to its send ended it and nobody was told since", func(t *testing.T) {
-			t.Parallel()
-			c := newPublishedCatchUp(t)
-			c.unread()
-			c.ends(reason)
-			c.owes(reason, c.approval, c.answer, c.review)
-		})
-		t.Run("a catch-up, "+reason+" once the answer to its send ended it and a later one told what it named", func(t *testing.T) {
-			t.Parallel()
-			c := newPublishedCatchUp(t)
-			c.unread()
-			later := c.next()
-			later.told()
-			later.settled()
-			c.ends(reason)
-			c.owesNothing()
-		})
+		for _, row := range []struct {
+			name  string
+			steps func(c *publishedCatchUp, ends func())
+			told  bool
+		}{
+			{"once its publish told what it named", func(c *publishedCatchUp, ends func()) {
+				c.sends(notify.Published{}, nil)
+				ends()
+			}, false},
+			{"once the answer that it is stored ended it", func(c *publishedCatchUp, ends func()) {
+				c.sends(notify.Published{Kept: true}, nil)
+				ends()
+			}, false},
+			{"once the answer that it is over ended it", func(c *publishedCatchUp, ends func()) {
+				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired})
+				ends()
+			}, false},
+			{"before the answer that it is stored", func(c *publishedCatchUp, ends func()) {
+				c.sends(notify.Published{Kept: true}, nil, ends)
+			}, false},
+			{"once the answer to its send ended it and a later one told what it named", func(c *publishedCatchUp, ends func()) {
+				c.sends(notify.Published{Kept: true}, nil)
+				c.next().sends(notify.Published{}, nil)
+				ends()
+			}, true},
+			{"before the answer to its send, which came after a later one told what it named", func(c *publishedCatchUp, ends func()) {
+				c.sends(notify.Published{Kept: true}, nil, ends, func() {
+					later := c.next()
+					later.told()
+					later.settled()
+				})
+			}, true},
+		} {
+			t.Run("a catch-up, "+reason+" "+row.name, func(t *testing.T) {
+				t.Parallel()
+				c := newPublishedCatchUp(t)
+				row.steps(c, func() { c.ends(reason) })
+				if row.told {
+					c.owesNothing()
+					return
+				}
+				c.owes(reason, c.approval, c.answer, c.review)
+			})
+		}
 		t.Run("a catch-up, "+reason+" once the answer to its send ended it and while a later one is on its way", func(t *testing.T) {
 			t.Parallel()
 			c := newPublishedCatchUp(t)
-			c.unread()
+			c.sends(notify.Published{Kept: true}, nil)
 			later := c.next()
 			c.ends(reason)
 			if rows := catchUpRows(t, c.pool, "INFRA-12"); len(rows) != 1 || rows[0].ID != later.row.ID {
@@ -542,6 +569,7 @@ type publishedCatchUp struct {
 	approval       record.KeptApproval
 	row            record.OutboxRow
 	notice         record.Notice
+	sent           outboxPublish
 }
 
 func newPublishedCatchUp(t *testing.T) *publishedCatchUp {
@@ -584,7 +612,7 @@ func publishCatchUp(t *testing.T, review record.DecisionKind) *publishedCatchUp 
 
 func (c *publishedCatchUp) queuedOne() {
 	c.t.Helper()
-	rows := catchUpRows(c.t, c.pool, "INFRA-12")
+	rows := slices.DeleteFunc(catchUpRows(c.t, c.pool, "INFRA-12"), func(row record.OutboxRow) bool { return row.ID == c.row.ID })
 	if len(rows) != 1 {
 		c.t.Fatalf("the engine queued %d catch-ups, want one", len(rows))
 	}
@@ -594,6 +622,7 @@ func (c *publishedCatchUp) queuedOne() {
 		c.t.Fatalf("decode the queued catch-up: %v", err)
 	}
 	c.notice = payload.(record.Notice)
+	c.sent = outboxPublish{topic: storedArchitectTopic(c.t, "INFRA-12"), message: "catch-up on INFRA-12", key: record.OutboxKey(c.row.ID), payload: c.notice}
 }
 
 func (c *publishedCatchUp) queuedNamingAll() {
@@ -658,14 +687,50 @@ func (c *publishedCatchUp) settled() {
 	c.finished()
 }
 
-func (c *publishedCatchUp) unread() {
+type answeredSend struct {
+	fakeRoleListener
+	answer func(outboxPublish) (notify.Published, error)
+}
+
+func (p *answeredSend) Publish(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return p.answer(outboxPublish{topic: topic, message: message, key: key, payload: payload})
+}
+
+func (p *answeredSend) PublishKept(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return p.Publish(ctx, topic, message, payload, key)
+}
+
+func (c *publishedCatchUp) sends(taken notify.Published, refused error, beforeTheAnswer ...func()) {
 	c.t.Helper()
-	root := treeSnapshot{project: "infra", root: record.Issue{Key: "INFRA-12", Tree: "INFRA-12"}}
-	if err := c.runner.noticeAnswered(c.t.Context(), c.row, c.notice, root, storedArchitect(c.t, "INFRA-12"), record.OutboxKey(c.row.ID),
-		notify.Published{Kept: true}, nil); err != nil {
-		c.t.Fatalf("end the catch-up by the answer that it is stored: %v", err)
+	sends := 0
+	c.runner.notices = &answeredSend{answer: func(sent outboxPublish) (notify.Published, error) {
+		sends++
+		c.sent = sent
+		for _, step := range beforeTheAnswer {
+			step()
+		}
+		return taken, refused
+	}}
+	c.runner.owedDelivered, c.runner.corePoint, c.runner.coreNow = tellCoreNothing, refuseCorePoint, c.runner.now
+	row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
+	if err := c.runner.notice(c.t.Context(), row, notice); err != nil || sends != 1 {
+		c.t.Fatalf("send the catch-up: %v, after %d publishes; want one", err, sends)
 	}
 	c.finished()
+}
+
+func (c *publishedCatchUp) startNames(decision record.ParkedDecision) (named bool) {
+	c.t.Helper()
+	c.write("compose the task of the architect's next start", func(ctx context.Context, tx pgx.Tx) error {
+		root, err := c.runner.records.Issue(ctx, tx, "INFRA-12")
+		if err != nil || root == nil {
+			return fmt.Errorf("read the root: %v, %w", root, err)
+		}
+		task, _, err := c.runner.engine.ParkedDecisionTask(ctx, tx, *root)
+		named = strings.Contains(task, decision.Ref)
+		return err
+	})
+	return named
 }
 
 func (c *publishedCatchUp) finished() {
@@ -686,16 +751,19 @@ func (c *publishedCatchUp) owesNothing() {
 	if row, kept := readKeptApproval(c.t, c.pool, "INFRA-12"); kept {
 		c.t.Errorf("the approval owed is %+v, want none: a later catch-up told it", row)
 	}
+	if c.startNames(c.answer) {
+		c.t.Errorf("the architect's next start names %s, which a later catch-up told", c.answer.Ref)
+	}
 }
 
 func (c *publishedCatchUp) ends(reason string) {
 	c.t.Helper()
-	payload, err := json.Marshal(c.notice)
+	payload, err := json.Marshal(c.sent.payload)
 	if err != nil {
 		c.t.Fatalf("encode the catch-up: %v", err)
 	}
 	ended := expiredNotice().with(c.t, "a catch-up that ended as "+reason, "a-stored-notice-of-a-catch-up", func(body *listenerwire.RoleLaneException) {
-		body.Reason, body.PayloadSummary, body.Payload, body.DedupeKey = reason, "catch-up on INFRA-12", string(payload), record.OutboxKey(c.row.ID)
+		body.Reason, body.OriginalTopic, body.PayloadSummary, body.Payload, body.DedupeKey = reason, c.sent.topic, c.sent.message, string(payload), c.sent.key
 	})
 	c.acknowledged(c.publish(ended))
 	c.endedOnce(ended)
@@ -719,6 +787,11 @@ func (c *publishedCatchUp) owes(reason string, approval record.KeptApproval, dec
 	default:
 		if queued := catchUpRows(c.t, c.pool, "INFRA-12"); len(queued) != 0 {
 			c.t.Errorf("the outbox holds %d catch-ups once it was refused, want none", len(queued))
+		}
+		for _, decision := range decisions {
+			if !c.startNames(decision) {
+				c.t.Errorf("the architect's next start does not name %s, which nobody read", decision.Ref)
+			}
 		}
 	}
 	for i := range decisions {
@@ -834,6 +907,33 @@ func TestALateReportAfterAStoredNoticeQueuesNoCopyOfANoReaderNotice(t *testing.T
 			if after, says := r.copiesOf(read.row), read.outcome(); before != 0 || after != want || says != outcome {
 				t.Errorf("%d copies before the late report and %d after it, the record says %q; want none, then %d, and %q",
 					before, after, says, want, outcome)
+			}
+		})
+	}
+}
+
+// A stored notice ends an ordinary notice, and then the listener reports a failed delivery of the same
+// attempt. The daemon records no end of such a notice, so the late report queues one copy, and the
+// same report again queues no second one.
+func TestALateReportAfterAStoredNoticeQueuesOneCopyOfAnOrdinaryNotice(t *testing.T) {
+	t.Parallel()
+	for _, stored := range []storedNoticeCase{expiredNotice(), refusedNotice()} {
+		t.Run(stored.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStoredNoticeRig(t)
+			r.root(phase.Implementing, "in_progress")
+			r.run(r.connect(), r.handler())
+			r.acknowledged(r.publish(stored))
+			r.endedOnce(stored)
+			body, row := stored.body(t), rowOf(t, stored)
+			late := laneReport{"evt-late", "delivery_failed", body.OriginalTopic, body.PayloadSummary, json.RawMessage(body.Payload), body.DedupeKey, "ses_infra_architect"}
+			for _, when := range []string{"the late report", "the same report again"} {
+				if err := r.runner.rehold(t.Context(), late.envelope(t)); err != nil {
+					t.Fatalf("apply %s: %v", when, err)
+				}
+				if copies := r.copiesOf(row); copies != 1 {
+					t.Errorf("%d copies after %s, want one", copies, when)
+				}
 			}
 		})
 	}

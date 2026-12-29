@@ -272,21 +272,30 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			}
 		})
 
-		t.Run(reply.name+", the notice of a pod that no path can read, whose stored notice came first", func(t *testing.T) {
-			t.Parallel()
-			service := newRoleService(t, reply)
-			rig := newNoReaderReholdRig(t, false, service)
-			const ended = "not delivered: its stored notice ended it (recipient_refused)"
-			service.answered = func(roleReply) {
-				if err := rig.runner.endNotice(t.Context(), reportedNotice{issue: "LEGION-1", notice: rig.notice, key: record.OutboxKey(rig.row)}, ended); err != nil {
-					t.Errorf("end the notice by its stored notice: %v", err)
+		for _, order := range []string{"whose stored notice came first", "whose stored notice came after the answer"} {
+			t.Run(reply.name+", the notice of a pod that no path can read, "+order, func(t *testing.T) {
+				t.Parallel()
+				service := newRoleService(t, reply)
+				rig := newNoReaderReholdRig(t, false, service)
+				const ended = "not delivered: its stored notice ended it (recipient_refused)"
+				ends := func() {
+					if err := rig.runner.endNotice(t.Context(), reportedNotice{issue: "LEGION-1", notice: rig.notice, key: record.OutboxKey(rig.row)}, ended); err != nil {
+						t.Errorf("end the notice by its stored notice: %v", err)
+					}
 				}
-			}
-			if err := rig.runner.RunOnce(t.Context()); err != nil {
-				t.Fatalf("run both notices: %v", err)
-			}
-			rig.wantOutcome(t, "after the answer", ended, time.Time{})
-		})
+				first := order == "whose stored notice came first"
+				if first {
+					service.answered = func(roleReply) { ends() }
+				}
+				if err := rig.runner.RunOnce(t.Context()); err != nil {
+					t.Fatalf("run both notices: %v", err)
+				}
+				if !first {
+					ends()
+				}
+				rig.wantOutcome(t, "after the answer and the stored notice", ended, time.Time{})
+			})
+		}
 	}
 }
 
