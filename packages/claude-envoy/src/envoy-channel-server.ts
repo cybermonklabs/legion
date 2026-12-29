@@ -1198,22 +1198,11 @@ function newChannelDeliveryState(): ChannelDeliveryState {
   }
 }
 
-interface DispatchCardContext {
-  readonly input: Pick<ChannelDeliveryInput, "identity">
-  readonly rendered: RenderInboundResult
-}
-
 function dispatchCardFields(
-  context: DispatchCardContext,
-): Pick<ChannelNotification, "dispatchMessageId" | "take"> {
-  const { input, rendered } = context
+  rendered: RenderInboundResult,
+): Pick<ChannelNotification, "dispatchMessageId"> {
   const delivered = deliveredDispatchMessage(rendered)
-  return {
-    ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
-    ...(rendered.delivery !== undefined
-      ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
-      : {}),
-  }
+  return delivered === undefined ? {} : { dispatchMessageId: delivered }
 }
 
 function installDeliveryQueue(input: ChannelDeliveryInput) {
@@ -1255,7 +1244,7 @@ function installDeliveryQueue(input: ChannelDeliveryInput) {
     return {
       content,
       ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
-      ...dispatchCardFields({ input, rendered }),
+      ...dispatchCardFields(rendered),
     }
   }
 
