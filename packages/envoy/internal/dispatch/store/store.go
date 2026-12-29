@@ -760,7 +760,9 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 // (pgmigrate.ResetSession), which ends the settings PinSession and the step left on it, and
 // returns the connection to the pool. A connection whose unlock fails is closed and the unlock's
 // error returned, as freeKeyThenClose does. A connection whose reset fails after the key was
-// freed is closed, and the step's own result stands. The close stays deferred until the release,
+// freed is closed, and the step's own result stands. That failed reset logs at Error, as
+// unlockSessionKey logs a transactional step's failed reset: the session holds what the reset
+// could not clear, and nothing else reports it. The close stays deferred until the release,
 // so a panic in the unlock or the reset closes the connection too.
 func (s *Store) freeKeyThenRelease(ctx context.Context, pooled *pgxpool.Conn, key int64, name string) error {
 	released := false

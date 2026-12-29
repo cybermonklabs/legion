@@ -423,9 +423,11 @@
 // cache to avoid SQLSTATE 26000 on the next query. This prevents a migration's session SET, such
 // as a statement_timeout override, from affecting later pool callers. A connection whose reset
 // fails is closed instead of reused. Dispatch's path that applies a non-transactional migration
-// does the same after a step that succeeded: it releases the advisory key, calls [ResetSession],
-// which also ends the settings [Locking.PinSession] left on the session, and returns the
-// connection to the pool, or closes it where the reset fails. After a step that failed, it closes
-// the connection without a reset. Dispatch's vacuum after a baseline gives its connection back
-// through this reset.
+// does the same after a step that succeeded: it releases the step's advisory key (the migration
+// key, or the deferred index key for a deferred build), and only once that unlock succeeds does it
+// call [ResetSession], which also ends the settings [Locking.PinSession] left on the session, and
+// return the connection to the pool. An unlock that fails closes the connection and is returned; a
+// reset that fails closes the connection, and the step's result stands. After a step that failed
+// or panicked, it closes the connection without a reset. Dispatch's vacuum after a baseline gives
+// its connection back through this reset.
 package pgmigrate

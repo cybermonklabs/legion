@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-  Dispatch's migrate now gives the connection of a concurrent index migration back to its pool when the migration succeeds, as it does for every other migration: it frees the migration key, resets the session (`DISCARD ALL`) and releases the connection.
+  Dispatch's migrate now gives the connection of a concurrent index migration back to its pool when the migration succeeds, as it does for a transactional migration: it frees the step's advisory key (the migration key, or the deferred index key for a deferred build), and only once that unlock succeeds does it reset the session (`DISCARD ALL`) and release the connection.
   Before, it closed that connection, so the next migration opened a new one, about 100 new connections in a full migrate of an empty database.
-  The connection of a concurrent index migration that fails, and a connection whose reset fails, are still closed.
+  The connection of a concurrent index migration that fails or panics is still closed. A connection whose unlock fails is closed and the unlock's error returned; a connection whose reset fails is closed, logged at error level, and the migration's result stands.
 time: 2026-12-28T19:31:08Z
 custom:
     Issue: INFRA-9347
