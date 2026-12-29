@@ -468,7 +468,7 @@ func (l *ciParityListener) PublishEachWithin(_ context.Context, item contracts.E
 	return nil
 }
 
-func (l *ciParityListener) PublishStoredEachWithin(_ context.Context, item contracts.Envelope, _, _ string, published func(string, bool, bool, int)) (uint64, error) {
+func (l *ciParityListener) PublishStoredEachWithin(_ context.Context, item contracts.Envelope, _ string, _ func(string) string, published func(string, bool, bool, int)) (uint64, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.copies = append(l.copies, item)

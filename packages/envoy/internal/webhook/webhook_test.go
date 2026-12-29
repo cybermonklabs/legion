@@ -42,7 +42,7 @@ func (m *mockPublisher) MaxPayload(context.Context) (int64, bool) {
 	return 0, false
 }
 
-func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _, _ string, published func(string, bool, bool, int)) (uint64, error) {
+func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ string, _ func(string) string, published func(string, bool, bool, int)) (uint64, error) {
 	if err := m.PublishEachWithin(ctx, item, nil); err != nil {
 		return 0, err
 	}
