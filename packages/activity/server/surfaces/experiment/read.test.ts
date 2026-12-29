@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { workTimeClassification } from "../../../shared/timeline";
 import type { Model, SurfacePreparation } from "../../model";
 import { experimentScopeSql, iso, withSelection, workNotMeasuredSql } from "../../selection";
@@ -169,6 +169,65 @@ describe("whether the window's tool time and model cost are read", () => {
       observedAt: "2026-12-26T01:00:00.000Z",
       reason: "fixture refresh failed",
     });
+  });
+
+  test("the item seeks cached and timed call rows by the selected session", () => {
+    using model = experimentModel();
+    model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+    workHour(model, measured, day.from + hour);
+    prepared(model, experimentSurface, "g", day.to);
+    model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+
+    const selectedHour = day.from + hour;
+    costHour(model, measured, selectedHour, 7);
+    toolHour(model, measured, selectedHour);
+    for (let i = 0; i < 100; i++) {
+      const outside = [measured[0], `outside-${i}`] as const;
+      for (let hourStart = day.from; hourStart < day.to; hourStart += hour) {
+        costHour(model, outside, hourStart, 31);
+        toolHour(model, outside, hourStart);
+        model.db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, '[[3,31]]')", [
+          ...outside,
+          hourStart,
+        ]);
+        model.db.run("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'bash', '[[3,4,1]]')", [
+          ...outside,
+          hourStart,
+        ]);
+      }
+    }
+    model.db.run("ANALYZE");
+
+    const callTable = /\bexperiment_(?:cost_(?:hours|points)|tool_(?:hours|slices))\b/;
+    const sessionSeek = /USING PRIMARY KEY \(host=\? AND session_id=\? AND hour/;
+    const plans = new Map<string, string[]>();
+    const query = model.db.query.bind(model.db);
+    const spy = spyOn(model.db, "query").mockImplementation((sql: string) => {
+      if (callTable.test(sql) && /\bFROM ids i\b|\$listed/.test(sql)) {
+        const statement = model.db.prepare<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`);
+        try {
+          plans.set(
+            sql,
+            statement
+              .all()
+              .map(({ detail }) => detail)
+              .filter((detail) => callTable.test(detail))
+          );
+        } finally {
+          statement.finalize();
+        }
+      }
+      return query(sql);
+    });
+    try {
+      const result = read(model, { from: day.from + 1, to: day.to - 1 });
+      expect(result.cost?.usd).toBe(7);
+      expect(sessionOf(result, "measured")?.tools).toEqual([{ class: "bash", ms: 1000 }]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect([...plans.values()].map((rows) => rows.length)).toEqual([2, 2, 6, 2]);
+    expect([...plans.values()].flat().filter((row) => !sessionSeek.test(row))).toEqual([]);
   });
 
   test("the exact call window joins one whole hour with both clipped edges", () => {

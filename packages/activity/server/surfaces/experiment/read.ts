@@ -180,9 +180,8 @@ export function callGapKind({
   return messages ? "messagesWithoutCalls" : "unrecorded";
 }
 
-function hasModelCallSql(member: string, lower: "$from" | "$costFrom") {
-  return `EXISTS (SELECT 1 FROM (${costRowsSql(lower)}) c WHERE c.host = ${member}.host
-    AND c.session_id = ${member}.session_id)`;
+function hasModelCallSql(member: "i" | "u", lower: "$from" | "$costFrom") {
+  return `EXISTS (${costRowsSql(lower, { member })})`;
 }
 
 /** The cause for each selected session missing a required model call. */
@@ -203,8 +202,7 @@ export function* readMissingCallGaps(db: Database, ids: string, bindings: Bindin
     >(
       `${ids}, calls AS MATERIALIZED (
          SELECT i.host, i.session_id, i.role,
-           EXISTS (SELECT 1 FROM (${toolRowsSql}) t WHERE t.host = i.host
-             AND t.session_id = i.session_id) AS tools,
+           EXISTS (${toolRowsSql({ member: "i" })}) AS tools,
            ${hasModelCallSql("i", "$costFrom")} AS modelBefore,
            ${hasModelCallSql("i", "$from")} AS model
          FROM ids i
@@ -483,7 +481,7 @@ export function readExperiment(
       ? db
           .query<{ role: string; class: string; ms: number; calls: number }, Bindings>(
             `${ids} SELECT i.role, t.class, sum(t.ms) AS ms, sum(t.calls) AS calls
-             FROM ids i JOIN (${toolRowsSql}) t USING (host, session_id)
+             FROM ids i CROSS JOIN (${toolRowsSql("ids")}) t USING (host, session_id)
              GROUP BY i.role, t.class`
           )
           .all(bindings)
@@ -511,7 +509,7 @@ export function readExperiment(
         Bindings
       >(
         `${ids} SELECT i.host, i.session_id AS sessionId, i.role, sum(c.usd) AS usd, sum(c.unpriced) AS unpriced
-         FROM ids i JOIN (${costRowsSql("$from")}) c USING (host, session_id)
+         FROM ids i CROSS JOIN (${costRowsSql("$from", "ids")}) c USING (host, session_id)
          GROUP BY i.host, i.session_id, i.role`
       )
       .all(bindings)) {
@@ -630,10 +628,11 @@ export function readExperiment(
     const byListed = new Map<string, { class: string; ms: number }[]>();
     for (const row of db
       .query<{ host: string; sessionId: string; class: string; ms: number }, Bindings>(
-        `SELECT host, session_id AS sessionId, class, sum(ms) AS ms FROM (${toolRowsSql})
-         WHERE (host, session_id) IN (
-             SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each($listed)
-           )
+        `WITH listed AS (
+           SELECT json_extract(value, '$[0]') AS host, json_extract(value, '$[1]') AS session_id
+           FROM json_each($listed)
+         )
+         SELECT host, session_id AS sessionId, class, sum(ms) AS ms FROM (${toolRowsSql("listed")})
          GROUP BY host, session_id, class`
       )
       .all({
@@ -703,7 +702,7 @@ export function readExperiment(
         `${members}, spent AS (
            ${outside(costRowsSql("$from"), "t.host, t.session_id, t.usd, t.unpriced")}
          ), used AS (
-           ${outside(toolRowsSql, "DISTINCT t.host, t.session_id")}
+           ${outside(toolRowsSql(), "DISTINCT t.host, t.session_id")}
          )
          SELECT
            (SELECT count(*) FROM (SELECT host, session_id FROM spent UNION SELECT host, session_id FROM used)) AS sessions,
@@ -726,7 +725,7 @@ export function readExperiment(
       tools: db
         .query<{ class: string; ms: number }, Bindings>(
           `${members} ${outside(
-            toolRowsSql,
+            toolRowsSql(),
             "t.class AS class, sum(t.ms) AS ms",
             "GROUP BY t.class ORDER BY ms DESC, t.class LIMIT 5"
           )}`
