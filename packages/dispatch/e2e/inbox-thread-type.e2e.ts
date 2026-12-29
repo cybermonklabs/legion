@@ -208,7 +208,7 @@ async function drawnBlank(mark: Locator): Promise<Buffer> {
 }
 
 // SLOW(>=2s): six threads seeded through the server, and a second Chromium launched with no font.
-test("each thread type's mark draws in a browser that has no font installed and gets none", async ({
+test("each thread type's mark draws in a browser that has no font installed", async ({
   baseURL,
   browserName,
   channel,
@@ -236,12 +236,14 @@ test("each thread type's mark draws in a browser that has no font installed and 
   });
   try {
     const alice = await asUser(fontless, "alice", { baseURL });
-    await alice.route(/\.woff2$/, (route) => route.abort());
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto("/?group=type");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(6);
     await page.evaluate(async () => {
+      const systemFontsOnly = new CSSStyleSheet();
+      systemFontsOnly.replaceSync("*, ::before, ::after { font-family: sans-serif !important }");
+      document.adoptedStyleSheets.push(systemFontsOnly);
       await document.fonts.ready;
     });
     await page.evaluate(() => {
