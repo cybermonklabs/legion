@@ -755,6 +755,7 @@ signal_clients() {
   done
   return "$unread"
 }
+proc_children() { return 2; }
 times_received() {
   send "$1" '{"op":"deliveries"}'
   times=$(jq --arg m "$2" "$client_messages | map(select(contains(\$m))) | length" <<<"$reply")
