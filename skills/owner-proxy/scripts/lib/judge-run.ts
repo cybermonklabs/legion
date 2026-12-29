@@ -8,6 +8,7 @@ import {
   readInitialJudgeReads,
   readLoggedJudgeArgument,
 } from "./judge-files.ts";
+import { finalJudgeMode } from "./judge-instructions.ts";
 import { FIRST_PROMPT, type JudgeModelSession, judgeModel, parseVerdict } from "./judge-model.ts";
 import { judgeDirectory, withJudgeLedger } from "./judge-runtime.ts";
 import { type JudgeVerdict, judgeInStages, REVISION_PROMPT } from "./judge-stages.ts";
@@ -80,6 +81,7 @@ async function runJudge(job: JudgeJob) {
     const judgedRevision = first
       ? stringField(first, "instructions_revision")
       : instructionsRevision;
+    const instructionsChanged = judgedRevision !== instructionsRevision;
     let initialReads = stringField(first, "initial_reads");
     if (timeout() <= 0) throw new Error("Judgement exceeded its 20-minute time limit");
     model = judgeModel({ directory, session, model: config.model, timeoutMs: timeout() });
@@ -129,7 +131,12 @@ async function runJudge(job: JudgeJob) {
         return readLoggedJudgeArgument(job, logPath);
       },
       final: async (argument, before) => {
-        if (facts.cannotRead || before.verdict === "hold") return { verdict: before };
+        if (
+          facts.cannotRead ||
+          before.verdict === "hold" ||
+          (judgedRevision && instructionsChanged)
+        )
+          return { verdict: before };
         const output = await activeModel.prompt(
           `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: item.item })}`
         );
@@ -143,8 +150,16 @@ async function runJudge(job: JudgeJob) {
     finished = await activeModel.close();
     model = undefined;
     const latestRecords = await current();
-    const mode = effectiveMode(loadConfig(job.configPath), latestRecords, work.kind, work.project);
-    if (stopIsCurrent(latestRecords) || mode === "off") {
+    const mode = stopIsCurrent(latestRecords)
+      ? "off"
+      : await finalJudgeMode(
+          job,
+          latestRecords,
+          item.evidence_at,
+          judgedRevision,
+          instructionsRevision
+        );
+    if (mode === "off") {
       await cancel();
       return;
     }
@@ -158,7 +173,7 @@ async function runJudge(job: JudgeJob) {
         ...verdict,
         type: "verdict",
         state: "final",
-        mode: work.mode === "shadow" || judgedRevision !== instructionsRevision ? "shadow" : mode,
+        mode,
         ...(judgedRevision ? { instructions_revision: judgedRevision } : {}),
         finished,
         due: judgeDue(work),

@@ -5,6 +5,9 @@ import { type Ledger, openLedger } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
 
 export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyEntry[]) {
+  if (entry.mode === "decide" && !entry.instructions_revision) {
+    throw new Error("A deciding verdict requires its instruction revision");
+  }
   const matching = records.filter(
     (record) =>
       record.item === entry.item &&
