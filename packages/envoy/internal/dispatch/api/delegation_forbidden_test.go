@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -340,21 +341,16 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Own project text")
 		public := seedProject(t, rig.brokerTokenRig, "OTHER", "Other public project")
 		private := seedProject(t, rig.brokerTokenRig, "VAULT", "Other private project")
-		tx, err := rig.database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(t.Context())
 		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "VAULT", "alice", by); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+		accessWrite(t, rig.database, "make the project private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "VAULT", "alice", by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			for _, foreign := range []projectFixture{public, private} {
 				t.Run(prefix+" "+foreign.key, func(t *testing.T) {
@@ -431,21 +427,16 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Own private project")
-		tx, err := rig.database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(t.Context())
 		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "ACME", "alice", by); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "ACME", model.ProjectPrivate, by); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+		accessWrite(t, rig.database, "make the project private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "ACME", "alice", by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "ACME", model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			t.Run(prefix, func(t *testing.T) {
 				body := map[string]any{"body": "A remark on a document the subject's person does not read."}

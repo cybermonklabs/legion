@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -221,21 +222,16 @@ func TestAPrivateProjectsDaemonOpensItsOutageByItsList(t *testing.T) {
 	r := newOutageRig(t)
 	const owner = "outage-owner"
 	seedPeople(t, r.database, owner)
-	tx, err := r.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
 	by := model.Actor{Kind: "user", ID: owner}
-	if _, _, err := access.SetOwner(t.Context(), tx, r.deps.Events, brokerTestProject, owner, by); err != nil {
-		t.Fatalf("give %s to %s: %v", brokerTestProject, owner, err)
-	}
-	if _, _, err := access.SetVisibility(t.Context(), tx, r.deps.Events, brokerTestProject, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", brokerTestProject, err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	accessWrite(t, r.database, "make the project private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, r.deps.Events, brokerTestProject, owner, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, r.deps.Events, brokerTestProject, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
 	joined := r.send(t, "private-join", outageJoin(1, 21, "A/x", "launch refused: no pod"))
 	if joined.Code != http.StatusOK {
 		t.Fatalf("the daemon's join on private %s, its person %s not listed: %d %s, want 200", brokerTestProject, brokerTestPerson, joined.Code, joined.Body.String())
