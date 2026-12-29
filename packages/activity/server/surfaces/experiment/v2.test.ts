@@ -498,18 +498,24 @@ test.each([
     ]);
 });
 
-test("the comparison answers UNAVAILABLE while its module is not merged, and refuses session", async () => {
+test("the comparison answers both selections and their periods, and refuses a key it does not read", async () => {
   using model = experimentModel();
   withProject(model);
   const valid = await get(model, comparisonPath, {
     ...comparison,
+    experiment: "ACME/experiment:forest-exp-a",
     change_at: "2026-12-26T08:00:00Z",
   });
-  expect([valid.status, valid.body.code, valid.body.detail]).toEqual([
-    503,
-    "UNAVAILABLE",
-    "the comparison module (T3's server/compare/) is not merged into this server yet",
+  expect([valid.status, valid.body.form, valid.body.change_at]).toEqual([
+    200,
+    "before_after",
+    "2026-12-26T08:00:00Z",
   ]);
+  expect(valid.body.selections.map((s: { periods: unknown[] }) => s.periods.length)).toEqual([
+    4, 4,
+  ]);
+  expect(valid.body.method.periods).toBe(4);
+  expect(valid.body.measures.length).toBeGreaterThan(0);
   const refused = await get(model, comparisonPath, { ...comparison, session: "abc" });
   expect([refused.status, refused.body.code]).toEqual([400, "QUERY_KEY_UNKNOWN"]);
   const missing = await get(model, comparisonPath, {

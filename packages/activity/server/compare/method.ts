@@ -197,7 +197,7 @@ export interface MeasureResult {
  * minima in open session hours. `rule` describes the calibrated verdict.
  */
 export interface Method {
-  periods: number;
+  periods: typeof periods;
   /** @deprecated The per-measure `issue_threshold` is the bound for the verdict. */
   margin: number;
   smallest_proofs: number;

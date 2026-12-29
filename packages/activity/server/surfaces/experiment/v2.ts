@@ -1,21 +1,28 @@
-import { projectKeySchema } from "../../../shared/contract";
+import type { z } from "zod";
+import { experimentLabelKey, projectKeySchema } from "../../../shared/contract";
 import {
   experimentCollectionSchema,
   experimentComparisonSchema,
   experimentItemSchema,
 } from "../../../shared/experiment-api";
 import { experimentId, labelExperimentId } from "../../../shared/experiment-label";
-import { utcNanos } from "../../../shared/experiment-window";
+import { nanosPerMs, utcNanos } from "../../../shared/experiment-window";
+import { quartersOf } from "../../compare/method";
+import { type ItemNumbers, type ReadItem, readComparison } from "../../compare/read";
 import { defineV2Route } from "../../http";
 import type { ReadModel } from "../../model";
 import { type ProblemCode, ProblemError } from "../../problem";
-import { enumList, exactWindow, listPage, text } from "../../v2-query";
-import { itemAnswer, windowText } from "./v2-item";
+import { type ExactWindow, enumList, exactWindow, listPage, text } from "../../v2-query";
+import { type ItemFacts, itemAnswer, windowText } from "./v2-item";
 import {
   readCollectionFromExperimentReader,
   readItemFromExperimentReader,
+  readPeriodItems,
   requireProjects,
 } from "./v2-reader";
+
+/** The comparison answer as the shared schema publishes it. */
+type ExperimentComparison = z.output<typeof experimentComparisonSchema>;
 
 /*
  * The prototype's experiment routes under `/api/v2`, as the API design's section "The experiment
@@ -67,8 +74,51 @@ function experimentOfId(id: string): string {
   return valid;
 }
 
-const comparisonUnavailable =
-  "the comparison module (T3's server/compare/) is not merged into this server yet";
+/**
+ * A comparison's windows, in epoch nanoseconds: a period of `quartersOf` is an exact quarter of
+ * the window, so its bounds can fall inside a millisecond. The time text a reader sends is parsed
+ * once, by `utcNanos` in `exactWindow`; this converts a number the comparison derived.
+ */
+function windowOfMs(from: number, to: number): ExactWindow {
+  const nanos = (ms: number) => {
+    const whole = Math.floor(ms);
+    return BigInt(whole) * nanosPerMs + BigInt(Math.round((ms - whole) * Number(nanosPerMs)));
+  };
+  return { fromNs: nanos(from), toNs: nanos(to), from: Math.floor(from), to: Math.floor(to) };
+}
+
+/**
+ * The comparison's item reader: each selection's whole window and its 4 periods come from one
+ * read of its sessions (`readPeriodItems`), and the answers are kept for this request alone, so
+ * the 10 windows of a comparison read 2 session populations, not 10.
+ */
+function comparisonReader(model: ReadModel): ReadItem {
+  const answers = new Map<string, ItemNumbers>();
+  const key = (ref: string, from: number, to: number) => `${ref} ${from} ${to}`;
+  const numbers = (facts: ItemFacts) => itemAnswer(facts, []) as unknown as ItemNumbers;
+  return async (ref, from, to) => {
+    const kept = answers.get(key(ref, from, to));
+    if (kept !== undefined) return kept;
+    const { project, id } = comparedExperiment("experiment", ref);
+    const periods = quartersOf(from, to);
+    const read = readPeriodItems(
+      model,
+      {
+        project,
+        experiment: id,
+        label: project === null ? null : `experiment:${id}`,
+        window: windowOfMs(from, to),
+      },
+      periods.map(([a, b]) => windowOfMs(a, b))
+    );
+    answers.set(key(ref, from, to), numbers(read.window));
+    for (const [k, [a, b]] of periods.entries()) {
+      const period = read.periods[k];
+      if (period !== undefined) answers.set(key(ref, a, b), numbers(period));
+    }
+    return numbers(read.window);
+  };
+}
 
 /** An experiment of the comparison: `<KEY>/experiment:<id>` for a project's label, or the ID. */
 function comparedExperiment(key: string, value: string) {
@@ -170,7 +220,7 @@ export function routes({ model }: { model: ReadModel }) {
       },
       problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND", "NOT_FOUND", ...modelCodes],
       schema: experimentComparisonSchema,
-      handle({ query }) {
+      async handle({ query }) {
         const baseline = comparedExperiment("experiment", query.experiment);
         const compared =
           query.compare_experiment === null
@@ -196,7 +246,39 @@ export function routes({ model }: { model: ReadModel }) {
           model,
           [baseline.project, compared.project].flatMap((project) => project ?? [])
         );
-        throw new ProblemError("UNAVAILABLE", comparisonUnavailable);
+        const whole = (window: ExactWindow, keys: string) => {
+          if (window.fromNs % nanosPerMs !== 0n || window.toNs % nanosPerMs !== 0n)
+            throw new ProblemError(
+              "INVALID_QUERY",
+              `${keys} must name whole milliseconds: a comparison cuts each selection into 4 exact periods`
+            );
+          return window;
+        };
+        whole(query.window, "from and to");
+        whole(query.compared, "compare_from and compare_to");
+        const value = (experiment: { project: string | null; id: string }) =>
+          experiment.project === null
+            ? experiment.id
+            : experimentLabelKey(experiment.project, `experiment:${experiment.id}`);
+        try {
+          // The comparison gives a minimum only for the measures the design names, and the answer
+          // schema reads the map as it comes; the route's own schema check is the one that holds.
+          const answer = (await readComparison(comparisonReader(model), {
+            baseline: { ref: value(baseline), from: query.window.from, to: query.window.to },
+            compared: {
+              ref: value(compared),
+              from: query.compared.from,
+              to: query.compared.to,
+            },
+            changeAt: query.change_at === null ? null : Number(utcNanos(query.change_at)) / 1e6,
+          })) as unknown;
+          return answer as ExperimentComparison;
+        } catch (error) {
+          // The one check of the request's own rules lives in the comparison (`checkRequest`), so
+          // its words are the refusal.
+          if (error instanceof RangeError) throw new ProblemError("INVALID_QUERY", error.message);
+          throw error;
+        }
       },
     }),
   ];
