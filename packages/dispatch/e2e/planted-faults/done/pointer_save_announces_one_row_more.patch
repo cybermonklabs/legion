@@ -1,6 +1,6 @@
 After a Change answer pressed with the pointer, every Done row the list draws announces one row
 more than the list holds (aria-setsize), while the drawn window keeps its place. It fails
-done.e2e.ts "done items at 1440x900", "done items at 1280x900, the reading column's width",
+done.e2e.ts "done items at 1440x900", "done items at 1024x900, the reading column's width",
 "done items at 768x1024" and "done items at 390x844 @phone @phone-only", each in the walk of the
 whole loaded list after the pointer save (the step "walk Done's loaded list" of the check "after
 the pointer save Done lists every loaded row once, in its order"), at the walk's first check,

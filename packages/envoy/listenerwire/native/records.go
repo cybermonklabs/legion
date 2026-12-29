@@ -14,9 +14,10 @@ import (
 )
 
 type recordReader struct {
-	what   string
-	fields map[string]json.RawMessage
-	err    *error
+	what          string
+	fields        map[string]json.RawMessage
+	err           *error
+	ignoreUnknown bool
 }
 
 func readRecord(what string, raw []byte, maxBytes int) *recordReader {
@@ -44,7 +45,7 @@ func readRecord(what string, raw []byte, maxBytes int) *recordReader {
 }
 
 func (r *recordReader) object(what string, value json.RawMessage) *recordReader {
-	sub := &recordReader{what: r.what + " " + what, err: r.err}
+	sub := &recordReader{what: r.what + " " + what, err: r.err, ignoreUnknown: r.ignoreUnknown}
 	if err := json.Unmarshal(value, &sub.fields); err != nil || sub.fields == nil {
 		sub.fail("not a JSON object")
 	}
@@ -69,11 +70,15 @@ func (r *recordReader) keys(required []string, optional ...string) {
 			unknown, found = key, true
 		}
 	}
-	if found {
+	if found && !r.ignoreUnknown {
 		r.fail("unknown field %s", unknown)
 	}
-	for _, key := range required {
-		if _, ok := r.fields[key]; !ok {
+	r.required(required...)
+}
+
+func (r *recordReader) required(keys ...string) {
+	for _, key := range keys {
+		if !r.has(key) {
 			r.fail("missing field %s", key)
 		}
 	}
