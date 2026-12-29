@@ -600,8 +600,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
 		return store.ErrTaskCustodyChanged
 	}
-	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID,
-		Task: renderTaskLaunchBrief(snapshot, attempt, launch, confirmed, sup.deps.CommentReviews), PlanTask: slot.Key,
+	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed, taskTextOptions{CommentReviews: sup.deps.CommentReviews})
+	if err != nil {
+		return err
+	}
+	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: text, PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
 	if binding.Session != "" {
 		if issue != snapshot.Issue {
