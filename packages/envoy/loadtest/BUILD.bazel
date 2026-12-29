@@ -515,6 +515,17 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
+# gazelle:exclude copy_fills_args_test.go
+# keep
+go_test(
+    name = "loadtest_copy_fills_args_test",
+    size = "small",
+    srcs = ["copy_fills_args_test.go"],
+    data = ["common.sh"] + glob(["cluster/*.sh"]),
+    embed = [":loadtest_lib"],
+    tools = ["jq"],
+)
+
 # gazelle:exclude mentions_test.go
 # gazelle:exclude metrics_test.go
 # gazelle:exclude schedule_test.go
