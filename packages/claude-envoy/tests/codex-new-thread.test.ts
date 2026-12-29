@@ -7,6 +7,7 @@ import { codexInboxDirectory, recordQueued, takenBy } from "../src/codex/codex-i
 import { roleStateFile } from "../src/session-identity"
 import {
   codexConversations,
+  type Fate,
   hookContextRow,
   inputRows,
   type RelayedFrame,
@@ -67,7 +68,8 @@ test("a person's prompt in a thread that Codex still holds gives that session it
   expect(await run.prompt(first, "queue")).toBe(NEXT)
   expect(await run.prompt(first, "user")).toBe(FIRST)
   await run.until("the first session alone to be registered", servesOnly(FIRST, NEXT))
-  run.send(run.mail("evt-back", "for the session that the person went back to"))
+  const back = run.mail("evt-back", "for the session that the person went back to")
+  expect(await sentUntilTaken(run, back)).toBe("queued")
   const queued = await run.nextRun()
   expect(queued.thread).toBe(FIRST)
   expect(queued.message).toContain("for the session that the person went back to")
@@ -109,15 +111,16 @@ test("a session goes on with its own follows after its fork ended one and began 
   await run.until("the first session to register its follows again", () => {
     return run.subscribed(FIRST) && follows(FIRST, before).includes(own.topic)
   })
-  for (const { topic, words } of [forks, own]) {
-    run.send({ ...run.mail(`evt-${topic}`, words, topic), subject: topic })
-  }
-  const shown: string[] = []
-  while (!shown.at(-1)?.includes(own.words)) shown.push(await shows(run, first))
-  expect({
-    follows: follows(FIRST, before),
-    isForksPostShown: shown.some((text) => text.includes(forks.words)),
-  }).toEqual({ follows: [own.topic], isForksPostShown: false })
+  const post = ({ topic, words }: typeof own): Promise<Fate> =>
+    sentUntilTaken(run, { ...run.mail(`evt-${topic}`, words, topic), subject: topic })
+  const forksPost = await post(forks)
+  expect({ follows: follows(FIRST, before), forksPost }).toEqual({
+    follows: [own.topic],
+    forksPost: "done",
+  })
+  expect(await post(own)).toBe("queued")
+  expect(await shows(run, first)).toContain(own.words)
+  expect(run.queuedRuns()).toBe(1)
 })
 
 async function startWithRole(run: Conversation, journal: Rollout): Promise<void> {
@@ -148,6 +151,13 @@ function listenerCopy({ payload, subject }: RelayedFrame, { thread }: Rollout): 
           kept_at: item.issued_at + 1_000,
         }
   return { subject: legacyAgentSubject(thread), payload: JSON.stringify({ ...item, ...copied }) }
+}
+
+async function sentUntilTaken(run: Conversation, frame: RelayedFrame): Promise<Fate> {
+  for (;;) {
+    const fate = await run.relayOnce(frame)
+    if (fate !== "nak") return fate
+  }
 }
 
 async function shows(run: Conversation, { append, thread }: Rollout): Promise<string> {
@@ -244,7 +254,11 @@ test.each([
   async (release, _, isCopyFirst) => {
     const run = openConversation(FIRST, { follows: [ISSUE_MESSAGE_TOPIC] })
     const first = run.rollout({ made: 1 })
-    first.append(turnStarted, toolCallRow())
+    const turnBefore = { turn_id: "01a2b5d3-0000-7000-8000-000000000000" }
+    first.append(
+      { ...turnStarted, payload: { ...turnStarted.payload, ...turnBefore } },
+      toolCallRow("call_before"),
+    )
     await run.start(first)
     const [mail, post, send] = ["mail at the kill", "a post at the kill", "a Send at the kill"]
     const frames = [
@@ -255,7 +269,10 @@ test.each([
     for (const frame of frames) run.send(frame)
     await run.until("the messages in the inbox", () => run.waiting() === 3)
     await run.kill()
-    first.append(toolResultRow("done"), turnEnded)
+    first.append(toolResultRow("done", "call_before"), {
+      ...turnEnded,
+      payload: { ...turnEnded.payload, ...turnBefore },
+    })
     rewriteAsLeftBy(release, run)
     const inbox = () => waitingFiles(run)
     const left = inbox()
