@@ -378,10 +378,18 @@ func TestWorkflowPullVisibilityAPreparedLaunchGoesOnBeforeItsPullIsRead(t *testi
 		t.Helper()
 		return wantStatus(t, "confirm launch "+launch, f.call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/"+launch, f.daemon, binding), status)
 	}
+	refuseAnotherDaemon := func(t *testing.T, f preparedPlacementFixture) {
+		t.Helper()
+		other := f
+		other.daemon = outageByItsDaemon(t, f.routeTour, f.project(t), nil).As
+		confirm(t, other, "1", f.binding(t), http.StatusForbidden)
+		f.launchCount(t, 0)
+	}
 	t.Run("the pull is hidden", func(t *testing.T) {
 		f := newPreparedPlacementFixture(t)
 		f.hidePull(t, preparedFixtureRepo, preparedPlacementNumber, false)
 		f.importWorkflow(t, 1)
+		refuseAnotherDaemon(t, f)
 		var saved report.Placement
 		if err := json.Unmarshal(f.readAttempt(t)["prepared_placement"], &saved); err != nil || saved != f.want {
 			t.Fatalf("the daemon reads its import's placement as %+v (error %v), want %+v", saved, err, f.want)
@@ -410,6 +418,7 @@ func TestWorkflowPullVisibilityAPreparedLaunchGoesOnBeforeItsPullIsRead(t *testi
 	t.Run("something is hidden after the first confirmation", func(t *testing.T) {
 		f := newPreparedPlacementFixture(t)
 		f.importWorkflow(t, 1)
+		refuseAnotherDaemon(t, f)
 		binding := f.binding(t)
 		if first := decodeBody[report.Confirmation](t, confirm(t, f, "1", binding, http.StatusOK)); first.HiddenFromProject {
 			t.Fatalf("the confirmation is marked hidden while nothing is: %+v", first)
