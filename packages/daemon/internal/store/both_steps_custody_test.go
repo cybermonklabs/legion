@@ -1,0 +1,195 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+const bothStepsTree = "LEGION-340"
+
+type approvalCustody struct {
+	Step         string
+	ClaimedBy    int64
+	HeldBy       string
+	HeldDelivery string
+}
+
+func (r *keptRig) approval(step, artifact string, row int64) {
+	r.t.Helper()
+	r.exec(`insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, claimed_by)
+		values ($1, $2, $3, 2, 3, nullif($4::bigint, 0))`, bothStepsTree, step, artifact, row)
+}
+
+func (r *keptRig) approvals() []approvalCustody {
+	r.t.Helper()
+	rows, err := r.store.Pool().Query(r.ctx, `select step, coalesce(claimed_by, 0), coalesce(held_by_claim, ''), coalesce(held_by_delivery, '')
+		from readmitted_approvals where issue = $1 order by step`, bothStepsTree)
+	if err != nil {
+		r.t.Fatalf("read the custody of the approvals: %v", err)
+	}
+	custody, err := pgx.CollectRows(rows, pgx.RowToStructByPos[approvalCustody])
+	if err != nil {
+		r.t.Fatalf("read the custody of the approvals: %v", err)
+	}
+	return custody
+}
+
+func (r *keptRig) approvalTask(id, kept string) supervise.Delivery {
+	return supervise.Delivery{ID: id, Task: "a person approved version 2", Generation: 1, QueuedAt: r.at, Kept: json.RawMessage(kept)}
+}
+
+func (r *keptRig) wantApprovals(when string, want ...approvalCustody) {
+	r.t.Helper()
+	got := r.approvals()
+	if len(got) != len(want) {
+		r.t.Fatalf("%s: approvals = %+v, want %+v", when, got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			r.t.Fatalf("%s: approvals = %+v, want %+v", when, got, want)
+		}
+	}
+}
+
+func aTaskHoldsAndTellsTheApprovalOfItsOwnStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, kept, step, artifact, other string }{
+		{"the criteria", `{"step":"criteria","artifact":"artifact-criteria","approved":2,"latest":3}`, "criteria", "artifact-criteria", "spec"},
+		{"the spec", `{"step":"spec","artifact":"artifact-spec","approved":2,"latest":3}`, "spec", "artifact-spec", "criteria"},
+		{"the spec, both written by a release before the steps and documents", `{"approved":2,"latest":3}`, "spec", "", "criteria"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newKeptRig(t)
+			r.issue(bothStepsTree, bothStepsTree)
+			start, catchUp := r.startRow(bothStepsTree), r.startRow(bothStepsTree)
+			r.approval(tc.step, tc.artifact, start)
+			r.approval(tc.other, "artifact-"+tc.other, catchUp)
+			architect := r.architect(bothStepsTree, start, catchUp)
+			d := r.approvalTask("outbox:1", tc.kept)
+			if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, d); err != nil {
+				t.Fatalf("queue the task: %v", err)
+			}
+			held := approvalCustody{Step: tc.step, HeldBy: string(architect.Token), HeldDelivery: d.ID}
+			free := approvalCustody{Step: tc.other, ClaimedBy: catchUp}
+			if tc.step == "criteria" {
+				r.wantApprovals("the task is queued", held, free)
+			} else {
+				r.wantApprovals("the task is queued", free, held)
+			}
+			d.ConfirmedAt = r.at.Add(time.Minute)
+			if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, d); err != nil {
+				t.Fatalf("confirm the task: %v", err)
+			}
+			r.wantApprovals("the task is confirmed", free)
+		})
+	}
+}
+
+func aTaskOfOneStepDoesNotTellTheApprovalThatTheTaskBeforeItHeld(t *testing.T) {
+	t.Parallel()
+	r := newKeptRig(t)
+	r.issue(bothStepsTree, bothStepsTree)
+	first, second := r.startRow(bothStepsTree), r.startRow(bothStepsTree)
+	r.approval("criteria", "artifact-criteria", first)
+	r.approval("spec", "artifact-spec", second)
+	architect := r.architect(bothStepsTree, first, second)
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, r.approvalTask("outbox:1",
+		`{"step":"criteria","artifact":"artifact-criteria","approved":2,"latest":3}`)); err != nil {
+		t.Fatalf("queue the task of the criteria: %v", err)
+	}
+	next := r.approvalTask("outbox:2", `{"step":"spec","artifact":"artifact-spec","approved":2,"latest":3}`)
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, next); err != nil {
+		t.Fatalf("replace it by the task of the spec: %v", err)
+	}
+	r.wantApprovals("the task of the spec replaced the one of the criteria", approvalCustody{Step: "criteria"},
+		approvalCustody{Step: "spec", HeldBy: string(architect.Token), HeldDelivery: next.ID})
+	next.ConfirmedAt = r.at.Add(time.Minute)
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, next); err != nil {
+		t.Fatalf("confirm the task of the spec: %v", err)
+	}
+	r.wantApprovals("the task of the spec is confirmed", approvalCustody{Step: "criteria"})
+}
+
+func aTaskLeavesTheApprovalOfADocumentItDoesNotName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, kept string }{
+		{"it names the document that this one replaced", `{"step":"spec","artifact":"artifact-spec","approved":2,"latest":3}`},
+		{"it names no document", `{"approved":2,"latest":3}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newKeptRig(t)
+			r.issue(bothStepsTree, bothStepsTree)
+			r.approval("spec", "artifact-spec-2", 0)
+			architect := r.architect(bothStepsTree)
+			d := r.approvalTask("outbox:1", tc.kept)
+			if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, d); err != nil {
+				t.Fatalf("queue the task: %v", err)
+			}
+			r.wantApprovals("the task is queued", approvalCustody{Step: "spec"})
+			d.ConfirmedAt = r.at.Add(time.Minute)
+			if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, d); err != nil {
+				t.Fatalf("confirm the task: %v", err)
+			}
+			r.wantApprovals("the task is confirmed", approvalCustody{Step: "spec"})
+		})
+	}
+}
+
+func anApprovalOfOneStepLeavesTheOtherSteps(t *testing.T) {
+	t.Parallel()
+	criteria := record.KeptApproval{Step: record.DesignStepCriteria, Artifact: "artifact-criteria", Approved: 2, Latest: 3}
+	const token, delivery = "legion-legion-legion-340-architect", "outbox:1"
+	for _, tc := range []struct {
+		name   string
+		act    func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error
+		before func(r *keptRig, row int64)
+		want   func(row int64) []approvalCustody
+	}{
+		{"a message claims it", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
+			return records.ClaimKeptDecisions(r.ctx, tx, bothStepsTree, record.KeptDecisions{KeptApproval: criteria}, row)
+		}, func(*keptRig, int64) {}, func(row int64) []approvalCustody {
+			return []approvalCustody{{Step: "criteria", ClaimedBy: row}, {Step: "spec"}}
+		}},
+		{"a told message forgets it", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
+			_, err := records.ForgetKeptDecisions(r.ctx, tx, bothStepsTree, record.KeptDecisions{KeptApproval: criteria}, row)
+			return err
+		}, func(*keptRig, int64) {}, func(int64) []approvalCustody { return []approvalCustody{{Step: "spec"}} }},
+		{"a told message of an earlier run forgets what it claims", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
+			_, err := records.ForgetClaimedApproval(r.ctx, tx, bothStepsTree, criteria, row)
+			return err
+		}, func(r *keptRig, row int64) { r.exec(`update readmitted_approvals set claimed_by = $1`, row) },
+			func(row int64) []approvalCustody { return []approvalCustody{{Step: "spec", ClaimedBy: row}} }},
+		{"a task releases it", func(r *keptRig, tx pgx.Tx, records record.Store, _ int64) error {
+			return records.ReleaseHeldApproval(r.ctx, tx, token, delivery, bothStepsTree, criteria)
+		}, func(r *keptRig, _ int64) {
+			r.exec(`update readmitted_approvals set held_by_claim = $1, held_by_delivery = $2`, token, delivery)
+		}, func(int64) []approvalCustody {
+			return []approvalCustody{{Step: "criteria"}, {Step: "spec", HeldBy: token, HeldDelivery: delivery}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newKeptRig(t)
+			r.issue(bothStepsTree, bothStepsTree)
+			row := r.startRow(bothStepsTree)
+			r.approval("criteria", "artifact-criteria", 0)
+			r.approval("spec", "artifact-spec", 0)
+			tc.before(r, row)
+			if err := Transact(r.ctx, r.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
+				return tc.act(r, tx, record.NewStore(), row)
+			}); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			r.wantApprovals(tc.name, tc.want(row)...)
+		})
+	}
+}
