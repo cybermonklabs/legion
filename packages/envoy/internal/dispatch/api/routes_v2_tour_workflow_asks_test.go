@@ -102,7 +102,7 @@ func workflowAskTourSteps() []tourStep {
 	}
 	return []tourStep{
 		page("with asks open, answered, replied to and moved on from", nil),
-		page("with asks and their display trees", http.Header{displayTreesHeader: {"1"}}),
+		page("with asks and their display trees", http.Header{"Dispatch-Trees": {"1"}}),
 		approval("for a spec that a task waits on", func(*testing.T, *routeTour, tourIssue) {}),
 		approval("renewed for a newer version of a spec that a task waits on", func(t *testing.T, tour *routeTour, issue tourIssue) {
 			approveAdviceDocument(t, tour.handler, issue.Document)
