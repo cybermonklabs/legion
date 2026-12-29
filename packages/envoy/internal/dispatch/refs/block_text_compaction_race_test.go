@@ -118,9 +118,9 @@ func TestBlockTextCompactionRechecksASaveAfterWaiting(t *testing.T) {
 func TestBlockTextCompactionGoesPastAVersionThatRunsOutOfTime(t *testing.T) {
 	t.Parallel()
 	ample := blockTextCompactionDefaults
-	ample.rebuild, ample.update, ample.transaction = 20*time.Second, 20*time.Second, 20*time.Second
+	ample.rebuild, ample.loneRebuild, ample.update, ample.transaction = 20*time.Second, 20*time.Second, 20*time.Second, 20*time.Second
 	statement, transaction := ample, ample
-	statement.rebuild = time.Second
+	statement.rebuild, statement.loneRebuild = time.Second, time.Second
 	transaction.transaction = time.Second
 	for name, limits := range map[string]blockTextCompactionLimits{"statement": statement, "transaction": transaction} {
 		t.Run("the "+name+"'s limit", func(t *testing.T) {
@@ -187,6 +187,64 @@ func TestBlockTextCompactionGoesPastAVersionThatRunsOutOfTime(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBlockTextCompactionGivesOneVersionLongerForItsRebuild(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	value := strings.Repeat("slow ", 1000)
+	database, artifact := compactionFixture(t, value)
+	if _, err := database.Pool.Exec(ctx, `insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+		values ($1, 'saved', 1, $2), ($1, 'saved', 2, 'newest')`, artifact, value); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `create or replace function artifact_version_text(p_artifact uuid, p_number integer)
+		returns text language plpgsql stable strict as $$ begin
+			perform pg_advisory_xact_lock_shared(7288);
+			return (select markdown from public.artifact_versions where artifact_id = p_artifact and number = p_number);
+		end $$`); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(7288)`); err != nil {
+		t.Fatal(err)
+	}
+	limits := blockTextCompactionDefaults
+	limits.loneRebuild, limits.transaction = time.Minute, time.Minute
+	type answer struct {
+		batch BlockTextCompactionBatch
+		err   error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		batch, err := compactBlockTextsWithin(ctx, database.Pool, BlockTextCompactionCursor{}, limits)
+		done <- answer{batch, err}
+	}()
+	testwait.Until(t, "the rebuild to outlast the limit of a batch of many versions", func() (bool, bool) {
+		var outlasts bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'
+				and clock_timestamp() - query_start > $1::interval)`, limits.rebuild).Scan(&outlasts); err != nil {
+			t.Fatal(err)
+		}
+		return outlasts, outlasts
+	})
+	if _, err := database.Pool.Exec(ctx, `update document_block_text_store set kept_text = 'saved'
+		where artifact_id = $1 and block_id = 'saved' and version = 1`, artifact); err != nil {
+		t.Fatalf("a save beside the rebuild: %v", err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	result := testwait.Receive(t, "the batch after its slow rebuild", done)
+	if result.err != nil || result.batch.Shortened != 1 || result.batch.Skipped != nil {
+		t.Errorf("the batch after its slow rebuild: %+v, %v, want one text shortened and no version skipped", result.batch, result.err)
+	}
+	requireCompactionText(t, database, artifact, value, true)
 }
 
 func TestBlockTextCompactionHoldsASaveUnderASecond(t *testing.T) {
@@ -361,7 +419,7 @@ func TestBlockTextCompactionShrinksABatchBeforeSkippingAVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	limits := blockTextCompactionDefaults
-	limits.rebuild, limits.transaction, limits.update = 20*time.Second, 20*time.Second, time.Second
+	limits.rebuild, limits.loneRebuild, limits.transaction, limits.update = 20*time.Second, 20*time.Second, 20*time.Second, time.Second
 	var cursor BlockTextCompactionCursor
 	var shortened int64
 	var skippedRows int
@@ -421,7 +479,7 @@ func TestBlockTextCompactionRechecksEligibilityAfterPlanning(t *testing.T) {
 				where artifact_id = $1 and block_id = 'block' and version = 1`, artifact, replacement); err != nil {
 				t.Fatal(err)
 			}
-			ranges, err := batch.findRanges(ctx, tx, chosen)
+			ranges, err := batch.findRanges(ctx, tx, chosen, blockTextCompactionDefaults)
 			if err != nil || len(ranges.blocks) != 0 {
 				t.Errorf("find ranges after the save: %d ranges, %v, want none", len(ranges.blocks), err)
 			}

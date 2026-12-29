@@ -28,15 +28,17 @@ const (
 	changedDocumentsTimeout = 2 * time.Minute
 )
 
+const blockTextWriteLag = time.Hour
+
 type blockTextCompactionLimits struct {
-	rows, versions               int
-	versionBytes                 int64
-	rebuild, update, transaction time.Duration
+	rows, versions                            int
+	versionBytes                              int64
+	rebuild, loneRebuild, update, transaction time.Duration
 }
 
 var blockTextCompactionDefaults = blockTextCompactionLimits{
 	rows: 512, versions: 512, versionBytes: 1 << 20,
-	rebuild: 750 * time.Millisecond, update: 750 * time.Millisecond, transaction: 900 * time.Millisecond,
+	rebuild: 750 * time.Millisecond, loneRebuild: 5 * time.Second, update: 750 * time.Millisecond, transaction: 6 * time.Second,
 }
 
 // BlockTextCompactionCursor is what a process keeps of a pass between two batches: the last row the
@@ -97,6 +99,9 @@ func ReadBlockTextCompactionState(ctx context.Context, q store.Queryer) (BlockTe
 // ChangedBlockTexts starts a pass over the documents that can hold a text that became past since the
 // last such pass began. A text becomes one when a later version arrives or when its own version turns
 // old enough, so its document has a version created after that time less blockTextCompactionVersionAge.
+// It also becomes one when an indexing writes it, or a later text of its block, at a version that is
+// old already, which document_block_versions.texts_written_at records. That is the time at which the
+// indexing's transaction began, and blockTextWriteLag is longer than such a transaction lasts.
 // It reads the whole of artifact_versions, which has no index on created_at, so a pass reads it once.
 func ChangedBlockTexts(ctx context.Context, pool blockTextCompactionPool, began time.Time) (BlockTextCompactionCursor, error) {
 	cursor := BlockTextCompactionCursor{Began: began}
@@ -109,8 +114,10 @@ func ChangedBlockTexts(ctx context.Context, pool blockTextCompactionPool, began 
 			from document_block_text_compaction where singleton`).Scan(&cursor.since, &last); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `select artifact_id::text from artifact_versions
-			where created_at > $1::timestamptz - $2::interval group by artifact_id order by artifact_id`, last, blockTextCompactionVersionAge)
+		rows, err := tx.Query(ctx, `select changed.artifact_id::text from (
+				select artifact_id from artifact_versions where created_at > $1::timestamptz - $2::interval
+				union select artifact_id from document_block_versions where texts_written_at > $1::timestamptz - $3::interval
+			) changed order by changed.artifact_id`, last, blockTextCompactionVersionAge, blockTextWriteLag)
 		if err != nil {
 			return err
 		}
@@ -159,9 +166,12 @@ type blockTextCompactionPool interface {
 //
 // A save waits only for the row locks of the batch's update, and the time limits of the update and
 // of an idle transaction keep that wait under a second. The rebuild before it holds no lock that a
-// read or a save waits for. The update asks again whether the row still holds the text that found
-// the range: after a wait for a save PostgreSQL judges the update on the row as the save left it,
-// but writes the range that was found before.
+// read or a save waits for, so a batch of one version, which no smaller batch could replace, has
+// seconds for it. The operator's pause waits for the whole batch.
+//
+// The update asks again whether the row still holds the text that found the range: after a wait for a
+// save PostgreSQL judges the update on the row as the save left it, but writes the range that was
+// found before.
 func CompactBlockTextsBatch(ctx context.Context, pool blockTextCompactionPool, after BlockTextCompactionCursor) (BlockTextCompactionBatch, error) {
 	return compactBlockTextsWithin(ctx, pool, after, blockTextCompactionDefaults)
 }
@@ -249,7 +259,7 @@ func tryCompactBlockTexts(ctx context.Context, pool blockTextCompactionPool, aft
 	if err != nil {
 		return batch, err
 	}
-	ranges, err := batch.findRanges(ctx, tx, chosen)
+	ranges, err := batch.findRanges(ctx, tx, chosen, limits)
 	if err != nil {
 		return batch, err
 	}
@@ -387,10 +397,15 @@ func (batch *BlockTextCompactionBatch) plan(ctx context.Context, tx pgx.Tx, limi
 	return chosen, nil
 }
 
-func (batch *BlockTextCompactionBatch) findRanges(ctx context.Context, tx pgx.Tx, chosen blockTextKeys) (blockTextRanges, error) {
+func (batch *BlockTextCompactionBatch) findRanges(ctx context.Context, tx pgx.Tx, chosen blockTextKeys, limits blockTextCompactionLimits) (blockTextRanges, error) {
 	var ranges blockTextRanges
-	if len(batch.versions) == 0 {
+	switch len(batch.versions) {
+	case 0:
 		return ranges, nil
+	case 1:
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(limits.loneRebuild)); err != nil {
+			return ranges, fmt.Errorf("bound the rebuild of one version: %w", err)
+		}
 	}
 	artifacts, numbers := make([]string, len(batch.versions)), make([]int, len(batch.versions))
 	for i, version := range batch.versions {

@@ -2,10 +2,12 @@ package refs
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -30,26 +32,76 @@ func TestASaveOverwritesABlockTextAtItsOwnVersion(t *testing.T) {
 	}
 }
 
-func TestASecondIndexingWritesTheWholeTextAfterCompaction(t *testing.T) {
-	t.Parallel()
+func indexCompactionVersion(t *testing.T, database *store.Store, artifact string, version int, value string) {
+	t.Helper()
 	ctx := t.Context()
-	value := strings.Repeat("A paragraph to index again. ", 200)
-	database, artifact := compactionFixture(t, value)
-	batch, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
-	if err != nil || batch.Shortened != 1 {
-		t.Fatalf("shorten before the second indexing: %+v, %v", batch, err)
-	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	markdown, blocks := documentOf([]part{{"block", "paragraph", value}})
-	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 1, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
-		t.Fatal(err)
+	if _, won, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, version, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index version %d: won=%v, %v", version, won, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	requireCompactionText(t, database, artifact, value, false)
+}
+
+func changedCompactionDocuments(t *testing.T, database *store.Store) BlockTextCompactionCursor {
+	t.Helper()
+	cursor, err := ChangedBlockTexts(t.Context(), database.Pool, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cursor
+}
+
+func TestTheNextShortPassFindsATextThatAnIndexingOfAnOldVersionMadePast(t *testing.T) {
+	t.Parallel()
+	for name, fixture := range map[string]struct {
+		onlyVersionOne bool
+		shortened      int64
+		indexed        int
+	}{
+		"the second indexing of a shortened text":        {shortened: 1, indexed: 1},
+		"a late indexing of the version that follows it": {onlyVersionOne: true, indexed: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			value := strings.Repeat("A paragraph to index again. ", 200)
+			database, artifact := compactionFixture(t, value)
+			if fixture.onlyVersionOne {
+				if _, err := database.Pool.Exec(ctx, `delete from document_block_texts where artifact_id = $1 and version = 2`, artifact); err != nil {
+					t.Fatal(err)
+				}
+			}
+			whole, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{Began: time.Now()})
+			if err != nil || !whole.Done || whole.Shortened != fixture.shortened {
+				t.Fatalf("the pass over the whole table: %+v, %v, want its end and %d texts shortened", whole, err, fixture.shortened)
+			}
+			if before := changedCompactionDocuments(t, database); len(before.documents) != 0 {
+				t.Fatalf("a short pass before the indexing reads %v, want no document", before.documents)
+			}
+
+			written := value
+			if fixture.indexed == 2 {
+				written = "newest"
+			}
+			indexCompactionVersion(t, database, artifact, fixture.indexed, written)
+			requireCompactionText(t, database, artifact, value, false)
+
+			cursor := changedCompactionDocuments(t, database)
+			if want := []string{artifact}; !slices.Equal(cursor.documents, want) {
+				t.Fatalf("the short pass after the indexing reads %v, want %v", cursor.documents, want)
+			}
+			batch, err := CompactBlockTextsBatch(ctx, database.Pool, cursor)
+			if err != nil || batch.Shortened != 1 {
+				t.Errorf("the short pass after the indexing: %+v, %v, want one text shortened", batch, err)
+			}
+			requireCompactionText(t, database, artifact, value, true)
+		})
+	}
 }

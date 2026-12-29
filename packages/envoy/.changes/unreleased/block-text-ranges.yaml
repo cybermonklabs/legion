@@ -11,8 +11,8 @@ body: |-
   singleton`, and pause it by setting `paused = true`. It uses
   `DISPATCH_MEANING_FILL_DUTY` and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`. Worker logs name
   each skipped document version and report `versions_skipped` for the pass. A short pass reads the
-  recently changed documents every six hours. A pass over the whole table runs every seven days, and
-  goes on at its place after a restart.
+  documents with a recent version or a recently indexed text every six hours. A pass over the whole
+  table runs every seven days, and goes on at its place after a restart.
 time: 2026-12-29T09:01:00Z
 custom:
     Issue: INFRA-7288

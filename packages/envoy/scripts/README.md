@@ -30,16 +30,17 @@ psql -X --no-password -v ON_ERROR_STOP=1 -c \
   'update public.document_block_text_compaction set paused = true where singleton'
 ```
 
-The statement waits for a running batch, at most about a second, and no batch shortens a text once it returns.
+The statement waits for a running batch, at most about six seconds, and no batch shortens a text once it returns.
+A batch takes that long only for one large version whose text is slow to rebuild, and no read or save waits for that part of it.
 While the pass is paused, or a rollback holds its advisory lock, it checks again about once a minute.
 
 One server process at a time runs two kinds of pass:
 
-- A short pass reads only the documents with a version created after the last short pass began, less 12 hours.
+- A short pass reads only the documents with a version created after the last short pass began, less 12 hours, and those with a block text written since then, less one hour (`document_block_versions.texts_written_at`).
   The next one is due six hours after the last one began, and a restart starts an unfinished one again.
 
 - A pass over the whole table is due about seven days after the last one.
-  It finds texts that changed without a new version, tries skipped versions again, and lets a due short pass go first between two batches.
+  It finds the past texts that no short pass is told of, such as those that an earlier release wrote, tries skipped versions again, and lets a due short pass go first between two batches.
 
 The same row of `document_block_text_compaction` says when each kind is due (`changed_due_at`, `whole_due_at`).
 It also names the last text that an unfinished pass over the whole table read (`whole_artifact`, `whole_block`, `whole_version`).

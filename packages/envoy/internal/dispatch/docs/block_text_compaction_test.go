@@ -28,10 +28,8 @@ func blockTextCompactionDocument(t *testing.T, database *store.Store, blocks int
 		values ($1, 2, 'Newest text.', '[]')`, document); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `update artifact_versions set created_at = now() - interval '13 hours'
-		where artifact_id = $1`, document); err != nil {
-		t.Fatal(err)
-	}
+	compactionExec(t, database, `update artifact_versions set created_at = now() - interval '13 hours' where artifact_id = $1`, document)
+	compactionExec(t, database, `update document_block_versions set texts_written_at = now() - interval '13 hours' where artifact_id = $1`, document)
 	if _, err := database.Pool.Exec(t.Context(), `insert into document_block_text_store (artifact_id, block_id, version, kept_text)
 		select $1, 'block-' || lpad(b::text, 4, '0'), v, case when v = 1 then $2 else 'Newest text.' end
 		from generate_series(1, $3::int) b cross join generate_series(1, 2) v`, document, value, blocks); err != nil {
@@ -423,8 +421,8 @@ func TestTheNextShortPassFindsATextThatBecamePastWhileAPassRan(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			documents, value := compactionDocuments(t, database, 3)
-			replaced, young, last := documents[0], documents[1], documents[2]
+			documents, value := compactionDocuments(t, database, 4)
+			replaced, young, rewritten, last := documents[0], documents[1], documents[2], documents[3]
 			fillCompactionBatches(t, database, last, value)
 			compactionExec(t, database, `delete from document_block_text_store where artifact_id = $1 and version = 2`, replaced)
 			compactionExec(t, database, `update artifact_versions set created_at = now() - interval '11 hours' where artifact_id = $1`, young)
@@ -448,9 +446,11 @@ func TestTheNextShortPassFindsATextThatBecamePastWhileAPassRan(t *testing.T) {
 			compactionExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 4, 'A new text.', '[]')`, replaced)
 			compactionExec(t, database, `insert into document_block_text_store (artifact_id, block_id, version, kept_text) values ($1, 'block-0001', 4, 'A new text.')`, replaced)
 			compactionExec(t, database, `update artifact_versions set created_at = now() - interval '12 hours' where artifact_id = $1`, young)
+			makeWholeAgain(t, database, rewritten, value)
+			compactionExec(t, database, `update document_block_versions set texts_written_at = now() where artifact_id = $1`, rewritten)
 
 			ended := loop.untilFinished(passes)
-			for _, document := range []string{replaced, young} {
+			for _, document := range []string{replaced, young, rewritten} {
 				if isShortened(t, database, document, "block-0001") {
 					t.Fatalf("the running pass read %s again", document)
 				}
@@ -459,7 +459,7 @@ func TestTheNextShortPassFindsATextThatBecamePastWhileAPassRan(t *testing.T) {
 			if took := found - ended; took > 7*time.Hour {
 				t.Errorf("the next pass finished %s after the running one, want about six hours", took)
 			}
-			for what, document := range map[string]string{"a later version replaced": replaced, "turned twelve hours old": young} {
+			for what, document := range map[string]string{"a later version replaced": replaced, "turned twelve hours old": young, "an indexing wrote again": rewritten} {
 				if !isShortened(t, database, document, "block-0001") {
 					t.Errorf("the next short pass left the text that %s whole", what)
 				}
