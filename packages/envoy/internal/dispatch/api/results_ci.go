@@ -968,6 +968,9 @@ func gitHubErrorText(err error, keepPage bool) string {
 		return withGitHubMessage(err.Error(), githubapp.ShownBody(refused.Body), message)
 	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
+		if limited.Incomplete {
+			return err.Error()
+		}
 		return withGitHubMessage(err.Error(), githubapp.ShownBody(limited.Body), limited.Message())
 	}
 	return err.Error()
