@@ -44,6 +44,10 @@ type Listener struct {
 	// its owed sequence at that listing.
 	uncovered map[PullRequest]uint64
 	retired   map[PullRequest]bool
+	// seen holds each record of the start refresh's first listing and each record a scan of this
+	// listener wrote: a scan that cannot make a missing topic record owes any other record of the
+	// topic the read main's first scan of it owes (see scanRecord).
+	seen map[PullRequest]bool
 	// scanned is whether a scan of this listener has listed the bucket: a topic record that the
 	// start's first scan makes owes fewer return reads (see returnsOwed).
 	scanned bool
@@ -184,7 +188,8 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 // read now. A topic record stays uncovered too, also one whose discovery was pending at the
 // listing, since that discovery's catalog can predate the start: one repository's record cannot
 // show that its topic names no other repository, so the first scan sends each topic to discovery
-// once more.
+// once more. The start's read stands for the read main's first scan of each listed record owes, so
+// each listed record is seen (see scanRecord).
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
 	if err != nil {
@@ -195,6 +200,7 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 		for _, r := range recs {
 			if r.MovedTo == nil {
 				l.uncovered[r.PullRequest] = r.OwedSeq
+				l.see(r.PullRequest)
 			}
 		}
 	}
@@ -267,12 +273,17 @@ func (l *Listener) Scan() error {
 		// before, puts in it each record of the topic that owes a return read (Returned, see
 		// returnsOwed), where main's discovery of the new topic record owes each existing record a
 		// read. A scan that writes such a record owes it the return once, marks the record with the
-		// topic record's incarnation (ReturnRead), and then drops it from the topic record
-		// (settleReturns). So a scan that could not write the record, or whose lookup of its
-		// sessions found none, leaves the return owed to the next scans, and a scan that could not
-		// drop it repeats no read.
+		// topic record's incarnation (ReturnsRead, one for each spelling of the topic), and then
+		// drops it from the topic record (settleReturns). So a scan that could not write the record,
+		// or whose lookup of its sessions found none, leaves the return owed to the next scans, and
+		// a scan that could not drop it repeats no read, also when the topic record of another
+		// spelling of the topic owed the record its return in the meantime. A scan that cannot make
+		// a missing topic record owes no return read; it owes a record that neither the start's
+		// listing held nor a scan of this listener wrote the read that main's first scan of that
+		// record owes, so a session that came back to a record discovery made after the start is
+		// read also while the bucket refuses the topic record.
 		group := byTopic[topicOf(s.PullRequest)]
-		topic, known, err := l.scanRecord(s.PullRequest, "", func(r *Record) {
+		topic, known, err := l.scanRecord(s.PullRequest, topicReturn{}, func(r *Record) {
 			r.Returned = l.returnsOwed(group, listed, first)
 		})
 		errs = append(errs, err)
@@ -281,12 +292,12 @@ func (l *Listener) Scan() error {
 		}
 		var done []string
 		for _, p := range group {
-			returnOf := ""
+			owed := topicReturn{topic: Key(s.PullRequest), unmade: !known}
 			if known && slices.Contains(topic.Returned, Key(p)) {
-				returnOf = topic.Incarnation
+				owed.incarnation = topic.Incarnation
 			}
-			_, written, err := l.scanRecord(p, returnOf, nil)
-			if written && returnOf != "" {
+			_, written, err := l.scanRecord(p, owed, nil)
+			if written && owed.incarnation != "" {
 				done = append(done, Key(p))
 			}
 			errs = append(errs, err, l.copyOne(p, s.Sessions))
@@ -429,21 +440,34 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 // A topic record whose discovery is still pending at its start catch-up gets a new generation, so a
 // discovery whose catalog predates the start cannot settle it. A record a scan first sees after the
 // start listing, such as one that discovery made and owed, owes nothing for being new to this
-// listener. A topic record that a scan makes, also one that it removed before, gets an incarnation
-// of its own (see resolveTopic).
+// listener, unless the scan could not make the missing topic record of its topic (see Scan). A
+// topic record that a scan makes, also one that it removed before, gets an incarnation of its own
+// (see resolveTopic).
 func (l *Listener) scanOne(p PullRequest) error {
-	_, _, err := l.scanRecord(p, "", nil)
+	_, _, err := l.scanRecord(p, topicReturn{}, nil)
 	return err
 }
 
-// scanRecord is scanOne. When returnOf is not empty, the record is of a topic whose record of that
-// incarnation holds it as owing a return read (see Scan): the scan owes the read if the record has
-// not been owed the return of that incarnation (ReturnRead), is clean, owes no read and is not
-// merged, as main's discovery of a new topic record owes an existing record one; a record that
-// already owes a read keeps its sequence, so the answer of a query in flight still settles it. It
-// applies made, when not nil, to a record it makes. It reports the record it wrote, and whether it
-// wrote the record or left it as retired, which a lookup that found no session for it does not.
-func (l *Listener) scanRecord(p PullRequest, returnOf string, made func(*Record)) (Record, bool, error) {
+// topicReturn is what a scan of a record of a topic knows of the topic record of one spelling of
+// that topic, whose key is topic (see Scan): the incarnation of the topic record when it holds the
+// record as owing a return read, and whether the topic record is missing and the scan could not
+// make it (unmade).
+type topicReturn struct {
+	topic, incarnation string
+	unmade             bool
+}
+
+// scanRecord is scanOne. When owed names an incarnation, the topic record of that incarnation holds
+// the record as owing a return read (see Scan): the scan owes the read if the record has not been
+// owed the return of that incarnation of that topic record (ReturnsRead), is clean, owes no read
+// and is not merged, as main's discovery of a new topic record owes an existing record one; a
+// record that already owes a read keeps its sequence, so the answer of a query in flight still
+// settles it. When the topic record is unmade, the scan owes a clean record that the start's
+// listing did not hold and that no scan of this listener wrote (seen) a read, as main's first scan
+// of a record does. It applies made, when not nil, to a record it makes. It reports the record it
+// wrote, and whether it wrote the record or left it as retired, which a lookup that found no
+// session for it does not.
+func (l *Listener) scanRecord(p PullRequest, owed topicReturn, made func(*Record)) (Record, bool, error) {
 	if l.retired[p] {
 		return Record{}, true, nil
 	}
@@ -452,6 +476,7 @@ func (l *Listener) scanRecord(p PullRequest, returnOf string, made func(*Record)
 		return Record{}, false, nil
 	}
 	listed, uncovered := l.uncovered[p]
+	unseen := owed.unmade && !l.seen[p]
 	now := l.now()
 	written, _, err := update(l.Bucket, p, true, func(r *Record) error {
 		fresh := r.OwedSeq == 0
@@ -466,11 +491,14 @@ func (l *Listener) scanRecord(p PullRequest, returnOf string, made func(*Record)
 			}
 		}
 		r.InterestUntil = ms(now.Add(3 * ScanInterval))
-		returned := returnOf != "" && r.ReturnRead != returnOf
-		if returnOf != "" {
-			r.ReturnRead = returnOf
+		returned := owed.incarnation != "" && r.ReturnsRead[owed.topic] != owed.incarnation
+		if returned {
+			if r.ReturnsRead == nil {
+				r.ReturnsRead = map[string]string{}
+			}
+			r.ReturnsRead[owed.topic] = owed.incarnation
 		}
-		owe := fresh || (joined && r.Standing == nil) || (uncovered && r.OwedSeq == listed) ||
+		owe := fresh || ((joined || unseen) && r.Standing == nil) || (uncovered && r.OwedSeq == listed) ||
 			(returned && r.Standing == nil && !r.Owed && !r.Merged)
 		if owe {
 			r.Owe("")
@@ -484,10 +512,20 @@ func (l *Listener) scanRecord(p PullRequest, returnOf string, made func(*Record)
 		}
 		return nil
 	})
-	if err == nil && uncovered {
-		delete(l.uncovered, p)
+	if err == nil {
+		if uncovered {
+			delete(l.uncovered, p)
+		}
+		l.see(p)
 	}
 	return written, err == nil, err
+}
+
+func (l *Listener) see(p PullRequest) {
+	if l.seen == nil {
+		l.seen = map[PullRequest]bool{}
+	}
+	l.seen[p] = true
 }
 
 func (l *Listener) PublishPending(ctx context.Context) error {

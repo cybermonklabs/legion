@@ -843,24 +843,26 @@ func TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain(t *testing.T) {
 }
 
 // A start with no topic record whose first scan cannot make one, because the bucket refuses or the
-// lookup of the topic's sessions finds none in that instant, makes it at a later scan. That scan
-// owes each record of the topic its return read, as every scan after the start's first that makes a
-// topic record does, also when the record's lease is live: one more read of a record the start
-// read, at most once for each topic record that the start's first scan could not make. This is a
-// named limit of the change, and the test pins its count at 2 so that a change in it is seen. On
-// main the first scan reads the record again anyway, and the discovery of the new topic record owes
-// it a read once more.
+// lookup of the topic's sessions finds none in that instant, or whose first scan lists the bucket
+// but not yet a subscription of the topic, makes it at a later scan. That scan owes each record of
+// the topic its return read, as every scan after the start's first that makes a topic record does,
+// also when the record's lease is live: one more read of a record the start read, at most once for
+// each topic record that the start's first scan did not make. This is a named limit of the change,
+// and the test pins its count at 2 so that a change in it is seen. On main the first scan that
+// lists the topic reads the record again anyway, and the discovery of the new topic record owes it
+// a read once more.
 func TestATopicRecordTheFirstScanCouldNotMakeCostsOneMoreRead(t *testing.T) {
 	t.Parallel()
 	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
 	topic := canonical
 	topic.TopicOnly = true
 	for _, tc := range []struct {
-		name    string
-		refused bool
+		name  string
+		first string
 	}{
-		{"the bucket refuses to make the topic record", true},
-		{"the lookup of the topic's sessions finds none", false},
+		{"the bucket refuses to make the topic record", "refused"},
+		{"the lookup of the topic's sessions finds none", "gap"},
+		{"the first scan lists no subscription of the topic", "unlisted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -884,18 +886,27 @@ func TestATopicRecordTheFirstScanCouldNotMakeCostsOneMoreRead(t *testing.T) {
 				t.Fatalf("control: the start read %s/%s#%s %d times before the first scan and left it owed=%t, want 1 read and the record settled",
 					canonical.Owner, canonical.Repo, canonical.Number, reads, r.record(canonical).Owed)
 			}
-			if tc.refused {
+			switch tc.first {
+			case "refused":
 				hooked.refuse[Key(topic)] = 1
 				if err := listener.Scan(); err == nil {
 					t.Fatal("control: the bucket made the topic record")
 				}
-			} else {
+			case "gap":
 				listener.Subscribers = &topicGapSubscribers{topicSubscribers: live, miss: 1}
 				if err := listener.Scan(); err != nil {
 					t.Fatal(err)
 				}
-				listener.Subscribers = live
+			case "unlisted":
+				listed := false
+				hooked.listed = func() { listed = true }
+				listener.Subscribers = staticSubscribers{}
+				if err := listener.Scan(); err != nil || !listed {
+					t.Fatalf("control: the first scan listed the bucket %t, with the error %v, want a listing and no error", listed, err)
+				}
+				hooked.listed = nil
 			}
+			listener.Subscribers = live
 			if _, _, err := r.bucket.Get(Key(topic)); !errors.Is(err, nats.ErrKeyNotFound) {
 				t.Fatalf("control: the first scan made the topic record: %v", err)
 			}
