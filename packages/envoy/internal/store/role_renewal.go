@@ -630,7 +630,7 @@ func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 // RecordRenewalFailures records cause against each role of known, for a registration of sessionID that
 // failed before its own renewal (RenewalFailedWithin). Those are the roles of this registry's own
 // copies (CopiedRoles) and any that the caller found beside them. This call reads no copy: one that
-// took a role in since the caller chose would have it recorded, and the caller's renewal would not
+// took a role in since the caller chose would have it recorded, and the caller's renewal may not
 // weigh it. A renewal records its own failures (RenewRoleClaims). When the failure is an outage of a
 // read the registration needs, the listener still renews the roles after this record. A role renewed
 // then loses the record, and any other keeps it, one refused as superseded included: the 503 does not
