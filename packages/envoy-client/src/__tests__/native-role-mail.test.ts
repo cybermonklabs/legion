@@ -519,6 +519,36 @@ describe("the end of the program", () => {
     expect(rig.since()).toEqual([]);
   });
 
+  test("E1: a release while only the end of the presence is open answers that it goes on", async () => {
+    const rig = new Rig().holds();
+    void rig.mail.close();
+    await rig.wait(1);
+    expect(rig.since()).toEqual(["end"]);
+    const said: string[] = [];
+    for (const role of [REVIEWER, TESTER]) {
+      void rig.mail.release(role, "release").then((word) => said.push(word));
+    }
+    await rig.wait(1);
+    expect([said, rig.since()]).toEqual([["going-on", "going-on"], []]);
+  });
+
+  test("rule 8: with less than 200 ms from the host, the end asks again each quarter of them", async () => {
+    for (const withinMs of [40, 100]) {
+      const rig = new Rig();
+      rig.mail.want(REVIEWER);
+      rig.mail.up();
+      void rig.mail.release(REVIEWER, "release");
+      rig.since();
+      void rig.mail.close(withinMs);
+      const reads: number[] = [];
+      for (let ms = 0; ms < withinMs; ms += 1) {
+        if (rig.since().includes("read reviewer")) reads.push(ms);
+        await rig.wait(1);
+      }
+      expect(reads).toEqual([0, withinMs / 4, withinMs / 2]);
+    }
+  });
+
   test("EN3: with 250 ms from the host, a call that never ends leaves the presence its share", async () => {
     const rig = new Rig().holds(1);
     let ended = false;
@@ -849,6 +879,36 @@ describe("a word of the host from inside a callback", () => {
     expect(rig.since()).not.toContain("give m2");
   });
 
+  test("rule 9: no message goes to the host once the sending of a request has broken the connection", async () => {
+    const rig = new Rig().holds(1, 2);
+    rig.given[0]?.answer("not-now");
+    rig.given[1]?.answer("handled");
+    expect(rig.since()).toEqual(["receipt reviewer"]);
+    rig.onSend = () => {
+      rig.onSend = () => {};
+      rig.mail.down();
+    };
+    await rig.wait(5 * SECOND);
+    expect(rig.since()).toEqual(["receipt reviewer"]);
+  });
+
+  test("E1: a release inside the line about a request that could not be sent stops the message behind it", async () => {
+    const rig = new Rig().holds(1, 2);
+    rig.given[0]?.answer("not-now");
+    rig.given[1]?.answer("handled");
+    rig.since();
+    rig.onSend = () => {
+      rig.onSend = () => {};
+      throw new Error("the socket is gone");
+    };
+    rig.onLog = () => {
+      rig.onLog = () => {};
+      void rig.mail.release(REVIEWER, "release");
+    };
+    await rig.wait(5 * SECOND);
+    expect(rig.since()).not.toContain("give m1");
+  });
+
   const losesAtTheClose = async (rig: Rig, inside: () => void) => {
     const at = 2 * MINUTE;
     rig.clock.setTimer(at, () => {
@@ -889,6 +949,28 @@ describe("a word of the host from inside a callback", () => {
     const seen = rig.since();
     expect(seen).toContain("reviewer lost");
     expect(seen).toContain("read tester");
+    expect(seen).not.toContain("end");
+  });
+
+  test("rule 16: a close inside a close does not judge a role that has not come to rest yet", async () => {
+    const rig = new Rig();
+    rig.clock.setTimer(5 * SECOND, () => {
+      once(rig, "lost", () => void rig.mail.close());
+      void rig.mail.close(SECOND);
+    });
+    const roles = [REVIEWER, TESTER];
+    for (const role of roles) rig.mail.want(role);
+    rig.mail.up();
+    for (const { role } of roles) rig.answer("claim", HELD, role).answer("catchup", page([]), role);
+    rig.mail.down();
+    rig.mail.up();
+    rig.answer("claim", HELD, REVIEWER.role);
+    for (const { role } of roles) rig.answer("catchup", { result: "superseded" }, role);
+    rig.since();
+    await rig.wait(5 * SECOND + 200);
+    const seen = rig.since();
+    expect(seen).toContain("tester lost");
+    expect(seen.lastIndexOf("read tester")).toBeGreaterThan(seen.indexOf("tester lost"));
     expect(seen).not.toContain("end");
   });
 

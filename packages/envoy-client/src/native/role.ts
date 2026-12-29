@@ -81,7 +81,7 @@ export const END_MS = 10_000;
 const ENDS_FIRST_MS = 5_000;
 const HOLDER_MS = 5_000;
 const ASKS_AGAIN_MS = 1_000;
-const ASKS_AT_MOST_MS = 50;
+const LEAST_WAIT_MS = 1;
 const SILENT_MS = 2 * 60_000;
 const NEVER_ENDS = Number.POSITIVE_INFINITY;
 
@@ -109,7 +109,7 @@ export function endTimes(now: number, withinMs: number): EndTimes {
     host: now + withinMs - presence - receipts,
     receipts: now + withinMs - presence,
     last: now + withinMs,
-    askEvery: Math.min(ASKS_AGAIN_MS, Math.max(ASKS_AT_MOST_MS, withinMs / 4)),
+    askEvery: Math.min(ASKS_AGAIN_MS, Math.max(LEAST_WAIT_MS, withinMs / 4)),
   };
 }
 
@@ -563,7 +563,7 @@ class Step {
   }
 
   #speaks(): boolean {
-    return this.#acts.some(({ kind }) => kind === "tell" || kind === "line");
+    return this.#acts.some(({ kind }) => kind === "tell");
   }
 
   #moves(): void {
@@ -573,7 +573,7 @@ class Step {
     this.#callRead();
     if (!isGoing) this.#callEndings();
     this.#watch();
-    if (this.#speaks()) this.#due.push(this.#now);
+    if (this.#acts.length > 0) this.#due.push(this.#now);
     else this.#give();
   }
 

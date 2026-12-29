@@ -44,6 +44,10 @@ export class RoleActor {
     return this.#role;
   }
 
+  get isResting(): boolean {
+    return !this.#busy;
+  }
+
   on(event: RoleEvent): void {
     if (this.#ended) return;
     this.#take(event);
@@ -58,6 +62,7 @@ export class RoleActor {
     }
     this.#busy = false;
     if (!this.#ended) this.#setTimer();
+    this.#options.moved();
   }
 
   end(): void {
@@ -77,7 +82,6 @@ export class RoleActor {
     this.#role = role;
     this.#acts.push(...acts);
     this.#at = at;
-    this.#options.moved();
   }
 
   #dropsOne(): boolean {

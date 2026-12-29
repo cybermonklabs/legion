@@ -66,7 +66,7 @@ export class RoleMail {
   }
 
   release(role: RoleName, mode: RoleReleaseMode): Promise<"taken" | "going-on"> {
-    if (this.#ended) return Promise.resolve("going-on");
+    if (this.#areRolesOver) return Promise.resolve("going-on");
     const actor = this.#actor(role);
     actor.on({ kind: "let-go", mode });
     const { letsGo } = actor.role;
@@ -145,7 +145,8 @@ export class RoleMail {
   async #close(): Promise<void> {
     if (this.#hasRights && this.#heartbeat.beats > 0) {
       const last = () => this.#end?.last ?? 0;
-      const isOver = ({ role }: RoleActor) => hasEnded(role, this.#clock.now());
+      const isOver = (actor: RoleActor) =>
+        actor.isResting && hasEnded(actor.role, this.#clock.now());
       await this.#until(() => [...this.#actors.values()].every(isOver), last);
       for (const actor of this.#actors.values()) actor.end();
       this.#beat({ kind: "end" });
@@ -183,6 +184,10 @@ export class RoleMail {
     }
   }
 
+  get #areRolesOver(): boolean {
+    return this.#heartbeat.ending !== "no";
+  }
+
   #actor(name: RoleName): RoleActor {
     const key = JSON.stringify([name.project, name.role]);
     const known = this.#actors.get(key);
@@ -207,7 +212,7 @@ export class RoleMail {
         this.#log("error", `${titleOf(name)}: ${what} failed: ${String(error)}`),
     });
     this.#actors.set(key, actor);
-    if (this.#ended) actor.end();
+    if (this.#areRolesOver) actor.end();
     else if (this.#end !== undefined) actor.on({ kind: "end" });
     else if (this.#up) actor.on({ kind: "up" });
     else if (!this.#hasRights) actor.on({ kind: "no-rights" });

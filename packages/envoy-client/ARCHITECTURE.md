@@ -202,8 +202,9 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   It too waits for that read, since another session can have the role by then and saves it itself.
 
 - Only the step for the time gives the host an item, one at most, and the actor asks for that step once it has taken in every event that has come.
-  An item, a word that follows from the lease and a line of the log each come last in their step.
-  So nothing waits behind them, and a release or a close from inside a callback finds nothing left that it would have to stop.
+  The item is alone in its step: where a step calls the service, tells the host a word or writes a line to the log, the item waits for the next one.
+  So a release, a close or a lost connection that comes from inside one of these counts before the item goes.
+  Calls wait in the same way for a word that follows from the lease.
   Else an item could start behind one that the host has just put off, also where it answers several from inside one call.
   A promise that `give` returns can have failed already and says so only later, so the next item waits for a timer of 0 ms.
 
