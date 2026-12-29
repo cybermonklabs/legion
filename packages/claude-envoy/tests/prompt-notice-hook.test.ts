@@ -491,3 +491,85 @@ test("retry files for one session do not interfere with another session", async 
     await rm(scratch, { recursive: true, force: true })
   }
 })
+
+test("session ab does not read or claim files belonging to session ab.txt-other or ab.txt.other", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-notice-hook-"))
+  try {
+    const ab = "ab"
+    const abDash = "ab.txt-other"
+    const abDot = "ab.txt.other"
+    const fileAb = sessionNoticeFile(scratch, ab)
+    const fileDash = sessionNoticeFile(scratch, abDash)
+    const fileDot = sessionNoticeFile(scratch, abDot)
+
+    await writeSessionNotice(fileDash, "dash-pending")
+    await writeSessionNotice(fileDot, "dot-pending")
+
+    expect(readSessionNoticeSync(fileAb)).toBeUndefined()
+    expect(readSessionNoticeSync(fileDash)).toBe("dash-pending")
+    expect(readSessionNoticeSync(fileDot)).toBe("dot-pending")
+
+    const claimAb = claimSessionNotice(fileAb)
+    expect(claimAb).toBeUndefined()
+
+    const hookAb = await runHook(payload(ab), { CLAUDE_PLUGIN_DATA: scratch })
+    expect(hookAb.exitCode).toBe(0)
+    expect(hookAb.stdout).toBe("")
+
+    expect(readSessionNoticeSync(fileDash)).toBe("dash-pending")
+    expect(readSessionNoticeSync(fileDot)).toBe("dot-pending")
+
+    const hookDash = await runHook(payload(abDash), {
+      CLAUDE_PLUGIN_DATA: scratch,
+    })
+    expect(hookDash.exitCode).toBe(0)
+    expect(parsedOutput(hookDash.stdout).systemMessage).toBe("dash-pending")
+
+    const hookDot = await runHook(payload(abDot), {
+      CLAUDE_PLUGIN_DATA: scratch,
+    })
+    expect(hookDot.exitCode).toBe(0)
+    expect(parsedOutput(hookDot.stdout).systemMessage).toBe("dot-pending")
+
+    expect(await noticeFiles(scratch)).toEqual([])
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test("session ab does not read or claim retry files belonging to session ab.txt-other", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-notice-hook-"))
+  try {
+    const ab = "ab"
+    const abDash = "ab.txt-other"
+    const fileAb = sessionNoticeFile(scratch, ab)
+    const fileDash = sessionNoticeFile(scratch, abDash)
+
+    await writeSessionNotice(fileDash, "dash-retry")
+    const failDash = await runHook(
+      payload(abDash),
+      { CLAUDE_PLUGIN_DATA: scratch },
+      { path: "/dev/full" },
+    )
+    expect(failDash.exitCode).toBe(0)
+
+    expect(readSessionNoticeSync(fileAb)).toBeUndefined()
+    expect(readSessionNoticeSync(fileDash)).toBe("dash-retry")
+
+    const hookAb = await runHook(payload(ab), { CLAUDE_PLUGIN_DATA: scratch })
+    expect(hookAb.exitCode).toBe(0)
+    expect(hookAb.stdout).toBe("")
+
+    expect(readSessionNoticeSync(fileDash)).toBe("dash-retry")
+
+    const retryDash = await runHook(payload(abDash), {
+      CLAUDE_PLUGIN_DATA: scratch,
+    })
+    expect(retryDash.exitCode).toBe(0)
+    expect(parsedOutput(retryDash.stdout).systemMessage).toBe("dash-retry")
+
+    expect(await noticeFiles(scratch)).toEqual([])
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
