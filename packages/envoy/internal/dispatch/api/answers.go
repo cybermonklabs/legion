@@ -83,8 +83,16 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		project: "mine.project_key", issue: "coalesce(mine.issue_key, mine.document_issue_key)",
 		actRecorded: "mine.act_recorded", tokenName: "mine.token_name", at: "mine.at",
 	})
+	matched := ""
+	if filters.root != "" {
+		matched = `matched as materialized (
+			select mine.at, mine.event_id, mine.reply_id` + mine + `
+		), `
+		mine = `
+			from matched mine`
+	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		with counted as (
+		with `+matched+`counted as (
 			select count(*) as total`+mine+`
 		), page as materialized (
 			select mine.at, mine.event_id, mine.reply_id`+mine+`
