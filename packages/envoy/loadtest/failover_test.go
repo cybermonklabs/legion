@@ -73,6 +73,30 @@ func TestTheFailoverJournalHoldsEachWriteAndCountsACutLine(t *testing.T) {
 	if _, err := openWriteJournal(dir); !errors.Is(err, os.ErrExist) {
 		t.Errorf("a second run opened the journal of the first: %v", err)
 	}
+
+	const copied = "lgm0000000071x"
+	const uploads, creates = "/api/v1/issues/LGA-1/artifacts", "/api/v1/issues"
+	for name, c := range map[string]struct {
+		path string
+		body any
+	}{
+		"a further version of a document whose text holds another marker": {uploads, mixDocumentUploadRequest{Name: "notes.md", Content: "Look for " + copied + ".", Summary: tag}},
+		"a further version of a document whose name holds another marker": {uploads, mixDocumentUploadRequest{Name: copied + ".md", Content: "A text.", Summary: tag}},
+		"a further version of a file whose name holds another marker":     {uploads, mixUpload{Name: copied + ".bin", Summary: tag, Actor: sessionActor("ses-1"), Size: 64}},
+		"a new document whose text holds another marker":                  {uploads, mixDocumentUploadRequest{Name: tag + ".md", Content: "Look for " + copied + "."}},
+		"a new file": {uploads, mixUpload{Name: tag + ".bin", Actor: sessionActor("ses-1"), Size: 64}},
+		"an issue whose spec holds another marker":  {creates, map[string]any{"project": "LGA", "title": tag + " a title", "spec": "Look for " + copied + "."}},
+		"a comment whose words hold another marker": {route, map[string]any{"body": tag + "\n\nLook for " + copied + "."}},
+	} {
+		_, payload, err := requestPayload(c.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := journalWrite{Method: http.MethodPost, Path: c.path}
+		if w.describe(payload, nil); w.Marker != tag {
+			t.Errorf("the journal gives %s the marker %q, want its own, %q", name, w.Marker, tag)
+		}
+	}
 }
 
 func readShippedJournal(t *testing.T, dir string) ([]journalWrite, int) {
