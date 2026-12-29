@@ -385,6 +385,36 @@ def test_a_new_name_is_noted_where_it_worked(
         assert stage.kinds("w") == [str(tmp_path / "final"), str(tmp_path / "other")]
     else:
         assert stage.kinds("w") == [str(tmp_path / "final")]
+    assert stage.kinds("g") == ([str(tmp_path / "aside")] if function.startswith("rename") else [])
+
+
+@uses("renameat2")
+def test_two_names_that_were_swapped_are_both_written(stage: Stage, programs, tmp_path):
+    (tmp_path / "one").write_text("1")
+    (tmp_path / "two").write_text("2")
+    stage.run(programs["calls"], "renameat2-exchange", "one", "two", cwd=tmp_path)
+    assert sorted(stage.kinds("w")) == [str(tmp_path / "one"), str(tmp_path / "two")]
+    assert stage.kinds("g") == []
+
+
+@pytest.mark.parametrize("function", ["unlink", "unlinkat", "rmdir", "remove"])
+def test_a_removal_is_noted_where_it_worked(
+    function: str, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    if function == "rmdir":
+        (tmp_path / "gone").mkdir()
+    else:
+        (tmp_path / "gone").write_text("")
+    assert stage.run(programs["calls"], function, "gone", cwd=tmp_path).stdout == "0 0\n"
+    assert stage.run(programs["calls"], function, "absent", cwd=tmp_path).stdout == "-1 2\n"
+    assert stage.kinds("g") == [str(tmp_path / "gone")]
+
+
+@uses("open", "unlink", "mkdir", "rmdir")
+def test_a_path_made_again_after_its_removal_is_noted_again(stage: Stage, programs, tmp_path):
+    assert stage.run(programs["calls"], "made-again", "again", cwd=tmp_path).stdout == "0 0\n"
+    notes = [kind for kind, text in stage.read()[0] if text == str(tmp_path / "again")]
+    assert notes == ["w", "g", "w", "g", "m", "g", "m"]
 
 
 @pytest.mark.parametrize("function", ["getenv", "secure_getenv"])
@@ -460,7 +490,11 @@ SYSCALLS = {
     "syscall-readlink": ("l", "link", ""),
     "syscall-mkdir": ("m", "folder", ""),
     "syscall-rename": ("w", "file.txt", "renamed"),
+    "syscall-renameat": ("w", "file.txt", "renamed"),
     "syscall-renameat2": ("w", "file.txt", "renamed"),
+    "syscall-unlink": ("g", "file.txt", ""),
+    "syscall-unlinkat": ("g", "file.txt", ""),
+    "syscall-rmdir": ("g", "listed", ""),
     "syscall-link": ("w", "file.txt", "linked"),
     "syscall-symlinkat": ("w", "file.txt", "linked"),
     "syscall-getdents64": ("d", "listed", ""),
@@ -481,6 +515,8 @@ def test_syscall_with_a_number_of_these_calls_is_noted(
         or kind == "s"
     )
     assert str(tmp_path / (second or path)) in stage.kinds(kind)
+    removed = str(tmp_path / path) in stage.kinds("g")
+    assert removed == (kind == "g" or how.startswith("syscall-rename"))
 
 
 @uses("syscall")
@@ -877,6 +913,30 @@ def test_what_python_announces_is_left_out_and_c_code_is_not(library: str, tmp_p
         """,
     )
     assert [n for n in notes if n[0] in "rwbd"] == [("r", str(tmp_path / "words.txt"))]
+
+
+@uses("unlink", "unlinkat", "rmdir", "rename")
+def test_a_removal_that_python_announces_is_left_out_and_others_are_not(
+    library: str, tmp_path: pathlib.Path
+):
+    for name in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        (tmp_path / name).write_text("")
+    (tmp_path / "folder").mkdir()
+    (notes, _), _ = host(
+        library,
+        tmp_path,
+        """
+        os.remove("a.txt")
+        os.rmdir("folder")
+        os.rename("b.txt", "moved.txt")
+        os.unlink("c.txt", dir_fd=os.open(".", os.O_RDONLY))
+        ctypes.CDLL(None).unlink(b"d.txt")
+        """,
+    )
+    assert [n for n in notes if n[0] in "gw"] == [
+        ("g", str(tmp_path / "c.txt")),
+        ("g", str(tmp_path / "d.txt")),
+    ]
 
 
 @uses("stat", "opendir")

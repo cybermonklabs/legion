@@ -219,6 +219,26 @@ FAULTS = {
         "    if (left_out(what, dir, from)) return (void)seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)));",
         "counts_beside_an_import or started_python",
     ),
+    "a rename leaves its old name there": (
+        "note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);",
+        "",
+        "new_name_is_noted or syscall_with",
+    ),
+    "two names that were swapped take each other away": (
+        "note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);",
+        "note_at('g', 0, od, old, from);",
+        "swapped",
+    ),
+    "a removal that Python announced is noted again": (
+        'else if (!strcmp(rest, "remove") || !strcmp(rest, "rmdir")) now = REMOVES;',
+        "",
+        "removal_that_python_announces",
+    ),
+    "a path that was there before is not noted again": (
+        "    if (size >= 0) forget_the_other_side(kind, whole, (size_t)size);\n",
+        "",
+        "made_again",
+    ),
 }
 
 

@@ -172,6 +172,15 @@ int main(int count, char **a) {
     else if (IS("rename")) r = rename(p, q);
     else if (IS("renameat")) r = renameat(here, p, here, q);
     else if (IS("renameat2")) r = renameat2(here, p, here, q, 0);
+    else if (IS("renameat2-exchange")) r = renameat2(here, p, here, q, RENAME_EXCHANGE);
+    else if (IS("unlink")) r = unlink(p);
+    else if (IS("unlinkat")) r = unlinkat(here, p, 0);
+    else if (IS("rmdir")) r = rmdir(p);
+    else if (IS("remove")) r = remove(p);
+    else if (IS("made-again")) {
+        r = close(open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644)) || unlink(p) || close(open(p, O_WRONLY | O_CREAT, 0644))
+            || unlink(p) || mkdir(p, 0755) || rmdir(p) || mkdir(p, 0755) ? -1 : 0;
+    }
     else if (IS("link")) r = link(p, q);
     else if (IS("linkat")) r = linkat(here, p, here, q, 0);
     else if (IS("symlink")) r = symlink(p, q);
@@ -199,7 +208,11 @@ int main(int count, char **a) {
     else if (IS("syscall-readlink")) r = syscall(SYS_readlink, p, b, sizeof b);
     else if (IS("syscall-mkdir")) r = syscall(SYS_mkdir, p, 0755);
     else if (IS("syscall-rename")) r = syscall(SYS_rename, p, q);
+    else if (IS("syscall-renameat")) r = syscall(SYS_renameat, here, p, here, q);
     else if (IS("syscall-renameat2")) r = syscall(SYS_renameat2, here, p, here, q, 0);
+    else if (IS("syscall-unlink")) r = syscall(SYS_unlink, p);
+    else if (IS("syscall-unlinkat")) r = syscall(SYS_unlinkat, here, p, 0);
+    else if (IS("syscall-rmdir")) r = syscall(SYS_rmdir, p);
     else if (IS("syscall-link")) r = syscall(SYS_link, p, q);
     else if (IS("syscall-symlinkat")) r = syscall(SYS_symlinkat, p, here, q);
     else if (IS("syscall-getdents64")) r = entries(p, 1);
