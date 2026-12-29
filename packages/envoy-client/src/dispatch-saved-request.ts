@@ -67,6 +67,18 @@ export interface SavedAnswer {
   readonly at: string;
 }
 
+/**
+ * A saved key must be a flat filename component: no slashes, no `..`,
+ * no null bytes and no empty string. newIdempotencyKey() produces a UUID
+ * but the parser reads keys from disk and must reject anything that
+ * could escape the saved-request directory via path.join.
+ */
+const SAFE_KEY_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+export function isSafeKey(key: string): boolean {
+  return SAFE_KEY_PATTERN.test(key) && !key.includes("..");
+}
+
 const ALLOWED_REPORT_PATTERN =
   /^\/api\/v2\/issues\/[A-Z][A-Z0-9]*-\d+\/runs\/[A-Za-z0-9][A-Za-z0-9._-]*\/reports?$/;
 
@@ -129,6 +141,9 @@ export function newIdempotencyKey(): string {
 }
 
 export function saveRequest(savedDir: string, request: SavedRequestFields): SavedRequest {
+  if (!isSafeKey(request.key)) {
+    throw new Error(`key is not a safe filename component: ${JSON.stringify(request.key)}`);
+  }
   const saved: SavedRequest = { v: SAVED_VERSION, ...request };
   writeAtomicSync(savedRequestFile(savedDir, request.key), `${JSON.stringify(saved)}\n`);
   return saved;
@@ -165,10 +180,17 @@ export function readSavedRequest(filePath: string): SavedRequest {
       throw new Error(`saved report missing method or path: ${filePath}`);
     }
   }
+  const key = record["key"];
+  if (typeof key !== "string" || !isSafeKey(key)) {
+    throw new Error(`saved request key is not a safe filename component: ${filePath}`);
+  }
   return parsed as SavedRequest;
 }
 
 export function saveAnswer(savedDir: string, key: string, answer: SavedAnswer): void {
+  if (!isSafeKey(key)) {
+    throw new Error(`key is not a safe filename component: ${JSON.stringify(key)}`);
+  }
   writeAtomicSync(savedAnswerFile(savedDir, key), `${JSON.stringify(answer)}\n`);
 }
 

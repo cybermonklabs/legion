@@ -155,7 +155,7 @@ function mockLauncherSocket(
 type MutableIo = {
   stdout(text: string): void;
   stderr(text: string): void;
-  fetchImpl: typeof fetch;
+  fetchImpl: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
 };
 
 function collectIo(): {

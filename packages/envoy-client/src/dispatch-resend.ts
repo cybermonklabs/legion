@@ -28,7 +28,7 @@ export interface ResendResult {
 }
 
 interface ResendOptions {
-  readonly fetchImpl?: typeof fetch;
+  readonly fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
   readonly credential: string;
   readonly dispatchUrl: string;
 }

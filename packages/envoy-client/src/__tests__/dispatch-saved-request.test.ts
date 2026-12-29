@@ -7,6 +7,7 @@ import {
   isAnswerNotKept,
   isFinalAnswer,
   isKeyCommitted,
+  isSafeKey,
   listPendingReports,
   listPendingRequests,
   listPendingWaits,
@@ -362,5 +363,95 @@ describe("removeSavedPair", () => {
     removeSavedPair(dir, fields.key);
     expect(existsSync(join(dir, `${fields.key}.json`))).toBe(false);
     expect(existsSync(join(dir, `${fields.key}.answer.json`))).toBe(false);
+  });
+});
+
+describe("isSafeKey (directory traversal guard)", () => {
+  test("accepts a UUID", () => {
+    expect(isSafeKey(newIdempotencyKey())).toBe(true);
+  });
+
+  test("accepts alphanumeric with hyphens and dots", () => {
+    expect(isSafeKey("abc-123.def")).toBe(true);
+  });
+
+  test("rejects empty string", () => {
+    expect(isSafeKey("")).toBe(false);
+  });
+
+  test("rejects ../", () => {
+    expect(isSafeKey("../etc/passwd")).toBe(false);
+  });
+
+  test("rejects ..", () => {
+    expect(isSafeKey("..")).toBe(false);
+  });
+
+  test("rejects embedded ..", () => {
+    expect(isSafeKey("ok..nope")).toBe(false);
+  });
+
+  test("rejects /", () => {
+    expect(isSafeKey("a/b")).toBe(false);
+  });
+
+  test("rejects null byte", () => {
+    expect(isSafeKey("key\x00evil")).toBe(false);
+  });
+
+  test("rejects leading dot", () => {
+    expect(isSafeKey(".hidden")).toBe(false);
+  });
+
+  test("rejects leading hyphen", () => {
+    expect(isSafeKey("-dashed")).toBe(false);
+  });
+});
+
+describe("key validation in saveRequest", () => {
+  test("rejects a key containing path separator", () => {
+    const dir = tempDir();
+    const fields = sampleReport({ key: "../../escape" });
+    expect(() => saveRequest(dir, fields)).toThrow("not a safe filename component");
+  });
+
+  test("rejects a key containing ..", () => {
+    const dir = tempDir();
+    const fields = sampleReport({ key: "a..b" });
+    expect(() => saveRequest(dir, fields)).toThrow("not a safe filename component");
+  });
+});
+
+describe("key validation in readSavedRequest", () => {
+  test("rejects a key containing path separator read from disk", () => {
+    const dir = tempDir();
+    const filePath = join(dir, "traversal.json");
+    writeFileSync(
+      filePath,
+      JSON.stringify({
+        v: 1,
+        key: "../escape",
+        kind: "report",
+        method: "PUT",
+        path: "/api/v2/issues/INFRA-1/runs/attempt-1/reports",
+        body: "{}",
+        issue: "INFRA-1",
+        attempt: "attempt-1",
+        launch: 1,
+        binding_id: "b-1",
+        session: "s-1",
+        saved_at: "2026-12-28T00:00:00Z",
+      })
+    );
+    expect(() => readSavedRequest(filePath)).toThrow("not a safe filename component");
+  });
+});
+
+describe("key validation in saveAnswer", () => {
+  test("rejects a key containing path separator", () => {
+    const dir = tempDir();
+    expect(() =>
+      saveAnswer(dir, "../escape", { status: 200, body: "ok", at: "2026-12-28T00:00:00Z" })
+    ).toThrow("not a safe filename component");
   });
 });
