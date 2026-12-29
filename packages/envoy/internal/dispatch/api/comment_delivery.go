@@ -389,22 +389,37 @@ func commentDeliveryReceipt(
 	)
 }
 
-const mentionSupersededError = "not sent: a later attempt of this mention superseded it"
+const (
+	untriedSupersededText      = "not sent: a later attempt of this mention superseded it"
+	possiblySentSupersededText = "superseded by a later attempt of this mention; it may already have been delivered"
+)
+
+func mentionSupersededText(untried bool) string {
+	if untried {
+		return untriedSupersededText
+	}
+	return possiblySentSupersededText
+}
+
+const untriedCommentAttemptSQL = `exists (
+	select 1 from delivery_intents i
+	where i.post_kind = '` + model.IntentPostComment + `' and i.post_id = comment_deliveries.comment_id
+	  and i.target = comment_deliveries.target and i.attempt = comment_deliveries.attempt and i.first_tried_at is null
+)`
 
 func (s *server) supersedeCommentDelivery(
 	ctx context.Context, comment model.Comment, bound model.CommentDelivery, actor model.Actor, claim attemptClaim,
 ) (model.CommentDelivery, error) {
-	failed := bound
-	failed.State, failed.Error = deliveryOutcome(mentionSupersededError, false)
-	return settleDeliveryAttempt(ctx, s, failed,
+	return settleDeliveryAttempt(ctx, s, bound,
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
 			return scanCommentDelivery(tx.QueryRow(ctx, `
-				update comment_deliveries set state = 'failed', error = $5, claimed_at = null
+				update comment_deliveries set state = 'failed', claimed_at = null,
+				       error = case when `+untriedCommentAttemptSQL+` then $5 else $6 end
 				where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 				  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
 				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+` and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
 				returning `+inboxsql.CommentDeliveryColumns,
-				comment.ID, bound.Target, claim.attempt, claim.claimedAt, mentionSupersededError,
+				comment.ID, bound.Target, claim.attempt, claim.claimedAt, untriedSupersededText, possiblySentSupersededText,
 			))
 		},
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, bool, *string, error) {
