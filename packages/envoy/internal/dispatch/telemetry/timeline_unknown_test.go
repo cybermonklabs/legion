@@ -189,6 +189,14 @@ func TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone(t *testi
 		t.Errorf("control: an unknown claim below a stage visit still reads TL-10's visit inside the interval as unknown:\n%s", got)
 	}
 	restore()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatal(err)
+	}
+	slowest := store.Query(t, telemetrytest.Admin, "SELECT query_duration_ms, user, substring(normalizeQuery(query), 1, 80) FROM system.query_log WHERE type = 'QueryFinish' ORDER BY query_duration_ms DESC LIMIT 8")
+	if slowest == "" {
+		t.Fatal("measure: system.query_log gave no finished query, so nothing was measured")
+	}
+	t.Logf("measure: the slowest finished queries of this case:\n%s", slowest)
 }
 
 // unknownVersion is this migration's version: a store of the release before it holds the history
