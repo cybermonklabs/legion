@@ -432,6 +432,37 @@ test("a Claude Code host stops each subagent follower when it follows another se
   expect(stopped).toEqual([path, path])
 })
 
+test("a Claude Code host that moves to another session while a subagent's first read is pending sends only the empty list", async () => {
+  const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:16.139Z")
+  const releases: (() => void)[] = []
+  const live = running(undefined, SESSION, {
+    followChild: ({ hold }) => {
+      const release = hold()
+      releases.push(release)
+      return { stop: release }
+    },
+    followsSessionId: false,
+    now: () => Date.parse("2026-12-29T05:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the pending first read of the listed subagent", () => releases.length === 1)
+    await new Promise(setImmediate)
+    live.mod.moveSession(CLEARED)
+    const lists = live
+      .frames(SESSION)
+      .flatMap((frame) =>
+        frame.kind === "subagents" ? [frame.subagents.map(({ state }) => state)] : [],
+      )
+    expect(lists.flat()).toEqual([])
+  } finally {
+    for (const release of releases) release()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 test("a Claude Code host that reads its transcript while a viewer watches sends each list once, as it stands after the read", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")

@@ -39,8 +39,9 @@ body: |-
   Guardian stops it, and when it finishes a send_input task that the main agent does not wait for.
   While a Claude Code subagent's row shows, the host also reads the subagent's own transcript, which
   Claude Code writes beside the session's: a user or assistant row there shows it as running, under
-  the same rule about record times, except an assistant row that ends its run and a row that only
-  closes an interrupted request or call. So a Claude Code subagent runs again when its own command
+  the same rule about record times, except an assistant row that ends its run, a reply or summary
+  that Claude Code writes itself, and a row that only closes, skips or refuses a request or call.
+  So a Claude Code subagent runs again when its own command
   wakes it after its end, when it reads a message after its run ended, and when a person resumes it
   from its transcript view, and it shows its end at its next notice.
   A local command such as /context starts no turn. A Codex rollout that exists and cannot be

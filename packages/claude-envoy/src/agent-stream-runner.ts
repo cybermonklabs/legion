@@ -306,8 +306,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const read = journalRead
     transcript = undefined
     journalRead = undefined
-    children?.follow([])
-    children = undefined
     try {
       if (!control.stopped) {
         for (const row of read?.rows ?? []) placement.publish(row)
@@ -316,6 +314,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         hold.release()
       }
     } finally {
+      children?.follow([])
+      children = undefined
       placement.reset()
       owner?.stop()
     }
