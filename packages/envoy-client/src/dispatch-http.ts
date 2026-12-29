@@ -2488,6 +2488,7 @@ export class DispatchClient {
     input: {
       readonly actor: Actor;
       readonly firstHandling?: { readonly token: string; readonly key: string };
+      readonly writeReceipt?: "required";
     },
     beforeSend?: () => void,
     timing?: {
@@ -2506,8 +2507,22 @@ export class DispatchClient {
         actor: input.actor,
         ...timing,
         ...(proof === undefined ? {} : { first_handling: proof.token }),
+        ...(input.writeReceipt === undefined ? {} : { write_receipt: input.writeReceipt }),
       },
       { beforeSend, key: proof?.key ?? retainedKey }
+    );
+  }
+
+  async recordCommentWritten(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor }
+  ): Promise<AcceptedCommentDelivery> {
+    return this.#write(
+      "PUT",
+      ["api", "v2", "comments", id, "deliveries", String(attempt), "state"],
+      WRITE_ROWS.recordCommentWritten,
+      { state: "written", actor: input.actor }
     );
   }
 

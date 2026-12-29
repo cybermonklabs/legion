@@ -595,6 +595,52 @@ test("accept sends optional timing as flat fields on the existing v1 request", a
   expect(sent).toEqual([{ actor, ...timing }, { actor }]);
 });
 
+test("a direct post's take promises a write receipt only when asked, and the take and the written receipt read the receipt Dispatch declares", async () => {
+  const route = "PUT /api/v1/comments/{id}/deliveries/{attempt}/state";
+  const sent: unknown[] = [];
+  const fetchImpl = keyedLayer(async (input: Request | string | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    expect(request.method).toBe("PUT");
+    expect(new URL(request.url).pathname).toBe("/api/v2/comments/comment-1/deliveries/1/state");
+    const body = (await request.json()) as Record<string, unknown>;
+    sent.push(body);
+    const receipt =
+      body.state === "written"
+        ? { write_receipt: "written", write_receipt_at: "2026-12-03T04:05:07Z" }
+        : body.write_receipt === undefined
+          ? {}
+          : { write_receipt: "pending", write_receipt_at: "2026-12-03T04:05:06Z" };
+    return Response.json(
+      routeAnswer(route, {
+        comment_id: "comment-1",
+        attempt: 1,
+        body: "Ship it.",
+        delivery: "steer",
+        ...receipt,
+      })
+    );
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  const promised = await client.acceptCommentDelivery("comment-1", 1, {
+    actor,
+    writeReceipt: "required",
+  });
+  const unpromised = await client.acceptCommentDelivery("comment-1", 1, { actor });
+  const written = await client.recordCommentWritten("comment-1", 1, { actor });
+
+  expect(sent).toEqual([
+    { state: "accepted", actor, write_receipt: "required" },
+    { state: "accepted", actor },
+    { state: "written", actor },
+  ]);
+  expect([promised, unpromised, written].map((answer) => answer.write_receipt ?? null)).toEqual([
+    "pending",
+    null,
+    "written",
+  ]);
+});
+
 describe("every keyed write reads Dispatch's declared answer as its row, by the key it names back", () => {
   // If this test fails because it is brittle, delete it.
   test("no row refuses a member it does not name, at any depth", () => {

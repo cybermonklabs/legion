@@ -12,6 +12,8 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
     "Oh My Pi's acceptance of a person's direct message as its user's turn (pi-shared's accept-user-turn.ts)",
   acceptCommentDelivery:
     "the plugins' take of a person's direct post as their user's turn (pi-shared's accept-user-turn.ts)",
+  recordCommentWritten:
+    "Oh My Pi's receipt that a person's direct post is saved in its conversation (pi-envoy's write-receipts.ts)",
   nameArtifactVersion: "no caller outside DispatchClient's own tests",
   reportWorkflowRun: "the Legion phase tool reports a task's bound launch, not a handoff CLI write",
   writePersonWait: "the Legion architect declares a wait or acknowledges its wake with its session",

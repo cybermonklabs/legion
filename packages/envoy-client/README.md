@@ -1397,7 +1397,7 @@ It prints no hint if an existing subscription covers the issue or if the client 
 `dispatch-first.ts` reads the `dispatch-first` skill from a plugin's staged `skills/` and wraps it in
 `DISPATCH_FIRST_MARKER`, the text pi-envoy and claude-envoy inject into a session with Dispatch.
 
-`DispatchClient` sends named `POST` and `PATCH` calls, and the `PUT` that takes a direct post (`acceptCommentDelivery`), under one key, except the read-only `deliveryRank` and `deliveryRankAcross` POSTs.
+`DispatchClient` sends named `POST` and `PATCH` calls, and the two `PUT`s of a direct post's attempt state, the take (`acceptCommentDelivery`) and the write receipt (`recordCommentWritten`), under one key, except the read-only `deliveryRank` and `deliveryRankAcross` POSTs.
 Those routes declare `NoRequestKey` and neither store nor replay their answers.
 Raw `sendRoute` calls also carry no key.
 Each keyed JSON or multipart call mints a `crypto.randomUUID()` `Idempotency-Key` once (`#writeCall`), or uses

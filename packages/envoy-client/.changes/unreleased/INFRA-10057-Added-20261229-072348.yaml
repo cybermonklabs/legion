@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `acceptCommentDelivery` takes `writeReceipt: "required"`, which sends `write_receipt: "required"`
+  with the take of a direct post and so promises the session's write receipt. `recordCommentWritten`
+  sends that receipt: `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` with
+  `{"state": "written", "actor": …}`, under one key, sent again past a build without the route. A
+  server that predates receipts answers no `write_receipt`, so a caller sends a receipt only where
+  the take answers `pending`.
+time: 2026-12-29T07:23:48Z
+custom:
+  Issue: INFRA-10057
