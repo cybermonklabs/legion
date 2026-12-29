@@ -71,8 +71,9 @@ type letter struct {
 }
 
 type service struct {
-	t  testing.TB
-	mu sync.Mutex
+	visible bool
+	t       testing.TB
+	mu      sync.Mutex
 
 	leases map[nativeclient.Role]*lease
 	mail   map[nativeclient.Role][]*letter
@@ -288,7 +289,7 @@ func (s *service) arrives(r request) treatment {
 }
 
 func (s *service) sees(authority string, r nativeclient.Role) bool {
-	return authority != "narrow" || r.Project != planner.Project
+	return s.visible || authority != "narrow" || r.Project != planner.Project
 }
 
 func (l *lease) holder() *native.RoleLeaseHolder {

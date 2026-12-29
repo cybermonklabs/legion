@@ -303,6 +303,70 @@ func TestCase_P4(t *testing.T) {
 	}
 }
 
+func TestANewClaimDoesNotShortenANamedWait(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []string{native.RoleCallVerbClaim, native.RoleCallVerbCatchup, native.RoleCallVerbReceipt} {
+		for _, gives := range []bool{false, true} {
+			if verb == native.RoleCallVerbClaim && gives {
+				continue
+			}
+			t.Run(verb, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					r.host.answers = handles
+					r.svc.store(reviewer, "one")
+					r.svc.treat = func(q request, n int) *treatment {
+						if q.Verb == verb && n == 1 {
+							return &treatment{answer: unavailable(verb, 5*time.Minute)}
+						}
+						return nil
+					}
+					r.start(t)
+					after(20 * time.Second)
+					if gives {
+						r.Release(reviewer)
+						after(20 * time.Second)
+					}
+					tenureClaim(t, r, reviewer, false)
+					after(10 * time.Minute)
+					sent := r.svc.sent(verb, reviewer)
+					if len(sent) < 2 {
+						t.Fatalf("%d of the calls go out, want a second one", len(sent))
+					}
+					pushWithin(t, "the call goes again", sent[1].At.Sub(sent[0].At), 5*time.Minute, 5*time.Minute*5/4+4*lag)
+					readingUnread(t, r, reviewer, 0)
+				})
+			})
+		}
+	}
+}
+
+func TestANamedWaitUnderOneSecondCountsAsOne(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []string{native.RoleCallVerbClaim, native.RoleCallVerbCatchup, native.RoleCallVerbReceipt} {
+		t.Run(verb, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = handles
+				r.svc.store(reviewer, "one")
+				r.svc.treat = func(q request, n int) *treatment {
+					if q.Verb == verb && n == 1 {
+						return &treatment{answer: unavailable(verb, 20*time.Millisecond)}
+					}
+					return nil
+				}
+				r.start(t)
+				after(10 * time.Second)
+				sent := r.svc.sent(verb, reviewer)
+				if len(sent) < 2 {
+					t.Fatalf("%d of the calls go out, want a second one", len(sent))
+				}
+				pushWithin(t, "the call goes again", sent[1].At.Sub(sent[0].At), time.Second, 1250*time.Millisecond+4*lag)
+			})
+		})
+	}
+}
+
 func TestCase_P5(t *testing.T) {
 	t.Parallel()
 	for _, c := range pushRoleCalls {
@@ -533,6 +597,7 @@ func TestCase_P8(t *testing.T) {
 		{"unavailable for longer than half a minute", func(q request) *treatment {
 			return pushUnavailable(q, 10*time.Minute)
 		}},
+		{"an answer that it cannot read", func(request) *treatment { return &treatment{answer: []byte("{}")} }},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -605,6 +670,30 @@ func TestCase_P8(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestTheHeartbeatGoesBeforeTheClaimsOnEachConnection(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer, tester)
+		r.start(t)
+		for _, change := range []func(){func() { r.SetRights(rights("other")) }, func() { pushReconnect(r) }, func() { pushReconnect(r) }} {
+			after(20 * time.Second)
+			before := 0
+			r.svc.with(func() { before = len(r.svc.requests) })
+			change()
+			after(time.Second)
+			var verbs []string
+			r.svc.with(func() {
+				for _, q := range r.svc.requests[before:] {
+					verbs = append(verbs, q.Verb)
+				}
+			})
+			if beat, claim := slices.Index(verbs, native.HeartbeatVerb), slices.Index(verbs, native.RoleCallVerbClaim); beat < 0 || claim < beat {
+				t.Errorf("on the new connection go %s, want the heartbeat before the claims", strings.Join(verbs, ", "))
+			}
+		}
+	})
 }
 
 func TestCase_P9(t *testing.T) {
@@ -955,8 +1044,9 @@ func TestCase_P5_OneKindOfCallStandsStill(t *testing.T) {
 				after(8 * time.Minute)
 				still := wordsOf(r, reviewer, nativeclient.WordStill)
 				if len(still) != 1 || !still[0].Since.Equal(first) {
-					t.Errorf("the words are %+v, want one that names %s", still, first)
+					t.Fatalf("the words are %+v, want one that names %s", still, first)
 				}
+				pushWithin(t, "the word comes", still[0].At.Sub(first), 2*time.Minute, 2*time.Minute+lag)
 				if all := pushLines(r); len(all) != 1 || len(r.logs.lines(run.level)) != 1 {
 					t.Errorf("the log has %q, want one line of the level %s", all, run.level)
 				}

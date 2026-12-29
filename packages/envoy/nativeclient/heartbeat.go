@@ -47,7 +47,8 @@ func (s *Session) heartbeat(end bool) (id string, body []byte, err error) {
 }
 
 func (s *Session) presence() (native.Presence, *unfit) {
-	p := s.cfg.Presence()
+	var p native.Presence
+	s.callsHost("Presence", func() { p = s.cfg.Presence() })
 	p.SessionID, p.ClientInstanceID = s.cfg.Session, s.cfg.ClientInstanceID
 	given := p.Title
 	p.Title = fittingTitle(given)
@@ -276,13 +277,13 @@ func (s *Session) watchHeartbeat() {
 		case !told.IsZero() && !since.Equal(told):
 			told = time.Time{}
 			s.log.Info("the session's heartbeat is answered again")
-			s.cfg.Host.Tell(Word{Kind: WordMoves})
+			s.tell(Word{Kind: WordMoves})
 			continue
 		case since.IsZero() || !told.IsZero():
 		case !s.clock.Now().Before(due):
 			told = since
 			s.log.Error("the session's heartbeat has no answer", "since", since)
-			s.cfg.Host.Tell(Word{Kind: WordStill, Since: since})
+			s.tell(Word{Kind: WordStill, Since: since})
 			continue
 		default:
 			timer = s.clock.NewTimerAt(due)
@@ -306,7 +307,7 @@ func (s *Session) refused(why, line string, args ...any) {
 	s.mu.Unlock()
 	if why != "" && why != before {
 		s.log.Error(line, args...)
-		s.cfg.Host.Tell(Word{Kind: WordHeartbeatRefused, Reason: why})
+		s.tell(Word{Kind: WordHeartbeatRefused, Reason: why})
 	}
 }
 

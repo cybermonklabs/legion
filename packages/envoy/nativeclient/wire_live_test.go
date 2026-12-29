@@ -410,6 +410,53 @@ func TestWireALostConnectionIsReplacedByAnother(t *testing.T) {
 	}
 }
 
+func TestWireTheServerClosesTheConnection(t *testing.T) {
+	t.Parallel()
+	_, answer := signIn(t, "", 0)
+	w := newWire(t, answer)
+	w.serve(t)
+	w.start(t)
+	reads := func() (n int) {
+		for _, m := range w.messages(nil) {
+			if strings.HasPrefix(m.Subject, "envoy.roles.v1."+native.RoleCallVerbCatchup+".") {
+				n++
+			}
+		}
+		return n
+	}
+	open := func() (ids []uint64) {
+		for _, c := range w.server.Server.Connections(t) {
+			if c.Stop == nil && strings.HasPrefix(c.Name, w.name) {
+				ids = append(ids, c.Cid)
+			}
+		}
+		return ids
+	}
+	testwait.Eventually(t, "the mailbox is read", func() bool { return reads() > 0 })
+	old := open()
+	if len(old) != 1 {
+		t.Fatalf("the server lists the connections %v of the session, want one", old)
+	}
+	before, was := len(w.messages(nil)), reads()
+	w.server.Server.CloseConnection(t, old[0])
+	testwait.Eventually(t, "the mailbox is read again", func() bool { return reads() > was })
+	if now := open(); len(now) != 1 || now[0] == old[0] {
+		t.Errorf("the server lists the connections %v after it has closed %v, want one new one", now, old)
+	}
+	verbs := wireVerbs(w.messages(nil)[before:])
+	if i := slices.Index(verbs, native.RoleCallVerbClaim); i < 1 || verbs[i-1] != native.HeartbeatVerb {
+		t.Errorf("after the close go %q, want the heartbeat and then the claim", verbs)
+	}
+	w.svc.store(reviewer, "one")
+	testwait.Eventually(t, "the session goes on", func() bool { return w.svc.unread(reviewer) == 0 })
+	w.End(testwait.Context(t))
+	wantTexts(t, w.rig, reviewer, "one")
+	if w.dials != 2 {
+		t.Errorf("the session dialled %d times, want twice", w.dials)
+	}
+	w.judge(t, w.under[0])
+}
+
 // A machine that slept, or a network that fell silent, ends no connection by itself.
 func TestWireASilentConnectionIsReplaced(t *testing.T) {
 	t.Parallel()

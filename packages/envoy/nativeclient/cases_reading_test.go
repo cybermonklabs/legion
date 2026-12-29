@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -567,6 +568,86 @@ func TestCase_R12(t *testing.T) {
 	})
 }
 
+func TestNothingLaterStartsBehindANotNow(t *testing.T) {
+	t.Parallel()
+	t.Run("a later gap", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, reviewer)
+			r.host.answers = nil
+			for _, text := range readingTexts(1, 16) {
+				r.svc.store(reviewer, text)
+			}
+			r.start(t)
+			after(time.Second)
+			r.svc.with(func() { r.svc.gaps[reviewer] = time.Now() })
+			r.svc.push(reviewer)
+			after(time.Second)
+			r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
+			after(20 * time.Second)
+			wantTexts(t, r, reviewer, readingTexts(1, 16)...)
+			hostAnswers(r, handles)
+			for _, g := range r.host.open(reviewer) {
+				r.host.answer(g, nativeclient.Handled)
+			}
+			after(20 * time.Second)
+			wantTexts(t, r, reviewer, append(readingTexts(1, 16), "0001", "gap")...)
+		})
+	})
+	t.Run("a later message, and the giving call itself fails", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, reviewer)
+			fails := true
+			r.host.fails = func(*given) error {
+				if fails {
+					return errors.New("the host cannot take it now")
+				}
+				return nil
+			}
+			r.svc.store(reviewer, "one")
+			r.svc.store(reviewer, "two")
+			r.start(t)
+			after(8 * time.Second)
+			wantTexts(t, r, reviewer, "one", "one")
+			fails = false
+			after(20 * time.Second)
+			wantTexts(t, r, reviewer, "one", "one", "one", "two")
+		})
+	})
+}
+
+func TestADefiniteAnswerCountsForALaterMessage(t *testing.T) {
+	t.Parallel()
+	for _, first := range []string{"the not now", "the definite one"} {
+		t.Run("first comes "+first, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = nil
+				for _, text := range readingTexts(1, 3) {
+					r.svc.store(reviewer, text)
+				}
+				r.start(t)
+				after(time.Second)
+				open := r.host.open(reviewer)
+				answers := []func(){
+					func() { r.host.answer(open[0], nativeclient.NotNow) },
+					func() { r.host.answer(open[1], nativeclient.Handled) },
+				}
+				if first != "the not now" {
+					slices.Reverse(answers)
+				}
+				for _, answer := range answers {
+					answer()
+				}
+				r.host.answer(open[2], nativeclient.NotNow)
+				hostAnswers(r, handles)
+				after(20 * time.Second)
+				wantTexts(t, r, reviewer, "0001", "0002", "0003", "0001", "0003")
+				readingUnread(t, r, reviewer, 0)
+			})
+		})
+	}
+}
+
 func TestCase_R12_TheThirdIsPutOffLater(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -643,6 +724,21 @@ func TestCase_R13(t *testing.T) {
 				t.Errorf("a page after %d was read when the host had been given %d messages", q.After, len(got))
 			}
 		}
+	})
+}
+
+func TestCase_R13_TheNextPageDoesNotWaitForTheHost(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.pageLooksAt = 4
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		for _, text := range readingTexts(1, 12) {
+			r.svc.store(reviewer, text)
+		}
+		r.start(t)
+		after(5 * time.Second)
+		wantTexts(t, r, reviewer, readingTexts(1, 12)...)
 	})
 }
 
@@ -1023,6 +1119,41 @@ func TestCase_H1(t *testing.T) {
 	})
 }
 
+func TestCase_H1_FifteenGoOnBesideIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.store(reviewer, "stands")
+		stands := time.Now().Add(20 * time.Minute)
+		r.host.answers = func(g *given) *nativeclient.Answer {
+			if g.Text == "stands" || time.Now().After(stands) {
+				return nil
+			}
+			return &nativeclient.Handled
+		}
+		r.start(t)
+		after(3 * time.Minute)
+		if lines := logOf(t, r, reviewer); len(lines) != 1 {
+			t.Fatalf("the library logged %+v, want the one line of two minutes", lines)
+		}
+		texts := readingTexts(1, 40)
+		for _, text := range texts {
+			r.svc.store(reviewer, text)
+		}
+		after(time.Minute)
+		wantTexts(t, r, reviewer, append([]string{"stands"}, texts...)...)
+		readingUnread(t, r, reviewer, 1)
+		after(17 * time.Minute)
+		for _, text := range readingTexts(41, 60) {
+			r.svc.store(reviewer, text)
+		}
+		after(time.Minute)
+		if n := len(r.host.open(reviewer)); n != 16 {
+			t.Errorf("%d messages are open with the first, want 16", n)
+		}
+	})
+}
+
 func TestCase_H2(t *testing.T) {
 	t.Parallel()
 	for name, fails := range map[string]bool{"the host says not now": false, "the call fails": true} {
@@ -1270,6 +1401,30 @@ func TestCase_H2_TheConnectionChanges(t *testing.T) {
 	}
 }
 
+func TestCase_H2_ThePauseOutlivesTheConnection(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return &nativeclient.NotNow }
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		for range 5 {
+			after(48 * time.Second)
+			readingAway(r, 0)
+		}
+		after(10 * time.Second)
+		given := r.host.of(reviewer)
+		for i := 1; i < len(given); i++ {
+			if d := given[i].At.Sub(given[i-1].At); d < 5*time.Second || d > 5*time.Second+6*lag {
+				t.Errorf("the message comes %s after its last \"not now\", want 5 seconds", d)
+			}
+		}
+		if len(given) < 45 {
+			t.Errorf("the message came %d times in four minutes, want it every 5 seconds", len(given))
+		}
+	})
+}
+
 func readingAway(r *rig, down time.Duration) {
 	if down == 0 {
 		r.svc.lose(nil)
@@ -1318,6 +1473,26 @@ func TestAMessageThatIsGoneIsNotWaitedFor(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestAMessageThatIsPutOffComesAgainAlsoAfterItHasExpired(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.store(reviewer, "one")
+		r.host.answers = func(*given) *nativeclient.Answer {
+			r.svc.with(func() { r.svc.mail[reviewer] = nil })
+			return &nativeclient.NotNow
+		}
+		r.start(t)
+		after(2 * time.Second)
+		hostAnswers(r, handles)
+		after(time.Minute)
+		wantTexts(t, r, reviewer, "one", "one")
+		if receipts := r.svc.sent(native.RoleCallVerbReceipt, reviewer); len(receipts) != 1 {
+			t.Errorf("%d receipts go out for a message that has expired, want one, which is answered done", len(receipts))
+		}
+	})
 }
 
 func TestARoleThatIsGoneDoesNotWaitForTheHost(t *testing.T) {
@@ -1415,6 +1590,415 @@ func TestEachGapWaitsForTheHostByItself(t *testing.T) {
 		}
 		if all := r.Status(); all[0].Reason != nativeclient.ReasonHost {
 			t.Errorf("the status is %+v, want one that waits for the host", all[0])
+		}
+	})
+}
+
+func TestAMethodOfTheHostThatDoesNotReturnIsNotSilent(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{"Tell", "Give"} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				const still = 20 * time.Second
+				r := newRig(t, reviewer)
+				r.config.Times.Still = still
+				release := make(chan struct{})
+				wait := func() { <-release }
+				if method == "Tell" {
+					r.host.busy = func(nativeclient.Word) { wait() }
+				} else {
+					r.host.answers = func(g *given) *nativeclient.Answer {
+						g.answer(nativeclient.Handled)
+						wait()
+						return nil
+					}
+				}
+				if method == "Give" {
+					r.svc.store(reviewer, "one")
+				}
+				begun := time.Now()
+				r.start(t)
+				after(still - time.Second)
+				if lines := logOf(t, r, reviewer); len(lines) != 0 {
+					t.Errorf("the library logged %+v before %s were over", lines, still)
+				}
+				after(2 * time.Second)
+				lines := logOf(t, r, reviewer)
+				if len(lines) != 1 || !strings.Contains(lines[0].WaitsFor, "host") || lines[0].Since.Sub(begun) > time.Second {
+					t.Fatalf("the library logged %+v, want one line that names the host since the call began", lines)
+				}
+				if s := r.Status()[0]; s.Reason != nativeclient.ReasonHost || !s.Since.Equal(lines[0].Since) {
+					t.Errorf("the status is %+v, want the host since %s", s, lines[0].Since)
+				}
+				close(release)
+				after(time.Second)
+				if lines := logOf(t, r, reviewer); len(lines) != 2 || lines[1].WaitsFor != "" {
+					t.Errorf("the library logged %+v, want one line more once the method returns", lines)
+				}
+				readingUnread(t, r, reviewer, 0)
+			})
+		})
+	}
+}
+
+func TestAWordOfALostRoleThatDoesNotReturnIsNotSilent(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.config.Times.Still = 20 * time.Second
+		release := make(chan struct{})
+		r.host.busy = func(w nativeclient.Word) {
+			if w.Kind == nativeclient.WordLost {
+				<-release
+			}
+		}
+		r.start(t)
+		after(10 * time.Second)
+		first := r.svc.leaseOf(reviewer).epoch
+		r.svc.take(reviewer)
+		pushRaw(r, reviewer.Name, first)
+		after(21 * time.Second)
+		if lines := logOf(t, r, reviewer); len(lines) != 1 || !strings.Contains(lines[0].WaitsFor, "host") {
+			t.Errorf("the library logged %+v, want one line that names the host after 20 seconds", lines)
+		}
+		close(release)
+	})
+}
+
+func TestAHostThatDoesNotReturnToTheSessionIsNotSilent(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{"Tell no_rights", "Presence"} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				release := make(chan struct{})
+				if method == "Presence" {
+					r.config.Presence = func() native.Presence { <-release; return native.Presence{} }
+				} else {
+					r.config.Rights = nativeclient.Rights{}
+					r.host.busy = func(nativeclient.Word) { <-release }
+				}
+				s, err := nativeclient.Start(r.config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				after(2*time.Minute + time.Second)
+				if n := strings.Count(r.logs.String(), `"method":"`+method+`"`); n != 1 {
+					t.Errorf("the library says %d times that the host does not return from %s, want once: %s", n, method, r.logs.String())
+				}
+				close(release)
+				s.Close()
+			})
+		})
+	}
+}
+
+func TestThePauseBeforeANewDialIsTheHostsToSet(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.config.Times.Redial = 300 * time.Millisecond
+		var dials []time.Time
+		dial := r.config.Dial
+		r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+			if dials = append(dials, time.Now()); len(dials) < 3 {
+				return nil, errors.New("the server is not there")
+			}
+			return dial(ctx, rights, events)
+		}
+		r.start(t)
+		after(5 * time.Second)
+		if len(dials) != 3 || dials[1].Sub(dials[0]) != 300*time.Millisecond || dials[2].Sub(dials[1]) != 600*time.Millisecond {
+			t.Errorf("the session dials at %v, want pauses of 300ms and 600ms", dials)
+		}
+	})
+}
+
+func TestThePauseAfterANotNowIsTheHostsToSet(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.config.Times.PutOff = 700 * time.Millisecond
+		r.host.answers = func(*given) *nativeclient.Answer { return &nativeclient.NotNow }
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(10 * time.Second)
+		tries := r.host.of(reviewer)
+		for i, g := range tries[1:] {
+			if waited := g.At.Sub(tries[i].At); waited != 700*time.Millisecond {
+				t.Fatalf("the message came again after %s, want 700ms", waited)
+			}
+		}
+		if len(tries) < 10 {
+			t.Errorf("the message came %d times in ten seconds", len(tries))
+		}
+	})
+}
+
+func TestCase_G1_EachOfTwoGapsIsSaved(t *testing.T) {
+	t.Parallel()
+	for _, breaks := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the connection breaks %t", breaks), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				saves := false
+				r.host.answers = func(*given) *nativeclient.Answer {
+					if saves {
+						return &nativeclient.Handled
+					}
+					return &nativeclient.NotNow
+				}
+				r.start(t)
+				after(20 * time.Second)
+				gap := func() time.Time {
+					at := time.Now().Truncate(time.Millisecond)
+					r.svc.with(func() { r.svc.gaps[reviewer] = at })
+					return at
+				}
+				one := gap()
+				r.svc.push(reviewer)
+				after(2 * time.Second)
+				two := gap()
+				if breaks {
+					r.svc.lose(nil)
+				} else {
+					r.svc.push(reviewer)
+				}
+				after(time.Second)
+				r.host.mu.Lock()
+				saves = true
+				r.host.mu.Unlock()
+				began := time.Now()
+				after(5 * time.Minute)
+				var saved []time.Time
+				for _, g := range r.host.of(reviewer) {
+					if g.Item.Copy == nil && !g.At.Before(began) {
+						saved = append(saved, g.Item.Gap)
+					}
+				}
+				if len(saved) != 2 || !saved[0].Equal(one) || !saved[1].Equal(two) {
+					t.Errorf("the host saves the gaps %v, want %s and %s once each", saved, one, two)
+				}
+			})
+		})
+	}
+}
+
+func TestAGapComesAgainOnlyOnceALaterOneHasEnded(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(20 * time.Second)
+		for range 2 {
+			r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Truncate(time.Millisecond) })
+			r.svc.push(reviewer)
+			after(2 * time.Second)
+		}
+		gaps := r.host.open(reviewer)[1:]
+		if len(gaps) != 2 {
+			t.Fatalf("the host has %d gaps, want two", len(gaps))
+		}
+		r.host.answer(gaps[0], nativeclient.NotNow)
+		after(time.Minute)
+		if n := len(r.host.of(reviewer)); n != 3 {
+			t.Errorf("%d items have come, want three while the later gap is still open", n)
+		}
+		r.host.answer(gaps[1], nativeclient.NotNow)
+		after(6 * time.Second)
+		if n := len(r.host.of(reviewer)); n != 5 {
+			t.Errorf("%d items have come once both gaps are put off, want five", n)
+		}
+	})
+}
+
+func TestAWordAboutTheSessionThatHangsDelaysNoRole(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		release := make(chan struct{})
+		r.host.busy = func(w nativeclient.Word) {
+			if w.Role == (nativeclient.Role{}) {
+				<-release
+			}
+		}
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb == native.HeartbeatVerb && q.beat.End == "" {
+				return &treatment{answer: must(native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{RequestID: q.beat.RequestID, Refusal: &native.HeartbeatRefusal{Code: native.HeartbeatRefusalBadRequest}}))}
+			}
+			return nil
+		}
+		r.start(t)
+		after(time.Minute)
+		r.svc.lose(nil)
+		after(time.Second)
+		r.svc.store(reviewer, "one")
+		r.svc.push(reviewer)
+		after(time.Minute)
+		readingUnread(t, r, reviewer, 0)
+		close(release)
+	})
+}
+
+func TestANewReadDoesNotWaitForOneThatWasGivenUp(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(20 * time.Second)
+		reads := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer))
+		r.svc.with(func() {
+			r.svc.treat = func(q request, n int) *treatment {
+				return &treatment{loseRequest: q.Verb == native.RoleCallVerbCatchup && n == reads+1}
+			}
+		})
+		r.svc.push(reviewer)
+		after(time.Second)
+		r.Release(reviewer)
+		after(time.Second)
+		asked := time.Now()
+		tenureClaim(t, r, reviewer, false)
+		after(30 * time.Second)
+		sent := r.svc.sent(native.RoleCallVerbCatchup, reviewer)[reads:]
+		if len(sent) < 2 {
+			t.Fatalf("%d reads go out, want the one that is given up and a new one", len(sent))
+		}
+		pushWithin(t, "the new read goes", sent[1].At.Sub(asked), 0, 500*time.Millisecond)
+	})
+}
+
+func TestAGapThatIsPutOffLaterBringsNoNewRead(t *testing.T) {
+	t.Parallel()
+	for _, open := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the host has the gap when the role is won again %t", open), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				notNow := func(*given) *nativeclient.Answer { return &nativeclient.NotNow }
+				r.host.answers = notNow
+				r.start(t)
+				after(20 * time.Second)
+				r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Truncate(time.Millisecond) })
+				r.svc.push(reviewer)
+				after(12 * time.Second)
+				if open {
+					hostAnswers(r, func(*given) *nativeclient.Answer { return nil })
+				}
+				after(6 * time.Second)
+				r.svc.lose(nil)
+				after(12 * time.Second)
+				if open {
+					hostAnswers(r, notNow)
+					r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
+				}
+				reads, given := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)), len(r.host.of(reviewer))
+				after(10 * time.Minute)
+				if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)) - reads; n != 0 {
+					t.Errorf("%d reads go out in ten minutes, and nothing but the host's answers has changed", n)
+				}
+				if n := len(r.host.of(reviewer)) - given; n < 100 {
+					t.Errorf("the gap comes %d times in ten minutes, want it every five seconds", n)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_G1_AGapWaitsForThePageOfANewConnection(t *testing.T) {
+	t.Parallel()
+	for _, saved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another holder has saved it %t", saved), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return &nativeclient.NotNow }
+				r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Add(-time.Hour) })
+				r.start(t)
+				after(14 * time.Second)
+				r.svc.lose(errors.New("nobody answers"))
+				if saved {
+					r.svc.take(reviewer)
+					r.svc.with(func() { delete(r.svc.gaps, reviewer) })
+				}
+				given, reads := len(r.host.of(reviewer)), len(r.svc.sent(native.RoleCallVerbCatchup, reviewer))
+				after(20 * time.Second)
+				r.svc.with(func() { r.svc.refuse = nil })
+				after(time.Minute)
+				all := r.host.of(reviewer)[given:]
+				if saved {
+					if len(all) != 0 {
+						t.Errorf("the gap comes %d times more, and another holder has saved it", len(all))
+					}
+					return
+				}
+				if read := r.svc.sent(native.RoleCallVerbCatchup, reviewer)[reads]; len(all) == 0 || all[0].At.Sub(read.At) < lag {
+					t.Errorf("the gap comes %+v, want it after the answer to the read of the new connection", all)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_G1_TheHostPutsAGapOffWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.start(t)
+		after(20 * time.Second)
+		gap := func() time.Time {
+			at := time.Now().Truncate(time.Millisecond)
+			r.svc.with(func() { r.svc.gaps[reviewer] = at })
+			r.svc.push(reviewer)
+			after(2 * time.Second)
+			return at
+		}
+		first, second := gap(), gap()
+		r.svc.lose(errors.New("nobody answers"))
+		after(time.Second)
+		for _, g := range r.host.open(reviewer) {
+			r.host.answer(g, nativeclient.NotNow)
+		}
+		hostAnswers(r, handles)
+		r.svc.with(func() { r.svc.refuse = nil })
+		after(time.Minute)
+		var saved []time.Time
+		for _, g := range r.host.of(reviewer)[2:] {
+			saved = append(saved, g.Item.Gap)
+		}
+		if !slices.EqualFunc(saved, []time.Time{first, second}, time.Time.Equal) {
+			t.Errorf("the host saves the gaps %v, want %v and %v once each", saved, first, second)
+		}
+	})
+}
+
+func TestCase_G1_AGapGoesWithTheRole(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return &nativeclient.NotNow }
+		r.start(t)
+		after(20 * time.Second)
+		r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Truncate(time.Millisecond) })
+		r.svc.push(reviewer)
+		after(12 * time.Second)
+		r.svc.take(reviewer)
+		after(2 * time.Minute)
+		r.svc.with(func() { delete(r.svc.gaps, reviewer) })
+		receiptFree(r, reviewer)
+		given := len(r.host.of(reviewer))
+		tenureClaim(t, r, reviewer, false)
+		after(time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld)
+		if n := len(r.host.of(reviewer)) - given; n != 0 {
+			t.Errorf("the gap comes %d times more, and the holder between has saved it", n)
 		}
 	})
 }

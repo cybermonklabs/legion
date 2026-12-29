@@ -30,8 +30,12 @@ import (
 // HeartbeatMost the longest pause before one that was not taken goes again. The last two together part two
 // heartbeats at most while none is taken, and the read service counts on 40 seconds.
 //
-// Dial bounds one whole dial. A connection that stood for less than Lasting counts as a dial that failed. End
-// is how long an end, or a release, waits for the host's answers and their receipts, and Farewell how long an
+// Dial bounds one whole dial. A connection that stood for less than Lasting counts as a dial that failed.
+// Redial is the longest pause before the first new dial, and before a heartbeat that was not taken goes again
+// for the first time. It doubles up to HeartbeatMost. PutOff is the pause after the host's last
+// answer for a role, before the first item that it has put off comes again.
+//
+// End is how long an end, or a release, waits for the host's answers and their receipts, and Farewell how long an
 // end then waits for the answer to the session's last heartbeat.
 type Times struct {
 	Repeat, RepeatMost                        time.Duration
@@ -42,7 +46,8 @@ type Times struct {
 	LossWithin                                time.Duration
 	Still                                     time.Duration
 	Heartbeat, HeartbeatAnswer, HeartbeatMost time.Duration
-	Dial, Lasting                             time.Duration
+	Dial, Redial, Lasting                     time.Duration
+	PutOff                                    time.Duration
 	End, Farewell                             time.Duration
 }
 
@@ -53,7 +58,8 @@ func DefaultTimes() Times {
 		ClaimMost: time.Minute, ClaimQuiet: time.Minute, ClaimLate: 12 * time.Minute, ReadAnew: time.Minute,
 		LossWithin: 5 * time.Second, Still: 2 * time.Minute,
 		Heartbeat: 90 * time.Second, HeartbeatAnswer: 10 * time.Second, HeartbeatMost: 30 * time.Second,
-		Dial: 20 * time.Second, Lasting: 10 * time.Second, End: 10 * time.Second, Farewell: 5 * time.Second,
+		Dial: 20 * time.Second, Redial: 4 * time.Second, Lasting: 10 * time.Second, PutOff: 5 * time.Second,
+		End: 10 * time.Second, Farewell: 5 * time.Second,
 	}
 }
 
@@ -63,7 +69,8 @@ func (t Times) withDefaults() Times {
 		{&t.Repeat, &d.Repeat}, {&t.RepeatMost, &d.RepeatMost}, {&t.PauseLeast, &d.PauseLeast}, {&t.ClaimMost, &d.ClaimMost},
 		{&t.ClaimQuiet, &d.ClaimQuiet}, {&t.ClaimLate, &d.ClaimLate}, {&t.ReadAnew, &d.ReadAnew}, {&t.LossWithin, &d.LossWithin},
 		{&t.Still, &d.Still}, {&t.Heartbeat, &d.Heartbeat}, {&t.HeartbeatAnswer, &d.HeartbeatAnswer},
-		{&t.HeartbeatMost, &d.HeartbeatMost}, {&t.Dial, &d.Dial}, {&t.Lasting, &d.Lasting}, {&t.End, &d.End}, {&t.Farewell, &d.Farewell},
+		{&t.HeartbeatMost, &d.HeartbeatMost}, {&t.Dial, &d.Dial}, {&t.Redial, &d.Redial}, {&t.Lasting, &d.Lasting},
+		{&t.PutOff, &d.PutOff}, {&t.End, &d.End}, {&t.Farewell, &d.Farewell},
 	} {
 		*f.own = cmp.Or(*f.own, *f.standard)
 	}
@@ -103,6 +110,8 @@ type Session struct {
 	work   sync.WaitGroup
 	turn   chan struct{}
 	beaten chan struct{}
+	said   chan struct{}
+	words  []Word
 
 	sending sync.Mutex
 
@@ -142,7 +151,7 @@ func Start(cfg Config) (*Session, error) {
 		}
 	}
 	s := &Session{
-		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1), beaten: make(chan struct{}, 1),
+		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1), beaten: make(chan struct{}, 1), said: make(chan struct{}, 1),
 		roles: map[Role]*holder{}, rights: cfg.Rights, finished: map[*holder]bool{}, allDone: make(chan struct{}),
 		repairs: map[string]bool{},
 	}
@@ -159,6 +168,7 @@ func Start(cfg Config) (*Session, error) {
 	}
 	s.work.Go(s.stayConnected)
 	s.work.Go(s.watchHeartbeat)
+	s.work.Go(s.tellWords)
 	return s, nil
 }
 
@@ -279,6 +289,47 @@ func (s *Session) SetRights(rights Rights) {
 	}
 }
 
+func (s *Session) tell(w Word) {
+	s.mu.Lock()
+	s.words = append(s.words, w)
+	s.mu.Unlock()
+	select {
+	case s.said <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Session) tellWords() {
+	for s.ctx.Err() == nil {
+		s.mu.Lock()
+		words := s.words
+		s.words = nil
+		s.mu.Unlock()
+		for _, w := range words {
+			s.callsHost("Tell "+string(w.Kind), func() { s.cfg.Host.Tell(w) })
+		}
+		select {
+		case <-s.said:
+		case <-s.ctx.Done():
+		}
+	}
+}
+
+func (s *Session) callsHost(method string, call func()) {
+	since, returned := s.clock.Now(), make(chan struct{})
+	s.work.Go(func() {
+		timer := s.clock.NewTimer(s.times.Still)
+		defer timer.Stop()
+		select {
+		case <-returned:
+		case <-timer.C():
+			s.log.Error("the host does not return", "method", method, "since", since)
+		}
+	})
+	call()
+	close(returned)
+}
+
 func (s *Session) nudge() {
 	select {
 	case s.turn <- struct{}{}:
@@ -303,7 +354,7 @@ func (s *Session) stayConnected() {
 			}
 			if !has {
 				s.log.Error("the session has no rights, so none of its roles gets mail")
-				s.cfg.Host.Tell(Word{Kind: WordNoRights})
+				s.tell(Word{Kind: WordNoRights})
 			}
 		}
 		if !given {
@@ -375,7 +426,7 @@ func (s *Session) await(lost <-chan error, d time.Duration) (err error, broken b
 }
 
 func (s *Session) quickWait(tries int) time.Duration {
-	most := doubled(4*time.Second, tries, s.times.HeartbeatMost)
+	most := doubled(s.times.Redial, tries, s.times.HeartbeatMost)
 	return min(most, time.Second+time.Duration(rand.Int64N(int64(most))))
 }
 
@@ -440,8 +491,10 @@ func (s *Session) roleEnded(h *holder) {
 // it has and for their receipts, says goodbye, and releases no role: a later session of the agent takes
 // them over at once. It ends within Times.End and Times.Farewell together, or by the deadline of ctx where
 // that is sooner. The goodbye keeps a share of that time, since without it the agent's next session waits
-// until this one no longer counts as live. It ends in Close, so no method of the host may call it. A
-// second End waits for the first one, or cuts it off by its own ctx.
+// until this one no longer counts as live. It ends in Close, so no method of the host may call it, and one
+// that does not return holds it up beyond every bound.
+//
+// A second End waits for the first one, or cuts it off by its own ctx.
 func (s *Session) End(ctx context.Context) {
 	wait, farewell := s.times.End, s.times.Farewell
 	if by, ok := ctx.Deadline(); ok {
@@ -483,7 +536,8 @@ func (s *Session) within(ctx context.Context, d time.Duration, done <-chan struc
 }
 
 // Close ends the session at once, as a crash would. Whatever the host still has comes again to the next
-// holder of its role. It waits for the calls of the host that run, so no method of the host may call it.
+// holder of its role. It waits for the calls of the host that run, however long they take, so no method of the
+// host may call it.
 func (s *Session) Close() {
 	s.mu.Lock()
 	s.cancel()

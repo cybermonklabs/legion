@@ -186,6 +186,8 @@ func (h *holder) forget(c *call) {
 	switch c {
 	case h.reading:
 		h.reading = nil
+	case h.oldRead:
+		h.oldRead = nil
 	case h.losing:
 		h.losing = nil
 	case h.asking:
@@ -340,7 +342,7 @@ func (h *holder) newAsk(why purpose) *call {
 				case seen != nil:
 					h.superseded(h.saidAt)
 				default:
-					h.suspend()
+					h.endEpoch(h.epoch, claimedAgain)
 				}
 				if h.answers(c) {
 					h.wish.seen, h.wish.seenRead = seen, true
@@ -371,17 +373,14 @@ func (h *holder) newRelease() *call {
 			if h.releasing != epoch {
 				return
 			}
-			h.releaseEnds()
 			if h.wanted {
 				h.releaseMode = native.RoleReleaseModeRelease
 			}
-			switch {
-			case !h.held || h.epoch != epoch:
-			case v.do == claimAgain:
-				h.letGo()
-			default:
-				h.drop()
+			how := goneToAnother
+			if v.do == claimAgain {
+				how = givenUp
 			}
+			h.endEpoch(epoch, how)
 		},
 	}
 }
@@ -406,7 +405,7 @@ func (h *holder) newRead(now time.Time) *call {
 		},
 	}
 	c.react = func(v verdict) {
-		h.reading = nil
+		h.forget(c)
 		switch {
 		case v.do != take:
 			h.react(c, v)

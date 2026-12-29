@@ -254,6 +254,38 @@ func TestCase_C5(t *testing.T) {
 	})
 }
 
+func TestALossIsToldAgainWhereItNamesAnotherHolder(t *testing.T) {
+	t.Parallel()
+	const third = "01a2a80a-e8ad-7241-9081-1218b905ccc0"
+	for _, gives := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the host has let it go %t", gives), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.start(t)
+				after(10 * time.Second)
+				r.svc.take(reviewer)
+				after(100 * time.Second)
+				lost := wordsOf(r, reviewer, nativeclient.WordLost)
+				if len(lost) != 1 || lost[0].Holder == nil || lost[0].Holder.Session != otherSession {
+					t.Fatalf("the host hears %+v, want the loss with its holder", lost)
+				}
+				if gives {
+					r.Release(reviewer)
+				}
+				r.svc.grant(reviewer, third, "third")
+				after(6 * time.Minute)
+				lost = wordsOf(r, reviewer, nativeclient.WordLost)
+				switch {
+				case gives && len(lost) != 1:
+					t.Errorf("the host has let the role go and hears %+v", lost)
+				case !gives && (len(lost) != 2 || lost[1].Holder == nil || lost[1].Holder.Session != third):
+					t.Errorf("the host hears %+v, want the loss once more with the new holder", lost)
+				}
+			})
+		})
+	}
+}
+
 func TestCase_C6(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -497,6 +529,58 @@ func TestCase_C8(t *testing.T) {
 	})
 }
 
+func TestCase_C8_TheHostsOwnRefusal(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (*rig, func()) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return new(nativeclient.Never("no such thing")) }
+		lost := true
+		r.svc.treat = func(q request, _ int) *treatment {
+			return &treatment{loseRequest: q.Verb == native.RoleCallVerbRefuse && lost}
+		}
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(2 * time.Second)
+		return r, func() { r.svc.with(func() { lost = false }) }
+	}
+	t.Run("the connection breaks", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, answers := setup(t)
+			before := len(r.svc.sent(native.RoleCallVerbRefuse, reviewer))
+			pushReconnect(r)
+			up := time.Now()
+			after(time.Second)
+			refusals := r.svc.sent(native.RoleCallVerbRefuse, reviewer)
+			if len(refusals) != before+1 || refusals[before].At.Sub(up) > 100*time.Millisecond {
+				t.Errorf("the refusals were %+v, want one more at once on the new connection", refusals)
+			}
+			answers()
+			after(10 * time.Minute)
+			readingUnread(t, r, reviewer, 0)
+			wantTexts(t, r, reviewer, "one")
+		})
+	})
+	t.Run("the role is lost", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, answers := setup(t)
+			epoch := r.svc.leaseOf(reviewer).epoch
+			r.svc.take(reviewer)
+			after(100 * time.Second)
+			wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+			answers()
+			lost := time.Now()
+			receiptFree(r, reviewer)
+			tenureClaim(t, r, reviewer, false)
+			after(time.Minute)
+			if late := receiptCallsOf(r, lost, epoch); len(late) != 0 {
+				t.Errorf("the lost epoch still went out: %+v", late)
+			}
+			wantTexts(t, r, reviewer, "one", "one")
+			readingUnread(t, r, reviewer, 0)
+		})
+	})
+}
+
 // A host can give any text as its reason, and the refusal goes out.
 func TestARefusalGoesOutWhateverItsReason(t *testing.T) {
 	t.Parallel()
@@ -602,6 +686,39 @@ func TestCase_C10(t *testing.T) {
 	})
 }
 
+func TestTheNumberOutlivesNewRightsAndANewConnection(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		numbers := func() (all []uint64) {
+			for _, g := range r.host.of(reviewer) {
+				all = append(all, g.Item.PutOffs)
+			}
+			return all
+		}
+		failed := false
+		r.host.fails = func(*given) error {
+			if failed {
+				return nil
+			}
+			failed = true
+			return errors.New("the host cannot take it now")
+		}
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(12 * time.Second)
+		for _, change := range []func(){func() { r.SetRights(rights("other")) }, func() { pushReconnect(r) }} {
+			r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
+			change()
+			after(12 * time.Second)
+		}
+		if got, want := numbers(), []uint64{0, 1, 2, 3}; !slices.Equal(got, want) {
+			t.Errorf("the calls carry %v, want %v: a call that failed counts, and neither new rights nor a new connection begin anew", got, want)
+		}
+	})
+}
+
 func TestAnAnswerToAnEarlierCallChangesNothing(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -652,14 +769,13 @@ func TestCase_G4(t *testing.T) {
 				if lines := r.logs.lines("ERROR"); len(lines) != 1 {
 					t.Errorf("the errors are %q, want one for the gap", lines)
 				}
-				connections := 1
 				if breaks {
 					pushReconnect(r)
-					connections = 2
 				}
 				after(10 * time.Minute)
-				if lines := r.logs.lines("ERROR"); len(lines) != connections || !strings.Contains(lines[0], `"gap"`) {
-					t.Errorf("the errors of ten minutes are %q, want one for the gap on each connection", lines)
+				lines := r.logs.lines("ERROR")
+				if len(lines) != 2 || !strings.Contains(lines[0], `"gap"`) || !strings.Contains(lines[1], "stands still") {
+					t.Errorf("the errors of ten minutes are %q, want one for the gap and one after two minutes", lines)
 				}
 				refused := len(gaps())
 				if n := len(r.host.of(reviewer)) - refused; n != 0 {
@@ -702,5 +818,28 @@ func TestCase_C5_TheConnectionIsDown(t *testing.T) {
 		r.svc.lose(errors.New("the server is not there"))
 		after(5 * time.Second)
 		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+	})
+}
+
+func TestCase_C5_TheHolderIsNotKnown(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		r.svc.treat = func(q request, _ int) *treatment {
+			return &treatment{loseRequest: q.Verb == native.RoleCallVerbRead}
+		}
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(time.Second)
+		r.svc.take(reviewer)
+		asked := time.Now()
+		r.host.answer(r.host.nth(reviewer, 1), nativeclient.Handled)
+		after(20 * time.Second)
+		lost := wordsOf(r, reviewer, nativeclient.WordLost)
+		if len(lost) != 1 || lost[0].Holder != nil {
+			t.Fatalf("the host hears %+v, want one loss without a holder, since nobody could name one", lost)
+		}
+		pushWithin(t, "the word comes after the superseded", lost[0].At.Sub(asked), 5*time.Second, 5*time.Second+4*lag)
 	})
 }

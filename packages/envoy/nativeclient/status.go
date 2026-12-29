@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -19,7 +20,7 @@ const (
 	ReasonNoAnswer Reason = "no_answer"
 	// ReasonPause: the service named a time to wait.
 	ReasonPause Reason = "pause"
-	// ReasonHost: the host has an item of the role, or has put one off.
+	// ReasonHost: the host has not answered an item of the role, or has not returned from a call for it.
 	ReasonHost Reason = "host"
 	// ReasonNewerFormat: a message of the role waits for a newer release.
 	ReasonNewerFormat Reason = "newer_format"
@@ -141,7 +142,11 @@ func (h *holder) watch(now time.Time) {
 	if still := over(asked); still != h.still.host {
 		h.still.host = still
 		if still {
-			h.log().Info("the role stands still", "waits_for", "the host", "since", asked)
+			level := slog.LevelInfo
+			if h.row.refusesAGap() {
+				level = slog.LevelError
+			}
+			h.log().Log(h.s.ctx, level, "the role stands still", "waits_for", "the host", "since", asked)
 		} else {
 			h.log().Info("the role moves again")
 		}

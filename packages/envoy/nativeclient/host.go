@@ -24,12 +24,15 @@ func (r Role) String() string { return r.Project + "." + r.Name }
 // Give hands the host one item and returns at once. The host answers later, or before it returns, by answer,
 // from any goroutine. The first answer to each call counts, and a later one changes nothing. What answer
 // returns is the number of "not now"s of the role, this one among them: from then on the host answers NotNow
-// to each item whose PutOffs is lower. An error counts as a "not now". ctx ends when the session no longer
-// waits for the answer.
+// to each item whose PutOffs is lower. An error counts as a "not now". ctx ends with the session, and not
+// when the role is lost or given up.
 //
 // Tell tells the host what became of a role or of the session, and returns at once. It does not wait for the
-// answers to items that the host has. Words about the session itself can come from two goroutines at once.
-// While WordHeartbeatRefused or WordNoRights does not return, the session sends no heartbeat.
+// answers to items that the host has. Words about the session itself come from one more
+// goroutine, so one that does not return delays no role and no heartbeat.
+//
+// A call that does not return for Times.Still is logged, one of Config.Presence too, and for a role that is held
+// Session.Status names the host as the reason. End and Close wait for it.
 type Host interface {
 	Give(ctx context.Context, item Item, answer func(Answer) (putOffs uint64)) error
 	Tell(Word)

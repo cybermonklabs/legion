@@ -152,6 +152,37 @@ func TestCase_E1(t *testing.T) {
 	}
 }
 
+func TestCase_E1_TheEndDoesNotWaitForReceiptsPastItsBound(t *testing.T) {
+	t.Parallel()
+	for _, within := range []time.Duration{0, time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, reviewer)
+			r.host.answers = handles
+			r.svc.treat = func(q request, _ int) *treatment {
+				return &treatment{loseRequest: q.Verb == native.RoleCallVerbReceipt}
+			}
+			r.start(t)
+			after(2 * time.Second)
+			r.svc.store(reviewer, "one")
+			after(time.Second)
+			ctx, bound := context.Background(), 10*time.Second
+			if within > 0 {
+				limited, cancel := context.WithTimeout(ctx, within)
+				defer cancel()
+				ctx, bound = limited, within
+			}
+			began := time.Now()
+			r.End(ctx)
+			if took := time.Since(began); took > bound+4*lag {
+				t.Errorf("the end takes %s while a receipt has no answer, want at most %s", took, bound)
+			}
+			if last := r.svc.last(native.HeartbeatVerb, nativeclient.Role{}); last.beat.End == "" {
+				t.Error("the session says no goodbye")
+			}
+		})
+	}
+}
+
 // A second End waits for the first one, and its own deadline cuts both off.
 func TestASecondEndWaitsForTheFirst(t *testing.T) {
 	t.Parallel()

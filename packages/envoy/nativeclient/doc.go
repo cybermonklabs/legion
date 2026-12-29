@@ -37,8 +37,8 @@
 //     the number. It keeps a refusal for good too, and the same item gets the same answer when it comes
 //     again.
 //   - It returns from Give and from Tell at once. While it does not, the role gets nothing more, and hears
-//     no word either. While Config.Presence, or the Tell of WordHeartbeatRefused or WordNoRights, does not
-//     return, no heartbeat goes out, and the session soon looks gone.
+//     no word either, and End and Close wait for it. While
+//     Config.Presence does not return, no heartbeat goes out, and the session soon looks gone.
 //   - It forgets the number that answers gave it when it starts a new Session, which counts from 0.
 //   - It answers a gap that it has shown before with Handled.
 //   - It keeps the last word of each role itself. A Claim for a role that the session holds already brings
@@ -46,8 +46,10 @@
 //   - It gives End a deadline where its program has to be gone sooner than the session's own bound.
 //   - Once it hears WordLost or WordNotAllowed it shows no more of the role's mail, and answers NotNow for
 //     what it has not shown.
-//   - It names the native path for a role's agent only in a build whose library carries role mail and
-//     session mail.
+//   - It names the native path for an agent only in a build whose library carries both parts of session
+//     mail. The second part is the mail of a replaced session, a project that is taken away, CI events that
+//     come as references, and the move. For a role's agent the library has to carry role mail as well. This
+//     package carries role mail, and neither part of session mail yet.
 //
 // The package's Bazel target names each package that may import it. A program enters that list only with a
 // build that carries the commit it is made from (buildversion.commit), since operators find a program by

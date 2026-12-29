@@ -40,6 +40,7 @@ type standing struct {
 	epoch     uint64
 	lost      bool
 	forbidden bool
+	wishes    bool
 }
 
 func waitOf(retryAfterMs uint64) verdict {
@@ -82,7 +83,7 @@ func afterRead(raw []byte, s standing) (verdict, error) {
 	case native.LeaseResultUnavailable:
 		return waitOf(a.RetryAfterMs), nil
 	case native.LeaseResultNotAllowed:
-		if concerns {
+		if concerns || s.wishes {
 			return verdict{do: forbid}, nil
 		}
 		return verdict{}, nil

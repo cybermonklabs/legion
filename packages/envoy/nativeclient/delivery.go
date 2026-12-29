@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	mostOpen    = 16
-	putOffPause = 5 * time.Second
+	mostOpen     = 16
+	ordersPerSeq = 1 << 10
 )
 
 type entryState int
@@ -41,6 +41,7 @@ type answered struct {
 type row struct {
 	host    Host
 	clock   clock.Clock
+	putOff  time.Duration
 	changed func()
 	refused func(time.Time)
 	kick    chan struct{}
@@ -54,15 +55,17 @@ type row struct {
 	answers    []answered
 	putOffs    uint64
 	flows      bool
+	unread     bool
 	run        uint64
 	rests      bool
 	restFrom   uint64
 	lastAnswer time.Time
+	called     time.Time
 	anew       bool
 }
 
-func newRow(host Host, c clock.Clock, changed func(), refused func(time.Time)) *row {
-	return &row{host: host, clock: c, changed: changed, refused: refused, kick: make(chan struct{}, 1), asked: map[string]time.Time{}}
+func newRow(host Host, c clock.Clock, putOff time.Duration, changed func(), refused func(time.Time)) *row {
+	return &row{host: host, clock: c, putOff: putOff, changed: changed, refused: refused, kick: make(chan struct{}, 1), asked: map[string]time.Time{}}
 }
 
 func (r *row) wake() {
@@ -78,9 +81,12 @@ func (r *row) serve(ctx context.Context) {
 		switch {
 		case word != nil:
 			r.host.Tell(*word)
+			r.returned()
 			continue
 		case next != nil:
-			if err := r.host.Give(ctx, next.item, func(a Answer) uint64 { return r.answer(next, given, a) }); err != nil {
+			err := r.host.Give(ctx, next.item, func(a Answer) uint64 { return r.answer(next, given, a) })
+			r.returned()
+			if err != nil {
 				r.answer(next, given, NotNow)
 			}
 			continue
@@ -108,13 +114,14 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 	if len(r.words) > 0 {
 		first := r.words[0]
 		r.words = r.words[1:]
+		r.calls()
 		return &first, nil, 0, 0
 	}
 	if r.rests {
 		if slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state == open && e.order > r.restFrom }) {
 			return nil, nil, 0, 0
 		}
-		if rest = r.lastAnswer.Add(putOffPause).Sub(r.clock.Now()); rest > 0 {
+		if rest = r.lastAnswer.Add(r.putOff).Sub(r.clock.Now()); rest > 0 {
 			return nil, nil, 0, rest
 		}
 		r.rests = false
@@ -124,7 +131,7 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 			}
 		}
 	}
-	if !r.flows || r.anew || r.hushed > 0 {
+	if !r.flows || r.unread || r.anew || r.hushed > 0 {
 		return nil, nil, 0, 0
 	}
 	calls := 0
@@ -144,7 +151,7 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 		r.asked[e.id] = r.clock.Now()
 	}
 	e.item.PutOffs = r.putOffs
-	r.changed()
+	r.calls()
 	return nil, e, e.given, 0
 }
 
@@ -173,11 +180,15 @@ func (r *row) answer(e *entry, given uint64, a Answer) uint64 {
 		if !r.rests || e.order < r.restFrom {
 			r.rests, r.restFrom = true, e.order
 		}
-		if e.run == r.run && r.flows {
+		if (e.run == r.run || e.item.Copy == nil) && r.flows {
 			e.state = putOff
 			break
 		}
-		r.entries = slices.Delete(r.entries, at, at+1)
+		if e.item.Copy == nil && r.mine {
+			e.state = waiting
+		} else {
+			r.entries = slices.Delete(r.entries, at, at+1)
+		}
 		if !r.mine {
 			delete(r.asked, e.id)
 		}
@@ -193,7 +204,7 @@ func (r *row) answer(e *entry, given uint64, a Answer) uint64 {
 }
 
 func (r *row) keepOpenLocked() {
-	r.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open })
+	r.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open && e.item.Copy != nil })
 }
 
 func (r *row) say(w Word) {
@@ -239,6 +250,7 @@ func (r *row) giveUp() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.mine = false
+	r.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open })
 	r.forgetLocked()
 }
 
@@ -259,7 +271,7 @@ func (r *row) forgetLocked() {
 func (r *row) flow() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.flows, r.mine = true, true
+	r.flows, r.mine, r.unread = true, true, true
 	r.wake()
 }
 
@@ -269,13 +281,14 @@ func (r *row) add(gap *Item, copies []*entry, anew bool) {
 	if r.anew && !anew {
 		return
 	}
+	r.unread = false
 	knows := func(like func(*entry) bool) bool {
 		return slices.ContainsFunc(r.entries, like) || slices.ContainsFunc(r.answers, func(a answered) bool { return like(a.entry) })
 	}
 	if gap != nil && !knows(func(e *entry) bool { return e.item.Copy == nil && !e.item.Gap.Before(gap.Gap) }) {
 		var last uint64
 		if n := len(r.entries); n > 0 {
-			last = r.entries[n-1].order | 1
+			last = r.entries[n-1].order + 1
 		}
 		r.entries = append(r.entries, &entry{id: gap.Gap.String(), item: *gap, order: last, run: r.run})
 	}
@@ -312,7 +325,7 @@ func (r *row) holds() bool {
 }
 
 func (r *row) holdsLocked() bool {
-	return slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state != open })
+	return slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state != open && e.item.Copy != nil })
 }
 
 func (r *row) busy() bool {
@@ -332,9 +345,28 @@ func (r *row) opened() (n int) {
 	return n
 }
 
+func (r *row) calls() {
+	r.called = r.clock.Now()
+	r.changed()
+}
+
+func (r *row) returned() {
+	r.mu.Lock()
+	r.called = time.Time{}
+	r.mu.Unlock()
+	r.changed()
+}
+
+func (r *row) refusesAGap() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(r.entries, func(e *entry) bool { return e.never })
+}
+
 func (r *row) oldest() (since time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	since = r.called
 	for _, at := range r.asked {
 		if since.IsZero() || at.Before(since) {
 			since = at

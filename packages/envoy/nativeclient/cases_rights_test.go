@@ -127,6 +127,9 @@ func TestCase_A1(t *testing.T) {
 					tenureReleased(t, r, planner, epoch)
 					for _, q := range r.svc.sent(native.RoleCallVerbRelease, planner) {
 						pushWithin(t, "the release goes after the "+run.verb+" was answered not_allowed", q.At.Sub(answered), 0, 0)
+						if q.release.Mode != native.RoleReleaseModeRelease {
+							t.Errorf("the role goes by %q, want it free at once", q.release.Mode)
+						}
 					}
 				} else {
 					tenureReleased(t, r, planner)
@@ -135,6 +138,33 @@ func TestCase_A1(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCase_A1_TheReleaseDoesNotWaitForTheHost(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, planner)
+		r.host.fails = func(*given) error {
+			time.Sleep(10 * time.Minute)
+			return nil
+		}
+		r.svc.store(planner, "one")
+		r.start(t)
+		after(time.Minute)
+		began := time.Now()
+		r.SetRights(rights("narrow"))
+		after(time.Minute)
+		releases := r.svc.sent(native.RoleCallVerbRelease, planner)
+		if len(releases) != 1 {
+			t.Fatalf("%d releases go out while the host is inside a call, want one", len(releases))
+		}
+		pushWithin(t, "the release goes after the rights have changed", releases[0].At.Sub(began), 0, 4*lag)
+		if !r.svc.leaseOf(planner).free {
+			t.Error("the role is not free for another session")
+		}
+		after(10 * time.Minute)
+		wantHeard(t, r, planner, nativeclient.WordHeld, nativeclient.WordNotAllowed)
+	})
 }
 
 func TestCase_A1_AHandBackGaveWayToTheClaim(t *testing.T) {
@@ -362,6 +392,27 @@ func TestCase_A3(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCase_A3_SixteenStayTheLimit(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		for _, text := range readingTexts(1, 30) {
+			r.svc.store(reviewer, text)
+		}
+		r.start(t)
+		after(15 * time.Second)
+		for _, change := range []func(){func() { r.SetRights(rights("other")) }, func() { pushReconnect(r) }} {
+			change()
+			after(time.Minute)
+			wantTexts(t, r, reviewer, readingTexts(1, 16)...)
+		}
+		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		after(time.Second)
+		wantTexts(t, r, reviewer, readingTexts(1, 17)...)
+	})
 }
 
 type tenureJudge struct {
@@ -794,28 +845,64 @@ func TestCase_A9(t *testing.T) {
 	}
 }
 
-func TestAClaimBeyondTheRightsIsAnsweredWithoutACall(t *testing.T) {
+func TestCase_A12_EachClaimOfTheHostGoesOut(t *testing.T) {
 	t.Parallel()
 	for _, byForce := range []bool{false, true} {
-		t.Run(fmt.Sprintf("by force %t", byForce), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t, planner)
-				r.config.Rights = rights("narrow")
-				r.start(t)
-				after(time.Second)
-				wantHeard(t, r, planner, nativeclient.WordNotAllowed)
-				calls := len(r.svc.sent(native.RoleCallVerbClaim, planner)) + len(r.svc.sent(native.RoleCallVerbRead, planner))
-				tenureClaim(t, r, planner, byForce)
-				after(time.Second)
-				wantHeard(t, r, planner, nativeclient.WordNotAllowed, nativeclient.WordNotAllowed)
-				if n := len(r.svc.sent(native.RoleCallVerbClaim, planner)) + len(r.svc.sent(native.RoleCallVerbRead, planner)); n != calls {
-					t.Errorf("%d calls went out for a role that the rights do not reach", n-calls)
-				}
-				r.SetRights(rights("full"))
-				after(time.Minute)
-				wantHeld(t, r, planner, r.svc.leaseOf(planner).epoch)
-			})
-		})
+		for _, apart := range []time.Duration{300 * time.Millisecond, 6 * time.Second, 13 * time.Minute} {
+			for _, opens := range []bool{false, true} {
+				t.Run(fmt.Sprintf("by force %t, %s apart, the project turns visible %t", byForce, apart, opens), func(t *testing.T) {
+					t.Parallel()
+					synctest.Test(t, func(t *testing.T) {
+						r := newRig(t, planner)
+						r.config.Rights = rights("narrow")
+						r.svc.store(planner, "one")
+						r.start(t)
+						after(20 * time.Minute)
+						wantHeard(t, r, planner, nativeclient.WordNotAllowed)
+						verb := native.RoleCallVerbClaim
+						if byForce {
+							verb = native.RoleCallVerbRead
+						}
+						heard, first := []nativeclient.WordKind{nativeclient.WordNotAllowed}, len(r.svc.sent(verb, planner))
+						for word := range 3 {
+							before, claims := len(r.svc.sent(verb, planner)), len(r.svc.sent(native.RoleCallVerbClaim, planner))
+							tenureClaim(t, r, planner, byForce)
+							after(apart)
+							if apart < time.Second && word < 2 {
+								heard = append(heard, nativeclient.WordNotAllowed)
+								continue
+							}
+							heard = append(heard, nativeclient.WordNotAllowed)
+							after(5 * time.Minute)
+							if n := len(r.svc.sent(verb, planner)) - before; n == 0 {
+								t.Errorf("no %s goes out for the host's claim", verb)
+							}
+							if n := len(r.svc.sent(native.RoleCallVerbClaim, planner)) - claims; n > 1 || byForce && n != 0 {
+								t.Errorf("%d claims go out for one of the host's", n)
+							}
+						}
+						wantHeard(t, r, planner, heard...)
+						if n := len(r.svc.sent(verb, planner)) - first; n < 3 {
+							t.Errorf("%d of the calls go out for three claims of the host", n)
+						}
+						if !opens {
+							return
+						}
+						r.svc.with(func() { r.svc.visible = true })
+						after(10 * time.Minute)
+						if n := len(r.host.of(planner)); n != 0 {
+							t.Errorf("the library claims a role by itself that it was refused, and %d messages come", n)
+						}
+						tenureClaim(t, r, planner, byForce)
+						after(time.Second)
+						wantHeard(t, r, planner, append(heard, nativeclient.WordHeld)...)
+						if n := len(r.host.of(planner)); n != 1 {
+							t.Errorf("%d messages come once the project is visible, want one", n)
+						}
+					})
+				})
+			}
+		}
 	}
 }
 
@@ -1098,4 +1185,44 @@ func TestAHostThatGaveTheRoleUpHearsNoRefusal(t *testing.T) {
 			t.Errorf("the session still holds the role: %+v", l)
 		}
 	})
+}
+
+func TestNotAllowedReleasesNoEpochThatIsOver(t *testing.T) {
+	t.Parallel()
+	for name, ends := range map[string]func(*rig){
+		"another session has taken the role": func(r *rig) {
+			r.svc.take(planner)
+			r.svc.push(planner)
+			after(3 * time.Minute)
+		},
+		"another process of the session has it": func(r *rig) {
+			old := r.svc.leaseOf(planner).epoch
+			r.svc.with(func() { r.svc.grant(planner, mySession, "process-0") })
+			pushRaw(r, planner.Name, old)
+			after(3 * time.Minute)
+		},
+		"its release is answered": func(r *rig) {
+			r.Release(planner)
+			after(20 * time.Second)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, planner)
+				r.start(t)
+				after(20 * time.Second)
+				ends(r)
+				releases := len(r.svc.sent(native.RoleCallVerbRelease, planner))
+				r.SetRights(rights("narrow"))
+				after(time.Second)
+				tenureClaim(t, r, planner, false)
+				after(time.Minute)
+				if heard := r.host.heard(planner); heard[len(heard)-1] != nativeclient.WordNotAllowed {
+					t.Errorf("the host heard %q, want not_allowed at last", heard)
+				}
+				tenureCount(t, r, native.RoleCallVerbRelease, planner, releases)
+			})
+		})
+	}
 }
