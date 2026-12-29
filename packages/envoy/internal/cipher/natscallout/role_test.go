@@ -60,9 +60,14 @@ func sessionAnswer(t testing.TB, s *session) natsgrant.Permissions {
 	t.Helper()
 	grant, err := natsgrant.Session(s.id)
 	require.NoError(t, err)
+	return joined(grant, roleSends(t, s))
+}
+
+func roleSends(t testing.TB, s *session) natsgrant.Permissions {
+	t.Helper()
 	sends, err := natsgrant.RoleSession(s.id, roleContextID(t, s))
 	require.NoError(t, err)
-	return joined(grant, sends)
+	return sends
 }
 
 func roleSubjects(t testing.TB, s *session) (send, reply string) {

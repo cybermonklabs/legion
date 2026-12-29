@@ -1,0 +1,15 @@
+# nats-session-path-client-try-again-cuts-connection: the keeper reconnects a live connection with a token that the hub refuses.
+# package: ./natscred/
+# must fail: TestTheSessionKeeperMovesNoConnectionOntoATokenToTryAgain
+--- a/packages/envoy/natscred/session.go
++++ b/packages/envoy/natscred/session.go
+@@ -223,9 +223,6 @@
+ func (c *sessionCredential) onToken(conn reconnector) func(context.Context, *cipherclient.Token) error {
+ 	first := true
+ 	return func(_ context.Context, token *cipherclient.Token) error {
+-		if token.PathProblem == cipherclient.PathTryAgain {
+-			return nil
+-		}
+ 		presented, expiry := c.presentedToken()
+ 		outlives := first && expiry.After(c.renewal(token))
+ 		first = false

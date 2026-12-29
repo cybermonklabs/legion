@@ -99,7 +99,13 @@ const (
 	RecipientRefused Reason = listenerwire.ReasonRecipientRefused
 )
 
-// Drop is why Envoy dropped a message.
+// Drop is why Envoy dropped a message. Forwarded says that Envoy started to send the message to a
+// session that held the role and never confirmed the send, so that session may have it. Holder is a
+// different session for each reason, and "" where there was none or the writer names none: for
+// Expired the one that holds the role at the drop, which did not take the message; for DeliveryMode
+// the one that Envoy did not send it to; for RecipientRefused the one that refused it. KeyConflict
+// and TooLarge do not read it. Mode and Unreadable belong to DeliveryMode: the mode the message
+// asked for, and that Envoy could not read it.
 type Drop struct {
 	Reason     Reason
 	Forwarded  bool
@@ -117,6 +123,8 @@ func (d Drop) summary() string {
 	switch {
 	case d.Reason == KeyConflict:
 		return "its key is already in use for another role"
+	case d.Reason == TooLarge && d.Forwarded:
+		return "it is too large for the message bus, and an earlier forward attempt may have reached a holder"
 	case d.Reason == TooLarge:
 		return "it is too large for the message bus"
 	case d.Reason == DeliveryMode && d.Unreadable:

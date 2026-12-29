@@ -85,11 +85,15 @@ func TestARoleDispatchIsBoundToItsMachineID(t *testing.T) {
 func TestOnlyARoleSessionsGrantPublishesAHoldersCall(t *testing.T) {
 	calls := []string{"envoy.roles.v1.claim.>", "envoy.roles.v1.read.>", "envoy.roles.v1.catchup.>", "envoy.roles.v1.receipt.>", "envoy.roles.v1.refuse.>", "envoy.roles.v1.release.>"}
 	for name, grant := range grantTable(t) {
-		want := 0
-		if strings.HasPrefix(name, "RoleSession(") {
-			want = len(calls)
+		published := collisions(grant, calls)
+		switch {
+		case strings.HasPrefix(name, "RoleSession("):
+			require.Len(t, published, len(calls), "the holder's calls that %s publishes", name)
+		case strings.HasPrefix(name, "WithinProjects(Daemon(), PRIV,"):
+			require.Equal(t, []string{"envoy.roles.v1.read.daemon.priv collides with envoy.roles.v1.read.>"}, published, "%s asks who holds a role, and no more", name)
+		default:
+			require.Empty(t, published, "the holder's calls that %s publishes", name)
 		}
-		require.Len(t, collisions(grant, calls), want, "the holder's calls that %s publishes", name)
 	}
 }
 

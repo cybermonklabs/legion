@@ -11,7 +11,7 @@ import (
 const RoleServiceInbox = ReplyRoot + ".role-service"
 
 // MailLoginLife is the longest that the auth service lets a login of a service that hands out mail
-// last, from the start of its decision and by its own clock. When a project turns private, everybody
+// last, from the hub's request to it and by the hub's clock. When a project turns private, everybody
 // waits until the last connection that such a service opened before has ended. The wait holds only while
 // no auth service gives such a kind a longer login, so a kind gets this cap in the release that first
 // admits it.

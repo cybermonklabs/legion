@@ -40,7 +40,7 @@ A command that needs one gets it at run time through `agent-secrets <NAME> -- <c
 - `internal/`: the implementation packages, some of which `infra/` imports.
   Packages the daemon imports, such as `listenerwire`, sit outside `internal/`, most of them at the module's root (`ARCHITECTURE.md`, "Invariants").
 
-- `internal/contracts`, `listenerwire` and `internal/dispatch/pmdoc`: their `*generated.go` files, which `packages/contracts/scripts/gen-go.ts` writes.
+- `internal/contracts`, `listenerwire`, `internal/dispatch/pmdoc` and `internal/dispatch/webcaps`: their `*generated.go` files, which `packages/contracts/scripts/gen-go.ts` writes.
 
 - `infra/`: the Pulumi components and the `envoy-infra` command, a Go module of its own with its own guide.
 
@@ -271,7 +271,8 @@ The run that measures it also measures again each earlier measured pull request 
 The job also fetches a body marked truncated when it needs it.
 When GitHub answers that a rate limit holds a read back (a 403 or 429 with `Retry-After`, or with `X-RateLimit-Reset` where `X-RateLimit-Remaining` is 0 or the answer's `documentation_url` names a secondary rate limit), the job waits as long as the answer says, at most an hour at a time, and reads again.
 It sends one read again at most 3 times, and in one run it waits at most 6 hours in all for such answers, apart from the reserve's waits below; a read still held back at either cap fails with an error that names the cap.
-The job follows a redirect only to the origin of `GITHUB_API_URL`; it sends no request to any other origin, so the token goes nowhere else.
+Its GitHub API client follows a redirect only to the origin of `GITHUB_API_URL` and sends no request to any other origin.
+Its Git sends the same token to `CODE_SURVIVAL_GIT_BASE`, by default `https://github.com`.
 The deployment installs the job's views and result tables before the first run.
 The job checks the columns it uses at startup.
 A run's result is its rows of `events.code_removals`, then of `events.code_line_versions`, then its `events.code_tips` row, all of one stamp; the tip row is written last and marks the run committed.
@@ -569,15 +570,24 @@ A token sees no private project unless it names it, whatever its project scope.
 
 - **Reads**: the rule hides a session that is a private project's alone, every project its registering token listed being a private project the reader's token does not name.
   A live session is judged by its entry; a stopped one by one registration's scope, its gone entry's where that entry was written after its known-session record last was or the two agree, and otherwise by both, the session being hidden where either hides it.
-  `GET /v1/sessions`, `GET /v1/interests/` and `GET /v1/sessions/{session_id}/successors` leave such a session out; a hidden session is answered with no successors before its chain is read.
+  `GET /v1/sessions`, `GET /v1/interests/` and `GET /v1/sessions/{session_id}/successors` leave such a session out; a hidden session is answered with no successors before its chain is read, and so, on an edge listener, is a session of a project that it does not serve or whose known-session record names no project.
   A successor read that fails keeps the answer the failure maps to - `400` or `413` for a session id the bus refuses, the bus-unavailable `503` otherwise; where the failure is of a successor's own records and the read is held to a scope (the edge, or a broker token the private rule may hide a session from), its text names only the session asked about, and the listener logs the cause; a service credential's read names the cause as it is.
   `GET /v1/registry/{session_id}`, in either view and with `include=stopped`, answers it word for word as a session no listener has heard of, and `GET /v1/interests/{session_id}` as a session the registry holds no row for.
+  So is a session that neither an entry nor a known-session record places, while the rule may hide anything from the caller: its `404` tells no `last_seen`.
   `GET /v1/legion/agents/sessions/{session_id}`, `GET /v1/legion/agents/roles/{role_token}` and `GET /v1/legion/agents?issue={key}` leave out each agent whose issue, or else whose role token's claim, works for such a project, answering a single agent as one the registry does not hold, and name no answering flag of such a role.
+  The issue and role routes decide this from the issue or the role token that the request names, before they read an agent, and answer a hidden one as one with no agent.
+  The session route decides it from the session's own entry, and lists the other agents of its role only for a caller it shows the agent to; an entry that does not decode names no project and is hidden while the rule may hide anything.
   Every other session's row, entry and interest record shows no role and no topic of a private project the reader's token does not name, before a `subject` narrows the topics.
+  Each of these reads that takes a session's id, and the send, goes on past a hidden session as past a missing one: it makes the same reads, so a store that does not answer gives both the same error.
+  Where the listener's own copy holds a registration of the session or its deletion, the copy decides after such a read, since a replica of the bucket can answer from before a move.
+  Hidden by the session's own record or by its Legion agent registry entry means hidden, with three exceptions: the agent routes judge the entry alone, a live session is judged by its registration alone, and the lookup of a stopped session, the registration view, the successors, the interests and a send to a task subagent judge the session's own record alone.
+  An error about a session that the listener found itself, from a role, a list or a handover, does not name it, and the listener logs which it was.
 
 - **Sends**: `POST /v1/messages/send` answers a target the rule hides, live or stopped, as a session no listener has heard of, `404`, before anything is stored, handed off or woken.
+  The refusal costs the sender's limit what the same send to such a session costs: one message, and nothing where the target is a task subagent's address.
   A stopped Legion agent no session store knows is held to the project its Legion agent registry entry says it works for, its issue's or its role token's; a registry lookup of an agent the rule hides answers no `handoff`.
   While the rule may hide anything, a target whose Legion agent registry entry cannot be read - the registry not open, or its read failing or refused by the listener's NATS grant - is the `503` with `Retry-After: 1` before any hand-off, store or wake, whatever the read's failure, which the listener logs; a service credential's send keeps answering as without the entry.
+  The send reads the target's own entry and no other agent's, and judges the caller before it reads whether the agent's project answers; an entry that does not decode is hidden as for a read.
 
 - **Frames**: the relay acknowledges undelivered each frame of a private project to a session whose registration entry says a broker token registered it that does not name the project, counted in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored before the project became private, a wildcard among them, and a role claimed then, stop at once (`cmd/listener/private_frames.go`).
   The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, and which a registration refused for a private project's topic narrows, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
@@ -625,6 +635,7 @@ A refused read is unknown even before the first synced listing, since the refusa
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private; a refused reader asks again a minute later or on a new connection.
 Other failed reads keep the last list for 30 seconds, but not a reading that found the bucket missing or unsynced before the first synced listing: a failed read after such a reading leaves no list at once.
 Without a list it may act on, a request for a project the broker token does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the token's own project or no project and every service credential's request are served.
+A session or a Legion agent that the listener does not find gets the same `503` on `GET /v1/registry/{session_id}`, `GET /v1/legion/agents/sessions/{session_id}`, `GET /v1/sessions/{session_id}/successors`, `GET /v1/interests/{session_id}` and `POST /v1/messages/send`, a task subagent's address included, since a `404` or an empty list would say that no other project has it.
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
 No alert rule in this repository reads either private-projects gauge; a deployment that scrapes listeners should alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes, and may watch `envoy_private_projects_absent` to see when a hub starts enforcing.
 A list route answers that `503` when a row it holds needs the list, rather than a list short of a row, and the bus-unavailable `503` when a row needs a known-session record the store did not answer for.

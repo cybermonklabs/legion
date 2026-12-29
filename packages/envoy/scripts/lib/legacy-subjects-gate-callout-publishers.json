@@ -22,6 +22,7 @@
     "proof-frontier": false,
     "role-service": false,
     "role-storage": true,
+    "session-move": false,
     "stepdown": false,
     "topology": false,
     "webhook-listener": true

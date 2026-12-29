@@ -51,6 +51,8 @@ export const ORIGIN_PROJECT_HEADER = "Envoy-Origin-Project";
 export const MAILBOX_STREAM_ID_HEADER = "Envoy-Mailbox-Stream-Id";
 export const SOURCE_STREAM_ID_HEADER = "Envoy-Source-Stream-Id";
 export const SOURCE_SEQ_HEADER = "Envoy-Source-Seq";
+/** No frame has this header, `GAP_SEQ_HEADER`, `GAP_FROM_HEADER` or `GAP_THROUGH_HEADER`. The decoder
+ *  refuses each by its name, since it passes over an `Envoy-` header that it does not know. */
 export const ROLE_PREDECESSOR_HEADER = "Envoy-Role-Predecessor";
 export const FRAME_HEADER = "Envoy-Frame";
 export const FRAME_REQUEST_HEADER = "Envoy-Frame-Request";

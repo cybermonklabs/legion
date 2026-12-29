@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -117,7 +118,7 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 
 func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	eventID := cmp.Or(e.item.EventID, "at "+strconv.FormatUint(e.sequence, 10)+" on "+e.origin)
-	key := deadLetterKeyPrefix + "origin." + id.Keyed(e.sentTo+"\x00"+eventID)
+	key := rolenotice.KeyPrefix + "origin." + id.Keyed(e.sentTo+"\x00"+eventID)
 	ended, remedy := "dropped", "Send a shorter message."
 	if e.mayHaveIt != "" {
 		ended, remedy = "did not hand on", "Session "+e.mayHaveIt+" may have received the message. Look there before you send it again. If it is not there, send a shorter message."

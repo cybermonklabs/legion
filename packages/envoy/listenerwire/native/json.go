@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
-	"time"
 	"unicode/utf8"
 )
 
@@ -126,10 +125,6 @@ func (o *jsonObject) number(name string, value uint64) *jsonObject {
 func (o *jsonObject) boolean(name string, value bool) *jsonObject {
 	o.key(name).out = strconv.AppendBool(o.out, value)
 	return o
-}
-
-func (o *jsonObject) time(name string, value time.Time) *jsonObject {
-	return o.text(name, canonicalTime(value))
 }
 
 func (o *jsonObject) raw(name string, value []byte) *jsonObject {

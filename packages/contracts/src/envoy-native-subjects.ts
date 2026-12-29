@@ -36,6 +36,7 @@ export const ENVOY_ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
 export const ENVOY_ROLE_CHAIN_VERB = "successors" as const;
 export const ENVOY_ROLE_CHAIN_CALLERS = ["catchup", "listener"] as const;
 export type RoleChainCaller = (typeof ENVOY_ROLE_CHAIN_CALLERS)[number];
+/** The role service's verbs of a session that holds a role or claims one. */
 export const ENVOY_ROLE_CALL_VERBS = [
   "claim",
   "read",
@@ -51,9 +52,13 @@ export const ENVOY_SESSION_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}session.` as const
 export const ENVOY_DAEMON_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}daemon.` as const;
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
 export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
+/** The secrets broker's wake of one session; only the broker publishes it. */
 export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
+/** Envoy's notice to a session, such as the dead letter of a role message; the listener, catch-up and the role service publish it. */
 export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
+/** Dispatch's copy for one session. */
 export const DISPATCH_AGENT_PREFIX = "notifications.dispatch.agent." as const;
+/** Its owner and name tokens are each `_`, so no follow of a repository's events holds the copy. */
 export const GITHUB_MERGE_STATE_PREFIX = `${GITHUB_TOPIC_PREFIX}_._.merge_state.` as const;
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
@@ -170,6 +175,7 @@ export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
   )
 );
 
+/** The most UTF-8 bytes a role holds: the longest role whose mailbox subject fits SUBJECT_MAX_BYTES. */
 export const ENVOY_ROLE_MAX_BYTES =
   SUBJECT_MAX_BYTES - `${ENVOY_ROLE_MAILBOX_PREFIX}${NO_PROJECT}.`.length;
 
@@ -179,6 +185,7 @@ export function isSubjectToken(token: string): boolean {
   return SUBJECT_TOKEN_PATTERN.test(token);
 }
 
+/** Whether `role` is one subject token of at most ENVOY_ROLE_MAX_BYTES, a role some project's mailbox subject can name. */
 export function isRole(role: string): boolean {
   return utf8Bytes(role) <= ENVOY_ROLE_MAX_BYTES && isSubjectToken(role);
 }
@@ -310,6 +317,7 @@ export function roleCallSubject(verb: RoleCallVerb, sid: string, ctx: string): s
   return `${ENVOY_ROLE_SERVICE_PREFIX}${verb}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`;
 }
 
+/** The subject on which Dispatch, signed in as `identity`, reads the held roles that the service serves. */
 export function roleHoldersSubject(identity: string): string {
   if (!isSubjectToken(identity)) refuse("not an identity of one subject token", identity);
   return bounded(`${ENVOY_ROLE_HOLDERS_PREFIX}${identity}`);
@@ -401,6 +409,7 @@ export function dispatchAgentSubject(project: string, sid: string): string {
 
 const PULL_REQUEST_NUMBER_PATTERN = /^[1-9][0-9]*$/;
 
+/** The owner and name are written as `githubSubject` writes them. */
 export function mergeStateSubject(
   owner: string,
   repo: string,
@@ -417,6 +426,7 @@ export function mergeStateSubject(
   );
 }
 
+/** A merge-state copy's subject read back, the owner and name as the subject writes them. */
 export interface MergeStateCopy {
   readonly owner: string;
   readonly repo: string;

@@ -176,18 +176,19 @@ func roleWakeProject(role string) wakeProject {
 }
 
 type legionEntryRead struct {
-	made  bool
-	entry *legionagents.Entry
-	err   error
+	made   bool
+	entry  *legionagents.Entry
+	err    error
+	unseen error
 }
 
 var errLegionRegistryNotOpen = errors.New("the legion agent registry is not open")
 
-func entryRead(agent legionagents.Agent, err error) legionEntryRead {
+func entryRead(entry legionagents.Entry, err error) legionEntryRead {
 	if err != nil {
 		return legionEntryRead{made: true, err: err}
 	}
-	return legionEntryRead{made: true, entry: &agent.LegionAgentEntry}
+	return legionEntryRead{made: true, entry: &entry}
 }
 
 func (r legionEntryRead) project() wakeProject {
@@ -210,8 +211,8 @@ func readLegionEntry(ctx context.Context, clk clock.Timeouts, agents *legionAgen
 	}
 	ctx, cancel := clock.WithShownTimeout(clk, ctx, legionRegistryReadBound())
 	defer cancel()
-	agent, _, err := bus.Bounded(ctx, nil, func() (legionagents.Agent, error) { return store.Get(ctx, sessionID) })
-	return entryRead(agent, err)
+	entry, _, err := bus.Bounded(ctx, nil, func() (legionagents.Entry, error) { return store.Entry(ctx, sessionID) })
+	return entryRead(entry, err)
 }
 
 func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff, sessionID string, read legionEntryRead) wakeProject {

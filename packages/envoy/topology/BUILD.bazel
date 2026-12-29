@@ -13,7 +13,6 @@ go_library(
         "intake.go",
         "lacking_servers.go",
         "role_mail.go",
-        "stored_record_bytes.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
