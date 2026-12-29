@@ -80,6 +80,31 @@ func TestAPageOfOlderRightsStillEndsItsEpoch(t *testing.T) {
 	}
 }
 
+func TestAReceiptOfOlderRightsEndsNoEpoch(t *testing.T) {
+	t.Parallel()
+	for _, result := range []string{native.RoleEndResultSuperseded, native.RoleEndResultClaimAgain} {
+		t.Run(result, func(t *testing.T) {
+			t.Parallel()
+			h, now := loneHolder(), time.Now()
+			h.wanted, h.held, h.owes = true, true, true
+			h.newEpoch(7)
+			h.link = &link{s: h.s}
+			h.s.changes = 1
+			c := h.newEnd("one", 1, nil)
+			c.open, c.knew, c.went = 1, 7, now
+			h.ends["one"] = c
+			raw, err := native.EncodeRoleEndAnswer(native.RoleEndAnswer{Result: result})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.answered(c, 1, raw, nil)
+			if !h.hasLease() || h.ends["one"] == nil {
+				t.Errorf("a receipt of older rights is answered %s, and the epoch is usable %t and the receipt still owed %t, want both", result, h.hasLease(), h.ends["one"] != nil)
+			}
+		})
+	}
+}
+
 func TestAReleaseWaitsForAnAnswerThatIsNotTakenIn(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
