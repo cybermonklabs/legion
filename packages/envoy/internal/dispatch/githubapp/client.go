@@ -1308,7 +1308,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 }
 
 func (c *Client) cutOffGraphQLLimit(status int, header http.Header, body []byte) (*RateLimitError, bool) {
-	if c.limits == nil {
+	if c.limits != nil {
 		return nil, false
 	}
 	evidence := readGraphQLLimitEvidence(status, body)
