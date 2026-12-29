@@ -43,18 +43,20 @@ var shapeRunKinds = []shapeRunKind{shapeKindFirst, shapeKindSecond, shapeKindCon
 func (k shapeRunKind) control() bool { return k == shapeKindControl || k == shapeKindControlDelay }
 
 type shapeRunRecord struct {
-	DumpSnapshot    time.Time       `json:"dump_snapshot"`
-	Copy            string          `json:"copy"`
-	CloneOf         string          `json:"clone_of,omitempty"`
-	Wave            int             `json:"wave"`
-	Kind            shapeRunKind    `json:"kind"`
-	Layout          string          `json:"layout"`
-	ReplayStart     *time.Time      `json:"replay_start"`
-	ServerCommit    string          `json:"server_commit"`
-	HarnessCommit   string          `json:"harness_commit"`
-	Fleet           json.RawMessage `json:"fleet,omitempty"`
-	SQLProxy        *shapeSQLProxy  `json:"sql_proxy"`
-	DataCacheWarmup *campaignWarmup `json:"data_cache_warmup,omitempty"`
+	DumpSnapshot          time.Time       `json:"dump_snapshot"`
+	Copy                  string          `json:"copy"`
+	CloneOf               string          `json:"clone_of,omitempty"`
+	Wave                  int             `json:"wave"`
+	Kind                  shapeRunKind    `json:"kind"`
+	Layout                string          `json:"layout"`
+	ReplayStart           *time.Time      `json:"replay_start"`
+	ServerCommit          string          `json:"server_commit"`
+	HarnessCommit         string          `json:"harness_commit"`
+	Fleet                 json.RawMessage `json:"fleet,omitempty"`
+	SQLProxy              *shapeSQLProxy  `json:"sql_proxy"`
+	Warmup                *campaignWarmup `json:"warmup,omitempty"`
+	HarnessImageRef       string          `json:"harness_image_ref"`
+	HarnessIdentityUnread string          `json:"harness_identity_unread,omitempty"`
 }
 
 const (
@@ -767,6 +769,7 @@ type shapeRun struct {
 	ConnectionMemory   *shapeConnectionMemory  `json:"connection_memory,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
 	Schedule           *mixScheduleRecord      `json:"schedule"`
+	ScheduleOver       []scheduleOverMinute    `json:"schedule_over,omitempty"`
 	MixSHA256          string                  `json:"mix_sha256,omitempty"`
 	StillCold          *shapeStillCold         `json:"still_cold,omitempty"`
 	JobEnded           string                  `json:"job_ended,omitempty"`
@@ -1243,9 +1246,14 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	if replay.Mix != nil {
 		run.MixSHA256, run.Schedule = replay.Mix.MixSHA256, replay.Mix.Schedule
 	}
-	if run.Instance.DataCacheEnabled {
-		run.Record.DataCacheWarmup = dataCacheWarmupOf(run.Record.DataCacheWarmup, replay.Warmup)
+	run.ScheduleOver = scheduleOverMinutes(run.Schedule, &load)
+	run.Record.Warmup = warmupOf(run.Record.Warmup, replay.Warmup)
+	if rep.Run.HarnessImageRef != "" || rep.Run.HarnessIdentityUnread != "" {
+		run.Record.HarnessCommit = rep.Run.HarnessCommit
+		run.Record.HarnessImageRef = rep.Run.HarnessImageRef
+		run.Record.HarnessIdentityUnread = rep.Run.HarnessIdentityUnread
 	}
+	run.Record.HarnessCommit, run.Record.HarnessIdentityUnread = storedHarnessIdentity(run.Record.HarnessCommit, run.Record.HarnessImageRef, run.Record.HarnessIdentityUnread)
 
 	run.CPU, run.Search = true, true
 	var cpuLines, searchLines, voidLines int
@@ -1501,6 +1509,9 @@ func readRunRows(dir string, run *shapeRun) error {
 }
 
 func voidLineClass(id string) string {
+	if strings.HasSuffix(id, ".request_lines") || id == "void.search.request_lines" {
+		return "request_lines"
+	}
 	kind, _, _ := strings.Cut(strings.TrimPrefix(id, shapeVoidPrefix), ".")
 	switch kind {
 	case "dispatch":
@@ -2879,8 +2890,8 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	for _, r := range sum.NextDumpRoutes {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", r.Shape, r.Route, r.DiskType, r.Reason)
 	}
-	b.WriteString("\n## Runs\n\n| Shape | Run | Copy | Dump | Wave | Kind | Server commit | Fleet | Edition | Disk | Data cache | Late | Void | Counted | CPU | Search | Passes | Why |\n")
-	b.WriteString("| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("\n## Runs\n\n| Shape | Run | Copy | Dump | Wave | Kind | Server commit | Harness commit | Harness image | Fleet | Edition | Disk | Data cache | Warm-up | Late | Void | Counted | CPU | Search | Passes | Why |\n")
+	b.WriteString("| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	runRow := func(name string, r shapeRun) {
 		why := strings.Join(append(slices.Clone(r.VoidReasons), r.Reasons...), "; ")
 		why = cmp.Or(r.LateRule, r.NotCounted, r.Pending, why)
@@ -2893,9 +2904,13 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		if r.ForLost != "" {
 			why = strings.TrimPrefix(why+"; ", "; ") + "owed for the readings " + r.ForLost + " lost"
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | %s | %s | %s | %s | %s %s GB | %s | %s | %s | %s | %s | %s | %s | %s |\n", name, r.Dir, r.Record.Copy,
-			stamp(r.Record.DumpSnapshot), r.Record.Wave, r.Record.Kind, cmp.Or(r.Record.ServerCommit, "-"), cmp.Or(string(r.Record.Fleet), "-"),
-			r.Instance.Edition, r.Instance.DataDiskType, r.Instance.DataDiskSizeGb, r.dataCacheText(), yes(r.Late), yes(r.Void),
+		if r.Record.HarnessIdentityUnread != "" {
+			why += "; " + r.Record.HarnessIdentityUnread
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | %s | %s | %s | %s | %s | %s | %s %s GB | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", name, r.Dir, r.Record.Copy,
+			stamp(r.Record.DumpSnapshot), r.Record.Wave, r.Record.Kind, cmp.Or(r.Record.ServerCommit, "-"), cmp.Or(r.Record.HarnessCommit, "absent"),
+			cmp.Or(r.Record.HarnessImageRef, "absent"), cmp.Or(string(r.Record.Fleet), "-"),
+			r.Instance.Edition, r.Instance.DataDiskType, r.Instance.DataDiskSizeGb, r.dataCacheText(), r.warmupText(), yes(r.Late), yes(r.Void),
 			yes(r.Counted), yes(r.CPU), yes(r.Search), yes(r.Passes), why)
 	}
 	for _, s := range sum.Shapes {
@@ -2905,10 +2920,18 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	}
 	if len(sum.Controls) > 0 {
 		b.WriteString("\n## Controls\n\nA control runs beside the shapes, judged as any run is, and counts in no shape; the base's build's (kind control) skips the void clauses of walkable graphs and degraded answers.\n\n")
-		b.WriteString("| Control | Run | Copy | Dump | Wave | Kind | Server commit | Fleet | Edition | Disk | Data cache | Late | Void | Counted | CPU | Search | Passes | Why |\n")
-		b.WriteString("| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+		b.WriteString("| Control | Run | Copy | Dump | Wave | Kind | Server commit | Harness commit | Harness image | Fleet | Edition | Disk | Data cache | Warm-up | Late | Void | Counted | CPU | Search | Passes | Why |\n")
+		b.WriteString("| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 		for _, c := range sum.Controls {
 			runRow(c.Name, c.shapeRun)
+		}
+	}
+	for _, s := range sum.Shapes {
+		for _, r := range s.Runs {
+			if len(r.ScheduleOver) > 0 {
+				fmt.Fprintf(&b, "\n### Schedule minutes above 105%%: %s (%s)\n", s.Name, r.Dir)
+				renderScheduleOverMarkdown(&b, r.ScheduleOver)
+			}
 		}
 	}
 	b.WriteString("\n## Each run's window\n\nEach run's own start and start-by (shape.json's run_started_at and start_by) beside the judge's two lines, measured or not, and what judged each bound.\n\n")
@@ -3051,12 +3074,12 @@ func runShapesReport(args []string) error {
 		`Names the candidate Cloud SQL shape production should take, from each judged run of each shape.
 A run's directory holds cluster.sh shape's run.json (dump_snapshot, copy, wave, kind: first, second,
 control, control-delay, rerun or ladder, layout: A or A', replay_start, server_commit,
-harness_commit, fleet and, on a data cache, the campaign's data_cache_warmup) and shape.json (its
+	harness_commit, harness_image_ref, fleet and warmup) and shape.json (its
 server settings, and index_upkeep, upkeep-lines' record
 of the server's index upkeep over the run), the judge's report.json, the
 measured replay's summary.json (its mix's mix_sha256 and schedule, the replay's count of each
 minute of the schedule: none where the run replayed nothing or its replay ran no schedule; and its
-warmup, which says how a data cache's warm-up ended where run.json does not), the
+warmup, which says how every shape's warm-up ended where run.json does not), the
 scratch instance's instance.json (the scratch tool's instance line), shape-price's price.json (none
 for a control), graph-walkable's graphs-warm.json, the prewarm's prewarm-log.txt, each
 prewarm-<step>.json, and, for a shared shape, the neighbour load's neighbour.json (neighbour-drive's)
@@ -3276,9 +3299,9 @@ and SHAPES.md,
 which a rehearsal's report opens with a line saying so, whose row for
 each shape also posts each counted run's verdict and CPU p95, its state and its stop's posted
 resolution, with the prices, the CPU p95s and the lines as stored and each run's index upkeep
-beside its lines, and for each run on a data cache when its warm-up ended, settled or at its
-limit, with the cache's size and the time since that size's last step then (run.data_cache_warmup
-in shapes.json), and exits 0
+beside its lines, and for every run when its warm-up ended, settled or at its limit, with the
+disk-read and CPU minute readings, their means and the highest disk-read minute (run.warmup in
+shapes.json), and exits 0
 when a shape is named and 1 when
 none is.`)
 	out := fs.String("out", "", "the directory shapes.json and SHAPES.md are written to (required)")

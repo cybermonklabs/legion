@@ -328,7 +328,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	j.Void = &voidReadings{Vectors: vectors, EmbedQuery: embed, DispatchCPU: podCPU, SearchDegraded: lines.searchDegraded()}
+	j.Void = &voidReadings{Vectors: vectors, EmbedQuery: embed, DispatchCPU: podCPU, SearchDegraded: lines.searchDegraded(), ServerMetrics: serverMetricsOf(procs, ws, we)}
 	return j, nil
 }
 
@@ -388,6 +388,60 @@ type voidReadings struct {
 	DispatchCPU    []podCPUReading        `json:"dispatch_cpu"`
 	SearchDegraded *searchDegradedReading `json:"search_degraded,omitempty"`
 	MarksProven    bool                   `json:"-"`
+	ServerMetrics  *serverMetricsReading  `json:"server_metrics,omitempty"`
+}
+
+type serverMetricsReading struct {
+	Gaps []serverMetricsGap `json:"gaps"`
+}
+
+type serverMetricsGap struct {
+	Pod     string    `json:"pod"`
+	Address string    `json:"address"`
+	From    time.Time `json:"from"`
+	To      time.Time `json:"to"`
+}
+
+func serverMetricsOf(procs []dispatchProcess, ws, we time.Time) *serverMetricsReading {
+	r := &serverMetricsReading{Gaps: []serverMetricsGap{}}
+	for i := 0; i < len(procs); {
+		first := i
+		for i++; i < len(procs) && procs[i].Address == procs[first].Address && procs[i].Pod == procs[first].Pod; i++ {
+		}
+		p := procs[first]
+		if p.StartTime.After(we) {
+			continue
+		}
+		last := maxTime(ws, p.StartTime)
+		gap := func(to time.Time) {
+			from, to := maxTime(ws, last), minTime(to, we)
+			if to.Sub(from) > 2*judgeScrapeInterval {
+				r.Gaps = append(r.Gaps, serverMetricsGap{Pod: p.Pod, Address: p.Address, From: from, To: to})
+			}
+		}
+		for _, part := range procs[first:i] {
+			for _, s := range part.Scrapes {
+				if s.Series == nil {
+					continue
+				}
+				if s.At.After(ws) {
+					gap(s.At)
+				}
+				last = s.At
+			}
+		}
+		if !procs[i-1].Ended {
+			gap(we)
+		}
+	}
+	return r
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 type searchDegradedReading struct {
@@ -1029,13 +1083,34 @@ func replayEntries(sum summary) []replayEntryCounts {
 	return out
 }
 
+func harnessIdentityUnread(commit, image string) string {
+	var absent []string
+	if commit == "" {
+		absent = append(absent, "the load-test image's source commit is absent")
+	}
+	if image == "" {
+		absent = append(absent, "the load-test image reference with its digest is absent")
+	}
+	return strings.Join(absent, "; ")
+}
+
+// A stored record with neither an image reference nor an unread note holds the server's commit in harness_commit.
+func storedHarnessIdentity(commit, image, unread string) (string, string) {
+	if image == "" && unread == "" {
+		return "", harnessIdentityUnread("", "")
+	}
+	return commit, unread
+}
+
 func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) reportRun {
 	run := reportRun{
 		RunID:           meta.Step,
-		HarnessCommit:   meta.BuildCommit,
+		HarnessCommit:   meta.HarnessCommit,
+		HarnessImageRef: meta.HarnessImageRef,
 		FamiliesVersion: familiesVersion,
 		Window:          reportWindow{From: ws, To: we},
 	}
+	run.HarnessIdentityUnread = harnessIdentityUnread(run.HarnessCommit, run.HarnessImageRef)
 	run.ServerCommit, run.ServerImageDigest, run.ServerCommitUnread = serverBuildOf(step, meta)
 	if sum.Mix != nil {
 		run.MixSHA256 = sum.Mix.MixSHA256

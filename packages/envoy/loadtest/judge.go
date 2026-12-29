@@ -116,6 +116,8 @@ type judgeInput struct {
 	Writes                  *pgWritesWindow
 	StatementsWindowS       float64
 	LiveDeliveries          *liveDeliveries
+	Schedule                *mixScheduleRecord
+	NeighbourSchedule       *neighbourFile
 }
 
 type replayEntryCounts struct {
@@ -227,7 +229,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	unstamped := float64(in.Window.Unstamped)
 	measures = append(measures, measure{ID: measureLiveUnstamped, Value: &unstamped, Unit: unitCount, State: measurePass})
 
-	measures = append(measures, cpuMeasures(in.CPU, in.CPUFile, in.CPUMinutesExpected)...)
+	measures = append(measures, cpuMeasures(in.CPU, in.CPUFile, in.CPUMinutesExpected, in.Measured)...)
 	measures = append(measures, queueCountStatementMeasures(in.QueueCountStatements, in.StatementsPartial)...)
 
 	if in.Restarts != nil {
@@ -252,7 +254,9 @@ func runJudgeMeasures(in judgeInput) []measure {
 	measures = append(measures, voidMeasures(in.Void)...)
 	measures = append(measures, sqlProxyVoidMeasures(in.SQLProxies)...)
 	measures = append(measures, searchVoidMeasures(in)...)
-	measures = append(measures, writeLimitVoidMeasure(in.CloudSQLIO, in.DiskLimits))
+	measures = append(measures, writeLimitVoidMeasure(in.CloudSQLIO, in.DiskLimits, in.Measured))
+	measures = append(measures, searchRequestLineVoidMeasures(in)...)
+	measures = append(measures, serverMetricsVoidMeasure(in.Void))
 
 	measures = append(measures, in.Probe...)
 	measures = append(measures, in.Unwritten...)
@@ -427,6 +431,11 @@ func judgeDiagnostics(in judgeInput) []measure {
 	out = append(out, searchFoundMeasures(in.SearchFound)...)
 	out = append(out, relatedLegMeasures(in.RelatedChecks)...)
 	out = append(out, sqlProxyMeasures(in.SQLProxies)...)
+	for _, minute := range scheduleOverMinutes(in.Schedule, in.NeighbourSchedule) {
+		m := diagnostic(fmt.Sprintf("schedule.%s.minute.%d.over", minute.Source, minute.Minute), minute.Share, unitRatio)
+		m.Reason = minute.text()
+		out = append(out, m)
+	}
 	return append(out, searchDegradedMeasures(in.Void)...)
 }
 
@@ -682,7 +691,7 @@ const (
 	voidWriteLimitMinutes     = 0.0
 )
 
-func writeLimitVoidMeasure(f *cloudsqlIOFile, l diskLimits) measure {
+func writeLimitVoidMeasure(f *cloudsqlIOFile, l diskLimits, w reportWindow) measure {
 	unmeasured := func(reason string) measure {
 		return measure{ID: measureVoidDiskWriteLimit, Unit: unitCount, Limit: new(voidWriteLimitMinutes), Comparison: compareAtMost,
 			State: measureUnmeasured, Reason: reason}
@@ -695,14 +704,39 @@ func writeLimitVoidMeasure(f *cloudsqlIOFile, l diskLimits) measure {
 	case len(f.WriteOps.Points) == 0 && len(f.WriteBytes.Points) == 0:
 		return unmeasured(fmt.Sprintf("Cloud Monitoring holds no point of %s or %s for the window", cloudsqlDiskWriteOpsMetric, cloudsqlDiskWriteBytesMetric))
 	}
+	if w.From.IsZero() || !w.To.After(w.From) {
+		return unmeasured("the run gives no window for the disk writes")
+	}
+	var missing []string
+	for _, series := range []struct {
+		metric string
+		points []cloudsqlDeltaPoint
+	}{{cloudsqlDiskWriteOpsMetric, f.WriteOps.Points}, {cloudsqlDiskWriteBytesMetric, f.WriteBytes.Points}} {
+		at := make([]time.Time, len(series.points))
+		for i, p := range series.points {
+			at[i] = p.At
+		}
+		if absent := missingMonitoringMinutes(w, at); len(absent) > 0 {
+			missing = append(missing, series.metric+" missing the minutes to "+strings.Join(absent, ", "))
+		}
+	}
+	if len(missing) > 0 {
+		return unmeasured(strings.Join(missing, "; "))
+	}
 	period := cloudsqlAlignment.Seconds()
 	over := map[time.Time][]string{}
 	for _, p := range f.WriteOps.Points {
+		if !monitoringPointInWindow(p.At, w) {
+			continue
+		}
 		if iops := p.Delta / period; iops > l.WriteIOPS {
 			over[p.At] = append(over[p.At], fmt.Sprintf("%.0f writes/s", iops))
 		}
 	}
 	for _, p := range f.WriteBytes.Points {
+		if !monitoringPointInWindow(p.At, w) {
+			continue
+		}
 		if mibps := p.Delta / period / mibBytes; mibps > l.WriteMiBps {
 			over[p.At] = append(over[p.At], fmt.Sprintf("%.1f MiB/s", mibps))
 		}
@@ -1893,12 +1927,106 @@ func errorShareMeasure(id string, delta map[string]float64, keep func(map[string
 		Basis: &measureBasis{AtOrBelow: int64(fives), Total: int64(total)}}
 }
 
-func cpuMeasures(cpu *cloudsqlCPUFile, file string, minutesExpected int) []measure {
+func monitoringPointInWindow(at time.Time, w reportWindow) bool {
+	at = at.Truncate(time.Second)
+	return at.After(w.From.Truncate(time.Second)) && !at.After(w.To.Truncate(time.Second))
+}
+
+func missingMonitoringMinutes(w reportWindow, points []time.Time) []string {
+	held := make(map[time.Time]bool, len(points))
+	for _, at := range points {
+		held[at.Truncate(time.Second)] = true
+	}
+	var missing []string
+	for at := w.From.Add(cloudsqlAlignment); !at.After(w.To); at = at.Add(cloudsqlAlignment) {
+		if !held[at.Truncate(time.Second)] {
+			missing = append(missing, stampUTC(at.Truncate(time.Second)))
+		}
+	}
+	return missing
+}
+
+const (
+	measureVoidServerMetrics      = "void.server_metrics"
+	measureVoidRequestLinesFormat = "void.search.%s.request_lines"
+)
+
+func searchRequestLineVoidMeasures(in judgeInput) []measure {
+	const floor = 0.995
+	if in.RequestLines == nil {
+		return []measure{{ID: "void.search.request_lines", Unit: unitRatio, Limit: new(floor), Comparison: compareAtLeast,
+			State: measureUnmeasured, Reason: "the driver's sent searches and the server request lines were not counted"}}
+	}
+	var out []measure
+	for _, c := range in.RequestLines {
+		if c.Requests == 0 {
+			continue
+		}
+		m := measure{ID: fmt.Sprintf(measureVoidRequestLinesFormat, c.Method+" "+c.Route), Unit: unitRatio, Limit: new(floor),
+			Comparison: compareAtLeast, State: measureUnmeasured, Reason: c.String()}
+		if in.RequestLinesUnread == "" {
+			share := float64(min(c.Lines, c.Requests)) / float64(c.Requests)
+			m.Value, m.State = &share, measurePass
+			m.Basis = &measureBasis{AtOrBelow: min(c.Lines, c.Requests), Total: c.Requests}
+			if share < floor {
+				m.State = measureFail
+			}
+		} else {
+			m.Reason += "; " + in.RequestLinesUnread
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func serverMetricsVoidMeasure(v *voidReadings) measure {
+	m := measure{ID: measureVoidServerMetrics, Unit: unitCount, Limit: new(0.0), Comparison: compareAtMost, State: measureUnmeasured,
+		Reason: "the run holds no reading of each Dispatch server's consecutive missing metrics"}
+	if v == nil || v.ServerMetrics == nil {
+		return m
+	}
+	m.Value, m.State = new(float64(len(v.ServerMetrics.Gaps))), measurePass
+	m.Reason = "every Dispatch server's metrics were missing for at most two scrape intervals in a row"
+	if len(v.ServerMetrics.Gaps) > 0 {
+		m.State = measureFail
+		var gaps []string
+		for _, g := range v.ServerMetrics.Gaps {
+			gaps = append(gaps, fmt.Sprintf("%s (%s), from %s to %s", g.Pod, g.Address, stampUTC(g.From), stampUTC(g.To)))
+		}
+		m.Reason = "Dispatch server metrics missing for more than two scrape intervals: " + strings.Join(gaps, "; ")
+	}
+	return m
+}
+
+func cpuMeasures(cpu *cloudsqlCPUFile, file string, minutesExpected int, window reportWindow) []measure {
 	p95Limit, maxLimit := cpuP95Limit, cpuMaxLimit
 	unmeasured := func(reason string) []measure {
 		return []measure{
 			{ID: measureDBCPUP95, Unit: unitRatio, Limit: &p95Limit, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason},
 			{ID: measureDBCPUMax, Unit: unitRatio, Limit: &maxLimit, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason},
+		}
+	}
+	if cpu != nil && cpu.Source == cloudsqlCPUSource {
+		if window.From.IsZero() || !window.To.After(window.From) {
+			return unmeasured("the run gives no window for its Cloud Monitoring CPU minutes")
+		}
+		at := make([]time.Time, len(cpu.Points))
+		for i, p := range cpu.Points {
+			at[i] = p.At
+		}
+		if missing := missingMonitoringMinutes(window, at); len(missing) > 0 {
+			out := unmeasured(file + " missing the minutes to " + strings.Join(missing, ", "))
+			highest := 0.0
+			for _, p := range cpu.Points {
+				if monitoringPointInWindow(p.At, window) {
+					highest = max(highest, p.Utilization)
+				}
+			}
+			if m := atMostMeasure(measureDBCPUMax, highest, maxLimit, unitRatio); m.State == measureFail {
+				m.Reason = out[1].Reason + ", and one measured minute is over the limit"
+				out[1] = m
+			}
+			return out
 		}
 	}
 	switch {
@@ -1937,6 +2065,7 @@ func atMostMeasure(id string, value, limit float64, unit string) measure {
 func renderReportMarkdown(r report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Load test report\n\nRun %s, image %s, commit %s.\n\n", r.Run.RunID, r.Run.ServerImageDigest, r.Run.ServerCommit)
+	fmt.Fprintf(&b, "Harness image %s, commit %s.%s\n\n", cmp.Or(r.Run.HarnessImageRef, "absent"), cmp.Or(r.Run.HarnessCommit, "absent"), r.Run.harnessIdentityNote())
 	if r.Run.MixMode != "" {
 		fmt.Fprintf(&b, "Mix mode `%s`", r.Run.MixMode)
 		if r.Run.CreateProject != "" {
@@ -2168,5 +2297,15 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 	if found {
 		in.RelatedChecks = &related
 	}
-	return in, j.Run, nil
+	in.Schedule = j.Run.Schedule
+	neighbour, held, err := readWrittenFile[neighbourFile](filepath.Join(step, shapeNeighbourFile), "a neighbour-drive output")
+	if err != nil {
+		return judgeInput{}, reportRun{}, err
+	}
+	if held {
+		in.NeighbourSchedule = &neighbour
+	}
+	run := j.Run
+	run.HarnessCommit, run.HarnessIdentityUnread = storedHarnessIdentity(run.HarnessCommit, run.HarnessImageRef, run.HarnessIdentityUnread)
+	return in, run, nil
 }
