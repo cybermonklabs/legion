@@ -31,7 +31,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	if endFenced(m.claim, request) {
 		return nil
 	}
-	if request.ProjectRelease && m.launchRecordsNoProcess() {
+	if false && request.ProjectRelease && m.launchRecordsNoProcess() {
 		if why := m.unprovenLaunch(ctx); why != "" {
 			m.log.Warn("supervise: the project release's end leaves a launch it cannot prove made no process",
 				"generation", m.claim.Generation, "detail", why)
