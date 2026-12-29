@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 const (
@@ -24,6 +25,7 @@ const (
 	firstExactMoves = 4 * time.Minute
 	candidatesMoves = 5 * time.Minute
 	pageMoves       = 7 * time.Minute
+	importMoves     = 11 * time.Minute
 )
 
 type statementPartClock struct {
@@ -44,6 +46,9 @@ func (p *statementPartClock) move(by time.Duration) {
 func (p *statementPartClock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, searchHeadlineSelectSQL) {
 		p.move(pageMoves)
+	}
+	if strings.Contains(data.SQL, "set transaction snapshot") {
+		p.move(importMoves)
 	}
 	return ctx
 }
@@ -240,6 +245,43 @@ func TestASearchRecordsHowLongItsHelperHeldItsConnection(t *testing.T) {
 			}
 			if got := time.Duration(step.US) * time.Microsecond; got < held || got >= held+time.Minute {
 				t.Errorf("the helper held its connection %s, want the %s that passed while it read and less than a minute more", got, held)
+			}
+		})
+	}
+}
+
+func TestAHelpersTimeHoldsTheImportOfItsSnapshot(t *testing.T) {
+	t.Parallel()
+	parts := &statementPartClock{}
+	ahead := clocktest.WithNow(clock.Real(), parts.now)
+	w := newArmsWorld(t, "PHIM", testServerOptions{tracer: parts, clock: ahead})
+	for _, row := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"at the present", t.Context()},
+		{"at a past time", asof.WithCut(t.Context(), w.cut(t))},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			exporting, err := w.database.Pool.BeginTx(t.Context(), presentSearchTx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = exporting.Rollback(context.Background()) }()
+			var snapshot string
+			if err := exporting.QueryRow(t.Context(), meaningArmsExportSQL).Scan(&snapshot); err != nil {
+				t.Fatal(err)
+			}
+			q := w.served.newMeaningQueue(searchParameters{clock: ahead}, nil, nil, ahead.Now().Add(time.Hour), "", nil)
+			parts.armed.Store(true)
+			_, release, err := q.openHelper(row.ctx, snapshot)
+			parts.armed.Store(false)
+			if err != nil {
+				t.Fatalf("open a helper: %v", err)
+			}
+			release()
+			if held := time.Duration(q.helpersHeld.Load()); held < importMoves || held >= importMoves+time.Minute {
+				t.Errorf("the helper held its connection %s, want the %s of its snapshot's import and less than a minute more", held, importMoves)
 			}
 		})
 	}

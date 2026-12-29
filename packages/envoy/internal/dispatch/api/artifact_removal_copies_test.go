@@ -3,9 +3,14 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestRemovingADocumentTakesEveryLensOnItGone(t *testing.T) {
@@ -80,5 +85,75 @@ func TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows(t *testing.T) {
 					row.name, document.ID, windows, copies, row.windows, row.copies)
 			}
 		})
+	}
+}
+
+// A person removes a document while the marking before its project's first graph build is at the
+// document's first repeat. The removal waits and succeeds, and leaves no copy of the document, and
+// the marking goes on and marks the repeats of the other document. The marking reads each
+// document's later windows first and the removal its earlier ones, so a marking that shares no lock
+// with the removal but the copies' own ends in a deadlock. The marking's session never breaks one,
+// so PostgreSQL ends the removal.
+func TestARemovalThatMeetsTheFirstMarkingOfRepeatsSucceeds(t *testing.T) {
+	t.Parallel()
+	const windows, repeated = 40, 38
+	ctx := testwait.Context(t)
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
+	issue := createInteractionIssue(t, handler, "MEAN", "Windows of a removed document", "# Spec\n")
+	removed, kept := emptyDocument(t, handler, issue.Key, "Removed notes"), emptyDocument(t, handler, issue.Key, "Kept notes")
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, database, "windows of two texts in each document, the later windows' text sorted first", `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		select 'document_block', d.id || '#b' || lpad(g::text, 2, '0'), 'text', h.hash, h.hash,
+		       ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now()
+		  from unnest($1::text[]) d(id) cross join generate_series(1, $2::int) g
+		 cross join lateral (select case when g > $2::int / 2 then 'a' else 'z' end) h(hash)`, []string{removed.ID, kept.ID}, windows)
+	seedExec(t, database, "hold the marking at the removed document's first repeat", `
+		create function hold_the_marking() returns trigger language plpgsql as $$
+		begin
+		  if new.owner_id = tg_argv[0] then
+		    perform set_config('deadlock_timeout', '1h', true), set_config('lock_timeout', '0', true);
+		    perform pg_advisory_xact_lock_shared(hashtext('hold the marking'));
+		  end if;
+		  return new;
+		end $$;
+		create trigger hold_the_marking before update of text_repeat on meaning_vectors
+		for each row execute function hold_the_marking('`+removed.ID+`')`)
+	gate, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gate.Rollback(context.Background()) }()
+	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(hashtext('hold the marking'))`); err != nil {
+		t.Fatal(err)
+	}
+	built := make(chan error, 1)
+	go func() {
+		_, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+		built <- err
+	}()
+	storetest.WaitForLockWaiters(t, gate, 1)
+	removal := make(chan *httptest.ResponseRecorder, 1)
+	go func() { removal <- removeDocument(t, handler, removed.ID) }()
+	storetest.WaitForLockWaiters(t, gate, 2)
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if response := testwait.Receive(t, "the removal", removal); response.Code != http.StatusNoContent {
+		t.Errorf("the removal that met the marking answered %d %s, want 204", response.Code, response.Body)
+	}
+	if err := testwait.Receive(t, "the marking and the graph builds", built); err != nil {
+		t.Errorf("the marking that met the removal: %v", err)
+	}
+	var left, marked, unmarked int
+	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where owner_id = $1),
+			count(*) filter (where owner_id = $2 and text_repeat), count(*) filter (where owner_id = $2 and not text_repeat)
+		from meaning_vectors where kind = 'document_block'`, removed.ID, kept.ID).Scan(&left, &marked, &unmarked); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 || marked != repeated || unmarked != windows-repeated {
+		t.Errorf("the removed document keeps %d copies, and the other has %d marked and %d unmarked, want 0, %d and %d", left, marked, unmarked, repeated, windows-repeated)
 	}
 }
