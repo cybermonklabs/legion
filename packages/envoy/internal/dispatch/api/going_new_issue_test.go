@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -36,7 +38,11 @@ func (w commandWitness) endFrame(t *testing.T, path string) string {
 		strings.TrimPrefix(path, commandBarRuns+"/")).Scan(&frame); err != nil {
 		t.Fatal(err)
 	}
-	return frame
+	var tight bytes.Buffer
+	if err := json.Compact(&tight, []byte(frame)); err != nil {
+		t.Fatalf("the end of the run is no JSON: %s", frame)
+	}
+	return tight.String()
 }
 
 func (w commandWitness) notes(t *testing.T, path string) string {
@@ -48,6 +54,20 @@ func (w commandWitness) notes(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return notes
+}
+
+func (w commandWitness) specOf(t *testing.T, key string) string {
+	t.Helper()
+	read := dispatchRequest(t, w.alice, http.MethodGet, "/api/v1/issues/"+key+"/artifacts/spec/text", nil, "")
+	if read.Code == http.StatusNotFound {
+		return ""
+	}
+	if read.Code != http.StatusOK {
+		t.Fatalf("read the spec of %s: status=%d body=%s", key, read.Code, read.Body.String())
+	}
+	return decodeBody[struct {
+		Markdown string `json:"markdown"`
+	}](t, read).Markdown
 }
 
 func (w commandWitness) labelsOf(t *testing.T, key string) []string {
@@ -78,17 +98,13 @@ func TestTheBarFilesANewIssueAtOnceAndOffersUndo(t *testing.T) {
 	path := w.ask(t, fileIssueInput(newIssueWords, &goingContextInput{Issue: page, Project: commandWitnessProject}))
 	run := w.reaches(t, path, "done")
 	made := w.filed(t, newIssueTitle)
-	if run.Plan == nil || run.Plan.State != "approved" || len(run.Plan.Rows) != 1 || run.Plan.Rows[0].State != "done" {
-		t.Fatalf("the run's plan is not one approved and carried-out row: %+v", run.Plan)
+	if run.Plan == nil || run.Plan.State != "done" || len(run.Plan.Rows) != 1 || run.Plan.Rows[0].State != "done" {
+		t.Fatalf("the run's plan is not one carried-out row: %+v", run.Plan)
 	}
 	if made.parent != page {
 		t.Fatalf("the filed issue's parent is %q, want the page's issue %s", made.parent, page)
 	}
-	var spec string
-	if err := w.db.Pool.QueryRow(t.Context(), `select coalesce(a.markdown, '') from artifacts a
-		where a.issue_key = $1 and a.slug = 'spec'`, made.key).Scan(&spec); err != nil {
-		t.Fatalf("read the spec of %s: %v", made.key, err)
-	}
+	spec := w.specOf(t, made.key)
 	if !strings.Contains(spec, newIssueSpec) {
 		t.Fatalf("the spec of %s is %q, want the written spec", made.key, spec)
 	}
@@ -143,17 +159,14 @@ func TestFilingAsksWhichProjectWhenNothingNamesOne(t *testing.T) {
 func TestTheSpecOfAFiledIssueIsLeftOutWhenItRunsLong(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "The ferry's watch")
 	long := strings.Repeat("a rota line. ", 120)
 	startChangePlanner(t, w.server, &scriptedDecisions{}, `{"title":"`+newIssueTitle+`","spec":"`+long+`"}`)
 
 	path := w.ask(t, fileIssueInput(newIssueWords, &goingContextInput{Project: commandWitnessProject}))
 	w.reaches(t, path, "done")
 	made := w.filed(t, newIssueTitle)
-	var spec string
-	if err := w.db.Pool.QueryRow(t.Context(), `select coalesce(a.markdown, '') from artifacts a
-		where a.issue_key = $1 and a.slug = 'spec'`, made.key).Scan(&spec); err != nil && !strings.Contains(err.Error(), "no rows") {
-		t.Fatalf("read the spec of %s: %v", made.key, err)
-	}
+	spec := w.specOf(t, made.key)
 	if strings.Contains(spec, "a rota line") {
 		t.Fatalf("the long spec was filed on %s: %q", made.key, spec)
 	}
@@ -180,6 +193,7 @@ func TestARefusedCreateFilesNothingAndTheRunSaysWhy(t *testing.T) {
 func TestAFiledIssueTakesTheDeploymentsRoute(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "The ferry's watch")
 	session := "ses-0000000000000000000000000001"
 	w.server.newIssueOverride.Store(&newIssueSettings{Session: session})
 	startChangePlanner(t, w.server, &scriptedDecisions{}, newIssueWriter)
@@ -198,7 +212,8 @@ func TestAFiledIssueTakesTheDeploymentsRoute(t *testing.T) {
 func TestARefusedRouteLeavesTheIssueFiledWithANote(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
-	w.server.newIssueOverride.Store(&newIssueSettings{Session: "the-watch-office"})
+	createTestIssue(t, w.alice, commandWitnessProject, "The ferry's watch")
+	w.server.newIssueOverride.Store(&newIssueSettings{Session: "the watch office"})
 	startChangePlanner(t, w.server, &scriptedDecisions{}, newIssueWriter)
 
 	path := w.ask(t, fileIssueInput(newIssueWords, &goingContextInput{Project: commandWitnessProject}))
@@ -215,6 +230,7 @@ func TestARefusedRouteLeavesTheIssueFiledWithANote(t *testing.T) {
 func TestTwoEntersFileOneIssue(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "The ferry's watch")
 	startChangePlanner(t, w.server, &scriptedDecisions{}, newIssueWriter)
 	input := fileIssueInput(newIssueWords, &goingContextInput{Project: commandWitnessProject})
 
@@ -241,6 +257,7 @@ func TestTwoEntersFileOneIssue(t *testing.T) {
 func TestAFiledRunWhoseAnswerWasLostFilesNoSecondIssue(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "The ferry's watch")
 	startChangePlanner(t, w.server, &scriptedDecisions{}, newIssueWriter)
 
 	path := w.ask(t, fileIssueInput(newIssueWords, &goingContextInput{Project: commandWitnessProject}))
@@ -272,6 +289,7 @@ func TestAFiledRunWhoseAnswerWasLostFilesNoSecondIssue(t *testing.T) {
 func TestAFilingPlanIsApprovedAtStartWithNoReview(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "The ferry's watch")
 	startChangePlanner(t, w.server, &scriptedDecisions{}, newIssueWriter)
 
 	path := w.ask(t, fileIssueInput(newIssueWords, &goingContextInput{Project: commandWitnessProject}))
@@ -294,7 +312,7 @@ func TestAFilingPlanIsApprovedAtStartWithNoReview(t *testing.T) {
 		t.Fatalf("the run holds the person steps %q, want one approval at its start", decisions)
 	}
 	plan := w.readPlan(t, path)
-	if plan.State != "approved" || len(plan.Rows) != 1 || plan.Rows[0].Tool != goingNewIssueTool {
-		t.Fatalf("the stored plan is %+v, want one approved create", plan)
+	if plan.State != "done" || len(plan.Rows) != 1 || plan.Rows[0].Tool != goingNewIssueTool {
+		t.Fatalf("the stored plan is %+v, want one create carried out", plan)
 	}
 }

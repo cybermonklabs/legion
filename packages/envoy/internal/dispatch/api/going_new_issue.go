@@ -213,7 +213,7 @@ func (w *changeWork) routeFiled(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	answer := w.a.s.serveGoingWrite(ctx, caller, goingplan.Call{Method: http.MethodPatch, Path: "/api/v1/issues/" + key, Body: body}, nil)
+	answer := w.a.s.serveGoingWrite(ctx, caller, goingplan.Call{Method: http.MethodPatch, Path: "/api/v2/issues/" + key, Body: body}, nil)
 	if answer.Status >= http.StatusMultipleChoices || answer.Cut {
 		w.a.s.log().Warn("dispatch: a filed issue was not routed", "run", w.run.ID, "issue", key, "status", answer.Status)
 		return w.Note(ctx, "Left out: the route of "+key+" to the session that takes new issues, which Dispatch refused")
