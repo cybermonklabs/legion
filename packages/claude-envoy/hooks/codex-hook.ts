@@ -112,6 +112,7 @@ async function keepSources(
   transcript: string,
   { session_id, source }: z.infer<typeof SessionStartInput>,
   home: string,
+  readMs: number,
 ): Promise<void> {
   await reportUnkeptSources(() =>
     keepTranscriptSources({
@@ -120,7 +121,7 @@ async function keepSources(
         codexSources({
           home,
           kept,
-          readUntil: performance.now() + SOURCES_READ_MS,
+          readUntil: performance.now() + Math.min(readMs, SOURCES_READ_MS),
           rollout: transcript,
           source,
           thread: session_id,
@@ -157,7 +158,7 @@ async function sessionStart(raw: unknown): Promise<void> {
         )
       } else {
         const home = codexHome(process.env)
-        await keepSources(input.transcript_path, input, home)
+        await keepSources(input.transcript_path, input, home, readMs())
         const record = {
           codex_executable: codexExecutable(pid) ?? null,
           codex_home: home,

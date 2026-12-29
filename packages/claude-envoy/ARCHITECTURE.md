@@ -171,7 +171,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Each later start of its transcript is judged by the same options, with `--resume`, `--continue` and `--fork-session` beside them: these go on with a list that already says where the transcript comes from, and a compaction shows the arguments that its process was launched with.
   `--resume` with a file goes on under the id that the file's rows name, and the model then answers from the words of the file, which the transcript of that id does not show, so it proves nothing.
   A machine without `/proc` shows the command line only through `ps`, without its quotes: such a line can prove that nothing in it opens a conversation, but never which session a fork copies.
-  A word of the prompt looks like an option there, so a line that names a `.jsonl` file proves nothing, whatever else it holds.
+  A word of the prompt looks like an option there, so for a later start a line that names a `.jsonl` file proves nothing, whatever else it holds.
   Linux before 4.2 gives no more than 4096 bytes of a command line, so a line of that length can be cut off and proves nothing.
 
 - The parent of a Claude Code session is what 2.1.311 and 2.1.358 show of it at SessionStart, and its list has to be whole.
@@ -186,7 +186,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A process without a handoff counts as one that has served no session, so after such a hook a later `startup`, or a fork that has no row yet, in the same process is judged by the arguments of its launch.
   No release is known to open a later session with the source `startup`.
   A hook that never starts leaves the session before it in the handoff, and a `/clear` after that names the wrong one.
-  The hook of each host reads transcripts for four seconds at most, since it has twenty for all its work, and what it has not read by then proves nothing.
+  The hook of each host reads transcripts for four seconds at most, and Codex's for less where less is left, since it has twenty for all its work, and what it has not read by then proves nothing.
   Claude Code can start the server before its hook has run, so the first statements of a session can be `incomplete`; the hook touches the handoff once the list stands, which makes the server register again, and the next watch has the state sent again.
 
 - `/teleport` in a running Claude Code session loads a cloud session's rows after the hook, or with no hook at all, and marks each of them with `remoteSourced`.
