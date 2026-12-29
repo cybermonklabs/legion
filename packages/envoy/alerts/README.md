@@ -56,6 +56,32 @@ The render with the production values is committed beside the file as `delivery.
 
 The table gives each expression for reading; the rules file holds its exact text.
 
+## The read service's rules
+
+agent-infra's alert policies link to these headings.
+
+Both rules have the owner `catchup`.
+
+### envoy_catchup_away
+
+The rule also fires while the first replica of a first deploy starts, until that replica has written the record, about 41 seconds after its start.
+After a planned stop of all replicas it fires for up to 10 minutes, for as long as the old times of the record are in its range.
+The Deployment's series comes from kube-state-metrics, and its name ends in `-catchup`.
+While the alert fires, a missing or old presence of a session of the native path is unknown, and the sessions keep asking.
+It can fire although the service is up, where a NATS server hangs with all replicas on it: they need up to 15 seconds to find that, and attend for 41 seconds on another server before they write again.
+A slow store fires it too: while heartbeats find no place, no replica writes the record.
+After 90 seconds of that the record counts anew, so every absence stays unknown until 300 seconds after the store has recovered.
+Look at `/readyz` of each replica, and in its log for `catch-up does not write its own record`, which names the reason (`cmd/catchup/README.md`).
+
+### envoy_catchup_heartbeats_refused
+
+Look at `envoy_catchup_heartbeats_total` by `outcome`.
+`no_place` with a high `envoy_catchup_write_seconds` is a slow store, `unavailable` one that refuses or does not confirm.
+Many `bad_request` at once mean that a library is newer than the service: it sends a `protocol` number that the service does not know, and its sessions look gone while they work.
+Roll the service forward.
+`no_request_id` is a heartbeat with no valid `request_id`, which gets no answer; for both, the log names the session and the reason (`catch-up refuses a heartbeat`).
+With `envoy_catchup_answers_refused_total` above 0, the answering login lacks its right to publish answers, and the log says so once: the presences are stored, and no session hears of it.
+
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
