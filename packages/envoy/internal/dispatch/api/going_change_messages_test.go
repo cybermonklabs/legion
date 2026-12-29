@@ -231,6 +231,7 @@ func readsEverything(t *testing.T, restricted bool) {
 		"Agents everywhere": func() error { _, err := work.Agents(ctx, ""); return err },
 		"People":            func() error { _, err := work.People(ctx); return err },
 		"Projects":          func() error { _, err := work.Projects(ctx); return err },
+		"Block":             func() error { _, err := work.block(ctx, "dispatch://"+issue+"/spec#b-c1"); return err },
 	}
 	for name, read := range reads {
 		if err := read(); err != nil {

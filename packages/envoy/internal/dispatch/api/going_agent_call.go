@@ -182,7 +182,7 @@ func goingAgentReadRoute(pattern string) bool {
 		"/api/v2/projects/{key}/architecture",
 		"/api/v1/people", "/api/v2/projects", "/api/v2/projects/{key}/labels",
 		"/api/v2/issues/{key}/comments", "/api/v2/artifacts/{id}", "/api/v2/search-results",
-		"/api/v2/agents", "/api/v2/issues/{key}/collaborators":
+		"/api/v2/agents", "/api/v2/issues/{key}/collaborators", "/api/v2/references":
 		return true
 	}
 	return false

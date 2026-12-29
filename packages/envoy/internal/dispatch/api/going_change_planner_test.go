@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,6 +33,18 @@ type scriptedDecisions struct {
 	picks map[string]string
 	held  chan struct{}
 	left  chan struct{}
+	shown *shownStates
+}
+
+type shownStates struct {
+	sync.Mutex
+	states []string
+}
+
+func (s *shownStates) all() string {
+	s.Lock()
+	defer s.Unlock()
+	return strings.Join(s.states, "\n")
 }
 
 type scriptedTitles string
@@ -47,10 +60,16 @@ func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, 
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		script := current.Load()
 		var asked struct {
+			State     json.RawMessage
 			Questions map[string]agentloop.Question
 		}
 		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
 			t.Errorf("decode the decision request: %v", err)
+		}
+		if script.shown != nil {
+			script.shown.Lock()
+			script.shown.states = append(script.shown.states, string(asked.State))
+			script.shown.Unlock()
 		}
 		if script.held != nil {
 			select {

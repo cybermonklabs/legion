@@ -26,6 +26,7 @@ go_test(
     name = "changeplan_test",
     size = "small",
     srcs = [
+        "context_test.go",
         "conversation_test.go",
         "faults_test.go",
         "messages_test.go",
