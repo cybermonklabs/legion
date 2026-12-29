@@ -139,6 +139,7 @@ const (
 	labelUserJWTInvalid    = "user_jwt_invalid"
 	labelLayoutUnknown     = "layout_unknown"
 	labelOperatorNotHeld   = "operator_user_not_held"
+	labelHubClosed         = "hub_closed"
 	labelPathGetNewToken   = "path_get_new_token"
 	labelPathNotMoved      = "path_not_moved"
 	labelPathTryAgain      = "path_try_again"
@@ -254,13 +255,21 @@ func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision
 }
 
 func operatorNotHeldReason(user string) string {
-	return "operator_user_not_held: the user " + user + " is admitted only while the NATS writer hold is held, where its server's layout step places it"
+	return "operator_user_not_held: the user " + user + " is admitted only while the NATS writer hold is held or the hub is closed, where its server's layout step places it"
 }
 
-func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry time.Time) (Decision, error) {
-	phase, err := deps.Hold.phase(ctx)
+const hubClosedReason = "hub_closed: this hub admits the operator alone until its stores have moved in"
+
+// decideOperator answers the operator entry's user. A closed hub answers each as while the hold's row
+// reads held, and does not read the row, so a database that does not answer keeps nobody out of it.
+func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, closed bool, expiry time.Time) (Decision, error) {
+	phase, err := natsgrant.OperatorPhaseHeld, error(nil)
+	if !closed {
+		phase, err = deps.Hold.phase(ctx)
+	}
 	held := err == nil && phase == natsgrant.OperatorPhaseHeld
 	var grant natsgrant.Permissions
+	var owner natsgrant.ConsumerOwner
 	var account string
 	switch user {
 	case natscred.ServiceUser:
@@ -278,18 +287,33 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 			}
 			grant = withPublish(grant, rows)
 		}
+		if phase == natsgrant.OperatorPhaseReleased && layout.Step == natslayout.StepNone {
+			rows, err := mirrorReaderRows()
+			if err != nil {
+				return Decision{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
+			}
+			grant = withPublish(grant, rows)
+		}
+		owner = natsgrant.OperatorOwner(phase)
 		account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
 	case natscred.HoldCensusUser:
 		if !held {
 			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
 		}
 		grant, account = natsgrant.HoldCensus(), natslayout.SystemAccount
+		owner = natsgrant.OperatorOwner(phase)
 	default:
 		store, declared := storeAccountOf(layout, user)
 		if !held || !declared {
 			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
 		}
-		grant, account = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name)), store.Name
+		if closed {
+			mirrored := layout.MirroredStreams(store.Name)
+			grant, owner = natsgrant.OperatorClosedIn(store.JetStream.Streams, mirrored), natsgrant.ClosedOperatorOwner(mirrored)
+		} else {
+			grant, owner = natsgrant.OperatorHeldIn(store.JetStream.Streams), natsgrant.OperatorOwner(phase)
+		}
+		grant, account = withPublish(grant, moveRows(layout, store.Name)), store.Name
 	}
 	grant, err = scopeGrant(entry, grant)
 	if err != nil {
@@ -298,7 +322,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 	if longest := deps.now().Add(operatorLife); expiry.After(longest) {
 		expiry = longest
 	}
-	return Decision{Name: entry.Name(), Grant: grant, Owner: natsgrant.OperatorOwner(phase), Expires: expiry, Account: account}, nil
+	return Decision{Name: entry.Name(), Grant: grant, Owner: owner, Expires: expiry, Account: account}, nil
 }
 
 // Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
@@ -317,13 +341,20 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // the decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
 // not yet checked, nor its user's end told by the hub's clock: every answer passes the guard and
 // loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
-// account the layout step of req's server gives its occupant (requestLayout).
+// account the layout step of req's server gives its occupant (requestLayout). A server whose tags
+// close its hub (natslayout.ClosedFromTags) admits the operator entry alone: a session and ClickHouse's
+// reader are refused before anything is asked for them, since a session's first login stores its path,
+// and a service once its entry is known.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	layout, refused := requestLayout(req)
 	if refused != nil {
 		return Decision{}, refused
 	}
-	switch credentialKind(req) {
+	kind, closed := credentialKind(req), natslayout.ClosedFromTags(req.ServerTags)
+	if closed && kind != credentialService {
+		return Decision{}, refuse(labelHubClosed, hubClosedReason)
+	}
+	switch kind {
 	case credentialSession:
 		decision, err := decideSession(ctx, deps, req)
 		if err != nil {
@@ -332,7 +363,7 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 		decision.Account = layout.Place(natslayout.Occupant{Kind: natslayout.KindSession})
 		return decision, nil
 	case credentialService:
-		return decideService(ctx, deps, services, req, layout)
+		return decideService(ctx, deps, services, req, layout, closed)
 	case credentialClickHouse:
 		decision, err := decideClickHouse(deps, req)
 		if err != nil {
@@ -517,7 +548,7 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
-func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
+func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout, closed bool) (Decision, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -546,9 +577,12 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 		return Decision{}, refuse(labelServiceNotListed, reason)
 	}
+	if closed && entry.Kind != config.NATSOperator {
+		return Decision{}, refuse(labelHubClosed, hubClosedReason)
+	}
 	records := []record{{"service", caller.Account.Address}, {"pod", caller.Pod}}
 	if entry.Kind == config.NATSOperator {
-		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
+		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, closed, caller.Expiry)
 		if err != nil {
 			return Decision{}, err
 		}
