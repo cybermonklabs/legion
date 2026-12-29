@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -60,7 +61,7 @@ type TourMissing struct {
 	As    func(*testing.T, *RouteTour, string) TourCaller
 }
 
-func (missing TourMissing) Naming(t *testing.T, tour *RouteTour, route api.ApiRouteForTest, request TourRequest) TourRequest {
+func (missing TourMissing) Naming(t *testing.T, tour *RouteTour, route core.ApiRouteForTest, request TourRequest) TourRequest {
 	t.Helper()
 	request.Path = maps.Clone(request.Path)
 	request.Path[missing.Param] = missing.Value
@@ -69,15 +70,15 @@ func (missing TourMissing) Naming(t *testing.T, tour *RouteTour, route api.ApiRo
 	}
 	if body, ok := request.Body.(map[string]any); ok && JudgesItsWriterByBody(route.Caller.Kind) && missing.Param == "key" {
 		body = maps.Clone(body)
-		body["actor"] = map[string]any{"kind": "session", "id": api.LegionDaemonSessionOfForTest(missing.Value)}
+		body["actor"] = map[string]any{"kind": "session", "id": core.LegionDaemonSessionOfForTest(missing.Value)}
 		request.Body = body
 	}
 	return request
 }
 
-func JudgesItsWriterByBody(kind api.CallerKindForTest) bool {
+func JudgesItsWriterByBody(kind core.CallerKindForTest) bool {
 	switch kind {
-	case api.CallerLegionDaemonForTest, api.CallerRoleHolderDaemonForTest, api.CallerStepWriterForTest, api.CallerIssuePlanForTest:
+	case core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerStepWriterForTest, core.CallerIssuePlanForTest:
 		return true
 	}
 	return false
@@ -94,15 +95,15 @@ func TourPerson(login string) TourCaller { return TourCaller{Login: login} }
 
 func TourBearer(token string) TourCaller { return TourCaller{Token: token} }
 
-func (tour *RouteTour) Send(t *testing.T, route api.ApiRouteForTest, request TourRequest, key string) *httptest.ResponseRecorder {
+func (tour *RouteTour) Send(t *testing.T, route core.ApiRouteForTest, request TourRequest, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	return tour.Serve(tour.Request(t, route, request, key))
 }
 
-func (tour *RouteTour) Request(t *testing.T, route api.ApiRouteForTest, request TourRequest, key string) *http.Request {
+func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request TourRequest, key string) *http.Request {
 	t.Helper()
 	target := route.Pattern
-	for _, name := range api.PatternWildcards(route.Pattern) {
+	for _, name := range core.PatternWildcards(route.Pattern) {
 		value, named := request.Path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, route.Pattern)
@@ -163,15 +164,15 @@ func (tour *RouteTour) Serve(sending *http.Request) *httptest.ResponseRecorder {
 	return response
 }
 
-func (tour *RouteTour) StepRoute(t *testing.T, step TourStep) api.ApiRouteForTest {
+func (tour *RouteTour) StepRoute(t *testing.T, step TourStep) core.ApiRouteForTest {
 	t.Helper()
 	return tour.RequireMounted(t, step.Method, step.Pattern)
 }
 
-func v2BoundRoutes(table []api.ApiRouteForTest) map[string]api.ApiRouteForTest {
-	routes := map[string]api.ApiRouteForTest{}
+func v2BoundRoutes(table []core.ApiRouteForTest) map[string]core.ApiRouteForTest {
+	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range table {
-		if api.ApiRouteV2BoundForTest(route) {
+		if core.ApiRouteV2BoundForTest(route) {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
@@ -191,7 +192,7 @@ func NewTourContract(t *testing.T) *tourContract {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(CommittedOpenAPIOf(t, api.ApiV2ForTest)))
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(CommittedOpenAPIOf(t, core.ApiV2ForTest)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
 	}
@@ -207,7 +208,7 @@ func NewTourContract(t *testing.T) *tourContract {
 	return &tourContract{location: location, Document: document, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}
 }
 
-func (contract *tourContract) Hold(t *testing.T, route api.ApiRouteForTest, response *httptest.ResponseRecorder) {
+func (contract *tourContract) Hold(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder) {
 	t.Helper()
 	method, status := strings.ToLower(route.Method), strconv.Itoa(response.Code)
 	declared := apitest.OpenAPIAt(contract.Document, "paths", route.Pattern, method, "responses", status)

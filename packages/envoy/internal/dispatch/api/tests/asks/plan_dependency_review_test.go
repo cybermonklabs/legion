@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -41,7 +42,7 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			source.ServeTaskPullIdentity(repo, 42)
 			repositoryID, pullID := apitest.TestPullIDs(repo, 42)
 			waiter := testserver.NewDependencyPlanIssue(t, tour, "wait")
-			testserver.SetDefaultRepository(t, tour.Handler, api.LegionProjectOfForTest(source.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, tour.Handler, core.LegionProjectOfForTest(source.Issue.Key), repo)
 			ctx := t.Context()
 			if _, err := tour.Database.Pool.Exec(ctx, `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -143,7 +144,7 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
-			if _, err := api.ServerDepsForTest(tour.Served).Events.Append(ctx, tx, api.OwnerEventForTest(api.IssueOwnerForTest(source.Issue.Key),
+			if _, err := api.ServerDepsForTest(tour.Served).Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(source.Issue.Key),
 				delivery.FinalizedEventType, delivery.FinalizedEventActor, payload)); err != nil {
 				t.Fatalf("store a replay of the real finalization: %v", err)
 			}
@@ -166,7 +167,7 @@ func TestTaskDependencyKeepsAcceptedLegacyPassUntilBlockersChange(t *testing.T) 
 		map[string][]string{"blocked_by": {legacyBlocker.Key}}), http.StatusOK)
 	issue, attempt, binding := rig.Issue.Key, uuid.NewString(), uuid.NewString()
 	worker := rig.Worker(t, "session-legacy-blocked-work")
-	rig.WriteStep(t, rig.Issue, attempt, apitest.ImplementerStart(apitest.DaemonSessionOf(api.LegionProjectOfForTest(issue))))
+	rig.WriteStep(t, rig.Issue, attempt, apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))))
 	apitest.WantStatus(t, "bind the earlier step launch", rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon,
 		report.Binding{Session: worker.Token, Start: 1, BindingID: binding}), http.StatusOK)
 	accepted := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept original work before import", rig.Submit(t, attempt, binding, worker,

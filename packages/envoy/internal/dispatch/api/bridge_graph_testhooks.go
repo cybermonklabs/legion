@@ -54,8 +54,6 @@ const GraphExcerptMissGuardForTest = graphExcerptMissGuard
 
 const GraphExcerptMissNoProofForTest = graphExcerptMissNoProof
 
-var GraphTextModeForTest = graphTextMode
-
 var IssueProposedQueryForTest = issueProposedQuery
 
 var LensAddressesForTest = lensAddresses
@@ -117,12 +115,6 @@ func NewMemberPanicForTest(f MemberPanicFieldsForTest) *memberPanic {
 
 var NoCheckGapForTest = noCheckGap
 
-const NoCheckReasonForTest = noCheckReason
-
-var NodeGoneForTest = nodeGone
-
-var PlanFoundReferencesForTest = planFoundReferences
-
 var ReadLensesForTest = readLenses
 
 const ReferenceReadsAtOnceForTest = referenceReadsAtOnce
@@ -131,19 +123,17 @@ type ReferenceReadsQueryForTest = referenceReadsQuery
 
 var ReferencesQueryForForTest = referencesQueryFor
 
-const ReferencesSinceWaitForTest = referencesSinceWait
+var ServerActingReaderForTest = (*server).ActingReader
 
-var ServerActingReaderForTest = (*server).actingReader
+var ServerDocumentVersionAtForTest = (*server).DocumentVersionAt
 
-var ServerDocumentVersionAtForTest = (*server).documentVersionAt
-
-var ServerInSettingsReadForTest = (*server).inSettingsRead
+var ServerInSettingsReadForTest = (*server).InSettingsRead
 
 var ServerListReferenceReadsForTest = (*server).listReferenceReads
 
 var ServerReferenceReadForTest = (*server).referenceRead
 
-func ServerReferenceReadsForTest(v *server) **http.ServeMux { return &v.referenceReads }
+func ServerReferenceReadsForTest(v *server) **http.ServeMux { return &v.ReferenceReads }
 
 var SetStatementBudgetForTest = setStatementBudget
 

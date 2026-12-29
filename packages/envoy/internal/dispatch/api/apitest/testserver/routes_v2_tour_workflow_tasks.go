@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func init() { addTourSteps("workflow-tasks", taskWorkflowTourSteps) }
@@ -47,7 +47,7 @@ func taskWorkflowTourSteps() []TourStep {
 		steps = append(steps, TourStep{Method: operation.method, Pattern: operation.path, Status: http.StatusOK,
 			Missing: []TourMissing{missing}, Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
-				rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), nil).As}
+				rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 				rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 				team := uuid.NewString()
 				request := TourRequest{Path: map[string]string{"key": issue.Key, "task": "work"}, As: rig.Daemon}
@@ -90,7 +90,7 @@ func preparedPullTourSteps() []TourStep {
 		Method: http.MethodPost, Pattern: "/issues/{key}" + apitest.PreparedPullRoute, Status: http.StatusOK,
 		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 			issue := tour.Issue(t)
-			request := OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), apitest.PreparedPullBody(issue.Key))
+			request := OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), apitest.PreparedPullBody(issue.Key))
 			request.Path["key"] = issue.Key
 			return request
 		},

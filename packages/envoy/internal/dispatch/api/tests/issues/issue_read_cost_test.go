@@ -15,7 +15,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -348,7 +349,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	checkVersionJSON := func(wantNumber int) func(*testing.T, seededCostIssue, http.Header, []byte) {
 		return func(t *testing.T, issue seededCostIssue, _ http.Header, body []byte) {
 			t.Helper()
-			var decoded api.ArtifactVersionTextForTest
+			var decoded core.ArtifactVersionTextForTest
 			if err := json.Unmarshal(body, &decoded); err != nil {
 				t.Fatalf("%s: decode version JSON: %v", issue.shape.name, err)
 			}
@@ -360,7 +361,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	checkVersionDownload := func(wantFilename func(seededCostIssue) string) func(*testing.T, seededCostIssue, http.Header, []byte) {
 		return func(t *testing.T, issue seededCostIssue, header http.Header, _ []byte) {
 			t.Helper()
-			want := api.AttachmentDispositionForTest(wantFilename(issue))
+			want := core.AttachmentDispositionForTest(wantFilename(issue))
 			if got := header.Get("Content-Disposition"); got != want {
 				t.Errorf("%s: Content-Disposition = %q, want %q", issue.shape.name, got, want)
 			}
@@ -738,7 +739,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 					tc.name, m.stats.indexEntries, tc.maxIdx, m.stats.tableRows, tc.maxRows)
 			}
 			if tc.download {
-				want := api.AttachmentDispositionForTest(tc.wantFilename)
+				want := core.AttachmentDispositionForTest(tc.wantFilename)
 				if got := m.header.Get("Content-Disposition"); got != want {
 					t.Errorf("%s: Content-Disposition = %q, want %q", tc.name, got, want)
 				}

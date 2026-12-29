@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -137,7 +138,7 @@ func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 		accepted, refused := 0, 0
 		for n := 28; n <= 34; n++ {
 			q := spelling(strings.Repeat("- ", n))
-			_, parseErr := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', "+api.SearchWebsearchTextForTest+")", q)
+			_, parseErr := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', "+core.SearchWebsearchTextForTest+")", q)
 			if parseErr == nil {
 				accepted++
 			} else {
@@ -289,13 +290,13 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`x(OR)y`, `x y`, `'x' | 'y'`, []string{"or"}},
 	}
 	for _, c := range cases {
-		engine, err := api.ReadSearchEngineForTest(t.Context(), database.Pool, c.q)
+		engine, err := core.ReadSearchEngineForTest(t.Context(), database.Pool, c.q)
 		if err != nil {
 			t.Fatalf("read %q: %v", c.q, err)
 		}
-		if api.SearchEngineRankedForTest(&engine) != c.ranked || api.SearchEngineConditionsForTest(&engine) != c.conditions || !slices.Equal(api.SearchEngineOperatorsForTest(engine), c.operators) {
+		if core.SearchEngineRankedForTest(&engine) != c.ranked || core.SearchEngineConditionsForTest(&engine) != c.conditions || !slices.Equal(core.SearchEngineOperatorsForTest(engine), c.operators) {
 			t.Errorf("q=%q: ranks by %q, conditions %q, operators %q; want %q, %q, %q",
-				c.q, api.SearchEngineRankedForTest(&engine), api.SearchEngineConditionsForTest(&engine), api.SearchEngineOperatorsForTest(engine), c.ranked, c.conditions, c.operators)
+				c.q, core.SearchEngineRankedForTest(&engine), core.SearchEngineConditionsForTest(&engine), core.SearchEngineOperatorsForTest(engine), c.ranked, c.conditions, c.operators)
 		}
 	}
 }
@@ -351,18 +352,18 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 			}
 		}
 		if len(c.refused) > 0 {
-			engine, err := api.ReadSearchEngineForTest(t.Context(), database.Pool, c.q)
+			engine, err := core.ReadSearchEngineForTest(t.Context(), database.Pool, c.q)
 			if err != nil {
 				t.Fatalf("read %q: %v", c.q, err)
 			}
-			candidates := answered(api.SearchEngineRankedForTest(&engine))
+			candidates := answered(core.SearchEngineRankedForTest(&engine))
 			for _, body := range c.refused {
 				if matches(c.q, body) {
 					t.Fatalf("websearch_to_tsquery(%q) matches %q, so its refusal decides nothing", c.q, body)
 				}
 				if !slices.Contains(candidates, comments[body]) {
 					t.Fatalf("q=%q, the words %q ranks by, answered %v without the comment %q, so no condition of that query is what keeps it out",
-						api.SearchEngineRankedForTest(&engine), c.q, candidates, body)
+						core.SearchEngineRankedForTest(&engine), c.q, candidates, body)
 				}
 			}
 		}
@@ -530,29 +531,29 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	ctx := t.Context()
-	server := api.NewServerForTest(api.ServerFieldsForTest{Deps: deps})
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "sentineltoken", Status: "triage", Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	server := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps})
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "sentineltoken", Status: "triage", Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 	answer := func(t *testing.T, tx pgx.Tx, key string) displaymodel.SearchResponse {
 		t.Helper()
-		read, err := api.ReadBM25ForTest(ctx, tx, parameters, time.Minute)
+		read, err := core.ReadBM25ForTest(ctx, tx, parameters, time.Minute)
 		if err != nil {
 			t.Fatalf("read the bm25 candidates: %v", err)
 		}
-		if !slices.Contains(api.SearchBM25ReadIdsForTest(&read), key) {
-			t.Fatalf("the read answered %v; want the issue %s", api.SearchBM25ReadIdsForTest(&read), key)
+		if !slices.Contains(core.SearchBM25ReadIdsForTest(&read), key) {
+			t.Fatalf("the read answered %v; want the issue %s", core.SearchBM25ReadIdsForTest(&read), key)
 		}
-		if read, err = api.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
+		if read, err = core.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
 			t.Fatalf("run the capped count: %v", err)
 		}
 		if _, err := database.Pool.Exec(ctx, "update issues set status = 'done' where key = $1", key); err != nil {
 			t.Fatalf("change the issue's status on another connection: %v", err)
 		}
-		rows, err := tx.Query(ctx, api.SearchStatementsKeywordForTest(api.SearchKindsStatementsForTest((*api.SearchParametersKindsForTest(&parameters)))), api.SearchBM25StatementArgumentsForTest(api.SearchQueryArgumentsForTest(ctx, parameters), read, true)...)
+		rows, err := tx.Query(ctx, core.SearchStatementsKeywordForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters)))), core.SearchBM25StatementArgumentsForTest(core.SearchQueryArgumentsForTest(ctx, parameters), read, true)...)
 		if err != nil {
 			t.Fatalf("run the page statement: %v", err)
 		}
 		defer rows.Close()
-		body, err := api.ScanSearchRowsForTest(rows, (*api.SearchParametersTextForTest(&parameters)), (*api.SearchParametersLimitForTest(&parameters)), (*api.SearchParametersOffsetForTest(&parameters)), false)
+		body, err := core.ScanSearchRowsForTest(rows, (*core.SearchParametersTextForTest(&parameters)), (*core.SearchParametersLimitForTest(&parameters)), (*core.SearchParametersOffsetForTest(&parameters)), false)
 		if err != nil {
 			t.Fatalf("read the page: %v", err)
 		}
@@ -561,7 +562,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 
 	snapshot := apitest.CreateInteractionIssue(t, handler, "RSNAP", "sentineltoken survey", "")
 	apitest.DrainSearchItems(t, ctx, database)
-	tx, err := api.ServerBeginKeywordReadForTest(server, ctx, *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), time.Minute)
+	tx, err := api.ServerBeginKeywordReadForTest(server, ctx, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), time.Minute)
 	if err != nil {
 		t.Fatalf("begin the search's transaction: %v", err)
 	}
@@ -579,7 +580,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		t.Fatalf("begin the control's transaction: %v", err)
 	}
 	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := control.Exec(ctx, api.SearchBM25ReadPlanSettingsForTest); err != nil {
+	if _, err := control.Exec(ctx, core.SearchBM25ReadPlanSettingsForTest); err != nil {
 		t.Fatalf("set the control's BM25 plan settings: %v", err)
 	}
 	body = answer(t, control, committed.Key)
@@ -593,7 +594,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 
 func re9AddedIssues(t *testing.T, ctx context.Context, database *store.Store, reachable, mainItems []string, queryText string) []string {
 	t.Helper()
-	engine, err := api.ReadSearchEngineForTest(ctx, database.Pool, queryText)
+	engine, err := core.ReadSearchEngineForTest(ctx, database.Pool, queryText)
 	if err != nil {
 		t.Fatalf("read the query: %v", err)
 	}
@@ -613,7 +614,7 @@ func re9AddedIssues(t *testing.T, ctx context.Context, database *store.Store, re
 		   and not exists (select from search_items s
 		                    where s.kind || '/' || s.id = i.item
 		                      and `+testserver.SearchPresentMatches("s", "$2", "$3")+`)`,
-		reachable, api.SearchEngineRankedForTest(&engine), api.SearchEngineConditionsForTest(&engine), mainItems).Scan(&added); err != nil {
+		reachable, core.SearchEngineRankedForTest(&engine), core.SearchEngineConditionsForTest(&engine), mainItems).Scan(&added); err != nil {
 		t.Fatalf("read which issues of %v RE9 adds: %v", reachable, err)
 	}
 	return added

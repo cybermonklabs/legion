@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -52,7 +53,7 @@ func TestTaskReportRechecksThePresentedCredentialAfterPullIdentityRead(t *testin
 			}}
 
 			broker := ciphertest.NewRig(t)
-			project := api.LegionProjectOfForTest(f.Issue.Key)
+			project := core.LegionProjectOfForTest(f.Issue.Key)
 			brokerURL := broker.DelegationReplica(t, strings.Join([]string{
 				ciphertest.ExchangeAccount + "=" + project + "=" + ciphertest.ExchangePerson + "=" + workerSession,
 				ciphertest.OtherProjectAccount + "=" + project + "=" + ciphertest.ExchangePerson + "=" + otherSession,

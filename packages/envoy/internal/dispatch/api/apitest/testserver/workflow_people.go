@@ -11,8 +11,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -31,14 +31,14 @@ func ReadPeopleSnapshot(t *testing.T, tour *RouteTour, issue apitest.TourIssue, 
 
 func PeopleRequest(t *testing.T, tour *RouteTour, method, path string, caller TourCaller, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return tour.Serve(tour.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: method, Pattern: path}}), TourRequest{As: caller, Body: body}, ""))
+	return tour.Serve(tour.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: path}}), TourRequest{As: caller, Body: body}, ""))
 }
 
 func PeopleSession(t *testing.T, tour *RouteTour, issue apitest.TourIssue, session string) TourCaller {
 	t.Helper()
 	caller := NewBrokerCaller(t)
 	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Projects, answer.Session = []string{api.LegionProjectOfForTest(issue.Key)}, session
+	answer.Projects, answer.Session = []string{core.LegionProjectOfForTest(issue.Key)}, session
 	tour.BrokerSays(session, answer)
 	return TourCaller{Token: session, Broker: caller}
 }
@@ -71,7 +71,7 @@ type PeopleReviewFixture struct {
 func PeopleReviewFixtureFor(t *testing.T, tour *RouteTour, issue apitest.TourIssue, session string, architect TourCaller) PeopleReviewFixture {
 	t.Helper()
 	path := "/api/v2/issues/" + issue.Key
-	daemon := OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), nil).As
+	daemon := OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As
 	PublishPeopleArchitect(t, tour, issue.Key, session, daemon)
 	return PeopleReviewFixture{Tour: tour, Issue: issue, Architect: architect, Daemon: daemon, Person: TourPerson("alice"), Path: path}
 }
@@ -79,8 +79,8 @@ func PeopleReviewFixtureFor(t *testing.T, tour *RouteTour, issue apitest.TourIss
 func PublishPeopleArchitect(t *testing.T, tour *RouteTour, issue, session string, daemon TourCaller) {
 	t.Helper()
 	apitest.WantStatus(t, "publish architect", PeopleRequest(t, tour, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set", daemon, map[string]any{
-		"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session}},
-		"actor":   map[string]string{"kind": "session", "id": api.LegionDaemonSessionOfForTest(issue)},
+		"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session}},
+		"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue)},
 	}), http.StatusOK)
 }
 

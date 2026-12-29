@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -44,7 +45,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	})
 	deps.Store = database
 	ctx := context.Background()
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "cached meaning", Project: "CACHE", Limit: 5, Viewer: apitest.EveryProjectViewer})
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "cached meaning", Project: "CACHE", Limit: 5, Viewer: apitest.EveryProjectViewer})
 	arguments := testserver.PresentMeaningArguments(t, ctx, database, parameters, apitest.QueryVector(), (&apitest.FakeEmbedder{}).Identity())
 	tx, err := api.ServerBeginMeaningScanForTest(testserver.DirectServer(deps), ctx)
 	if err != nil {
@@ -52,7 +53,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	const prepared = "meaning_value_aware_cache"
-	if _, err := tx.Conn().Prepare(ctx, prepared, api.SearchStatementsMeaningScopedForTest(api.SearchKindsStatementsForTest(api.SearchKindsForTest(0)))); err != nil {
+	if _, err := tx.Conn().Prepare(ctx, prepared, core.SearchStatementsMeaningScopedForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0)))); err != nil {
 		t.Fatal(err)
 	}
 	vector := embed.Literal(apitest.QueryVector())
@@ -87,7 +88,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	if restored != "force_generic_plan" {
 		t.Fatalf("pooled plan policy = %q, want its original force_generic_plan", restored)
 	}
-	keyword, err := api.ServerBeginKeywordReadForTest(testserver.DirectServer(deps), ctx, *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), 15*time.Second)
+	keyword, err := api.ServerBeginKeywordReadForTest(testserver.DirectServer(deps), ctx, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), 15*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +114,7 @@ r as (select 'document'::text as kind, '00000000-0000-4000-8000-000000000001'::t
 txt as (select '` + text + `'::text as text),
 src as (select txt.text from txt)
 select origin.text, $3::timestamptz from q cross join r cross join txt cross join src
-` + api.SearchOriginLateralForTest(0)
+` + core.SearchOriginLateralForTest(0)
 	cut := asof.CutAt(time.Unix(1700000000, 0))
 	for _, atCut := range []bool{false, true} {
 		ctx := t.Context()
@@ -121,10 +122,10 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 			ctx = asof.WithCut(ctx, cut)
 		}
 		for _, trees := range []bool{false, true} {
-			parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Trees: trees, Viewer: apitest.EveryProjectViewer})
-			keyword := api.SearchQueryArgumentsForTest(ctx, parameters)
-			meaning := api.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), "origin-test")
-			for _, arguments := range [][]any{keyword[api.SearchSeenParamForTest:], meaning[api.SearchMeaningSeenParamForTest:]} {
+			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Trees: trees, Viewer: apitest.EveryProjectViewer})
+			keyword := core.SearchQueryArgumentsForTest(ctx, parameters)
+			meaning := core.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), "origin-test")
+			for _, arguments := range [][]any{keyword[core.SearchSeenParamForTest:], meaning[core.SearchMeaningSeenParamForTest:]} {
 				var source *string
 				var readCut *time.Time
 				if err := database.Pool.QueryRow(t.Context(), statement, arguments...).Scan(&source, &readCut); err != nil {
@@ -243,16 +244,16 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("analyzed planner fixture: %s", fixture)
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "unmatchedlexeme", Project: "CACHE", Limit: 5,
-		Kinds: api.SearchNoKindForTest &^ (1 << api.SearchMessageKindForTest), Viewer: apitest.EveryProjectViewer})
-	statement := api.SearchStatementsMeaningScopedForTest(api.SearchKindsStatementsForTest((*api.SearchParametersKindsForTest(&parameters))))
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "unmatchedlexeme", Project: "CACHE", Limit: 5,
+		Kinds: core.SearchNoKindForTest &^ (1 << core.SearchMessageKindForTest), Viewer: apitest.EveryProjectViewer})
+	statement := core.SearchStatementsMeaningScopedForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
 	settings := []string{
 		"set local hnsw.ef_search = 400",
 		"set local hnsw.iterative_scan = relaxed_order",
 		"set local plan_cache_mode = force_custom_plan",
 	}
 	arguments := testserver.PresentMeaningArguments(t, ctx, database, parameters, apitest.QueryVector(), identity)
-	opaque := strings.Replace(statement, api.SearchQOpenerForTest(12, true), api.SearchQOpenerForTest(12, false), 1)
+	opaque := strings.Replace(statement, core.SearchQOpenerForTest(12, true), core.SearchQOpenerForTest(12, false), 1)
 	if opaque == statement {
 		t.Fatal("the fixture did not replace the live query-parameter CTE")
 	}
@@ -262,7 +263,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 			t.Fatal("the fixture's materialized-parameter control already walks the kind index")
 		}
 	}
-	withoutAccess := strings.ReplaceAll(statement, api.SearchAccessTestMarkerForTest+"(", api.SearchAccessTestMarkerForTest+"(true or ")
+	withoutAccess := strings.ReplaceAll(statement, core.SearchAccessTestMarkerForTest+"(", core.SearchAccessTestMarkerForTest+"(true or ")
 	baseline := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, withoutAccess, settings, arguments...)
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, settings, arguments...)
 	for _, candidate := range []struct {
@@ -396,7 +397,7 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 
 	root, planJSON := meaningQueryPlan(t, database, embedder)
 
-	kinds := searchKindsAsked(api.SearchMeaningUnindexedKindsForTest)
+	kinds := searchKindsAsked(core.SearchMeaningUnindexedKindsForTest)
 	if len(kinds) == 0 {
 		t.Fatal("the present's meaning statement holds no meaning arm, so this test reads nothing")
 	}
@@ -436,7 +437,7 @@ var searchMeaningArmIndexes = map[string]string{
 
 func meaningQueryPlan(t *testing.T, database *store.Store, embedder embed.Embedder) (apitest.PlanNode, []byte) {
 	t.Helper()
-	return meaningPlanOf(t, database, embedder, api.SearchStatementsMeaningEveryForTest(api.SearchKindsStatementsForTest(api.SearchKindsForTest(0))), "",
+	return meaningPlanOf(t, database, embedder, core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))), "",
 		"set local enable_seqscan = off", "set local enable_sort = off")
 }
 
@@ -446,7 +447,7 @@ func meaningPlanOf(
 	t.Helper()
 	const q = "index test"
 	ctx := context.Background()
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: q, Project: project, Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: q, Project: project, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 	root, planJSON := planTreeOf(t, database, statement,
 		testserver.PresentMeaningArguments(t, ctx, database, parameters, apitest.QueryVector(), embedder.Identity()), settings...)
 	testserver.RequirePresentSearchReads(t, ctx, database, "the meaning statement", parameters, explaintest.OnePlan(t, planJSON), settings...)
@@ -525,8 +526,8 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 		t.Fatalf("the answered question %s of XPLOT holds no embedded window, so the statement has nothing to plan for", offered)
 	}
 
-	root, planJSON := planTreeOf(t, database, api.RelatedOtherProjectsSQLForTest,
-		api.RelatedOtherProjectsArgumentsForTest(apitest.QueryVector(), "XPLAN", embedder.Identity(), apitest.EveryProjectViewer),
+	root, planJSON := planTreeOf(t, database, core.RelatedOtherProjectsSQLForTest,
+		core.RelatedOtherProjectsArgumentsForTest(apitest.QueryVector(), "XPLAN", embedder.Identity(), apitest.EveryProjectViewer),
 		"set local enable_seqscan = off", "set local enable_sort = off")
 
 	if scan := root.Find(func(node apitest.PlanNode) bool { return node.NodeType == "Seq Scan" }); scan != nil {
@@ -585,7 +586,7 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "One message, so the arm has a window to read."}, "alice")
 	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, apitest.AngledVector(0.8, 3))
 	crowd := apitest.CreateIssueMessage(t, handler, loud.Key, map[string]any{"body": "Another project's message."}, "alice")
-	crowdOneItemsWindows(t, database, embedder, "message", "message/"+crowd.ID, "LOUD", api.SearchWindowCandidatesForTest+1, apitest.AngledVector(0.9, 1))
+	crowdOneItemsWindows(t, database, embedder, "message", "message/"+crowd.ID, "LOUD", core.SearchWindowCandidatesForTest+1, apitest.AngledVector(0.9, 1))
 	apitest.ProcessAllPending(t, database, embedder)
 	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyze embeddings: %v", err)
@@ -596,7 +597,7 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 			strings.Contains(strings.Join(node.Conditions(), " "), "project_key")
 	}
 
-	scoped, _ := api.MeaningStatementForForTest(api.SearchKindsStatementsForTest(api.SearchKindsForTest(0)), "SARM", false)
+	scoped, _ := core.MeaningStatementForForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0)), "SARM", false)
 	root, planJSON := meaningPlanOf(t, database, embedder, scoped, "SARM", "set local enable_seqscan = off")
 	leg := root.Find(func(node apitest.PlanNode) bool { return node.SubplanName == walk })
 	if leg == nil {
@@ -614,7 +615,7 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 		t.Errorf("the scoped message arm's candidates are read under no limit:\n%s", planString(t, planJSON))
 	}
 
-	joined, _ := api.MeaningStatementForForTest(api.SearchKindsStatementsForTest(api.SearchKindsForTest(0)), "SARM", true)
+	joined, _ := core.MeaningStatementForForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0)), "SARM", true)
 	root, planJSON = meaningPlanOf(t, database, embedder, joined, "SARM", "set local enable_seqscan = off")
 	leg = root.Find(func(node apitest.PlanNode) bool { return node.SubplanName == walk })
 	if leg == nil {
@@ -628,7 +629,7 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 		return node.Relation == "issues" && strings.Contains(strings.Join(node.Conditions(), " "), "project_key")
 	}); cut == nil {
 		t.Errorf("the joined message arm cuts its %d candidates by no issue's project inside its limit, so another project's crowd takes them:\n%s",
-			api.SearchWindowCandidatesForTest, planString(t, planJSON))
+			core.SearchWindowCandidatesForTest, planString(t, planJSON))
 	}
 	if window := limit.Find(readsTheWindowsProject); window != nil {
 		t.Errorf("the joined message arm tests the window row's project at %s, where it must test its message's issue's alone:\n%s",
@@ -657,8 +658,8 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 		statement string
 		project   string
 	}{
-		{"every project", api.SearchStatementsMeaningEveryForTest(api.SearchKindsStatementsForTest(api.SearchKindsForTest(0))), ""},
-		{"one project", api.SearchStatementsMeaningScopedForTest(api.SearchKindsStatementsForTest(api.SearchKindsForTest(0))), "IARM"},
+		{"every project", core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))), ""},
+		{"one project", core.SearchStatementsMeaningScopedForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))), "IARM"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			root, planJSON := meaningPlanOf(t, database, embedder, row.statement, row.project,
@@ -694,14 +695,14 @@ func TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans(t *testing.T) {
 	apitest.CreateInteractionIssue(t, handler, "WALK", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 	cut := asof.CutAt(time.Now())
-	bound, err := asof.Bind(api.SearchAsOfMeaningQueryForTest(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
+	bound, err := asof.Bind(core.SearchAsOfMeaningQueryForTest(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
 		t.Fatal(err)
 	}
-	statement := explaintest.Statement{SQL: bound, Args: api.SearchMeaningQueryArgumentsForTest(t.Context(),
-		*api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "index test", Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), apitest.QueryVector(), embedder.Identity())}
+	statement := explaintest.Statement{SQL: bound, Args: core.SearchMeaningQueryArgumentsForTest(t.Context(),
+		*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "index test", Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), apitest.QueryVector(), embedder.Identity())}
 	plan := explainSearch(t, database, statement,
-		append(slices.Clone((*api.SearchMeaningScanForTest)), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
+		append(slices.Clone((*core.SearchMeaningScanForTest)), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
 	requireCutWalkPlan(t, database, plan)
 }
 
@@ -731,7 +732,7 @@ func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	statements := &apitest.StatementCounter{}
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Tracer: statements, Embedder: embedder, CutStatementBound: apitest.PastTheRun})
 	statement := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?q="+searchAtCutQuery, cut)
-	plan := explainSearch(t, database, statement, (*api.SearchMeaningScanForTest), "analyze", "scale-0.01 search", 1)
+	plan := explainSearch(t, database, statement, (*core.SearchMeaningScanForTest), "analyze", "scale-0.01 search", 1)
 	requireCutWalkPlan(t, database, plan)
 }
 
@@ -743,7 +744,7 @@ func requireCutWalkPlan(t *testing.T, database *store.Store, plan json.RawMessag
 	if !found {
 		t.Fatalf("the cut's plan holds no meaning arms:\n%s", explaintest.Outline(t, plan))
 	}
-	for _, kind := range searchKindsAsked(api.SearchMeaningUnindexedKindsForTest) {
+	for _, kind := range searchKindsAsked(core.SearchMeaningUnindexedKindsForTest) {
 		var scans []int
 		for _, at := range arms[searchMeaningArmKinds[kind]] {
 			if tree.PhysicalScanOf(t, at, "embeddings", catalog) {
@@ -811,10 +812,10 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	ctx := context.Background()
 
 	relatedArguments := append([]any{
-		"'astrolabe'", "", api.SuggestionSearchDepthForTest, "astrolabe", api.HeadlineOptionsForTest, 0, contracts.SearchKindDepth, api.SearchFusionKForTest,
+		"'astrolabe'", "", core.SuggestionSearchDepthForTest, "astrolabe", core.HeadlineOptionsForTest, 0, contracts.SearchKindDepth, core.SearchFusionKForTest,
 		[]string{"astrolabe"}, []float64{2.5},
 	}, testserver.DocumentSearchSeen()...)
-	related := apitest.PlanWithoutSeqScans(t, database, api.RelatedKeywordQueryForTest, relatedArguments...)
+	related := apitest.PlanWithoutSeqScans(t, database, core.RelatedKeywordQueryForTest, relatedArguments...)
 	matched := false
 	for _, scan := range explaintest.IndexScans(t, related) {
 		if scan.Index != issuesSearchIndex {
@@ -830,8 +831,8 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 			issuesSearchIndex, related)
 	}
 
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "astrolabe", Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
-	present := apitest.PlanWithoutSeqScans(t, database, api.SearchStatementsKeywordForTest(api.SearchKindsStatementsForTest(api.SearchKindsForTest(0))), testserver.PresentKeywordArguments(t, ctx, database, parameters)...)
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "astrolabe", Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	present := apitest.PlanWithoutSeqScans(t, database, core.SearchStatementsKeywordForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))), testserver.PresentKeywordArguments(t, ctx, database, parameters)...)
 	testserver.RequirePresentSearchReads(t, ctx, database, "the keyword statement of the present", parameters, present, "set local enable_seqscan = off")
 
 	for name, plan := range map[string]json.RawMessage{"the related-item check's keyword statement": related, "the keyword statement of the present": present} {
@@ -997,14 +998,14 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	}
 	{
 		const issueArm = "\n  union all select *, null::jsonb as issue_author from meaning_issue"
-		text := api.SearchStatementsMeaningEveryForTest(api.SearchKindsStatementsForTest(api.SearchKindsForTest(0)))
+		text := core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0)))
 		control := strings.Replace(text, issueArm, "", 1)
 		if control == text {
 			t.Fatalf("set 0's meaningEvery holds no %q for the control to take out", issueArm)
 		}
-		parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: apitest.DocumentSearchWord, Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: apitest.DocumentSearchWord, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 		arguments := testserver.PresentSearchArguments(t, ctx, fixture.Database, parameters,
-			api.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), fixture.Embedder.Identity()))
+			core.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), fixture.Embedder.Identity()))
 		for _, plan := range searchStatementPlans(t, connection, "growing_reads_control", control, arguments) {
 			tree := apitest.NewSearchPlanTree(t, plan.plan)
 			explaintest.RequireControlFails(t, "set 0 meaningEvery without its issue arm, "+plan.mode+" plan", "the control",
@@ -1016,15 +1017,15 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		}
 	}
 	{
-		text := api.SearchStatementsMeaningEveryForTest(api.SearchKindsStatementsForTest(api.SearchKindsForTest(0)))
+		text := core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0)))
 		if planted := len(searchMeaningConditionTest.FindAllStringIndex(text, -1)); planted != 1 {
 			t.Fatalf("set 0's meaningEvery holds %d tests of a meaning candidate against the query's conditions, want 1 for the control to plant", planted)
 		}
 		control := searchMeaningConditionTest.ReplaceAllString(text, `s.kind || '/' || s.id = k.kind || '/' || k.id${1}and to_tsvector('english', s.text) @@ ${2}::tsquery`)
 		for _, query := range searchOperatorQueries {
-			parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: query, Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: query, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 			plan := searchStatementPlanWithValues(t, connection, control, testserver.PresentSearchArguments(t, ctx, fixture.Database, parameters,
-				api.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), fixture.Embedder.Identity())))
+				core.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), fixture.Embedder.Identity())))
 			tree := apitest.NewSearchPlanTree(t, plan)
 			explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its condition test planted unindexed, with values plan", query),
 				"the control", "a condition test read by its key from one that reads search_items whole", plan, func(tb testing.TB) {
@@ -1032,7 +1033,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				})
 		}
 	}
-	planSet := func(t *testing.T, set api.SearchKindsForTest) {
+	planSet := func(t *testing.T, set core.SearchKindsForTest) {
 		connection, err := fixture.Database.Pool.Acquire(ctx)
 		if err != nil {
 			t.Errorf("acquire a connection for set %d: %v", set, err)
@@ -1040,14 +1041,14 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		}
 		defer connection.Release()
 		catalog := newPlanIndexCatalog(fixture.Database)
-		planBM25 := func(t *testing.T, parameters api.SearchParametersForTest) (json.RawMessage, api.SearchBM25PathForTest) {
+		planBM25 := func(t *testing.T, parameters core.SearchParametersForTest) (json.RawMessage, core.SearchBM25PathForTest) {
 			t.Helper()
 			read, path := testserver.Bm25ReadOf(t, fixture.Database, parameters)
 			plan := testserver.ExplainBM25ReadOnCurrentItems(t, ctx, fixture.Database, "explain (format json) ", read, path, parameters, searchPlanSettings...)
 			return plan, path
 		}
 		var ranked []string
-		for _, kind := range searchKindsAsked(set | api.SearchMeaningUnindexedKindsForTest) {
+		for _, kind := range searchKindsAsked(set | core.SearchMeaningUnindexedKindsForTest) {
 			ranked = append(ranked, searchMeaningArmKinds[kind])
 		}
 		number := 0
@@ -1056,10 +1057,10 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		bm25Read, genericRead := map[string]bool{}, map[string]bool{}
 		run := func(field searchStatementField, form, project string, meaning bool) {
 			name := searchSetStatementName(set, field.name) + form
-			parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: apitest.DocumentSearchWord, Project: project, Limit: api.SearchDefaultLimitForTest, Kinds: set, Viewer: apitest.EveryProjectViewer})
-			arguments := api.SearchQueryArgumentsForTest(ctx, parameters)
+			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: apitest.DocumentSearchWord, Project: project, Limit: core.SearchDefaultLimitForTest, Kinds: set, Viewer: apitest.EveryProjectViewer})
+			arguments := core.SearchQueryArgumentsForTest(ctx, parameters)
 			if meaning {
-				arguments = api.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), fixture.Embedder.Identity())
+				arguments = core.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), fixture.Embedder.Identity())
 			}
 			t.Run(name, func(t *testing.T) {
 				answers, read := bm25Answers[project]
@@ -1072,14 +1073,14 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					bm25Read[project] = true
 					read, path := planBM25(t, parameters)
 					testserver.RequireBM25ReadThroughItsIndexes(t, name, requireKeyed(t, catalog, name+", its bm25 read", "with values", read, true),
-						api.SearchKindsCandidateKindsForTest(set), path)
-					count := api.SearchParametersBm25CountForTest(parameters)
-					engine, err := api.ReadSearchEngineForTest(ctx, connection, (*api.SearchParametersTextForTest(&parameters)))
+						core.SearchKindsCandidateKindsForTest(set), path)
+					count := core.SearchParametersBm25CountForTest(parameters)
+					engine, err := core.ReadSearchEngineForTest(ctx, connection, (*core.SearchParametersTextForTest(&parameters)))
 					if err != nil {
-						t.Fatalf("read %q: %v", (*api.SearchParametersTextForTest(&parameters)), err)
+						t.Fatalf("read %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 					}
 					for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("growing_count_%d_%d", set, number), count,
-						api.SearchBM25CountArgumentsForTest(parameters, engine)) {
+						core.SearchBM25CountArgumentsForTest(parameters, engine)) {
 						apitest.RequireCountReadsTheGINIndex(t, name+", "+plan.mode+" plan", apitest.NewSearchPlanTree(t, plan.plan))
 					}
 				}
@@ -1114,15 +1115,15 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				}
 				for _, query := range searchOperatorQueries {
 					operator := parameters
-					(*api.SearchParametersTextForTest(&operator)) = query
+					(*core.SearchParametersTextForTest(&operator)) = query
 					mode := fmt.Sprintf("with values for %s", query)
 					arguments, cached := operatorArguments[[2]string{project, query}]
 					if !cached {
 						read, path := planBM25(t, operator)
 						testserver.RequireBM25ReadThroughItsIndexes(t, name+" for "+query, requireKeyed(t, catalog, name+", its bm25 read", mode, read, true),
-							api.SearchKindsCandidateKindsForTest(set), path)
+							core.SearchKindsCandidateKindsForTest(set), path)
 						arguments = testserver.Bm25ReadAnswered(t, ctx, fixture.Database, operator,
-							api.SearchMeaningQueryArgumentsForTest(ctx, operator, apitest.QueryVector(), fixture.Embedder.Identity()))
+							core.SearchMeaningQueryArgumentsForTest(ctx, operator, apitest.QueryVector(), fixture.Embedder.Identity()))
 						operatorArguments[[2]string{project, query}] = arguments
 					}
 					plan := searchStatementPlanWithValues(t, connection, field.text, arguments)
@@ -1132,7 +1133,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			})
 			number++
 		}
-		for _, field := range fields(api.SearchKindsStatementsForTest(set)) {
+		for _, field := range fields(core.SearchKindsStatementsForTest(set)) {
 			switch {
 			case field.name == searchKeywordField:
 				run(field, ", every project", "", false)
@@ -1149,8 +1150,8 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	var planning sync.WaitGroup
 	for first := range workers {
 		planning.Go(func() {
-			for set := first; set < len((*api.SearchStatementsByKindsForTest)); set += workers {
-				planSet(t, api.SearchKindsForTest(set))
+			for set := first; set < len((*core.SearchStatementsByKindsForTest)); set += workers {
+				planSet(t, core.SearchKindsForTest(set))
 			}
 		})
 	}

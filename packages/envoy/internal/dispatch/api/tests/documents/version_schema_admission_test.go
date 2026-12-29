@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -173,7 +173,7 @@ func declaredStoredReads(t *testing.T) {
 				t.Errorf("GET %s over %s answers %d %s, want 200 and the stored bytes %q", target, v.Name, response.Code, apitest.AbbreviateAnswer(response.Body.Bytes()), d.plainText)
 			}
 		}
-		if response := read(plain + "/versions/2"); response.Code != http.StatusOK || apitest.DecodeBody[api.ArtifactVersionTextForTest](t, response).Markdown != d.plainText {
+		if response := read(plain + "/versions/2"); response.Code != http.StatusOK || apitest.DecodeBody[core.ArtifactVersionTextForTest](t, response).Markdown != d.plainText {
 			t.Errorf("GET %s/versions/2 over %s answers %d %s, want 200 and the stored markdown %q", plain, v.Name, response.Code, apitest.AbbreviateAnswer(response.Body.Bytes()), d.plainText)
 		}
 		for _, target := range []string{owner + "/artifacts/" + d.plain.Slug + "/blocks", project + "/artifacts/" + d.inProject.Slug + "/blocks"} {
@@ -182,7 +182,7 @@ func declaredStoredReads(t *testing.T) {
 		requireDeclaredOutcome(t, "GET text with blocks at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text?blocks=true", cut), false), http.StatusOK)
 		requireDeclaredOutcome(t, "GET the text of a document holding an ask block at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+d.asked.ID+"/text", cut), false), http.StatusOK)
 		bare := apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text", cut), false)
-		var text api.ArtifactTextForTest
+		var text core.ArtifactTextForTest
 		if err := json.Unmarshal(bare.Body.Bytes(), &text); bare.Code != http.StatusOK || err != nil || text.Markdown != d.plainText {
 			t.Errorf("GET %s/text at a cut over %s answers %d %s, want 200 and the stored markdown %q, which it serves unparsed", plain, v.Name, bare.Code, apitest.AbbreviateAnswer(bare.Body.Bytes()), d.plainText)
 		}
@@ -594,7 +594,7 @@ func declaredBatchStoredText(t *testing.T) {
 			if v.Newer || response.Code != http.StatusOK {
 				return
 			}
-			listed := apitest.DecodeBody[api.PageForTest[struct {
+			listed := apitest.DecodeBody[core.PageForTest[struct {
 				ID       string  `json:"id"`
 				Markdown *string `json:"markdown"`
 			}]](t, response)
@@ -708,7 +708,7 @@ func declaredSpecForm(t *testing.T) {
 			apitest.StoreDeclaredVersion(t, tree.Database, a.PrimaryArtifactID, 1, v)
 
 			read := testserver.SpecFormReadOf(t, tree.Handler, y.PrimaryArtifactID)
-			unreadable := slices.ContainsFunc(read.Findings, func(finding api.SpecFormFindingForTest) bool {
+			unreadable := slices.ContainsFunc(read.Findings, func(finding core.SpecFormFindingForTest) bool {
 				return finding.Rule == "unreadable" && finding.Version == 1
 			})
 			if unreadable != v.Newer {
@@ -716,7 +716,7 @@ func declaredSpecForm(t *testing.T) {
 			}
 			unread := testserver.SpecFormReadOf(t, tree.Handler, x.PrimaryArtifactID).Unread
 			named := func(line string) bool {
-				return slices.ContainsFunc(unread, func(record api.SpecFormUnreadForTest) bool { return record.Line == line })
+				return slices.ContainsFunc(unread, func(record core.SpecFormUnreadForTest) bool { return record.Line == line })
 			}
 			if line := specform.UnreadLine("spec.md", 1, x.Key); named(line) != v.Newer {
 				t.Errorf("the read of X's version 2 (approvedSpecTexts) over %s names its approved version 1 in unread %t, want %t: %#v", v.Name, named(line), v.Newer, unread)
@@ -724,9 +724,9 @@ func declaredSpecForm(t *testing.T) {
 			if line := apitest.OlderUnreadLine("spec.md", 1, a.Key); named(line) != v.Newer {
 				t.Errorf("the read of X's version 2 (definitionJoins) over %s names A's older approved version 1 in unread %t, want %t: %#v", v.Name, named(line), v.Newer, unread)
 			}
-			want := api.SpecFormTermForTest{Term: "lease", Definition: second, Document: "spec.md", Version: 2, Issue: a.Key}
+			want := core.SpecFormTermForTest{Term: "lease", Definition: second, Document: "spec.md", Version: 2, Issue: a.Key}
 			if v.Newer {
-				want = api.SpecFormTermForTest{Term: "lease", Definition: apitest.OtherLease, Document: "spec.md", Version: 1, Issue: b.Key}
+				want = core.SpecFormTermForTest{Term: "lease", Definition: apitest.OtherLease, Document: "spec.md", Version: 1, Issue: b.Key}
 			}
 			if listed, count := testserver.ListedOf(t, tree.Handler, a.PrimaryArtifactID, "lease"); count != 1 || listed != want {
 				t.Errorf("the list (definitionJoins) over %s holds lease %d times, as %#v; want once, as %#v", v.Name, count, listed, want)

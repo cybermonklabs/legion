@@ -12,13 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type otherKindInput struct {
 	name, number, query, body string
 }
 
-func otherKindInputs(t *testing.T, route api.ApiRouteForTest, bearer bool) []otherKindInput {
+func otherKindInputs(t *testing.T, route core.ApiRouteForTest, bearer bool) []otherKindInput {
 	t.Helper()
 	if route.Method == http.MethodGet {
 		inputs := []otherKindInput{{name: "plainly", number: "1"}, {name: "with include_deleted=x", number: "1", query: "?include_deleted=x"}}
@@ -33,7 +34,7 @@ func otherKindInputs(t *testing.T, route api.ApiRouteForTest, bearer bool) []oth
 	}
 }
 
-func otherKindBody(t *testing.T, route api.ApiRouteForTest, bearer bool) string {
+func otherKindBody(t *testing.T, route core.ApiRouteForTest, bearer bool) string {
 	t.Helper()
 	body := cmp.Or(apitest.ValidBodies[route.Method+" "+route.Pattern], string(testserver.RouteProbeBody(route)))
 	if strings.HasSuffix(route.Pattern, "/edits") {
@@ -72,7 +73,7 @@ var otherKindAnswers = map[string]string{
 
 const notesSlug = "notes-md"
 
-func aSlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t *testing.T, routes []api.ApiRouteForTest) {
+func aSlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
 	notes := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Private.Issue+"/artifacts",
 		map[string]any{"name": "notes.md", "content": "# Notes\n\nThe notes of " + rig.Private.Issue + ".\n"}, apitest.BrokerTestPerson)
@@ -140,7 +141,7 @@ func aSlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(
 	}
 }
 
-func aSlugPathOfItsOwnKindReachesItsDocument(t *testing.T, routes []api.ApiRouteForTest) {
+func aSlugPathOfItsOwnKindReachesItsDocument(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
 	rig.AwaitHandbookAskOpened(t, rig.Private)
 	rig.AwaitHandbookAskOpened(t, rig.Public)

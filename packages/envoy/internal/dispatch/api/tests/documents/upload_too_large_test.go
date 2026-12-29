@@ -10,9 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
@@ -41,9 +41,9 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 					size  int
 					keyed bool
 				}{
-					{"a file one byte past 25 MiB", api.MaxArtifactBlobSizeForTest + 1, false},
-					{"a body past the route's limit", api.MaxArtifactBlobSizeForTest + (1 << 20) + 1, false},
-					{"a keyed body past the route's limit, as the CLI sends it", api.MaxArtifactBlobSizeForTest + (1 << 20) + 1, true},
+					{"a file one byte past 25 MiB", core.MaxArtifactBlobSizeForTest + 1, false},
+					{"a body past the route's limit", core.MaxArtifactBlobSizeForTest + (1 << 20) + 1, false},
+					{"a keyed body past the route's limit, as the CLI sends it", core.MaxArtifactBlobSizeForTest + (1 << 20) + 1, true},
 				} {
 					before := issueArtifactCount(t, database, issue.Key)
 					response := oversizeUpload(t, handler, target, upload.size, upload.keyed)
@@ -59,7 +59,7 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 					}
 				}
 			}
-			stored := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "whole.bin"}, "whole.bin", "application/octet-stream", make([]byte, api.MaxArtifactBlobSizeForTest), "alice")
+			stored := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "whole.bin"}, "whole.bin", "application/octet-stream", make([]byte, core.MaxArtifactBlobSizeForTest), "alice")
 			if stored.Code != http.StatusCreated {
 				t.Fatalf("a file of exactly 25 MiB: status=%d body=%.300s, want 201", stored.Code, stored.Body.String())
 			}
@@ -68,8 +68,8 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 				FileBytes    *int64  `json:"file_bytes"`
 				FileTooLarge *string `json:"file_too_large"`
 			}](t, limitSet)
-			if limitSet.Code != http.StatusOK || set.FileBytes == nil || *set.FileBytes != api.MaxArtifactBlobSizeForTest || set.FileTooLarge == nil || *set.FileTooLarge != setting.want {
-				t.Errorf("GET /api/v2/limit-set: status=%d body=%s, want 200 with file_bytes %d and file_too_large %q", limitSet.Code, limitSet.Body.String(), api.MaxArtifactBlobSizeForTest, setting.want)
+			if limitSet.Code != http.StatusOK || set.FileBytes == nil || *set.FileBytes != core.MaxArtifactBlobSizeForTest || set.FileTooLarge == nil || *set.FileTooLarge != setting.want {
+				t.Errorf("GET /api/v2/limit-set: status=%d body=%s, want 200 with file_bytes %d and file_too_large %q", limitSet.Code, limitSet.Body.String(), core.MaxArtifactBlobSizeForTest, setting.want)
 			}
 			limits := apitest.DecodeBody[map[string]json.RawMessage](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/limits", nil, "alice"))
 			for _, member := range []string{"file_bytes", "file_too_large"} {

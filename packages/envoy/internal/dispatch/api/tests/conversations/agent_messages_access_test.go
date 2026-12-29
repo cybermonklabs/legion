@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -87,7 +88,7 @@ func TestAgentMessageListKeepsDirectConversationsWithPrivateProjects(t *testing.
 	if v2.Code != http.StatusOK {
 		t.Fatalf("v2 as the session owner's token: %d %s", v2.Code, v2.Body.String())
 	}
-	if read := apitest.DecodeBody[api.PageForTest[api.AgentMessageV2ForTest]](t, v2); read.Total != 1 || len(read.Items) != 1 || read.Items[0].ID != id {
+	if read := apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, v2); read.Total != 1 || len(read.Items) != 1 || read.Items[0].ID != id {
 		t.Errorf("v2 hid the session owner's direct message: %s", v2.Body.String())
 	}
 }
@@ -157,11 +158,11 @@ func assertAgentUnreadCount(t *testing.T, handler http.Handler, login string, wa
 		}
 		return answer
 	}
-	states := apitest.DecodeBody[api.UserAgentStatesForTest](t, get("/api/v1/me/agents/state"))
+	states := apitest.DecodeBody[core.UserAgentStatesForTest](t, get("/api/v1/me/agents/state"))
 	if got := states["s1"].UnreadReplies; got != want {
 		t.Errorf("agent state as %s: unread %d, want %d", login, got, want)
 	}
-	mark := apitest.DecodeBody[api.MarkV2ForTest](t, get("/api/v2/me/marks/agent/s1"))
+	mark := apitest.DecodeBody[core.MarkV2ForTest](t, get("/api/v2/me/marks/agent/s1"))
 	if mark.UnreadReplies == nil || *mark.UnreadReplies != want {
 		t.Errorf("agent mark as %s: want unread %d, got %+v", login, want, mark)
 	}
@@ -200,7 +201,7 @@ func assertAgentMessagePage(t *testing.T, handler http.Handler, login, query str
 	if response.Code != http.StatusOK {
 		t.Fatalf("v2%s as %s: %d %s", query, login, response.Code, response.Body.String())
 	}
-	read := apitest.DecodeBody[api.PageForTest[api.AgentMessageV2ForTest]](t, response)
+	read := apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, response)
 	ids := make([]string, 0, len(read.Items))
 	for _, item := range read.Items {
 		ids = append(ids, item.ID)
@@ -263,7 +264,7 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 				}
 				root = rows[0].Message
 			case "v2":
-				read := apitest.DecodeBody[api.PageForTest[api.AgentMessageV2ForTest]](t, answer)
+				read := apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, answer)
 				if read.Total != 1 || len(read.Items) != 1 || read.Items[0].ID != message.ID || len(read.Items[0].Replies) != 0 {
 					t.Fatalf("v2 exposed a row, count, or reply written after the visibility read: %s", answer.Body.String())
 				}

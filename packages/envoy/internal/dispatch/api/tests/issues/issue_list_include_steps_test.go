@@ -21,9 +21,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -856,7 +856,7 @@ func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
 				t.Fatal("the read did not reach the statement that publishes the private run")
 			}
 			apitest.WantStatus(t, path, answer, http.StatusOK)
-			read := apitest.DecodeBody[api.PageForTest[includedStepsRow]](t, answer)
+			read := apitest.DecodeBody[core.PageForTest[includedStepsRow]](t, answer)
 			if len(read.Items) != 1 || read.Items[0].Key != issue {
 				t.Fatalf("the in-flight list must keep its visible issue: %s", answer.Body.String())
 			}
@@ -872,7 +872,7 @@ func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
 			}
 			global := "/api/v2/issues?project=VAULT&include=steps"
 			fresh := apitest.WantStatus(t, global, apitest.DispatchRequest(t, handler, http.MethodGet, global, nil, "bob"), http.StatusOK)
-			if result := apitest.DecodeBody[api.PageForTest[includedStepsRow]](t, fresh); len(result.Items) != 0 || result.Total != 0 {
+			if result := apitest.DecodeBody[core.PageForTest[includedStepsRow]](t, fresh); len(result.Items) != 0 || result.Total != 0 {
 				t.Errorf("a fresh global list exposes the private project: %s", fresh.Body.String())
 			}
 			private := "/api/v2/projects/VAULT/issues?include=steps"

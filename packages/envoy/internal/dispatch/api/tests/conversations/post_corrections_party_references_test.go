@@ -20,9 +20,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -30,11 +30,11 @@ import (
 
 func partiesNamedBy(t *testing.T, body string) []string {
 	t.Helper()
-	parties, err := api.CommentPartiesOfForTest(api.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins))
+	parties, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins))
 	if err != nil {
 		t.Fatalf("read the parties %q names: %v", body, err)
 	}
-	return api.CommentPartiesTargetsForTest(&parties)
+	return core.CommentPartiesTargetsForTest(&parties)
 }
 
 type mentionLedger struct {
@@ -187,7 +187,7 @@ func TestACommentEditThatAddsAReferenceThatIsNoDeliveryTargetStoresItAndSendsNot
 	before := readMentionLedger(t, database, created.ID)
 
 	body := "Ask [w](dispatch://agent/a(b)c)tail to re-run it."
-	if _, err := api.CommentPartiesOfForTest(api.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins)); err == nil {
+	if _, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins)); err == nil {
 		t.Fatalf("the body %q names only parties a delivery route takes; this row needs one no route takes", body)
 	}
 	edited := editMentionedComment(t, handler, created.ID, body)

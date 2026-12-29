@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -147,7 +148,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 					t.Fatal(err)
 				}
 			}
-			question, truncated := text.HeadUnits16(initial.Question, api.MaxAskInputUnitsForTest)
+			question, truncated := text.HeadUnits16(initial.Question, core.MaxAskInputUnitsForTest)
 			opened := apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 				"question": question, "options": initial.Options,
 			}, "alice")
@@ -189,7 +190,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 					reworded, model.NewAskEditPrevious(ask), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
 			}
 			var authored string
-			if err := database.Pool.QueryRow(t.Context(), `select `+api.AskSearchTextOfForTest("k")+`,
+			if err := database.Pool.QueryRow(t.Context(), `select `+core.AskSearchTextOfForTest("k")+`,
 				jsonb_build_object('question', k.question, 'options', k.options, 'answer', `+asks.NodeAnswerJSONOf("k")+`)::text
 				from asks k where k.id = $1`, id).Scan(&record.RawSource, &authored); err != nil {
 				t.Fatal(err)
@@ -296,7 +297,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			source = ""
 		}
 		record.MarkedMarkdown = pmdoc.SearchSnippet(record.Headline, source, record.StartSel, record.StopSel, mode).Markdown
-		record.StatementSnippet = api.MarkSnippetForTest(record.MarkedMarkdown, record.StartSel, record.StopSel)
+		record.StatementSnippet = core.MarkSnippetForTest(record.MarkedMarkdown, record.StartSel, record.StopSel)
 		if record.Snippet != nil && record.StatementSnippet != *record.Snippet {
 			t.Fatalf("%s: SearchSnippet differs from the real scanner's snippet", fixture.Name)
 		}
@@ -401,7 +402,7 @@ func searchTaskOriginColumns(t *testing.T, database *store.Store, statement apit
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range api.SearchScanSettingsForTest((*api.SearchKeywordScanForTest), time.Minute) {
+	for _, setting := range core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), time.Minute) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatal(err)
 		}

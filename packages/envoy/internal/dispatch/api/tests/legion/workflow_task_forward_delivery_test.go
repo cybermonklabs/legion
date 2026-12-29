@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -42,7 +43,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			h := mergewindowtest.NewHarness(t, f.Database)
 			const repo, pull = mergewindowtest.Repo, 70
 			f.ServeTaskPullIdentity(repo, pull)
-			testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 			reported := h.Origin.SHA("p11")
 			apitest.WriteHead(t, f.Database, repo, pull, reported, "open", f.Issue.Key)
 			apitest.VerifyFixturePullRepository(t, f.Database, repo, pull)
@@ -152,7 +153,7 @@ func TestTaskCarryRechecksStandingEvidenceUnderTheIssueLock(t *testing.T) {
 	const firstHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const secondHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	f.ServeTaskPullIdentity(repo, apitest.SettlementPull)
-	testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 	testserver.WriteTaskCarryHead(t, f, repo, apitest.TaskWorkflowHead, "")
 	input := f.Take(t, "work", f.Team)
 	implementer := f.Worker(t, "session-implementer")
@@ -170,7 +171,7 @@ func TestTaskCarryRechecksStandingEvidenceUnderTheIssueLock(t *testing.T) {
 		// refuse it once a failed input leaves the report standing no longer.
 		err := api.GateReaderRecordTaskCarryForTest(gate, t.Context(), f.Issue.Key, repo, apitest.SettlementPull, h.Origin.SHA("main"), head,
 			testserver.JoinedCarryEvidence(t, gate, f.Issue.Key, receipt.ID), true)
-		if err != nil && (want || !errors.Is(err, api.ErrReportStaleForTest)) {
+		if err != nil && (want || !errors.Is(err, core.ErrReportStaleForTest)) {
 			t.Fatal(err)
 		}
 		var got bool
@@ -198,7 +199,7 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, workTask, join, review)
 	h := mergewindowtest.NewHarness(t, f.Database)
 	const repo = mergewindowtest.Repo
-	testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 	reported := h.Origin.SHA("p11")
 	testserver.WriteTaskCarryHead(t, f, repo, reported, "")
 	finish := func(task, session string, pull int, verdict, body string) report.Receipt {
@@ -290,7 +291,7 @@ func checkLateTaskDefect(t *testing.T, closeFirst bool) {
 	const repo = mergewindowtest.Repo
 	head := h.Origin.SHA("p11")
 	f.ServeTaskPullIdentity(repo, apitest.SettlementPull)
-	testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 	testserver.WriteTaskCarryHead(t, f, repo, head, "")
 	joined := f.Take(t, "join", f.Team)
 	worker := f.Worker(t, "session-joiner")

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -74,8 +75,8 @@ func (c *credentialReads) Serve(request *http.Request) *httptest.ResponseRecorde
 	response := httptest.NewRecorder()
 	c.handler.ServeHTTP(response, request)
 	read := request.Method + " " + request.URL.String()
-	if api.WantsDisplayTreesForTest(request) {
-		read += " with " + api.DisplayTreesHeaderForTest + ": 1"
+	if core.WantsDisplayTreesForTest(request) {
+		read += " with " + core.DisplayTreesHeaderForTest + ": 1"
 	}
 	c.t.Logf("%s: %s: status=%d body=%s", c.name, read, response.Code, response.Body.String())
 	c.bodies = append(c.bodies, response.Body.String())
@@ -129,7 +130,7 @@ func (c *credentialReads) Targets(trees bool, addresses ...string) []displaymode
 	target := apitest.ReferenceTargetsOf(addresses...)
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	if trees {
-		request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 	}
 	response := c.Serve(request)
 	if response.Code != http.StatusOK {
@@ -267,7 +268,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	rig := testserver.NewReasoningRig(t)
 	ctx := context.Background()
 	const alice, bob = "alice", "bob"
-	resolver := testserver.DirectServer(api.Deps{Store: rig.Database, Identity: apitest.HeaderIdentity(rig.Database), AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
+	resolver := testserver.DirectServer(core.Deps{Store: rig.Database, Identity: apitest.HeaderIdentity(rig.Database), AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
 	reader := func(name, login, token string) *credentialReads {
 		t.Helper()
 		reads := &credentialReads{t: t, handler: rig.Handler, name: name, login: login, token: token}
@@ -317,7 +318,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	projectConstraint := apitest.DecodeBody[api.ConstraintReadForTest](t, created("the project constraint", rig.Post("/constraints",
 		map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, alice), http.StatusCreated))
 	created("the requirement's constrained_by to the project constraint", rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
-		"kind": graphstore.TupleConstrainedBy, "action": api.PointerAppendForTest, "to": projectConstraint.Address,
+		"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": projectConstraint.Address,
 	}, alice), http.StatusOK)
 
 	counted := []countedNode{
@@ -382,7 +383,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	}
 	pointed := apitest.DecodeBody[api.PointerWrittenForTest](t, created("the requirement's constrained_by to her constraint",
 		rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
-			"kind": graphstore.TupleConstrainedBy, "action": api.PointerAppendForTest, "to": hiddenConstraint.Address,
+			"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": hiddenConstraint.Address,
 		}, alice), http.StatusOK))
 	if pointed.To.Address != hiddenConstraint.Address || pointed.To.Visibility != graphstore.VisibilityAuthor {
 		t.Fatalf("the requirement's second constrained_by answers the far end %+v, want her constraint at author", pointed.To)

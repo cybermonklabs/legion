@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -25,31 +26,31 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 	t.Parallel()
 	readOnly := &model.Credential{ReadOnly: true}
 	approveOnly := &model.Credential{ApproveOnly: true}
-	refusal := api.ErrorfForTest(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live")
-	carrying := func(caller api.ResolvedCallerForTest) *http.Request {
+	refusal := core.ErrorfForTest(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live")
+	carrying := func(caller core.ResolvedCallerForTest) *http.Request {
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
-		return request.WithContext(context.WithValue(request.Context(), api.ResolvedCallerKeyForTest{}, caller))
+		return request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, caller))
 	}
 
-	if got := api.ReadOnlyCredentialForTest(carrying(*api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: readOnly}, Err: refusal})).Context()); got != nil {
+	if got := core.ReadOnlyCredentialForTest(carrying(*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: readOnly}, Err: refusal})).Context()); got != nil {
 		t.Errorf("readOnlyCredential of a refused caller holding a read-only credential = %+v; want nil", got)
 	}
-	if api.ApproveOnlyRequestForTest(carrying(*api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: approveOnly}, Err: refusal}))) {
+	if core.ApproveOnlyRequestForTest(carrying(*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: approveOnly}, Err: refusal}))) {
 		t.Error("approveOnlyRequest of a refused caller holding an approve-only credential = true; want false")
 	}
 
-	if got := api.ReadOnlyCredentialForTest(carrying(*api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: readOnly}})).Context()); got != readOnly {
+	if got := core.ReadOnlyCredentialForTest(carrying(*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: readOnly}})).Context()); got != readOnly {
 		t.Errorf("readOnlyCredential of a resolved read-only caller = %+v; want its credential", got)
 	}
-	if !api.ApproveOnlyRequestForTest(carrying(*api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: approveOnly}}))) {
+	if !core.ApproveOnlyRequestForTest(carrying(*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: approveOnly}}))) {
 		t.Error("approveOnlyRequest of a resolved approve-only caller = false; want true")
 	}
 
 	undecided := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
-	if got := api.ReadOnlyCredentialForTest(undecided.Context()); got != nil {
+	if got := core.ReadOnlyCredentialForTest(undecided.Context()); got != nil {
 		t.Errorf("readOnlyCredential of a request no layer decided = %+v; want nil", got)
 	}
-	if api.ApproveOnlyRequestForTest(undecided) {
+	if core.ApproveOnlyRequestForTest(undecided) {
 		t.Error("approveOnlyRequest of a request no layer decided = true; want false")
 	}
 }
@@ -73,11 +74,11 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 // before it, and serves a read-only token at its cut.
 func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testing.T) {
 	t.Parallel()
-	served := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Logger: slog.New(slog.DiscardHandler)}})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}})
 	cut := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	decidedAs := func(actor model.Actor, method, target string) *http.Request {
 		request := httptest.NewRequest(method, target, nil)
-		return request.WithContext(context.WithValue(request.Context(), api.ResolvedCallerKeyForTest{}, *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: actor})))
+		return request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor})))
 	}
 	decided := func(credential *model.Credential, method, target string) *http.Request {
 		return decidedAs(model.Actor{Credential: credential}, method, target)
@@ -92,12 +93,12 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	machineToken := model.Actor{Kind: "session", ID: "s-machine", Service: new("example/machine"), Proven: true,
 		Credential: &model.Credential{Session: "s-machine", ProjectScope: ciphertoken.ProjectScopePerson}}
 	decodedState := func(request *http.Request, state string) *http.Request {
-		return api.WithDecodedV2ForTest(request, api.NewV2RequestForTest(api.V2RequestFieldsForTest{BodyRead: true, Members: map[string]json.RawMessage{"state": json.RawMessage(`"` + state + `"`)}}))
+		return api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Members: map[string]json.RawMessage{"state": json.RawMessage(`"` + state + `"`)}}))
 	}
 	approveOnly := &model.Credential{ApproveOnly: true, Scopes: []string{model.ScopePerson, model.ScopeApprove}}
 	personalCaller := model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "t"}}
 	readOnlyAtCut := &model.Credential{ReadOnly: true, Cut: cut}
-	read := api.ReadEntryForTest{Writes: api.ReadWritesNothingForTest, AsOf: api.AsOfAnswersForTest}
+	read := core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest, AsOf: core.AsOfAnswersForTest}
 	layers := []struct {
 		why     string
 		layer   func(next http.HandlerFunc) http.HandlerFunc
@@ -105,14 +106,14 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	}{
 		{"the approve-only state gate, for an approve-only token sending a state the list does not name",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerGateApproveOnlyStatesForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state"}, ApproveStates: []string{"answered"}}), next)
+				return api.ServerGateApproveOnlyStatesForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state"}, ApproveStates: []string{"answered"}}), next)
 			},
 			func() *http.Request {
 				return decodedState(decided(approveOnly, http.MethodPut, "/api/v2/widgets/w1/state"), "declined")
 			}},
 		{"the approve-only ask check, for an approve-only token's keyed answer of an ask no id names",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.WithAPIVersionForTest(api.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state"}, Version: api.ApiV2ForTest, ApproveApprovalAsks: true}), next))
+				return api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state"}, Version: core.ApiV2ForTest, ApproveApprovalAsks: true}), next))
 			},
 			func() *http.Request {
 				request := decided(approveOnly, http.MethodPut, "/api/v2/asks/not-an-ask/state")
@@ -122,20 +123,20 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			}},
 		{"the credential creation state gate, for a box sign-in sending a state that approves a credential",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerGateCredentialCreationStatesForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state", CreatesCredentialStates: []string{"approved"}}}), next)
+				return api.ServerGateCredentialCreationStatesForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state", CreatesCredentialStates: []string{"approved"}}}), next)
 			},
 			func() *http.Request {
 				return decodedState(decided(&model.Credential{SignInApprove: true}, http.MethodPut, "/api/v2/widgets/w1/state"), "approved")
 			}},
 		{"the as_of gate of a row a caller gate holds, for a read-only token that carries a cut",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerAsOfGateForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v1/widgets", Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}, Read: read}}), next)
+				return api.ServerAsOfGateForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v1/widgets", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Read: read}}), next)
 			},
 			func() *http.Request { return decided(readOnlyAtCut, http.MethodGet, "/api/v1/widgets") }},
 		{"the step writer's late part, for a personal token that holds person",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerGateCallerRuleLateForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v1/issues/{key}/steps/{id}",
-					Caller: api.CallerRuleForTest{Kind: api.CallerStepWriterForTest, Record: "a step record"}}}), next)
+				return api.ServerGateCallerRuleLateForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v1/issues/{key}/steps/{id}",
+					Caller: core.CallerRuleForTest{Kind: core.CallerStepWriterForTest, Record: "a step record"}}}), next)
 			},
 			func() *http.Request {
 				request := decidedAs(model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "t"}},
@@ -145,19 +146,19 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			}},
 		{"the project daemon's late part, for the project's daemon on its own broker token",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerGateCallerRuleLateForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/projects/{key}/legion-outages",
-					Caller: api.CallerRuleForTest{Kind: api.CallerProjectDaemonForTest}}}), next)
+				return api.ServerGateCallerRuleLateForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/projects/{key}/legion-outages",
+					Caller: core.CallerRuleForTest{Kind: core.CallerProjectDaemonForTest}}}), next)
 			},
 			func() *http.Request {
-				daemon := model.Actor{Kind: "session", ID: api.LegionDaemonSessionPrefixForTest + "ACME", Project: new("ACME"), Proven: true,
-					Credential: &model.Credential{Session: api.LegionDaemonSessionPrefixForTest + "ACME", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeLegionStatus}}}
+				daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionPrefixForTest + "ACME", Project: new("ACME"), Proven: true,
+					Credential: &model.Credential{Session: core.LegionDaemonSessionPrefixForTest + "ACME", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeLegionStatus}}}
 				request := presented(daemon, http.MethodPost, "/api/v2/projects/ACME/legion-outages")
 				request.SetPathValue("key", "ACME")
 				return request
 			}},
 		{"the results token's late part, for a CI job's results token writing a result",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerGateCallerRuleLateForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/projects/{key}/results", Caller: api.CallerRuleForTest{Kind: api.CallerResultsTokenForTest}}}), next)
+				return api.ServerGateCallerRuleLateForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/projects/{key}/results", Caller: core.CallerRuleForTest{Kind: core.CallerResultsTokenForTest}}}), next)
 			},
 			func() *http.Request {
 				results := &model.Credential{ResultsOnly: true, CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}
@@ -165,25 +166,25 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			}},
 		{"the project check of a write the deployment owns, for a broker token that names one project",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerWithinProjectScopeForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets", Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}, Scope: api.ScopeDeploymentForTest}}), next)
+				return api.ServerWithinProjectScopeForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Scope: core.ScopeDeploymentForTest}}), next)
 			},
 			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/widgets") }},
 		{"the project check of a write whose path names a project, for a broker token that names one project",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerWithinProjectScopeForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/projects/{key}",
-					Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}, Scope: api.ScopeProjectForTest, ProjectOf: api.ProjectPathProjectForTest}}), next)
+				return api.ServerWithinProjectScopeForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/projects/{key}",
+					Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Scope: core.ScopeProjectForTest, ProjectOf: core.ProjectPathProjectForTest}}), next)
 			},
 			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/projects/ACME") }},
 		{"the project check of a write whose path names no project, for a broker token that names one project",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerWithinProjectScopeForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets",
-					Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}, Scope: api.ScopeProjectForTest}}), next)
+				return api.ServerWithinProjectScopeForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets",
+					Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Scope: core.ScopeProjectForTest}}), next)
 			},
 			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/widgets") }},
 		{"the project check of a write the deployment owns, with no admitted caller and no DPoP presentation",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerWithinProjectScopeForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets",
-					Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}, Scope: api.ScopeDeploymentForTest}}), next)
+				return api.ServerWithinProjectScopeForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets",
+					Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Scope: core.ScopeDeploymentForTest}}), next)
 			},
 			func() *http.Request { return decided(nil, http.MethodPost, "/api/v1/widgets") }},
 		{"the session check of a write, for a broker token that proves a session",
@@ -208,19 +209,19 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/widgets") }},
 		{"the sign-in check of a write, for a machine's broker token that names a service and no person",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerWriteNeedsASignedInPersonForTest(served, api.ApiRouteForTest{}, next)
+				return api.ServerWriteNeedsASignedInPersonForTest(served, core.ApiRouteForTest{}, next)
 			},
 			func() *http.Request { return presented(machineToken, http.MethodPost, "/api/v1/widgets") }},
 		{"the sight gate of a project's write, for a broker token that names one project",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerHoldToSightForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets", Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest},
-					Scope: api.ScopeProjectForTest, Sight: api.SightFilteredForTest}}), next)
+				return api.ServerHoldToSightForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest},
+					Scope: core.ScopeProjectForTest, Sight: core.SightFilteredForTest}}), next)
 			},
 			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/widgets") }},
 		{"the delegated write's gate, for a delegation-only token",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerGateDelegatedWriteForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve",
-					Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}}, Delegation: api.DelegationResolveForTest}), nil, next)
+				return api.ServerGateDelegatedWriteForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve",
+					Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}}, Delegation: core.DelegationResolveForTest}), nil, next)
 			},
 			func() *http.Request {
 				return decided(&model.Credential{Delegated: true}, http.MethodPost, "/api/v1/comments/c1/resolve")
@@ -249,8 +250,8 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			}},
 		{"the command-bar run's grant gate, for a personal token that holds person",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerGateCallerRuleLateForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/going-runs",
-					Caller: api.CallerRuleForTest{Kind: api.CallerPersonalCredentialForTest}}}), next)
+				return api.ServerGateCallerRuleLateForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/going-runs",
+					Caller: core.CallerRuleForTest{Kind: core.CallerPersonalCredentialForTest}}}), next)
 			},
 			func() *http.Request { return decidedAs(personalCaller, http.MethodPost, "/api/v2/going-runs") }},
 		{"the visibility of a session's conversations, for a personal token that holds person",
@@ -279,7 +280,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	t.Run("an admitted non-broker caller names no project or proved session and needs no broker sign-in", func(t *testing.T) {
 		t.Parallel()
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/widgets", nil)
-		request = request.WithContext(context.WithValue(request.Context(), api.AdmittedCallerKeyForTest{}, *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{
+		request = request.WithContext(context.WithValue(request.Context(), core.AdmittedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
 			Actor: model.Actor{Kind: "user", ID: "alice"},
 			Human: true,
 		})))
@@ -295,7 +296,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	t.Run("the as_of gate of a row that admits no credential, for a read-only token that carries a cut", func(t *testing.T) {
 		t.Parallel()
 		ran, atCut := 0, false
-		gate := api.ServerAsOfGateForTest(served, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v1/widgets", Caller: api.CallerRuleForTest{Kind: api.CallerNoneForTest}, Read: read}}),
+		gate := api.ServerAsOfGateForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v1/widgets", Caller: core.CallerRuleForTest{Kind: core.CallerNoneForTest}, Read: read}}),
 			func(_ http.ResponseWriter, r *http.Request) {
 				ran++
 				_, atCut = asof.CutFrom(r.Context())

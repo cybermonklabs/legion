@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/answertreetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -247,7 +248,7 @@ func scopedReadInventory() []scopedRead {
 			if strings.Contains(target(f), "?") {
 				separator = "&"
 			}
-			return target(f) + separator + api.AsOfParameterForTest + "=" + f.cut.String()
+			return target(f) + separator + core.AsOfParameterForTest + "=" + f.cut.String()
 		}
 	}
 	project := func(suffix string) func(f *scopedReadFixture) string {
@@ -713,7 +714,7 @@ func scopedReadInventory() []scopedRead {
 func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 	t.Helper()
 	mounted := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{})) {
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		if route.Method == http.MethodGet {
 			mounted[route.Method+" "+route.Pattern] = true
 		}
@@ -827,7 +828,7 @@ var scopedOwnTexts = map[string]string{
 
 func requireScopedTreeCoverage(t *testing.T, reads []scopedRead) {
 	t.Helper()
-	documents := map[api.ApiVersionForTest]*answertreetest.Document{}
+	documents := map[core.ApiVersionForTest]*answertreetest.Document{}
 	for _, version := range testserver.OpenAPIVersions {
 		document, err := answertreetest.Read(testserver.CommittedOpenAPIOf(t, version))
 		if err != nil {
@@ -847,9 +848,9 @@ func requireScopedTreeCoverage(t *testing.T, reads []scopedRead) {
 			continue
 		}
 		walked[read.key()] = true
-		version := api.ApiV1ForTest
+		version := core.ApiV1ForTest
 		if strings.HasPrefix(read.route, "/api/v2/") {
-			version = api.ApiV2ForTest
+			version = core.ApiV2ForTest
 		}
 		declared, err := documents[version].Answers(http.MethodGet, read.route)
 		if err != nil {

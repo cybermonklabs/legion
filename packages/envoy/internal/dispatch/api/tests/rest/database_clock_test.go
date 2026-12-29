@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -101,7 +102,7 @@ func TestAnAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 		t.Errorf("first answer at %s, its ask.answered created at %s: want the one transaction time",
 			first.Answer.At.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
 	}
-	firstAt := api.TimestampValueForTest(first.Answer.At)
+	firstAt := core.TimestampValueForTest(first.Answer.At)
 	changed := apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
 	if changed.Answer == nil || !changed.Answer.At.After(first.Answer.At) {
 		t.Fatalf("changed answer %#v, want one after the first", changed.Answer)
@@ -172,7 +173,7 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 			}
 			continue
 		}
-		if stored := apitest.DecodeBody[api.UserAskSnoozeForTest](t, response); !apitest.ParseTimestamp(t, stored.SnoozedUntil).Equal(probe.until) {
+		if stored := apitest.DecodeBody[core.UserAskSnoozeForTest](t, response); !apitest.ParseTimestamp(t, stored.SnoozedUntil).Equal(probe.until) {
 			t.Errorf("snooze %s: stored %s, want %s", probe.name, stored.SnoozedUntil, probe.until.Format(time.RFC3339Nano))
 		}
 	}

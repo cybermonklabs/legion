@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -27,14 +28,14 @@ import (
 // the package's own declarations in fresh registries, with v1legacy's defaults set.
 func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 	t.Parallel()
-	withDefaults := func(defaults api.Policy) api.RouteRegistriesForTest {
-		registries := testserver.WithRouteRegistry(api.RouteRegistriesDeclarationsForTest(api.PackageRegistriesForTest()))
-		(*api.RouteRegistryDefaultsForTest(api.RouteRegistriesV1LegacyForTest(&registries))) = defaults
+	withDefaults := func(defaults core.Policy) core.RouteRegistriesForTest {
+		registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
+		(*core.RouteRegistryDefaultsForTest(core.RouteRegistriesV1LegacyForTest(&registries))) = defaults
 		return registries
 	}
-	refusal := testserver.RegisterRefusalOf(t, withDefaults(api.Policy{
-		Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}, Sight: api.SightOpenOnlyForTest, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
-		Delegation: api.DelegationResolveForTest, DelegationState: "resolved", DelegationRead: true, HidesRow: api.MissingRowV1ForTest,
+	refusal := testserver.RegisterRefusalOf(t, withDefaults(core.Policy{
+		Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Sight: core.SightOpenOnlyForTest, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
+		Delegation: core.DelegationResolveForTest, DelegationState: "resolved", DelegationRead: true, HidesRow: core.MissingRowV1ForTest,
 	}))
 	for _, field := range []string{"Caller", "Sight", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead", "HidesRow"} {
 		if want := "module v1legacy: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
@@ -46,7 +47,7 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 			t.Errorf("Register refused %s, a fact a default may fill: %q", field, refusal)
 		}
 	}
-	if refusal := testserver.RegisterRefusalOf(t, withDefaults(api.Policy{VariesOnAsks: true, Freshness: 1})); refusal != "" {
+	if refusal := testserver.RegisterRefusalOf(t, withDefaults(core.Policy{VariesOnAsks: true, Freshness: 1})); refusal != "" {
 		t.Errorf("Register refused a default setting only VariesOnAsks and Freshness: %q", refusal)
 	}
 }
@@ -69,17 +70,17 @@ func TestTheStatusChangeAndAnswersLatencyComeFromPolicy(t *testing.T) {
 	served := api.RegisterForTest(http.NewServeMux(), t.Context(), deps)
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 
-	refusingRow := func(statusChangeForm, answersLatency bool) api.ApiRouteForTest {
+	refusingRow := func(statusChangeForm, answersLatency bool) core.ApiRouteForTest {
 		row := testserver.MadeUpRow()
-		row.Caller = api.CallerRuleForTest{Kind: api.CallerNoneForTest}
-		row.Read = api.ReadEntryForTest{Writes: api.ReadWritesNothingForTest, AsOf: api.AsOfNoHistoryForTest}
+		row.Caller = core.CallerRuleForTest{Kind: core.CallerNoneForTest}
+		row.Read = core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest, AsOf: core.AsOfNoHistoryForTest}
 		row.StatusChangeForm, row.AnswersLatency = statusChangeForm, answersLatency
 		row.Handler = func(w http.ResponseWriter, _ *http.Request) {
-			api.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": "WIDGET_INPUT", "error": "the widget is not one"})
+			core.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": "WIDGET_INPUT", "error": "the widget is not one"})
 		}
 		return api.MountRowForTest(row)[1]
 	}
-	answer := func(route api.ApiRouteForTest) *httptest.ResponseRecorder {
+	answer := func(route core.ApiRouteForTest) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		api.ServerRouteHandlerForTest(served, route).ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), route.Method, route.Pattern, nil))
 		return response
@@ -125,7 +126,7 @@ func TestTheStatusChangeAndAnswersLatencyComeFromPolicy(t *testing.T) {
 // without it runs its handler at the cut.
 func TestTheLiveSocketRefusesACutByItsPolicy(t *testing.T) {
 	t.Parallel()
-	if socket := api.SocketRouteForTest(api.LiveSocketPatternForTest); !socket.RefusesCut || socket.Method+" "+socket.Pattern != "GET /ws/live" {
+	if socket := core.SocketRouteForTest(core.LiveSocketPatternForTest); !socket.RefusesCut || socket.Method+" "+socket.Pattern != "GET /ws/live" {
 		t.Fatalf("the live socket passes the gate %s %s refusing a cut %v, want GET /ws/live refusing it", socket.Method, socket.Pattern, socket.RefusesCut)
 	}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
@@ -135,7 +136,7 @@ func TestTheLiveSocketRefusesACutByItsPolicy(t *testing.T) {
 	testserver.SayCutToken(t, rig, caller, token, cut)
 	for _, refuses := range []bool{true, false} {
 		row := testserver.MadeUpRow()
-		row.Read = api.ReadEntryForTest{Writes: api.ReadWritesNothingForTest, AsOf: api.AsOfAnswersForTest, AtACut: "At a cut the widgets answer what they were then."}
+		row.Read = core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest, AsOf: core.AsOfAnswersForTest, AtACut: "At a cut the widgets answer what they were then."}
 		row.RefusesCut = refuses
 		route := api.MountRowForTest(row)[1]
 		recorder := &apitest.CutRecorder{}
@@ -143,7 +144,7 @@ func TestTheLiveSocketRefusesACutByItsPolicy(t *testing.T) {
 		response := httptest.NewRecorder()
 		api.ServerRouteHandlerForTest(rig.Served, route).ServeHTTP(response, caller.Presenting(t, route.Method, route.Pattern, token, nil))
 		if refuses {
-			if why := apitest.NotTheGatesRefusal(response, contracts.DispatchAsOfTokenNotServed, api.CutTextForTest(cut.Time())); why != "" || len(recorder.Runs) != 0 {
+			if why := apitest.NotTheGatesRefusal(response, contracts.DispatchAsOfTokenNotServed, core.CutTextForTest(cut.Time())); why != "" || len(recorder.Runs) != 0 {
 				t.Errorf("a read stating RefusesCut %s and ran its handler %d times, want the gate's 403 and no run", why, len(recorder.Runs))
 			}
 			continue

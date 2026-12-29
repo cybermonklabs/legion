@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -154,7 +155,7 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 	`, stale.PrimaryArtifactID); err != nil {
 		t.Fatalf("age the stale document's mark: %v", err)
 	}
-	s := api.NewServerForTest(api.ServerFieldsForTest{Deps: f.Deps})
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: f.Deps})
 	bound := time.Now().Add(-time.Hour)
 	repair, _, _, err := api.ServerRepairIssueAsksForTest(s, context.Background(), &bound, nil)
 	if err != nil {
@@ -223,7 +224,7 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 	wrapper := &issueAskFailingDocs{API: f.Documents, failing: failing.Key, writes: map[string]int{}}
 	deps := f.Deps
 	deps.Docs = wrapper
-	s := api.NewServerForTest(api.ServerFieldsForTest{Deps: deps})
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps})
 
 	markedSince, retry := api.ServerRepairIssueAsksOnTickForTest(s, ctx, nil, nil)
 	if markedSince == nil {
