@@ -70,6 +70,8 @@ func TestAMessageGoesOnTheIssueTheRequestNames(t *testing.T) {
 			Request{Words: news, Issue: "DEMO-1", Project: "DEMO"}, sent("DEMO-1")},
 		"an issue the judgment is unsure of": {worker("DEMO-1", "DEMO-2"), on("DEMO-1", 1.0, "DEMO-2", 0.4),
 			Request{Words: news, Issue: "DEMO-1", Project: "DEMO"}, "Implementer works on DEMO-2 and DEMO-1. Which issue should the message go on?"},
+		"one issue the judgment is unsure of, beside one it is not meant for": {worker("DEMO-1", "DEMO-2"), on("DEMO-1", 0.4, "DEMO-2", 0.1),
+			Request{Words: news, Issue: "DEMO-1", Project: "DEMO"}, "Implementer works on DEMO-2 and DEMO-1. Which issue should the message go on?"},
 		"the issue the answer to that names": {worker("DEMO-1", "DEMO-2"), on("DEMO-1", 0.4, "DEMO-2", 0.4), Request{Words: "on DEMO-1", Issue: "DEMO-1", Project: "DEMO",
 			Earlier: []Turn{{Words: news, Reply: "Implementer works on DEMO-2 and DEMO-1. Which issue should the message go on?"}}}, sent("DEMO-1")},
 		"two named issues the agent works on": {worker("DEMO-2", "DEMO-3"), on("DEMO-2", 1.0, "DEMO-3", 1.0),
