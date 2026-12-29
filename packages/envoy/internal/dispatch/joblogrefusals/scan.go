@@ -363,7 +363,7 @@ func (s *scanner) continues(n int, body []byte, other bool) bool {
 	}
 	s.foldLine = n
 	f.text += "\n" + string(body)
-	f.atoms |= atoms(body, nil) &^ nonGitHubHost
+	f.atoms |= atoms(body, nil)
 	if c := credentialOf(body); specificity(c) > specificity(f.credential) {
 		f.credential = c
 	}
