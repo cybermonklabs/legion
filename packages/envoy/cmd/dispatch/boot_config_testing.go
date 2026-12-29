@@ -31,6 +31,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_HORIZON_STALL_AFTER", testHookDuration(env, "DISPATCH_TEST_HORIZON_STALL_AFTER", boot.TestHooksEnabled, &boot.HorizonStallAfter))
 	problems.invalid("DISPATCH_TEST_HORIZON_WARN_EVERY", testHookDuration(env, "DISPATCH_TEST_HORIZON_WARN_EVERY", boot.TestHooksEnabled, &boot.HorizonWarnEvery))
 	boot = collectBootDocsEditNoticeQuiet(env, boot, problems)
+	boot = collectBootStoreDatabaseReadDurations(env, boot, problems)
 	boot = collectBootStoreMigrateRetryBudget(env, boot, problems)
 	// kept for one release: decisions-step
 	boot = collectBootDocsDecisionsStepInterval(env, boot, problems)
@@ -54,6 +55,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	boot = collectBootGitHubRatePeriods(env, boot, problems)
 	boot = collectBootIdentityOIDCDiscoveryRetry(env, boot, problems)
 	problems.invalid("DISPATCH_TEST_POOL_IDLE", testHookDuration(env, "DISPATCH_TEST_POOL_IDLE", boot.TestHooksEnabled, &boot.PoolIdle))
+	checkBootStoreDatabaseSizeRetry(env, boot, problems)
 	boot = collectBootHNSWFreezeTestSettings(env, boot, problems)
 	boot = collectBootDeliveryTestSettings(env, boot, problems)
 	boot = collectBootChecksTestSettings(env, boot, problems)
