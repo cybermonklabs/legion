@@ -107,7 +107,7 @@ func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.windowRepos = []string{marksRepo}
 	startIntake(t, intake)
-	awaitOpenHeadsMarked(t, logs, 1)
+	awaitOpenHeadsMarked(t, logs, deliveryLines, 1)
 
 	const (
 		h1 = "1111111111111111111111111111111111111111"
