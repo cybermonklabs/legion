@@ -427,9 +427,9 @@ func newReadWireRig(t *testing.T, database *store.Store, maxConns int32, options
 		application: recorded.Pool.Config().ConnConfig.RuntimeParams["application_name"], login: "alice"}
 }
 
-func (r readWireRig) acquire(t *testing.T) *pgxpool.Conn {
+func (r readWireRig) acquire(t *testing.T) *store.JudgedConn {
 	t.Helper()
-	conn, err := r.pool.Acquire(t.Context())
+	conn, err := r.pool.AcquireJudged(t.Context())
 	if err != nil {
 		t.Fatalf("acquire a request connection: %v", err)
 	}

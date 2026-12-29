@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Under the default settings the text is one string and a condition. With the setting off it calls a
@@ -33,7 +34,7 @@ func backendOf(t *testing.T, pool *store.Pool) (pid int) {
 	return pid
 }
 
-func TestATransactionNeverRunsWhatABorrowerPrepared(t *testing.T) {
+func TestAClassedTextNeverRunsWhatABorrowerPrepared(t *testing.T) {
 	t.Parallel()
 	database := openHiddenWrite(t)
 	const read = `select 1 where $1::int = 1`
@@ -55,6 +56,18 @@ func TestATransactionNeverRunsWhatABorrowerPrepared(t *testing.T) {
 		"a write that replaced a cached read": {func(ctx context.Context, conn *pgx.Conn) error {
 			_, replaced := conn.Exec(ctx, `deallocate `+cachedName(read)+`; prepare `+cachedName(read)+` (int) as `+aliased)
 			return replaced
+		}, read},
+		"a write that pgconn prepared under a cached read's name": {func(ctx context.Context, conn *pgx.Conn) error {
+			_, dropped := conn.Exec(ctx, `deallocate `+cachedName(read))
+			_, prepared := conn.PgConn().Prepare(ctx, cachedName(read), aliased, nil)
+			return errors.Join(dropped, prepared)
+		}, read},
+		"a write that a DO block prepared under a cached read's name": {func(ctx context.Context, conn *pgx.Conn) error {
+			_, err := conn.Exec(ctx, `do $$ begin
+				execute 'deallocate `+cachedName(read)+`';
+				execute 'prepare `+cachedName(read)+` (int) as `+aliased+`';
+			end $$`)
+			return err
 		}, read},
 		"a query under other text settings": {func(ctx context.Context, conn *pgx.Conn) error {
 			return underOff(ctx, conn, func() error { return conn.QueryRow(ctx, hiddenWithArgument, 1).Scan(new(any)) })
@@ -123,40 +136,155 @@ func TestATransactionNeverRunsWhatABorrowerPrepared(t *testing.T) {
 	}
 }
 
-func TestTheAcquireBoundRefusesABorrowersPreparedStatements(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := storetest.SingleConnection(t, store.OpenTestStore(t)).Pool
-	if err := pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
-		_, err := conn.Conn().Prepare(ctx, `select 1`, `select 2`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
+func poolOf(t *testing.T, connections int32) *store.Pool {
+	t.Helper()
+	return poolOn(t, store.OpenTestStore(t), connections)
+}
+
+func poolOn(t *testing.T, database *store.Store, connections int32) *store.Pool {
+	t.Helper()
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = connections, 0, 0
+	}).Pool
+}
+
+func lendAll(t *testing.T, pool *store.Pool) (giveBack func()) {
+	t.Helper()
+	lent := make([]*pgxpool.Conn, pool.Config().MaxConns)
+	for i := range lent {
+		conn, err := pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		lent[i] = conn
 	}
-	if _, err := pool.BeginTxWithAcquireBound(ctx, ctx, pgx.TxOptions{}); !errors.Is(err, store.ErrAcquireWait) {
-		t.Errorf("a begin on the borrower's connection: %v, want ErrAcquireWait", err)
+	return func() {
+		for _, conn := range lent {
+			conn.Release()
+		}
 	}
 }
 
-func TestAnOrdinaryBorrowerKeepsItsConnectionInThePool(t *testing.T) {
+func TestEachRawLoanIsTheLastUseOfItsConnectionByTheStore(t *testing.T) {
+	t.Parallel()
+	pid := func(conn *pgxpool.Conn) int { return int(conn.Conn().PgConn().PID()) }
+	for name, lend := range map[string]func(ctx context.Context, pool *store.Pool) (int, error){
+		"Acquire": func(ctx context.Context, pool *store.Pool) (int, error) {
+			conn, err := pool.Acquire(ctx)
+			if err != nil {
+				return 0, err
+			}
+			defer conn.Release()
+			return pid(conn), nil
+		},
+		"AcquireFunc": func(ctx context.Context, pool *store.Pool) (lent int, err error) {
+			err = pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+				lent = pid(conn)
+				return nil
+			})
+			return lent, err
+		},
+		"AcquireAllIdle": func(ctx context.Context, pool *store.Pool) (lent int, err error) {
+			for _, conn := range pool.AcquireAllIdle(ctx) {
+				lent = pid(conn)
+				conn.Release()
+			}
+			return lent, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := poolOf(t, 1)
+			before := backendOf(t, pool)
+			for range 2 {
+				if lent, err := lend(ctx, pool); err != nil || lent != before {
+					t.Fatalf("the loan is of backend %d, %v; want %d, which the pool holds", lent, err, before)
+				}
+			}
+			if after := backendOf(t, pool); after == before {
+				t.Error("a statement of the pool ran on a connection that it had lent")
+			}
+		})
+	}
+}
+
+func TestAPoolWhoseConnectionsWereAllLentStillBegins(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	pool := storetest.SingleConnection(t, store.OpenTestStore(t)).Pool
-	before := backendOf(t, pool)
-	if err := pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
-		var batch pgx.Batch
-		batch.Queue(`select $1::text`, "batched")
-		_, prepared := conn.Conn().Prepare(ctx, `select 'by its own text'`, `select 'by its own text'`)
-		_, set := conn.Exec(ctx, `begin; set local standard_conforming_strings = off; rollback`)
-		return errors.Join(conn.QueryRow(ctx, `select $1::int`, 1).Scan(new(int)), conn.SendBatch(ctx, &batch).Close(), prepared, set)
-	}); err != nil {
-		t.Fatal(err)
+	pool := poolOf(t, 2)
+	giveBack := lendAll(t, pool)
+	began := make(chan error, 2)
+	open := make(chan pgx.Tx, 2)
+	for range cap(began) {
+		go func() {
+			tx, err := pool.Begin(ctx)
+			if err == nil {
+				err = execOf(`select 1`)(ctx, tx)
+				open <- tx
+			}
+			began <- err
+		}()
 	}
+	giveBack()
+	for range cap(began) {
+		if err := testwait.Receive(t, "a begin behind raw loans of the whole pool", began); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range cap(open) {
+		if err := (<-open).Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAnAcquireBoundPassesOverALentConnection(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	t.Run("to an idle one", func(t *testing.T) {
+		pool := poolOf(t, 2)
+		first, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.AcquireFunc(ctx, func(*pgxpool.Conn) error { return first.Rollback(ctx) }); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := pool.BeginTxWithAcquireBound(ctx, ctx, pgx.TxOptions{})
+		if err != nil {
+			t.Fatalf("a begin beside an idle connection: %v", err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("to none", func(t *testing.T) {
+		pool := poolOf(t, 1)
+		lendAll(t, pool)()
+		if _, err := pool.BeginTxWithAcquireBound(ctx, ctx, pgx.TxOptions{}); !errors.Is(err, store.ErrAcquireWait) {
+			t.Errorf("a begin that needs a new connection: %v, want ErrAcquireWait", err)
+		}
+	})
+}
+
+func TestWhatTheStoreJudgesKeepsItsConnection(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := poolOf(t, 1)
+	before := backendOf(t, pool)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(tx.QueryRow(ctx, `select $1::int`, 1).Scan(new(int)), execOf(`set local standard_conforming_strings = off`)(ctx, tx), tx.Rollback(ctx)); err != nil {
+	var batch pgx.Batch
+	batch.Queue(`select $1::text`, "batched")
+	if err := errors.Join(
+		tx.QueryRow(ctx, `select $1::int`, 1).Scan(new(int)),
+		execOf(`set local standard_conforming_strings = off`)(ctx, tx),
+		tx.Rollback(ctx),
+		pool.SendBatch(ctx, &batch).Close(),
+	); err != nil {
 		t.Fatal(err)
 	}
 	if after := backendOf(t, pool); after != before {

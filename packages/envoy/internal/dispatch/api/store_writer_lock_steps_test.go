@@ -1239,7 +1239,7 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		run := writer.ready(t, ctx)
 		holder, release := rig.beginHolder(t, ctx)
 		step.hold(t, ctx, holder, run)
-		backend := rig.callBackend(t, ctx)
+		backend := singleConnectionBackend(t, ctx, rig.callStore)
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
 		rig.waitQueued(t, holder, backend, done, writer.name+" held at "+step.name)
@@ -1394,16 +1394,6 @@ func (r *storeWriterRig) settleIntents(t *testing.T, posts ...string) {
 func (r *storeWriterRig) fresh(prefix string) string {
 	r.named++
 	return fmt.Sprintf("%s-%d", prefix, r.named)
-}
-
-func (r *storeWriterRig) callBackend(t *testing.T, ctx context.Context) uint32 {
-	t.Helper()
-	conn, err := r.callStore.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the write's connection: %v", err)
-	}
-	defer conn.Release()
-	return conn.Conn().PgConn().PID()
 }
 
 func (r *storeWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx, func()) {

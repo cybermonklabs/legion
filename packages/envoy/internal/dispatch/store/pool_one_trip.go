@@ -30,7 +30,7 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 }
 
 func (c baseConn) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	results, prepared := keepOwnErrors(batch)
+	results, prepared := keepOwnErrors(batchOver(batch, refusingResults))
 	results.BatchResults = c.SendBatch(ctx, prepared)
 	return results
 }
