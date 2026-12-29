@@ -560,6 +560,9 @@ func (r *keeperOrderRig) start(s *keeperOrderState, file keeperOrderFile, disk [
 		r.write(file.content, os.O_TRUNC, file.written)
 	}
 	s.half, s.disk, s.shown = false, disk, records
+	if r.row.sources {
+		s.declared = s.lines
+	}
 	s.whole = slices.DeleteFunc(keeperOrderLines(file.content), func(line string) bool {
 		return slices.Contains(s.removed, line) || slices.Contains(s.passed, line)
 	})
@@ -880,5 +883,69 @@ func TestTheKeeperWalkSeesMissingSourceEvidence(t *testing.T) {
 	const want = "a saved whole source list omits a session whose words the saved transcript holds"
 	if !slices.ContainsFunc(w.faults, func(f *keeperOrderFault) bool { return f.text == want }) {
 		t.Fatalf("the walk does not detect missing source evidence in %d states", len(w.nodes))
+	}
+}
+
+func TestKeeperSourceWalkRequiresADeclarationFromTheCurrentProcessAfterRestart(t *testing.T) {
+	t.Parallel()
+	for _, staleProcess := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stale process declaration %t", staleProcess), func(t *testing.T) {
+			t.Parallel()
+			dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_source_restart")
+			row := keeperOrderRow{lines: 2, starts: 1, sources: true}
+			r := newKeeperOrderRig(t, row, dsn, dsnFile, 0)
+			s := row.begin(r)
+			take := func(name string) string {
+				t.Helper()
+				steps := r.steps(&s)
+				at := slices.IndexFunc(steps, func(step keeperOrderStep) bool { return step.name == name })
+				if at < 0 {
+					t.Fatalf("the source walk does not offer %q", name)
+				}
+				next, fault := r.after(s, steps[at])
+				s = next
+				return fault
+			}
+			for _, name := range []string{"the plugin declares the next source before its words", "the next generation starts on a new volume"} {
+				if fault := take(name); fault != "" {
+					t.Fatalf("%s: %s", name, fault)
+				}
+			}
+			if strings.Contains(s.files[3].content, `"source-2"`) {
+				t.Fatal("the fixture retained the unsaved source declaration on the new volume")
+			}
+			if staleProcess {
+				s.declared = 2
+			}
+			canWrite := slices.ContainsFunc(r.steps(&s), func(step keeperOrderStep) bool { return step.name == "Claude Code writes line 2" })
+			if canWrite != staleProcess {
+				t.Fatalf("writing words before the current process declares their source is offered %t, want %t", canWrite, staleProcess)
+			}
+			if !staleProcess {
+				if fault := take("the plugin declares the next source before its words"); fault != "" {
+					t.Fatal(fault)
+				}
+			}
+			if fault := take("Claude Code writes line 2"); fault != "" {
+				t.Fatal(fault)
+			}
+			fault := take("a whole source-list save commits but its answer is lost")
+			if staleProcess {
+				const want = "a saved whole source list omits a session whose words the saved transcript holds"
+				if fault != want {
+					t.Fatalf("the stale-process negative control found %q, want %q", fault, want)
+				}
+				return
+			}
+			if fault != "" {
+				t.Fatal(fault)
+			}
+			if fault := take("the periodic save runs"); fault != "" {
+				t.Fatal(fault)
+			}
+			if !strings.Contains(s.saved[0].content, `"source":"source-2"`) || !strings.Contains(s.saved[3].content, `"source-2"`) {
+				t.Fatalf("the current process did not save its words with their declaration: transcript %q, sources %q", s.saved[0].content, s.saved[3].content)
+			}
+		})
 	}
 }

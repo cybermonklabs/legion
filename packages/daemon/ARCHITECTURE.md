@@ -347,6 +347,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A replacement is saved only if its captured identity, size and mtime still match; an append stays capped at the captured size.
   A failed or unconfirmed source write leaves the transcript unchanged for that pass.
   Transcript writes and transcript-byte confirmations compare the source row's length with the launcher's last confirmed length in the same transaction, locking sources before the transcript.
+  The plugin writes each source entry durably to disk before the words it describes, and the launcher relies on that ordering.
   Source entries and empty fencing lines survive restore and append; only exactly-empty lines are ignored by source readers.
   A never-written source reservation stays unknown until the hook's first valid list.
   A lost list gets a `complete:false` entry that cannot be erased by a later owned rewrite, adoption or takeover.
