@@ -92,6 +92,8 @@ A sent read whose answer is denied, rate-limited, too large or without the objec
 A status answer that holds the object but does not settle its receipt is read again in a later pass, three reads in all for a status version.
 The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer or by its own delivery, applied by the CI intake; a full backfill does not cover it.
 
+The down file of migration `20261223055212_ci_stub_rows` serves only a rollback of Dispatch below its [rollback floor](/legion/dispatch/server/processes/), which is not supported.
+
 ## Logs and metrics
 
 - `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.
