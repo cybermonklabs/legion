@@ -7,9 +7,10 @@ body: |-
   now saves the place where the stream stood 10 minutes before that end, when it writes its record.
   It writes the record no more often than before.
 
-  A pass also takes nothing from a server whose stream ends before a message that the pass knows of,
-  such as a former leader or a server that lost its newest messages. The pass fails and keeps its
-  place, and the next one reads again. Before, a message of the former session could be passed over.
+  A pass also no longer believes a server that finds nothing more while its stream ends before a
+  message that the pass knows of, such as a former leader or a server that lost its newest messages.
+  The pass fails and keeps its place, and the next one reads again. Before, a message of the former
+  session could be passed over.
 time: 2026-12-28T15:00:00Z
 custom:
     Issue: INFRA-9529

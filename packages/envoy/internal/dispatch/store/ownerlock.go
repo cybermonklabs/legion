@@ -26,7 +26,8 @@ func LockDeliveryEvidenceForAdmission(ctx context.Context, tx pgx.Tx) error {
 }
 
 // LockDeliveryEvidence lets evidence writers run together and excludes checked admission until
-// their writes commit. Take it before repository, pull request or owner locks. A transaction
+// their writes commit. Take it before repository, pull request or owner locks, and before the
+// transaction's first write, so that the wait itself adds no transaction id. A transaction
 // that already takes the graph lock exclusively has the required hold.
 func LockDeliveryEvidence(ctx context.Context, tx pgx.Tx) error {
 	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deploymentDeliveryEvidenceLock+`)`); err != nil {

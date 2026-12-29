@@ -93,6 +93,7 @@ func TestTaskInputStandingChangesOweNoticesToExactRunningAttempts(t *testing.T) 
 	f.reportFor(t, next, f.confirmAt(t, next, producer, taskWorkflowHead), producer,
 		report.Facts{Summary: "Fixed work", Verdict: "pass", Commit: lifecycleNextHead})
 	writeHead(t, f.database, settlementRepo, settlementPull, lifecycleNextHead, "open", f.issue.Key)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 	recheck := f.take(t, "recheck", f.team)
 	revision := f.reportFor(t, recheck, f.confirmAt(t, recheck, checker, lifecycleNextHead), checker,
 		report.Facts{Summary: "Revised work passes", Verdict: "pass", Commit: lifecycleNextHead, Body: "{}"})
