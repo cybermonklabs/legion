@@ -186,7 +186,7 @@ func TestTheRouteProjectsABranchPushWithoutChangingRawCommits(t *testing.T) {
 	t.Parallel()
 	const commits = `[ { "id":"1", "message":"<test>", "added":[], "modified":[".github/CODEOWNERS"], "removed":[] } ]`
 	raw := []byte(`{"ref":"refs/heads/main","action":"test","forced":false,"commits":` + commits + `,
-		"head_commit":{"message":"a push","url":"unused"},"repository":{"full_name":"acme/widgets",
+		"head_commit":{"message":"a push","url":"unused"},"repository":{"id":987654321,"full_name":"acme/widgets",
 		"pushed_at":1700000000,"url":"unused"},"sender":{"login":"octocat","id":123}}`)
 	publisher := &bodyPublisher{}
 	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
@@ -203,9 +203,13 @@ func TestTheRouteProjectsABranchPushWithoutChangingRawCommits(t *testing.T) {
 		if _, ok := nested["url"]; ok {
 			t.Errorf("the projection retains %s.url", object)
 		}
-		if _, ok := nested["id"]; ok {
+		if _, ok := nested["id"]; ok && object != "repository" {
 			t.Errorf("the projection retains %s.id", object)
 		}
+	}
+	// The copy keeps repository.id, as sent: ctx-memory reads it (bus.rs:625-629).
+	if id := string(bodyObject(t, fields["repository"])["id"]); id != "987654321" {
+		t.Errorf("the body copy carries repository.id %q, want 987654321 as the delivery sent it", id)
 	}
 	// The push's own envelope keeps of each commit the paths the merge window reads.
 	if cut := bodyObject(t, []byte(own.GithubBody)); string(cut["commits"]) != `[{"added":[],"modified":[".github/CODEOWNERS"],"removed":[]}]` {
