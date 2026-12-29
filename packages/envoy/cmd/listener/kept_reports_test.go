@@ -703,6 +703,7 @@ func (r *keptRig) stopListener(forwards *roleForwarder, atTheLastDrain func()) (
 		stopListener(r.cfg.logger, listenerParts{
 			server: &http.Server{}, client: r.client, lane: roleLane{forwards: forwards}, reports: r.keeper,
 			handovers: newRoleKeepGuards(), caches: []listenerCache{{cache: reportsAtTheLastDrain{stop: atTheLastDrain}}},
+			clock: r.clock,
 		}, listenerLoops{})
 	}()
 	return ended
@@ -744,43 +745,79 @@ func (hook lineHook) Write(line []byte) (int, error) {
 
 func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 	t.Parallel()
-	server, url := testnats.Start(t)
-	rig := newKeptRig(t, setupPublishTestClientOn(t, url))
-	began, first, between, second := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
-	a, b := listenerTestEnvelope("notifications.team.late", "late-first"), listenerTestEnvelope("notifications.team.late", "late-second")
-	cfg := rig.cfg
-	cfg.deferredUnplaceable, cfg.roleKeepDrains, cfg.followedWakes = newUnplaceableDeferrals(0), newRoleKeepGuards(), &followedWakeMemo{}
-	cfg.logger = logging.NewWithWriter("test", lineHook(func() {
-		close(began)
-		<-first
-		rig.refuseFanout(a, "ses_a")
-		close(between)
-		<-second
-		rig.refuseFanout(b, "ses_a")
-	}))
-	deliver := listenerDeliveryHandler(cfg)
-	if _, err := rig.client.SubscribeCore("notifications.role.late", func(msg *natsgo.Msg) {
-		deliver(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
-	}); err != nil {
-		t.Fatal(err)
+	for _, row := range []struct {
+		name       string
+		kept, ends bool
+	}{
+		{name: "nothing is kept"},
+		{name: "a report is kept, and trying it takes the stop's first 10 s", kept: true},
+		{name: "a report is kept, and the delivery outlasts the drain's 13 s too", kept: true, ends: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server, url := testnats.Start(t)
+			rig := newKeptRig(t, setupPublishTestClientOn(t, url))
+			began, first, between, second, over := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+			a, b := listenerTestEnvelope("notifications.team.late", "late-first"), listenerTestEnvelope("notifications.team.late", "late-second")
+			cfg := rig.cfg
+			cfg.deferredUnplaceable, cfg.roleKeepDrains, cfg.followedWakes = newUnplaceableDeferrals(0), newRoleKeepGuards(), &followedWakeMemo{}
+			cfg.logger = logging.NewWithWriter("test", lineHook(func() {
+				close(began)
+				<-first
+				rig.refuseFanout(a, "ses_a")
+				close(between)
+				<-second
+				rig.refuseFanout(b, "ses_a")
+				close(over)
+			}))
+			deliver := listenerDeliveryHandler(cfg)
+			if _, err := rig.client.SubscribeCore("notifications.role.late", func(msg *natsgo.Msg) {
+				deliver(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.client.Connection().Publish("notifications.role.late", []byte("no envelope")); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the delivery to begin", began)
+			server.Stop(t)
+			testwait.Until(t, "the listener's client to reconnect", func() (bool, bool) {
+				return rig.client.Connection().IsReconnecting(), rig.client.Connection().IsReconnecting()
+			})
+			named := []contracts.Envelope{a, b}
+			if row.kept {
+				kept := listenerTestEnvelope("notifications.team.kept", "kept")
+				named = append(named, kept)
+				go rig.refuseFanout(kept, "ses_a")
+				rig.awaitKept(t, 1)
+			}
+			httpEnds := rig.clock.Now().Add(stopHTTPGrace)
+			stopped := rig.stopListener(newRoleForwarder(rig.cfg), func() {})
+			if row.kept {
+				rig.clock.AwaitArmedAt(t, "the end of the stop's first 10 s", httpEnds)
+				rig.clock.Set(httpEnds)
+			}
+			rig.requireStopWaits(t, stopped, "a delivery ran that had raised no report")
+			if row.ends {
+				rig.clock.AwaitArmedAt(t, "the end of the drain's 13 s", httpEnds.Add(stopClientDrain))
+				rig.clock.Set(httpEnds.Add(stopClientDrain))
+				testwait.Receive(t, "the listener's stop", stopped)
+				if lines := linesIn(rig.logs.String(), "a delivery or a report of one still running at shutdown", nil); len(lines) != 1 {
+					t.Errorf("%d lines say that the stop left a delivery running, want 1", len(lines))
+				}
+			}
+			close(first)
+			testwait.Receive(t, "the delivery's first report to end", between)
+			if !row.ends {
+				rig.requireStopWaits(t, stopped, "a delivery ran between two reports")
+			}
+			close(second)
+			testwait.Receive(t, "the delivery's second report to end", over)
+			testwait.Receive(t, "the listener's stop", stopped)
+			rig.requireNamedAtTheStop(t, named...)
+			deliver(deliveryMessage{data: []byte("no envelope"), mode: coreDelivery, subject: "notifications.role.late"})
+		})
 	}
-	if err := rig.client.Connection().Publish("notifications.role.late", []byte("no envelope")); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Receive(t, "the delivery to begin", began)
-	server.Stop(t)
-	testwait.Until(t, "the listener's client to reconnect", func() (bool, bool) {
-		return rig.client.Connection().IsReconnecting(), rig.client.Connection().IsReconnecting()
-	})
-	stopped := rig.stopListener(newRoleForwarder(rig.cfg), func() {})
-	rig.requireStopWaits(t, stopped, "a delivery ran that had raised no report")
-	close(first)
-	testwait.Receive(t, "the delivery's first report to end", between)
-	rig.requireStopWaits(t, stopped, "a delivery ran between two reports")
-	close(second)
-	testwait.Receive(t, "the listener's stop", stopped)
-	rig.requireNamedAtTheStop(t, a, b)
-	deliver(deliveryMessage{data: []byte("no envelope"), mode: coreDelivery, subject: "notifications.role.late"})
 }
 
 func TestAPassHoldsNoReportThatItIsDoneWith(t *testing.T) {
