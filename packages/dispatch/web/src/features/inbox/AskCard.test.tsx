@@ -49,7 +49,6 @@ import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
-import { AskMoreMenu } from "./AskFrameHead";
 import { answerDraft, setAnswerPick } from "./answer-drafts";
 import {
   answeredAsk,
@@ -60,6 +59,7 @@ import {
   renderCard,
   thread,
 } from "./ask-card-fixture";
+import { AskMoreMenu } from "./head-more";
 import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { ThreadBody } from "./ThreadBody";
