@@ -13,23 +13,8 @@ from release_workflows_test import (
 )
 
 
-class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
-    def test_family_states_preserve_independent_publications(self):
-        cases = (
-            ("pi-envoy-deferred", dict(deferred=["pi_envoy"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
-            ("pi-legion-deferred", dict(deferred=["pi_legion"]), ("pi_envoy", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
-            ("claude-deferred", dict(deferred=["claude_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats")),
-            ("pi-dispatch-deferred", dict(deferred=["pi_dispatch"]), ("pi_envoy", "pi_legion", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
-            ("legion-deferred", dict(deferred=["legion"]), (*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
-            ("mixed-deferred", dict(deferred=["legion_envoy", "envoy_infra"]), (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, "nats")),
-            ("all-deferred", dict(deferred=list(FAMILIES)), ("nats",)),
-            ("pi-envoy-skipped", dict(skipped=["pi_envoy"], unnoted=["envoy_infra"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
-            ("all-skipped", dict(skipped=list(FAMILIES)), ("worker", "listener", "nats")),
-            ("pi-envoy-superseded", dict(superseded=["pi_envoy"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
-            ("pi-legion-superseded", dict(superseded=["pi_legion"]), ("pi_envoy", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
-            ("claude-superseded", dict(superseded=["claude_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats")),
-            ("all-superseded", dict(superseded=list(FAMILIES)), ("nats",)),
-        )
+class FamilyStatesTestCase(ReleaseWorkflowTestCase):
+    def assert_independent_publications(self, *cases):
         for name, options, groups in cases:
             with self.subTest(name=name):
                 run = WorkflowRun(name, self.world(name), **options)
@@ -51,6 +36,31 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
                     summary = (run.root / "plan_and_reserve__reserve_releases.summary").read_text()
                     self.assertIn("Its changes remain unreleased for the next eligible main push.", summary)
 
+
+
+class ReleaseWorkflowDeferredTest(FamilyStatesTestCase):
+    def test_deferred_families_preserve_independent_publications(self):
+        self.assert_independent_publications(
+            ("pi-envoy-deferred", dict(deferred=["pi_envoy"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("pi-legion-deferred", dict(deferred=["pi_legion"]), ("pi_envoy", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("claude-deferred", dict(deferred=["claude_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats")),
+            ("pi-dispatch-deferred", dict(deferred=["pi_dispatch"]), ("pi_envoy", "pi_legion", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("legion-deferred", dict(deferred=["legion"]), (*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("mixed-deferred", dict(deferred=["legion_envoy", "envoy_infra"]), (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, "nats")),
+            ("all-deferred", dict(deferred=list(FAMILIES)), ("nats",)),
+        )
+
+
+class ReleaseWorkflowStatesTest(FamilyStatesTestCase):
+    def test_skipped_and_superseded_families_preserve_independent_publications(self):
+        self.assert_independent_publications(
+            ("pi-envoy-skipped", dict(skipped=["pi_envoy"], unnoted=["envoy_infra"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("all-skipped", dict(skipped=list(FAMILIES)), ("worker", "listener", "nats")),
+            ("pi-envoy-superseded", dict(superseded=["pi_envoy"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("pi-legion-superseded", dict(superseded=["pi_legion"]), ("pi_envoy", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("claude-superseded", dict(superseded=["claude_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats")),
+            ("all-superseded", dict(superseded=list(FAMILIES)), ("nats",)),
+        )
 
 class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
     def test_failed_build_scan_attestation_or_digest_withholds_only_dependents(self):
