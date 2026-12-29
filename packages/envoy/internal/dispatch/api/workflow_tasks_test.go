@@ -1237,18 +1237,9 @@ func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 	if err := lockProjectIssueDependencies(t.Context(), held, project); err != nil {
 		t.Fatal(err)
 	}
-	waiters := func(backend int) int {
-		var count int
-		if err := rig.database.Pool.QueryRow(t.Context(), `
-			select count(*) from pg_stat_activity where datname = current_database() and $1::int = any(pg_blocking_pids(pid))
-		`, backend).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		return count
-	}
 	aAnswer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { aAnswer <- rig.serve(aRequest) }()
-	aPID := testwait.UntilBeforeAnswer(t, "the first take to hold the issue lock and wait for its own task row", "the first take", aAnswer, func() (int, bool) {
+	testwait.UntilBeforeAnswer(t, "the first take to hold the issue lock and wait for its own task row", "the first take", aAnswer, func() (int, bool) {
 		var writer int
 		if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(min(pid), 0)
 			from pg_stat_activity where datname = current_database() and $1::int = any(pg_blocking_pids(pid))`, pid).Scan(&writer); err != nil {
@@ -1258,10 +1249,9 @@ func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 	})
 	aSecondAnswer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { aSecondAnswer <- rig.serve(aSecond) }()
-	testwait.UntilBeforeAnswer(t, "the second take to wait behind the first issue writer", "the second take", aSecondAnswer, func() (int, bool) {
-		waiting := waiters(aPID)
-		return waiting, waiting > 0
-	})
+	if response, early := storetest.AwaitWriterInMemory(t, rig.database, "the second take", aSecondAnswer); early {
+		t.Fatalf("the second take answered %d %s while the first take held the issue", response.Code, response.Body.String())
+	}
 	bAnswer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { bAnswer <- b.serve(bRequest) }()
 	select {
