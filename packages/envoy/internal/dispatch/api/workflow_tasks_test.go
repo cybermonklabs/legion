@@ -1433,6 +1433,57 @@ func TestTaskLaunchRecordsTheResolvedRoleTypeOnce(t *testing.T) {
 	t.Fatalf("no recorded attempt %s after retry", attempt)
 }
 
+func TestTheWorkflowReadGivesEachAttemptAndLaunchItsType(t *testing.T) {
+	for _, sent := range []string{"", "implementation"} {
+		name := "the launch sends no type"
+		if sent != "" {
+			name = "the launch sends its own type"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkflowRig(t)
+			repo := rig.architectureRepo(t)
+			rig.github.answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":"trunk"}`, repo)
+			})
+			rig.github.answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/trunk", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/trunk","object":{"type":"commit","sha":%q}}`, taskWorkflowHead)
+			})
+			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+			const task = "check"
+			rig.setPlan(t, map[string]any{"id": task, "role": "tester", "type": "testing", "workspace": "worktree"})
+			team := uuid.NewString()
+			attempt := rig.take(t, task, team)
+			requireType := func(when, want string, launches int) {
+				t.Helper()
+				for _, recorded := range rig.snapshot(t).Attempts {
+					if recorded.ID != attempt {
+						continue
+					}
+					if recorded.RoleType != want || len(recorded.Launches) != launches {
+						t.Fatalf("%s: attempt %s reads role type %q with %d launches, want %q with %d", when, attempt, recorded.RoleType, len(recorded.Launches), want, launches)
+					}
+					for _, launch := range recorded.Launches {
+						if launch.RoleType != want {
+							t.Fatalf("%s: launch %d of attempt %s reads role type %q, want %q", when, launch.Number, attempt, launch.RoleType, want)
+						}
+					}
+					return
+				}
+				t.Fatalf("%s: no recorded attempt %s", when, attempt)
+			}
+			requireType("after the take", "testing", 0)
+			body := map[string]any{"binding_id": uuid.NewString(), "team_run": team, "readiness_revision": rig.launchRevision(t, attempt)}
+			want := "testing"
+			if sent != "" {
+				body["role_type"], want = sent, sent
+			}
+			wantStatus(t, "confirm the launch", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon, body), http.StatusOK)
+			requireType("after the confirm", want, 1)
+		})
+	}
+}
+
 func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 	const (
 		repo = "acme/widgets"
