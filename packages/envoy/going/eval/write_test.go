@@ -464,23 +464,32 @@ func TestAPrivateProjectOfTheSeedIsReadByItsPeopleAndNoOther(t *testing.T) {
 	}
 	server := seededServer(t, database)
 	read := func(person string) int {
-		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/projects/"+private.Key+"/issues?limit=1", nil)
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/issues?project="+private.Key+"&limit=5", nil)
 		request.Header.Set("X-Dispatch-User", person)
 		response := httptest.NewRecorder()
 		server.ServeHTTP(response, request)
-		return response.Code
+		if response.Code != http.StatusOK {
+			return 0
+		}
+		var read struct {
+			Issues []json.RawMessage `json:"issues"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+			t.Fatalf("decode the read of %s as %s: %v", private.Key, person, err)
+		}
+		return len(read.Issues)
 	}
 	for _, person := range append([]string{private.Owner}, private.Members...) {
-		if code := read(person); code != http.StatusOK {
-			t.Errorf("%s, who holds project %s, reads its issues as HTTP %d, want 200", person, private.Key, code)
+		if issues := read(person); issues == 0 {
+			t.Errorf("%s, who holds project %s, reads none of its issues", person, private.Key)
 		}
 	}
 	for _, person := range seed.People {
 		if person.Login == private.Owner || slices.Contains(private.Members, person.Login) {
 			continue
 		}
-		if code := read(person.Login); code == http.StatusOK {
-			t.Errorf("%s, who holds no part of project %s, reads its issues as HTTP 200, so its issues answer the questions of every task", person.Login, private.Key)
+		if issues := read(person.Login); issues > 0 {
+			t.Errorf("%s, who holds no part of project %s, reads %d of its issues, so they answer the questions of every task", person.Login, private.Key, issues)
 		}
 	}
 }
