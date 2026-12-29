@@ -1,7 +1,8 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:exports.bzl", "go_exports")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
+load("//packages/envoy/cmd/dispatch:test_servers.bzl", "SERVER_TAG")  # keep
 load(":cluster_part_lists.bzl", "CLUSTER_PART_LISTS")  # keep
 
 _COPY_PROTOCOL_CASES = [
@@ -64,7 +65,6 @@ _FAILOVER_CASES = [
     "TestEachWriteTheMixCanSendHasAFailoverRule",
     "TestTheFailoverIsNotJudgedAfterASecondStart",
     "TestTheFailoverJournalHoldsEachWriteAndCountsACutLine",
-    "TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy",
     "TestTheFailoverRecordReadsTheLoadsOfferedRate",
     "TestTheFailoverTakesGooglesEndOfItsOwnOperationAlone",
     "TestTheFailoverTimesAServerFromItsLastFailedProbe",
@@ -74,6 +74,13 @@ _FAILOVER_CASES = [
     "TestTheMatchKeepsARepeatedRequestApartFromADoubledWrite",
     "TestTheMatchTellsTheServersOwnVersionFromASecondEdit",
 ]
+
+# Each sends the whole mix and holds a target of its own, since two do not fit one minute.
+_FAILOVER_MATCH_PARTS = {
+    "loadtest_failover_match_test": "TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy",
+    "loadtest_failover_damage_even_test": "TestTheFailoverMatchFindsDamageToEachEvenRoute",
+    "loadtest_failover_damage_odd_test": "TestTheFailoverMatchFindsDamageToEachOddRoute",
+}
 
 _COPY_MARKED_SEED_CASES = [
     "TestACopyOfAMarkedSeedHoldsNoSessionsTitleDirectoryOrHost",
@@ -89,6 +96,7 @@ _PART_CASES = (
     _SEED_DOCUMENT_CASES +
     _DURABLE_PROBE_CASES +
     _FAILOVER_CASES +
+    _FAILOVER_MATCH_PARTS.values() +
     _COPY_MARKED_SEED_CASES
 )
 
@@ -461,6 +469,7 @@ go_library(
         "//packages/envoy/natsconn",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_pprof//profile",
+        "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -1236,6 +1245,7 @@ go_test(
         "delivery_settings_test.go",
         "failover_gates_test.go",
         "failover_rules_test.go",
+        "failover_run_test.go",
         "failover_test.go",
         "families_test.go",
         "go_source_test.go",
@@ -1279,6 +1289,7 @@ go_test(
     shared_inner = True,
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
@@ -1313,10 +1324,14 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/githubfake",
+        "//packages/envoy/loadtest/listenerclient",
+        "//packages/envoy/testnatsstream",
+        "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -1384,6 +1399,69 @@ go_test_part(
     ],
     deadline = 60,
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_mix_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in _FAILOVER_MATCH_PARTS.items()
+]
+
+_FAILOVER_COMMIT = "1111111111111111111111111111111111111111"
+
+# keep
+[
+    go_tagged_test(
+        name = name,
+        size = "small",
+        of = "loadtest_mix_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        data = [
+            ":loadtest",
+            "//bazel/postgres",
+            "//bazel/postgres:bin_postgres",
+            "//packages/envoy/cmd/dispatch:dispatch_test_current",
+        ],
+        deadline = 60,
+        env = {
+            "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+            "ENVOY_TEST_BINARIES": json.encode([{
+                "command": "envoy-dispatch",
+                "binaries": [{
+                    "flags": [
+                        "-tags",
+                        SERVER_TAG,
+                        "-ldflags",
+                        "-X main.buildCommit=" + _FAILOVER_COMMIT,
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_current)",
+                }],
+            }]),
+            "FAILOVER_LOADGEN": "$(rlocationpath :loadtest)",
+        },
+        services = [],
+        tag = "failover",
+        tags = [
+            "ci-excluded",
+            "manual",
+        ],
+    )
+    for name, case in [
+        ("loadtest_failover_drill_test", "TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost"),
+        ("loadtest_failover_refusals_test", "TestAFailoverRunRefusesAnotherInstanceAndANeighbourDatabase"),
+    ]
+]
 
 # keep
 go_test_part(
@@ -1783,7 +1861,6 @@ filegroup(
 # gazelle:exclude live_test.go
 # gazelle:exclude plandocs_test.go
 # gazelle:exclude register_test.go
-# gazelle:exclude sessions_listed_test.go
 # gazelle:exclude relay_test.go
 # gazelle:exclude replay_record_test.go
 # gazelle:exclude routes_test.go

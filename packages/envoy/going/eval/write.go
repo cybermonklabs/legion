@@ -566,32 +566,8 @@ func (w *seedWriter) writeComment(ctx context.Context, comment Comment) error {
 	if err != nil {
 		return err
 	}
-	authorNodes, authored, named := graphstore.AuthorFacts(graphstore.KindComment, id, actor, comment.CreatedAt, graphstore.NoEvent)
-	if !named {
-		return fmt.Errorf("its author %q names nobody the store can name", comment.Author)
-	}
-	ownerAddress, project := "", ""
-	if where.artifact != nil {
-		if err := w.tx.QueryRow(ctx, `select ref_key, coalesce(project_key, '') from artifacts where id = $1`, *where.artifact).Scan(&ownerAddress, &project); err != nil {
-			return fmt.Errorf("read the address of its document: %w", err)
-		}
-	}
-	if project == "" && where.issue != nil {
-		if err := w.tx.QueryRow(ctx, `select project_key from issues where key = $1`, *where.issue).Scan(&project); err != nil {
-			return fmt.Errorf("read the project of its issue: %w", err)
-		}
-	}
-	node, tuples := graphstore.CommentFacts(nil, id, actor, comment.CreatedAt, graphstore.NoEvent, "", ownerAddress, project, nil)
-	for index := range authorNodes {
-		authorNodes[index].Restates = true
-	}
-	if err := graphstore.Write(ctx, w.tx, append([]graphstore.Node{node}, authorNodes...), append(tuples, authored...)); err != nil {
-		return fmt.Errorf("its node: %w", err)
-	}
-	if _, err := w.tx.Exec(ctx, `
-		insert into comments (id, issue_key, artifact_id, author, body, created_at, node_kind, node_address)
-		values ($1, $2, $3, $4::jsonb, $5, $6, $7, $8)
-	`, id, where.issue, where.artifact, author, comment.Body, comment.CreatedAt, graphstore.KindComment, id); err != nil {
+	if err := refs.InsertComment(ctx, w.tx, refs.PlainComment{ID: id, IssueKey: where.issue, ArtifactID: where.artifact,
+		Author: actor, Body: comment.Body, CreatedAt: comment.CreatedAt}); err != nil {
 		return err
 	}
 	if err := w.indexItem(ctx, refs.ItemComment, id, comment.Body, comment.CreatedAt); err != nil {
@@ -600,7 +576,7 @@ func (w *seedWriter) writeComment(ctx context.Context, comment Comment) error {
 	body, truncated := model.EventBody(comment.Body)
 	created := model.CommentEventPayload{
 		Comment: model.Comment{
-			ID: id, IssueKey: where.issue, ArtifactID: where.artifact, Author: w.actor(comment.Author),
+			ID: id, IssueKey: where.issue, ArtifactID: where.artifact, Author: actor,
 			Body: body, CreatedAt: comment.CreatedAt,
 		},
 		BodyTruncated: truncated,

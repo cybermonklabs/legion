@@ -666,6 +666,10 @@ func TestTheEndFileFlagsAreRefusedByName(t *testing.T) {
 			args: args(append(synthetic, "-editors", "2", "-window-end-file", file)...)},
 		{name: "a window end file with unit sessions", want: "-window-end-file cannot be used with -unit-starts",
 			args: args(append(synthetic, "-unit-starts", "1", "-window-end-file", file)...)},
+		{name: "no time between looks", want: "-end-file-poll must be more than 0, not 0s",
+			args: args(append(synthetic, "-window-end-file", file, "-end-file-poll", "0s")...)},
+		{name: "a negative time between looks", want: "-end-file-poll must be more than 0, not -1s",
+			args: args(append(synthetic, "-window-end-file", file, "-end-file-poll", "-1s")...)},
 	} {
 		err := runLoad(c.args)
 		if err == nil || !strings.Contains(err.Error(), c.want) {

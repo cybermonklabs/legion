@@ -21,11 +21,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
@@ -33,24 +38,62 @@ import (
 )
 
 const (
-	failoverPostgresBin   = "/usr/lib/postgresql/18/bin"
+	failoverPostgresEnv   = "DISPATCH_TEST_POSTGRES"
 	failoverTestInstance  = "scratch-run"
 	failoverTestEarlier   = "scratch-before"
+	failoverTestProject   = "LGA"
 	failoverTestListener  = "listener-token-of-the-failover-test"
-	failoverTestCommit    = "7170717071707170717071707170717071707170"
+	failoverTestCommit    = "1111111111111111111111111111111111111111"
 	failoverTestOutage    = 2 * time.Second
+	failoverTestIssues    = 15
+	failoverCleanupTime   = 5 * time.Second
+	failoverStopWait      = time.Second
 	failoverUnruledMethod = http.MethodDelete
 	failoverLoadgenEnv    = "FAILOVER_LOADGEN"
 )
 
 type localInstance struct {
-	name, data, log string
-	port            int
+	name, data, log, bin string
+	port                 int
+}
+
+func failoverProgram(t *testing.T, name string) string {
+	t.Helper()
+	path := os.Getenv(name)
+	if path == "" {
+		t.Fatalf("%s must name the prebuilt test program", name)
+	}
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		if !filepath.IsLocal(path) {
+			t.Fatalf("%s must name a program within TEST_SRCDIR", name)
+		}
+		path = filepath.Join(root, path)
+	}
+	return path
+}
+
+func failoverContext(t *testing.T) context.Context {
+	t.Helper()
+	end, bounded := t.Deadline()
+	if !bounded {
+		t.Fatal("the failover test needs a test timeout")
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), end.Add(-failoverCleanupTime))
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func failoverCommand(t *testing.T, name string, args ...string) *exec.Cmd {
+	t.Helper()
+	command := exec.CommandContext(failoverContext(t), name, args...)
+	procgroup.Prepare(command)
+	command.WaitDelay = failoverStopWait
+	return command
 }
 
 func postgresProgram(t *testing.T, env []string, name string, args ...string) {
 	t.Helper()
-	command := exec.CommandContext(testwait.Context(t), filepath.Join(failoverPostgresBin, name), args...)
+	command := failoverCommand(t, filepath.Join(filepath.Dir(failoverProgram(t, failoverPostgresEnv)), name), args...)
 	command.Env = append([]string{"PATH=" + os.Getenv("PATH"), "TZ=UTC"}, env...)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v\n%s", name, err, output)
@@ -72,16 +115,20 @@ func (i localInstance) dsn(database string) string {
 }
 
 func (i localInstance) startCommand() string {
-	return filepath.Join(failoverPostgresBin, "pg_ctl") + " -D " + i.data + " -l " + i.log + " -w -t 60 -o '-p " + strconv.Itoa(i.port) + "' start"
+	return shellWord(filepath.Join(i.bin, "pg_ctl")) + " -D " + shellWord(i.data) + " -l " + shellWord(i.log) + " -w -t 10 -o '-p " + strconv.Itoa(i.port) + "' start"
 }
 
 func (i localInstance) stopCommand(mode string) string {
-	return filepath.Join(failoverPostgresBin, "pg_ctl") + " -D " + i.data + " -m " + mode + " -w stop"
+	return shellWord(filepath.Join(i.bin, "pg_ctl")) + " -D " + shellWord(i.data) + " -m " + mode + " -w -t 10 stop"
+}
+
+func shellWord(text string) string {
+	return "'" + strings.ReplaceAll(text, "'", "'\"'\"'") + "'"
 }
 
 func shell(t *testing.T, script string) {
 	t.Helper()
-	if output, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
+	if output, err := failoverCommand(t, "sh", "-c", script).CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v\n%s", script, err, output)
 	}
 }
@@ -94,34 +141,41 @@ func (i localInstance) start(t *testing.T) {
 			written, _ := os.ReadFile(i.log)
 			t.Logf("the end of %s's log:\n%s", i.name, written[max(0, len(written)-4000):])
 		}
-		if output, err := exec.Command("sh", "-c", i.stopCommand("immediate")).CombinedOutput(); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), failoverStopWait)
+		defer cancel()
+		command := exec.CommandContext(ctx, filepath.Join(i.bin, "pg_ctl"), "-D", i.data, "-m", "immediate", "-w", "stop")
+		if output, err := command.CombinedOutput(); err != nil {
 			t.Errorf("stop %s: %v\n%s", i.name, err, output)
 		}
 	})
 }
 
-func startInstances(t *testing.T, seeded *store.Store) (run, earlier localInstance) {
+func startFailoverInstance(t *testing.T) localInstance {
 	t.Helper()
 	dir := t.TempDir()
-	run = localInstance{name: failoverTestInstance, data: filepath.Join(dir, "run"), log: filepath.Join(dir, "run.log"), port: freePort(t)}
-	earlier = localInstance{name: failoverTestEarlier, data: filepath.Join(dir, "before"), log: filepath.Join(dir, "before.log"), port: freePort(t)}
-	postgresProgram(t, nil, "initdb", "-D", run.data, "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--locale=C", "--no-instructions")
+	run := localInstance{name: failoverTestInstance, data: filepath.Join(dir, "run"), log: filepath.Join(dir, "run.log"), port: freePort(t),
+		bin: filepath.Dir(failoverProgram(t, failoverPostgresEnv))}
+	postgresProgram(t, nil, "initdb", "-D", run.data, "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--locale=C", "--no-instructions", "--no-sync")
 	settings, err := os.OpenFile(filepath.Join(run.data, "postgresql.conf"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.WriteString(settings, "\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\nshared_preload_libraries = 'pg_textsearch'\n"+
-		"max_connections = 300\nshared_buffers = 64MB\njit = off\n"); err != nil {
+		"max_connections = 300\nshared_buffers = 64MB\njit = off\ndynamic_shared_memory_type = mmap\npg_textsearch.compress_segments = off\nfsync = off\nfull_page_writes = off\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := settings.Close(); err != nil {
 		t.Fatal(err)
 	}
-	shell(t, run.startCommand())
-	dump := filepath.Join(dir, "seeded.dump")
-	postgresProgram(t, nil, "pg_dump", "-Fc", "--no-owner", "-f", dump, isolatedTestDatabaseURL(t, t.Context(), seeded))
+	run.start(t)
 	postgresProgram(t, nil, "createdb", "--maintenance-db", run.dsn("postgres"), failoverDatabase)
-	postgresProgram(t, nil, "pg_restore", "--no-owner", "--exit-on-error", "-d", run.dsn(failoverDatabase), dump)
+	return run
+}
+
+func copyFailoverInstance(t *testing.T, run localInstance) localInstance {
+	t.Helper()
+	earlier := localInstance{name: failoverTestEarlier, data: filepath.Join(filepath.Dir(run.data), "before"), log: filepath.Join(filepath.Dir(run.data), "before.log"),
+		port: freePort(t), bin: run.bin}
 	shell(t, run.stopCommand("fast"))
 	if err := os.CopyFS(earlier.data, os.DirFS(run.data)); err != nil {
 		t.Fatal(err)
@@ -129,9 +183,68 @@ func startInstances(t *testing.T, seeded *store.Store) (run, earlier localInstan
 	if err := os.Chmod(earlier.data, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	run.start(t)
+	shell(t, run.startCommand())
 	earlier.start(t)
-	return run, earlier
+	return earlier
+}
+
+func seedFailoverInstance(t *testing.T, instance localInstance, phase func(string)) ([]string, copyRecord) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	database, err := store.Open(ctx, instance.dsn(failoverDatabase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Pool.Close()
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	phase("migrations")
+	handler, stop := newStoppableAgentTestServer(t, database, func(*dispatchapi.DepsInput) {})
+	defer stop()
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	a := newAPI(server.URL, mixAgentToken, 1)
+	defer a.client.CloseIdleConnections()
+	if res := a.call(ctx, http.MethodPost, "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": failoverTestProject, "name": "Failover drill"}); !res.ok() {
+		t.Fatalf("create the drill's project: %d %s %v", res.status, res.body, res.err)
+	}
+	var keys []string
+	for number := range failoverTestIssues {
+		res := a.call(ctx, http.MethodPost, "/api/v1/issues", who{}, map[string]any{
+			"project": failoverTestProject, "title": fmt.Sprintf("Failover drill issue %d", number), "spec": "A small document for the failover drill.\n",
+			"force": true, "actor": sessionActor("ses-failover-seed"),
+		})
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if !res.ok() || json.Unmarshal(res.body, &issue) != nil || issue.Key == "" {
+			t.Fatalf("create drill issue %d: %d %s %v", number, res.status, res.body, res.err)
+		}
+		keys = append(keys, issue.Key)
+	}
+	phase("API seed")
+	return keys, copyRecord{Schema: copySchema, Multiple: 1, Source: copySource{Kind: copySourceSeed},
+		ProjectSpans: []copyProjectSpan{{Project: failoverTestProject, Issues: len(keys)}}}
+}
+
+func failoverDrillMix(keys []string) mixDocument {
+	route := func(method, path string, perSecond float64, spread ...mixKeySpread) mixRoute {
+		r := readRoute(method, path, perSecond*mixDay.Seconds(), spread...)
+		r.Peers.Credentials = map[string]mixCount{accesslog.KindSharedToken: {Requests: r.RequestsPerDay, Callers: 1}}
+		return r
+	}
+	issues := spreadOf("key", keys)
+	return mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion,
+		Source:   mixSource{Complete: true, From: failoverTestStart.Add(-24 * time.Hour), To: failoverTestStart},
+		Sessions: mixSessions{Day: mixSessionStat{Mean: 2, Peak: 2}},
+		Routes: []mixRoute{
+			route(http.MethodGet, "/api/v1/issues/{key}", 2, issues),
+			route(http.MethodPost, "/api/v1/issues/{key}/comments", 4, issues),
+			route(http.MethodPatch, "/api/v1/issues/{key}", 1, issues),
+			route(http.MethodPost, "/api/v1/issues/{key}/asks", 1, issues),
+			route(http.MethodPost, "/api/v1/issues/{key}/messages", 1, issues),
+		}}
 }
 
 func startProxyStandIn(t *testing.T, instance localInstance) string {
@@ -186,9 +299,9 @@ func startListenerStandIn(t *testing.T) string {
 	return server.URL
 }
 
-func startFailoverDispatch(t *testing.T, databaseURL, natsURL string) string {
+func startFailoverDispatch(t *testing.T, databaseURL, natsURL string) (base string, served func()) {
 	t.Helper()
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Target: "../cmd/dispatch", Flags: []string{"-ldflags", "-X main.buildCommit=" + failoverTestCommit}})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Target: "../cmd/dispatch", Flags: []string{"-tags", "testhooks", "-ldflags", "-X main.buildCommit=" + failoverTestCommit}})
 	home := t.TempDir()
 	port := cmdtest.HoldPort(t)
 	server := exec.Command(binary)
@@ -207,30 +320,28 @@ func startFailoverDispatch(t *testing.T, databaseURL, natsURL string) string {
 			t.Logf("the end of envoy-dispatch's output:\n%s", written[max(0, len(written)-8000):])
 		}
 	})
-	base := "http://" + port.Addr
-	testwait.Until(t, "envoy-dispatch to answer /healthz", func() (string, bool) {
-		select {
-		case <-process.Exited:
-			t.Fatal("envoy-dispatch exited before it served")
-		default:
-		}
-		response, err := http.Get(base + "/healthz")
-		if err != nil {
-			return err.Error(), false
-		}
-		_ = response.Body.Close()
-		return response.Status, response.StatusCode == http.StatusOK
-	})
-	return base
+	base = "http://" + port.Addr
+	return base, func() {
+		t.Helper()
+		testwait.Until(t, "envoy-dispatch to answer /healthz", func() (string, bool) {
+			select {
+			case <-process.Exited:
+				t.Fatal("envoy-dispatch exited before it served")
+			default:
+			}
+			response, err := http.Get(base + "/healthz")
+			if err != nil {
+				return err.Error(), false
+			}
+			_ = response.Body.Close()
+			return response.Status, response.StatusCode == http.StatusOK
+		})
+	}
 }
 
 func failoverLoadgen(t *testing.T, args ...string) (status int, stdout, stderr string) {
 	t.Helper()
-	binary := os.Getenv(failoverLoadgenEnv)
-	if binary == "" {
-		t.Fatalf("%s names no loadgen: build the one that the image delivers with CGO_ENABLED=0 go build -trimpath -o <file> ./loadtest, and give its path", failoverLoadgenEnv)
-	}
-	command := exec.Command(binary, args...)
+	command := failoverCommand(t, failoverProgram(t, failoverLoadgenEnv), args...)
 	var out, errs bytes.Buffer
 	command.Stdout, command.Stderr = &out, &errs
 	err := command.Run()
@@ -250,86 +361,125 @@ func readFailoverTestRecord(t *testing.T, dir string) *failoverRecord {
 	return record
 }
 
-//nolint:paralleltest // it measures times that another test's load on the machine would move.
-func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
-	seeded, _, rec := seedAsTheFlowDoes(t)
-	ctx := t.Context()
-	dir := t.TempDir()
-	file := func(name, text string) string {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	minted := filepath.Join(dir, "minted")
-	if err := mintMixCredentials(ctx, newStoreTestCopyTarget(t, seeded), rec, minted, time.Hour); err != nil {
+type failoverDrill struct {
+	dir      string
+	instance localInstance
+	proxy    string
+	target   []string
+}
+
+func newFailoverDrill(t *testing.T, instance localInstance, earlier string) failoverDrill {
+	t.Helper()
+	d := failoverDrill{dir: t.TempDir(), instance: instance, proxy: startProxyStandIn(t, instance)}
+	d.target = []string{"-instance", instance.name, "-instance-prefix", "scratch-", "-prod-address", "192.0.2.1", "-proxy-address", d.proxy,
+		"-dsn-file", d.file(t, "dsn", instance.dsn(failoverDatabase)), "-earlier-instance", failoverTestEarlier, "-earlier-dsn-file", d.file(t, "earlier-dsn", earlier)}
+	return d
+}
+
+func (d failoverDrill) file(t *testing.T, name, text string) string {
+	t.Helper()
+	path := filepath.Join(d.dir, name)
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	record, err := json.Marshal(rec)
+	return path
+}
+
+func (d failoverDrill) behindProxy() string {
+	return strings.Replace(d.instance.dsn(failoverDatabase), net.JoinHostPort("127.0.0.1", strconv.Itoa(d.instance.port)), d.proxy, 1)
+}
+
+func (d failoverDrill) run(t *testing.T, out string, webs []string, load ...string) []string {
+	t.Helper()
+	command := d.instance.stopCommand("immediate") + " && sleep " + strconv.Itoa(int(failoverTestOutage.Seconds())) + " && " + d.instance.startCommand() + " && " +
+		`printf 'operation {"clock": "sqladmin.googleapis.com", "endTime": "%s", "instance": "` + d.instance.name + `", "operation": "op-1", "operationType": "FAILOVER"}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"`
+	return slices.Concat([]string{"failover", "-out", out}, d.target, []string{
+		"-instance-file", d.file(t, "instance.json", `{"name":"`+d.instance.name+`","availabilityType":"REGIONAL","tier":"local","dataDiskSizeGb":1}`),
+		"-web", "web-0=" + webs[0], "-web", "web-1=" + webs[1], "-failover-command", command, "-workers", "2", "-proxy-image", "stand-in",
+		"-probe-every", "250ms", "-write-probe-every", "1s", "-lead", "100ms", "-tail", "4s", "-wait", "20s", "-probe-timeout", "3s", "-harness-commit", "the-tree-under-test",
+		"-intake-merge", failoverNoIntakeMerge, "-intake-requirement", failoverTestIntakeRule,
+		"--", "-source", sourceMix, "-out", filepath.Join(out, "load"), "-rate-multiple", "1", "-warmup", "1s", "-xact-interval", "0",
+		"-url", webs[0], "-pg-file", d.file(t, "proxied-dsn", d.behindProxy()), "-token-file", d.file(t, "token", mixAgentToken)}, load)
+}
+
+//nolint:paralleltest // its target gives it the machine alone, as the drill's.
+func TestAFailoverRunRefusesAnotherInstanceAndANeighbourDatabase(t *testing.T) {
+	phase := failoverPhase(t)
+	instance := startFailoverInstance(t)
+	phase("database start")
+	ctx := testwait.Context(t)
+	d := newFailoverDrill(t, instance, localInstance{port: freePort(t)}.dsn(failoverDatabase))
+	webs := []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}
+	refuse := func(args []string, want string) string {
+		t.Helper()
+		out := args[slices.Index(args, "-out")+1]
+		status, _, said := failoverLoadgen(t, args...)
+		if _, err := os.Stat(filepath.Join(out, journalAcknowledgedFile)); status != 1 || !strings.Contains(said, want) || !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the run exited %d and its journal reads %v, want 1, no journal and %q; it said:\n%s", status, err, want, said)
+		}
+		return said
+	}
+
+	wrong := d.run(t, filepath.Join(d.dir, "wrong"), webs)
+	wrong[slices.Index(wrong, "-instance")+1] = "production"
+	t.Logf("a run on the instance production: exit 1: %s", refuse(wrong, `"production"`))
+	phase("another instance")
+
+	admin, err := pgx.Connect(ctx, instance.dsn("postgres"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	instance, earlier := startInstances(t, seeded)
-	proxy := startProxyStandIn(t, instance)
-	behindProxy := strings.Replace(instance.dsn(failoverDatabase), net.JoinHostPort("127.0.0.1", strconv.Itoa(instance.port)), proxy, 1)
+	defer admin.Close(ctx)
+	if _, err := admin.Exec(ctx, "create database loadtest_neighbour_one"); err != nil {
+		t.Fatal(err)
+	}
+	beside := `instance ` + instance.name + ` holds the database "loadtest_neighbour_one"`
+	t.Logf("a run beside a neighbour database: exit 1: %s", refuse(d.run(t, filepath.Join(d.dir, "beside"), webs), beside))
+	if _, err := admin.Exec(ctx, "drop database loadtest_neighbour_one"); err != nil {
+		t.Fatal(err)
+	}
+	if said := refuse(d.run(t, filepath.Join(d.dir, "alone"), webs), "the control's earlier copy"); strings.Contains(said, beside) {
+		t.Errorf("without the neighbour database the run is still refused for it: %s", said)
+	}
+	phase("a neighbour database")
+}
+
+//nolint:paralleltest // it measures times that another test's load on the machine would move.
+func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
+	phase := failoverPhase(t)
+	instance := startFailoverInstance(t)
+	phase("database start")
+	keys, rec := seedFailoverInstance(t, instance, phase)
+	earlier := copyFailoverInstance(t, instance)
+	runSQL(t, earlier, "create database loadtest_neighbour_one")
+	phase("earlier copy")
+	d := newFailoverDrill(t, instance, earlier.dsn(failoverDatabase))
+	dir, target := d.dir, d.target
 	hub, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	webs := []string{startFailoverDispatch(t, behindProxy, natsURL), startFailoverDispatch(t, behindProxy, natsURL)}
-
-	target := []string{"-instance", instance.name, "-instance-prefix", "scratch-", "-prod-address", "192.0.2.1", "-proxy-address", proxy,
-		"-dsn-file", file("dsn", instance.dsn(failoverDatabase)), "-earlier-instance", earlier.name, "-earlier-dsn-file", file("earlier-dsn", earlier.dsn(failoverDatabase))}
-	run := func(out string) []string {
-		own := slices.Concat([]string{"failover", "-out", out}, target, []string{
-			"-instance-file", file("instance.json", `{"name":"`+instance.name+`","availabilityType":"REGIONAL","tier":"local","dataDiskSizeGb":1}`),
-			"-web", "web-0=" + webs[0], "-web", "web-1=" + webs[1],
-			"-failover-command", instance.stopCommand("immediate") + " && sleep " + strconv.Itoa(int(failoverTestOutage.Seconds())) + " && " + instance.startCommand() + " && " +
-				`printf 'operation {"clock": "sqladmin.googleapis.com", "endTime": "%s", "instance": "` + instance.name + `", "operation": "op-1", "operationType": "FAILOVER"}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"`,
-			"-workers", "2", "-proxy-image", "stand-in", "-probe-every", "500ms", "-write-probe-every", "2s", "-lead", "8s", "-tail", "6s", "-wait", "2m", "-harness-commit", "the-tree-under-test", "-intake-merge", failoverNoIntakeMerge, "-intake-requirement", failoverTestIntakeRule})
-		return append(own, "--", "-source", sourceMix, "-allow-foreign", "-name", "failover", "-out", filepath.Join(out, "load"), "-events", "0", "-requests", "0",
-			"-mix", keptMixRoutesFile, "-copy", file("copy.json", string(record)), "-mix-hour", mixHourPeak,
-			"-personal-token-file", filepath.Join(minted, "personal-token"), "-broker-token-file", filepath.Join(minted, "broker-token"),
-			"-broker-key-file", filepath.Join(minted, "broker-key.pem"), "-daemon-broker-tokens-file", filepath.Join(minted, "daemon-broker-tokens.json"),
-			"-rate-multiple", "0.2", "-session-multiple", "0.02", "-duration", "10m", "-warmup", "2s", "-grace", "2s", "-rng-seed", "1",
-			"-url", webs[0], "-listener", startListenerStandIn(t), "-nats", natsURL, "-nats-mon", hub.MonitorURL(), "-pprof", webs[0],
-			"-pg-file", file("proxied-dsn", behindProxy), "-token-file", file("token", mixAgentToken), "-listener-token-file", file("listener-token", failoverTestListener))
+	phase("NATS start")
+	webs, served := make([]string, 2), make([]func(), 2)
+	for i := range webs {
+		webs[i], served[i] = startFailoverDispatch(t, d.behindProxy(), natsURL)
 	}
-
-	refused := filepath.Join(dir, "refused")
-	wrong := run(refused)
-	wrong[slices.Index(wrong, "-instance")+1] = "production"
-	status, _, said := failoverLoadgen(t, wrong...)
-	if _, err := os.Stat(filepath.Join(refused, journalAcknowledgedFile)); status != 1 || !strings.Contains(said, "production") || !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a run on an instance outside the prefix exited %d and its journal reads %v; it said:\n%s", status, err, said)
+	for _, wait := range served {
+		wait()
 	}
-	t.Logf("a run on the instance production: exit %d: %s", status, said)
-
-	for _, held := range []struct {
-		on      localInstance
-		refused bool
-	}{{instance, true}, {earlier, false}} {
-		admin, err := pgx.Connect(ctx, held.on.dsn("postgres"))
+	phase("Dispatch start")
+	asJSON := func(name string, value any) string {
+		text, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer admin.Close(ctx)
-		if _, err := admin.Exec(ctx, "create database loadtest_neighbour_one"); err != nil {
-			t.Fatal(err)
-		}
-		if !held.refused {
-			continue
-		}
-		status, _, said := failoverLoadgen(t, run(filepath.Join(dir, "neighbour"))...)
-		if status != 1 || !strings.Contains(said, `instance `+instance.name+` holds the database "loadtest_neighbour_one"`) {
-			t.Fatalf("a run on an instance with a neighbour database exited %d; it said:\n%s", status, said)
-		}
-		if _, err := admin.Exec(ctx, "drop database loadtest_neighbour_one"); err != nil {
-			t.Fatal(err)
-		}
+		return d.file(t, name, string(text))
 	}
 
 	out := filepath.Join(dir, "out")
-	status, report, said := failoverLoadgen(t, run(out)...)
+	status, report, said := failoverLoadgen(t, d.run(t, out, webs, "-allow-foreign", "-name", "failover", "-events", "0", "-requests", "0",
+		"-mix", asJSON("mix.json", failoverDrillMix(keys)), "-copy", asJSON("copy.json", rec), "-mix-hour", mixHourDay, "-session-multiple", "1",
+		"-duration", "30s", "-end-file-poll", "1s", "-grace", "1s", "-rng-seed", "1", "-box-busy-before", "0", "-listener", startListenerStandIn(t),
+		"-listener-token-file", d.file(t, "listener-token", failoverTestListener), "-nats", natsURL, "-nats-mon", hub.MonitorURL(), "-pprof", webs[0])...)
+	phase("the run")
 	t.Logf("the run exited %d; it said:\n%s\nand reported:\n%s", status, said[max(0, len(said)-12000):], report)
 	if status != 0 {
 		t.Fatalf("the run exited %d, want 0", status)
@@ -353,6 +503,22 @@ func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
 	if passed.Load.OfferedPerS <= 0 || passed.Load.SentPerS <= 0 {
 		t.Errorf("the record holds %+v, want the load's offered and sent rates", passed.Load)
 	}
+	for _, server := range passed.Times.Servers {
+		if again, served := server.again(); !served || !again.Before(passed.Load.Window.End) {
+			t.Errorf("%s served again at %s (known: %t), want it before the load's last offer at %s", server.Name, again, served, passed.Load.Window.End)
+		}
+	}
+	back := passed.Times.Started.Add(passed.Waited + 4*time.Second)
+	t.Logf("recovery and tail ended no earlier than %s; asked to end at %s; last offer at %s",
+		back.Format(time.RFC3339Nano), passed.Load.Asked.Format(time.RFC3339Nano), passed.Load.Window.End.Format(time.RFC3339Nano))
+	if asked := passed.Load.Asked; asked.Before(back) || passed.Load.Window.End.Before(asked) {
+		t.Errorf("asked at %s, want it from %s to the last offer at %s", asked, back, passed.Load.Window.End)
+	}
+	record, err := json.Marshal(passed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the passed run's record: %s", record)
 	for _, want := range []string{fmt.Sprintf(failoverIntakeWarning, failoverTestIntakeRule), "commit `" + failoverTestCommit + "`"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("the report does not say %q:\n%s", want, report)
@@ -382,6 +548,8 @@ func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
 		t.Errorf("the packed journals judged again exited %d with %+v, want 0 and %+v; it said:\n%s", status, again.Match, passed.Match.Total, said)
 	}
 
+	phase("control: an earlier copy that cannot be read")
+
 	unruled := filepath.Join(dir, "unruled")
 	if err := os.CopyFS(unruled, os.DirFS(out)); err != nil {
 		t.Fatal(err)
@@ -394,6 +562,8 @@ func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
 	}
 	t.Logf("with a write of a route that has no rule: exit %d, %s, %v", status, judged.Verdict, judged.Unjudged)
 
+	phase("control: a route with no rule")
+
 	restarted := filepath.Join(dir, "restarted")
 	if err := os.CopyFS(restarted, os.DirFS(out)); err != nil {
 		t.Fatal(err)
@@ -405,15 +575,17 @@ func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
 	}
 	t.Logf("with a database that has restarted since the run: exit %d, %s, %v", status, stale.Verdict, stale.Unjudged)
 
+	phase("control: a second start")
+
 	comment := passed.Double.Write.Named["id"]
-	runSQL(t, instance, `create temp table copied as select * from public.comments where id = '`+comment+`'; update copied set id = gen_random_uuid();
-		do $$ begin execute (select 'insert into public.comments (' || string_agg(quote_ident(attname), ', ') || ') select ' || string_agg(quote_ident(attname), ', ') || ' from copied'
-			from pg_attribute where attrelid = 'public.comments'::regclass and attnum > 0 and not attisdropped and attgenerated = ''); end $$`)
+	addCommentAgain(t, instance, comment)
 	status, doubled, said := match(out)
 	if status != failoverExitFailed || doubled.Verdict != failoverFailed || doubled.Match.Total.Doubled != 1 || doubled.Match.Doubled[0].Seq != passed.Double.Write.Seq {
 		t.Errorf("a database with one acknowledged comment twice exited %d with %s and %+v, want %d and that write doubled; it said:\n%s", status, doubled.Verdict, doubled.Match, failoverExitFailed, said)
 	}
 	t.Logf("with one acknowledged comment twice: exit %d, %s, %v", status, doubled.Verdict, doubled.Failures)
+
+	phase("control: a comment twice")
 
 	runSQL(t, instance, `delete from public.comments where body = (select body from public.comments where id = '`+comment+`')`)
 	status, lost, said := match(out)
@@ -421,6 +593,27 @@ func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
 		t.Errorf("a database without one acknowledged comment exited %d with %s and %+v, want %d and that write missing; it said:\n%s", status, lost.Verdict, lost.Match.Total, failoverExitFailed, said)
 	}
 	t.Logf("without one acknowledged comment: exit %d, %s, %v", status, lost.Verdict, lost.Failures)
+	phase("control: a comment lost")
+}
+
+func addCommentAgain(t *testing.T, instance localInstance, id string) {
+	t.Helper()
+	ctx := failoverContext(t)
+	conn, err := pgx.Connect(ctx, instance.dsn(failoverDatabase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		_, comment, err := plainComment(ctx, tx, []string{id})
+		if err != nil {
+			return err
+		}
+		comment.ID = uuid.NewString()
+		return refs.InsertComment(ctx, tx, comment)
+	}); err != nil {
+		t.Fatalf("add the comment %s a second time: %v", id, err)
+	}
 }
 
 func addUnruledWrite(t *testing.T, web, out string, match *matchResult) {
@@ -433,7 +626,7 @@ func addUnruledWrite(t *testing.T, web, out string, match *matchResult) {
 	a := newAPI(web, mixAgentToken, 1)
 	defer a.client.CloseIdleConnections()
 	a.journal = journal
-	claim := "/api/v1/issues/LGA-1/claim"
+	claim := "/api/v1/issues/" + failoverTestProject + "-1/claim"
 	actor := map[string]any{"actor": sessionActor("ses-failover-test")}
 	if res := a.call(t.Context(), http.MethodPost, claim, who{}, actor); !res.ok() {
 		t.Fatalf("claim: %d %s %v", res.status, res.body, res.err)

@@ -620,7 +620,7 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 	database := storetest.Open(t)
 	return graphcensus.StoreDrive{
 		Name: "command bar evaluation seed", Database: database,
-		Sites: []string{"going/eval/write.go#writeDocumentVersion", "going/eval/write.go#writeComment"},
+		Sites: []string{"going/eval/write.go#writeDocumentVersion", "refs/comment_insert.go#InsertComment"},
 		Drive: func(t *testing.T) {
 			at := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 			seed := &eval.Seed{

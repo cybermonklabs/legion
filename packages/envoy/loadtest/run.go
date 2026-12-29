@@ -196,10 +196,10 @@ Schedule and recovery:
 
 Warm-up and window end:
   The window opens -warmup after the generators start. With -warmup-end-file it
-  opens at the first look for that file, every %s from -warmup-min on, that
-  finds it, or at -warmup if no look does. The window ends -duration after it
-  opens; with -window-end-file at the first look for that file, as often from
-  the opening on, that finds it, if that comes first. Everything keyed to the
+  opens at the first look for that file, every -end-file-poll from -warmup-min
+  on, that finds it, or at -warmup if no look does. The window ends -duration
+  after it opens; with -window-end-file at the first look for that file, as often
+  from the opening on, that finds it, if that comes first. Everything keyed to the
   window follows its actual start and end: the -schedule factors, the in-window
   counts and rates, the probes and samplers, and meta.json's window. Under
   -window-end-file the step takes no CPU profile, since a profile request is
@@ -280,7 +280,7 @@ Other environment:
 `, replayReadEventLimit, replayReadEventLimit, replaySearchLimit,
 		recoveryWindow, percent(recoveryMinSuccess), percent(recoveryMinCommitted), recoveryMaxP99Ratio,
 		eventStream, requestStream, unitStartStream, loopEventStream, loopRequestStream,
-		editorUpdateStreams, editorPositionStreams, socketJitterStreams, endFilePoll,
+		editorUpdateStreams, editorPositionStreams, socketJitterStreams,
 		percent(overScheduleLimit), minJudgedSchedule, lateTolerance, sampleInterval, num(float64(lostPairLimit), 0)))
 	var ef endpointFlags
 	ef.register(fs)
@@ -289,10 +289,11 @@ Other environment:
 	requests := fs.Float64("requests", -1, "requests per second, the step's total over both populations (required; 0 starts no request generator)")
 	warmup := fs.Duration("warmup", loadWarmupDefault, "warm-up before the measured window; with -warmup-end-file, the longest warm-up")
 	warmupMin := fs.Duration("warmup-min", 0, "with -warmup-end-file, the shortest warm-up: the first look for the file is this long after the start; 0 to -warmup")
-	warmupEndFile := fs.String("warmup-end-file", "", fmt.Sprintf("a file whose appearance ends the warm-up: looked for every %s from -warmup-min on, the window opening at the first look that finds it, or at -warmup", endFilePoll))
+	warmupEndFile := fs.String("warmup-end-file", "", "a file whose appearance ends the warm-up: looked for every -end-file-poll from -warmup-min on, the window opening at the first look that finds it, or at -warmup")
 	warmupFrom := fs.String("warmup-from", "", "an RFC 3339 time, such as the one in neighbour-drive -full-minute's \"driving\" line, that the warm-up counts from in place of this command's own start, so that two loads open their windows at one moment; "+fullMinuteUsage)
 	duration := fs.Duration("duration", 180*time.Second, "measured window; must be greater than 0 and -restart-at even when a replay measures its own window; with -window-end-file, the longest window")
-	windowEndFile := fs.String("window-end-file", "", fmt.Sprintf("a file whose appearance ends the window: looked for every %s from the window's opening on, the window ending at the first look that finds it, or at -duration", endFilePoll))
+	windowEndFile := fs.String("window-end-file", "", "a file whose appearance ends the window: looked for every -end-file-poll from the window's opening on, the window ending at the first look that finds it, or at -duration")
+	poll := fs.Duration("end-file-poll", endFilePoll, "how often the step looks for -warmup-end-file and for -window-end-file; must be more than 0")
 	grace := fs.Duration("grace", 20*time.Second, "wait for late deliveries once the generators finish")
 	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too, unless it names -loop-event-mix)")
 	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed), or when the step's only population is the loop's and the step names it: a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
@@ -509,6 +510,8 @@ Other environment:
 		return fmt.Errorf("-warmup-min must be 0 or more, not %s", *warmupMin)
 	case *warmupMin > *warmup:
 		return fmt.Errorf("-warmup-min %s is more than -warmup %s: -warmup is the longest warm-up", *warmupMin, *warmup)
+	case *poll <= 0:
+		return fmt.Errorf("-end-file-poll must be more than 0, not %s", *poll)
 	case *warmupFrom != "" && !fromMix:
 		return errors.New("-warmup-from applies only to -source mix")
 	case *warmupEndFile != "" && replay:
@@ -714,7 +717,7 @@ Other environment:
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
-		warmup: *warmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, warmupFrom: warmFrom, windowEndFile: *windowEndFile, endFilePoll: endFilePoll,
+		warmup: *warmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, warmupFrom: warmFrom, windowEndFile: *windowEndFile, endFilePoll: *poll,
 		duration: *duration, grace: *grace, mix: mix, routes: routes,
 		loopFactor: *loopFactor, generatorRole: *generatorRole,
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,

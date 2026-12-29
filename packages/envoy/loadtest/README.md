@@ -521,6 +521,8 @@ The database is also asked through the Auth Proxy; that time is in the result, a
 The run is judged for one start of the database alone.
 It is not judged where the two paths and the match saw more than one new start, where the proxy reached no new server, or where the old server answered a probe that was sent after the new one had answered.
 A web server serves again with the first read and the first write that it answers after its last failed probe, so one that answers and fails again is not back yet.
+The load must offer requests until every server has served again and the time after it is over.
+A run whose load stopped offering them before that is not judged, though its last requests may have been answered later.
 
 The run looks for each acknowledged write by what only that write left: the event that its answer names, with the request's marker or the server's own time in it, and its row.
 The server commits that event with the row.
@@ -553,12 +555,14 @@ Two controls run each time.
 The same match on the clone made before the load must miss a write of each route that stores one.
 On the database with one comment added twice, it must count one doubled write.
 
-`TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost` runs the whole program on a local Postgres 18 and two Dispatch processes, with an immediate stop and a restart in place of the failover:
+Two targets run the program on a Postgres 18 of their own, and CI runs neither.
+The drill runs it whole, with two Dispatch processes and an immediate stop and a restart in place of the failover, and then with each fault that it must find.
+Its Postgres runs without `fsync`, so a pass says nothing about a machine that loses power or about Cloud SQL.
+The other one checks what the program refuses before the load:
 
 ```bash
-cd packages/envoy
-CGO_ENABLED=0 go build -trimpath -o "$loadgen" ./loadtest
-FAILOVER_LOADGEN="$loadgen" DISPATCH_TEST_DATABASE_URL="$test_server" go test -tags failover ./loadtest -run TestAFailoverRunPasses -v -timeout 15m
+bazel test //packages/envoy/loadtest:loadtest_failover_drill_test
+bazel test //packages/envoy/loadtest:loadtest_failover_refusals_test
 ```
 
 ## The GitHub fake and the results check
