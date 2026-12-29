@@ -54,9 +54,12 @@ Each item below names an input, then what it means.
   It takes the launch the attempt's report names, by that report's launch number and session, and the attempt's last launch where it has no report, as Dispatch's own projection of a task record does.
   The record's session, agent and model must be that launch's, its set model its task's, and its start its attempt's.
   Its result must follow the decision the workflow shows with its report: `passed` for `pass`, `failed` for `fail`, and any of `passed`, `failed` or `-` for `waiting`, since Dispatch can show a test as waiting while its record keeps the result it was given; without a report, a retired launch gives `stopped` and any other launch `-`.
-  A reported record's end must be the time Dispatch accepted its report, the earliest `workflow.report.accepted` event of the issue that names the report and the attempt, whatever the report's status; a record whose report has no such event, and a record with no report, must end when its launch ended, and a stopped record's launch must have ended.
+  A reported record's end must be the time Dispatch accepted its report, the earliest `workflow.report.accepted` event of the issue that names the report and the attempt, whatever the report's status.
+  Only a `historical` report may hold no such event, Dispatch writing none for it; any other report without one is refused.
+  A record with no report must end when its launch ended, and a stopped record's launch must have ended.
   A report must name its own attempt and issue, and a launch the attempt holds.
-  It refuses a second workflow of one issue, a workflow of an issue it does not judge, an issue with no workflow, an attempt whose outer id or task differs from its record's, a record that disagrees with the launch or report that produced it, and a workflow and a steps answer that hold different records or disagree on one.
+  It refuses a second workflow of one issue, a workflow of an issue it does not judge, an issue with no workflow, an attempt whose outer id or task differs from its record's, a record that disagrees with the launch or report that produced it, and a workflow and a steps answer that hold different records, hold one record twice, or disagree on one.
+  An attempt of a plan whose projected launch holds a session must carry a record, so neither view can drop an attempt that ran.
   Every observation of a stopped record's ordinal must name that attempt, that session and that launch, so the reads of one attempt cannot stand for another.
 
 - `--events` names an issue and a file of that issue's event log as Dispatch gave it, a JSON array of events, and is given once for each issue that a `--workflow` names.

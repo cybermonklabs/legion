@@ -703,6 +703,7 @@ type stepModelsLive struct {
 	failedAt                                        string
 	stops                                           []stepModelsStop
 	steps                                           map[string][2]int
+	scripted                                        map[string][2][]string
 }
 
 func TestStepModelsLive(t *testing.T) {
@@ -740,6 +741,7 @@ func TestStepModelsLive(t *testing.T) {
 	r.run("control-report-applied", r.controlReportApplied)
 	r.run("control-acceptance-time", r.controlAcceptanceTime)
 	r.run("control-retired-unended", r.controlRetiredUnended)
+	r.run("control-scripted-records", r.controlScriptedRecords)
 	r.run("claude-capture", r.claudeCapture)
 	r.run("set-model-held", r.setModelHeld)
 	if !t.Failed() {
@@ -872,6 +874,7 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		architects:     map[claim.Token]*stepModelsArchitect{},
 		seen:           map[claim.Token]api.OperatorClaim{},
 		steps:          map[string][2]int{},
+		scripted:       map[string][2][]string{},
 	}
 	r.root = proofCheckoutRoot(t)
 	r.work = t.TempDir()
@@ -1008,6 +1011,7 @@ func (r *stepModelsLive) serveStandins() {
 	}
 	for name, script := range scripts {
 		r.steps[name] = [2]int{len(script[0]), len(script[1])}
+		r.scripted[name] = [2][]string{stepModelsResults(script[0]), stepModelsResults(script[1])}
 	}
 	for _, issue := range r.issues {
 		script := scripts[issue.name]
@@ -1023,6 +1027,21 @@ func (r *stepModelsLive) serveStandins() {
 	}
 	r.spare = newPaneStandin(t, stepModelsSpareProvider)
 	t.Cleanup(func() { close(r.done) })
+}
+
+func stepModelsResults(script []stepModelsStep) []string {
+	results := make([]string, len(script))
+	for i, step := range script {
+		switch {
+		case !step.ended:
+			results[i] = "stopped"
+		case step.verdict == "fail":
+			results[i] = "failed"
+		default:
+			results[i] = "passed"
+		}
+	}
+	return results
 }
 
 func stepModelsBriefOf(task, issue string, role claim.Role) string {
@@ -1716,7 +1735,7 @@ func (r *stepModelsLive) awaitStopEnded() {
 	r.t.Helper()
 	began := time.Now()
 	left := map[string]string{}
-	seen := map[string]stepModelsObservation{}
+	polled := map[string][]stepModelsObservation{}
 	testwait.Holds(stepModelsWait, 200*time.Millisecond, func() bool {
 		for i := range r.stops {
 			stop := &r.stops[i]
@@ -1724,15 +1743,19 @@ func (r *stepModelsLive) awaitStopEnded() {
 				continue
 			}
 			observed, state := r.observationOf(stop.issue, stop.token, "after the stop", stop.attempt)
-			if state == "ended" && left[stop.issue.name] != "ended" {
-				r.note("the launch of %s's stopped task %s stands ended, not retired, %s after the stop", stop.issue.key, stop.task, time.Since(began).Round(time.Second))
+			if state != left[stop.issue.name] {
+				switch state {
+				case "ended":
+					r.note("the launch of %s's stopped task %s stands ended, not retired, %s after the stop", stop.issue.key, stop.task, time.Since(began).Round(time.Second))
+				case "retired, not ended":
+					r.note("the launch of %s's stopped task %s stands retired with no end %s after the stop", stop.issue.key, stop.task, time.Since(began).Round(time.Second))
+				case "retired":
+					r.note("Dispatch retired the launch of %s's stopped task %s %s after the stop", stop.issue.key, stop.task, time.Since(began).Round(time.Second))
+				}
 			}
 			left[stop.issue.name] = state
-			if state == "ended" || state == "retired" {
-				seen[stop.issue.name] = observed
-			}
-			if state == "retired" {
-				r.note("Dispatch retired the launch of %s's stopped task %s %s after the stop", stop.issue.key, stop.task, time.Since(began).Round(time.Second))
+			if observed.Ended || observed.Retired {
+				polled[stop.issue.name] = append(polled[stop.issue.name], observed)
 			}
 		}
 		return !slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { return left[stop.issue.name] != "retired" })
@@ -1741,17 +1764,28 @@ func (r *stepModelsLive) awaitStopEnded() {
 		var snapshot json.RawMessage
 		r.workflowOf(stop.issue, &snapshot)
 		r.writeEvidence("workflow-after-stop-"+stop.issue.name+".json", snapshot)
-		if observed, ok := seen[stop.issue.name]; ok {
-			r.observations = append(r.observations, observed)
-		}
+		r.observations = append(r.observations, stepModelsStopReads(polled[stop.issue.name])...)
 	}
-	if slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { _, ok := seen[stop.issue.name]; return !ok }) {
+	if slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { return len(polled[stop.issue.name]) == 0 }) {
 		r.fails("the stopped launch's end", "within %s of the stops, the launches of the stopped attempts stand %v, want each ended; the workflows are in workflow-after-stop-A.json and workflow-after-stop-B.json",
 			stepModelsWait, left)
 	}
 	if slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { return left[stop.issue.name] != "retired" }) {
 		r.note("within %s of the stops, the launches of the stopped attempts stand %v: Dispatch retires no launch an architect's stop_task ended, so no record reads stopped", stepModelsWait, left)
 	}
+}
+
+func stepModelsStopReads(polled []stepModelsObservation) []stepModelsObservation {
+	var kept []stepModelsObservation
+	for _, seen := range polled {
+		if seen.Retired {
+			kept = append(kept, seen)
+		}
+	}
+	if len(kept) == 0 && len(polled) > 0 {
+		kept = append(kept, polled[len(polled)-1])
+	}
+	return kept
 }
 
 func (r *stepModelsLive) stopLeftNoLaunch() {
@@ -2186,6 +2220,30 @@ func (r *stepModelsLive) compareWith(name string, workflows [][2]string, agents 
 
 func (r *stepModelsLive) compareWithEvents(name string, workflows, logs [][2]string, agents string, extra ...string) stepModelsCompared {
 	r.t.Helper()
+	verdicts := r.compareVerdictsFile(name)
+	args := []string{filepath.Join(r.root, "scripts", "e2e", "step-models-check.sh")}
+	for _, issue := range r.issues {
+		args = append(args, "--issue", issue.key)
+	}
+	args = append(append(args, r.compareInputs(verdicts, workflows, logs, agents)...), extra...)
+	out, code := r.personsShell().run([]string{r.personsPath}, "bash", args...)
+	return r.compareRead(name, verdicts, out, code)
+}
+
+func (r *stepModelsLive) compareSteps(name string, steps, workflows, logs [][2]string) stepModelsCompared {
+	r.t.Helper()
+	verdicts := r.compareVerdictsFile(name)
+	var args []string
+	for _, step := range steps {
+		args = append(args, "--steps", step[0], step[1])
+	}
+	args = append(args, r.compareInputs(verdicts, workflows, logs, r.evidenceFileAt("agents.json"))...)
+	out, code := r.personsShell().bun(nil, filepath.Join(r.root, "scripts", "e2e", "lib", "step-models-check.ts"), args...)
+	return r.compareRead(name, verdicts, out, code)
+}
+
+func (r *stepModelsLive) compareVerdictsFile(name string) string {
+	r.t.Helper()
 	if !r.chained {
 		r.fails("the chain", "the chain's turns did not reach both stops and each issue's records, so there is nothing to compare")
 	}
@@ -2195,13 +2253,14 @@ func (r *stepModelsLive) compareWithEvents(name string, workflows, logs [][2]str
 	}
 	verdicts := r.evidenceFileAt("verdicts" + suffix + ".json")
 	_ = os.Remove(verdicts)
-	args := []string{filepath.Join(r.root, "scripts", "e2e", "step-models-check.sh")}
-	for _, issue := range r.issues {
-		args = append(args, "--issue", issue.key)
-	}
-	args = append(args, "--daemon-log", r.evidenceFileAt("daemon.jsonl"), "--agents", agents,
+	return verdicts
+}
+
+func (r *stepModelsLive) compareInputs(verdicts string, workflows, logs [][2]string, agents string) []string {
+	r.t.Helper()
+	args := []string{"--daemon-log", r.evidenceFileAt("daemon.jsonl"), "--agents", agents,
 		"--observations", r.evidenceFileAt("observations.json"), "--receipts", r.evidenceFileAt("standin-served.json"),
-		"--verdicts", verdicts)
+		"--verdicts", verdicts}
 	for _, workflow := range workflows {
 		args = append(args, "--workflow", workflow[0], workflow[1])
 	}
@@ -2211,7 +2270,15 @@ func (r *stepModelsLive) compareWithEvents(name string, workflows, logs [][2]str
 	for _, logged := range logs {
 		args = append(args, "--events", logged[0], logged[1])
 	}
-	out, code := r.personsShell().run([]string{r.personsPath}, "bash", append(args, extra...)...)
+	return args
+}
+
+func (r *stepModelsLive) compareRead(name, verdicts string, out cliOutput, code int) stepModelsCompared {
+	r.t.Helper()
+	suffix := ""
+	if name != "" {
+		suffix = "-" + name
+	}
 	compared := stepModelsCompared{out: string(out.stdout) + string(out.stderr), code: code}
 	r.writeEvidence("compare"+suffix+".txt", []byte(compared.out))
 	body, err := os.ReadFile(verdicts)
@@ -2222,6 +2289,40 @@ func (r *stepModelsLive) compareWithEvents(name string, workflows, logs [][2]str
 		r.fails("the verdicts file", "decode the comparator's verdicts file %s: %v", verdicts, err)
 	}
 	return compared
+}
+
+func (r *stepModelsLive) stepsFiles(name string, change func(issue *stepModelsIssue, lines []string) []string) [][2]string {
+	r.t.Helper()
+	var files [][2]string
+	for _, issue := range r.issues {
+		lines := strings.Split(strings.TrimRight(issue.printed, "\n"), "\n")
+		if change != nil {
+			lines = change(issue, lines)
+		}
+		file := "steps-" + name + "-" + issue.name + ".txt"
+		r.writeEvidence(file, []byte(strings.Join(lines, "\n")+"\n"))
+		files = append(files, [2]string{issue.key, r.evidenceFileAt(file)})
+	}
+	return files
+}
+
+func stepModelsRunAt(lines []string, task string, attempt int) int {
+	for i, line := range lines {
+		words := strings.Split(line, " ")
+		if len(words) > 11 && words[0] == task && words[2] == "step" && words[5] == "attempt" && words[6] == strconv.Itoa(attempt) {
+			return i
+		}
+	}
+	return -1
+}
+
+func stepModelsRecount(lines []string, delta int) []string {
+	key, rest, found := strings.Cut(lines[0], ": ")
+	count, tail, counted := strings.Cut(rest, " ")
+	if number, err := strconv.Atoi(count); found && counted && err == nil {
+		lines[0] = fmt.Sprintf("%s: %d %s", key, number+delta, tail)
+	}
+	return lines
 }
 
 func (r *stepModelsLive) honestVerdicts(control string) stepModelsVerdicts {
@@ -2382,16 +2483,49 @@ func (r *stepModelsLive) cRealVerdict() {
 	}
 	honest := r.honestVerdicts("c-real")
 	for _, issue := range r.issues {
-		for _, line := range issue.lines {
-			if line.kind != "step" || (line.result != "passed" && line.result != "failed") {
-				continue
+		scripted := 0
+		for at, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+			task := stepModelsTask
+			if role == claim.RoleTester {
+				task = stepModelsCheckTask
 			}
-			ordinal := strconv.Itoa(line.attempt)
-			if !slices.ContainsFunc(honest.Records, func(record stepModelsRecordVerdict) bool {
-				return record.Comparison == "c-real" && record.Issue == issue.key && record.Task == line.task && record.Ordinal == ordinal && record.Verdict == "PASS"
-			}) {
-				r.fails("c-real", "the comparator's verdicts hold no PASS of c-real for %s's task %s attempt %d:\n%s", issue.key, line.task, line.attempt, compared.out)
+			for index, want := range r.scripted[issue.name][at] {
+				attempt := index + 1
+				scripted++
+				var held []stepLine
+				for _, line := range issue.lines {
+					if line.kind == "step" && line.role == string(role) && line.attempt == attempt {
+						held = append(held, line)
+					}
+				}
+				if len(held) != 1 {
+					r.fails("the scripted records", "`dispatch steps --issue %s` holds %d records of the %s's attempt %d, want exactly one:\n%s", issue.key, len(held), role, attempt, issue.printed)
+				}
+				if want == "stopped" {
+					continue
+				}
+				if held[0].task != task || held[0].result != want {
+					r.fails("the scripted records", "the record of %s's %s attempt %d names task %s and the result %q, want task %s and %q, as the script ended it",
+						issue.key, role, attempt, held[0].task, held[0].result, task, want)
+				}
+				ordinal := strconv.Itoa(attempt)
+				judged := 0
+				for _, record := range honest.Records {
+					if record.Comparison != "c-real" || record.Issue != issue.key || record.Task != task || record.Ordinal != ordinal {
+						continue
+					}
+					if record.Verdict != "PASS" {
+						r.fails("c-real", "the comparator judged %s %s:\n%s", record.key(), record.judged(), compared.out)
+					}
+					judged++
+				}
+				if judged != 1 {
+					r.fails("c-real", "the comparator's verdicts hold %d c-real records of %s's task %s attempt %d, want one PASS:\n%s", judged, issue.key, task, attempt, compared.out)
+				}
 			}
+		}
+		if len(issue.lines) != scripted {
+			r.fails("the scripted records", "`dispatch steps --issue %s` holds %d records, want %d, one for each scripted attempt:\n%s", issue.key, len(issue.lines), scripted, issue.printed)
 		}
 	}
 }
@@ -2872,7 +3006,7 @@ func (r *stepModelsLive) controlWorkflowDisagrees() {
 				record["started_at"] = "2000-01-01T00:00:00Z"
 			}
 		}},
-		{"no-record", "workflow-records", stoppedKey, func(_ map[string]any, stopped, _ attempt) {
+		{"no-record", "workflow-inconsistent", stop.attempt, func(_ map[string]any, stopped, _ attempt) {
 			delete(stopped, "step")
 		}},
 		{"extra-record", "workflow-records", strings.TrimSuffix(stoppedKey, " attempt 2") + " attempt 3", func(snapshot map[string]any, stopped, _ attempt) {
@@ -3195,14 +3329,150 @@ func (r *stepModelsLive) controlAcceptanceTime() {
 	r.note("with the acceptance of %s's report %s moved one second later in its events the comparator exited %d, printing %q", issue.key, receipt, compared.code,
 		stepModelsLineWith(stepModelsOutputLines(compared.out), "UNKNOWN: "))
 	r.requireRefused("the acceptance control", compared, stepModelsRefusal{Code: "workflow-inconsistent", Issue: issue.key, File: workflows[from][1], Record: record})
+	r.acceptanceDropped()
+}
+
+func (r *stepModelsLive) acceptanceDropped() {
+	r.t.Helper()
+	workflows, logs := r.compareWorkflowFiles(), r.compareEventFiles()
+	for _, issue := range r.issues {
+		from := slices.IndexFunc(workflows, func(file [2]string) bool { return file[0] == issue.key })
+		at := slices.IndexFunc(logs, func(file [2]string) bool { return file[0] == issue.key })
+		if from == -1 || at == -1 {
+			r.fails("the events", "the comparison was given no workflow or no events of %s", issue.key)
+		}
+		run, receipt, ended, record, task, attempt := "", "", "", "", "", 0
+		given, changed := r.workflowChanged(issue, "workflow-acceptance-dropped-"+issue.name+".json", func(held map[string]any) bool {
+			report, _ := held["report"].(map[string]any)
+			step, _ := held["step"].(map[string]any)
+			if receipt != "" || report == nil || step == nil || report["status"] == "historical" {
+				return false
+			}
+			launches, _ := held["launches"].([]any)
+			for _, value := range launches {
+				launch, _ := value.(map[string]any)
+				end, _ := launch["ended_at"].(string)
+				if launch == nil || launch["number"] != report["launch"] || launch["session"] != report["session"] || end == "" {
+					continue
+				}
+				run, _ = held["id"].(string)
+				receipt, _ = report["id"].(string)
+				task, _ = step["task"].(string)
+				number, _ := step["attempt"].(float64)
+				attempt, ended = int(number), end
+				record = fmt.Sprintf("%s %v %v %v attempt %v", issue.key, step["task"], step["step"], step["kind"], step["attempt"])
+				step["ended_at"] = end
+				return true
+			}
+			return false
+		})
+		if changed == 0 {
+			continue
+		}
+		var events []map[string]any
+		logged, err := os.ReadFile(logs[at][1])
+		if err == nil {
+			err = json.Unmarshal(logged, &events)
+		}
+		if err != nil {
+			r.fails("the events", "read the events of %s: %v", issue.key, err)
+		}
+		dropped := slices.DeleteFunc(events, func(event map[string]any) bool {
+			payload, _ := event["payload"].(map[string]any)
+			return event["type"] == "workflow.report.accepted" && payload != nil && payload["receipt"] == receipt && payload["run"] == run
+		})
+		if len(dropped) == len(events) {
+			r.fails("the events", "the events of %s hold no acceptance of the report %s of run %s", issue.key, receipt, run)
+		}
+		r.writeEvidenceJSON("events-acceptance-dropped.json", dropped)
+		eventsGiven := slices.Clone(logs)
+		eventsGiven[at][1] = r.evidenceFileAt("events-acceptance-dropped.json")
+		steps := r.stepsFiles("acceptance-dropped", func(held *stepModelsIssue, lines []string) []string {
+			if held != issue {
+				return lines
+			}
+			line := stepModelsRunAt(lines, task, attempt)
+			if line == -1 {
+				r.fails("the steps answer", "the steps answer of %s holds no record of task %s attempt %d", issue.key, task, attempt)
+			}
+			words := strings.Split(lines[line], " ")
+			words[10] = ended
+			lines[line] = strings.Join(words, " ")
+			return lines
+		})
+		compared := r.compareSteps("acceptance-dropped", steps, given, eventsGiven)
+		r.note("with the acceptance of %s's report %s dropped from its events and the launch's end %s put in both views of %s, the comparator exited %d, printing %q",
+			issue.key, receipt, ended, record, compared.code, stepModelsLineWith(stepModelsOutputLines(compared.out), "UNKNOWN: "))
+		r.requireRefused("the dropped acceptance control", compared, stepModelsRefusal{Code: "workflow-inconsistent", Issue: issue.key, File: given[from][1], Record: record})
+		return
+	}
+	r.fails("the events", "no report of either issue names a launch that ended, so the control has no launch end to put in place of an acceptance")
+}
+
+func (r *stepModelsLive) controlScriptedRecords() {
+	issue := r.issueNamed("A")
+	workflows, logs := r.compareWorkflowFiles(), r.compareEventFiles()
+	from := slices.IndexFunc(workflows, func(file [2]string) bool { return file[0] == issue.key })
+	if from == -1 {
+		r.fails("the workflow", "the comparison was given no workflow of %s", issue.key)
+	}
+	compared := r.compareSteps("steps-baseline", r.stepsFiles("baseline", nil), workflows, logs)
+	r.note("with the steps answers the fixture read given to the comparator directly, it exited %d", compared.code)
+	r.requireVerdicts("the scripted control's baseline", compared, nil)
+	removed := ""
+	given, changed := r.workflowChanged(issue, "workflow-unrecorded.json", func(held map[string]any) bool {
+		record, _ := held["step"].(map[string]any)
+		if record == nil || record["task"] != stepModelsTask || record["attempt"] != float64(1) {
+			return false
+		}
+		removed, _ = held["id"].(string)
+		delete(held, "step")
+		return true
+	})
+	if changed != 1 {
+		r.fails("the workflow", "the workflow of %s holds %d records of task %s attempt 1, want one", issue.key, changed, stepModelsTask)
+	}
+	key := fmt.Sprintf("%s %s 1 step attempt 1", issue.key, stepModelsTask)
+	edit := func(name string, change func(lines []string, line int) []string) [][2]string {
+		return r.stepsFiles(name, func(held *stepModelsIssue, lines []string) []string {
+			if held != issue {
+				return lines
+			}
+			line := stepModelsRunAt(lines, stepModelsTask, 1)
+			if line == -1 {
+				r.fails("the steps answer", "the steps answer of %s holds no record of task %s attempt 1", issue.key, stepModelsTask)
+			}
+			return change(lines, line)
+		})
+	}
+	unrecorded := edit("unrecorded", func(lines []string, line int) []string {
+		return stepModelsRecount(slices.Delete(lines, line, line+1), -1)
+	})
+	compared = r.compareSteps("unrecorded", unrecorded, given, logs)
+	r.note("with %s's first implementer record removed from both its workflow and its steps answer, its attempt %s and report kept, the comparator exited %d, printing %q",
+		issue.key, removed, compared.code, stepModelsLineWith(stepModelsOutputLines(compared.out), "UNKNOWN: "))
+	r.requireRefused("the unrecorded control", compared, stepModelsRefusal{Code: "workflow-inconsistent", Issue: issue.key, File: given[from][1], Record: removed})
+	twice := edit("twice", func(lines []string, line int) []string {
+		return stepModelsRecount(slices.Insert(lines, line+1, lines[line]), 1)
+	})
+	compared = r.compareSteps("twice", twice, workflows, logs)
+	r.note("with the row of %s printed twice in the steps answer the comparator exited %d, printing %q", key, compared.code,
+		stepModelsLineWith(stepModelsOutputLines(compared.out), "UNKNOWN: "))
+	r.requireRefused("the twice control", compared, stepModelsRefusal{Code: "workflow-records", Issue: issue.key, File: workflows[from][1], Record: key})
 }
 
 func (r *stepModelsLive) controlRetiredUnended() {
 	issue, stop, reads, _, _, retired := r.stoppedTesterReads()
-	reads[retired].Retired, reads[retired].Ended = true, false
+	premature := reads[retired]
+	premature.Retired, premature.Ended = true, false
+	kept := stepModelsStopReads([]stepModelsObservation{premature, reads[retired]})
+	if len(kept) != 2 {
+		r.fails("the kept reads", "of a read after %s's stop showing its launch retired with no end and a later read showing it retired and ended, the poll kept %d reads, want both", issue.tester, len(kept))
+	}
+	reads = append(slices.Delete(reads, retired, retired+1), kept...)
 	r.writeEvidenceJSON("observations-retired-unended.json", reads)
 	compared := r.compare("retired-unended", r.evidenceFileAt("agents.json"), "--observations", r.evidenceFileAt("observations-retired-unended.json"))
-	r.note("with the read after %s's stop showing its launch retired with no end the comparator exited %d, printing %q", issue.tester, compared.code,
+	r.note("with the poll after %s's stop seeing its launch retired with no end before it saw it retired and ended, the comparator exited %d, printing %q", issue.tester, compared.code,
 		stepModelsLineWith(stepModelsOutputLines(compared.out), "live-at-both-reads: "))
 	r.requireVerdicts("the unended control", compared, []stepModelsWant{
 		{comparison: "live-at-both-reads", issue: issue.key, task: stop.task, attempt: stop.attempt, codes: []string{"retired-read-unended"}},

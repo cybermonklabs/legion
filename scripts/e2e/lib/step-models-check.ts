@@ -573,7 +573,24 @@ function recordedAttempts(
   for (const value of file.attempts) {
     const attempt = object(value);
     if (attempt === null) return refuse("holds an attempt that is no object");
-    if (attempt.step === undefined || attempt.step === null) continue;
+    if (attempt.step === undefined || attempt.step === null) {
+      const launched = (Array.isArray(attempt.launches) ? attempt.launches : [])
+        .map(object)
+        .filter((one): one is Json => one !== null);
+      const reported = object(attempt.report);
+      const projected =
+        reported === null
+          ? launched[launched.length - 1]
+          : launched.find((one) => one.number === reported.launch && one.session === reported.session);
+      const session = projected === undefined ? "" : projected.session;
+      if (typeof attempt.plan_id === "string" && attempt.plan_id !== "" && typeof session === "string" && session !== "") {
+        return refuse(
+          `holds the attempt ${String(attempt.id)} of task ${String(attempt.task)}, launched in session ${session}, with no record`,
+          String(attempt.id)
+        );
+      }
+      continue;
+    }
     const held = object(attempt.step);
     if (
       held === null ||
@@ -688,6 +705,12 @@ function recordedAttempts(
     let end = ended;
     let ends = `its launch ${launch.number} the end ${String(launch.ended_at ?? null)}`;
     const acceptance = report === null ? undefined : accepted.get(`${String(report.id)} ${String(attempt.id)}`);
+    if (report !== null && acceptance === undefined && report.status !== "historical") {
+      return refuse(
+        `gives the record ${key} the report ${String(report.id)} with the status ${String(report.status)}, and the events file ${log} holds no acceptance of it`,
+        key
+      );
+    }
     if (report !== null && acceptance !== undefined) {
       end = acceptance;
       ends = `the events file ${log} the acceptance of its report ${String(report.id)} at ${acceptance}`;
@@ -722,6 +745,7 @@ function recordsAgree(issue: string, path: string, steps: StepLine[], recorded: 
   const listed = new Set<string>();
   for (const step of steps) {
     const key = recordedKey(step);
+    if (listed.has(key)) return refuse(`the steps answer holds ${key} twice`, key);
     listed.add(key);
     const held = recorded.get(key);
     if (held === undefined) return refuse(`the steps answer holds ${key}, and the workflow holds no record of it`, key);
