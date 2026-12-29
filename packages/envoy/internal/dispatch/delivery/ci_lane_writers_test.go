@@ -132,7 +132,7 @@ func laneWriterPrefix(now time.Time) ciStreamReading {
 // called its read callback.
 func laneWriterWatch(ctx context.Context, pool *store.Pool, writer cievents.CILaneWriter, reading ciStreamReading) (bool, error) {
 	read := false
-	_, _, err := watchCIPositionAs(ctx, pool, bus.DispatchCICopiesPosition, writer, func(context.Context) (ciStreamReading, error) {
+	_, _, err := watchCIPositionAs(ctx, pool, bus.DispatchCICopiesPosition, writer, ciLaneMemory{}, func(context.Context) (ciStreamReading, error) {
 		read = true
 		return reading, nil
 	}, reading.now)
@@ -562,6 +562,8 @@ func TestAnOldWritersSameEpochShortReadLeavesThePublishBoundUnknown(t *testing.T
 			}
 			intake := cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration, Holder: uuid.New(),
 				HoldName: intakeHoldName(key)}
+			// The intake's watch writes only while its duty hold is live and its own.
+			laneWriterHold(t, ctx, pool, intake.HoldName, intake.Holder)
 			if _, err := laneWriterWatch(ctx, pool, intake, laneWriterPrefix(base.Add(10*time.Minute))); err != nil {
 				t.Fatalf("step 3: the intake's watch: %v", err)
 			}
