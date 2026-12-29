@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A plan task in the plan routes' answers and in `plan.recorded` carries `guidance`, the `skills` and
+  `docs` text that the plan gives the task, and `role_prompt`, the text of the plan's `plan_role`
+  block for the task's role, or null. A `plan.recorded` event from an earlier Dispatch carries
+  neither.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr13801

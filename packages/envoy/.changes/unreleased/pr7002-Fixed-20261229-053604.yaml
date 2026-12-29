@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The descriptions of `DELETE /api/v1/artifacts/{id}` and `DELETE /api/v2/artifacts/{id}` now say
+  what a removal deletes: Dispatch deletes the artifact row and keeps the document's room state row,
+  marked removed, so that a process that missed the removal can read it. The description of
+  `GET /api/v1/agents/{session_id}/artifacts/{slug}` says that a removal deletes the file's artifact
+  row. Before, the descriptions said that no row was left.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr7002

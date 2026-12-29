@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  When a merge-window readiness change settles for the pull request of a native workflow, Dispatch
+  appends `workflow.task.github_readiness.changed` on the issue. Its payload names the pull request
+  and its head: `repository`, `number` and `head`.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr13801

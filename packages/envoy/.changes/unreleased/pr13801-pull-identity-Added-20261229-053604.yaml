@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A run report's `pull_request` and a launch's `placement` can carry GitHub's `repository_id` and
+  `pull_id`. When Dispatch cannot confirm the original pull request's identity, the run report route
+  answers 503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE` and stores nothing. Send the same report again.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr13801

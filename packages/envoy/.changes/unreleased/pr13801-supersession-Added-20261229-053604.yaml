@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `PUT /api/v2/results/{id}/supersession` records why a result replaces the earlier result that its
+  `supersedes` names. The two measurements must match in check, check words, subject, program,
+  commit, repository and recorded run branch. A result can carry `run_branch`, which must agree with
+  the branch switch in the recorded command, and Dispatch checks that the branch head holds the
+  commit. Where an older measurement has no recorded run branch, an independent signed-in person can
+  attest the branch with `attest_legacy_branches`. Recording a supersession appends
+  `result.superseded`. Both results stay readable, and for a branch code check the earlier result
+  stops counting at that branch.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr13801

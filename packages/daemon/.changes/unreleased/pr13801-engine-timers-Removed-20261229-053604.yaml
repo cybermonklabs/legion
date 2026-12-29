@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The daemon API's state and issue records no longer carry `architectStalls`: the daemon marks no
+  architect stall (contract entry `20261228093502`). The state's `settings` no longer carry
+  `worker_stall_backstop_hours`, `controller_turn_bound_minutes`, `worker_silence_minutes`,
+  `worker_background_hours` or `stalled_tree_notice_hours`. A `legion.yaml` that still sets one of
+  these keys loads and warns that the setting changes nothing.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr13801

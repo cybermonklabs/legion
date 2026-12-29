@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The daemon no longer serves `POST /legion/v1/issues/pod-release-confirmation`,
+  `GET /legion/v1/issues/pod-release-records` or their operator forms under
+  `/legion/v1/operator/issues/`. The `legion issue confirm-pod-release` and
+  `legion issue pod-release-records` commands are removed, and state and issue records no longer
+  carry `podReleaseRecords` (contract entry `20261228072956`).
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr13801

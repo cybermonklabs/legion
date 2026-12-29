@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch artifact-delete` now says that a permanent removal deletes the artifact row: "Removed
+  <names> permanently. Dispatch deletes its artifact row. Its name takes a new upload. No restore
+  brings it back." Before, it said that Dispatch keeps no row of the document.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr7002

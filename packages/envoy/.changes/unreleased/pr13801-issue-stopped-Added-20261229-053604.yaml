@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  When a write stops an issue, Dispatch appends `issue.stopped` on each open descendant of that
+  issue, at any depth and in any project. A write stops an issue when it moves the issue into
+  `backlog`, `icebox` or `triage`, closes it as cancelled, or removes its `legion` label. The payload
+  is `{by, by_seq, cause}`: `by` names the stopped issue, `by_seq` is the sequence of the stopping
+  event on that issue, and `cause` is `backlog`, `cancelled` or `label_removed`.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr13801

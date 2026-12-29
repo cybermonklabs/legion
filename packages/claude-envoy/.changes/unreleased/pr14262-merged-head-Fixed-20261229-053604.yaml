@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An implementer whose launch Dispatch imported from the daemon's earlier scheduling can complete
+  after its pull request merged and its remote branch was deleted. The `legion` tool reads the merge
+  that Dispatch recorded for the pull request assigned to that launch. It takes the merged head as
+  the round's commit when the workspace stands on it and the report's `head` names it.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr14262

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues/{key}/close` answers a fold with the disposition `cancelled`. It gives
+  `folded_into` and `reason` only to a reader who can read the receiving issue. A reader who cannot
+  read it still sees the cancellation.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr13801

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Besides a blocker's move to or from `done`, two changes append `issue.eligibility_changed` (`key`,
+  `eligible`, `unmet_blockers`) on the issues that the blocker holds: a change of the blocker's
+  selected plan, with the actor `issue-eligibility`, and a protected `pull_request.finalized` that
+  Dispatch records for the blocker, with the actor `pull-request-finalized`.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr13801

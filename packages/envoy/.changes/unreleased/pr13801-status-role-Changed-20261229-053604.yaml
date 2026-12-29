@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Besides `controller`, an issue event's `status_role` can be `managing_parent`, for a park that the
+  managing parent is allowed to make, or `person`, for a person's stop. An update that did not stop
+  a parked child carries `status_rights: false`, which tells it apart from an older update that
+  recorded no status intent.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr13801

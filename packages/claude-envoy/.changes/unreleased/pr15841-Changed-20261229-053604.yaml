@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A Dispatch whose live view predates tool call titles ignores the `title` field and shows the
+  call's row as before.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr15841

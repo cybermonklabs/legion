@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A task pull in an issue's workflow snapshot can carry `base_commit`, the commit of the base branch
+  that Dispatch recorded with the pull request's current head. It is absent when Dispatch has no
+  such record.
+time: 2026-12-29T05:36:04Z
+custom:
+  Issue: pr13801
