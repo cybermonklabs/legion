@@ -59,10 +59,15 @@ test("dockerDaemonAnswers is false with no docker on PATH", () => {
 
 test("dockerDaemonAnswers refuses a version prefix while its writer still holds stdout", () => {
   const ready = pathWith(clients["a client whose daemon answers"]);
-  const beforeBaseline = performance.now();
-  const readyAnswered = dockerDaemonAnswers({ PATH: probePath(ready) });
-  const baselineMs = Math.ceil(performance.now() - beforeBaseline);
-  expect(readyAnswered).toBe(true);
+  // One quick call can miss the scheduler delay that the call past its deadline meets, so the
+  // overhead is the slowest of several quick calls in this run.
+  let baselineMs = 0;
+  for (let call = 0; call < 5; call++) {
+    const beforeBaseline = performance.now();
+    const readyAnswered = dockerDaemonAnswers({ PATH: probePath(ready) });
+    baselineMs = Math.max(baselineMs, Math.ceil(performance.now() - beforeBaseline));
+    expect(readyAnswered).toBe(true);
+  }
   // Allow for launch and delivery overhead without letting a 40-second deadline pass.
   const limitMs = 30_000 + Math.min(4 * baselineMs + 500, 9_000);
 
