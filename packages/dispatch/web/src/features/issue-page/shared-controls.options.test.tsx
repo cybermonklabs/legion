@@ -2991,9 +2991,11 @@ test("inside NoTooltips Escape on an editor's Save or Cancel closes the editor a
 function ClosingFieldForm({
   closes,
   field,
+  shut,
 }: {
   closes: { run?: () => void };
   field: IssueField;
+  shut: () => void;
 }): ReactNode {
   const writes = useIssueHeaderWrites(fieldIssue, fieldState);
   const [closed, setClosed] = useState(false);
@@ -3003,7 +3005,7 @@ function ClosingFieldForm({
       field={field}
       isClosed={closed}
       issue={fieldIssue}
-      onClose={() => undefined}
+      onClose={shut}
       writes={writes}
     />
   );
@@ -3014,19 +3016,36 @@ test.each(FIELD_EDITORS)(
   async (field, label) => {
     const user = userEvent.setup();
     const closes: { run?: () => void } = {};
+    let shuts = 0;
     const unemulate = emulateChromiumFocusFixup();
-    const view = draw(<ClosingFieldForm closes={closes} field={field} />, "inside");
+    const view = draw(
+      <ClosingFieldForm
+        closes={closes}
+        field={field}
+        shut={() => {
+          shuts += 1;
+        }}
+      />,
+      "inside"
+    );
     try {
       const box = within(view.container).getByRole("textbox", { name: label });
       await waitFor(() => expect(document.activeElement).toBe(box));
-      const started = (box as HTMLInputElement).value;
+      const typed = field === "route" ? "role:reviewer" : "CORE-2";
+      await user.clear(box);
+      await user.type(box, typed);
+      expect(box).toHaveValue(typed);
       await act(async () => closes.run?.());
       await afterFrameAndTasks();
       expect(box, `the ${field} box was taken out of reach`).not.toBeDisabled();
       expect(box).toHaveAttribute("aria-disabled", "true");
       expect(document.activeElement, `the close moved the caret out of the ${field} box`).toBe(box);
-      await user.type(box, "CORE-2");
-      expect(box).toHaveValue(started);
+      await user.type(box, "9");
+      expect(box).toHaveValue(typed);
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(shuts, `Enter in the held ${field} box sent the form`).toBe(0);
+      expect(document.activeElement).toBe(box);
     } finally {
       undraw(view);
       unemulate();
