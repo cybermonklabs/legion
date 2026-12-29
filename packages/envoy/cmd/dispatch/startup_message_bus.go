@@ -136,11 +136,7 @@ func dispatchRelayOptions(boot bootConfig) ([]bus.DialOption, error) {
 }
 
 func busCredential(c natscred.Credential) (bus.DialOption, error) {
-	option, keeper, err := c.Option()
-	if err != nil {
-		return nil, err
-	}
-	return bus.WithCredential(option, keeper), nil
+	return bus.WithProcessCredential(c)
 }
 
 func subcommandBusCredential(env settingValues) (bus.DialOption, error) {

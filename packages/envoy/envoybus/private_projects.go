@@ -47,12 +47,12 @@ func ConnectPrivateProjects(name string, urls []string, environment func(string)
 }
 
 func connectPrivateProjects(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, options ...bus.ConnectOption) (*PrivateProjects, error) {
-	option, keeper, err := credential.Option()
+	option, err := bus.WithProcessCredential(credential)
 	if err != nil {
 		return nil, err
 	}
 	options = append(options, connectOptions(name, environment)...)
-	writer, err := bus.ConnectPrivateProjects(urls, append(options, bus.WithCredential(option, keeper))...)
+	writer, err := bus.ConnectPrivateProjects(urls, append(options, option)...)
 	if err != nil {
 		return nil, err
 	}
