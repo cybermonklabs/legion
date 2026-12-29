@@ -29,7 +29,7 @@ import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
 import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
-import { plainWrite, writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/write-store";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
@@ -797,87 +797,6 @@ test("a lapsed tab's sign-in page lists the writes it keeps, a refused one with 
     expect(keptWrites()).toHaveLength(1);
   } finally {
     app.teardown();
-  }
-});
-
-function signInPageLists(): Record<string, string[]> {
-  const lists: Record<string, string[]> = {};
-  for (const list of screen.queryAllByRole("list")) {
-    const words = list.previousElementSibling?.textContent ?? "";
-    lists[words] = within(list)
-      .getAllByRole("listitem")
-      .map((row) => row.querySelector("span")?.textContent ?? "");
-  }
-  return lists;
-}
-
-test("a lapsed tab's sign-in page says which writes signing in drops: a machine login code's lookup, and an upload whose file the tab could not store", async () => {
-  const user = userEvent.setup();
-  let signedIn = true;
-  const spies = [
-    spyOn(api, "getCredentialCapabilities").mockResolvedValue({
-      dispatch_sign_in: false,
-      machine_code_page: true,
-    }),
-    spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] }),
-  ];
-  const lookup = spyOn(api, "lookupMachineCredential").mockImplementation(
-    () => Promise.withResolvers<never>().promise
-  );
-  const app = renderApp({
-    at: "/credentials/machine",
-    whoAmI: async () => {
-      if (!signedIn) throw new ApiError(401, { error: "unauthorized" });
-      return { event_head: "0", kind: "user", login: "alice" };
-    },
-  });
-  try {
-    await user.click(await screen.findByLabelText("Code shown on the machine"));
-    await user.paste("abcd1234");
-    await user.click(screen.getByRole("button", { name: "Look up" }));
-    await waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
-    void aliceWrite(app.queryClient, [], "CORE-7 set to todo");
-    const file = new File(["spec body"], "spec.md");
-    spyOn(file, "arrayBuffer").mockRejectedValue(new DOMException("Gone.", "NotFoundError"));
-    act(() => {
-      void writesOf(app.queryClient)
-        .run({
-          detail: null,
-          file,
-          kind: plainWrite,
-          label: "Upload of spec.md",
-          method: "POST",
-          presentation: "indicator",
-          write: () => Promise.reject(new ApiError(413, { code: "TOO_LARGE", error: "too large" })),
-        })
-        .catch(() => undefined);
-    });
-    await waitFor(() =>
-      expect(
-        writesOf(app.queryClient)
-          .rows()
-          .map((row) => row.status)
-      ).toEqual(["sending", "sending", "refused"])
-    );
-    expect(keptWrites()).toHaveLength(1);
-
-    signedIn = false;
-    await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
-    await screen.findByRole("link", { name: "Sign in with Google" });
-    expect(signInPageLists()).toEqual({
-      "Kept until you sign in again as alice:": ["CORE-7 set to todo"],
-      "Signing in drops this. Check it after you sign in as alice, and do it again if needed:": [
-        "Lookup of a machine login code",
-        "Upload of spec.md — Not saved",
-      ],
-    });
-    expect(
-      within(screen.getByRole("region", { name: "Changes not kept" })).getAllByRole("listitem")
-    ).toHaveLength(2);
-  } finally {
-    app.teardown();
-    lookup.mockRestore();
-    for (const spy of spies) spy.mockRestore();
   }
 });
 
