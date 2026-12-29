@@ -3,7 +3,7 @@ import type { ChangeDecorations } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -670,6 +670,126 @@ test("the change count and Next change follow the document and version the reade
     view.unmount();
   }
 });
+
+function unmarkedSpecApproval(): InboxRow {
+  return issueAsk({
+    approval: {
+      artifact_id: "artifact-1",
+      documents: null,
+      name: "spec.md",
+      requested_version: 4,
+      version: 4,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+    id: "ask-unmarked",
+    kind: "approval",
+    question: "Approve spec.md at version 4?",
+  });
+}
+
+function selectedTabs(): (string | null)[] {
+  const list = screen.queryByRole("tablist", { name: "Document shown" });
+  return list === null
+    ? []
+    : within(list)
+        .getAllByRole("tab")
+        .map((tab) => tab.getAttribute("aria-selected"));
+}
+
+const PICKS = [
+  {
+    drawnLine: "spec.md v4: 2 changes since v3",
+    drawnTabs: ["true", "false"],
+    lands: "Document version 2",
+    opening: "Opening verification.md",
+    pick: "another document's tab",
+    picked: ["artifact-v", 2],
+    press: (user: UserEvent) => user.click(screen.getByRole("tab", { name: "verification.md v2" })),
+    row: twoDocumentApproval,
+  },
+  {
+    drawnLine: "No change is marked: no earlier version of spec.md was approved",
+    drawnTabs: [],
+    lands: "Document version 3",
+    opening: "Opening spec.md",
+    pick: "an older version",
+    picked: ["artifact-1", 3],
+    press: (user: UserEvent) =>
+      user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3"),
+    row: unmarkedSpecApproval,
+  },
+] as const;
+
+function expectDrawnStands(drawnLine: string, drawnTabs: readonly string[]): void {
+  expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "Version 4" })).toBeInTheDocument();
+  expect(selectedTabs()).toEqual([...drawnTabs]);
+  expect(markingLine().textContent).toContain(drawnLine);
+}
+
+for (const { drawnLine, drawnTabs, lands, opening, pick, picked, press, row } of PICKS) {
+  test(`a pick of ${pick} still being read keeps the drawn document, its picks and its change line, and says what it opens`, async () => {
+    const user = userEvent.setup();
+    const held = Promise.withResolvers<void>();
+    getArtifactVersion.mockImplementation(async (id: string, number: number) => {
+      if (id === picked[0] && number === picked[1]) await held.promise;
+      return seededText(id, number);
+    });
+    const { view } = renderApproval(row());
+
+    try {
+      expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+      await waitFor(() => expect(markingLine().textContent).toContain(drawnLine));
+
+      await press(user);
+
+      expect(await screen.findByRole("status", { name: opening })).toBeInTheDocument();
+      expectDrawnStands(drawnLine, drawnTabs);
+
+      await act(async () => held.resolve());
+
+      expect(await screen.findByLabelText(lands)).toBeInTheDocument();
+      expect(screen.queryByLabelText("Document version 4")).toBeNull();
+      expect(screen.queryByRole("status", { name: opening })).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test(`a pick of ${pick} whose read fails keeps the drawn document, its picks and its change line under the failure, and Retry reads the picked one`, async () => {
+    const user = userEvent.setup();
+    let refusing = true;
+    getArtifactVersion.mockImplementation(async (id: string, number: number) => {
+      if (refusing && id === picked[0] && number === picked[1]) {
+        throw new Error("the version is unread");
+      }
+      return seededText(id, number);
+    });
+    const { view } = renderApproval(row());
+
+    try {
+      expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+      await waitFor(() => expect(markingLine().textContent).toContain(drawnLine));
+
+      await press(user);
+
+      expect(await screen.findByText(DOCUMENT_READ_FAILED)).toBeInTheDocument();
+      expectDrawnStands(drawnLine, drawnTabs);
+      expect(screen.queryByRole("status", { name: opening })).toBeNull();
+
+      refusing = false;
+      getArtifactVersion.mockClear();
+      await user.click(within(readFailure()).getByRole("button", { name: "Retry" }));
+
+      expect(await screen.findByLabelText(lands)).toBeInTheDocument();
+      expect(getArtifactVersion).toHaveBeenCalledWith(picked[0], picked[1]);
+      expect(screen.queryByLabelText("Document version 4")).toBeNull();
+      expect(screen.queryByText(DOCUMENT_READ_FAILED)).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 const CLOSED_APPROVALS: readonly (readonly [string, Partial<InboxRow>])[] = [
   [
