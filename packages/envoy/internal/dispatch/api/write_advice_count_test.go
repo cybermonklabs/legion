@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const (
-	adviceCountPersonIndex = "events_issue_person_events"
-	adviceCountWritesIndex = "events_issue_session_writes"
-)
-
 const adviceCountCaller = "session-caller"
 
 var adviceCountActors = map[string]string{

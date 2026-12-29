@@ -57,8 +57,8 @@ func TestASlotHolderWhoseNextChangeStartWaitsForItsMergedHeadReadsWaiting(t *tes
 		case !answered:
 		case view.Why == nil:
 			t.Errorf("%s carries no why, want %s", key, answer)
-		case view.Why.State != answer || !strings.Contains(view.Why.Reason, "legion/"+key) || !strings.Contains(view.Why.Reason, "#41"):
-			t.Errorf("%s's why = %+v, want %s naming its branch legion/%s and its pull request #41", key, *view.Why, answer, key)
+		case view.Why.State != answer || view.Why.Reason != "The saved start for legion/LEGION-801 is missing the final head of pull request #41.":
+			t.Errorf("%s's why = %+v, want %s naming the missing saved head for legion/LEGION-801 and pull request #41", key, *view.Why, answer)
 		}
 	}
 }

@@ -828,9 +828,9 @@ check "the run's term search, its patterns from a file, reached the fake grep" \
   "$(contains "$(< "$argv_log")" '^<search grep -f>$')"
 check "no grep was handed a term in its arguments" "$(is "$(names_planted "$(< "$argv_log")")" false)"
 
-# An edit of the title or the body, as private-names.yaml's pull_request_target run reads it: a
-# stand-in gh of its own, under $edit_dir, that answers PrText for #7 at a fixed head and refuses
-# any other read.
+# An edit of the title or body uses a head from the local origin and a stand-in gh under $edit_dir
+# that supplies the current text for #7.
+clean_pr
 edit_dir="$work/edit"
 mkdir -p "$edit_dir/bin"
 cat > "$edit_dir/bin/gh" <<'GH'
@@ -838,13 +838,12 @@ cat > "$edit_dir/bin/gh" <<'GH'
 set -euo pipefail
 [[ $# = 4 && $1 = api && $2 = graphql && $3 = --input ]]
 jq -e '.operationName == "PrText" and .variables.owner == "example" and
-  .variables.repo == "repo" and .variables.number == 7 and
-  .variables.head == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' "$4" > /dev/null
+  .variables.repo == "repo" and .variables.number == 7' "$4" > /dev/null
 cat "$PR_TEXT_TEST_ANSWER"
 GH
 chmod +x "$edit_dir/bin/gh"
 
-edit_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+edit_head=$(jq -r '.pull_request.head.sha' "$work/event.json")
 edit_updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 body_edit='{"body":{"from":"Previous description"}}'
 title_and_body_edit='{"title":{"from":"fix: old title"},"body":{"from":"Previous description"}}'
@@ -853,15 +852,16 @@ title_and_body_edit='{"title":{"from":"fix: old title"},"body":{"from":"Previous
 # now that title and body, with that list.
 run_edit() {
   local changes=$1 title=$2 body=$3 terms=$4
-  jq -n --arg head "$edit_head" --argjson changes "$changes" '
-    {action: "edited", changes: $changes, pull_request: {number: 7, head: {sha: $head}}}
+  jq -n --arg head "$edit_head" --arg title "$title" --argjson changes "$changes" '
+    {action: "edited", changes: $changes, repository: {default_branch: "main"},
+     pull_request: {number: 7, head: {sha: $head},
+       title: ($changes.title.from // $title), body: $changes.body.from}}
   ' > "$edit_dir/event.json"
   jq -n --arg title "$title" --arg body "$body" --arg at "$edit_updated_at" '
     def page($nodes): {nodes: $nodes, totalCount: ($nodes | length),
       pageInfo: {hasNextPage: false, endCursor: null}};
     {data: {repository: {pullRequest: {
       title: $title, body: $body, headRefName: "fix/order", baseRefName: "main", updatedAt: $at,
-      baseRef: {compare: {commits: page([{message: "fix: order"}])}},
       comments: page([]), reviews: page([]), reviewThreads: page([])
     }}}}
   ' > "$edit_dir/answer.json"
@@ -869,26 +869,16 @@ run_edit() {
   out=$(env -u PRIVATE_NAME_SCAN_ROOT PATH="$edit_dir/bin:$PATH" GH_READ_GH="$edit_dir/bin/gh" \
     GITHUB_EVENT_NAME=pull_request_target GITHUB_EVENT_PATH="$edit_dir/event.json" \
     GITHUB_REPOSITORY=example/repo PR_TEXT_TEST_ANSWER="$edit_dir/answer.json" \
+    GITHUB_SERVER_URL="file://$work/remote" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     PR_TEXT_LIST_ONLY="${PR_TEXT_LIST_ONLY:-no}" PRIVATE_NAME_TERMS="$terms" \
     bash "$pr_text_script" 2>&1) || status=$?
-}
-
-all_rules_receipt() {
-  if jq -se --arg head "$edit_head" --arg at "$edit_updated_at" '
-    . == [{mode: "with-list", rules: ["title","1","2","3","4"],
-      pull_request: 7, head_sha: $head, updated_at: $at}]
-  ' < <(sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$out") > /dev/null 2>&1; then
-    echo true
-  else
-    echo false
-  fi
 }
 
 echo "case: a body-only edit does not skip the public rules"
 PR_TEXT_LIST_ONLY=yes run_edit "$body_edit" 'fix: keep the order' "As $company_proper Labs found." "$planted"
 check 'the public rule refuses the body' "$(is "$status" 1)"
 check 'the finding names the body line' "$(contains "$out" 'body:1: names the company')"
-check 'the receipt records all rules' "$(all_rules_receipt)"
+check 'the receipt names the edit event and live updated_at' "$(receipt_is "$out" "$edit_updated_at" "$edit_dir/event.json")"
 
 echo "case: a title-and-body edit checks both the title rule and the private term list"
 run_edit "$title_and_body_edit" 'fix: keep the order [skip ci]' "See the $planted runbook." "$planted"
@@ -896,12 +886,12 @@ check 'the check refuses the edit' "$(is "$status" 1)"
 check 'the title rule refuses the skip marker' "$(contains "$out" 'PR title holds a CI skip marker')"
 check 'the term rule refuses the body' "$(contains "$out" 'body:1: names a term')"
 check 'the report does not print the term' "$(is "$(names_planted "$out")" false)"
-check 'the receipt records all rules' "$(all_rules_receipt)"
+check 'the receipt names the edit event and live updated_at' "$(receipt_is "$out" "$edit_updated_at" "$edit_dir/event.json")"
 
 echo "case: a clean edit passes only with the private term list"
 run_edit "$body_edit" 'fix: keep the order' 'Update the notes.' "$planted"
 check 'the edit passes' "$(is "$status" 0)"
-check 'the receipt records all rules' "$(all_rules_receipt)"
+check 'the receipt names the edit event and live updated_at' "$(receipt_is "$out" "$edit_updated_at" "$edit_dir/event.json")"
 run_edit "$body_edit" 'fix: keep the order' 'Update the notes.' ''
 check 'an empty list fails' "$(is "$status" 2)"
 check 'the guard reports the absent list' "$(contains "$out" 'PRIVATE_NAME_TERMS is unset or empty')"

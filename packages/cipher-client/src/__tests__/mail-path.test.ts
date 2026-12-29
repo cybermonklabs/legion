@@ -1,0 +1,263 @@
+import { afterEach, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
+import { newDpopKey } from "../dpop";
+import { tokenFileClient } from "../environment";
+import type { SubjectToken, TokenSource } from "../source";
+import { BrokerTokenClient, type BrokerTokenClientOptions } from "../token-client";
+import {
+  ACTOR_TOKEN_TYPE_MACHINE,
+  SUBJECT_TOKEN_TYPE_GOOGLE,
+  SUBJECT_TOKEN_TYPE_KUBERNETES,
+} from "../wire";
+import { accepted, refusalOf, type StubAnswer, type StubTrade, stubBroker } from "./stub";
+
+const makeDirectory = temporaryDirectories("mail-path");
+
+const stops: (() => void)[] = [];
+afterEach(() => {
+  for (const stop of stops.splice(0)) stop();
+});
+
+function source(token: string, tokenType: string): TokenSource {
+  return {
+    read: async (): Promise<SubjectToken> => ({ token, tokenType }),
+    describe: () => "a scripted identity",
+  };
+}
+
+const POD = source("projected.service.account.token", SUBJECT_TOKEN_TYPE_KUBERNETES);
+
+interface Rig {
+  readonly client: BrokerTokenClient;
+  readonly clock: { now: number };
+  readonly waits: number[];
+  readonly trades: readonly StubTrade[];
+}
+
+async function rig(
+  answer: (count: number) => StubAnswer,
+  options: Partial<BrokerTokenClientOptions>
+): Promise<Rig> {
+  const broker = stubBroker((_trade, count) => answer(count));
+  const clock = { now: Date.now() };
+  const waits: number[] = [];
+  const client = new BrokerTokenClient({
+    brokerUrl: broker.url,
+    key: await newDpopKey(),
+    subject: POD,
+    session: "ses_new",
+    now: () => clock.now,
+    random: () => 1,
+    sleep: async (ms: number) => {
+      waits.push(ms);
+      clock.now += ms;
+    },
+    log: () => {},
+    ...options,
+  });
+  stops.push(
+    () => client.close(),
+    () => broker.stop()
+  );
+  return { client, clock, waits, trades: broker.trades };
+}
+
+const granted = (count: number, extra: Record<string, unknown> = {}): StubAnswer => ({
+  body: { ...accepted(`token-${count}`, 900), ...extra },
+});
+
+const CLIENT_HEADERS = ["content-length", "dpop", "dpop-holder"];
+
+test("a trade without the path options sends the body and the client headers of before", async () => {
+  let got = "";
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      const headers = CLIENT_HEADERS.filter((name) => request.headers.has(name)).map(
+        (name) => `${name}: ${name === "dpop" ? "<proof>" : request.headers.get(name)}`
+      );
+      const { pathname, search } = new URL(request.url);
+      got = [`${request.method} ${pathname}${search}`, ...headers, "", await request.text()].join(
+        "\n"
+      );
+      return Response.json(accepted("token-1", 900));
+    },
+  });
+  stops.push(() => void server.stop(true));
+  const client = new BrokerTokenClient({
+    brokerUrl: server.url.origin,
+    key: await newDpopKey(),
+    subject: POD,
+    actor: source("machine.identity.token", SUBJECT_TOKEN_TYPE_GOOGLE),
+    session: "ses_new",
+    projects: ["PRIV", "PUB"],
+    launcherCredential: false,
+    scope: "read",
+    asOf: "2026-11-19T08:30:00Z",
+    approveRequest: true,
+    log: () => {},
+  });
+  stops.push(() => client.close());
+  const token = await client.token();
+  const body = new URLSearchParams([
+    ["approve", "true"],
+    ["subject_token", "projected.service.account.token"],
+    ["subject_token_type", SUBJECT_TOKEN_TYPE_KUBERNETES],
+    ["session", "ses_new"],
+    ["projects", "PRIV PUB"],
+    ["scope", "read"],
+    ["as_of", "2026-11-19T08:30:00Z"],
+    ["launcher_credential", "false"],
+    ["actor_token", "machine.identity.token"],
+    ["actor_token_type", ACTOR_TOKEN_TYPE_MACHINE],
+    ["grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"],
+    ["client_id", "dispatch-token-exchange"],
+  ]).toString();
+  expect(got).toBe(
+    ["POST /v1/oauth/token", `content-length: ${body.length}`, "dpop: <proof>", "", body].join("\n")
+  );
+  expect([token.path, token.pathProblem]).toEqual(["", ""]);
+});
+
+test("replaced sessions go with each trade until an admission", async () => {
+  const { client, clock, trades } = await rig(granted, {
+    paths: ["legacy", "native"],
+    replaces: ["ses_2", "ses_1"],
+  });
+  const trade = async () => {
+    await client.token();
+    clock.now += 600_000;
+    const form = trades.at(-1)?.form;
+    return [form?.getAll("envoy_paths"), form?.getAll("envoy_replaces")];
+  };
+  expect(await trade()).toEqual([["legacy native"], ["ses_2 ses_1"]]);
+  expect(await trade()).toEqual([["legacy native"], ["ses_2 ses_1"]]);
+  client.admitted();
+  expect(await trade()).toEqual([["legacy native"], []]);
+  expect(trades.length).toBe(3);
+});
+
+test("only the newest sixteen replaced sessions are named", async () => {
+  const names = Array.from({ length: 17 }, (_, i) => `ses_${17 - i}`);
+  const { client, trades } = await rig(granted, { replaces: names });
+  await client.token();
+  expect(trades[0]?.form.get("envoy_replaces")?.split(" ")).toEqual(names.slice(0, 16));
+});
+
+test("a placeholder trade names no path and no replaced session", async () => {
+  const { client, trades } = await rig(() => ({ status: 400, body: { error: "invalid_grant" } }), {
+    paths: ["native"],
+    replaces: ["ses_1"],
+  });
+  expect(await refusalOf(() => client.proxyPlaceholder())).not.toBeNull();
+  expect(trades.length).toBe(1);
+  expect([...(trades[0]?.form.keys() ?? [])].filter((name) => name.startsWith("envoy_"))).toEqual(
+    []
+  );
+});
+
+test("a token to try again is asked for each half minute until the problem is gone", async () => {
+  const { client, clock, trades } = await rig(
+    (count) =>
+      count < 4
+        ? granted(count, { envoy_path_problem: "try_again" })
+        : granted(count, { envoy_path: "native" }),
+    { paths: ["legacy", "native"] }
+  );
+  const start = clock.now;
+  const asked: number[] = [];
+  for (; clock.now < start + 600_000; clock.now += 1_000) {
+    const before = trades.length;
+    const token = await client.token();
+    if (trades.length > before) asked.push((clock.now - start) / 1_000);
+    expect([token.path, token.pathProblem]).toEqual(
+      trades.length < 4 ? ["", "try_again"] : ["native", ""]
+    );
+    expect(client.renewalOf(token)).toBe(
+      start + ((asked.at(-1) ?? 0) + (trades.length < 4 ? 30 : 450)) * 1_000
+    );
+  }
+  expect(asked).toEqual([0, 30, 60, 90, 540]);
+});
+
+test("a trade that failed for a token to try again is made again a half minute later", async () => {
+  const { client, clock, waits } = await rig(
+    (count) => {
+      if (count === 1) return granted(count, { envoy_path_problem: "try_again" });
+      return count < 5 ? { status: 500, body: { error: "server_error" } } : granted(count);
+    },
+    { paths: ["legacy", "native"] }
+  );
+  expect((await client.token()).pathProblem).toBe("try_again");
+  clock.now += 30_000;
+  expect((await client.token()).accessToken).toBe("token-1");
+  await until("the token of the trade after the failed ones", () =>
+    client.inHand()?.accessToken === "token-5" ? true : undefined
+  );
+  expect(waits).toEqual([30_000, 30_000, 30_000]);
+});
+
+test.each([["envoy_path"], ["envoy_path_problem"]])(
+  "an answer whose %s is no text is no token",
+  async (name) => {
+    const { client } = await rig((count) => granted(count, { [name]: 7 }), {
+      sleep: (_ms, closed) => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        closed?.addEventListener("abort", () => resolve(), { once: true });
+        return promise;
+      },
+    });
+    const refusal = await refusalOf(() => client.token());
+    expect(refusal?.message).toContain(`answered a ${name} that is no text`);
+  }
+);
+
+test.each([
+  ["an older file", {}, ["", ""]],
+  ["a path", { envoy_path: "native" }, ["native", ""]],
+  [
+    "a path and a problem",
+    { envoy_path: "native", envoy_path_problem: "program_too_old" },
+    ["native", "program_too_old"],
+  ],
+  ["a problem alone", { envoy_path_problem: "try_again" }, ["", "try_again"]],
+  ["a path that is no text", { envoy_path: 1 }, undefined],
+  ["a problem that is no text", { envoy_path_problem: ["try_again"] }, undefined],
+] as const)("a token file hands on the path and its problem: %s", async (_name, extra, want) => {
+  const dir = makeDirectory();
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  await writeFile(join(dir, "key.pem"), privateKey.export({ type: "pkcs8", format: "pem" }));
+  const path = join(dir, "token");
+  const accessToken = fixtureSecret("file");
+  await writeFile(
+    path,
+    JSON.stringify({
+      access_token: accessToken,
+      token_type: "DPoP",
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      session: "ses_new",
+      ...extra,
+    })
+  );
+  const client = await tokenFileClient(
+    {
+      AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
+      AGENT_SECRETS_KEY_DIR: dir,
+      AGENT_SECRETS_SESSION: "ses_new",
+      CIPHER_TOKEN_FILE: path,
+    },
+    "ses_new"
+  );
+  if (want === undefined) {
+    expect(() => client.tokenSync()).toThrow(/does not hold a DPoP access token/);
+    return;
+  }
+  const token = client.tokenSync();
+  expect([token.accessToken, token.path, token.pathProblem]).toEqual([accessToken, ...want]);
+});
