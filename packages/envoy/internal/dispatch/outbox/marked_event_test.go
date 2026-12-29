@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -146,6 +147,51 @@ func moveTheRouting(t *testing.T, database *store.Store, w worldIssue) {
 		`, document); err != nil {
 			t.Fatalf("credit a new session in document %s: %v", document, err)
 		}
+	}
+}
+
+// The role service's answer decides the row of an event that an older build wrote, as an answer of
+// the bus does: a role that has the copy, or whose next holder gets it, is a recipient. The row names
+// the role, never the session that the answer names.
+func TestTheRoleServicesAnswerDecidesTheRowOfAnUnmarkedEvent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		answer    rolesend.Answer
+		recorded  bool
+		published bool
+	}{
+		{"delivered", rolesend.Answer{Outcome: rolesend.Delivered, Holder: "session-holder"}, true, true},
+		{"stored", rolesend.Answer{Outcome: rolesend.Stored}, true, true},
+		{"maybe stored", rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored, Holder: "session-holder"}, false, false},
+		{"refused", rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.ForbiddenMode, Holder: "session-holder"}, false, true},
+		{"ended", rolesend.Answer{Outcome: rolesend.EndedByEnvoy}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newServedRig(t, true)
+			rig.told.tell(tc.answer)
+			event := rig.routed(t, "message.created", map[string]any{"id": uuid.NewString()})
+			unmark(t, rig.database, event.ID)
+			rig.pass(t)
+			if asked := rig.told.requests(); len(asked) == 0 {
+				t.Fatal("the role service was asked nothing")
+			}
+			if published := publishedAt(t, rig.database, event.ID) != nil; published != tc.published {
+				t.Errorf("the event is published = %t, want %t", published, tc.published)
+			}
+			var want []storetest.RecipientRow
+			if tc.recorded {
+				want = []storetest.RecipientRow{{Kind: model.RecipientKindRole, Addressee: rig.route, Reason: model.RecipientReasonRoute, PersonWords: true}}
+			}
+			rows := storetest.ReadRecipientRows(t, rig.database, []int64{event.ID})[event.ID]
+			for index := range rows {
+				rows[index].Place = 0
+			}
+			if !slices.Equal(rows, want) {
+				t.Errorf("the event has the rows %+v, want %+v", rows, want)
+			}
+		})
 	}
 }
 
