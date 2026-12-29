@@ -199,7 +199,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		AlsoStatement: apitest.GateVersionProbe},
 	"GET /api/v1/me/asks/waiting-count": {Target: "/api/v1/me/asks/waiting-count", Statement: apitest.InboxCountsStatement},
 	"GET /api/v1/me/asks/by-session":    {Target: "/api/v1/me/asks/by-session", Statement: apitest.InboxCountsStatement},
-	"GET /api/v1/me/answers":            {Target: "/api/v1/me/answers", Statement: apitest.StatementOf(`\bwith\s+answered\s+as\b`)},
+	"GET /api/v1/me/answers":            {Target: "/api/v1/me/answers", Statement: apitest.StatementOf(`\bfrom\s+person_answers\b`)},
 	"GET /api/v1/me/agreements":         {Target: "/api/v1/me/agreements", Statement: apitest.StatementOf(`\bfrom\s+answer_agreements\s+g\b`)},
 	"GET /api/v1/me/github-account": {Target: "/api/v1/me/github-account", Status: http.StatusForbidden,
 		FromMemory: "a token names no verified browser principal, so the route refuses it 403 BROWSER_SIGN_IN_REQUIRED having read no account"},

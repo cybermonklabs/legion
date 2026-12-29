@@ -317,3 +317,20 @@ var V2DecoderReadBodyForTest = (*v2Decoder).readBody
 var ValidateCLIMetadataForTest = validateCLIMetadata
 
 var WithSweepCutoffForTest = withSweepCutoff
+
+var CollectMyAnswersForTest = (*server).collectMyAnswers
+
+var MyAnswerItemColumnsForTest = myAnswerItemColumns
+
+var ParseHistoryFiltersForTest = parseHistoryFilters
+
+type HistoryColumnsForTest struct {
+	Project, Issue, ActRecorded, TokenName, At string
+}
+
+func MyAnswersHistoryWhereForTest(filters historyFilters, args *[]any, columns HistoryColumnsForTest) string {
+	return filters.where(args, historyColumns{
+		project: columns.Project, issue: columns.Issue, actRecorded: columns.ActRecorded,
+		tokenName: columns.TokenName, at: columns.At,
+	})
+}
