@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -21,7 +23,7 @@ const (
 	hitsKept        = 6
 	targetsKept     = 3
 	subjectsOffered = 8
-	listPage        = 250
+	listPage        = 200
 	listPages       = 4
 	commentsRead    = 100
 	eventsRead      = 100
@@ -85,8 +87,13 @@ func (a *answer) get(ctx context.Context, label, path string, into any) (Read, b
 	if err != nil {
 		return read, false, err
 	}
-	if read.Status/100 != 2 {
+	switch {
+	case read.Status/100 == 2:
+	case read.Status == http.StatusUnauthorized || read.Status == http.StatusForbidden || read.Status == http.StatusNotFound ||
+		read.Status == http.StatusGone || read.Status == http.StatusServiceUnavailable:
 		return read, false, nil
+	default:
+		return read, false, fmt.Errorf("question: the read %s answered status %d: %s", path, read.Status, cut(string(read.Body), 300))
 	}
 	a.read = append(a.read, string(read.Body))
 	if into == nil {
@@ -126,9 +133,11 @@ func (a *answer) gather(ctx context.Context) error {
 		}
 	}
 	var found list[hit]
-	if _, _, err := a.get(ctx, fmt.Sprintf("Searched Dispatch for “%s”", a.request.Words),
-		"/api/v2/search-results?"+query(map[string]string{"q": a.request.Words, "limit": strconv.Itoa(searchLimit)}), &found); err != nil {
-		return err
+	if searched, _ := text.HeadUnits16(strings.TrimSpace(a.request.Words), contracts.SearchQueryMax); len([]rune(searched)) >= 2 {
+		if _, _, err := a.get(ctx, fmt.Sprintf("Searched Dispatch for “%s”", a.request.Words),
+			"/api/v2/search-results?"+query(map[string]string{"q": searched, "limit": strconv.Itoa(searchLimit)}), &found); err != nil {
+			return err
+		}
 	}
 	a.hits = found.Items
 	var projects list[projectRead]
@@ -678,13 +687,48 @@ func scopeWords(scope string) string {
 
 func (a *answer) scope() string {
 	scope := a.look.scope
-	if scope == "all" {
+	at := slices.IndexFunc(a.projects, func(p projectRead) bool { return p.Key == scope })
+	if scope == "all" || at < 0 {
 		return ""
 	}
-	if slices.ContainsFunc(a.projects, func(p projectRead) bool { return p.Key == scope }) {
+	if scope == a.request.Project || a.page != nil && projectOf(a.page.Key) == scope {
 		return scope
 	}
+	said := []string{a.request.Words}
+	for _, turn := range a.request.Earlier {
+		said = append(said, turn.Words)
+	}
+	for _, words := range said {
+		if namesProject(words, a.projects[at]) {
+			return scope
+		}
+	}
 	return ""
+}
+
+func namesProject(words string, project projectRead) bool {
+	lower := strings.ToLower(words)
+	for _, name := range []string{project.Key, project.Name} {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name == "" {
+			continue
+		}
+		for from := 0; ; {
+			at := strings.Index(lower[from:], name)
+			if at < 0 {
+				break
+			}
+			at += from
+			end := at + len(name)
+			before := at == 0 || !isWordByte(lower[at-1])
+			after := end == len(lower) || !isWordByte(lower[end])
+			if before && after {
+				return true
+			}
+			from = at + 1
+		}
+	}
+	return false
 }
 
 type listed struct {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -177,7 +178,7 @@ type listing struct {
 }
 
 func (a *answer) list(ctx context.Context, targets []string) error {
-	asks := a.look.askListing && !a.look.listing
+	asks := a.look.listsAsks()
 	scope := a.scope()
 	var source listed
 	var err error
@@ -296,15 +297,19 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		verb := "made"
 		if timeField == "closed_at" {
 			verb = "closed"
+			words = slices.DeleteFunc(words, func(said string) bool { return said == "closed" })
 		}
 		noun += " " + verb + " " + cmp.Or(s.title, withoutYear(s.words))
 	}
 	subject := strings.TrimSpace(strings.Join(append(words, noun), " "))
+	titled := subject
 	switch {
 	case parent != "":
 		subject += " under " + parent
+		titled = strings.Replace(titled, "issues", "sub-issues", 1)
 	case scope != "":
 		subject += " of " + scope
+		titled += " of " + scope
 	}
 	l.described = append(l.described, subject)
 	if grouped {
@@ -325,12 +330,12 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		} else {
 			l.chain = append(l.chain, going.Transform{Op: going.TransformSort, Field: column, Order: "desc"})
 		}
-		subject += " " + strings.TrimPrefix(group.words, "closed ")
+		titled += " " + strings.TrimPrefix(group.words, "closed ")
 		if group.time {
-			subject = strings.TrimSpace(strings.Replace(subject, " closed ", " ", 1))
+			titled = strings.TrimSpace(strings.Replace(titled, " closed ", " ", 1))
 		}
 	}
-	l.title = sentenceCase(subject)
+	l.title = sentenceCase(numberless(titled))
 	return l
 }
 
@@ -344,6 +349,12 @@ func groupColumn(id string, group grouping) string {
 		return "label"
 	}
 	return group.field
+}
+
+var standaloneDigit = regexp.MustCompile(`(^|[^\p{L}\p{N}_])\p{Nd}`)
+
+func numberless(words string) string {
+	return strings.Join(slices.DeleteFunc(strings.Fields(words), standaloneDigit.MatchString), " ")
 }
 
 func withoutYear(words string) string {
@@ -377,6 +388,10 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	if err != nil {
 		return err
 	}
+	if group := groupings[l.group]; grouped && l.shape != shapeChart && l.oneGroup() {
+		grouped, l.chain = false, l.filters()
+		l.title = strings.TrimSuffix(l.title, " "+strings.TrimPrefix(group.words, "closed "))
+	}
 	noun := "issues"
 	if l.asks {
 		noun = "asks"
@@ -384,14 +399,12 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d.", l.described[0], len(matched)))
 	a.citeRows(matched, l.asks)
 	switch {
-	case grouped && l.shape != shapeList:
+	case grouped:
 		kind := going.BlockTable
 		if l.shape == shapeChart {
 			kind = going.BlockChart
 		}
 		return a.draw(ctx, going.RunBlock{Kind: kind, Title: l.title, Steps: refs, Chain: l.chain})
-	case grouped:
-		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: l.chain})
 	case l.shape == shapeNumber || (a.look.count && l.shape != shapeTable && l.shape != shapeChart):
 		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformCount, As: noun})
 		return a.draw(ctx, going.RunBlock{Kind: going.BlockMetric, Title: l.title, Steps: refs, Chain: chain, Field: noun, Label: sentenceCase(noun)})
@@ -400,6 +413,11 @@ func (a *answer) show(ctx context.Context, l listing) error {
 			going.Transform{Op: going.TransformSort, Field: "key", Order: "asc"}), Columns: []string{"key", "title", "status", "assignee", "priority"}})
 	}
 	return nil
+}
+
+func (l listing) oneGroup() bool {
+	groups, err := l.chain.Run(l.rows)
+	return err == nil && len(groups) == 1
 }
 
 func (l listing) filters() going.Chain {
