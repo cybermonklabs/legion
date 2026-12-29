@@ -110,14 +110,11 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
+	in.fencedHold = true
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
 	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
 	in.heldDurable.fallback = deliveryFallbackConfig
-	in.openHeads = openHeadMarks{pool: pool, log: tuning.log, durable: bus.DispatchDeliveryDurable}
-	in.bound = func() {
-		in.openHeads.start(in.records.ctx, in.hold)
-		in.records.start(in.hold)
-	}
+	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
 	in.heldDurable.createdAtTip = in.recordTipCreateGap
 	in.heldDurable.missed = in.recordMissedGap
 	return in
@@ -220,7 +217,10 @@ func (in *Intake) Run(ctx context.Context) {
 	case <-ctx.Done():
 		return
 	}
-	in.records.ctx = ctx
+	in.bound = func() {
+		in.openHeads.start(ctx, in.hold)
+		in.records.start(ctx, in.hold)
+	}
 	in.run(ctx)
 	in.openHeads.running.Wait()
 	in.records.running.Wait()
@@ -269,8 +269,12 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		}
 		handled = settings != nil
 	}
+	if fencedOut(ctx) {
+		return handled, err
+	}
 	windowErr := in.applyWindow(ctx, envelope, payload, fields)
 	switch {
+	case fencedOut(ctx):
 	case kind == "merge_group" && len(in.cancels) != 0:
 		err = errors.Join(err, in.recordMergeGroupCancel(ctx, envelope, payload))
 	case kind == "workflow" && len(in.cancels) != 0:
@@ -303,13 +307,16 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 
 func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings) {
 	written, err := RecordDeployedEvents(ctx, in.pool, settings, in.events)
-	if err != nil {
-		in.tuning.log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
-	}
 	if written > 0 {
 		in.tuning.log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
 	}
-	if _, err := RecordProductionDeploys(ctx, in.pool, in.events, settings); err != nil {
+	if fencedOut(ctx) {
+		return
+	}
+	if err != nil {
+		in.tuning.log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
+	}
+	if _, err := RecordProductionDeploys(ctx, in.pool, in.events, settings); err != nil && !fencedOut(ctx) {
 		in.tuning.log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
 	}
 }
@@ -492,6 +499,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		envelope = &decoded
 	}
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
+	if fencedOut(handling) {
+		return
+	}
 	if errors.Is(err, errWindowNotRecorded) {
 		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
 		if notStored {
@@ -658,6 +668,9 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	messages, headErr := w.recordPullRequestHead(ctx, payload, number)
 	headStored := true
 	if headErr != nil {
+		if fencedOut(ctx) {
+			return false, headErr
+		}
 		w.log.Warn("dispatch delivery: record a pull request's head",
 			"repo", repoFull, "number", number, "error", headErr)
 		if errors.Is(headErr, ErrHeadNotStored) {
@@ -798,6 +811,9 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 
 	if fetched.CompletedAt == nil {
 		return true, nil
+	}
+	if superseded, err := runSuperseded(ctx, pool, repoFull, runID, fetched.RunAttempt); err != nil || superseded {
+		return true, err
 	}
 	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, clock, github, owner, repo, runID)
 	if err != nil {

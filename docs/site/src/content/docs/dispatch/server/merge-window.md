@@ -162,12 +162,15 @@ On a public repository, issue-link advice must read the same for a pull request 
 
 The merge bot's view keeps an answer only while the CI records that it rests on keep their version (`mergebot.TakeCache`, `cistore.RecordRevisions`).
 A spelling leaves the version once it is the bucket's MaxAge old, even before the server removes it, and the settler's read of the head leaves it out of its fold from the same moment.
-In the event serving mode an answer that rests on CI is not kept: no version guards it there, so each pass that judges the repository reads it again.
+In the event serving mode an answer that rests on CI is not kept: no version guards it there, so each pass that judges the repository reads the issue's results again.
+Of such an answer the view keeps only the fact on the pull request's own `ci`, for as long as the pull request's facts, its base, its repository's rules and its issue's revision stay as they were, so a pass with nothing changed asks GitHub for no run again.
+In both modes the view keeps neither an answer nor the fact where the pull request's own `ci` stopped at its limit: the digest holds `ci`'s name and conclusion, not its run or attempt, so that stop and a later attempt's failure at the same head read the same, and each pass reads the fact again.
 For a snapshot read in the legacy serving mode, the view keeps an answer only if the watch's local generation stays unchanged across its results read; unrelated writes after that read do not invalidate it.
 
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
 After a failed read of an issue's results or design gate the pass is due again by itself, since no input of the window moves when that read works again: 5 seconds after the pass ends at first, and at most a minute, or at the end of a mint hold that is later for a replica with no cached check token.
-No other unread fact sets such a retry.
+Where the bot's facts as a whole cannot be read, the pass does not complete, and it is due again after the same waits.
+No other unread fact sets a retry of its own, though the retry of another issue's read reads it again too.
 One of the snapshot's moves the input when its read works, and the pull request's own `ci`, which the bot reads at GitHub, is asked for again at the next pass that judges the repository.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 
