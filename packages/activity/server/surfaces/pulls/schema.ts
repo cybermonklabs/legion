@@ -124,6 +124,11 @@ export const migrations: readonly Migration[] = [
     ) STRICT;
   `,
   },
+  {
+    id: "pulls.004",
+    sql: `ALTER TABLE pulls_newest_cut ADD COLUMN includes_checked_jobs INTEGER NOT NULL DEFAULT 0
+      CHECK (includes_checked_jobs IN (0, 1));`,
+  },
 ];
 
 const firstMerged = (pull: string) => `(SELECT min(m.merged_at) FROM pulls_snapshot m

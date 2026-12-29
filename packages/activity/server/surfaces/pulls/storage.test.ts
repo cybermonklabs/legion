@@ -333,6 +333,49 @@ describe("one refresh", () => {
     });
   });
 
+  test("a job linked only through a check bounds the Pulls checkpoint", async () => {
+    const steps: Step[] = storageSequences.links.map((step) => ({ ...step, history: false }));
+    await publishSteps(states, steps, (writer, kept) => {
+      expect(loadedPulls(writer.db).size).toBe(0);
+      expect({
+        newest: writer.db
+          .query("SELECT number, newest FROM pulls_newest WHERE repo = ? ORDER BY number")
+          .all(repo),
+        completeFrom: kept[0]?.completeFrom,
+      }).toEqual({
+        newest: [
+          { number: 6, newest: at(15) },
+          { number: 7, newest: at(16) },
+        ],
+        completeFrom: at(16) + 1,
+      });
+    });
+  });
+
+  test("a newest receipt saved by an older writer is read again", async () => {
+    const writer = pullsWriter(states);
+    const [step] = storageSequences.links;
+    if (!step) throw new Error("The links fixture has no refresh.");
+    try {
+      writer.db.run("INSERT INTO pulls_newest (repo, number, newest) VALUES (?, 7, ?)", [
+        repo,
+        at(13),
+      ]);
+      writer.db.run("INSERT INTO pulls_newest_cut (singleton, observed_at) VALUES (1, ?)", [
+        step.cut.observedAt ?? step.cut.to,
+      ]);
+
+      await writer.publish({ ...step, history: false });
+
+      expect(
+        writer.db.query("SELECT newest FROM pulls_newest WHERE repo = ? AND number = 7").get(repo)
+      ).toEqual({ newest: at(16) });
+      expect(writer.kept()?.completeFrom).toBe(at(16) + 1);
+    } finally {
+      await writer.close();
+    }
+  });
+
   test("links a job through its run or a check ID, and resolves a check once its job is known", async () => {
     await only("links", (db) => {
       expect(events(db, 6)).toEqual([

@@ -130,7 +130,9 @@ A refresh never takes away what was prepared: a changed pull request that does n
 The list and the detail each say how many pull requests in the selection are behind and the earliest change among them (`behind`).
 Each row of either says whether it is one of them (`behind` on the row), so a reader who opens a behind pull request sees that its counts, state, decision and events are the ones last prepared.
 A refresh or history part that reads one again clears its record.
-A pull request's newest receipt at the cutoff comes from its GitHub deliveries, the attempts linked to it and their jobs.
+A pull request's newest receipt comes from its GitHub deliveries, linked workflow attempts and jobs, using receipts at or before the observation cutoff.
+A job counts through a linked attempt or when a checks delivery by the cutoff lists its job ID in the same repository.
+The first refresh after a writer that omitted jobs linked only by check ID rereads the newest receipts for all credited pull requests.
 The refresh loads no pull request it has not loaded before: it writes the credit census and the prepared row of every credited pull request, so one not loaded yet, a new credit included, is listed with every unit unknown.
 Its write is complete from 1 millisecond after the newest receipt of a pull request not loaded, because a pull request whose newest receipt is before that time has no unit with a native time at or after it.
 While the fill is not complete the core keeps the earlier checkpoint.
@@ -164,10 +166,6 @@ The writer's log prints that error with the Pulls read that failed (`read`) and 
 A failed Pulls refresh keeps the last good Pulls tables, and the next refresh goes on from them.
 The list and detail then show those tables, scoped by the current issue tree, and say from when the data is and why.
 While a fill is not complete, they say from when the data is complete.
-
-One limit remains.
-A job can be linked to a pull request only through a check, with a start later than every receipt of that pull request.
-Such a job can make that pull request's newest receipt, and so a checkpoint, too early.
 
 ## Storage and speed
 

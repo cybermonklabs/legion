@@ -284,7 +284,9 @@ function behindPulls(db: Database) {
 function newestCut(db: Database) {
   return (
     db
-      .query<{ observedAt: number }, []>("SELECT observed_at AS observedAt FROM pulls_newest_cut")
+      .query<{ observedAt: number }, []>(
+        "SELECT observed_at AS observedAt FROM pulls_newest_cut WHERE includes_checked_jobs = 1"
+      )
       .get()?.observedAt ?? null
   );
 }
@@ -308,7 +310,10 @@ function writeNewest(db: Database, observedAt: number, newest: ReadonlyMap<strin
     const { repo, number } = keyParts(key);
     insert.run(repo, number, value);
   }
-  db.run("INSERT INTO pulls_newest_cut (singleton, observed_at) VALUES (1, ?)", [observedAt]);
+  db.run(
+    "INSERT INTO pulls_newest_cut (singleton, observed_at, includes_checked_jobs) VALUES (1, ?, 1)",
+    [observedAt]
+  );
 }
 
 function writeBehind(

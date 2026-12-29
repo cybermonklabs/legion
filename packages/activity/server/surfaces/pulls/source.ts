@@ -135,8 +135,8 @@ function newest(table: string, key: string, columns: string, where = "1") {
 
 /**
  * The newest receipt at the cutoff of each pull request of CTE `pulls`, from its GitHub
- * deliveries, the workflow attempts linked to it as `runs` links them, and their jobs: no unit of
- * a pull request has a native time after it. Null for a pull request with no receipt.
+ * deliveries, its linked workflow attempts, and its jobs linked by attempt or by check ID.
+ * Null for a pull request with no receipt.
  */
 function newestReceipts(label: string, selection: string) {
   return `/* ${label} */
@@ -158,11 +158,28 @@ function newestReceipts(label: string, selection: string) {
       WHERE repository IN (SELECT repo FROM pulls) AND received_at <= ${observed}
         AND run_id > 0 AND job_id > 0
       GROUP BY repository, run_id, run_attempt
+    ), check_links AS (
+      SELECT DISTINCT repo, number, ${checkId} AS check_id
+      FROM (${checkRuns(`received_at <= ${observed}`)})
+      ARRAY JOIN JSONExtractArrayRaw(payload, 'check_runs') AS check
+      WHERE check_id > 0
+    ), checked_jobs AS (
+      SELECT repository AS repo, job_id, max(received_at) AS newest
+      FROM events.ci_jobs_public
+      WHERE repository IN (SELECT repo FROM pulls) AND received_at <= ${observed}
+        AND run_id > 0 AND (repository, job_id) IN (SELECT repo, check_id FROM check_links)
+      GROUP BY repository, job_id
     ), workflow AS (
-      SELECT a.repo AS repo, number, max(greatest(a.received, ifNull(j.newest, a.received))) AS newest
-      FROM attempts a LEFT JOIN jobs j ON j.repo = a.repo AND j.run_id = a.run_id
-        AND j.run_attempt = a.run_attempt
-      ARRAY JOIN a.pull_requests AS number
+      SELECT repo, number, max(newest) AS newest
+      FROM (
+        SELECT a.repo AS repo, number, greatest(a.received, ifNull(j.newest, a.received)) AS newest
+        FROM attempts a LEFT JOIN jobs j ON j.repo = a.repo AND j.run_id = a.run_id
+          AND j.run_attempt = a.run_attempt
+        ARRAY JOIN a.pull_requests AS number
+        UNION ALL
+        SELECT c.repo AS repo, c.number AS number, j.newest AS newest
+        FROM check_links c INNER JOIN checked_jobs j ON j.repo = c.repo AND j.job_id = c.check_id
+      )
       GROUP BY repo, number
     )
     SELECT p.repo AS repo, p.number AS number,

@@ -372,6 +372,7 @@ export const storageStates: Record<string, () => StoreRows> = {
       checksDelivery(6, at(12), [["9002", "job 9002", "failure"]]),
       checksDelivery(7, at(13), [["9003", "job 9003", "success"]]),
       checksDelivery(6, at(14), [["9005", "job 9005", ""]]),
+      checksDelivery(7, at(61), [["9004", "job 9004", "success"]]),
     ],
     runs: [
       runRow("800", at(10), { rank: 2, status: "in_progress", pulls: [6], created: at(9) }),
@@ -382,7 +383,8 @@ export const storageStates: Record<string, () => StoreRows> = {
       jobRow("9001", "800", at(11), { started: at(10) }),
       jobRow("9002", "801", at(15), { conclusion: "failure", created: at(11) }),
       jobRow("9003", "802", at(16), { completed: at(15) }),
-      jobRow("9004", "802", at(16)),
+      jobRow("9004", "802", at(17), { completed: at(16) }),
+      jobRow("9003", "802", at(61), { rank: 1, status: "queued", conclusion: "" }),
     ],
   }),
   queue: () => ({
