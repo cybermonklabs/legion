@@ -826,16 +826,38 @@ static void names_before(int dir, const char *path, int replaces, const void *fr
     give_room(room);
 }
 
-// After an open: what it opened for, but a file to write anew only where it worked, since one that was there is not new;
-// where it failed, what that depended on. One that asks for a directory and finds none reads nothing: it is a look. An
-// unnamed file (O_TMPFILE) asks for its directory.
-static long opened(long answer, int flags, int dir, const char *path, const void *from) {
+// After an open for writing that worked, where its path is a symbolic link: an l for the link, and what it opened for, for
+// the file that `fd` tells it opened. 0 where its path is no link. One look of the kernel.
+static int through_link(long fd, int flags, int dir, const char *path, const void *from) {
+    struct stat s;
+    if (fd < 0 || KIND(flags) == 'r' || (flags & (O_NOFOLLOW | O_PATH)) || (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))
+        return 0;
+    if (!listening() || K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW) || !S_ISLNK(s.st_mode)) return 0;
+    if (left_out(OPENS, dir, from)) return 1;
+    char link[32], *room = take_room();
+    proc_fd(link, (int)fd);
+    long size = room ? led_to(link, room) : -1;
+    if (size > 0) room[size] = 0;
+    note_at('l', 0, dir, path, from);
+    note_at(KIND(flags), 0, size > 0 ? AT_FDCWD : dir, size > 0 ? room : path, from);
+    give_room(room);
+    return 1;
+}
+
+// After an open that gave the descriptor `fd`, or -1 where it is not in this process: what it opened for, but a file to
+// write anew only where it worked, since one that was there is not new; where it failed, what that depended on. One that
+// asks for a directory and finds none reads nothing: it is a look. An unnamed file (O_TMPFILE) asks for its directory.
+static long opened_as(long answer, long fd, int flags, int dir, const char *path, const void *from) {
     int unnamed = (flags & O_TMPFILE) == O_TMPFILE, error = errno;
     int looks = (flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT);
     if (unnamed && answer >= 0) note_at('l', OPENS, dir, path, from);
     else if (answer < 0 && (unnamed || looks || KIND(flags) == 'w')) failed_at(error, 0, OPENS, dir, path, from);
-    else took(answer, KIND(flags), OPENS, dir, path, from);
+    else if (!through_link(fd, flags, dir, path, from)) took(answer, KIND(flags), OPENS, dir, path, from);
     return answer;
+}
+
+static long opened(long answer, int flags, int dir, const char *path, const void *from) {
+    return opened_as(answer, answer, flags, dir, path, from);
 }
 
 // What was found of a program or a library, kept in `known`.
@@ -1543,7 +1565,7 @@ OUT int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *restrict ac
     REAL(posix_spawn_file_actions_addopen, ENOSYS);
     if (flags & O_CREAT) names_before(AT_FDCWD, p, 0, FROM);
     int answer = real_(actions, fd, p, flags, mode);
-    if (!answer) opened(0, flags, AT_FDCWD, p, FROM);
+    if (!answer) opened_as(0, -1, flags, AT_FDCWD, p, FROM);
     return answer;
 }
 
@@ -1750,7 +1772,7 @@ static void fopens(const char *mode, const char *path, const void *from) {
     if (mode && *mode != 'r') names_before(AT_FDCWD, path, 0, from);
 }
 static FILE *fopened(FILE *answer, const char *mode, const char *path, const void *from) {
-    opened(answer ? 0 : -1, flags_of(mode), AT_FDCWD, path, from);
+    opened_as(answer ? 0 : -1, answer ? fileno(answer) : -1, flags_of(mode), AT_FDCWD, path, from);
     return answer;
 }
 OUT FILE *fopen(const char *p, const char *m) {

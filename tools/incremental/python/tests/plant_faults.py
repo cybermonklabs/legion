@@ -419,6 +419,21 @@ FAULTS = {
         "if (got <= 0) return -1;",
         "link_of_the_process_that_leads_to_no_path",
     ),
+    "an open does not look whether its path is a symbolic link": (
+        "return opened_as(answer, answer, flags, dir, path, from);",
+        "return opened_as(answer, -1, flags, dir, path, from);",
+        "write_through_a_symbolic_link",
+    ),
+    "a write through a symbolic link is noted for the link": (
+        "note_at(KIND(flags), 0, size > 0 ? AT_FDCWD : dir, size > 0 ? room : path, from);",
+        "note_at(KIND(flags), 0, dir, path, from);",
+        "write_through_a_symbolic_link",
+    ),
+    "fopen tells no descriptor of its own": (
+        "answer ? fileno(answer) : -1",
+        "answer ? 0 : -1",
+        "write_through_a_symbolic_link and fopen",
+    ),
 }
 
 

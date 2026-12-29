@@ -404,6 +404,38 @@ def test_a_link_of_the_process_that_leads_to_no_path_is_noted_as_named(
     assert named in stage.kinds("r")
 
 
+@uses("open", "fopen")
+@pytest.mark.parametrize(
+    "function, named, written, kind",
+    [
+        ("open-write", "link", "file.txt", "w"),
+        ("open-both", "link", "file.txt", "b"),
+        ("open-append", "link", "file.txt", "b"),
+        ("fopen-append", "link", "file.txt", "b"),
+        ("open-write", "dead", "made.txt", "w"),
+        ("open-write", "file.txt", "file.txt", "w"),
+    ],
+)
+def test_a_write_through_a_symbolic_link_notes_the_link_and_the_file_it_leads_to(
+    function: str,
+    named: str,
+    written: str,
+    kind: str,
+    stage: Stage,
+    programs,
+    tmp_path: pathlib.Path,
+):
+    """Which file is written depends on where the link points; `dead` points to a file that is not there yet."""
+    (tmp_path / "file.txt").write_text("there")
+    (tmp_path / "link").symlink_to("file.txt")
+    (tmp_path / "dead").symlink_to("made.txt")
+    assert stage.run(programs["calls"], function, named, cwd=tmp_path).stdout == "0 0\n"
+    notes = stage.read()[0]
+    links = [] if named == written else [str(tmp_path / named)]
+    assert [path for k, path in notes if k == "l"] == links
+    assert [(k, path) for k, path in notes if k in "wb"] == [(kind, str(tmp_path / written))]
+
+
 WALKS = ("ftw", "ftw64", "nftw", "nftw64", "old_nftw", "old_nftw64", "fts_read", "fts64_read")
 
 
