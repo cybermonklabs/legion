@@ -301,17 +301,16 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 		in.tuning.log.Info("dispatch delivery: a push left open pull request heads unread: their close or merge may not have reached Dispatch",
 			"repo", payload["repo"], "branch", branch, "heads", left)
 	}
+	if leftErr == nil {
+		if err := appliedOnce(ctx, in.pool, effectPushHandOff, func(dbWriter) error { return nil }); err != nil {
+			in.tuning.log.Warn("dispatch delivery: a push was handed over, but its delivery could not be recorded as applied; a later delivery of it is handed over again",
+				"delivery_guid", deliveryIDOf(ctx), "repo", payload["repo"], "branch", branch, "error", err)
+		}
+	}
 	if in.pushes != nil {
 		if err := in.pushes.Pushed(ctx, payload["repo"], branch); err != nil {
 			return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
 		}
-	}
-	if leftErr != nil {
-		return nil
-	}
-	if err := appliedOnce(ctx, in.pool, effectPushHandOff, func(dbWriter) error { return nil }); err != nil {
-		in.tuning.log.Warn("dispatch delivery: a push was handed over, but its delivery could not be recorded as applied; a later delivery of it is handed over again",
-			"delivery_guid", deliveryIDOf(ctx), "repo", payload["repo"], "branch", branch, "error", err)
 	}
 	return nil
 }

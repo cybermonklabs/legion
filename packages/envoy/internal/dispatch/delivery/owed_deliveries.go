@@ -170,7 +170,7 @@ type owedFailure struct {
 // deliveries allowed (githubAuthorityHandBack). Their replay reads no setting, so every pass
 // replays them, with or without settings.
 var owedAuthorityKinds = []string{contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
-	contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization}
+	contracts.GitHubAuthorityKindAuthorization}
 
 func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, now time.Time, timeline bool, kept []owedFailure) ([]owedFailure, error) {
 	keptGUIDs := make([]string, 0, len(kept))
