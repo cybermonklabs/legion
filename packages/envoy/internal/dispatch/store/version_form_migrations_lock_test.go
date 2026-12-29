@@ -37,6 +37,13 @@ var previousReleaseLocks = []struct{ table, mode, lockMode string }{
 	{"server_processes", "row exclusive", "RowExclusiveLock"},
 }
 
+var shippedWriteLockMigrations = []struct{ name, table string }{
+	{"20261225215433_search_omit_plan_bindings.up.sql", "artifact_versions"},
+	{"20261227102834_check_scope_input_wakes.up.sql", "artifact_versions"},
+	{"20261228110421_qualified_need_reader_floor.up.sql", "server_processes"},
+	{"20261228190652_qualified_need_activation.up.sql", "server_processes"},
+}
+
 func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -99,9 +106,24 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	store := previousReleaseStore(t, migrations[0].Version)
 
 	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
-		holders := holdThePreviousReleasesLocks(t, store)
 		before := recordedVersions(t, store)
 		start := time.Now()
+		var afterTheWrites []string
+		for _, shipped := range shippedWriteLockMigrations {
+			migration := shippedMigrationNamed(t, shipped.name)
+			t.Run(shipped.name+" gives up beside the held writes of "+shipped.table, func(t *testing.T) {
+				holders := holdThePreviousReleasesLocks(t, store)
+				if err := store.MigrateThrough(ctx, shippedVersionBefore(t, migration.Version)); err != nil {
+					t.Fatalf("Migrate through the migrations before %s beside the held locks returned after %s: %v", shipped.name, time.Since(start).Round(time.Millisecond), err)
+				}
+				requireGivesUpBesideTheHeldWrites(t, store, migration, shipped.table, holders)
+			})
+			if err := store.MigrateThrough(ctx, migration.Version); err != nil {
+				t.Fatalf("apply %s once the previous release's transactions ended: %v", shipped.name, err)
+			}
+			afterTheWrites = append(afterTheWrites, shipped.name)
+		}
+		holders := holdThePreviousReleasesLocks(t, store)
 		err := store.Migrate(ctx)
 		took := time.Since(start)
 		if err != nil {
@@ -127,6 +149,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			t.Errorf("after Migrate: %s", problem)
 		}
 		t.Logf("Migrate applied %d migrations in %s: %s", len(applied), took.Round(time.Millisecond), strings.Join(applied, ", "))
+		t.Logf("of them, %d applied only once the previous release's transactions ended: %s", len(afterTheWrites), strings.Join(afterTheWrites, ", "))
 		for _, holder := range holders {
 			t.Logf("pid %d held %s on %s through the run, idle in its open transaction", holder.pid, holder.lockMode, holder.table)
 		}
@@ -321,6 +344,62 @@ func versionFormSet(t *testing.T) []pgmigrate.Migration {
 		t.Fatalf("the embedded set holds %d of the version form migrations %v", len(set), versionFormMigrations)
 	}
 	return set
+}
+
+func shippedMigrationNamed(t *testing.T, name string) pgmigrate.Migration {
+	t.Helper()
+	for _, migration := range shippedMigrations(t) {
+		if migration.Name == name {
+			return migration
+		}
+	}
+	t.Fatalf("the embedded set holds no migration %s", name)
+	return pgmigrate.Migration{}
+}
+
+func shippedVersionBefore(t *testing.T, version int) int {
+	t.Helper()
+	before := 0
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version < version {
+			before = max(before, migration.Version)
+		}
+	}
+	if before == 0 {
+		t.Fatalf("the embedded set holds no migration below %d", version)
+	}
+	return before
+}
+
+func requireGivesUpBesideTheHeldWrites(t *testing.T, store *Store, migration pgmigrate.Migration, table string, holders []heldLock) {
+	t.Helper()
+	saved := store.locking
+	t.Cleanup(func() { store.locking = saved })
+	store.locking.Timeout = 500 * time.Millisecond
+	store.locking.RetryBudget = 2 * time.Second
+	err := store.MigrateThrough(context.Background(), migration.Version)
+	var lockTimeout *pgmigrate.LockTimeoutError
+	if !errors.As(err, &lockTimeout) || lockTimeout.Migration != migration.Name {
+		t.Fatalf("the runner beside the held locks answered %v, want a lock timeout of %s", err, migration.Name)
+	}
+	wants := []string{"gave up waiting for ShareRowExclusiveLock on " + table, "it was queued behind"}
+	for _, holder := range holders {
+		if holder.table == table && holder.lockMode == "RowExclusiveLock" {
+			wants = append(wants, fmt.Sprintf("pid %d (", holder.pid))
+		}
+	}
+	for _, want := range wants {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the runner's error lacks %q: %v", want, err)
+		}
+	}
+	if slices.Contains(recordedVersions(t, store), migration.Version) {
+		t.Errorf("the runner recorded %s, which gave up", migration.Name)
+	}
+	for _, problem := range heldLockProblems(t, store, holders) {
+		t.Errorf("after the runner gave up: %s", problem)
+	}
+	t.Logf("%s gave up beside the previous release's held writes of %s: %v", migration.Name, table, err)
 }
 
 func freeVersionsBelow(t *testing.T, version, count int) []int {
