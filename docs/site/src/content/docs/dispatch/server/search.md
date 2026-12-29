@@ -183,6 +183,7 @@ Go normalizes issue-key forms so the statement can join by the `issues` primary 
 A key takes the short path of an issue-only search only where its project exists and the reader can read it, so a hidden project answers as a missing one does, and a word such as `utf-8` still gets the full search.
 A present search of one bare number of at least 10 digits, with no kind named, puts candidates whose own text holds that number as a whole word outside link addresses before other candidates.
 The indexed vector must match the quoted number, and Dispatch's Markdown parser projects each current source field before PostgreSQL's text parser tests the whole field for that number.
+Stored document and primary-spec Markdown enters the same projection as other current fields, including displayed ask blocks and plan tasks; the indexed quoted-number match remains a separate gate.
 The current-field test builds no size-limited vector, so a long field cannot lose a number near its end.
 Between kept text spans, a source gap containing removed markup becomes ` | `; gaps containing only white space keep white space.
 Addresses that stand in text, code or raw HTML keep every character with their digits masked as `x`, so the text around them retains its PostgreSQL token context.

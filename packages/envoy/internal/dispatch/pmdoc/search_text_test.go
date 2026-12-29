@@ -294,6 +294,7 @@ func TestSearchTextOutsideLinkAddresses(t *testing.T) {
 	}
 	t.Run("in every place", testSearchTextInEveryPlace)
 	t.Run("token context", testSearchTextTokenContext)
+	t.Run("document blocks", testSearchTextDocumentBlocks)
 }
 
 func testSearchTextInEveryPlace(t *testing.T) {
@@ -505,6 +506,44 @@ func testSearchTextTokenContext(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testSearchTextDocumentBlocks(t *testing.T) {
+	const ask = ":::ask{#choice}\nRun 47011001522 passed?\n\n- Keep\n- Drop\n:::\n"
+	for _, test := range []struct{ name, markdown, want string }{
+		{"actual ask", ask, ":::ask{#choice} Run 47011001522 passed? Keep Drop"},
+		{"actual ask between fragments", "47011\n\n" + ask + "\n001522\n", "47011 :::ask{#choice} Run 47011001522 passed? Keep Drop 001522"},
+		{"actual ask in a quote", "> :::ask{#choice}\n> Run 47011001522 passed?\n>\n> - Keep\n> - Drop\n> :::\n", ":::ask{#choice} Run 47011001522 passed? Keep Drop"},
+		{"actual ask in a list", "- :::ask{#choice}\n  Run 47011001522 passed?\n\n  - Keep\n  - Drop\n  :::\n", ":::ask{#choice} Run 47011001522 passed? Keep Drop"},
+		{"fenced fragments", "```text\n47011:::ask{}:::001522\n```\n", "47011:::ask{}:::001522"},
+		{"fenced example", "```markdown\n" + ask + "```\n", ":::ask{#choice} Run 47011001522 passed? - Keep - Drop :::"},
+		{"indented example", "    :::ask{}\n    Run 47011001522 passed.\n    :::\n", ":::ask{} Run 47011001522 passed. :::"},
+		{"inline example", "`:::ask{} Run 47011001522 passed. :::`", ":::ask{} Run 47011001522 passed. :::"},
+		{"ask beside an address", ask + "\nhttps://ci.example.org?run=47011001522", ":::ask{#choice} Run 47011001522 passed? Keep Drop https://ci.example.org?run=xxxxxxxxxxx"},
+		{"plan bindings are addresses", ":::plan_task{#choice needs=\"dispatch://CORE-1/spec#b-47011001522\" issue=\"dispatch://CORE-47011001522\"}\nKeep the harbour log.\n:::\n", ":::plan_task{#choice needs=\"dispatch://CORE-x/spec#b-xxxxxxxxxxx\" issue=\"dispatch://CORE-xxxxxxxxxxx\"} Keep the harbour log."},
+		{"plan body literal", ":::plan_task{#choice needs=\"dispatch://CORE-1/spec#b-6144829201\"}\nRun 47011001522 passed.\n:::\n", ":::plan_task{#choice needs=\"dispatch://CORE-x/spec#b-xxxxxxxxxx\"} Run 47011001522 passed."},
+		{"fenced plan bindings", "```markdown\n:::plan_task{#choice needs=\"47011001522\"}\nKeep the harbour log.\n:::\n```\n", ":::plan_task{#choice needs=\"47011001522\"} Keep the harbour log. :::"},
+		{"indented plan bindings", "    :::plan_task{#choice needs=\"47011001522\"}\n    Keep the harbour log.\n    :::\n", ":::plan_task{#choice needs=\"47011001522\"} Keep the harbour log. :::"},
+		{"inline plan bindings", "`:::plan_task{#choice needs=\"47011001522\"}`", ":::plan_task{#choice needs=\"47011001522\"}"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkSearchText(t, test.markdown, test.want)
+		})
+	}
+	t.Run("quoted asks retain footnote context", func(t *testing.T) {
+		markdown := "> :::ask{#first}\n> Run 47011001522 passed?\n>\n> - Keep\n> - Drop\n> :::\n>\n" +
+			"> :::ask{#second}\n> Another question?\n>\n> [^source]: A note.\n> :::\n>\n> See this[^source].\n\n" +
+			"https://ci.example.org?run=47011001522"
+		got, err := SearchTextOutsideLinkAddresses(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, visible := range []string{"Run 47011001522 passed?", "Another question?", "A note.", "See this", "https://ci.example.org?run=xxxxxxxxxxx"} {
+			if !strings.Contains(got, visible) {
+				t.Errorf("projection = %q, want visible text %q", got, visible)
+			}
+		}
+	})
 }
 
 func checkSearchText(t *testing.T, markdown, want string) {

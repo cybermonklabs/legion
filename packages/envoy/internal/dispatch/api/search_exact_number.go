@@ -34,10 +34,6 @@ type searchExactNumberProjection struct {
 	kinds, ids, texts []string
 }
 
-func searchExactNumberDocumentSource(markdown string) string {
-	return `public.search_without_plan_bindings(regexp_replace(coalesce(` + markdown + `, ''), '(?s):::ask\{.*?:::', '', 'g'))`
-}
-
 func searchExactNumberSourcesSQL() string {
 	spec := `(select ` + versions.TextOf("v") + `
                    from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
@@ -51,9 +47,9 @@ func searchExactNumberSourcesSQL() string {
 )
 select s.kind, s.id,
        case s.kind
-         when 'issue' then (select array[i.key, i.title, ` + searchExactNumberDocumentSource(spec) + `]
+         when 'issue' then (select array[i.key, i.title, coalesce(` + spec + `, '')]
                               from public.issues i where i.key = s.id)
-         when 'document' then (select array[a.name, a.slug, ` + searchExactNumberDocumentSource(body) + `]
+         when 'document' then (select array[a.name, a.slug, coalesce(` + body + `, '')]
                                  from public.artifacts a where a.id = ` + store.CanonicalUUID("s.id") + `)
          when 'comment' then (select array[` + searchStatusCommentBodySQL("c.body", "c.author", "$2") + `]
                                 from public.comments c where c.id = ` + store.CanonicalUUID("s.id") + `)

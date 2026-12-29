@@ -501,8 +501,48 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 		}
 	}
 	storeVersion(referenceDocument, referenceBody)
+	quotedAsks := "> :::ask{#first}\n> Run " + searchedRunID + " passed?\n>\n> - Keep\n> - Drop\n> :::\n>\n" +
+		"> :::ask{#second}\n> Another question?\n>\n> [^source]: A note.\n> :::\n>\n> See this[^source].\n"
+	var documentGates []struct {
+		issue, document string
+		matches         bool
+	}
+	for _, row := range []struct{ name, markdown string }{
+		{"fenced ask fragments", "```text\n47011:::ask{}:::001522\n```\n"},
+		{"fenced ask example", "```markdown\n:::ask{}\nRun " + searchedRunID + " passed.\n:::\n```\n"},
+		{"indented ask example", "    :::ask{}\n    Run " + searchedRunID + " passed.\n    :::\n"},
+		{"actual ask between fragments", "47011\n\n:::ask{#choice}\nRun " + searchedRunID + " passed?\n\n- Keep\n- Drop\n:::\n\n001522\n"},
+		{"plan task text", ":::plan_task{#choice needs=\"dispatch://LINKS-1/spec#b-" + searchedRunID + "\" issue=\"dispatch://LINKS-1\"}\nRun " + searchedRunID + " passed.\n:::\n"},
+		{"plan binding examples", "```markdown\n:::plan_task{#choice needs=\"" + searchedRunID + "\"}\nKeep the harbour log.\n:::\n```\n\n    :::plan_task{#choice needs=\"" + searchedRunID + "\"}\n    Keep the harbour log.\n    :::\n"},
+		{"quoted asks with a footnote", quotedAsks},
+		{"ask without an address", ":::ask{#choice}\nRun " + searchedRunID + " passed?\n\n- Keep\n- Drop\n:::\n"},
+	} {
+		issue := createSearchIssue(t, handler, "LINKS", row.name+" ledger", "Daily entries.")
+		document := readTestIssue(t, handler, issue).PrimaryArtifactID
+		w.names[issue], w.names[document] = row.name+" issue", row.name+" document"
+		matches := row.name != "ask without an address"
+		markdown := row.markdown
+		if matches {
+			markdown += "\nhttps://ci.example.org?run=" + searchedRunID
+		}
+		storeVersion(document, markdown)
+		documentGates = append(documentGates, struct {
+			issue, document string
+			matches         bool
+		}{issue, document, matches})
+	}
 	processAllPending(t, database, embedder)
 	drainSearchItems(t, t.Context(), database)
+	for _, row := range documentGates {
+		for kind, id := range map[string]string{"issue": row.issue, "document": row.document} {
+			var matches bool
+			if err := database.Pool.QueryRow(t.Context(), `
+				select search @@ phraseto_tsquery('english', $3) from search_items where kind = $1 and id = $2
+			`, kind, id, searchedRunID).Scan(&matches); err != nil || matches != row.matches {
+				t.Fatalf("%s indexed quoted-number match=%t, %v; want %t", w.names[id], matches, err, row.matches)
+			}
+		}
+	}
 	var splitText string
 	for id, name := range w.names {
 		if name == "split address" {
@@ -523,7 +563,7 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 			t.Fatalf("%s indexed text = %q, want metadata and one newline before %q", row.kind, indexed, referenceBody)
 		}
 	}
-	const returned, indexed = 36, 32
+	const returned, indexed = 50, 46
 	t.Run("a token reads the number where the quoted match does", func(t *testing.T) {
 		var quoted int
 		var differing []string
@@ -545,6 +585,11 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 		}
 	})
 	holders := []string{"HTML text", "after a bracketed query", "after an address", "after code containing a tag opener", "between underscores", "bracketed address in a tag", "code call", "code link shape", "compact table", "dotted code call", "italic", "literal", "numeric label", "parenthesized words", "questioned code call", "underscored"}
+	holders = append(holders, "fenced ask example document", "fenced ask example issue",
+		"indented ask example document", "indented ask example issue", "actual ask between fragments document", "actual ask between fragments issue",
+		"plan task text document", "plan task text issue", "plan binding examples document", "plan binding examples issue",
+		"quoted asks with a footnote document", "quoted asks with a footnote issue")
+	slices.Sort(holders)
 	for route, search := range map[string]func(*testing.T, url.Values) displaymodel.SearchResponse{"/api/v1": w.search, "/api/v2": w.searchV2} {
 		t.Run(route, func(t *testing.T) {
 			query := url.Values{"q": {searchedRunID}, "limit": {"50"}}
@@ -552,6 +597,11 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 			got := w.named(answer)
 			if len(got) != returned {
 				t.Fatalf("results = %q, want %d returned candidates", got, returned)
+			}
+			for _, absent := range []string{"ask without an address document", "ask without an address issue"} {
+				if slices.Contains(got, absent) {
+					t.Errorf("results = %q, want no item whose only number is inside an unindexed ask: %q", got, absent)
+				}
 			}
 			first := slices.Clone(got[:len(holders)])
 			slices.Sort(first)
