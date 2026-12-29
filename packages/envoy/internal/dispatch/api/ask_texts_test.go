@@ -107,7 +107,7 @@ func TestAnAskEventCarriesEveryAskTextUnderItsPath(t *testing.T) {
 func TestTheAskReadShapesRegisterEveryAskText(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()
-	reader := builtDisplayTrees(true)
+	reader := builtDisplayTrees(t.Context(), true)
 	asks := shapedAsks([]model.Ask{ask}, reader)
 	edits := askEditReads([]model.AskEdit{{Previous: previous}}, reader)
 	reader.resolve()

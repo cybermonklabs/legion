@@ -172,15 +172,15 @@ func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, [
 			Decision: displaymodel.Decision{
 				BlockID: "d-one", Heading: "Keep café.", Ref: "dispatch://HIST-4/spec#b-d-one", Text: historyA4MD,
 				TextSHA256: sha256Hex(historyA4MD), Kind: "agent", Unsure: true, Asks: []string{},
-				Links: []model.DecisionLink{{
+				Links: []displaymodel.DecisionLink{{
 					FromBlock: "d-one", CreatedVersion: 1, CreatedAt: *historyTime(t, "2026-10-01T00:00:05Z"), Event: new(int64(7)),
-					To: model.GraphNode{
+					To: displaymodel.GraphNodeWithTree{GraphNode: model.GraphNode{
 						Kind: "block", ID: "HIST-1/spec#r-one", BlockID: "r-one", IssueKey: new("HIST-1"), Project: "HIST",
 						Ref: "dispatch://HIST-1/spec#b-r-one", Document: "dispatch://HIST-1/spec", ChangedVersion: 1,
 						Parent:        &model.NodeParent{Kind: "artifact", ID: docstest.HistoryA1, Ref: "dispatch://HIST-1/spec"},
 						ParentVersion: new(1),
 						Pin:           &model.BlockPin{Version: 1, Ref: "dispatch://HIST-1/spec#b-r-one@v1", Text: "Café 🧪 echo echo."},
-					},
+					}},
 				}},
 				ChangedVersion: 1, ChangedAt: historyTime(t, "2026-10-01T00:00:00Z"),
 				Kept: &model.DecisionKeep{ArtifactID: historyA4, BlockID: "d-one", ChangedVersion: 1, KeptBy: "alice"},
@@ -203,7 +203,7 @@ func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, [
 		},
 		Decision: &displaymodel.HistoricalTreeDecision{Decision: displaymodel.Decision{
 			BlockID: "q-one", Heading: "Choose café?", Ref: "dispatch://HIST-4/ask/" + historyQ, Text: "Choose café?",
-			TextSHA256: sha256Hex("Choose café?"), Kind: "person", Asks: []string{historyQ}, Links: []model.DecisionLink{},
+			TextSHA256: sha256Hex("Choose café?"), Kind: "person", Asks: []string{historyQ}, Links: []displaymodel.DecisionLink{},
 		}},
 		BlockAnchor: &displaymodel.HistoricalTreeBlockAnchor{ArtifactID: docstest.HistoryA1, BlockID: "r-one"},
 	}

@@ -468,7 +468,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		current = "resolved"
 	}
 	if goingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
-		shaped := newShapedComment(comment, wantsDisplayTrees(r))
+		shaped := newShapedComment(r.Context(), comment, wantsDisplayTrees(r))
 		if state == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
 			return
@@ -871,7 +871,7 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if withBody && wantsDisplayTrees(r) {
-		shapeBuilt(true, func(reader *displayTreeReader) {
+		shapeBuilt(r.Context(), true, func(reader *displayTreeReader) {
 			for index := range handoffs {
 				shapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
 			}

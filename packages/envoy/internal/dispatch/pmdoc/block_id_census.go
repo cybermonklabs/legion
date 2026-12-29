@@ -195,50 +195,84 @@ func (f *LiveFinder) BlockIDCensus() (BlockIDCensus, error) {
 	return census, nil
 }
 
-// EnsureBlockIDsSparse stamps read blocks using the census for unread IDs.
-// It refuses a stamp that would have to change an unread block.
-func EnsureBlockIDsSparse(doc *SparseDocument, census BlockIDCensus) (int, error) {
+// EnsureBlockIDsSparse path-copies ID repairs because an edit's before tree can
+// share every untouched node. Unread blocks must not need repairs.
+func EnsureBlockIDsSparse(doc *SparseDocument, census BlockIDCensus) (*SparseDocument, int, error) {
 	return ensureBlockIDsSparse(doc, census, mintBlockID)
 }
 
-func ensureBlockIDsSparse(sparse *SparseDocument, census BlockIDCensus, mint func() string) (stamped int, err error) {
+func ensureBlockIDsSparse(sparse *SparseDocument, census BlockIDCensus, mint func() string) (*SparseDocument, int, error) {
 	doc := sparse.node()
 	if doc == nil {
-		return 0, nil
+		return sparse, 0, nil
 	}
+	next, stamped := doc, 0
 	seen := sparseBlockIDs{census: census, passed: make([]uint64, (census.Blocks()+63)/64)}
-	for _, child := range doc.Children {
+	for at, child := range doc.Children {
 		if !child.unfilled() {
-			if wrote := ensureBlockIDsSeen(child, &seen, mint); wrote > 0 {
-				sparse.forgetLiveIndex(child)
+			repaired, wrote := stampBlockIDsCopy(child, &seen, mint)
+			if wrote > 0 {
+				if next == doc {
+					copy := *doc
+					copy.Children = slices.Clone(doc.Children)
+					next = &copy
+				}
+				next.Children[at] = repaired
 				stamped += wrote
 			}
 			continue
 		}
 		index := child.standInIndex()
 		if index < 0 || index >= census.Blocks() {
-			return 0, fmt.Errorf("%w: unread block %d has no census", ErrStandIn, index)
+			return nil, 0, fmt.Errorf("%w: unread block %d has no census", ErrStandIn, index)
 		}
 		if census.repairs(index) {
-			return 0, fmt.Errorf("%w: block %d needs an ID repair and was not read", ErrStandIn, index)
+			return nil, 0, fmt.Errorf("%w: block %d needs an ID repair and was not read", ErrStandIn, index)
 		}
 		start, end := census.blockIDs(index)
 		if start == end {
 			continue
 		}
 		if seen.hasPassed(index) {
-			return 0, fmt.Errorf("%w: block %d repeats the unread carrier of ID %q", ErrStandIn, index, census.id(start))
+			return nil, 0, fmt.Errorf("%w: block %d repeats the unread carrier of ID %q", ErrStandIn, index, census.id(start))
 		}
 		if _, taken := seen.pending[index]; taken {
-			for at := start; at < end; at++ {
-				if id := census.id(at); seen.filled[id] {
-					return 0, fmt.Errorf("%w: block %d carries ID %q claimed by a block before it", ErrStandIn, index, id)
+			for ordinal := start; ordinal < end; ordinal++ {
+				if id := census.id(ordinal); seen.filled[id] {
+					return nil, 0, fmt.Errorf("%w: block %d carries ID %q claimed by a block before it", ErrStandIn, index, id)
 				}
 			}
 		}
 		seen.pass(index)
 	}
-	return stamped, nil
+	if next == doc {
+		return sparse, 0, nil
+	}
+	return sparse.derived(next), stamped, nil
+}
+
+func stampBlockIDsCopy(node *Node, seen blockIDClaims, mint func() string) (*Node, int) {
+	next, stamped := node, 0
+	if id, replace := claimBlockID(node, seen, mint); replace {
+		cloned := *node
+		cloned.Attrs = cloned.Attrs.withID(id)
+		cloned.Children = slices.Clone(node.Children)
+		next, stamped = &cloned, 1
+	}
+	for index, child := range node.Children {
+		repaired, wrote := stampBlockIDsCopy(child, seen, mint)
+		if wrote == 0 {
+			continue
+		}
+		if next == node {
+			cloned := *node
+			cloned.Children = slices.Clone(node.Children)
+			next = &cloned
+		}
+		next.Children[index] = repaired
+		stamped += wrote
+	}
+	return next, stamped
 }
 
 type sparseBlockIDs struct {

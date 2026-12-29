@@ -10,11 +10,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 //nolint:paralleltest // countRenders installs documentRenders
@@ -161,15 +161,6 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 			}
 		})
 	}
-}
-
-func newResidentReadService(t *testing.T, markdown string) (*Service, string) {
-	t.Helper()
-	service, id := newTestService(t)
-	service.settle = time.Hour
-	holdRoomsResident(t, service)
-	seedServiceText(t, service, id, markdown)
-	return service, id
 }
 
 func residentTextBlocks(service *Service, ctx context.Context, id string) ([]model.ArtifactBlock, error) {
@@ -371,5 +362,67 @@ func (want residentReadExpected) check(t *testing.T, service *Service, id string
 	path, err := service.BlockPath(ctx, id, want.offset.ID)
 	if err != nil || !reflect.DeepEqual(path, want.path) {
 		t.Errorf("BlockPath: got %+v (%v), want %+v", path, err, want.path)
+	}
+}
+
+//nolint:paralleltest // It installs block schemas for the whole process and records every document render (countRenders).
+func TestAfterASchemaInstallTheResidentReadsRenderOnce(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	const markdown = "Lead paragraph.\n\nTarget paragraph.\n\n:::plan_task{#task size=\"30\"}\nWork.\n:::\n"
+	service, artifactID := newResidentReadService(t, markdown)
+	if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Blocks(t.Context(), artifactID); err != nil {
+		t.Fatalf("read the version before the install: %v", err)
+	}
+	tree := liveTree(t, service, artifactID)
+	blockID := tree.Children[1].ID()
+	spelled, err := documentMarkdown(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installNow(t, service, sizeSchema(t, false))
+	respelled := strings.Replace(markdown, `size="30"`, `size="30m"`, 1)
+	if after, err := documentMarkdown(tree); err != nil || after == spelled || after != respelled {
+		t.Fatalf("the install renders the document whole as %q (%v), before it %q; want %q", after, err, spelled, respelled)
+	}
+	want := residentReadOracle(t, respelled, blockID)
+	builds := residentReadBuildCounter(t, service)
+	renders := countRenders(t)
+	before := builds()
+	want.check(t, service, artifactID)
+	built, rendered := builds()-before, len(renders())
+	if built > 1 || rendered > 1 {
+		t.Errorf("the four reads after the install built %d resident entries and rendered %d times, want at most 1 of each", built, rendered)
+	}
+	if service.srv.GetDoc(artifactID) == nil {
+		t.Fatal("the reads left no resident room, so they measured a cold read")
+	}
+	built, rendered = builds(), len(renders())
+	want.check(t, service, artifactID)
+	if more, again := builds()-built, len(renders())-rendered; more != 0 || again != 0 {
+		t.Errorf("the second four reads built %d resident entries and rendered %d times, want none", more, again)
+	}
+}
+
+//nolint:paralleltest // It installs block schemas for the whole process and records every document render (countRenders).
+func TestAnInstallOfTheServedSchemaKeepsTheResidentRendering(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	const markdown = "Lead paragraph.\n\nTarget paragraph.\n\n:::plan_task{#task size=\"30\"}\nWork.\n:::\n"
+	service, artifactID := newResidentReadService(t, markdown)
+	installNow(t, service, sizeSchema(t, true))
+	if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
+		t.Fatal(err)
+	}
+	want := residentReadOracle(t, markdown, liveTree(t, service, artifactID).Children[1].ID())
+	want.check(t, service, artifactID)
+	installNow(t, service, sizeSchema(t, true))
+	builds := residentReadBuildCounter(t, service)
+	renders := countRenders(t)
+	before := builds()
+	want.check(t, service, artifactID)
+	if built, rendered := builds()-before, len(renders()); built != 0 || rendered != 0 {
+		t.Errorf("the four reads after an install of the served schema built %d resident entries and rendered %d times, want none", built, rendered)
 	}
 }

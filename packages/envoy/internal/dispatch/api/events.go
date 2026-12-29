@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -273,7 +274,7 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
 }
 
-var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
+var childEventIssueKeyPattern = "^(" + keyshape.ProjectKeyShape + ")-" + keyshape.IssueNumberShape + "$"
 
 var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
 	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
@@ -482,7 +483,7 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if viewer, held := viewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
 		seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
 		for i := range events {
-			if _, err := projectEventRelationships(&events[i], viewer, seesUnknownReplySource); err != nil {
+			if _, err := s.projectEventRelationships(ctx, &events[i], viewer, seesUnknownReplySource); err != nil {
 				return nil, err
 			}
 		}

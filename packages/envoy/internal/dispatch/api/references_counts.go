@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -79,7 +80,7 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 		_, total := incomingReferenceDisclosure(read, 0, 0)
 		answer = issueReferenceCounts{ReferencesCount: len(read.Links), ReferencedByCount: total}
 	} else {
-		answer = referenceDisclosurePage(read, direction, limit, offset, trees)
+		answer = referenceDisclosurePage(r.Context(), read, direction, limit, offset, trees)
 	}
 	encoded, err := json.Marshal(answer)
 	if err != nil {
@@ -115,7 +116,7 @@ func incomingReferenceDisclosure(read refs.References, limit, offset int) ([]mod
 	return selected, total
 }
 
-func referenceDisclosurePage(read refs.References, direction string, limit, offset int, trees bool) page[referenceDisclosureRow] {
+func referenceDisclosurePage(ctx context.Context, read refs.References, direction string, limit, offset int, trees bool) page[referenceDisclosureRow] {
 	var links []model.ReferenceLink
 	var total int
 	var alsoReferences map[string]bool
@@ -136,7 +137,7 @@ func referenceDisclosurePage(read refs.References, direction string, limit, offs
 		}
 	}
 	items := make([]referenceDisclosureRow, len(links))
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		for index, link := range links {
 			row := &items[index].Row
 			*row = referenceLinkRead{Node: link.Node, Name: link.Name, Kinds: link.Kinds, Via: link.Via}

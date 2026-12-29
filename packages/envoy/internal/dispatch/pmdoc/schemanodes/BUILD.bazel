@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "schemanodes",
     srcs = [
+        "baseline.go",
         "install.go",
         "schemanodes.go",
         "store_types.go",
@@ -27,6 +28,7 @@ go_test(
     srcs = [
         "atomic_schema_hooks_test.go",
         "atomic_schema_test.go",
+        "baseline_test.go",
         "main_test.go",
         "read_snapshot_test.go",
         "store_names_test.go",

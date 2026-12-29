@@ -1,8 +1,12 @@
 import type { TextAsk } from "./dispatch-api";
-import { readAskBlocks } from "./dispatch-block-reader";
+import { directiveNameChar, readAskBlocks, runOf } from "./dispatch-block-reader";
 import { hasControlCharacter } from "./dispatch-href";
 import { referenceTargetFits, utf8Bytes } from "./dispatch-text-rules";
-import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
+import {
+  ISSUE_NUMBER_SHAPE,
+  PROJECT_KEY_PATTERN,
+  STEP_TASK_PATTERN,
+} from "./dispatch-tools-constants";
 
 const encoder = new TextEncoder();
 
@@ -77,7 +81,7 @@ export interface DispatchBlockReference {
 }
 
 const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
-const ISSUE_KEY = `${PROJECT_KEY}-[1-9][0-9]*`;
+const ISSUE_KEY = `${PROJECT_KEY}-${ISSUE_NUMBER_SHAPE}`;
 const DOCUMENT_SLUG = "[a-z0-9]+(?:-[a-z0-9]+)*";
 export const ISSUE_KEY_PATTERN = new RegExp(`^${ISSUE_KEY}$`);
 const BLOCK_REFERENCE = new RegExp(
@@ -140,24 +144,71 @@ export function parseCanonicalBlockReference(value: string): DispatchBlockRefere
 
 export const PARENT_ATTRIBUTE = "parent";
 
-export function parseBlockPointerValue(value: string): string[] | undefined {
-  if (blockPointerValueProblem(value) !== undefined) {
+export interface BlockPointerReading {
+  readonly type: string;
+  readonly attribute: string;
+  readonly attrs: Readonly<Record<string, unknown>> | undefined;
+  readonly issueTreeCreatableSince: number | undefined;
+}
+
+function readsRolePlanNeeds(reading: BlockPointerReading | undefined): boolean {
+  if (
+    reading?.type !== "plan_task" ||
+    reading.attribute !== "needs" ||
+    (reading.issueTreeCreatableSince ?? 0) <= 0
+  ) {
+    return false;
+  }
+  const { role, steps, owner } = reading.attrs ?? {};
+  return (
+    typeof role === "string" &&
+    role.trim() !== "" &&
+    (typeof steps !== "string" || steps.trim() === "") &&
+    (typeof owner !== "string" || owner === "")
+  );
+}
+
+function isIssueOrDefaultTask(value: string): boolean {
+  const prefix = "dispatch://";
+  if (!value.startsWith(prefix) || hasControlCharacter(value)) return false;
+  const address = value.slice(prefix.length);
+  const slash = address.indexOf("/");
+  const issue = slash === -1 ? address : address.slice(0, slash);
+  if (!ISSUE_KEY_PATTERN.test(issue) || !referenceTargetFits(issue)) return false;
+  if (slash === -1) return true;
+  const path = address.slice(slash + 1);
+  const defaultTask = "tasks/default/";
+  return path.startsWith(defaultTask) && STEP_TASK_PATTERN.test(path.slice(defaultTask.length));
+}
+
+export function parseBlockPointerValue(
+  value: string,
+  reading?: BlockPointerReading
+): string[] | undefined {
+  if (blockPointerValueProblem(value, reading) !== undefined) {
     return undefined;
   }
   return value === "" ? [] : value.split(" ");
 }
 
-export function blockPointerValueProblem(value: string): string | undefined {
+export function blockPointerValueProblem(
+  value: string,
+  reading?: BlockPointerReading
+): string | undefined {
   if (value === "") {
     return undefined;
   }
   if (value.startsWith(" ") || value.endsWith(" ") || value.includes("  ")) {
     return `${JSON.stringify(value)} must be block references separated by exactly one space, with none leading or trailing`;
   }
-  return blockPointersProblem(value.split(" "));
+  return blockPointersProblem(value.split(" "), reading);
 }
 
-export function blockPointersProblem(values: readonly string[]): string | undefined {
+export function blockPointersProblem(
+  values: readonly string[],
+  reading?: BlockPointerReading
+): string | undefined {
+  const allowIssueNeeds = readsRolePlanNeeds(reading);
   const seen = new Set<string>();
   for (const value of values) {
     const item = itemBlockKind(value);
@@ -165,7 +216,13 @@ export function blockPointersProblem(values: readonly string[]): string | undefi
       const article = item === "ask" ? "an" : "a";
       return `${JSON.stringify(value)} is a block of ${article} ${item}: a block[] attribute points only at a block of a document`;
     }
-    if (parseCanonicalBlockReference(value) === undefined) {
+    if (
+      parseCanonicalBlockReference(value) === undefined &&
+      !(allowIssueNeeds && isIssueOrDefaultTask(value))
+    ) {
+      if (allowIssueNeeds) {
+        return `${JSON.stringify(value)} must name a canonical document block, issue, or default task (dispatch://<ISSUE>/tasks/default/<task>)`;
+      }
       return `${JSON.stringify(value)} is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>`;
     }
     if (seen.has(value)) {
@@ -394,15 +451,107 @@ export function typedBlockIdAttribute(id: string): string {
   return `id="${value}"`;
 }
 
-const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
+export interface DirectiveAttribute {
+  readonly name: string;
+  readonly text: string;
+  readonly quoted: string | undefined;
+}
+
+export interface TypedBlockOpening {
+  readonly colons: number;
+  readonly type: string;
+  readonly attributes: readonly DirectiveAttribute[];
+  readonly gaps: readonly string[];
+}
+
+export function typedFenceBrace(text: string, at: number): number {
+  const nameStart = at + runOf(text, at, ":");
+  if (nameStart - at < 3) return -1;
+  let brace = nameStart;
+  while (directiveNameChar(text.charAt(brace))) brace++;
+  return brace > nameStart && text.charAt(brace) === "{" ? brace : -1;
+}
+
+export function typedBlockOpening(line: string): TypedBlockOpening | undefined {
+  const brace = typedFenceBrace(line, 0);
+  if (brace === -1 || !line.endsWith("}")) return undefined;
+  const read = directiveAttributes(line.slice(brace + 1, -1));
+  if (read === undefined) return undefined;
+  const colons = runOf(line, 0, ":");
+  return { ...read, colons, type: line.slice(colons, brace) };
+}
+
+function attributeSpace(char: string): boolean {
+  return char === " " || (char >= "\t" && char <= "\r");
+}
+
+const BLOCK_ID_ATTRIBUTE = "blockId";
+
+function directiveAttributes(
+  value: string
+): Pick<TypedBlockOpening, "attributes" | "gaps"> | undefined {
+  const attributes: DirectiveAttribute[] = [];
+  const gaps: string[] = [];
+  const named = new Set<string>();
+  let hasId = false;
+  let offset = 0;
+  for (;;) {
+    const gap = offset;
+    while (offset < value.length && attributeSpace(value.charAt(offset))) offset++;
+    gaps.push(value.slice(gap, offset));
+    if (offset === value.length) break;
+    const start = offset;
+    const sigil = value.charAt(start);
+    let name: string;
+    let quoted: string | undefined;
+    if (sigil === "#") {
+      offset = start + 1;
+      while (
+        offset < value.length &&
+        !TYPED_BLOCK_ID_SHORTCUT_EXCLUDED.includes(value.charAt(offset))
+      )
+        offset++;
+      if (offset === start + 1 || hasId) return undefined;
+      hasId = true;
+      name = "id";
+    } else if (sigil === ".") {
+      offset = start + 1;
+      while (offset < value.length && directiveNameChar(value.charAt(offset))) offset++;
+      if (offset === start + 1) return undefined;
+      named.add("class");
+      name = "class";
+    } else {
+      while (offset < value.length && directiveNameChar(value.charAt(offset))) offset++;
+      name = value.slice(start, offset);
+      if (name === "") return undefined;
+      if (name === "id") {
+        const close = value.startsWith('="', offset) ? value.indexOf('"', offset + 2) : -1;
+        if (close === -1 || close === offset + 2 || hasId) return undefined;
+        hasId = true;
+        quoted = value.slice(offset + 2, close);
+        offset = close + 1;
+      } else {
+        if (name === BLOCK_ID_ATTRIBUTE || named.has(name)) return undefined;
+        named.add(name);
+        if (offset < value.length && value.charAt(offset) !== " ") {
+          const close = value.startsWith('="', offset) ? value.indexOf('"', offset + 2) : -1;
+          if (close === -1) return undefined;
+          quoted = value.slice(offset + 2, close);
+          offset = close + 1;
+        }
+      }
+    }
+    if (offset < value.length && !attributeSpace(value.charAt(offset))) return undefined;
+    attributes.push({ name, text: value.slice(start, offset), quoted });
+  }
+  return { attributes, gaps };
+}
 
 export function typedBlockOpeners(markdown: string): { type: string; opener: string }[] {
   const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
   const typedOpener = (text: string) => {
-    const [, colons, type] = TYPED_OPENER.exec(text) ?? [];
-    return colons === undefined || type === undefined
-      ? undefined
-      : { colons: colons.length, name: "ask", type };
+    const opening = typedBlockOpening(text);
+    return opening && { colons: opening.colons, name: "ask", type: opening.type };
   };
   return readAskBlocks(lines, {
     frontMatter: true,
