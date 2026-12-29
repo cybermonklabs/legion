@@ -262,6 +262,13 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
   Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
 
+- **An event's static recipients.**
+  This build's outbox sends an event to the recipients that its write recorded, and the build before ignores those rows: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.
+  This build looks up the recipients of an event only where the build before wrote it, and [the recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what that build published.
+  Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.
+  A consumer then reads the whole list and replaces its items and its cursor, so requests that alternate between the builds can read the whole list again and again.
+  An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.
+
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
   A browser edit's append takes the document's room lock alone.
