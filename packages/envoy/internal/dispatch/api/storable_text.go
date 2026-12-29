@@ -78,7 +78,7 @@ func unstorableBufferedRunes(value *bufio.Reader, units *int) error {
 		if char == 0 || char == utf8.RuneError && width == 1 || read+width == len(held) {
 			break
 		}
-		*units += text.RuneUnits16(char)
+		*units += 1
 		read += width
 	}
 	_, err = value.Discard(read)
