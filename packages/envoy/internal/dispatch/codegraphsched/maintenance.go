@@ -81,8 +81,9 @@ func scheduleRetirement(ctx context.Context, tx pgx.Tx, chain chainState, now ti
 	var busy bool
 	if err := tx.QueryRow(ctx, `select exists (
 		select 1 from codegraph_runs r join codegraph_chains c using (test, chain_id)
-		where r.state = 'open' and r.kind in ('update','full','initialize-index') and c.test = $1 and c.engine_hash = $2
-	)`, chain.Source.Test, chain.Engine.Hash).Scan(&busy); err != nil || busy {
+		where r.state = 'open' and c.test = $1 and c.engine_hash = $2
+		  and (r.kind in ('update','full') or (r.kind = 'initialize-index' and r.chain_id = $3))
+	)`, chain.Source.Test, chain.Engine.Hash, chain.ID).Scan(&busy); err != nil || busy {
 		return err
 	}
 	_, err := enqueueAuxiliary(ctx, tx, chain.request(KindRetire), "retire:"+chain.ID, now)

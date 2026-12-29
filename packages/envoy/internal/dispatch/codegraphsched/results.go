@@ -17,6 +17,7 @@ var retryWait = [...]time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute
 
 const jobSpecMismatchOutcome = "job-spec-mismatch"
 const indexInitializationFailed = "index-initialization"
+const initializerReadbackPending = "initializer-readback"
 
 func attemptOutcome(request JobRequest, result *Result) string {
 	if result == nil {
@@ -73,13 +74,58 @@ func updateFallback(kind JobKind, outcome string) bool {
 	return kind == KindUpdate && (outcome == "invariant" || outcome == "parent-missing")
 }
 
-func (s *Scheduler) recordVerifiedFallback(ctx context.Context, request JobRequest, result *Result, outcome string, ownsLease func() error) (bool, error) {
+func initializerNeedsReadback(result *Result) bool {
+	pending := false
+	for _, region := range indexRegions {
+		bucket := result.Buckets[region]
+		if bucket.Result == "ok" {
+			continue
+		}
+		if !bucket.InitializerReportedOK {
+			return false
+		}
+		pending = true
+	}
+	return pending
+}
+
+func sameInitializerStorage(chain chainState, request JobRequest) bool {
+	return chain.Source.RepositoryID == request.Source.RepositoryID && chain.Source.Repo == request.Source.Repo &&
+		chain.Engine.Hash == request.Engine.Hash && chain.Engine.Release == request.Engine.Release &&
+		maps.Equal(chain.Engine.Settings, request.Engine.Settings)
+}
+
+func checkInitializerRetirement(ctx context.Context, tx pgx.Tx, attempt attemptRow) error {
+	request := attempt.request
+	if request.Kind != KindInitializeIndex || attempt.jobTerminalObserved || attempt.pendingResult != nil {
+		return nil
+	}
+	var possiblyRunning bool
+	// The create intent can be recorded after the attempt was loaded.
+	if err := tx.QueryRow(ctx, `select exists (
+		select 1 from codegraph_attempts a join codegraph_engines e on e.test = $2 and e.hash = $3
+		where a.job_name = $1 and a.finished_at is null and e.state = 'retired'
+		  and (a.job_create_started_at is not null or a.job_created_at is not null or a.request->>'JobUID' <> '')
+	)`, request.Name, request.Test, request.Engine.Hash).Scan(&possiblyRunning); err != nil {
+		return err
+	}
+	if possiblyRunning {
+		return fmt.Errorf("UNKNOWN: initializer Job %s has no confirmed terminal state for retirement", request.Name)
+	}
+	return nil
+}
+
+func (s *Scheduler) recordPendingResult(ctx context.Context, attempt attemptRow, result *Result, outcome string, ownsLease func() error) (bool, error) {
+	request := attempt.request
 	if err := ownsLease(); err != nil {
 		return false, err
 	}
 	var recorded bool
 	err := duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
 		if err := lockTenant(ctx, tx, request.Test); err != nil {
+			return err
+		}
+		if err := checkInitializerRetirement(ctx, tx, attempt); err != nil {
 			return err
 		}
 		updated, err := tx.Exec(ctx, `update codegraph_attempts a set outcome = $2, result = $3
@@ -100,14 +146,43 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 	var state [2]BucketState
 	var readErr error
 	var fallbackReadErr error
+	var initializerReadErr error
+	if outcome == initializerReadbackPending {
+		indexes, err := s.ports.ReadState(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine})
+		initializerReadErr = indexInventoryError(request.ChainID, indexes, err)
+		if missing := missingIndexRegions(indexes); len(missing) > 0 {
+			initializerReadErr = errors.Join(initializerReadErr, fmt.Errorf("chain %s: UNKNOWN: awaiting initializer index readback in %v", request.ChainID, missing))
+		}
+		if initializerReadErr == nil {
+			verified := *result
+			verified.Outcome = ""
+			verified.Buckets = maps.Clone(result.Buckets)
+			for _, region := range indexRegions {
+				bucket := verified.Buckets[region]
+				bucket.Result, bucket.Reason = "ok", ""
+				verified.Buckets[region] = bucket
+			}
+			result, outcome = &verified, "ok"
+		}
+	}
 	var sequenceFloor int64
 	if updateFallback(request.Kind, outcome) {
-		indexes, err := s.ports.ReadState(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine})
-		sequenceFloor = regionalSequenceFloor(indexes)
+		chain := Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine}
+		indexes, err := s.ports.ReadState(ctx, chain)
 		fallbackReadErr = indexInventoryError(request.ChainID, indexes, err)
 		if missing := missingIndexRegions(indexes); len(missing) > 0 {
 			fallbackReadErr = errors.Join(fallbackReadErr, fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", request.ChainID, missing))
 		}
+		if fallbackReadErr == nil {
+			var receipts SeedReceipts
+			indexes, receipts, fallbackReadErr = s.readSeedIndexInventory(ctx, chain, indexes)
+			if fallbackReadErr == nil {
+				if err := checkSeedReceiptJoins(receipts, indexes); err != nil {
+					fallbackReadErr = fmt.Errorf("chain %s: UNKNOWN: %w", chain.ID, err)
+				}
+			}
+		}
+		sequenceFloor = regionalSequenceFloor(indexes)
 	}
 	if result != nil && (request.Kind == KindWithdraw || request.Kind == KindBucketGC) {
 		state, readErr = s.ports.ReadState(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine})
@@ -145,15 +220,21 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 			return err
 		}
 		var chain chainState
-		if buildKind(request.Kind) {
+		if buildKind(request.Kind) || request.Kind == KindInitializeIndex {
 			var err error
 			chain, err = readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, request.Test, request.ChainID))
 			if err != nil {
 				return err
 			}
 		}
+		if err := checkInitializerRetirement(ctx, tx, attempt); err != nil {
+			return err
+		}
 		if fallbackReadErr != nil && chain.accepts(request) {
 			return fallbackReadErr
+		}
+		if initializerReadErr != nil && sameInitializerStorage(chain, request) {
+			return initializerReadErr
 		}
 		updated, err := tx.Exec(ctx, `
 			update codegraph_attempts set finished_at = $2, outcome = $3, result = $4
@@ -163,7 +244,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		}
 		closed = true
 		if !buildKind(request.Kind) {
-			return finishAuxiliary(ctx, tx, attempt, outcome, state, now)
+			return finishAuxiliary(ctx, tx, chain, attempt, outcome, state, now)
 		}
 		failure, err := finishBuild(ctx, tx, chain, attempt, outcome, now, sequenceFloor)
 		if failure {
@@ -237,18 +318,10 @@ func deferRun(ctx context.Context, tx pgx.Tx, attempt attemptRow, outcome string
 	return err
 }
 
-func finishAuxiliary(ctx context.Context, tx pgx.Tx, attempt attemptRow, outcome string, state [2]BucketState, now time.Time) error {
+func finishAuxiliary(ctx context.Context, tx pgx.Tx, chain chainState, attempt attemptRow, outcome string, state [2]BucketState, now time.Time) error {
 	request := attempt.request
-	if request.Kind == KindInitializeIndex {
-		chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, request.Test, request.ChainID))
-		if err != nil {
-			return err
-		}
-		if chain.Source.RepositoryID != request.Source.RepositoryID || chain.Source.Repo != request.Source.Repo ||
-			chain.Engine.Hash != request.Engine.Hash || chain.Engine.Release != request.Engine.Release ||
-			!maps.Equal(chain.Engine.Settings, request.Engine.Settings) {
-			return endRun(ctx, tx, attempt.runID, "superseded", "index storage identity changed", now)
-		}
+	if request.Kind == KindInitializeIndex && !sameInitializerStorage(chain, request) {
+		return endRun(ctx, tx, attempt.runID, "superseded", "index storage identity changed", now)
 	}
 	if outcome != "ok" {
 		switch request.Kind {

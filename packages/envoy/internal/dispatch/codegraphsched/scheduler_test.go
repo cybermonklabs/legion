@@ -1306,6 +1306,52 @@ func TestInitializerProofStaysWithItsRepositoryPath(t *testing.T) {
 	}
 }
 
+func TestPendingInitializerReadbackSurvivesRenameBack(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.ports.indexMissing[1] = true
+	f.tick()
+	initializers := jobsOf(f.ports, KindInitializeIndex, engineA)
+	if len(initializers) != 1 {
+		t.Fatalf("want one initializer, got %+v", initializers)
+	}
+	original := initializers[0]
+	f.ports.finish(t, original, &Result{Buckets: map[string]BucketResult{
+		"us-west1":    {Result: "ok"},
+		"us-central1": {Result: "unresolved", InitializerReportedOK: true},
+	}})
+	if err := f.scheduler().Tick(f.ctx); err == nil || !strings.Contains(err.Error(), "awaiting initializer index readback") {
+		t.Fatalf("want the original attempt waiting for Central readback: %v", err)
+	}
+	delete(f.ports.jobs, original.Name)
+	delete(f.ports.results, original.Name)
+	renamed := original.Source
+	renamed.Repo = "github.com/example/renamed"
+	requireOK(t, f.admin.AddSource(f.ctx, renamed))
+	requireOK(t, f.admin.RemoveSource(f.ctx, renamed.Repo, true))
+	f.restart()
+	f.tick()
+	if state := f.runState(original.Name); state != "superseded" {
+		t.Fatalf("renamed source retained old active initializer: state=%q", state)
+	}
+	requireOK(t, f.admin.AddSource(f.ctx, original.Source))
+	f.restart()
+	err := f.scheduler().Tick(f.ctx)
+	var sequence int64
+	requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains where test`).Scan(&sequence))
+	if jobs := len(jobsOf(f.ports, KindInitializeIndex, engineA)); jobs != 1 || sequence != 0 {
+		t.Fatalf("rename back forgot pending initialization proof: initializerJobs=%d sequence=%d error=%v", jobs, sequence, err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "us-central1") {
+		t.Fatalf("returning to a missing index did not report Central as unknown: %v", err)
+	}
+	f.ports.indexMissing[1] = false
+	f.tick()
+	if got := f.latest(); got.Kind != KindFull || got.RunSequence != 1 {
+		t.Fatalf("restoration did not release the first allocation: %+v", got)
+	}
+}
+
 func TestInitializerRecoversAReceiptAfterTheJobExpires(t *testing.T) {
 	f := setup(t)
 	f.add(true, engineA)

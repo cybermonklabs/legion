@@ -231,6 +231,26 @@ func nextRunSequence(lastSequence, sequenceFloor int64) (int64, error) {
 	return current + 1, nil
 }
 
+func (s *Scheduler) readSeedIndexInventory(ctx context.Context, chain Chain, before [2]BucketState) ([2]BucketState, SeedReceipts, error) {
+	receipts, err := s.ports.ReadSeedReceipts(ctx, chain)
+	if err != nil {
+		return before, receipts, fmt.Errorf("chain %s: UNKNOWN: read seed receipts: %w", chain.ID, err)
+	}
+	if receipts[0] == nil || receipts[1] == nil {
+		return before, receipts, fmt.Errorf("chain %s: UNKNOWN: seed receipt inventory incomplete", chain.ID)
+	}
+	state, err := s.ports.ReadState(ctx, chain)
+	for i, region := range indexRegions {
+		if !state[i].Readable || (state[i].IndexMissing && !before[i].IndexMissing) {
+			err = errors.Join(err, fmt.Errorf("%s: index became unreadable or missing", region))
+		}
+	}
+	if err != nil {
+		return state, receipts, fmt.Errorf("chain %s: UNKNOWN: recheck regional indexes after seed receipt scan: %w", chain.ID, err)
+	}
+	return state, receipts, nil
+}
+
 func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState, state [2]BucketState, readErr error, now time.Time) ([2]BucketState, bool, error) {
 	if err := indexInventoryError(snapshot.ID, state, readErr); err != nil {
 		return state, false, err
@@ -239,29 +259,15 @@ func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState
 	if len(missing) > 0 && (snapshot.indexesInitializedAt != nil || snapshot.lastSequence > 0) {
 		return state, false, fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", snapshot.ID, missing)
 	}
-	if snapshot.indexesInitializedAt != nil && snapshot.lastSequence > 0 {
-		return state, true, nil
-	}
-	receipts, err := s.ports.ReadSeedReceipts(ctx, snapshot.Chain)
+	state, receipts, err := s.readSeedIndexInventory(ctx, snapshot.Chain, state)
 	if err != nil {
-		return state, false, fmt.Errorf("initialize chain %s: UNKNOWN: read seed receipts: %w", snapshot.ID, err)
-	}
-	if receipts[0] == nil || receipts[1] == nil {
-		return state, false, fmt.Errorf("initialize chain %s: UNKNOWN: seed receipt inventory incomplete", snapshot.ID)
-	}
-
-	before := state
-	state, err = s.ports.ReadState(ctx, snapshot.Chain)
-	for i, region := range indexRegions {
-		if !state[i].Readable || (state[i].IndexMissing && !before[i].IndexMissing) {
-			err = errors.Join(err, fmt.Errorf("%s: index became unreadable or missing", region))
-		}
-	}
-	if err != nil {
-		return state, false, fmt.Errorf("initialize chain %s: UNKNOWN: recheck regional indexes after seed receipt scan: %w", snapshot.ID, err)
+		return state, false, err
 	}
 	missing = missingIndexRegions(state)
 	unjoined := checkSeedReceiptJoins(receipts, state)
+	if snapshot.indexesInitializedAt != nil && snapshot.lastSequence > 0 && unjoined != nil {
+		return state, false, fmt.Errorf("chain %s: UNKNOWN: %w", snapshot.ID, unjoined)
+	}
 	if len(missing) > 0 && unjoined != nil {
 		return state, false, errors.Join(fmt.Errorf("chain %s: UNKNOWN: regional index missing in %v", snapshot.ID, missing), unjoined)
 	}
@@ -293,6 +299,17 @@ func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState
 		}
 		if chain.indexesInitializedAt != nil || chain.lastSequence > 0 {
 			return fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", chain.ID, missing)
+		}
+		var awaitingReadback bool
+		if err := tx.QueryRow(ctx, `select exists (
+			select 1 from codegraph_runs r join codegraph_attempts a using (run_id)
+			where r.test = $1 and r.chain_id = $2 and r.kind = 'initialize-index'
+			  and r.request->'Source'->>'repo' = $3 and a.outcome = $4 and a.result is not null
+		)`, chain.Source.Test, chain.ID, chain.Source.Repo, initializerReadbackPending).Scan(&awaitingReadback); err != nil {
+			return err
+		}
+		if awaitingReadback {
+			return fmt.Errorf("chain %s: UNKNOWN: awaiting initializer index readback in %v", chain.ID, missing)
 		}
 		if held, err := jobHeld(ctx, tx, chain.Source.Test, chain.ID, KindInitializeIndex, s.now()); err != nil || held {
 			return err
@@ -396,8 +413,12 @@ func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, listed bo
 	if attempt.request.HasUnboundSourceBundle() {
 		return s.settleBundleFailure(ctx, attempt, ErrSourceBundleInvalid, now, ownsLease)
 	}
-	if attempt.verifiedFallback != nil {
-		return s.settle(ctx, attempt, attempt.verifiedFallback, "", now, ownsLease)
+	if attempt.pendingResult != nil {
+		outcome := ""
+		if attempt.request.Kind == KindInitializeIndex {
+			outcome = initializerReadbackPending
+		}
+		return s.settle(ctx, attempt, attempt.pendingResult, outcome, now, ownsLease)
 	}
 	job, observeErr := s.ports.AdoptJob(ctx, attempt.request, ownsLease)
 	var mismatch *JobSpecMismatch
@@ -445,6 +466,7 @@ func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, listed bo
 		return nil
 	}
 	attempt.request.JobUID = job.UID
+	attempt.jobTerminalObserved = true
 	return s.settleReceipt(ctx, attempt, now, ownsLease)
 }
 
@@ -455,8 +477,11 @@ func (s *Scheduler) settleReceipt(ctx context.Context, attempt attemptRow, now t
 	}
 	if result != nil {
 		outcome := attemptOutcome(attempt.request, result)
-		if updateFallback(attempt.request.Kind, outcome) {
-			recorded, err := s.recordVerifiedFallback(ctx, attempt.request, result, outcome, ownsLease)
+		if attempt.request.Kind == KindInitializeIndex && initializerNeedsReadback(result) {
+			outcome = initializerReadbackPending
+		}
+		if outcome == initializerReadbackPending || updateFallback(attempt.request.Kind, outcome) {
+			recorded, err := s.recordPendingResult(ctx, attempt, result, outcome, ownsLease)
 			if err != nil || !recorded {
 				return err
 			}

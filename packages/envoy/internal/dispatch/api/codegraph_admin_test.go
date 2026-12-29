@@ -121,6 +121,80 @@ func TestCodegraphEnrollmentRefusesSettingsOutsideQualifiedEngineHash(t *testing
 	}
 }
 
+func TestCodegraphEnrollmentDistinguishesEffectiveEngineIdentity(t *testing.T) {
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		admins: []string{"alice"}, codegraphOwnerProject: "CGB", githubTestOptions: codegraphFixtureGitHub(t),
+	})
+	createTestProject(t, handler, "CGB")
+	source := codegraphSourceInput{Repo: codegraphAdminFixtureRepo, Test: true}
+	assertCodegraphStatus(t, dispatchRequest(t, handler, "POST", "/api/v2/codegraph-sources", source, "alice"), http.StatusNoContent)
+
+	original := codegraphTestEngine(true)
+	equivalent := original
+	equivalent.Settings = map[string]string{"CODEGRAPH_PARSE_TIMEOUT_MS": "10000"}
+	nondefault := original
+	nondefault.Engine = json.RawMessage(strings.Replace(string(original.Engine), `"parseTimeoutMs":10000`, `"parseTimeoutMs":20000`, 1))
+	nondefault.Settings = map[string]string{"CODEGRAPH_PARSE_TIMEOUT_MS": "20000"}
+	nondefault.Hash = fmt.Sprintf("%x", sha256.Sum256(nondefault.Engine))
+	newRelease := equivalent
+	newRelease.Release = "v1.2.4-fork.1"
+	newRelease.Engine = json.RawMessage(strings.Replace(string(original.Engine), `"cli":"1.2.3-fork.1"`, `"cli":"1.2.4-fork.1"`, 1))
+	newRelease.Hash = fmt.Sprintf("%x", sha256.Sum256(newRelease.Engine))
+
+	qualified := map[string]bool{original.Hash: true, nondefault.Hash: true, newRelease.Hash: true}
+	served.deps.CodegraphBuildProfile = func(repositoryID int64, hash string) error {
+		if repositoryID != codegraphAdminFixtureID || !qualified[hash] {
+			return fmt.Errorf("%w: wrong repository or engine for the measured disk pair", codegraphsched.ErrInvalid)
+		}
+		return nil
+	}
+	post := func(engine codegraphEngineInput, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		reply := dispatchRequest(t, handler, "POST", "/api/v2/codegraph-engines", engine, "alice")
+		assertCodegraphStatus(t, reply, want)
+		return reply
+	}
+	post(original, http.StatusNoContent)
+	if _, err := database.Pool.Exec(t.Context(), `update codegraph_engines set state = 'broken' where test and hash = $1`, original.Hash); err != nil {
+		t.Fatal(err)
+	}
+	post(equivalent, http.StatusNoContent)
+	for _, arm := range []struct {
+		name          string
+		engine        codegraphEngineInput
+		oldJSONReason string
+	}{
+		{"non-default-timeout", nondefault, "engine JSON does not match CODEGRAPH_PARSE_TIMEOUT_MS"},
+		{"new-release", newRelease, "engine CLI version does not match the release tag"},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			if arm.engine.Hash == original.Hash {
+				t.Fatal("the changed engine fixture still carries the old hash")
+			}
+			oldHash := arm.engine
+			oldHash.Hash = original.Hash
+			refusal := post(oldHash, http.StatusBadRequest)
+			if !strings.Contains(refusal.Body.String(), "hash does not match the engine JSON") {
+				t.Fatalf("replacement failed before verifying engine identity: %s", refusal.Body.String())
+			}
+			oldHash.Engine = original.Engine
+			refusal = post(oldHash, http.StatusBadRequest)
+			if !strings.Contains(refusal.Body.String(), arm.oldJSONReason) {
+				t.Fatalf("changed input with the original JSON failed for a different reason: %s", refusal.Body.String())
+			}
+			old, err := codegraphsched.ReadEngineRegistration(t.Context(), database.Pool, original.Hash, true)
+			if err != nil || old.Release != equivalent.Release || !reflect.DeepEqual(old.Settings, equivalent.Settings) {
+				t.Fatalf("mismatched input changed old engine: %+v, %v", old, err)
+			}
+			post(arm.engine, http.StatusNoContent)
+			registered, err := codegraphsched.ReadEngineRegistration(t.Context(), database.Pool, arm.engine.Hash, true)
+			if err != nil || registered.Release != arm.engine.Release || !reflect.DeepEqual(registered.Settings, arm.engine.Settings) {
+				t.Fatalf("changed engine was not registered at its own hash: %+v, %v", registered, err)
+			}
+		})
+	}
+}
+
 func TestCodegraphOperatorRoutesRefuseUnauthorizedCallers(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{

@@ -204,6 +204,8 @@ type BucketResult struct {
 	Entry   string `json:"entry,omitempty"`
 	Receipt string `json:"receipt,omitempty"`
 	Reason  string `json:"reason,omitempty"`
+	// InitializerReportedOK records a receipt whose index has not passed fresh readback.
+	InitializerReportedOK bool `json:"-"`
 }
 
 type Result struct {

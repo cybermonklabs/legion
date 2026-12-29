@@ -278,6 +278,17 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 			successes++
 			selected = pods[regionalReceiptPod(regional.Receipt, prefix)].payload
 		}
+		if request.Kind == codegraphsched.KindInitializeIndex && regional.Result == "unresolved" {
+			for _, pod := range result.Pods {
+				receipt := pods[pod]
+				status := receipt.payload.Buckets[region]
+				if status.Result == "ok" && status.Entry == "" {
+					regional.InitializerReportedOK = true
+					regional.Receipt = receipt.name
+					break
+				}
+			}
+		}
 		result.Buckets[region] = regional
 	}
 	switch {
