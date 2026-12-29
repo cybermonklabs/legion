@@ -907,6 +907,14 @@ const githubJobKind = "job"
 
 const githubMentionKind = "mention"
 
+// IsGithubMentionSubject reports whether subject is a repository's mention subject,
+// notifications.github.<owner>.<repo>.mention, to which GithubEnvelopes routes a copy of each
+// comment or review that mentions the trigger.
+func IsGithubMentionSubject(subject string) bool {
+	kind, more, ok := githubKindToken(subject)
+	return ok && !more && kind == githubMentionKind
+}
+
 const githubDefaultBranchKind = "default_branch"
 
 // GithubEventStreamsKind separates cipher's Event Streams from webhook deliveries.

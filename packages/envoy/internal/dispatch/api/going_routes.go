@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -340,6 +341,11 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	after := goingResumeFrom(r)
+	var answer *goingAnswerTree
+	read := after
+	if wantsDisplayTrees(r) {
+		answer, read = &goingAnswerTree{}, 0
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -361,10 +367,18 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
-		frames, state, err := s.readGoingStream(ctx, id, after)
+		frames, state, err := s.readGoingStream(ctx, id, read)
 		if err != nil || ctx.Err() != nil {
 			return
 		}
+		if len(frames) != 0 {
+			read = frames[len(frames)-1].Sequence
+		}
+		if err := answer.streamed(frames); err != nil {
+			slog.Warn("dispatch going: read an answer for its tree", "request", id, "error", err)
+			return
+		}
+		frames = slices.DeleteFunc(frames, func(frame goingEvent) bool { return frame.Sequence <= after })
 		if !state.Withdrawn && len(frames) != 0 {
 			visible, err := s.canReplayShortCard(ctx, id, actor)
 			if err != nil {

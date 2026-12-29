@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -73,7 +75,7 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 		t.Fatalf("snapshot joined edit: %v", err)
 	}
 	editLiveTree(t, service, artifactID, appendBlocks(t, "typed"))
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit edit transaction: %v", err)
 	}
 	close(resume)
@@ -92,9 +94,28 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 	}
 }
 
+var errCommitAnswerLost = errors.New("commit outcome unknown")
+
+type lostCommitAnswerTx struct {
+	pgx.Tx
+}
+
+func (tx lostCommitAnswerTx) Commit(ctx context.Context) error {
+	if err := tx.Tx.Commit(ctx); err != nil {
+		return err
+	}
+	return errCommitAnswerLost
+}
+
 func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	failed := make(chan struct{})
+	service.beforeFailedEviction = func(room string) {
+		if room == artifactID {
+			close(failed)
+		}
+	}
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -102,17 +123,14 @@ func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 		t.Fatalf("begin edit transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
+	joined, ledger := service.Join(ctx, lostCommitAnswerTx{Tx: tx})
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
 		t.Fatalf("apply joined edit: %v", err)
 	}
-	if err := ledger.runQueue(ctx, ledger.recordSettlementCredit); err != nil {
-		t.Fatalf("run the edit's write phase: %v", err)
+	if err := ledger.Commit(ctx); !errors.Is(err, errCommitAnswerLost) {
+		t.Fatalf("commit = %v, want its lost answer", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit edit transaction: %v", err)
-	}
-	ledger.fail(errors.New("commit outcome unknown"))
+	testwait.Receive(t, "the write's room to fail, since the commit may have landed", failed)
 	if got, err := service.Text(ctx, artifactID); err != nil || got != "after\n" {
 		t.Fatalf("document after failing its live write = %q (%v), want the committed text", got, err)
 	}
@@ -184,7 +202,7 @@ func TestAJoinedWritesVersionNamesItsWriterNotAConnectedBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("snapshot joined edit: %v", err)
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit edit transaction: %v", err)
 	}
 	ledger.publish()

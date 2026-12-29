@@ -248,13 +248,26 @@ func issueChainTermStepping(chain, from, parent string, seen func(alias string) 
 }
 
 func IssueComponentOwnerTerms(chain string, byteOrder bool) string {
+	return issueComponentOwnerTermsReading(chain, byteOrder, `join issue_components ic on ic.issue_key = c.key`)
+}
+
+// IssueComponentOwnerTermsByKey is IssueComponentOwnerTerms that reads each issue's row of
+// issue_components by the issue's key, as IssueChainTermByKey reads each parent. At a cut that
+// table is built from events, and a join could build it for every issue of the deployment.
+func IssueComponentOwnerTermsByKey(chain string, byteOrder bool) string {
+	return issueComponentOwnerTermsReading(chain, byteOrder, `cross join lateral (
+			select one.mode, one.reason from issue_components one where one.issue_key = c.key offset 0
+		) ic`)
+}
+
+func issueComponentOwnerTermsReading(chain string, byteOrder bool, components string) string {
 	start := `c.start`
 	if byteOrder {
 		start = `c.start collate "C"`
 	}
 	return chain + `, comp_owner as (
 		select distinct on (` + start + `) c.start as key, c.key as owner_key, ic.mode, ic.reason
-		from comp_chain c join issue_components ic on ic.issue_key = c.key
+		from comp_chain c ` + components + `
 		order by ` + start + `, c.depth
 	)`
 }

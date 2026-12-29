@@ -20,6 +20,7 @@ import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
+import { unsubscribeEventLine } from "./unsubscribe-words";
 
 function inheritedPriorityLine(payload: IssueEventPayload): string | undefined {
   const changed = payload.changed ?? [];
@@ -334,12 +335,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "child.removed":
       return `Removed child ${event.payload.child_key}`;
     case "subscription.remove_requested":
-      return [
-        "Unsubscribe requested for ",
-        { sessionId: event.payload.session_id, storedTitle: undefined },
-      ];
     case "subscription.removed":
-      return ["Unsubscribed ", { sessionId: event.payload.session_id, storedTitle: undefined }];
+      return unsubscribeEventLine(event);
     case "ask.follower_added":
       return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows an ask"];
     case "ask.follower_removed":

@@ -75,6 +75,7 @@ with_tools_test(
         "module": "packages/envoy",
         "package": "./internal/cipher/proxyrules",
         "run": anchored(MODEL_TESTS),
+        "tags": ["testhooks"],
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     })},
     tags = [

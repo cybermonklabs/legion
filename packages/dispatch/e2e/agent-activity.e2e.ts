@@ -4,6 +4,7 @@
 import {
   agentLink,
   expectPane,
+  expectPaneWidths,
   liveAddress,
   openColumn,
   openFromAgents,
@@ -94,11 +95,11 @@ async function publishLongTurn(sessionId: string): Promise<void> {
   );
 }
 
-async function publishPlan(sessionId: string): Promise<void> {
+async function publishPlan(sessionId: string, current = "Write the parser"): Promise<void> {
   await publishAgentStreamFrame(sessionId, {
     entries: [
       { content: "Read the notes", status: "completed" },
-      { content: "Write the parser", status: "in_progress" },
+      { content: current, status: "in_progress" },
     ],
     kind: "plan",
     seq: 2,
@@ -110,6 +111,13 @@ async function expectLongTurn(view: Locator): Promise<void> {
   await expect(view.getByText("Paragraph 59.")).toBeVisible();
 }
 
+async function widthOfPills(page: Page, pills: Locator, wanted: number): Promise<void> {
+  const width = () => pills.evaluate((row) => row.getBoundingClientRect().width);
+  const { height, width: windowWidth } = page.viewportSize() ?? { height: 900, width: 1_440 };
+  await page.setViewportSize({ height, width: windowWidth + wanted - (await width()) });
+  await expect.poll(width).toBe(wanted);
+}
+
 async function readFromTheMiddle(page: Page, view: Locator): Promise<void> {
   await expectLongTurn(view);
   const last = view.getByText("Paragraph 59.");
@@ -117,6 +125,18 @@ async function readFromTheMiddle(page: Page, view: Locator): Promise<void> {
   await thread.hover();
   await page.mouse.wheel(0, await thread.evaluate((box) => -box.scrollTop / 2));
   await expect(last).not.toBeInViewport();
+  await page.waitForTimeout(500);
+  await page.mouse.wheel(
+    0,
+    await thread.evaluate((box) => {
+      const middle = box.getBoundingClientRect().top + box.clientHeight / 2;
+      const paragraph = [...box.querySelectorAll("p")]
+        .map((each) => each.getBoundingClientRect())
+        .find(({ bottom }) => bottom > middle);
+      if (paragraph === undefined) throw new Error("no paragraph is across the thread's middle");
+      return paragraph.top + paragraph.height / 2 - middle;
+    })
+  );
   await page.waitForTimeout(500);
 }
 
@@ -256,6 +276,124 @@ test("a view that was in the background when the pane closed comes back with the
     await expectPane(view, first);
     await expect(pane).toHaveCount(0);
     await expectInPlace(view.getByTestId("agent-thread"), reading);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a live view opened, two frames waited on, and the window resized twice
+test("from 768 px the two pills keep one row and a long to-do is cut, and below it the to-do pill shows the count alone", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 1_440 });
+    await page.goto(liveAddress(agent));
+    const view = frontLiveView(page);
+    await expectLongTurn(view);
+    const entry = "Write the parser for each of the formats that the old importer reads. ".repeat(
+      3
+    );
+    await publishPlan(agent.id, entry.trim());
+    await publishAgentStreamFrame(agent.id, {
+      kind: "subagents",
+      seq: 3,
+      subagents: [
+        { id: "A", state: "running", title: "Write the tests" },
+        { id: "B", state: "completed", title: "List the files" },
+      ],
+      v: 1,
+    });
+    await expect(view.getByTestId("agent-subagent").first()).toBeVisible();
+    await view.getByRole("button", { name: "Activity" }).click();
+
+    const pills = view.getByTestId("agent-activity-pills");
+    const todo = pills.getByRole("button", { name: /^1\/2 done/ });
+    const subagents = pills.getByRole("button", { name: "2 subagents · 1 running", exact: true });
+    const boxes = async () => {
+      const [row, first, second] = await Promise.all(
+        [pills, todo, subagents].map((each) => each.boundingBox())
+      );
+      if (row == null || first == null || second == null) throw new Error("a pill is not drawn");
+      return { first, row, second };
+    };
+
+    await widthOfPills(page, pills, 768);
+    await expect(todo).toHaveAccessibleName(`1/2 done · ${entry.trim()}`);
+    const wide = await boxes();
+    expect(wide.second.y).toBe(wide.first.y);
+    expect(wide.second.x + wide.second.width).toBeLessThanOrEqual(wide.row.x + wide.row.width);
+    expect(wide.row.height).toBe(wide.first.height);
+
+    await widthOfPills(page, pills, 767);
+    await expect(todo).toHaveAccessibleName("1/2 done");
+    const narrow = await boxes();
+    expect(narrow.first.width).toBeLessThan(wide.first.width / 2);
+    expect(narrow.second.y).toBe(narrow.first.y);
+    expect(wide.second.width).toBe(narrow.second.width);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two live views opened side by side on a long turn, and two frames waited on
+test("two pills that wrap in a narrow pane of a wide touch screen each keep a 44 px press", async ({
+  browser,
+}) => {
+  const [left, right] = await seedWorkspaceAgents(2);
+  if (left === undefined || right === undefined) throw new Error("two agents were not seeded");
+  for (const { id } of [left, right]) await publishLongTurn(id);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 1_440 });
+    await page.goto(liveAddress(left, right));
+    await expectPaneWidths(page, 391.5, 391.5);
+    const view = sidePane(page, "left");
+    await expectLongTurn(view);
+    await publishAgentStreamFrame(left.id, {
+      entries: Array.from({ length: 16 }, (_, index) => ({
+        content: `Step ${index}`,
+        status: index < 12 ? "completed" : "pending",
+      })),
+      kind: "plan",
+      seq: 2,
+      v: 1,
+    });
+    await publishAgentStreamFrame(left.id, {
+      kind: "subagents",
+      seq: 3,
+      subagents: Array.from({ length: 12 }, (_, index) => ({
+        id: `S${index}`,
+        state: index < 3 ? "running" : "completed",
+        title: `Part ${index}`,
+      })),
+      v: 1,
+    });
+    const pills = view.getByTestId("agent-activity-pills");
+    const todo = pills.getByRole("button", { name: /^12\/16 done/ });
+    const subagents = pills.getByRole("button", { name: "12 subagents · 3 running", exact: true });
+    await expect(todo).toBeVisible();
+    await expect(subagents).toBeVisible();
+    const [first, second] = [await todo.boundingBox(), await subagents.boundingBox()];
+    expect(second?.y ?? 0, "the pills wrap").toBeGreaterThan(first?.y ?? 0);
+    const missed = await pills.getByRole("button").evaluateAll((buttons) =>
+      buttons.flatMap((button) => {
+        const box = button.getBoundingClientRect();
+        const middle = box.y + box.height / 2;
+        return [-21, 0, 21]
+          .filter(
+            (from) =>
+              !button.contains(document.elementFromPoint(box.x + box.width / 2, middle + from))
+          )
+          .map((from) => `${button.textContent}, ${from} px from its middle`);
+      })
+    );
+    expect(missed, "each pill takes a press 21 px above and below its middle").toEqual([]);
   } finally {
     await context.close();
   }

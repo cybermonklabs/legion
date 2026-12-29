@@ -167,6 +167,7 @@ func withStatic(t *testing.T, text string, users ...*rigStatic) string {
 
 type rigServer struct {
 	srv        *natsserver.Server
+	stop       func()
 	url        string
 	path, head string
 }
@@ -198,15 +199,8 @@ func startRigServer(t *testing.T, name, clusterBlock, text string) *rigServer {
 	opts, err := natsserver.ProcessConfigFile(path)
 	require.NoError(t, err, "nats-server refuses the render:\n%s", text)
 	opts.NoSigs = true
-	srv, err := natsserver.NewServer(opts)
-	require.NoError(t, err)
-	go srv.Start()
-	t.Cleanup(func() {
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	})
-	require.True(t, srv.ReadyForConnections(testwait.UntilGiveUp(t)), "the server did not start")
-	return &rigServer{srv: srv, url: srv.ClientURL(), path: path, head: head}
+	srv, stop := testnats.StartOptions(t, opts)
+	return &rigServer{srv: srv, stop: stop, url: srv.ClientURL(), path: path, head: head}
 }
 
 func (s *rigServer) reload(t *testing.T, text string) {

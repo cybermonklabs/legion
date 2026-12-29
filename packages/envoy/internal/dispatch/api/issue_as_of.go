@@ -162,22 +162,26 @@ func (s *server) askFieldsAtTheCut(ctx context.Context, asks []model.Ask, at fun
 			return nil, fmt.Errorf("read which asks' anchor blocks no record gives at the cut: %w", err)
 		}
 	}
-	for index, ask := range asks {
-		place := at(index)
-		leaveOut(ctx, place+"/"+model.ReferencedByCountKey, place+"/rewrite")
-		leaveOutAskParts(ctx, place, len(ask.Options), ask.Answer != nil)
-		if wordingUnknown[ask.ID] {
-			leaveOutAskWording(ctx, place, trees)
-		}
-		if ask.WaitingOnPerson == "" {
-			leaveOut(ctx, place+"/waiting_on_person")
-		}
-		if ask.Approval != nil && len(ask.Approval.Documents) == 0 {
-			leaveOut(ctx, place+"/approval/documents")
-		}
-		if undatedBlocks[ask.ID] {
-			leaveOut(ctx, place+"/anchor/block_id")
-		}
+	for index := range asks {
+		ask := &asks[index]
+		applyAskFieldsAtTheCut(ctx, ask, at(index), trees, wordingUnknown[ask.ID], undatedBlocks[ask.ID])
 	}
 	return undatedBlocks, nil
+}
+
+func applyAskFieldsAtTheCut(ctx context.Context, ask *model.Ask, place string, trees, wordingUnknown, undatedBlock bool) {
+	leaveOut(ctx, place+"/"+model.ReferencedByCountKey, place+"/rewrite")
+	leaveOutAskParts(ctx, place, len(ask.Options), ask.Answer != nil)
+	if wordingUnknown {
+		leaveOutAskWording(ctx, place, trees)
+	}
+	if ask.WaitingOnPerson == "" {
+		leaveOut(ctx, place+"/waiting_on_person")
+	}
+	if ask.Approval != nil && len(ask.Approval.Documents) == 0 {
+		leaveOut(ctx, place+"/approval/documents")
+	}
+	if undatedBlock {
+		leaveOut(ctx, place+"/anchor/block_id")
+	}
 }

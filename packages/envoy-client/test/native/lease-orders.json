@@ -325,6 +325,192 @@
         "page",
         "answer arrives"
       ]
+    },
+    {
+      "name": "K3, second run: the answer to the library's own claim is lost, and a page says superseded",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "connection",
+        "request arrives",
+        "answer lost",
+        "page"
+      ]
+    },
+    {
+      "name": "K3, second run: the claim after the read that names this session is lost as well",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "connection",
+        "request arrives",
+        "answer lost",
+        "page",
+        "request arrives",
+        "answer arrives",
+        "request lost"
+      ]
+    },
+    {
+      "name": "K3, second run: and the answers to two such claims in a row",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "connection",
+        "request arrives",
+        "answer lost",
+        "page",
+        "request arrives",
+        "answer arrives",
+        "request arrives",
+        "answer lost",
+        "time",
+        "request arrives",
+        "answer lost"
+      ]
+    },
+    {
+      "name": "K8: a hold ends the naming for good, also where the host names the session before again",
+      "events": ["want", "request arrives", "answer arrives", "want after another session"]
+    },
+    {
+      "name": "C5: an older read brings back an epoch that has ended, once the host has given the role up",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "heartbeat",
+        "request arrives",
+        "other takes",
+        "page",
+        "release",
+        "answer arrives"
+      ]
+    },
+    {
+      "name": "rule 8: the wish of a claim that gives way to the read is asked again",
+      "events": ["want", "request arrives", "answer arrives", "other takes", "want", "page"]
+    },
+    {
+      "name": "E3, fifth run: a release, a wish and a release before the first one has gone out",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "connection",
+        "release",
+        "want",
+        "release"
+      ]
+    },
+    {
+      "name": "E3: a claim by force without an epoch before the release has gone out",
+      "events": ["want", "request arrives", "answer arrives", "connection", "release", "take blind"]
+    },
+    {
+      "name": "E3: a release while the claim that follows no_lease is open",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "heartbeat",
+        "request arrives",
+        "answer arrives",
+        "release"
+      ]
+    },
+    {
+      "name": "A1: a wish before the release of a refused epoch has gone out",
+      "events": ["want", "request arrives", "answer arrives", "rights go", "page", "want"]
+    },
+    {
+      "name": "the rights come back before the release of a refused epoch has gone out",
+      "events": ["want", "request arrives", "answer arrives", "rights go", "page", "rights come"]
+    },
+    {
+      "name": "E3: a release while the claim after no_lease has won, and its answer is lost",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "heartbeat",
+        "request arrives",
+        "answer arrives",
+        "request arrives",
+        "answer lost",
+        "release",
+        "time"
+      ]
+    },
+    {
+      "name": "E3: a release after a read has named a new epoch, and the claim for it is told to wait",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "heartbeat",
+        "request arrives",
+        "answer arrives",
+        "request arrives",
+        "answer lost",
+        "rights go",
+        "rights come",
+        "request arrives",
+        "answer arrives",
+        "told to wait",
+        "release"
+      ]
+    },
+    {
+      "name": "a release after a read has named the epoch of a claim whose answer was lost, and the next claim is told to wait",
+      "events": [
+        "take blind",
+        "request arrives",
+        "answer lost",
+        "time",
+        "request arrives",
+        "answer arrives",
+        "told to wait",
+        "release"
+      ]
+    },
+    {
+      "name": "E3: a release that went out is not repeated once its epoch is known as lost",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "connection",
+        "leases are lost",
+        "release",
+        "time",
+        "receipt of an ended epoch",
+        "time"
+      ]
+    },
+    {
+      "name": "an epoch that has ended is not held again by a slow answer, though the host wants the role again after its release",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "connection",
+        "request arrives",
+        "other takes",
+        "release",
+        "receipt of an ended epoch",
+        "want",
+        "answer arrives"
+      ]
     }
   ]
 }
