@@ -242,15 +242,18 @@ func TestClaimTaskRaisesTheFirstEntryOfALiveRootArchitectWhoseRowNamesNoEntryAnd
 }
 
 // The pass holds the issue's row, as one that admits the root does, and asks for what the root is owed once the request
-// waits.
+// waits. The architect has no row in this run yet, so the request inserts one, and that needs the issue's row.
 func TestClaimTaskOfARootArchitectAndAPassOfAdmissionDoNotWaitForEachOther(t *testing.T) {
 	h, architect := rootArchitectBeforeItsFirstEntry(t)
 	records := record.NewStore()
 	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "delete from phases where issue = 'LEGION-208' and role = 'architect'"); err != nil {
+			return err
+		}
 		return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-208", Ref: "dispatch://LEGION-208/ask/ask-1",
 			Decision: record.DecisionAskAnswered, Actor: "user:alice", At: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 	}); err != nil {
-		t.Fatalf("keep a decision for LEGION-208: %v", err)
+		t.Fatalf("drop the architect's row and keep a decision for LEGION-208: %v", err)
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	if err := store.TransactAdmission(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -261,11 +264,14 @@ func TestClaimTaskOfARootArchitectAndAPassOfAdmissionDoNotWaitForEachOther(t *te
 			answered <- h.requestUnsettled(http.MethodPost, "/legion/v1/claims/task",
 				map[string]string{"claimToken": string(architect.token), "sessionId": architect.session, "secret": architect.secret}, nil)
 		}()
-		testwait.Eventually(t, "the request to wait for the pass", func() bool {
+		testwait.Eventually(t, "the request to wait for the pass, or to end", func() bool {
 			var waiting int
 			err := h.store.Pool().QueryRow(t.Context(), "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waiting)
-			return err == nil && waiting == 1
+			return len(answered) == 1 || err == nil && waiting == 1
 		})
+		if len(answered) == 1 {
+			t.Error("the request ended during the pass")
+		}
 		_, _, err := records.UnclaimedKept(ctx, tx, "LEGION-208")
 		return err
 	}); err != nil {
