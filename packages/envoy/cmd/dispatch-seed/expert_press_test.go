@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,19 @@ func TestExpertPressSeedOnTheSchemaBeforeTheBlockTextViews(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
+	for _, stem := range []string{
+		"20261229071436_document_block_text_validate_key",
+		"20261229071435_document_block_text_version_key",
+		"20261229071434_document_block_text_ranges",
+	} {
+		down, err := os.ReadFile("../../internal/dispatch/store/migrations/" + stem + ".down.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(ctx, "begin;"+string(down)+"commit;"); err != nil {
+			t.Fatalf("undo %s before the views: %v", stem, err)
+		}
+	}
 	if _, err := database.Pool.Exec(ctx, `drop view document_block_history, document_block_text_store`); err != nil {
 		t.Fatalf("drop the views that 20261228084004 and 20261229010500 make: %v", err)
 	}

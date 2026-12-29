@@ -300,8 +300,8 @@ func TestTheDrainNamesTheSessionThatWroteTheFirstVersionHoldingTheBlock(t *testi
 	ctx := context.Background()
 	first := seeded.written - 1
 	if tag, err := database.Pool.Exec(ctx, `
-		insert into document_block_texts (artifact_id, block_id, version, text)
-		select artifact_id, block_id, $3, text from document_block_texts
+		insert into document_block_texts (artifact_id, block_id, version, kept_text)
+		select artifact_id, block_id, $3, text from document_block_history
 		where artifact_id = $1::uuid and block_id = any($2::text[]) and version = $4
 	`, spec.id, []string{"d2", "g2"}, first, seeded.written); err != nil || tag.RowsAffected() != 2 {
 		t.Fatalf("copy the texts of d2 and g2 at version %d to version %d: %d rows (%v), want 2", seeded.written, first, tag.RowsAffected(), err)

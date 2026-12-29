@@ -51,7 +51,7 @@ func TestAPinnedReadOfABlockHiddenFromTheReaderAnswersWhatNobodyHolds(t *testing
 		values ($1::uuid, 'private', $2, 'paragraph', '', $3, 1, now())
 	`, issue.PrimaryArtifactID, refKey+"#private", privateText)
 	seedExec(t, database, "the blocks' recorded texts", `
-		insert into document_block_texts (artifact_id, block_id, version, text) values
+		insert into document_block_texts (artifact_id, block_id, version, kept_text) values
 			($1::uuid, 'private', 1, $2), ($1::uuid, 'gone', 1, $3), ($1::uuid, 'gone', 2, null)
 	`, issue.PrimaryArtifactID, privateText, goneText)
 	tx, err := database.Pool.Begin(ctx)

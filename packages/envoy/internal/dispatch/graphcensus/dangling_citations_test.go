@@ -78,7 +78,7 @@ func insertTestBlock(t *testing.T, database *store.Store, document testDocument,
 		t.Fatalf("write block %s of %s: %v", blockID, document.refKey, err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, 1, $3)
+		insert into document_block_texts (artifact_id, block_id, version, kept_text) values ($1::uuid, $2, 1, $3)
 	`, document.id, blockID, "Block "+blockID+"."); err != nil {
 		t.Fatalf("record the text of block %s of %s: %v", blockID, document.refKey, err)
 	}
@@ -195,7 +195,7 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 	citeFromComment(t, database, firstComment, fixture.decisions.refKey+"#never-held")
 	citeFromComment(t, database, firstComment, fixture.spec.refKey+"#held-x")
 	if _, err := database.Pool.Exec(ctx, `
-		insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, 'edited-out', 1, 'A section an edit deleted.')
+		insert into document_block_texts (artifact_id, block_id, version, kept_text) values ($1::uuid, 'edited-out', 1, 'A section an edit deleted.')
 	`, fixture.decisions.id); err != nil {
 		t.Fatalf("record the text of the block an edit deleted: %v", err)
 	}

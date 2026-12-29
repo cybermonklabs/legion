@@ -463,7 +463,7 @@ func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	processAllPending(t, database, embedder)
 	var south string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select block_id from document_block_texts
+		select block_id from document_block_history
 		 where artifact_id = $1::uuid and text like '%south harbour%'
 		 order by version desc limit 1`, document.ID).Scan(&south); err != nil {
 		t.Fatalf("read the block of the south section's paragraph: %v", err)

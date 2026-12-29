@@ -31,9 +31,9 @@
 		select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
 	)) as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from document_block_history t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = k.block_artifact_id and t.block_id = k.block_id and t.text is not null
+		where t.artifact_id = k.block_artifact_id and t.block_id = k.block_id and t.present
 		order by t.version limit 1
 	) first on true
 		left join lateral (select stored_node.state as stored_state, /* the node's stored state and visibility */stored_node.visibility as stored_visibility from graph_nodes stored_node

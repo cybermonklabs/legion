@@ -110,7 +110,7 @@ func insertPrefixBlockText(t *testing.T, tx pgx.Tx, artifactID, blockID string, 
 	t.Helper()
 	ctx := context.Background()
 	if _, err := tx.Exec(ctx, `
-		insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, $3, $4)
+		insert into document_block_texts (artifact_id, block_id, version, kept_text) values ($1::uuid, $2, $3, $4)
 	`, artifactID, blockID, version, body); err != nil {
 		t.Fatalf("record block %s at version %d: %v", blockID, version, err)
 	}

@@ -675,7 +675,7 @@ func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 		return fixture
 	}
 	seedExec(t, database, "the private block's text at version 1", `
-		insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, 1, $3)
+		insert into document_block_texts (artifact_id, block_id, version, kept_text) values ($1::uuid, $2, 1, $3)
 	`, fixture.specID, privateBlockID, "A passage about "+privateNodePhrase+".")
 	for _, link := range []struct{ from, fromNode, to string }{
 		{"first", fixture.first, fixture.private},

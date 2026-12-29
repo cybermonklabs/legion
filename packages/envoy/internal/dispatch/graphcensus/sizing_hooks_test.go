@@ -103,7 +103,7 @@ func TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares(t *testing.T) {
 		}
 		for _, block := range slices.Sorted(maps.Keys(written)) {
 			if _, err := database.Pool.Exec(ctx, `
-				insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, $3, $4)
+				insert into document_block_texts (artifact_id, block_id, version, kept_text) values ($1::uuid, $2, $3, $4)
 			`, document, block, number, written[block]); err != nil {
 				t.Fatalf("record block %s at version %d: %v", block, number, err)
 			}
