@@ -27,7 +27,9 @@ When the count is `null`, one skill coverage entry names the selected host and g
 
 - `skill call time unknown` means a retained call has no recorded start time and cannot be placed in any requested period.
 
-The receipt reports a changed transcript first, then a host hold or dated pending call, then a missing or loading session row, then replacement, then unknown call time.
+- `skill transcript coverage unknown` means the selected generation has no known transcript coverage for that host.
+
+The receipt reports a changed transcript first, then a host hold or dated pending call, then a missing or loading session row, then replacement, then unknown call time, then unknown host coverage.
 A loading reason can also report replacement when both affect the same count.
 A loading transcript can still show confirmed reads from committed records, with an unknown count and offer inventory.
 When call timing is the only gap, the response keeps confirmed dated reads and any verified offer inventory.
@@ -72,6 +74,7 @@ The issue inspector's **Workflow skills** tab finds sessions named in the issue'
 It finds sessions with verified committed transcripts that are outside the issue session map.
 It keeps confirmed entries and gives a coverage notice when the store cannot prove a visit's transcript or issue-map status at the cutoff.
 Only transcript batches committed before the cutoff can establish an entry.
+A transcript without a start time leaves a notice when its end time does not rule out overlap with the window.
 The list also reports a host load that overlaps the evidence read, or a host in the result whose load could only be checked after the read.
 An unproved visit cannot establish an ancestry anchor.
 

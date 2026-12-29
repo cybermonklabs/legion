@@ -1241,6 +1241,52 @@ if (binary) {
     }
   }, 60_000);
 
+  test("Skills reports an unknown count for a quiet transcript without selected-host coverage", async () => {
+    const native = nativeFixture(binary);
+    try {
+      native.prepare();
+      const probe = skills("quiet", window);
+      const coveredHost = {
+        source: "transcripts",
+        host,
+        through: to,
+        state: "complete" as const,
+        detail: null,
+      };
+      const snapshot = native.census();
+      expect(snapshot.sessions).toContainEqual(expect.arrayContaining([host, "quiet", 2]));
+      expect(snapshot.loads).toContainEqual([host, 2, to + 30 * 60_000 - 1]);
+      expect(snapshot.calls.some(([onHost, id]) => onHost === host && id === "quiet")).toBe(false);
+      const complete = await routeFixture(native.read, async () => [coveredHost]);
+      try {
+        count(await complete.get(probe.route, probe.selector), complete.generation, 0);
+      } finally {
+        await complete.close();
+      }
+      const uncovered = await routeFixture(native.read, async () => [
+        { ...coveredHost, host: cleanHost },
+      ]);
+      try {
+        const body = success(
+          await uncovered.get(probe.route, probe.selector),
+          uncovered.generation,
+          sessionSkillsSchema.parse
+        );
+        expect(body.receipt.coverage).toContainEqual(
+          expect.objectContaining({ source: "transcripts", host, state: "unknown", through: null })
+        );
+        expect(body.sessions[0].callsObserved).toBeNull();
+        expect(selectedCoverage(body.receipt, "skill transcript coverage unknown").state).toBe(
+          "unknown"
+        );
+      } finally {
+        await uncovered.close();
+      }
+    } finally {
+      native.close();
+    }
+  }, 60_000);
+
   test("Workflow Skills cutoff: unproved visits report incomplete transcript coverage", async () => {
     const native = nativeFixture(binary);
     try {
@@ -1325,6 +1371,63 @@ if (binary) {
           [cutoffNotice],
           [cutoffNotice],
         ]);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      native.close();
+    }
+  }, 60_000);
+
+  test("Workflow Skills reports a committed visit whose transcript start is unknown", async () => {
+    const native = nativeFixture(binary);
+    try {
+      native.prepare();
+      const client = await routeFixture(native.read);
+      try {
+        const request = workflow(emptyVisitIssue);
+        const list = async () =>
+          success(
+            await client.get(request.route, request.selector),
+            client.generation,
+            workflowSkillSessionsSchema.parse
+          );
+        const outside = "visit-ended-before-window";
+        native.addTranscript(outside, 2, { start: null, end: from - 1 });
+        native.addVisit(emptyVisitIssue, outside);
+        const outsideList = await list();
+        expect(outsideList.sessions).toEqual([]);
+        expect(
+          outsideList.receipt.coverage.some(({ source }) => source.startsWith("workflow skill "))
+        ).toBe(false);
+
+        const unplaced = "visit-start-unknown";
+        native.addTranscript(unplaced, 2, { start: null, end: from + 1 });
+        native.addVisit(emptyVisitIssue, unplaced);
+        const snapshot = native.census();
+        expect(snapshot.loads).toContainEqual([host, 2, to + 30 * 60_000 - 1]);
+        expect(
+          snapshot.sessions
+            .filter(([onHost, id]) => onHost === host && id === unplaced)
+            .map(([, , batch, , , startedAt]) => [batch, startedAt])
+        ).toEqual([[2, null]]);
+        const uncertain = await list();
+        expect(uncertain.sessions).toEqual([]);
+        expect(uncertain.truncated).toBe(false);
+        expect(uncertain.receipt.coverage).toContainEqual(
+          expect.objectContaining({
+            source: "workflow skill sessions loading",
+            host: null,
+            state: "partial",
+            detail: expect.stringMatching(/start|timing/i),
+          })
+        );
+        for (const direct of [
+          skills(unplaced, { issue: emptyVisitIssue }),
+          issueChildren(unplaced, { issue: emptyVisitIssue }),
+        ]) {
+          refusal(await client.get(direct.route, direct.selector), 404, "session_not_in_scope");
+        }
       } finally {
         await client.close();
       }

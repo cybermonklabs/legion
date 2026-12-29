@@ -8,6 +8,8 @@ import {
   skillSubagentsReplacedCode,
   skillSubagentsReplacedSource,
   skillSubagentsSchema,
+  skillTranscriptCoverageUnknownDetail,
+  skillTranscriptCoverageUnknownSource,
   workflowSkillSessionsLoadingSource,
   workflowSkillSessionsReplacedSource,
   workflowSkillSessionsSchema,
@@ -129,7 +131,7 @@ const childReplacement = "Later records may have replaced committed child links.
 const workflowReplacement =
   "Later records may have replaced committed sessions named by workflow visits.";
 const workflowTranscriptUnproved =
-  "Some workflow visits have no transcript that can be verified at this generation's cutoff.";
+  "Some workflow visits lack a transcript with a start time that can be verified at this generation's cutoff.";
 const workflowHostUnchecked = "This host's load was not checked before reading workflow sessions.";
 const childBatchesPending = "Some child transcript batches did not commit before this generation.";
 
@@ -439,6 +441,13 @@ function skillsRoute(
       const holdDetail = [pinnedHoldDetail, (await hostLoadHeld()) ? hostLoadInProgress : null]
         .filter(Boolean)
         .join(" ");
+      const hostCoverageIssue =
+        !hostCoverage || hostCoverage.state === "unknown"
+          ? {
+              source: skillTranscriptCoverageUnknownSource,
+              detail: hostCoverage?.detail?.trim() || skillTranscriptCoverageUnknownDetail,
+            }
+          : null;
       const countIssue = holdDetail
         ? {
             source:
@@ -454,15 +463,14 @@ function skillsRoute(
               .filter(Boolean)
               .join(" "),
           }
-        : transcriptIssue;
-      if (holdDetail) {
+        : (transcriptIssue ?? hostCoverageIssue);
+      if (holdDetail) sessions[0].offered = null;
+      if (countIssue) {
         sessions[0].callsObserved = null;
-        sessions[0].offered = null;
-      }
-      if (countIssue)
         receipt.coverage.push(
           skillCoverage(countIssue.source, target.host, countIssue.detail, "unknown")
         );
+      }
       if (offerIssue && !holdDetail)
         receipt.coverage.push(
           skillCoverage(skillOfferInventoryUnknownSource, target.host, offerIssue, "unknown")

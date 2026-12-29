@@ -11,6 +11,7 @@ import {
   skillSubagentsReplacedSource,
   skillSubagentsSchema,
   skillTranscriptCoverage,
+  skillTranscriptCoverageUnknownDetail,
   unmatchedSkillOffers,
   workflowSkillSessionsLoadingSource,
   workflowSkillSessionsReplacedSource,
@@ -243,7 +244,7 @@ function SkillEvidence({
       : hostCoverage?.detail ||
         (hostState === "partial" && hostCoverage?.through
           ? `Transcripts are complete through ${stamp(hostCoverage.through)} UTC.`
-          : "Transcript import coverage is unknown for this host.");
+          : skillTranscriptCoverageUnknownDetail);
   const inventoryIssue = coverage.find(
     (row) => row.source === skillOfferInventoryUnknownSource && row.host === host
   )?.detail;

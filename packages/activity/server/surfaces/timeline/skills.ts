@@ -263,9 +263,10 @@ export const workflowSkillSessionsQuery = `WITH ${visitEvidence},
   ),
   unmapped_visits AS (
     SELECT s.host AS host, v.session_id AS sessionId, v.role AS role,
-      (isNull(s.kept) OR empty(ifNull(s.host, ''))) AS transcript_unproved,
-      (s.kept IS NOT NULL AND s.started_at < ${upper}
-        AND (s.ended_at IS NULL OR s.ended_at >= ${lower})) AS in_window,
+      (s.ended_at IS NULL OR s.ended_at >= ${lower}) AS not_ended_before_window,
+      (isNull(s.kept) OR empty(ifNull(s.host, ''))
+        OR (isNull(s.started_at) AND not_ended_before_window)) AS transcript_unproved,
+      (s.kept IS NOT NULL AND s.started_at < ${upper} AND not_ended_before_window) AS in_window,
       ifNull(s.replaced, 0) AS transcript_replaced, ifNull(m.replaced, 0) AS issue_link_replaced
     FROM visit_roles AS v
     LEFT JOIN (${sessionRowsAtCut(["started_at", "ended_at"], visitKeys)}) AS s

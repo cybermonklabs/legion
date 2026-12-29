@@ -397,6 +397,7 @@ async function withSkillRoutes(
   transcriptCoverage?: CoverageRecord,
   options: {
     oldestSessionAt?: number;
+    otherCoverage?: CoverageRecord[];
     refreshOnAncestor?: boolean;
     hostLoadTimesOut?: boolean;
   } = {}
@@ -483,6 +484,7 @@ async function withSkillRoutes(
           state: "complete",
           detail: null,
         },
+        ...(options.otherCoverage ?? []),
       ];
     },
     async transcript() {
@@ -624,9 +626,24 @@ test("Skills reports an unknown count for a first import held without a certifie
   );
 });
 
-test("Skills keeps a first import unknown when its stored diagnostic is unfamiliar", async () => {
+test("Skills distinguishes unknown host coverage from a pending session", async () => {
   await withSkillRoutes(
     async (get) => {
+      const quiet = await get("skills", "silent");
+      expect(quiet.status).toBe(200);
+      const { receipt: quietReceipt, sessions: quietSessions } = sessionSkillsSchema.parse(
+        await quiet.json()
+      );
+      expect(quietSessions[0].callsObserved).toBeNull();
+      expect(quietReceipt.coverage).toContainEqual(
+        expect.objectContaining({
+          source: "skill transcript coverage unknown",
+          host: target.host,
+          state: "unknown",
+          detail: "An unfamiliar fixture diagnostic.",
+        })
+      );
+
       const response = await get("skills", "loading", { period: "window" });
       expect(response.status).toBe(200);
       const { receipt, sessions } = sessionSkillsSchema.parse(await response.json());
@@ -657,12 +674,17 @@ test("Skills keeps the committed count when the pinned hold belongs to a differe
       const { sessions } = sessionSkillsSchema.parse(await response.json());
       expect(sessions[0].callsObserved).toBe(0);
     },
+    undefined,
     {
-      source: "transcripts",
-      host: heldWorkflowHost,
-      state: "partial",
-      through: target.to - 1,
-      detail: "The other fixture host is held.",
+      otherCoverage: [
+        {
+          source: "transcripts",
+          host: heldWorkflowHost,
+          state: "partial",
+          through: target.to - 1,
+          detail: "The other fixture host is held.",
+        },
+      ],
     }
   );
 });

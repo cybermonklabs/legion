@@ -105,10 +105,11 @@ function session(
   parent: string | null = null,
   batch = 2,
   onHost = host,
-  at = inside,
-  role = "runner"
+  at: number | null = inside,
+  role = "runner",
+  end = at === null ? to - 1 : Math.max(at + 1, to - 1)
 ) {
-  return [onHost, id, batch, parent, role, utc(at), utc(Math.max(at + 1, to - 1)), file] as const;
+  return [onHost, id, batch, parent, role, at === null ? null : utc(at), utc(end), file] as const;
 }
 
 function call(
@@ -450,10 +451,16 @@ export function nativeFixture(binary: string) {
     addIssueLink(key: string, id: string) {
       run(insert("events.issue_sessions", [link(id, null, -1, 0, key)]));
     },
-    addTranscript(id: string, batch: number) {
+    addTranscript(
+      id: string,
+      batch: number,
+      timing: { start: number | null; end: number } = { start: inside, end: to - 1 }
+    ) {
       run(
         [
-          insert("transcripts.sessions", [session(id, null, batch)]),
+          insert("transcripts.sessions", [
+            session(id, null, batch, host, timing.start, "runner", timing.end),
+          ]),
           insert("events.session_batches", [[host, batch, id]]),
         ].join(";\n")
       );
