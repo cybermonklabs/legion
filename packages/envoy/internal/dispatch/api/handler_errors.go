@@ -444,7 +444,7 @@ func init() {
 		(*server).githubReadRefusal,
 		(*server).githubUnanswered,
 		(*server).jobRefusal,
-		apirefusal.AgentError,
+		(*server).logGitHubRead,
 		goingAgentRefusal,
 		(*server).checkSourceAccess,
 		(*server).sourceAccessError,

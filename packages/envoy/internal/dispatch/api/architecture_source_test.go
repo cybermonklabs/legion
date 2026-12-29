@@ -1139,6 +1139,7 @@ func TestASourceAccessRefusalLogsItsCodeAndTheHandlerThatMetIt(t *testing.T) {
 	createTestProject(t, handler, "CORE")
 	putSource(t, handler, "CORE", "legion/arch", "main")
 	fake.repos["legion/arch"].branchMissing = true
+	sites := map[string]string{}
 	for _, refused := range []struct {
 		name, operation string
 		response        *httptest.ResponseRecorder
@@ -1161,9 +1162,16 @@ func TestASourceAccessRefusalLogsItsCodeAndTheHandlerThatMetIt(t *testing.T) {
 			t.Errorf("%s: %d access-check log lines name %s, want one:\n%s", refused.name, len(lines), refused.operation, logged.String())
 			continue
 		}
-		if line := lines[0]; !strings.Contains(line, " code=SOURCE_ACCESS ") || strings.Count(line, " site=") != 1 ||
+		line := lines[0]
+		if !strings.Contains(line, " code=SOURCE_ACCESS ") || strings.Count(line, " site=") != 1 ||
 			!strings.Contains(line, "architecture_source.go:") {
 			t.Errorf("%s: the access-check log line names no code=SOURCE_ACCESS or not one site in the handler's file: %s", refused.name, line)
+			continue
 		}
+		site, _, _ := strings.Cut(line[strings.Index(line, " site=")+len(" site="):], " ")
+		sites[refused.name] = site
+	}
+	if sites["a put"] == sites["a sync"] {
+		t.Errorf("the put and the sync log the same site %q, not each its handler's", sites["a put"])
 	}
 }
