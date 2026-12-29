@@ -1497,9 +1497,9 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 					told[name] = true
 				}
 			}
-			var unset []string
+			unset := []string{"LEGION_GH_CIPHER"}
 			if opts.DispatchURL == "" {
-				unset = []string{"DISPATCH_URL"}
+				unset = append(unset, "DISPATCH_URL")
 			}
 			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned(), unset...)
 		})
@@ -2154,9 +2154,9 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			}
 			reserved := maps.Clone(r.specOwned())
 			maps.Copy(reserved, probeOwned)
-			var unset []string
+			unset := []string{"LEGION_GH_CIPHER"}
 			if agentSecrets.ExchangeAudience == "" {
-				unset = []string{"DISPATCH_URL"}
+				unset = append(unset, "DISPATCH_URL")
 			}
 			expectStaticEnvironmentReservations(t, "Legion's pod containers", env, reserved, unset...)
 		})
