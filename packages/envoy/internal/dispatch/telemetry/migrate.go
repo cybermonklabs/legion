@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -37,6 +38,20 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1`
 const readRecordedStatement = "SELECT version, name, checksum, applied_checksum FROM events.legion_schema_versions FINAL ORDER BY version FORMAT JSONEachRow"
 
 type Lock func(ctx context.Context, fn func(context.Context) error) error
+
+// ProbeLogf is a timing probe (INFRA-9347 r4 profile only).
+var ProbeLogf = func(string, ...any) {}
+
+func probeHead(statement string) string {
+	var kept []string
+	for line := range strings.Lines(statement) {
+		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
+			kept = append(kept, line)
+		}
+	}
+	text := strings.Join(strings.Fields(strings.Join(kept, " ")), " ")
+	return text[:min(len(text), 110)]
+}
 
 func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
 	migrations, err := embeddedSchema()
@@ -84,13 +99,17 @@ func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigr
 	}
 	var applied []int
 	err := lock(ctx, func(ctx context.Context) error {
+		probeStart := time.Now()
 		if err := client.Exec(ctx, versionTableDDL); err != nil {
 			return fmt.Errorf("make %s: %w", versionTable, err)
 		}
+		ProbeLogf("probe: migrate: version table DDL %d ms", time.Since(probeStart).Milliseconds())
+		probeStart = time.Now()
 		recorded, err := readRecorded(ctx, client)
 		if err != nil {
 			return err
 		}
+		ProbeLogf("probe: migrate: read recorded %d ms, %d rows", time.Since(probeStart).Milliseconds(), len(recorded))
 		if _, err := pgmigrate.Reconcile(migrations, recorded); err != nil {
 			if pgmigrate.IsRefusal(err) {
 				return refused(err)
@@ -183,11 +202,15 @@ func apply(ctx context.Context, client *Client, migration pgmigrate.Migration) e
 	if err != nil {
 		return fmt.Errorf("clickhouse migration %s: %w", migration.Name, err)
 	}
+	migrationStart := time.Now()
 	for index, statement := range statements {
+		statementStart := time.Now()
 		if err := client.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("clickhouse migration %s, statement %d of %d: %w", migration.Name, index+1, len(statements), err)
 		}
+		ProbeLogf("probe: stmt\t%s\t%d/%d\t%d\t%s", migration.Name, index+1, len(statements), time.Since(statementStart).Milliseconds(), probeHead(statement))
 	}
+	recordStart := time.Now()
 	identity := migration.RecordedIdentity()
 	row, err := json.Marshal(recordedRow{Version: migration.Version, Name: identity.Name, Checksum: identity.Checksum, AppliedChecksum: migration.Checksum})
 	if err != nil {
@@ -196,6 +219,7 @@ func apply(ctx context.Context, client *Client, migration pgmigrate.Migration) e
 	if err := client.Exec(ctx, "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum) FORMAT JSONEachRow\n"+string(row)); err != nil {
 		return fmt.Errorf("record clickhouse migration %s: %w", migration.Name, err)
 	}
+	ProbeLogf("probe: migration\t%s\t%d statements\t%d ms\trecord %d ms", migration.Name, len(statements), time.Since(migrationStart).Milliseconds(), time.Since(recordStart).Milliseconds())
 	return nil
 }
 

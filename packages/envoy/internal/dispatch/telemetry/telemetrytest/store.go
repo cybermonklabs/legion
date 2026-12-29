@@ -112,6 +112,7 @@ const noServers = "TELEMETRY_CLICKHOUSE_URL or TELEMETRY_NATS_URL is unset, so t
 func Start(t testing.TB, options Options) *Store {
 	t.Helper()
 	ctx := t.Context()
+	probeStart := time.Now()
 	replicated := options.replicaNative != [2]string{}
 	clickHouse, natsURL := options.ClickHouseURL, options.NATSURL
 	if natsURL == "" || clickHouse == "" && !replicated {
@@ -141,6 +142,8 @@ func Start(t testing.TB, options Options) *Store {
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
+	t.Logf("probe: start: through provision notifications %d ms", time.Since(probeStart).Milliseconds())
+	probeStep := time.Now()
 	admin := telemetry.NewClient(clickHouse, Admin)
 	if first := !prebuiltLeased.Swap(true); options.prebuilt && first {
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
@@ -157,16 +160,29 @@ func Start(t testing.TB, options Options) *Store {
 	} else if err := ResetStore(ctx, admin, servers); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("probe: start: prebuilt=%v keep=%v store step %d ms", options.prebuilt, options.KeepSchema, time.Since(probeStep).Milliseconds())
+	probeStep = time.Now()
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
 		servers:  servers, down: map[string]bool{}, managedReplicas: replicated}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
+	t.Logf("probe: start: provision CI %d ms; Start total %d ms", time.Since(probeStep).Milliseconds(), time.Since(probeStart).Milliseconds())
 	return store
 }
 
 var prebuiltLeased atomic.Bool
+
+// ProbeLogf is a timing probe (INFRA-9347 r4 profile only).
+var ProbeLogf = func(string, ...any) {}
+
+func probeExec(ctx context.Context, client *telemetry.Client, where, statement string) error {
+	began := time.Now()
+	err := client.Exec(ctx, statement)
+	ProbeLogf("probe: reset\t%s\t%d ms\t%s", where, time.Since(began).Milliseconds(), statement[:min(len(statement), 100)])
+	return err
+}
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
 	for _, statement := range []string{
@@ -215,7 +231,7 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 	for _, server := range servers {
 		client := telemetry.NewClient(server.URL, Admin)
 		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
-			if err := client.Exec(ctx, statement); err != nil {
+			if err := probeExec(ctx, client, server.Name, statement); err != nil {
 				return fmt.Errorf("clear the store on %s: %s: %w", server.Name, statement, err)
 			}
 		}
@@ -224,20 +240,20 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + Connect.User,
 		"DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader, legion_bus_writer",
 	} {
-		if err := admin.Exec(ctx, statement); err != nil {
+		if err := probeExec(ctx, admin, "admin", statement); err != nil {
 			return fmt.Errorf("clear the store: %s: %w", statement, err)
 		}
 	}
 	database := "CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')"
 	for _, server := range servers {
-		if err := telemetry.NewClient(server.URL, Admin).Exec(ctx, database); err != nil {
+		if err := probeExec(ctx, telemetry.NewClient(server.URL, Admin), server.Name, database); err != nil {
 			return fmt.Errorf("make the store on %s: %s: %w", server.Name, database, err)
 		}
 	}
 	for _, statement := range append([]string{
 		"CREATE USER " + Schema.User + " IDENTIFIED WITH sha256_password BY '" + Schema.Password + "'",
 	}, schemaGrants()...) {
-		if err := admin.Exec(ctx, statement); err != nil {
+		if err := probeExec(ctx, admin, "admin", statement); err != nil {
 			return fmt.Errorf("make the store: %s: %w", statement, err)
 		}
 	}
