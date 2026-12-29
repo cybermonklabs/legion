@@ -1,9 +1,10 @@
+import { Button } from "@legion/design/ui";
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -32,8 +33,6 @@ import {
   calloutDangerBorder,
   card,
   dangerText,
-  linkHoverText,
-  linkText,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -341,24 +340,19 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
           </p>
         ) : null}
       </div>
-      <div className="flex flex-wrap gap-3">
-        <button
-          className={`text-sm font-medium ${linkText} ${linkHoverText}`}
-          onClick={() => copy(draft.body)}
-          type="button"
-        >
+      <div className="flex flex-wrap gap-3 xl:any-pointer-coarse:gap-y-6 xl:any-pointer-coarse:pb-3">
+        <Button onClick={() => copy(draft.body)} variant="link">
           Copy my edit
-        </button>
-        <button
-          className={`text-sm font-medium underline ${dangerText}`}
+        </Button>
+        <Button
           onClick={() => {
             if (refused !== undefined) store.discard(mutationKey);
             else unsent.forgetAway(name, { anchor: undefined, replyTo: null });
           }}
-          type="button"
+          variant="link-danger"
         >
           Discard my edit
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -512,14 +506,13 @@ export function ThreadCard({
     postDeletion(comment) === null &&
     comment.author.kind === "user" &&
     comment.author.id === viewerLogin ? (
-      <button
-        className={`font-medium ${linkText} ${linkHoverText}`}
+      <Button
         data-comment-edit={comment.id}
         onClick={() => setEditingId(comment.id)}
-        type="button"
+        variant="link"
       >
         Edit
-      </button>
+      </Button>
     ) : null;
   const heldReply = useHeldSend(replyMutationKey);
   const unsentReply = useUnsentDrafts().useKept(
@@ -569,13 +562,9 @@ export function ThreadCard({
           <KeptReply actor={root.author} press={reopenControl ?? "Reply"} />
         </p>
         {reopenControl === undefined ? (
-          <button
-            className={`font-medium ${linkText} ${linkHoverText}`}
-            onClick={onToggle}
-            type="button"
-          >
+          <Button onClick={onToggle} variant="link">
             Reply
-          </button>
+          </Button>
         ) : null}
       </div>
     ) : null;
@@ -717,23 +706,22 @@ export function ThreadCard({
               </>
             )}
             {isClosed ? null : (
-              <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
+              <div className="mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
                 {actionableSuggestion ? null : thread.resolved && !terminalSuggestion ? (
-                  <button
-                    className={`font-medium ${linkText} ${linkHoverText}`}
-                    onClick={() => onAction(root.id, "reopen")}
-                    type="button"
-                  >
+                  <Button onClick={() => onAction(root.id, "reopen")} variant="link">
                     Reopen
-                  </button>
+                  </Button>
                 ) : !thread.resolved ? (
-                  <button
-                    className={`font-medium ${linkText} ${linkHoverText}`}
-                    {...heldPress(pendingAction, () => onAction(root.id, "resolve"))}
-                    type="button"
+                  <Button
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onAction(root.id, "resolve");
+                    }}
+                    pending={pendingAction}
+                    variant="link"
                   >
                     Resolve
-                  </button>
+                  </Button>
                 ) : null}
                 {editButton(root)}
                 {pendingAction ? (
@@ -744,7 +732,7 @@ export function ThreadCard({
               </div>
             )}
             {thread.resolved && root.resolved_by !== null && root.resolved_at !== null ? (
-              <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
+              <p className={`mt-2 text-xs xl:any-pointer-coarse:mt-3 ${textMutedOnSurfaceMuted}`}>
                 {resolutionLabel} by <AgentName actor={root.resolved_by} inline /> ·{" "}
                 <Timestamp at={root.resolved_at} />
               </p>
@@ -801,7 +789,9 @@ export function ThreadCard({
                         </>
                       )}
                       {editing(reply) ? null : (
-                        <div className="mt-2 flex gap-3 text-sm">{editButton(reply)}</div>
+                        <div className="mt-2 flex gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
+                          {editButton(reply)}
+                        </div>
                       )}
                     </li>
                   );
