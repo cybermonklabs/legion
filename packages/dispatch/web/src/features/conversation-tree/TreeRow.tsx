@@ -12,7 +12,6 @@ import type { Actor } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
-import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -22,6 +21,7 @@ import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace } from "./conversation-wire";
 import { QuestionOptions } from "./QuestionOptions";
 import { TreeAnswer } from "./TreeAnswer";
+import { NodeActor } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
 
 export type RowAct = "accept" | "edit" | "reject";
@@ -169,7 +169,7 @@ function Field({
   );
 }
 
-const FIT_STEPS = ["label", "dot", "tight", "kind"] as const;
+const FIT_STEPS = ["label", "dot", "tight", "kind", "when", "who"] as const;
 
 function overflows(line: HTMLElement): boolean {
   const right = line.getBoundingClientRect().right;
@@ -207,10 +207,11 @@ function useFitSteps(line: RefObject<HTMLElement | null>, drawn: string): void {
 }
 
 function Who({ actor }: { readonly actor: Actor }): ReactNode {
-  return actor.kind === "user" ? (
-    <span className="font-semibold text-page-ink">{actor.id}</span>
-  ) : (
-    <AgentName actor={actor} kind="static" />
+  return (
+    <NodeActor
+      actor={actor}
+      className={actor.kind === "user" ? "font-semibold text-page-ink" : undefined}
+    />
   );
 }
 
@@ -307,18 +308,19 @@ function RemovedLine({ row }: { readonly row: Row }): ReactNode {
         ? row.node.withdrawn_at
         : undefined;
   return (
-    <span className="min-w-0 truncate text-xs text-page-quiet" data-tree-state={state}>
-      {by === undefined || (state !== "rejected" && state !== "withdrawn") ? (
-        TREE_WORDS.states[state]
-      ) : (
+    <span className="shrink-0 whitespace-nowrap text-xs text-page-quiet" data-tree-state={state}>
+      {TREE_WORDS.states[state]}
+      {by === undefined || (state !== "rejected" && state !== "withdrawn") ? null : (
         <>
-          {`${TREE_WORDS.removedBy[state]} `}
-          <Who actor={by} />
+          <span className="group-data-[fit-who]/fit:sr-only">
+            {` ${TREE_WORDS.by} `}
+            <Who actor={by} />
+          </span>
           {at === undefined ? null : (
-            <>
+            <span className="group-data-[fit-when]/fit:sr-only">
               {" · "}
               <Timestamp at={at} />
-            </>
+            </span>
           )}
         </>
       )}

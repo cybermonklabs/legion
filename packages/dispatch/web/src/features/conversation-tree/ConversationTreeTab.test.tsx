@@ -6,6 +6,7 @@ import { http } from "msw";
 
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
+import type { IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import ConversationTreeTab, { SAVE_PAUSE_MS } from "./ConversationTreeTab";
@@ -15,7 +16,7 @@ import type {
   NodeOperationResult,
   NodeOperationsAnswer,
 } from "./conversation-wire";
-import { IDS, KEY, READER, sampleAsks, samplePage } from "./tree-fixtures";
+import { AGENT, IDS, KEY, READER, sampleAsks, samplePage } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
 
 beforeAll(async () => {
@@ -47,6 +48,7 @@ interface Server {
   reads: number;
   sent: NodeOperation[][];
   refuse?: (ops: readonly NodeOperation[]) => ApiError | undefined;
+  asks?: IssueAskRow[];
 }
 
 function server(page: ConversationPage = samplePage()): Server {
@@ -101,7 +103,9 @@ async function withTree(
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(given.page.nodes)))
+    http.get("/api/v1/issues/:key/asks", () =>
+      Response.json(given.asks ?? sampleAsks(given.page.nodes))
+    )
   );
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
@@ -143,6 +147,7 @@ const stateOf = (row: HTMLElement) =>
   row.querySelector("[data-tree-state]")?.getAttribute("data-tree-state");
 const statusOf = (row: HTMLElement) => row.querySelector("[data-tree-state]")?.textContent ?? "";
 const noteOf = (row: HTMLElement) => row.querySelector("[data-tree-note]")?.textContent ?? "";
+const byOf = (row: HTMLElement) => row.querySelector('[data-tree-field="by"]')?.textContent ?? "";
 const button = (row: HTMLElement, name: string) => within(row).getByRole("button", { name });
 const drawnRows = () =>
   [...document.querySelectorAll("[data-tree-row]")].map((each) =>
@@ -173,7 +178,9 @@ test("Reject of a requirement is one batch with the check that serves only it, b
       { node: C1_ADDRESS, op: "delete", revision: "44" },
     ]);
     await waitFor(() => expect(given.reads).toBeGreaterThan(1));
-    const rejectedBy = new RegExp(`^${TREE_WORDS.removedBy.rejected} ${READER.id} · `);
+    const rejectedBy = new RegExp(
+      `^${TREE_WORDS.states.rejected} ${TREE_WORDS.by} ${READER.id} · `
+    );
     await waitFor(() =>
       expect([statusOf(row(R1)), statusOf(row(C1))]).toEqual([
         expect.stringMatching(rejectedBy),
@@ -196,6 +203,18 @@ test("Reject of a requirement is one batch with the check that serves only it, b
     ]);
     await waitFor(() =>
       expect([stateOf(row(R1)), stateOf(row(C1))]).toEqual(["proposed", "proposed"])
+    );
+  });
+});
+
+test("an agent's row is named by the title the issue's asks carry for its session, as the Inbox names it, though its own node carries none", async () => {
+  const given = server();
+  const titled = { ...AGENT, origin: { session_title: "Architect of the log" } };
+  given.asks = sampleAsks(given.page.nodes).map((ask) => ({ ...ask, author: titled }));
+  expect(given.page.nodes.find((node) => node.id === IDS.reply2)?.author).toEqual([AGENT]);
+  await withTree(given, async ({ row }) => {
+    await waitFor(() =>
+      expect(byOf(row(`comment/${IDS.reply2}`))).toMatch(/^Architect of the log · /)
     );
   });
 });

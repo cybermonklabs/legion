@@ -2,6 +2,7 @@ import { type ReactNode, useMemo } from "react";
 
 import { QueryError } from "../../components/QueryError";
 import { assembleTree } from "./assemble";
+import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
 import { useConversationTree } from "./useConversationTree";
 import { TreeView, type TreeViewName } from "./views/TreeView";
@@ -23,6 +24,7 @@ export default function TreeViewTab({
 }): ReactNode {
   const read = useConversationTree(issueKey, visible);
   const tree = useMemo(() => assembleTree(read.nodes), [read.nodes]);
+  const titles = useTreeTitles(issueKey, read.nodes);
   if (read.error !== null && read.nodes.length === 0) {
     return (
       <QueryError
@@ -35,13 +37,15 @@ export default function TreeViewTab({
   }
   if (read.first === undefined) return null;
   return (
-    <TreeView
-      hrefOf={hrefOf}
-      issueKey={issueKey}
-      maySettle={!isClosed && read.first.may_settle}
-      onOpen={onOpen}
-      tree={tree}
-      view={view}
-    />
+    <TreeTitlesProvider titles={titles}>
+      <TreeView
+        hrefOf={hrefOf}
+        issueKey={issueKey}
+        maySettle={!isClosed && read.first.may_settle}
+        onOpen={onOpen}
+        tree={tree}
+        view={view}
+      />
+    </TreeTitlesProvider>
   );
 }

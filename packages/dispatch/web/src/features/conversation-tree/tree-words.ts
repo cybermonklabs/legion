@@ -41,7 +41,7 @@ export const TREE_WORDS = {
     settled: "accepted",
     withdrawn: "withdrawn",
   } satisfies Record<NodeState, string>,
-  removedBy: { rejected: "rejected by", withdrawn: "withdrawn by" },
+  by: "by",
   treeLabel: "Conversation tree",
   unanswered: "unanswered",
   waits: "waits for you",

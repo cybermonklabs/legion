@@ -2,12 +2,12 @@ import { createContext, type ReactNode, useContext } from "react";
 
 import type { Actor } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
-import { AgentName } from "../../refs/AgentName";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../../refs/text-references";
 import { type AssembledTree, firstLine, isProposalKind, type TreeRow } from "../assemble";
 import { BULLET, rowDomId } from "../TreeRow";
+import { NodeActor } from "../tree-names";
 import { VIEW_WORDS } from "./view-words";
 
 export interface ViewHands {
@@ -186,10 +186,8 @@ export function Words({
 }
 
 function Who({ actor }: { readonly actor: Actor }): ReactNode {
-  return actor.kind === "user" ? (
-    <span className="font-semibold">{actor.id}</span>
-  ) : (
-    <AgentName actor={actor} kind="static" />
+  return (
+    <NodeActor actor={actor} className={actor.kind === "user" ? "font-semibold" : undefined} />
   );
 }
 
