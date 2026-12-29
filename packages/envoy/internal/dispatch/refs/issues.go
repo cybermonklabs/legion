@@ -364,9 +364,21 @@ func IssuePriorityTermsOver(subjects, resolved string) string {
 
 // IssuePriorityTermsOverRows is IssuePriorityTermsOver for subjects that hold the parent_key and the
 // priority of each issue beside its key, and that takes each parent from parents, the join clauses that
-// add the issue c.parent_key under the name p.
+// add the issue c.parent_key under the name p. It reads the parents before it walks up from the
+// subjects, each one once for a level of the walk and not once for each issue below it, because a
+// parent of parents can cost a read of its events.
 func IssuePriorityTermsOverRows(subjects, resolved, parents string) string {
-	return issuePriorityTermsReading(resolved, `s.key, s.parent_key, s.priority`, subjects+` s`, parents)
+	above := resolved + "_above"
+	parentsOf := func(children string) string {
+		return `select p.key, p.parent_key, p.priority
+		from (select distinct c.parent_key from ` + children + ` c where ` + issueRowNoPriority + ` and c.parent_key is not null) c
+		` + parents
+	}
+	return above + ` as (
+		` + parentsOf(subjects) + `
+		union
+		` + parentsOf(above) + `
+	), ` + issuePriorityTermsReading(resolved, `s.key, s.parent_key, s.priority`, subjects+` s`, `join `+above+` p on p.key = c.parent_key`)
 }
 
 func issuePriorityTermsReading(resolved, own, subjects, parents string) string {

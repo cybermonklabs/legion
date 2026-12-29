@@ -143,6 +143,12 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 		}
 		keys = append(keys, createAtCutIssue(t, handler, []string{project, project, project, other}[index%4], fmt.Sprintf("Issue %d", index), listFieldsIn(index%4 == 3, fields)))
 	}
+	abroad := createAtCutIssue(t, handler, other, "A parent of another project", map[string]any{"priority": 1})
+	between := createAtCutIssue(t, handler, project, "A parent with no priority of its own", map[string]any{"parent": abroad})
+	below := []string{}
+	for index := range 3 {
+		below = append(below, createAtCutIssue(t, handler, project, fmt.Sprintf("Two below the other project %d", index), map[string]any{"parent": between}))
+	}
 	patch(keys[0], map[string]any{"status": "done"})
 	patch(keys[5], map[string]any{"status": "done"})
 	patch(keys[2], map[string]any{"status": "in_progress"})
@@ -152,7 +158,11 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	patch(keys[2], map[string]any{"status": "done"})
 	patch(keys[4], map[string]any{"priority": 1, "labels": []string{}})
 	patch(parent, map[string]any{"priority": 3})
-	createAtCutIssue(t, handler, project, "Created after the first cut", map[string]any{"parent": parent, "labels": []string{"bug"}})
+	late := createAtCutIssue(t, handler, project, "Created after the first cut", map[string]any{"parent": parent, "labels": []string{"bug"}})
+	patch(abroad, map[string]any{"priority": 2})
+	patch(between, map[string]any{"parent": newParent})
+	patch(below[0], map[string]any{"parent": late})
+	patch(below[1], map[string]any{"parent": nil})
 	second := cutAfterSettling(t, database, settle)
 	closedAs := func(key, moved string) time.Time {
 		t.Helper()
@@ -241,7 +251,9 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 // TestAListAtACutBuildsNoIssueThatNobodyTouched: a filtered list at a cut reads no more rows of
 // events once its project has thousands more issues that it does not list, with their parents, and
 // that nobody touched since the cut. The first count is of a project that already holds as many. It
-// counts events alone, since the list filters the rows of its whole project's issues.
+// counts events alone, since the list filters the rows of its whole project's issues. Nor does a list
+// by priority read more of them once two parents that did change, one above the other, have thousands
+// more children: it builds each parent once.
 func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}
@@ -259,6 +271,8 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 		key := createAtCutIssue(t, handler, project, fmt.Sprintf("A listed issue %d", index), map[string]any{"parent": parent, "labels": []string{"legion"}})
 		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}, "alice")
 	}
+	top := createAtCutIssue(t, handler, project, "A parent that changes after the cut", nil)
+	changed := createAtCutIssue(t, handler, project, "A child of it that changes too", map[string]any{"parent": top})
 	cut := cutAfterSettling(t, database, settle)
 	template := readCutBulkTemplate(t, database)
 	next := 1001
@@ -271,6 +285,22 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	}, func() {
 		cutBulk{project: project, first: next, count: 2000, title: `'An unlisted issue ' || n`, states: []cutBulkState{
 			{at: cut.Literal() + ` - interval '3 hours'`, parent: groupParent(project, next), blocked: `'{}'::text[]`},
+		}}.write(t, database, template)
+		next += 2000
+		vacuumCutTables(t, database)
+	})
+
+	for _, key := range []string{top, changed} {
+		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": "Changed after the cut"}, "alice")
+	}
+	settle()
+	requireNoMoreWork(t, []string{
+		lists + "&priority=1", lists + "&priority=3&limit=50", "/api/v1/issues?priority=3&limit=50",
+	}, 0, func(target string) rowsRead {
+		return recorder.readAtTheCut(t, handler, database, target, cut, "events")
+	}, func() {
+		cutBulk{project: project, first: next, count: 2000, title: `'A child of a changed parent ' || n`, states: []cutBulkState{
+			{at: cut.Literal() + ` - interval '3 hours'`, parent: `'` + changed + `'`, blocked: `'{}'::text[]`},
 		}}.write(t, database, template)
 		next += 2000
 		vacuumCutTables(t, database)
