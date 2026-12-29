@@ -230,6 +230,7 @@ _REBUILD_ONCE = [
     "TestARebuildFromStoredUpdatesIsSavedAsAVersionByItself",
     "TestARebuildIsRefusedBesideAProcessOfAnotherBuild",
     "TestARebuildKeepsTheEditThatDeletedAnOpenAsk",
+    "TestARebuildKeepsTheWordsThatAColdReadShows",
     "TestARebuildKeepsWhatTheStoredUpdatesHold",
     "TestARebuildOfAClosedIssuesDocumentKeepsItsStoredEdits",
     "TestARebuildStartsFromTheSavedVersionWhereTheStoredUpdatesGiveNoDocument",

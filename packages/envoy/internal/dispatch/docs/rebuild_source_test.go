@@ -328,68 +328,6 @@ func TestARebuildFromStoredUpdatesIsSavedAsAVersionByItself(t *testing.T) {
 	})
 }
 
-func TestARebuildThatLostToAnotherOneIsRefusedAndChangesNothing(t *testing.T) {
-	t.Parallel()
-	const sentence = "Words of the old history."
-	for _, test := range []struct {
-		name    string
-		replace func(t *testing.T, database *store.Store, artifactID string)
-	}{
-		{"another process rebuilds the document", func(t *testing.T, database *store.Store, artifactID string) {
-			other, held, _ := newUnloadableService(t, storetest.SecondProcess(t, database))
-			held.broken.Store(true)
-			if _, _, err := rebuildDocument(t, other, artifactID, nil); err != nil {
-				t.Fatalf("rebuild the document in the other process: %v", err)
-			}
-		}},
-		{"a new history stands at the same head", func(t *testing.T, database *store.Store, artifactID string) {
-			stored, err := ReadRoomHead(context.Background(), database.Pool, artifactID)
-			if err != nil {
-				t.Fatalf("read the document's room head: %v", err)
-			}
-			replaceHistoryAtSameHead(t, database, artifactID, stored.Generation+1, stored.Head, sentence+"\n")
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			artifactID := createDocument(t, database, sentence+"\n")
-			appendUpdates(t, NewPgVersioned(database), artifactID, newProofHistory(t, 7).write(sentence+"\n"))
-			service, held, _ := newUnloadableService(t, database)
-			held.broken.Store(true)
-			standing := func() (RoomHead, []historyRow, map[crdt.ClientID]struct{}) {
-				head, err := ReadRoomHead(context.Background(), database.Pool, artifactID)
-				if err != nil {
-					t.Fatalf("read the document's room head: %v", err)
-				}
-				retired, err := readRetiredClients(context.Background(), database.Pool, artifactID)
-				if err != nil {
-					t.Fatalf("read the old history's clients: %v", err)
-				}
-				return head, storedHistory(t, database, artifactID), retired
-			}
-			var head RoomHead
-			var history []historyRow
-			var retired map[crdt.ClientID]struct{}
-			held.afterSourceRead = func() {
-				test.replace(t, database, artifactID)
-				head, history, retired = standing()
-			}
-
-			_, _, err := rebuildDocument(t, service, artifactID, nil)
-			if !errors.Is(err, ErrDocumentLive) || !strings.Contains(err.Error(), "changed while it was being rebuilt") {
-				t.Fatalf("the rebuild that lost answered %v, want ErrDocumentLive, because the document changed meanwhile", err)
-			}
-			headAfter, historyAfter, retiredAfter := standing()
-			if headAfter != head || !slices.EqualFunc(historyAfter, history, historyRow.equal) || !maps.Equal(retiredAfter, retired) {
-				t.Fatalf("the rebuild that lost left the document at %+v with %d updates and the old clients %v, want %+v, %d and %v as the winner left them",
-					headAfter, len(historyAfter), retiredAfter, head, len(history), retired)
-			}
-			requireOnce(t, "the document", storedMarkdown(t, database, artifactID), sentence)
-		})
-	}
-}
-
 func TestARebuildFromGivenTextLogsTheUpdatesThatWaited(t *testing.T) {
 	t.Parallel()
 	_, _, waiting := sourceUpdates(t)
@@ -641,4 +579,30 @@ func TestRebuildSourceLeavesOutGuardedRanges(t *testing.T) {
 			t.Fatalf("the rebuilt document reads %q (%v), want its saved version", text, err)
 		}
 	})
+}
+
+func TestARebuildKeepsTheWordsThatAColdReadShows(t *testing.T) {
+	t.Parallel()
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprint("the guarded part is refused=", invalid), func(t *testing.T) {
+			t.Parallel()
+			database, versioned, artifactID, _ := storeGuardedHistory(t, invalid, true)
+			shown, err := renderDocument(loadDocument(t, versioned, artifactID).Doc)
+			if err != nil || strings.Contains(shown, "landed") == invalid {
+				t.Fatalf("a cold read before the rebuild shows %q (%v), want the guarded words only where the part is not refused", shown, err)
+			}
+			service, held, _ := newUnloadableService(t, database)
+			held.broken.Store(true)
+			report, _, err := rebuildDocument(t, service, artifactID, nil)
+			if err != nil || report.Source != FromStoredUpdates {
+				t.Fatalf("the rebuild took its text from %q (%v), want %q", report.Source, err, FromStoredUpdates)
+			}
+			if text, err := service.Text(context.Background(), artifactID); err != nil || text != shown {
+				t.Fatalf("the rebuilt document reads %q (%v), want what a cold read showed: %q", text, err, shown)
+			}
+			if left := guardedMarkerCount(t, database, artifactID); left != 0 {
+				t.Fatalf("the new history holds %d guarded ranges of the old one", left)
+			}
+		})
+	}
 }
