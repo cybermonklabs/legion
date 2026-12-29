@@ -161,14 +161,18 @@ function AskByline({
       ? `${agentText.label(author)} · ${author.id}`
       : agentText.label(author);
   const named =
-    agentNames === "live" ? (
+    agentNames !== "live" ? (
+      <span className="min-w-0 truncate">
+        <AskAgent actor={author} agentNames={agentNames} inline marks={marks} />
+      </span>
+    ) : author.kind === "session" ? (
       <AgentName
         actor={author}
-        className={`${BYLINE_NAME} touch-floor:[&_a]:leading-(--byline-box) ${tooltips ? "[&_a]:no-underline" : ""}`}
+        className={`${BYLINE_NAME} [&>span:not([role=img])]:truncate touch-floor:[&_a]:leading-(--byline-box) ${tooltips ? "[&_a]:no-underline" : ""}`}
         inline
       />
     ) : (
-      <AskAgent actor={author} agentNames={agentNames} inline marks={marks} />
+      <AgentName actor={author} className="min-w-0 truncate" inline />
     );
   return (
     <div
@@ -182,40 +186,40 @@ function AskByline({
         </span>
       )}
       <span
-        className="flex min-h-(--byline-box) min-w-0 items-center gap-x-2 whitespace-nowrap @max-[24rem]/ask-body:gap-x-1"
+        className="flex min-h-(--byline-box) min-w-0 flex-wrap items-center gap-x-2 whitespace-nowrap @max-[24rem]/ask-body:gap-x-1"
         data-byline-line=""
       >
-        {author.id === "" ? null : (
-          <span
-            className="flex min-w-0 items-center font-medium"
-            data-byline-name=""
-            title={tooltips ? askerTitle : undefined}
-          >
-            {named}
+        <span className="flex min-w-0 max-w-max shrink grow basis-36 items-center gap-x-2 @max-[24rem]/ask-body:gap-x-1">
+          {author.id === "" ? null : (
+            <span
+              className="flex min-w-0 items-center font-medium"
+              data-byline-name=""
+              title={tooltips ? askerTitle : undefined}
+            >
+              {named}
+            </span>
+          )}
+          <span className="shrink-0" data-byline-asked="" {...marks?.pageChrome}>
+            {author.id === "" ? null : (
+              <span aria-hidden="true" className="mr-2 @max-[24rem]/ask-body:mr-1">
+                ·
+              </span>
+            )}
+            {ASK_LINE_WORDS.asked}
           </span>
-        )}
+        </span>
         <span
-          className="grid shrink-0 items-center gap-x-2 *:col-start-1 *:row-start-1 md:@min-[24rem]/ask-body:flex @max-[24rem]/ask-body:gap-x-1"
+          className="flex shrink-0 items-center gap-x-2 @max-[24rem]/ask-body:gap-x-1"
           data-byline-when=""
         >
-          <span className="flex items-center gap-x-2 max-md:[[data-byline-when]:has([data-byline-badge]:not(:empty))_&]:invisible @max-[24rem]/ask-body:gap-x-1 @max-[24rem]/ask-body:[[data-byline-when]:has([data-byline-badge]:not(:empty))_&]:invisible">
-            <span data-byline-asked="" {...marks?.pageChrome}>
-              {author.id === "" ? null : (
-                <span aria-hidden="true" className="mr-2 @max-[24rem]/ask-body:mr-1">
-                  ·
-                </span>
-              )}
-              {ASK_LINE_WORDS.asked}
-            </span>
-            <span data-byline-time="" {...marks?.authorText}>
-              <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
-            </span>
+          <span data-byline-time="" {...marks?.authorText}>
+            <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
           </span>
           {rewrite === undefined ? null : (
             <span className="relative grid w-max" data-byline-badge-room="">
               <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
               <span
-                className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden max-md:ml-0 @max-[24rem]/ask-body:ml-0`}
+                className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}
                 data-byline-badge=""
               >
                 <RewriteBadge {...rewrite} />
