@@ -717,6 +717,37 @@ import Give
 def beside : Weight := other
 """, [("Give", "@[default_instance 2000] instance", "instance")], {"Used": "`3` is a `Nat` now"})
 
+case("instance-priority", "instance", "an instance is tried first no longer", """
+== Far
+class Tall (α : Type) where
+  tall : Nat
+@[instance high] def far : Tall Nat := ⟨1⟩
+== Give
+import Far
+instance give : Tall Nat := ⟨2⟩
+def other : Nat := 2
+== Used
+import Give
+def used : Nat := Tall.tall Nat
+#eval used
+== Beside
+import Give
+def beside : Nat := other
+""", [("Far", "@[instance high]", "@[instance]")], {"Used": "Lean finds `give` now"})
+
+case("class-lost", "instance", "a structure is a class no longer", """
+== Give
+class Tall (α : Type) where
+  tall : Nat
+def other : Nat := 2
+== Used
+import Give
+def used (α : Type) [Tall α] : Nat := Tall.tall α
+== Beside
+import Give
+def beside : Nat := other
+""", [("Give", "class Tall", "structure Tall")], {"Used": "asks for an instance"}, "Used")
+
 case("coercion", "instance", "a coercion is gone", """
 == Give
 structure Plant where
@@ -1274,6 +1305,145 @@ import Give
 def beside : Nat := other
 """, [("Give", "#row 3\n", "")], {"Used": "reads the table"})
 
+case("own-tables", "attribute", "a module's entries are gone in tables of the project that are kept in other ways", """
+== Table
+import Lean.Elab.Command
+open Lean Elab Command
+initialize byName : MapDeclarationExtension Nat ← mkMapDeclarationExtension
+initialize inSpace : SimpleScopedEnvExtension Nat (List Nat) ← registerSimpleScopedEnvExtension { initial := [], addEntry := fun s n => n :: s }
+initialize raw : PersistentEnvExtension Nat Nat (List Nat) ← registerPersistentEnvExtension {
+  mkInitial := pure []
+  addImportedFn := fun _ => pure []
+  addEntryFn := fun s n => n :: s
+  exportEntriesFn := fun s => s.toArray }
+initialize sownAttr : ParametricAttribute Nat ← registerParametricAttribute {
+  name := `sown, descr := "in which month it is sown"
+  getParam := fun _ stx => do
+    let some n := (stx.find? (·.isNatLit?.isSome)).bind (·.isNatLit?) | throwError "say the month"
+    return n }
+syntax (name := sown) "sown " num : attr
+elab "#name " i:ident n:num : command => modifyEnv fun env => byName.insert env i.getId n.getNat
+elab "#space " n:num : command => liftCoreM <| inSpace.add n.getNat .scoped
+elab "#raw " n:num : command => modifyEnv fun env => raw.addEntry env n.getNat
+== Give
+import Table
+def give : Nat := 1
+@[sown 3] def bean : Nat := 1
+#name give 7
+namespace Shed
+#space 8
+end Shed
+#raw 9
+def other : Nat := 2
+== Named
+import Lean.Elab.Command
+import Give
+open Lean Elab Command
+run_cmd logInfo m!"{byName.find? (← getEnv) `give}"
+== Space
+import Lean.Elab.Command
+import Give
+open Lean Elab Command
+open Shed
+run_cmd logInfo m!"{inSpace.getState (← getEnv)}"
+== Raw
+import Lean.Elab.Command
+import Give
+open Lean Elab Command
+run_cmd do
+  let env ← getEnv
+  let some idx := env.getModuleIdxFor? `give | throwError "it is gone"
+  logInfo m!"{raw.getModuleEntries env idx}"
+== Marked
+import Lean.Elab.Command
+import Give
+open Lean Elab Command
+run_cmd logInfo m!"{sownAttr.getParam? (← getEnv) `bean}"
+== Beside
+import Give
+def beside : Nat := other
+""", [("Give", "@[sown 3] def bean : Nat := 1\n#name give 7\nnamespace Shed\n#space 8\nend Shed\n#raw 9\n", "def bean : Nat := 1\nnamespace Shed\nend Shed\n")],
+     {"Named": "asks for the entry of `give`", "Space": "asks for the entries where `Shed` is open", "Raw": "asks for the entries of the module", "Marked": "asks for the month of `bean`"})
+
+case("own-table-passed", "attribute", "an entry is gone in a table of the project of which each module passes on the last entry that it sees", """
+== Table
+import Lean.Elab.Command
+open Lean Elab Command
+initialize rows : PersistentEnvExtension Nat Nat (List Nat) ← registerPersistentEnvExtension {
+  mkInitial := pure []
+  addImportedFn := fun es => pure (es.foldl (fun s e => e.toList ++ s) [])
+  addEntryFn := fun s n => n :: s
+  exportEntriesFn := fun s => (s.take 1).toArray }
+elab "#row " n:num : command => modifyEnv fun env => rows.addEntry env n.getNat
+== Give
+import Table
+#row 3
+def other : Nat := 2
+== Mid
+import Give
+def mid : Nat := other
+== Used
+import Lean.Elab.Command
+import Mid
+open Lean Elab Command
+run_cmd logInfo m!"{rows.getState (← getEnv)}"
+== Beside
+import Mid
+def beside : Nat := mid
+""", [("Give", "#row 3\n", "")], {"Mid": "its `.olean` has the entry that it passes on", "Used": "prints the entries", "Beside": "as `Mid`"})
+
+case("own-table-needed", "attribute", "an entry of a table of the project is gone without which an import fails", """
+== Table
+import Lean.Elab.Command
+open Lean Elab Command
+initialize rows : PersistentEnvExtension Nat Nat (List Nat) ← registerPersistentEnvExtension {
+  mkInitial := pure []
+  addImportedFn := fun es => do
+    let all := es.foldl (fun s e => s ++ e.toList) []
+    if all.contains 0 && !all.contains 3 then throw <| IO.userError "a 0 needs a 3"
+    return []
+  addEntryFn := fun s n => n :: s
+  exportEntriesFn := fun s => s.toArray }
+elab "#row " n:num : command => modifyEnv fun env => rows.addEntry env n.getNat
+== Give
+import Table
+#row 3
+def other : Nat := 2
+== Need
+import Give
+#row 0
+== Used
+import Need
+def used : Nat := 1
+== Beside
+import Give
+def beside : Nat := other
+""", [("Give", "#row 3\n", "")], {"Used": "its import fails"}, "Used")
+
+case("import-by-hand", "deleted", "a definition is gone that compile-time code looks for in an environment that it loads itself", """
+== Give
+def give : Nat := 1
+def other : Nat := 2
+== Used
+import Lean.Elab.Command
+import Give
+open Lean Elab Command
+run_cmd do
+  let env ← importModules #[{ module := `Losses.ImportByHand.Give }] {}
+  logInfo m!"there: {env.contains `give}"
+== Data
+import Lean.Elab.Command
+import Give
+open Lean Elab Command
+run_cmd do
+  let env ← getEnv
+  let some idx := env.getModuleIdxFor? `other | throwError "it is gone"
+  logInfo m!"{env.header.moduleData[idx]!.constNames}"
+== Beside
+import Give
+def beside : Nat := other
+""", [GONE], {"Used": "loads `Give` once more", "Data": "prints all names of `Give`"})
+
 case("option", "attribute", "an option is gone", """
 == Give
 import Lean.Data.Options
@@ -1446,6 +1616,50 @@ def used : Nat := 1
 import Mid
 """, [("Give", "initialize addLinter { run := fun stx => do if stx.find? (·.isOfKind ``Lean.Parser.Command.declaration) |>.isSome then logInfo \"a declaration\" }\n", "")],
      {"Used": "the linter speaks no longer"})
+
+case("linter-set", "attribute", "a set of linters is gone", """
+== Give
+import Lean.Linter.Sets
+register_linter_set linter.set.garden := linter.unusedVariables
+def other : Nat := 2
+== Used
+import Give
+set_option linter.set.garden true in
+def used : Nat := 1
+== Beside
+import Give
+def beside : Nat := other
+""", [("Give", "register_linter_set linter.set.garden := linter.unusedVariables\n", "")], {"Used": "sets the option of the set"}, "Used")
+
+case("module-deprecated", "attribute", "a module is deprecated no longer, of which every import warned", """
+== Give
+import Lean.Linter.Deprecated
+deprecated_module "sow in March" (since := "2026-12-29")
+def other : Nat := 2
+== Used
+import Give
+def used : Nat := 1
+== Above
+import Used
+def above : Nat := used
+""", [("Give", 'deprecated_module "sow in March" (since := "2026-12-29")\n', "")], {"Used": "warns of its import no longer"})
+
+case("syntax-deprecated", "attribute", "a word is deprecated no longer", """
+== Far
+syntax (name := waterStx) "water!" : term
+macro_rules | `(water!) => `(1)
+== Give
+import Lean.Linter.Deprecated
+import Far
+deprecated_syntax waterStx "say it in another way" (since := "2026-12-29")
+def other : Nat := 2
+== Used
+import Give
+def used : Nat := water!
+== Beside
+import Give
+def beside : Nat := other
+""", [("Give", 'deprecated_syntax waterStx "say it in another way" (since := "2026-12-29")\n', "")], {"Used": "warns no longer"})
 
 case("trace-class", "attribute", "a class of traces is gone", """
 == Give
@@ -1779,6 +1993,20 @@ case("code-name", "code", "the code of one module has a function no longer whose
 
 case("code-name-definition", "code", "a definition is gone, and the code of another module still has a function of that name", CODE_NAME,
      [("Second", "def rake._lam_0 : Nat := 5\n", "")], {"Used": "names the definition", "After": "the same"}, "Used After")
+
+case("pass-lost", "code", "a step of the compiler is gone that a module had added for its importers", """
+== Give
+import Lean.Compiler.LCNF.PassManager
+open Lean Compiler LCNF
+@[cpass] def give : PassInstaller := .append .base #[{ name := `garden, phase := .base, run := fun decls => do Lean.logInfo "compiled"; return decls }]
+def other : Nat := 2
+== Mid
+import Give
+theorem mid : other = 2 := rfl
+== Used
+import Mid
+def used : Nat := 1
+""", [("Give", "@[cpass] def", "def")], {"Used": "the step speaks no longer"})
 
 # ---- what Lean makes beside the declarations
 
