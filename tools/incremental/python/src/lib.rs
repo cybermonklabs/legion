@@ -650,6 +650,12 @@ fn never_open(paths: Vec<PathBuf>) {
     paths.into_iter().for_each(world::never_open);
 }
 
+/// The files whose content was read here since the last call; the first call gives none ([`world::files_read`]).
+#[pyfunction]
+fn files_read() -> Vec<PathBuf> {
+    world::files_read()
+}
+
 /// The digest of a file's bytes, read as the engine reads each file: this process loses no lock of `fcntl(2)` by it, as it
 /// does when it opens the file itself and closes it. `None` where the file is there and was not read ([`world::never_open`]),
 /// and with `unwritten` also where somebody has it open for writing.
@@ -785,6 +791,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;
     module.add_function(wrap_pyfunction!(never_open, module)?)?;
+    module.add_function(wrap_pyfunction!(files_read, module)?)?;
     module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;
     module.add_function(wrap_pyfunction!(unchanged_since, module)?)?;
     module.add_function(wrap_pyfunction!(watch_library, module)?)?;

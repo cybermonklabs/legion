@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Unit, Verdict, Why};
+use incremental::world::files_read;
 use serde_json::json;
 use std::cell::Cell;
 use std::thread::sleep;
@@ -371,4 +372,26 @@ fn what_the_load_of_the_host_did_not_find_and_a_unit_then_made_ends_the_run_with
         assert_eq!(run_again().0, if is_early { Err(true) } else { Ok(()) }, "{asked}");
         assert_eq!(run_again(), (Ok(()), 0), "{asked}: nothing ran, so nothing is looked at a second time");
     }
+}
+
+#[test]
+fn a_host_can_ask_which_files_were_read() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let run = |name: &str| done(name, vec![Asked::Alone(file("in"))]);
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    // Another test of this process can read files too.
+    let of_this = || files_read().into_iter().filter(|path| *path == scratch.path("in")).count();
+    of_this();
+    scratch.drive(&mut plugin);
+    assert!(of_this() > 0);
+    // A file whose last change is younger than a tick is read again.
+    sleep(Duration::from_millis(100));
+    scratch.drive(&mut plugin);
+    of_this();
+    scratch.drive(&mut plugin);
+    assert_eq!(of_this(), 0, "its times are the same");
+    scratch.write("in", "2");
+    scratch.drive(&mut plugin);
+    assert!(of_this() > 0);
 }

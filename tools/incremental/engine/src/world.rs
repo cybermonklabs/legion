@@ -21,7 +21,8 @@ use std::io::{self, ErrorKind, Read, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Once, OnceLock, PoisonError, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, Once, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The answer for something that is there and may not be read.
@@ -848,6 +849,17 @@ fn is_never_opened(path: &Path) -> bool {
 /// What is said of a file that somebody had open for writing.
 pub const WRITTEN_TO: &str = "was open for writing when it was read, so what it holds later can be another thing";
 
+/// Whether the files whose content is read are noted in [`READ`].
+static IS_COUNTED: AtomicBool = AtomicBool::new(false);
+static READ: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The files whose content this process read since the last call, one entry for each time. The first call gives none, and
+/// from then on they are noted. A test of a host asks this, since nothing else in the host's process sees such a read.
+pub fn files_read() -> Vec<PathBuf> {
+    IS_COUNTED.store(true, Ordering::Relaxed);
+    std::mem::take(&mut READ.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
 /// Why nobody can tell whether a file is written to, where that was found first.
 static CANNOT_TELL: OnceLock<String> = OnceLock::new();
 
@@ -871,6 +883,9 @@ fn open(path: &Path) -> io::Result<(File, bool)> {
 fn reading<T: Send>(path: &Path, read: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
     static SAID: Once = Once::new();
     let _span = Span::new(Class::Hash);
+    if IS_COUNTED.load(Ordering::Relaxed) {
+        READ.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_owned());
+    }
     if is_never_opened(path) {
         return Err(io::Error::new(ErrorKind::ResourceBusy, "is a file that the host has open and that is never read"));
     }
