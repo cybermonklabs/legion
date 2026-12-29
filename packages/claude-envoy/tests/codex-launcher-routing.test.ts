@@ -17,14 +17,17 @@
  *  - production entry point (launcherSocketPath reads env var)
  */
 import { afterEach, describe, expect, test } from "bun:test"
-import { createServer, type Socket } from "node:net"
-import { join } from "node:path"
 import { mkdtempSync, rmSync } from "node:fs"
+import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { ConversationState, LauncherClient } from "@legion/envoy-client/launcher-client"
-import { createLauncherTurnDelivery, launcherSocketPath } from "../src/codex/codex-launcher-delivery"
+import { HostAbiClient, startHostAbiServer } from "@legion/host-abi"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
-import { startHostAbiServer, HostAbiClient } from "@legion/host-abi"
+import {
+  createLauncherTurnDelivery,
+  launcherSocketPath,
+} from "../src/codex/codex-launcher-delivery"
 
 // ---------------------------------------------------------------------------
 // Fake launcher server
@@ -100,7 +103,8 @@ function launcherServer(): LauncherTestServer {
     socketPath,
     nextRequest() {
       const e = received.shift()
-      if (e) return Promise.resolve({ ...(JSON.parse(e.text) as Record<string, unknown>), conn: e.conn })
+      if (e)
+        return Promise.resolve({ ...(JSON.parse(e.text) as Record<string, unknown>), conn: e.conn })
       const { promise, resolve } = Promise.withResolvers<
         Record<string, unknown> & { conn: FakeConnection }
       >()
@@ -115,17 +119,13 @@ function launcherServer(): LauncherTestServer {
     broadcastConversation(fields) {
       for (const c of conns) {
         for (const streamId of c.streamIds) {
-          c.socket.write(
-            `${JSON.stringify({ id: streamId, state: "open", ...fields })}\n`,
-          )
+          c.socket.write(`${JSON.stringify({ id: streamId, state: "open", ...fields })}\n`)
         }
       }
     },
     pushConversation(conn, fields) {
       for (const streamId of conn.streamIds) {
-        conn.socket.write(
-          `${JSON.stringify({ id: streamId, state: "open", ...fields })}\n`,
-        )
+        conn.socket.write(`${JSON.stringify({ id: streamId, state: "open", ...fields })}\n`)
       }
     },
     cleanup() {
@@ -205,7 +205,9 @@ function warnTracker(): {
     }
   }
   const waitFor = (pattern: string): Promise<void> =>
-    new Promise((resolve) => { waiters.push({ pattern, resolve }) })
+    new Promise((resolve) => {
+      waiters.push({ pattern, resolve })
+    })
   return { warnings, warn, waitFor }
 }
 
@@ -249,10 +251,7 @@ describe("conversation state filtering: foreign states do not redirect delivery"
 
     // Set up condition-based waits: each delivery fires its listener
     // when it receives state for its own conversation.
-    const leadSaw = awaitState(
-      lead,
-      (s) => s.state === "open" && s.conversation === "ses-lead",
-    )
+    const leadSaw = awaitState(lead, (s) => s.state === "open" && s.conversation === "ses-lead")
     const helperSaw = awaitState(
       helper,
       (s) => s.state === "open" && s.conversation === "ses-helper",
@@ -281,14 +280,8 @@ describe("conversation state filtering: foreign states do not redirect delivery"
 
     // Deliver a message from each and inspect the wire request's
     // "conversation" field.
-    const leadDeliver = lead.deliver(
-      inboxItem("message for lead", "evt-lead-1"),
-      ac.signal,
-    )
-    const helperDeliver = helper.deliver(
-      inboxItem("message for helper", "evt-helper-1"),
-      ac.signal,
-    )
+    const leadDeliver = lead.deliver(inboxItem("message for lead", "evt-lead-1"), ac.signal)
+    const helperDeliver = helper.deliver(inboxItem("message for helper", "evt-helper-1"), ac.signal)
 
     const d1 = await drainDeliver(srv)
     const d2 = await drainDeliver(srv)
@@ -358,10 +351,7 @@ describe("conversation state filtering: foreign states do not redirect delivery"
     await helperSaw
 
     // Helper's turn ends; broadcast that to everyone.
-    const helperEnded = awaitState(
-      helper,
-      (s) => s.state === "open" && s.ended?.turn === "ht-1",
-    )
+    const helperEnded = awaitState(helper, (s) => s.state === "open" && s.ended?.turn === "ht-1")
     srv.broadcastConversation({
       conversation: "ses-helper",
       cwd: "/work/helper",
@@ -406,10 +396,7 @@ describe("conversation state filtering: foreign states do not redirect delivery"
 
     await waitForStream(srv)
 
-    const saw = awaitState(
-      solo,
-      (s) => s.state === "open" && s.conversation === "ses-solo",
-    )
+    const saw = awaitState(solo, (s) => s.state === "open" && s.conversation === "ses-solo")
 
     srv.broadcastConversation({
       conversation: "ses-solo",
@@ -507,10 +494,7 @@ describe("conversation state filtering: foreign states do not redirect delivery"
       turn: "ht-1",
     })
 
-    const saw = awaitState(
-      lead,
-      (s) => s.state === "open" && s.conversation === "ses-lead",
-    )
+    const saw = awaitState(lead, (s) => s.state === "open" && s.conversation === "ses-lead")
     srv.broadcastConversation({
       conversation: "ses-lead",
       cwd: "/work/lead",
@@ -566,10 +550,7 @@ describe("control: the test detects when conversation drifts", () => {
       })
     }
 
-    const saw = awaitState(
-      lead,
-      (s) => s.state === "open" && s.conversation === "ses-lead",
-    )
+    const saw = awaitState(lead, (s) => s.state === "open" && s.conversation === "ses-lead")
     srv.broadcastConversation({
       conversation: "ses-lead",
       cwd: "/lead",
@@ -661,10 +642,7 @@ describe("conversation switch: per-agent socket model", () => {
     const { conn: leadConn } = await waitForStream(srv)
 
     // --- Step 1: lead delivers a message ---
-    const deliverPromise = lead.deliver(
-      inboxItem("message after /new", "evt-switch-1"),
-      ac.signal,
-    )
+    const deliverPromise = lead.deliver(inboxItem("message after /new", "evt-switch-1"), ac.signal)
     const req1 = await drainDeliver(srv)
     deliverRecipients.push(req1.conversation as string)
     expect(req1.conversation).toBe("ses-lead")
@@ -708,7 +686,9 @@ describe("conversation switch: per-agent socket model", () => {
     expect(deliverRecipients).toEqual(["ses-lead", "new-conv-for-lead"])
 
     // The switch was accepted from the subscription.
-    expect(tracker.warnings.some((w) => w.includes("conversation switch accepted: new-conv-for-lead"))).toBe(true)
+    expect(
+      tracker.warnings.some((w) => w.includes("conversation switch accepted: new-conv-for-lead")),
+    ).toBe(true)
 
     ac.abort()
     lead.destroy()
@@ -747,7 +727,9 @@ describe("conversation switch: per-agent socket model", () => {
       socketPath: srv.socketPath,
       sessionId: "ses-lead",
       rootId: "root-lead",
-      warn: (t) => { warnings.push(t) },
+      warn: (t) => {
+        warnings.push(t)
+      },
       signal: ac.signal,
     })
 
@@ -978,18 +960,22 @@ describe("production entry point: launcher delivery wiring", () => {
     let destroyed = false
     const mockClient: LauncherClient = {
       watchConversation: () => ({ stop: () => {} }),
-      agent: () => Promise.resolve({
-        id: "req-1",
-        state: "ok" as const,
-        session: "mock-session",
-        role: "agent",
-        saved: "/tmp/saved",
-      }),
-      deliver: () => Promise.resolve({ outcome: "confirmed" as const, turn: "t-1", proof: "turn" as const }),
+      agent: () =>
+        Promise.resolve({
+          id: "req-1",
+          state: "ok" as const,
+          session: "mock-session",
+          role: "agent",
+          saved: "/tmp/saved",
+        }),
+      deliver: () =>
+        Promise.resolve({ outcome: "confirmed" as const, turn: "t-1", proof: "turn" as const }),
       stop: () => Promise.resolve({ state: "stopped" as const }),
       startTask: () => Promise.resolve({ state: "none" as const }),
       declareWait: () => Promise.resolve({ state: "saved" as const }),
-      destroy: () => { destroyed = true },
+      destroy: () => {
+        destroyed = true
+      },
     }
     const ac = new AbortController()
     const lead = createLauncherTurnDelivery({
@@ -1014,7 +1000,9 @@ describe("production entry point: launcher delivery wiring", () => {
 
 describe("production wrapper: outcome routing", () => {
   let srv: LauncherTestServer | undefined
-  afterEach(() => { srv?.cleanup() })
+  afterEach(() => {
+    srv?.cleanup()
+  })
 
   /**
    * Simulate the production wrapper from codex-server.ts.
@@ -1223,7 +1211,9 @@ describe("production wrapper: outcome routing", () => {
 
 describe("ordinary notifications", () => {
   let srv: LauncherTestServer | undefined
-  afterEach(() => { srv?.cleanup() })
+  afterEach(() => {
+    srv?.cleanup()
+  })
 
   test("conversation state events reach onConversationState listeners", async () => {
     // An ordinary notification is a conversation event that arrives
@@ -1241,7 +1231,9 @@ describe("ordinary notifications", () => {
     })
     await waitForStream(srv)
 
-    ld.onConversationState((s) => { observed.push(s) })
+    ld.onConversationState((s) => {
+      observed.push(s)
+    })
 
     // Wait for the first event (turn started).
     const firstP = awaitState(ld, (s) => s.state === "open" && s.turn === "t-1")
@@ -1253,9 +1245,7 @@ describe("ordinary notifications", () => {
     await firstP
 
     // Wait for the second event (turn ended).
-    const secondP = awaitState(ld, (s) =>
-      s.state === "open" && s.ended?.turn === "t-1",
-    )
+    const secondP = awaitState(ld, (s) => s.state === "open" && s.ended?.turn === "t-1")
     srv.broadcastConversation({
       conversation: "ses-notify",
       cwd: "/work",
@@ -1311,9 +1301,7 @@ describe("ordinary notifications", () => {
     expect(ld.currentTurn).toBe("t-track-1")
 
     // Turn ended — wait for the ended event.
-    const endedP = awaitState(ld, (s) =>
-      s.state === "open" && s.ended?.turn === "t-track-1",
-    )
+    const endedP = awaitState(ld, (s) => s.state === "open" && s.ended?.turn === "t-track-1")
     srv.broadcastConversation({
       conversation: "ses-track",
       cwd: "/work",
@@ -1385,7 +1373,9 @@ describe("ordinary notifications", () => {
 
 describe("standalone delivery", () => {
   let srv: LauncherTestServer | undefined
-  afterEach(() => { srv?.cleanup() })
+  afterEach(() => {
+    srv?.cleanup()
+  })
 
   test("successful first-attempt delivery returns confirmed", async () => {
     // A standalone delivery confirms on the first attempt. The
@@ -1516,7 +1506,9 @@ describe("standalone delivery", () => {
 
 describe("managed-agent guard", () => {
   let srv: LauncherTestServer | undefined
-  afterEach(() => { srv?.cleanup() })
+  afterEach(() => {
+    srv?.cleanup()
+  })
 
   test("launcherSocketPath present without podSession still follows contract", () => {
     const original = process.env.ENVOY_LAUNCHER_SOCKET
@@ -1641,10 +1633,7 @@ describe("managed-agent guard", () => {
     })
 
     // The HELPER delivers a message intended for root.
-    const helperP = helper.deliver(
-      inboxItem("helper takes root msg", "evt-helper"),
-      ac.signal,
-    )
+    const helperP = helper.deliver(inboxItem("helper takes root msg", "evt-helper"), ac.signal)
     const req = await drainDeliver(srv)
     expect(req.kind).toBe("turn")
 
@@ -1730,10 +1719,14 @@ describe("managed-agent guard", () => {
       expect(req2.kind).toBe("turn")
 
       srv.answer(req1.conn, req1.id as string, {
-        state: "started", turn: "t-1", proof: "turn",
+        state: "started",
+        turn: "t-1",
+        proof: "turn",
       })
       srv.answer(req2.conn, req2.id as string, {
-        state: "started", turn: "t-2", proof: "turn",
+        state: "started",
+        turn: "t-2",
+        proof: "turn",
       })
 
       expect((await rootP).outcome).toBe("confirmed")
@@ -1749,8 +1742,7 @@ describe("managed-agent guard", () => {
       // With the guard on, managed = true, and the outer loop would
       // create at most one runtime.  Verify the env var controls it.
       const managed =
-        process.env.AGENT_SESSION_OMP_ID !== undefined ||
-        launcherSocketPath() !== undefined
+        process.env.AGENT_SESSION_OMP_ID !== undefined || launcherSocketPath() !== undefined
       expect(managed).toBe(true)
     } finally {
       if (original !== undefined) {
@@ -1780,16 +1772,16 @@ describe("managed-agent guard", () => {
 
     await waitForStream(srv)
 
-    const p = ld.deliver(inboxItem("false-ack msg", "evt-fa"), ac.signal)
-      .then((result) => {
-        if (result.outcome === "confirmed") turnStartedCalled = true
-        return result
-      })
+    const p = ld.deliver(inboxItem("false-ack msg", "evt-fa"), ac.signal).then((result) => {
+      if (result.outcome === "confirmed") turnStartedCalled = true
+      return result
+    })
 
     // Busy.
     const req1 = await drainDeliver(srv)
     srv.answer(req1.conn, req1.id as string, {
-      state: "busy", turn: "busy-turn",
+      state: "busy",
+      turn: "busy-turn",
     })
 
     // Turn ends.
@@ -1803,7 +1795,8 @@ describe("managed-agent guard", () => {
     // Retry → stopped.
     const req2 = await drainDeliver(srv)
     srv.answer(req2.conn, req2.id as string, {
-      state: "refused", code: "stopped",
+      state: "refused",
+      code: "stopped",
     })
 
     const result = await p
@@ -1828,7 +1821,8 @@ describe("managed-agent guard", () => {
 
     await waitForStream(srv)
 
-    const p = ld.deliver(inboxItem("exc msg", "evt-exc"), ac.signal)
+    const p = ld
+      .deliver(inboxItem("exc msg", "evt-exc"), ac.signal)
       .then((result) => {
         if (result.outcome === "confirmed") turnStartedCalled = true
         return result
@@ -1863,7 +1857,8 @@ describe("managed-agent guard", () => {
 
     await waitForStream(srv)
 
-    const p = ld.deliver(inboxItem("disc msg", "evt-disc"), ac.signal)
+    const p = ld
+      .deliver(inboxItem("disc msg", "evt-disc"), ac.signal)
       .then((result) => {
         if (result.outcome === "confirmed") turnStartedCalled = true
         return result
@@ -1902,7 +1897,8 @@ describe("managed-agent guard", () => {
 
     await waitForStream(srv)
 
-    const p = ld.deliver(inboxItem("shut msg", "evt-shut"), ac.signal)
+    const p = ld
+      .deliver(inboxItem("shut msg", "evt-shut"), ac.signal)
       .then((result) => {
         if (result.outcome === "confirmed") turnStartedCalled = true
         return result
@@ -1996,9 +1992,9 @@ describe("host-abi event delivery", () => {
       })
 
       // No client connected, no subscriber.
-      await expect(
-        server.deliver("no-sub-ses", "evt-nosub", { type: "test" }),
-      ).rejects.toThrow("no subscriber")
+      await expect(server.deliver("no-sub-ses", "evt-nosub", { type: "test" })).rejects.toThrow(
+        "no subscriber",
+      )
     } finally {
       await server.stop()
     }
@@ -2040,7 +2036,10 @@ describe("host-abi event delivery", () => {
         } catch {
           rejected = true
         }
-        if (!rejected) await new Promise((r) => { queueMicrotask(r) })
+        if (!rejected)
+          await new Promise((r) => {
+            queueMicrotask(r)
+          })
       }
       expect(rejected).toBe(true)
     } finally {
@@ -2193,14 +2192,18 @@ describe("isLauncherReader", () => {
 // before it shows the check passes.
 // ---------------------------------------------------------------------------
 
-import type { PersonTurnEvent, PersonTurnDisposition, PersonTurnAccepted } from "@legion/pi-shared/person-turn-event"
+import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
+import type {
+  PersonTurnAccepted,
+  PersonTurnDisposition,
+  PersonTurnEvent,
+} from "@legion/pi-shared/person-turn-event"
 import { renderFromEvent } from "@legion/pi-shared/person-turn-event"
-import { createCodexUserTurnRouter, type CodexUserTurnOptions } from "../src/codex/codex-user-turns"
-import type { RenderInboundResult } from "@legion/envoy-client/delivery"
-import type { DispatchDelivery } from "@legion/envoy-client/delivery"
-import type { UserTurnAcceptFrame } from "@legion/pi-shared/accept-user-turn"
+import { type CodexUserTurnOptions, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 
-function makePersonTurnEvent(overrides: Partial<PersonTurnEvent> & { session: string }): PersonTurnEvent {
+function makePersonTurnEvent(
+  overrides: Partial<PersonTurnEvent> & { session: string },
+): PersonTurnEvent {
   return {
     type: "person-turn",
     content: "hello from person",
@@ -2221,20 +2224,29 @@ function routerWithGate(gate: CodexUserTurnOptions["personTurnGate"]) {
   const warnings: string[] = []
   const router = createCodexUserTurnRouter({
     sessionId: () => "test-session",
+    // biome-ignore lint/suspicious/noExplicitAny: minimal stub for the gate tests
     state: { busy: false, lastDeliveredAt: undefined, recordEnded: false } as any,
     ask: async () => "",
-    deliver: async (item) => { delivered.push({ content: item.content, messageId: item.dispatchMessageId ?? "" }) },
+    deliver: async (item) => {
+      delivered.push({ content: item.content, messageId: item.dispatchMessageId ?? "" })
+    },
+    // biome-ignore lint/suspicious/noExplicitAny: minimal stub for the gate tests
     dispatch: undefined as any,
     taken: async () => {},
     reply: () => Promise.resolve(),
     tell: () => {},
-    warn: (msg: string) => { warnings.push(msg) },
+    warn: (msg: string) => {
+      warnings.push(msg)
+    },
     personTurnGate: gate,
   })
   return { router, delivered, warnings }
 }
 
-function renderWithDelivery(deliveryId: string, mode: "aside" | "steer" = "aside"): RenderInboundResult {
+function renderWithDelivery(
+  deliveryId: string,
+  mode: "aside" | "steer" = "aside",
+): RenderInboundResult {
   return {
     skip: false,
     content: "test body",
@@ -2331,13 +2343,17 @@ describe("personTurnGate through prepare()", () => {
     }
     const { router, delivered } = routerWithGate(async () => accepted)
     const rendered = renderWithDelivery("del-123")
-    const result = await router.prepare(rendered, () => {}, () => {})
+    const result = await router.prepare(
+      rendered,
+      () => {},
+      () => {},
+    )
     expect(result).not.toBeUndefined()
-    expect(result!.acceptedKind).toBe("plain")
-    await result!.handoff()
+    expect(result?.acceptedKind).toBe("plain")
+    await result?.handoff()
     expect(delivered).toHaveLength(1)
-    expect(delivered[0]!.content).toBe("accepted turn body")
-    expect(delivered[0]!.messageId).toBe("msg-123")
+    expect(delivered[0]?.content).toBe("accepted turn body")
+    expect(delivered[0]?.messageId).toBe("msg-123")
   })
 
   test("accepted with steer mode carries mode through", async () => {
@@ -2350,10 +2366,14 @@ describe("personTurnGate through prepare()", () => {
     }
     const { router, delivered } = routerWithGate(async () => accepted)
     const rendered = renderWithDelivery("del-steer", "steer")
-    const result = await router.prepare(rendered, () => {}, () => {})
+    const result = await router.prepare(
+      rendered,
+      () => {},
+      () => {},
+    )
     expect(result).not.toBeUndefined()
-    await result!.handoff()
-    expect(delivered[0]!.messageId).toBe("msg-steer")
+    await result?.handoff()
+    expect(delivered[0]?.messageId).toBe("msg-steer")
   })
 
   test("refused disposition: router returns undefined and warns with id+reason", async () => {
@@ -2364,7 +2384,11 @@ describe("personTurnGate through prepare()", () => {
     }
     const { router, delivered, warnings } = routerWithGate(async () => refused)
     const rendered = renderWithDelivery("del-refused")
-    const result = await router.prepare(rendered, () => {}, () => {})
+    const result = await router.prepare(
+      rendered,
+      () => {},
+      () => {},
+    )
     expect(result).toBeUndefined()
     expect(delivered).toHaveLength(0)
     expect(warnings.length).toBeGreaterThanOrEqual(1)
@@ -2380,10 +2404,16 @@ describe("personTurnGate through prepare()", () => {
     const { router, delivered } = routerWithGate(async () => withdrawn)
     const rendered = renderWithDelivery("del-withdrawn")
     let handoffStarted = false
-    const result = await router.prepare(rendered, () => {}, () => { handoffStarted = true })
+    const result = await router.prepare(
+      rendered,
+      () => {},
+      () => {
+        handoffStarted = true
+      },
+    )
     expect(result).not.toBeUndefined()
     expect(delivered).toHaveLength(0)
-    await result!.handoff()
+    await result?.handoff()
     expect(handoffStarted).toBe(true)
     expect(delivered).toHaveLength(0)
   })
@@ -2400,7 +2430,11 @@ describe("personTurnGate through prepare()", () => {
       dispatchActor: { kind: "user" },
       // No delivery: isUserTurnCandidate returns false immediately.
     }
-    const result = await router.prepare(rendered, () => {}, () => {})
+    const result = await router.prepare(
+      rendered,
+      () => {},
+      () => {},
+    )
     // acceptUserTurn sees no delivery -> returns undefined -> prepare returns undefined
     expect(result).toBeUndefined()
   })
@@ -2411,7 +2445,11 @@ describe("personTurnGate through prepare()", () => {
     })
     const rendered = renderWithDelivery("del-err")
     await expect(
-      router.prepare(rendered, () => {}, () => {})
+      router.prepare(
+        rendered,
+        () => {},
+        () => {},
+      ),
     ).rejects.toThrow("subscriber unavailable")
   })
 })
@@ -2446,9 +2484,9 @@ describe("host-abi + personTurnGate end-to-end", () => {
       const disposition = await server.deliver("e2e-ses", eventData.delivery.id, eventData)
 
       expect(receivedEvents).toHaveLength(1)
-      expect(receivedEvents[0]!.content).toBe("hello e2e")
-      expect(receivedEvents[0]!.conversation).toBe("conv-e2e")
-      expect(receivedEvents[0]!.type).toBe("person-turn")
+      expect(receivedEvents[0]?.content).toBe("hello e2e")
+      expect(receivedEvents[0]?.conversation).toBe("conv-e2e")
+      expect(receivedEvents[0]?.type).toBe("person-turn")
 
       expect(disposition.accepted).toBe(true)
       const result = disposition.result as PersonTurnAccepted
@@ -2471,7 +2509,11 @@ describe("host-abi + personTurnGate end-to-end", () => {
       const client = new HostAbiClient({ socketPath: server.socketPath })
       const conn = await client.connect("ref-ses")
       conn.onEvent(async (event) => {
-        const refused: PersonTurnDisposition = { kind: "refused", messageId: "msg-ref", reason: "not a candidate" }
+        const refused: PersonTurnDisposition = {
+          kind: "refused",
+          messageId: "msg-ref",
+          reason: "not a candidate",
+        }
         return { id: event.id, accepted: false, result: refused }
       })
       await conn.subscribe()
@@ -2496,7 +2538,11 @@ describe("host-abi + personTurnGate end-to-end", () => {
       const client = new HostAbiClient({ socketPath: server.socketPath })
       const conn = await client.connect("wd-ses")
       conn.onEvent(async (event) => {
-        return { id: event.id, accepted: false, result: { kind: "withdrawn", messageId: "msg-wd" } satisfies PersonTurnDisposition }
+        return {
+          id: event.id,
+          accepted: false,
+          result: { kind: "withdrawn", messageId: "msg-wd" } satisfies PersonTurnDisposition,
+        }
       })
       await conn.subscribe()
 
@@ -2518,15 +2564,17 @@ describe("generation tracking and lifecycle events", () => {
     try {
       const client = new HostAbiClient({ socketPath: server.socketPath })
       const events: Array<{ type: string; generation: number }> = []
-      const { generation, connection } = await client.watchSession("watch-ses", (event) => events.push(event))
+      const { generation, connection } = await client.watchSession("watch-ses", (event) =>
+        events.push(event),
+      )
       expect(generation).toBeNull()
 
       server.register({ session: "watch-ses", major: 1, capabilities: ["person-turn"] })
       await new Promise((r) => setTimeout(r, 50))
 
       expect(events).toHaveLength(1)
-      expect(events[0]!.type).toBe("registered")
-      expect(events[0]!.generation).toBeGreaterThan(0)
+      expect(events[0]?.type).toBe("registered")
+      expect(events[0]?.generation).toBeGreaterThan(0)
 
       connection.close()
     } finally {
@@ -2539,18 +2587,20 @@ describe("generation tracking and lifecycle events", () => {
     try {
       const client = new HostAbiClient({ socketPath: server.socketPath })
       const events: Array<{ type: string; generation: number }> = []
-      const { generation, connection } = await client.watchSession("late-ses", (event) => events.push(event))
+      const { generation, connection } = await client.watchSession("late-ses", (event) =>
+        events.push(event),
+      )
       expect(generation).toBeNull()
 
       server.register({ session: "late-ses", major: 1, capabilities: ["person-turn"] })
       await new Promise((r) => setTimeout(r, 50))
       expect(events.length).toBeGreaterThanOrEqual(1)
-      expect(events[0]!.type).toBe("registered")
+      expect(events[0]?.type).toBe("registered")
 
       server.unregister("late-ses")
       await new Promise((r) => setTimeout(r, 50))
       expect(events.length).toBeGreaterThanOrEqual(2)
-      expect(events[1]!.type).toBe("unregistered")
+      expect(events[1]?.type).toBe("unregistered")
 
       connection.close()
     } finally {
@@ -2564,16 +2614,19 @@ describe("generation tracking and lifecycle events", () => {
       server.register({ session: "gen-ses", major: 1, capabilities: ["person-turn"] })
       const client = new HostAbiClient({ socketPath: server.socketPath })
       const events: Array<{ type: string; generation: number }> = []
-      const { generation, connection } = await client.watchSession("gen-ses", (event) => events.push(event))
+      const { generation, connection } = await client.watchSession("gen-ses", (event) =>
+        events.push(event),
+      )
       expect(generation).not.toBeNull()
+      // biome-ignore lint/style/noNonNullAssertion: narrowed by the preceding toBeNull guard
       const gen1 = generation!
 
       server.register({ session: "gen-ses", major: 1, capabilities: ["person-turn"] })
       await new Promise((r) => setTimeout(r, 50))
 
       expect(events.length).toBeGreaterThanOrEqual(1)
-      expect(events[0]!.type).toBe("generation_replaced")
-      expect(events[0]!.generation).toBeGreaterThan(gen1)
+      expect(events[0]?.type).toBe("generation_replaced")
+      expect(events[0]?.generation).toBeGreaterThan(gen1)
 
       connection.close()
     } finally {
@@ -2615,7 +2668,10 @@ describe("generation tracking and lifecycle events", () => {
       })
       await conn2.subscribe()
 
-      const disposition = await server.deliver(ses, "evt-ok", { type: "person-turn", messageId: "msg-reconnect" })
+      const disposition = await server.deliver(ses, "evt-ok", {
+        type: "person-turn",
+        messageId: "msg-reconnect",
+      })
       expect(disposition.accepted).toBe(true)
       expect(delivered).toEqual(["msg-reconnect"])
 
@@ -2638,20 +2694,34 @@ describe("independent thread registration: root and helper", () => {
       const rootClient = new HostAbiClient({ socketPath: server.socketPath })
       const rootConn = await rootClient.connect(rootId)
       const rootEvents: string[] = []
-      rootConn.onEvent(async (event) => { rootEvents.push(event.data.messageId as string); return { id: event.id, accepted: true } })
+      rootConn.onEvent(async (event) => {
+        rootEvents.push(event.data.messageId as string)
+        return { id: event.id, accepted: true }
+      })
       await rootConn.subscribe()
 
       const helperClient = new HostAbiClient({ socketPath: server.socketPath })
       const helperConn = await helperClient.connect(helperId)
       const helperEvents: string[] = []
-      helperConn.onEvent(async (event) => { helperEvents.push(event.data.messageId as string); return { id: event.id, accepted: true } })
+      helperConn.onEvent(async (event) => {
+        helperEvents.push(event.data.messageId as string)
+        return { id: event.id, accepted: true }
+      })
       await helperConn.subscribe()
 
-      await server.deliver(rootId, "evt-root", { type: "person-turn", messageId: "msg-for-root", session: rootId })
+      await server.deliver(rootId, "evt-root", {
+        type: "person-turn",
+        messageId: "msg-for-root",
+        session: rootId,
+      })
       expect(rootEvents).toEqual(["msg-for-root"])
       expect(helperEvents).toEqual([])
 
-      await server.deliver(helperId, "evt-helper", { type: "person-turn", messageId: "msg-for-helper", session: helperId })
+      await server.deliver(helperId, "evt-helper", {
+        type: "person-turn",
+        messageId: "msg-for-helper",
+        session: helperId,
+      })
       expect(helperEvents).toEqual(["msg-for-helper"])
 
       expect(isLauncherReader(rootId, rootId, "/tmp/launcher.sock")).toBe(true)
@@ -2685,7 +2755,10 @@ describe("independent thread registration: root and helper", () => {
       const helperClient = new HostAbiClient({ socketPath: server.socketPath })
       const helperConn = await helperClient.connect(helperId)
       const helperEvents: string[] = []
-      helperConn.onEvent(async (event) => { helperEvents.push(event.data.messageId as string); return { id: event.id, accepted: true } })
+      helperConn.onEvent(async (event) => {
+        helperEvents.push(event.data.messageId as string)
+        return { id: event.id, accepted: true }
+      })
       await helperConn.subscribe()
 
       expect(isLauncherReader(undefined, rootId, "/tmp/launcher.sock")).toBe(false)
@@ -2695,14 +2768,25 @@ describe("independent thread registration: root and helper", () => {
       const rootClient = new HostAbiClient({ socketPath: server.socketPath })
       const rootConn = await rootClient.connect(rootId)
       const rootEvents: string[] = []
-      rootConn.onEvent(async (event) => { rootEvents.push(event.data.messageId as string); return { id: event.id, accepted: true } })
+      rootConn.onEvent(async (event) => {
+        rootEvents.push(event.data.messageId as string)
+        return { id: event.id, accepted: true }
+      })
       await rootConn.subscribe()
 
       expect(isLauncherReader(rootId, rootId, "/tmp/launcher.sock")).toBe(true)
       expect(isLauncherReader(rootId, helperId, "/tmp/launcher.sock")).toBe(false)
 
-      await server.deliver(rootId, "evt-r", { type: "person-turn", messageId: "msg-root", session: rootId })
-      await server.deliver(helperId, "evt-h", { type: "person-turn", messageId: "msg-helper", session: helperId })
+      await server.deliver(rootId, "evt-r", {
+        type: "person-turn",
+        messageId: "msg-root",
+        session: rootId,
+      })
+      await server.deliver(helperId, "evt-h", {
+        type: "person-turn",
+        messageId: "msg-helper",
+        session: helperId,
+      })
       expect(rootEvents).toEqual(["msg-root"])
       expect(helperEvents).toEqual(["msg-helper"])
 
@@ -2738,7 +2822,10 @@ describe("independent thread registration: root and helper", () => {
       const conn = await client.connect(newRoot)
       conn.onEvent(async (event) => ({ id: event.id, accepted: true }))
       await conn.subscribe()
-      const d = await server.deliver(newRoot, "evt-new", { type: "person-turn", messageId: "msg-new" })
+      const d = await server.deliver(newRoot, "evt-new", {
+        type: "person-turn",
+        messageId: "msg-new",
+      })
       expect(d.accepted).toBe(true)
       conn.close()
     } finally {
@@ -2770,26 +2857,36 @@ describe("independent thread registration: root and helper", () => {
 
 describe("renderFromEvent contract", () => {
   test("renderFromEvent reconstructs RenderInboundResult with correct fields", () => {
-    const event = makePersonTurnEvent({ session: "render-ses", content: "test content", conversation: "conv-render" })
+    const event = makePersonTurnEvent({
+      session: "render-ses",
+      content: "test content",
+      conversation: "conv-render",
+    })
     const rendered = renderFromEvent(event)
     expect(rendered.skip).toBe(false)
     expect(rendered.content).toBe("test content")
     expect(rendered.envelope?.source).toBe("dispatch")
     expect(rendered.dispatchActor).toEqual({ kind: "user" })
     expect(rendered.delivery).toBe(event.delivery)
-    expect(rendered.delivery!.id).toBe(event.delivery.id)
-    expect(rendered.delivery!.mode).toBe(event.delivery.mode)
+    expect(rendered.delivery?.id).toBe(event.delivery.id)
+    expect(rendered.delivery?.mode).toBe(event.delivery.mode)
   })
 
   test("conversation preserved per event after awaits (no shared mutable state)", async () => {
     const event1 = makePersonTurnEvent({ session: "ses-1", conversation: "conv-A" })
     const event2 = makePersonTurnEvent({ session: "ses-1", conversation: "conv-B" })
     const [r1, r2] = await Promise.all([
-      (async () => { await new Promise((r) => setTimeout(r, 10)); return renderFromEvent(event1) })(),
-      (async () => { await new Promise((r) => setTimeout(r, 5)); return renderFromEvent(event2) })(),
+      (async () => {
+        await new Promise((r) => setTimeout(r, 10))
+        return renderFromEvent(event1)
+      })(),
+      (async () => {
+        await new Promise((r) => setTimeout(r, 5))
+        return renderFromEvent(event2)
+      })(),
     ])
-    expect(r1.delivery!.id).toBe(event1.delivery.id)
-    expect(r2.delivery!.id).toBe(event2.delivery.id)
+    expect(r1.delivery?.id).toBe(event1.delivery.id)
+    expect(r2.delivery?.id).toBe(event2.delivery.id)
   })
 })
 
@@ -2802,10 +2899,18 @@ describe("duplicate prevention", () => {
       const client = new HostAbiClient({ socketPath: server.socketPath })
       const conn = await client.connect("dup-ses")
       let resolveEvent: ((d: { id: string; accepted: boolean }) => void) | undefined
-      conn.onEvent(async (event) => new Promise((resolve) => { resolveEvent = (d) => resolve(d) }))
+      conn.onEvent(
+        async (_event) =>
+          new Promise((resolve) => {
+            resolveEvent = (d) => resolve(d)
+          }),
+      )
       await conn.subscribe()
 
-      const first = server.deliver("dup-ses", "same-evt", { type: "person-turn", messageId: "msg-dup" })
+      const first = server.deliver("dup-ses", "same-evt", {
+        type: "person-turn",
+        messageId: "msg-dup",
+      })
       await new Promise((r) => setTimeout(r, 20))
 
       try {
@@ -2816,7 +2921,8 @@ describe("duplicate prevention", () => {
         expect((err as InstanceType<typeof DeliveryError>).code).toBe("DUPLICATE_DELIVERY")
       }
 
-      resolveEvent!({ id: "same-evt", accepted: true })
+      if (resolveEvent === undefined) throw new Error("resolveEvent was not set")
+      resolveEvent({ id: "same-evt", accepted: true })
       const disposition = await first
       expect(disposition.accepted).toBe(true)
       conn.close()
@@ -2843,7 +2949,11 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
     try {
       // Both threads register independently with the host-abi server
       const rootGen = server.register({ session: ROOT_ID, major: 1, capabilities: ["person-turn"] })
-      const helperGen = server.register({ session: HELPER_ID, major: 1, capabilities: ["person-turn"] })
+      const helperGen = server.register({
+        session: HELPER_ID,
+        major: 1,
+        capabilities: ["person-turn"],
+      })
 
       // Both get generation numbers
       expect(typeof rootGen).toBe("number")
@@ -2901,7 +3011,11 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
     const server = await startHostAbiServer({ hostPid: process.pid })
     try {
       // Before marker: both threads register with their own sessions
-      const helperGen = server.register({ session: HELPER_ID, major: 1, capabilities: ["person-turn"] })
+      const helperGen = server.register({
+        session: HELPER_ID,
+        major: 1,
+        capabilities: ["person-turn"],
+      })
       const rootGen = server.register({ session: ROOT_ID, major: 1, capabilities: ["person-turn"] })
 
       // Helper always uses native identity
@@ -2925,13 +3039,17 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
     const server = await startHostAbiServer({ hostPid: process.pid })
     try {
       // Helper registers first (before marker is written)
-      const helperGen = server.register({ session: HELPER_ID, major: 1, capabilities: ["person-turn"] })
+      server.register({
+        session: HELPER_ID,
+        major: 1,
+        capabilities: ["person-turn"],
+      })
       // No launcher reader yet
       expect(isLauncherReader(undefined, HELPER_ID, LAUNCHER_SOCKET)).toBe(false)
       expect(isLauncherReader(undefined, ROOT_ID, LAUNCHER_SOCKET)).toBe(false)
 
       // Root registers (marker now points to ROOT_ID)
-      const rootGen = server.register({ session: ROOT_ID, major: 1, capabilities: ["person-turn"] })
+      server.register({ session: ROOT_ID, major: 1, capabilities: ["person-turn"] })
 
       // Exactly one launcher reader
       expect(isLauncherReader(ROOT_ID, ROOT_ID, LAUNCHER_SOCKET)).toBe(true)
@@ -2948,7 +3066,10 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
       rootConn.onEvent(async (event) => ({ id: event.id, accepted: true }))
       await rootConn.subscribe()
 
-      const hd = await server.deliver(HELPER_ID, "evt-h", { type: "person-turn", messageId: "msg-h" })
+      const hd = await server.deliver(HELPER_ID, "evt-h", {
+        type: "person-turn",
+        messageId: "msg-h",
+      })
       const rd = await server.deliver(ROOT_ID, "evt-r", { type: "person-turn", messageId: "msg-r" })
       expect(hd.accepted).toBe(true)
       expect(rd.accepted).toBe(true)
@@ -2965,17 +3086,17 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
     // Simulate what startCodexThreadRuntime does:
 
     // Root thread with marker matching bound.session_id
-    const rootManagedSession = ROOT_ID  // marker.threadId
+    const rootManagedSession = ROOT_ID // marker.threadId
     const rootIsRoot = rootManagedSession === ROOT_ID
     expect(rootIsRoot).toBe(true)
     const rootSessionId = rootIsRoot ? (POD_SESSION ?? ROOT_ID) : ROOT_ID
-    expect(rootSessionId).toBe(POD_SESSION)  // root uses podSession
+    expect(rootSessionId).toBe(POD_SESSION) // root uses podSession
 
     // Helper thread: managedSession is ROOT_ID (from marker), bound is HELPER_ID
     const helperIsRoot = rootManagedSession === HELPER_ID
     expect(helperIsRoot).toBe(false)
     const helperSessionId = helperIsRoot ? (POD_SESSION ?? HELPER_ID) : HELPER_ID
-    expect(helperSessionId).toBe(HELPER_ID)  // helper uses own id
+    expect(helperSessionId).toBe(HELPER_ID) // helper uses own id
 
     // They must be distinct
     expect(rootSessionId).not.toBe(helperSessionId)
@@ -2984,7 +3105,7 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
   test("no marker mechanism: single thread is implicitly root", () => {
     // When LEGION_CODEX_THREAD_FILE is unset, managedSession = bound.session_id
     const singleThread = "single-thread-id"
-    const managedSession = singleThread  // default when no marker
+    const managedSession = singleThread // default when no marker
     const isRoot = managedSession === singleThread
     expect(isRoot).toBe(true)
 
@@ -3002,13 +3123,20 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
       // Register three threads: root + two helpers
       const gen1 = server.register({ session: ROOT_ID, major: 1, capabilities: ["person-turn"] })
       const gen2 = server.register({ session: HELPER_ID, major: 1, capabilities: ["person-turn"] })
-      const gen3 = server.register({ session: "helper-003", major: 1, capabilities: ["person-turn"] })
+      const gen3 = server.register({
+        session: "helper-003",
+        major: 1,
+        capabilities: ["person-turn"],
+      })
 
       // All three get distinct generations
       expect(new Set([gen1, gen2, gen3]).size).toBe(3)
 
       // All three can subscribe and receive independently
-      const clients: Array<{ conn: Awaited<ReturnType<HostAbiClient["connect"]>>; delivered: string[] }> = []
+      const clients: Array<{
+        conn: Awaited<ReturnType<HostAbiClient["connect"]>>
+        delivered: string[]
+      }> = []
       for (const ses of [ROOT_ID, HELPER_ID, "helper-003"]) {
         const c = new HostAbiClient({ socketPath: server.socketPath })
         const conn = await c.connect(ses)
@@ -3027,9 +3155,9 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
       await server.deliver("helper-003", "e3", { type: "person-turn", messageId: "m3" })
 
       // Each received exactly its own message
-      expect(clients[0]!.delivered).toEqual(["m1"])
-      expect(clients[1]!.delivered).toEqual(["m2"])
-      expect(clients[2]!.delivered).toEqual(["m3"])
+      expect(clients[0]?.delivered).toEqual(["m1"])
+      expect(clients[1]?.delivered).toEqual(["m2"])
+      expect(clients[2]?.delivered).toEqual(["m3"])
 
       // Exactly one launcher reader
       expect(isLauncherReader(ROOT_ID, ROOT_ID, LAUNCHER_SOCKET)).toBe(true)
@@ -3044,8 +3172,8 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
 
   test("catches shared identity: root and helper never share session id", () => {
     // When marker designates ROOT_ID as root with podSession
-    const rootSession = POD_SESSION  // root uses podSession
-    const helperSession = HELPER_ID   // helper uses own id
+    const rootSession = POD_SESSION // root uses podSession
+    const helperSession = HELPER_ID // helper uses own id
     expect(rootSession).not.toBe(helperSession)
 
     // Even without podSession, root uses its own bound id
@@ -3057,17 +3185,14 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
   test("catches two launcher readers: exactly one per managed session", () => {
     // Only managedSession === boundSessionId reads the launcher
     const sessions = [ROOT_ID, HELPER_ID, "helper-003", "helper-004"]
-    const managedSession = ROOT_ID  // from marker
+    const managedSession = ROOT_ID // from marker
 
-    const readers = sessions.filter(
-      (ses) => isLauncherReader(managedSession, ses, LAUNCHER_SOCKET)
-    )
+    const readers = sessions.filter((ses) => isLauncherReader(managedSession, ses, LAUNCHER_SOCKET))
     expect(readers).toEqual([ROOT_ID])
     expect(readers).toHaveLength(1)
   })
 
   test("teardown: unregister root and helper, no dangling subscribers", async () => {
-    const { HostAbiDeliveryError: DeliveryError } = await import("@legion/host-abi")
     const server = await startHostAbiServer({ hostPid: process.pid })
     try {
       server.register({ session: ROOT_ID, major: 1, capabilities: ["person-turn"] })

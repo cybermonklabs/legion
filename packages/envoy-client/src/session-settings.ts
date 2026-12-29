@@ -108,7 +108,7 @@ export type SessionNameOption = { readonly session?: BrokerSessionName | undefin
 function bindCodexDispatch(
   dispatch: DispatchConfigResolution,
   thread: string | undefined,
-  currentSession: (() => string) | undefined,
+  currentSession: (() => string) | undefined
 ): DispatchConfigResolution {
   return dispatch.enabled && thread !== undefined
     ? { ...dispatch, credential: bindCodexCredential(dispatch.credential, thread, currentSession) }
@@ -211,7 +211,11 @@ export async function sessionDispatchUrl(
 export async function sessionEnvoySettings(
   file: SessionConfigFile,
   env: EnvoyEnvironment & CodexRoleEnvironment,
-  options: { readonly cwd: string; readonly nats?: boolean | undefined; readonly currentSession?: (() => string) | undefined } & SessionNameOption
+  options: {
+    readonly cwd: string;
+    readonly nats?: boolean | undefined;
+    readonly currentSession?: (() => string) | undefined;
+  } & SessionNameOption
 ): Promise<EnvoySettings> {
   if (file.path === null) return offWithError(file.error);
   const broker = await codexRoleBroker(env, options.session);

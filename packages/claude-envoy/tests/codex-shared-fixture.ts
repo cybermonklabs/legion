@@ -173,7 +173,7 @@ async function startSharedAppServer(
           response = Response.json({ error: "invalid_grant" }, { status: 400 })
         } else if (session === podSession) {
           // The pod session exchanges directly.
-          tradedSession = podSession!
+          tradedSession = podSession
           if (accessToken === undefined) throw new Error("pod exchange has no access token")
           response = cipherTokenResponse(accessToken, 900, "pod-credential")
         } else {
@@ -190,7 +190,7 @@ async function startSharedAppServer(
             }
           }
           if (markerThread !== undefined && session === markerThread) {
-            tradedSession = podSession!
+            tradedSession = podSession
             if (accessToken === undefined) throw new Error("pod exchange has no access token")
             response = cipherTokenResponse(accessToken, 900, "pod-credential")
           } else {

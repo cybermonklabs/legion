@@ -352,7 +352,10 @@ export async function envoySettings(
         noBrokerRoute = route.gap;
       } else {
         const broker = brokerCredential(env, session);
-        credential = codexThread === undefined ? broker : bindCodexCredential(broker, codexThread, options.currentSession);
+        credential =
+          codexThread === undefined
+            ? broker
+            : bindCodexCredential(broker, codexThread, options.currentSession);
       }
     } else {
       credential = bearerCredential(

@@ -35,6 +35,9 @@ import {
   newClientInstanceID,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
+import { HostAbiDeliveryError, type HostAbiServer, startHostAbiServer } from "@legion/host-abi"
+import type { UserTurnAcceptFrame } from "@legion/pi-shared/accept-user-turn"
+import type { PersonTurnDisposition, PersonTurnEvent } from "@legion/pi-shared/person-turn-event"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
@@ -102,11 +105,6 @@ import {
   readCodexRelayDelivery,
 } from "./codex-cli"
 import { type CodexInboxHandoff, createCodexDelivery } from "./codex-delivery"
-import {
-  createLauncherTurnDelivery,
-  launcherSocketPath,
-  type LauncherTurnDelivery,
-} from "./codex-launcher-delivery"
 import { followRollout } from "./codex-history"
 import {
   type CodexInboxItem,
@@ -116,6 +114,11 @@ import {
   inboxItemName,
   putInbox,
 } from "./codex-inbox"
+import {
+  createLauncherTurnDelivery,
+  type LauncherTurnDelivery,
+  launcherSocketPath,
+} from "./codex-launcher-delivery"
 import {
   acceptingCodexOwner,
   type CodexServerEntry,
@@ -166,13 +169,6 @@ import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
-import {
-  startHostAbiServer,
-  HostAbiDeliveryError,
-  type HostAbiServer,
-} from "@legion/host-abi"
-import type { UserTurnAcceptFrame } from "@legion/pi-shared/accept-user-turn"
-import type { PersonTurnEvent, PersonTurnDisposition } from "@legion/pi-shared/person-turn-event"
 
 const CODEX_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -911,9 +907,8 @@ async function serveCodex(): Promise<void> {
         pointerFile: join(envoyDataDir, "host-abi.pointer"),
       })
     }
-    const optionsWithAbi = abiServer !== undefined
-      ? { ...options, hostAbiServer: abiServer }
-      : options
+    const optionsWithAbi =
+      abiServer !== undefined ? { ...options, hostAbiServer: abiServer } : options
     const shared = await within(sharedness)
     if (shared === undefined) return
     if (shared) {
@@ -1180,7 +1175,7 @@ async function runSharedCodexOwner(
   signal: AbortSignal,
   standbyFor?: string,
 ): Promise<void> {
-  const { stateDirectory, codexPid, podSession, warn } = options
+  const { stateDirectory, codexPid, warn } = options
   const started = processStarted(codexPid)
   if (started === undefined || (standbyFor !== undefined && started !== standbyFor)) {
     warn(`the start of codex process ${codexPid} cannot be read; its threads cannot register`)
@@ -1482,7 +1477,16 @@ export function isLauncherReader(
 
 function startCodexThreadRuntime(
   bound: CodexSessionRecord,
-  { stateDirectory, codexPid, configFile, build, markerFile, podSession, warn, hostAbiServer }: CodexRuntimeOptions,
+  {
+    stateDirectory,
+    codexPid,
+    configFile,
+    build,
+    markerFile,
+    podSession,
+    warn,
+    hostAbiServer,
+  }: CodexRuntimeOptions,
   legacy?: {
     recordFile: string
     endedNow: (thread: string) => Promise<boolean>
@@ -1569,7 +1573,10 @@ function startCodexThreadRuntime(
       const watcher = watch(dirname(marker), (_, filename) => {
         if (filename === markerBase || filename === null) tryReadMarker()
       })
-      unwatchMarker = () => { watcher.close(); unwatchMarker = undefined }
+      unwatchMarker = () => {
+        watcher.close()
+        unwatchMarker = undefined
+      }
       stopping.signal.addEventListener("abort", () => unwatchMarker?.(), { once: true })
       tryReadMarker()
       await Promise.race([markerArrived, stopped.promise])
@@ -1616,8 +1623,7 @@ function startCodexThreadRuntime(
       onLauncherMarkerChange()
     }
     const receiptWaitMs =
-      markerFile !== undefined &&
-      process.env["LEGION_CODEX_PANE_RECEIPT"] === undefined
+      markerFile !== undefined && process.env["LEGION_CODEX_PANE_RECEIPT"] === undefined
         ? 100_000
         : 30_000
     const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {
@@ -1677,8 +1683,7 @@ function startCodexThreadRuntime(
     // managedSession was resolved by the marker await (or set
     // synchronously for no-marker).  isRoot is correct here.
     const phaseRole =
-      marker !== undefined && isRoot &&
-      bound.codex_home === process.env["CODEX_HOME"]
+      marker !== undefined && isRoot && bound.codex_home === process.env["CODEX_HOME"]
         ? () =>
             codexRelayPhaseSource(
               bound.codex_home,
@@ -1964,7 +1969,11 @@ function startCodexThreadRuntime(
     // creates a fresh one when it gains root.
     const launcherSocket = launcherSocketPath()
     const bindLauncher = (): void => {
-      if (launcherSocket === undefined || !isLauncherReader(managedSession, bound.session_id, launcherSocket)) return
+      if (
+        launcherSocket === undefined ||
+        !isLauncherReader(managedSession, bound.session_id, launcherSocket)
+      )
+        return
       const ld = createLauncherTurnDelivery({
         socketPath: launcherSocket,
         sessionId: runningSession(),
@@ -2012,11 +2021,13 @@ function startCodexThreadRuntime(
     //                         connection was lost.  Throw so the consumer
     //                         retries when the subscriber reconnects.
     //   Unknown error       -- propagate so the consumer retries.
-    let personTurnGate: ((
-      rendered: RenderInboundResult,
-      frame: UserTurnAcceptFrame | undefined,
-      conversation: string | undefined,
-    ) => Promise<PersonTurnDisposition | "standalone">) | undefined
+    let personTurnGate:
+      | ((
+          rendered: RenderInboundResult,
+          frame: UserTurnAcceptFrame | undefined,
+          conversation: string | undefined,
+        ) => Promise<PersonTurnDisposition | "standalone">)
+      | undefined
     if (hostAbiServer !== undefined) {
       hostAbiServer.register({
         session: runningSession(),
@@ -2035,19 +2046,16 @@ function startCodexThreadRuntime(
           delivery,
           envelopeSource: rendered.envelope?.source ?? "dispatch",
           actor: rendered.dispatchActor ?? { kind: "user" },
-          frame: frame !== undefined
-            ? {
-                storedAt: frame.storedAt,
-                receivedAtMonotonicMs: frame.receivedAtMonotonicMs,
-              }
-            : undefined,
+          frame:
+            frame !== undefined
+              ? {
+                  storedAt: frame.storedAt,
+                  receivedAtMonotonicMs: frame.receivedAtMonotonicMs,
+                }
+              : undefined,
         }
         try {
-          const disposition = await hostAbiServer.deliver(
-            runningSession(),
-            delivery.id,
-            eventData,
-          )
+          const disposition = await hostAbiServer.deliver(runningSession(), delivery.id, eventData)
           if (!disposition.accepted) {
             // Parse the disposition result from the subscriber.
             const result = disposition.result as PersonTurnDisposition | undefined
@@ -2076,10 +2084,7 @@ function startCodexThreadRuntime(
               // expected.  Fall through to in-process acceptUserTurn.
               return "standalone"
             }
-            if (
-              err.code === "NO_SUBSCRIBER" ||
-              err.code === "SUBSCRIBER_DISCONNECTED"
-            ) {
+            if (err.code === "NO_SUBSCRIBER" || err.code === "SUBSCRIBER_DISCONNECTED") {
               // Subscriber unavailable or lost.  Throw so the consumer
               // retries when the subscriber reconnects.
               throw new Error(

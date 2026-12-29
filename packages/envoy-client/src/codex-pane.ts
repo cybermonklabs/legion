@@ -175,7 +175,7 @@ async function readPrivateBinding(path: string, wait: AbortSignal | undefined): 
 export function bindCodexCredential(
   credential: RequestCredential,
   thread: string,
-  currentSession?: (() => string) | undefined,
+  currentSession?: (() => string) | undefined
 ): RequestCredential {
   return {
     ...credential,

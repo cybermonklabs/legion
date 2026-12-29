@@ -21,14 +21,14 @@ import { messageFor } from "@legion/envoy-client/errors"
 import {
   type AcpContentBlock,
   type ConversationState,
+  createLauncherClient,
+  LAUNCHER_SOCKET_VARIABLE,
   type LauncherClient,
   type LauncherDeliveryOutcome,
   type LauncherEndReason,
   type LauncherExistingMessage,
   type LauncherProof,
   type StopAnswer,
-  createLauncherClient,
-  LAUNCHER_SOCKET_VARIABLE,
 } from "@legion/envoy-client/launcher-client"
 import type { CodexInboxItem } from "./codex-inbox"
 
@@ -46,10 +46,7 @@ export interface LauncherTurnDelivery {
    * Only a `stopped` refusal from the launcher on the re-request keeps the
    * message for the next human turn.
    */
-  deliver(
-    item: CodexInboxItem,
-    signal: AbortSignal,
-  ): Promise<LauncherTurnDeliveryResult>
+  deliver(item: CodexInboxItem, signal: AbortSignal): Promise<LauncherTurnDeliveryResult>
 
   /** Forward a stop request to the launcher. */
   stop(turn: string): Promise<StopAnswer>
@@ -160,12 +157,14 @@ export function createLauncherTurnDelivery(
   const switchWaiters: Array<() => void> = []
 
   const ownedClient = options.client === undefined
-  const client = options.client ?? createLauncherClient({
-    socketPath: options.socketPath,
-    signal,
-    onError: (error) => warn(`launcher: ${messageFor(error)}`),
-    onDisconnected: () => warn("launcher: socket disconnected"),
-  })
+  const client =
+    options.client ??
+    createLauncherClient({
+      socketPath: options.socketPath,
+      signal,
+      onError: (error) => warn(`launcher: ${messageFor(error)}`),
+      onDisconnected: () => warn("launcher: socket disconnected"),
+    })
 
   /** Accept latestConversation as the new conversationId. */
   function commitConversationSwitch(): void {
@@ -173,7 +172,11 @@ export function createLauncherTurnDelivery(
     awaitingConversationSwitch = false
     warn(`launcher: conversation switch accepted: ${conversationId}`)
     for (const cb of switchWaiters.splice(0)) {
-      try { cb() } catch { /* swallow */ }
+      try {
+        cb()
+      } catch {
+        /* swallow */
+      }
     }
   }
 
@@ -254,8 +257,14 @@ export function createLauncherTurnDelivery(
   async function waitForConversationSwitch(combined: AbortSignal): Promise<void> {
     if (!awaitingConversationSwitch) return
     const { promise, resolve } = Promise.withResolvers<void>()
-    const done = (): void => { cleanup(); resolve() }
-    const abort = (): void => { cleanup(); resolve() }
+    const done = (): void => {
+      cleanup()
+      resolve()
+    }
+    const abort = (): void => {
+      cleanup()
+      resolve()
+    }
     const cleanup = (): void => {
       const idx = switchWaiters.indexOf(done)
       if (idx >= 0) switchWaiters.splice(idx, 1)
@@ -263,7 +272,10 @@ export function createLauncherTurnDelivery(
     }
     switchWaiters.push(done)
     combined.addEventListener("abort", abort, { once: true })
-    if (!awaitingConversationSwitch) { cleanup(); return }
+    if (!awaitingConversationSwitch) {
+      cleanup()
+      return
+    }
     return promise
   }
 
@@ -277,7 +289,9 @@ export function createLauncherTurnDelivery(
   ): Promise<LauncherTurnDeliveryResult> {
     const messageId = item.eventId ?? item.dispatchMessageId ?? item.cardDispatchMessageId
     if (messageId === undefined) {
-      throw new Error("launcher: message has no stable Envoy identity (eventId, dispatchMessageId, or cardDispatchMessageId)")
+      throw new Error(
+        "launcher: message has no stable Envoy identity (eventId, dispatchMessageId, or cardDispatchMessageId)",
+      )
     }
     const blocks = contentBlocks(item)
     const combined = AbortSignal.any([signal, deliverySignal])

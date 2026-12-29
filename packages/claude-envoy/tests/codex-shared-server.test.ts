@@ -9,7 +9,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs"
-import { type Socket, createServer } from "node:net"
+import { createServer, type Socket } from "node:net"
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -230,10 +230,7 @@ test("the replacement pod owner keeps the previously registered thread", async (
   // register independently).  It may be reachable or still starting.
   // Either outcome proves it has a runtime (not "has no active session").
   try {
-    const aAnswer = await run.settled(
-      "thread A's answer after takeover",
-      threadWhoami(run, A),
-    )
+    const aAnswer = await run.settled("thread A's answer after takeover", threadWhoami(run, A))
     expect(aAnswer).toBeDefined()
   } catch (err: unknown) {
     expect(err).toBeInstanceOf(Error)
@@ -1148,12 +1145,17 @@ describe("under Codex's shared app server", () => {
       // Periodically write to the server socket to trigger a broken
       // pipe error once the client has destroyed its end.
       const probeInterval = setInterval(() => {
-        try { fix.connections[0]?.write("probe\n") } catch { /* expected */ }
+        try {
+          fix.connections[0]?.write("probe\n")
+        } catch {
+          /* expected */
+        }
       }, 100)
 
       try {
-        await run.until("the launcher client destroyed (broken pipe error)", () =>
-          fix.errors.length > 0 || fix.closes.length > 0,
+        await run.until(
+          "the launcher client destroyed (broken pipe error)",
+          () => fix.errors.length > 0 || fix.closes.length > 0,
         )
       } finally {
         clearInterval(probeInterval)
@@ -1337,9 +1339,7 @@ describe("under Codex's shared app server", () => {
       await run.record(B, "beta")
 
       // B's exchange succeeds because B === marker.threadId.
-      await run.until("B's exchange accepted", () =>
-        run.exchangeResponses.get(B)?.status === 200,
-      )
+      await run.until("B's exchange accepted", () => run.exchangeResponses.get(B)?.status === 200)
       expect(run.exchangeResponses.get(B)?.status).toBe(200)
 
       // A's last exchange was 200 (from before the marker changed).
@@ -1353,59 +1353,133 @@ describe("under Codex's shared app server", () => {
 
   test("a delayed A completion after B is active is delivered to B, not A", async () => {
     const fix = podBrokerFixture()
+    // --- Queue relay server: receives managed relay deliveries ---
+    // With a marker and matching CODEX_HOME, the managed delivery path
+    // calls queueCodexRelayDelivery over WebSocket to QUEUE_REMOTE.
+    // We omit ENVOY_LAUNCHER_SOCKET so delivery is NOT overridden by
+    // the launcher adapter; it flows through codexDelivery -> queue ->
+    // relay WebSocket.  The queue relay server records each submission.
+    const queueDir = makeDirectory()
+    const queueSocket = join(queueDir, "queue.sock")
+    const queueSubmissions: Array<{ threadId: string; text: string; clientId: string }> = []
+    const queueServer = Bun.serve({
+      unix: queueSocket,
+      fetch(req, server) {
+        if (server.upgrade(req)) return undefined
+        return new Response("not a websocket", { status: 400 })
+      },
+      websocket: {
+        message(ws, raw) {
+          const msg = JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw))
+          if (msg.method === "initialize") {
+            ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }))
+          } else if (msg.method === "initialized") {
+            // notification, no response needed
+          } else if (msg.method === "thread/queue/add") {
+            const { threadId, clientUserMessageId, input } = msg.params
+            const text = input?.[0]?.text ?? ""
+            queueSubmissions.push({ threadId, text, clientId: clientUserMessageId })
+            ws.send(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  queuedSubmission: {
+                    id: crypto.randomUUID(),
+                    clientUserMessageId,
+                  },
+                },
+              }),
+            )
+          }
+        },
+      },
+    })
+    // Omit ENVOY_LAUNCHER_SOCKET so the launcher delivery adapter is
+    // not created: delivery goes through codexDelivery -> queue -> relay.
+    const { ENVOY_LAUNCHER_SOCKET: _sock, ...servicesNoLauncher } = fix.services
     try {
       const run = await startSharedAppServer(1, {
         podSession: POD_SESSION,
-        services: fix.services,
+        services: {
+          ...servicesNoLauncher,
+          LEGION_CODEX_QUEUE_REMOTE: `unix://${queueSocket}`,
+        },
       })
       await run.until("server ready", () => run.serversInOrder().length === 1)
       await run.record(A, "alpha")
 
-      await new Promise((r) => setTimeout(r, 500))
-
-      // Write marker A, let A register and connect.
+      // Write marker naming A and wait for registration.
       fix.writeMarker(A)
-      await run.until("A registered", () => run.live(POD_SESSION))
-      await run.until("A's launcher connection", () => fix.connections.length > 0)
+      await run.until("A registered as POD_SESSION", () => run.live(POD_SESSION))
 
-      // Capture A's NATS subscription to the pod relay subject.
+      // Deliver a message while A is active.
+      run.send(POD_SESSION, 1, "payload-while-A-active", "_INBOX.a1")
+      await run.until("message queued via relay for A", () =>
+        queueSubmissions.some((s) => s.text.includes("payload-while-A-active")),
+      )
+      // The queue relay server recorded the submission.
+      const aSubmission = queueSubmissions.find((s) => s.text.includes("payload-while-A-active"))
+      expect(aSubmission).toBeDefined()
+      // The NATS consumer confirmed delivery (done, not nak).
+      await run.until("A's delivery confirmed (done)", () =>
+        run.hub.published.some(
+          (frame) => frame.subject === "_INBOX.a1" && frame.payload === "done",
+        ),
+      )
+
+      // Handoff: end A, replace marker, start B.
       const relay = deliverSubject(POD_SESSION)
-      const subscribersBeforeHandoff = run.hub.openSubscribers(relay)
-      expect(subscribersBeforeHandoff.length).toBeGreaterThan(0)
-
-      // End A, change marker to B, record B.
+      const subscribersBefore = run.hub.openSubscribers(relay)
       await run.end(A)
       fix.writeMarker(B)
       await run.record(B, "beta")
 
-      // B registers and connects.
-      await run.until("B registered", () =>
+      // B registers, acquires the relay subscription.
+      await run.until("B registered as POD_SESSION", () =>
         run.registrations.some(({ dir }) => dir === join(run.root, "beta")),
       )
-      await run.until("B's launcher connection", () => fix.connections.length >= 2)
+      await run.until("B's relay subscription replaces A's", () =>
+        run.hub.openSubscribers(relay).some((s) => !subscribersBefore.includes(s)),
+      )
+      // Failure control: A's relay subscriber is gone.
+      for (const old of subscribersBefore) {
+        expect(run.hub.openSubscribers(relay)).not.toContain(old)
+      }
 
-      // A's connection was destroyed, B's is live.
-      expect(fix.connections).toHaveLength(2)
-
-      // B now holds the relay subscription.  Any message to
-      // POD_SESSION reaches B's consumer, not A's.
-      await run.until("B's new relay subscription", () =>
-        run.hub.openSubscribers(relay).some(
-          (subscriber) => !subscribersBeforeHandoff.includes(subscriber),
+      // --- Delayed completion delivered exclusively to B ---
+      const submissionsBefore = queueSubmissions.length
+      run.send(POD_SESSION, 2, "delayed-after-handoff", "_INBOX.b1")
+      await run.until(
+        "delayed message queued via relay for B",
+        () =>
+          queueSubmissions.length > submissionsBefore &&
+          queueSubmissions.some((s) => s.text.includes("delayed-after-handoff")),
+      )
+      // B's delivery also confirmed.
+      await run.until("B's delivery confirmed (done)", () =>
+        run.hub.published.some(
+          (frame) => frame.subject === "_INBOX.b1" && frame.payload === "done",
         ),
       )
 
-      // A's subscriber is gone.
-      const afterHandoff = run.hub.openSubscribers(relay)
-      for (const old of subscribersBeforeHandoff) {
-        expect(afterHandoff).not.toContain(old)
-      }
+      // Failure control: the delayed payload never appears alongside A's payload.
+      const aLate = queueSubmissions.filter(
+        (s) =>
+          s.text.includes("delayed-after-handoff") && s.text.includes("payload-while-A-active"),
+      )
+      expect(aLate).toHaveLength(0)
 
-      // B is the only subscriber: a message sent now goes
-      // exclusively to B, with zero chance of reaching A.
-      expect(afterHandoff.length).toBeGreaterThan(0)
+      // Exactly 1 submission for the A payload, 1 for the B payload.
+      expect(
+        queueSubmissions.filter((s) => s.text.includes("payload-while-A-active")),
+      ).toHaveLength(1)
+      expect(queueSubmissions.filter((s) => s.text.includes("delayed-after-handoff"))).toHaveLength(
+        1,
+      )
     } finally {
       fix.server.close()
+      queueServer.stop()
     }
   })
 
@@ -1427,7 +1501,9 @@ describe("under Codex's shared app server", () => {
 
       // Read the exchange endpoint and machine token for direct calls.
       const exchangeUrl = `${run.env.AGENT_SECRETS_URL}/v1/oauth/token`
-      const machineToken = readFileSync(run.env.AGENT_SECRETS_MACHINE_TOKEN_FILE!, "utf8").trim()
+      const tokenFile = run.env.AGENT_SECRETS_MACHINE_TOKEN_FILE
+      if (tokenFile === undefined) throw new Error("fixture has no machine token file")
+      const machineToken = readFileSync(tokenFile, "utf8").trim()
 
       const exchange = async (session: string): Promise<number> => {
         const body = new URLSearchParams({
@@ -1506,9 +1582,7 @@ describe("under Codex's shared app server", () => {
     expect(() => guardA(POD_SESSION)).not.toThrow()
 
     // A's credential rejects B.
-    expect(() => guardA(B)).toThrow(
-      "the broker credential cannot act for a different Codex thread",
-    )
+    expect(() => guardA(B)).toThrow("the broker credential cannot act for a different Codex thread")
 
     // B's credential accepts its own thread.
     expect(() => guardB(B)).not.toThrow()
@@ -1539,9 +1613,7 @@ describe("under Codex's shared app server", () => {
     expect(() => guardB(B)).not.toThrow()
 
     // B's credential rejects A.
-    expect(() => guardB(A)).toThrow(
-      "the broker credential cannot act for a different Codex thread",
-    )
+    expect(() => guardB(A)).toThrow("the broker credential cannot act for a different Codex thread")
 
     // Verify the production source matches this guard's logic.
     // codex-pane.ts line 175-191:

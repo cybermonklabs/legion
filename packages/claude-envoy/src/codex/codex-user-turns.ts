@@ -2,7 +2,11 @@ import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
-import { acceptUserTurn, type UserTurnAcceptance, type UserTurnAcceptFrame } from "@legion/pi-shared/accept-user-turn"
+import {
+  acceptUserTurn,
+  type UserTurnAcceptance,
+  type UserTurnAcceptFrame,
+} from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import type { PersonTurnDisposition } from "@legion/pi-shared/person-turn-event"
 import {
