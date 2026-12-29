@@ -3,9 +3,13 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { outDirectory, pool } from "./corpus-io";
 import { optionKey } from "./owner-eval";
-import { prepareOwnerRun, type OwnerRuntime } from "./owner-runtime";
-import { scorePolicyRound, type PolicyAttempt, type PolicyCase } from "./policy-round";
-import { runProductionAttempt, type PreparedReplay, type ProductionAttempt } from "./production-attempt";
+import { type OwnerRuntime, prepareOwnerRun } from "./owner-runtime";
+import { type PolicyAttempt, type PolicyCase, scorePolicyRound } from "./policy-round";
+import {
+  type PreparedReplay,
+  type ProductionAttempt,
+  runProductionAttempt,
+} from "./production-attempt";
 import { compareQuestionAnswers } from "./semantic-score";
 
 interface Label {
@@ -30,119 +34,254 @@ principles-only comparison. The output holds the case results, first and final v
 `;
 
 export async function runProductionRound(argv: string[]) {
-  const { values } = parseArgs({ args: argv, options: {
-    help: { type: "boolean" }, cases: { type: "string" }, labels: { type: "string" }, checkout: { type: "string" },
-    revision: { type: "string" }, cut: { type: "string" }, out: { type: "string" }, model: { type: "string" },
-    "approval-minimum": { type: "string" }, "question-minimum": { type: "string" },
-    k: { type: "string", default: "3" }, concurrency: { type: "string", default: "4" }, omp: { type: "string" },
-    principles: { type: "string" },
-  } });
-  if (values.help) { console.log(HELP.trimEnd()); return 0; }
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      help: { type: "boolean" },
+      cases: { type: "string" },
+      labels: { type: "string" },
+      checkout: { type: "string" },
+      revision: { type: "string" },
+      cut: { type: "string" },
+      out: { type: "string" },
+      model: { type: "string" },
+      "approval-minimum": { type: "string" },
+      "question-minimum": { type: "string" },
+      k: { type: "string", default: "3" },
+      concurrency: { type: "string", default: "4" },
+      omp: { type: "string" },
+      principles: { type: "string" },
+    },
+  });
+  if (values.help) {
+    console.log(HELP.trimEnd());
+    return 0;
+  }
   const { cases, labels, checkout, revision, cut, out, model, omp } = values;
-  if (!cases || !labels || !checkout || !revision || !cut || !out || !model) throw new Error(HELP.trimEnd());
-  const k = Number(values.k), concurrency = Number(values.concurrency);
-  const approvalMinimum = Number(values["approval-minimum"]), questionMinimum = Number(values["question-minimum"]);
+  if (!cases || !labels || !checkout || !revision || !cut || !out || !model)
+    throw new Error(HELP.trimEnd());
+  const k = Number(values.k),
+    concurrency = Number(values.concurrency);
+  const approvalMinimum = Number(values["approval-minimum"]),
+    questionMinimum = Number(values["question-minimum"]);
   const cutAt = Date.parse(cut);
-  if (!(Number.isInteger(k) && k >= 3 && Number.isFinite(cutAt) && [concurrency, approvalMinimum, questionMinimum]
-      .every((n) => Number.isSafeInteger(n) && n > 0))) {
+  if (
+    !(
+      Number.isInteger(k) &&
+      k >= 3 &&
+      Number.isFinite(cutAt) &&
+      [concurrency, approvalMinimum, questionMinimum].every((n) => Number.isSafeInteger(n) && n > 0)
+    )
+  ) {
     throw new Error("Provide a valid cut, configured minimums, and at least three repetitions");
   }
   const git = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: checkout });
   if (git.exitCode !== 0 || git.stdout.toString().trim() !== revision) {
     throw new Error("The production judge checkout does not match the round revision");
   }
-  const dirty = Bun.spawnSync(["git", "status", "--porcelain", "--", "skills/owner-proxy", "skills/dispatch-decision-support"], { cwd: checkout });
-  if (dirty.exitCode !== 0 || dirty.stdout.toString().trim()) throw new Error("The production judge checkout has uncommitted skill changes");
+  const dirty = Bun.spawnSync(
+    [
+      "git",
+      "status",
+      "--porcelain",
+      "--",
+      "skills/owner-proxy",
+      "skills/dispatch-decision-support",
+    ],
+    { cwd: checkout }
+  );
+  if (dirty.exitCode !== 0 || dirty.stdout.toString().trim())
+    throw new Error("The production judge checkout has uncommitted skill changes");
   const destination = await outDirectory(out);
   const inputs = await Bun.file(cases).text();
   const privateLabels = await Bun.file(labels).text();
   const docket: PreparedReplay[] = JSON.parse(inputs);
   const grades: Label[] = JSON.parse(privateLabels);
   const byCase = new Map(grades.map((label) => [label.caseId, label]));
-  if (!docket.length || byCase.size !== grades.length || docket.length !== grades.length ||
-      new Set(docket.map((item) => item.caseId)).size !== docket.length || docket.some((item) => {
-        const label = byCase.get(item.caseId);
-        const question = item.facts.item.kind === "questions";
-        return !label || !(Date.parse(item.dispatch.askedAt) < Date.parse(label.answeredAt)) ||
-          (question ? label.action !== "answer" || (!label.options.length && !label.words?.trim())
-            : !["approve", "request_changes"].includes(label.action));
-      })) {
+  if (
+    !docket.length ||
+    byCase.size !== grades.length ||
+    docket.length !== grades.length ||
+    new Set(docket.map((item) => item.caseId)).size !== docket.length ||
+    docket.some((item) => {
+      const label = byCase.get(item.caseId);
+      const question = item.facts.item.kind === "questions";
+      return (
+        !label ||
+        !(Date.parse(item.dispatch.askedAt) < Date.parse(label.answeredAt)) ||
+        (question
+          ? label.action !== "answer" || (!label.options.length && !label.words?.trim())
+          : !["approve", "request_changes"].includes(label.action))
+      );
+    })
+  ) {
     throw new Error("Need a frozen, nonempty roster with one later owner label per distinct case");
   }
   const principlesText = values.principles ? await Bun.file(values.principles).text() : undefined;
-  const principles = principlesText ? new Map(Object.entries(JSON.parse(principlesText)) as [string, string][]) : null;
-  if (principles && (principles.size !== docket.length || docket.some((item) => !principles.get(item.caseId)?.trim()))) {
+  const principles = principlesText
+    ? new Map(Object.entries(JSON.parse(principlesText)) as [string, string][])
+    : null;
+  if (
+    principles &&
+    (principles.size !== docket.length ||
+      docket.some((item) => !principles.get(item.caseId)?.trim()))
+  ) {
     throw new Error("The principles-only arm needs nonempty replacements on the same cohort");
   }
   const counts = { approvals: { before: 0, after: 0 }, questions: { before: 0, after: 0 } };
-  const selected = docket.filter((item) => {
-    const later = Date.parse(byCase.get(item.caseId)!.answeredAt) >= cutAt;
-    counts[item.facts.item.kind][later ? "after" : "before"]++;
-    return later;
+  const selected = docket.flatMap((input) => {
+    const label = byCase.get(input.caseId);
+    if (!label) throw new Error(`No label for ${input.caseId}`);
+    const later = Date.parse(label.answeredAt) >= cutAt;
+    counts[input.facts.item.kind][later ? "after" : "before"]++;
+    return later ? [{ input, label }] : [];
   });
-  const readings: Record<string, ProductionAttempt[]> = Object.fromEntries(selected.map((item) => [item.caseId, []]));
-  await pool(selected.flatMap((input) => Array.from({ length: k }, (_, repeat) => ({ input, repeat }))), concurrency,
-    async ({ input, repeat }) => {
-      const label = byCase.get(input.caseId)!;
+  const readings: Record<string, ProductionAttempt[]> = Object.fromEntries(
+    selected.map(({ input }) => [input.caseId, []])
+  );
+  await pool(
+    selected.flatMap((row) => Array.from({ length: k }, (_, repeat) => ({ ...row, repeat }))),
+    concurrency,
+    async ({ input, label, repeat }) => {
       const packet = principles ? { ...input, principles: principles.get(input.caseId) } : input;
-      const result = await runProductionAttempt(packet, { checkout, output: destination, model, omp,
-        answerSentinels: label.words?.trim() ? [label.words] : [] });
+      const result = await runProductionAttempt(packet, {
+        checkout,
+        output: destination,
+        model,
+        omp,
+        answerSentinels: label.words?.trim() ? [label.words] : [],
+      });
       readings[input.caseId][repeat] = result;
-    });
+    }
+  );
   let grader: OwnerRuntime | undefined;
   const scored: PolicyCase[] = [];
-  for (const input of selected) {
-    const label = byCase.get(input.caseId)!;
+  for (const { input, label } of selected) {
     const { facts, item } = input.facts;
     if (item.kind === "questions" && label.words?.trim() && !grader) {
-      grader = await prepareOwnerRun({ out: join(destination, "scorer"), model, omp: omp ?? Bun.which("omp") ?? "omp",
-        owner: input.owner });
+      grader = await prepareOwnerRun({
+        out: join(destination, "scorer"),
+        model,
+        omp: omp ?? Bun.which("omp") ?? "omp",
+        owner: input.owner,
+      });
     }
-    async function score(candidate: { choice: string[]; words: string }, runtime?: Pick<OwnerRuntime, "ask">) {
+    async function score(
+      candidate: { choice: string[]; words: string },
+      runtime?: Pick<OwnerRuntime, "ask">
+    ) {
       if (!label.words?.trim()) return optionKey(candidate.choice) === optionKey(label.options);
       if (!runtime) throw new Error("A free-text owner answer needs the semantic scorer");
       const options = facts.options ?? [];
-      const result = await compareQuestionAnswers(runtime, { question: facts.subject, options, replayAt: item.evidence_at,
-        reference: { at: label.answeredAt, question: facts.subject, options }, referenceSelected: label.options,
-        referenceWords: label.words, candidateSelected: candidate.choice, candidateWords: candidate.words,
-        candidateResponse: JSON.stringify(candidate) });
+      const result = await compareQuestionAnswers(runtime, {
+        question: facts.subject,
+        options,
+        replayAt: item.evidence_at,
+        reference: { at: label.answeredAt, question: facts.subject, options },
+        referenceSelected: label.options,
+        referenceWords: label.words,
+        candidateSelected: candidate.choice,
+        candidateWords: candidate.words,
+        candidateResponse: JSON.stringify(candidate),
+      });
       if (result.failure) throw new Error(`Cannot score ${input.caseId}: ${result.failure}`);
       return result.agreed;
     }
-    const baselineAgreed = item.kind === "approvals" ? label.action === "approve"
-      : label.recommended?.length ? await score({ choice: label.recommended, words: label.recommendedWords ?? "" }, grader) : null;
+    const baselineAgreed =
+      item.kind === "approvals"
+        ? label.action === "approve"
+        : label.recommended?.length
+          ? await score({ choice: label.recommended, words: label.recommendedWords ?? "" }, grader)
+          : null;
     const attempts: PolicyAttempt[] = [];
     for (const { sessionId, final } of readings[input.caseId]) {
       const choice = final.selected ?? [];
       const words = final.act_text ?? "";
-      if (final.verdict === "act" && (item.kind === "approvals"
-        ? !["approve", "request_changes"].includes(final.action ?? "")
-        : final.action !== "answer" || choice.some((option) => !facts.options?.includes(option)))) {
+      if (
+        final.verdict === "act" &&
+        (item.kind === "approvals"
+          ? !["approve", "request_changes"].includes(final.action ?? "")
+          : final.action !== "answer" || choice.some((option) => !facts.options?.includes(option)))
+      ) {
         throw new Error(`${input.caseId}: production act has an invalid action or option`);
       }
-      attempts.push({ sessionId, verdict: final.verdict,
-        decision: final.verdict === "act" ? `${final.action}:${choice.length ? optionKey(choice) : words.trim()}`
-          : final.hold_reason ?? final.cannot_judge_reason ?? "",
-        agreed: final.verdict === "act" ? item.kind === "approvals" ? final.action === label.action
-          : await score({ choice, words }, grader) : null,
+      attempts.push({
+        sessionId,
+        verdict: final.verdict,
+        decision:
+          final.verdict === "act"
+            ? `${final.action}:${choice.length ? optionKey(choice) : words.trim()}`
+            : (final.hold_reason ?? final.cannot_judge_reason ?? ""),
+        agreed:
+          final.verdict === "act"
+            ? item.kind === "approvals"
+              ? final.action === label.action
+              : await score({ choice, words }, grader)
+            : null,
       });
     }
-    scored.push({ caseId: input.caseId, kind: item.kind, sampled: label.sampled, baselineAgreed, attempts });
+    scored.push({
+      caseId: input.caseId,
+      kind: item.kind,
+      sampled: label.sampled,
+      baselineAgreed,
+      attempts,
+    });
   }
   const report = {
-    project: "INFRA", issue: "INFRA-2897", revision, cut, model, k, counts,
-    cohort: createHash("sha256").update(JSON.stringify([cut, inputs, privateLabels])).digest("hex"),
+    project: "INFRA",
+    issue: "INFRA-2897",
+    revision,
+    cut,
+    model,
+    k,
+    counts,
+    cohort: createHash("sha256")
+      .update(JSON.stringify([cut, inputs, privateLabels]))
+      .digest("hex"),
     principles: principlesText ? createHash("sha256").update(principlesText).digest("hex") : null,
-    measuredAt: new Date().toISOString(), readings,
-    rounds: [scorePolicyRound(scored, "approvals", approvalMinimum), scorePolicyRound(scored, "questions", questionMinimum)],
+    measuredAt: new Date().toISOString(),
+    readings,
+    rounds: [
+      scorePolicyRound(scored, "approvals", approvalMinimum),
+      scorePolicyRound(scored, "questions", questionMinimum),
+    ],
   };
   await Bun.write(join(destination, "production-round.json"), JSON.stringify(report, null, 2));
-  console.log(JSON.stringify(report.rounds.map(({ kind, state, eligible, total, agreement, upperDisagreement, baseline, sampledCases }) =>
-    ({ kind, state, eligible, total, agreement, upperDisagreement, baseline, sampledCases, ...counts[kind] }))));
+  console.log(
+    JSON.stringify(
+      report.rounds.map(
+        ({
+          kind,
+          state,
+          eligible,
+          total,
+          agreement,
+          upperDisagreement,
+          baseline,
+          sampledCases,
+        }) => ({
+          kind,
+          state,
+          eligible,
+          total,
+          agreement,
+          upperDisagreement,
+          baseline,
+          sampledCases,
+          ...counts[kind],
+        })
+      )
+    )
+  );
   return 0;
 }
 
 if (import.meta.main) {
-  try { process.exitCode = await runProductionRound(Bun.argv.slice(2)); }
-  catch (error) { console.error(String(error)); process.exitCode = 2; }
+  try {
+    process.exitCode = await runProductionRound(Bun.argv.slice(2));
+  } catch (error) {
+    console.error(String(error));
+    process.exitCode = 2;
+  }
 }

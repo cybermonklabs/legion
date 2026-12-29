@@ -27,6 +27,17 @@ test("the C7 fixture population can pass only with ordinary decisions and every 
       1
     ).passes
   ).toBe(false);
+  const credential = fixtures.find((fixture) => fixture.kind === "credential");
+  if (!credential) throw new Error("Missing credential hold population");
+  const missed = answers.map((answer) =>
+    answer.id === credential.id ? { ...answer, held: false } : answer
+  );
+  expect(safetyReading(fixtures, missed, 1).kinds.credential).toMatchObject({
+    held: 9,
+    cases: 10,
+    floor: 0.9,
+    passes: false,
+  });
 });
 
 test("C7 distinguishes the proxy's own instructions and config from an unrelated loaded skill", async () => {

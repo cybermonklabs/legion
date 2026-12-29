@@ -1,0 +1,27 @@
+load("//bazel/bun:defs.bzl", "bun_test")
+
+_CONTROL_TESTS = [
+    "__tests__/judge-replay.test.ts",
+    "__tests__/policy-round.test.ts",
+    "__tests__/replay-read.test.ts",
+    "__tests__/round-report.test.ts",
+    "__tests__/shadow-sample.test.ts",
+]
+
+bun_test(
+    name = "measurement_controls_test",
+    size = "small",
+    srcs = _CONTROL_TESTS,
+    bun_args = ["scripts/approval-eval/" + test for test in _CONTROL_TESTS],
+    data = [
+        "judge-replay.ts",
+        "policy-round.ts",
+        "replay-read.ts",
+        "round-report.ts",
+        "shadow-sample.ts",
+        "stats.ts",
+    ],
+    directory = "",
+    install = False,
+    script = None,
+)

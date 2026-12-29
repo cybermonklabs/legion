@@ -7,15 +7,30 @@ import { type PreparedReplay, runProductionAttempt } from "../production-attempt
 const root = temporaryDirectory("production-judge-replay-");
 const checkout = resolve(import.meta.dir, "../../..");
 const requestedAt = "2026-01-01T00:00:00Z";
-const ref = "dispatch://TEST-1/ask/da37d004-a24a-48f3-bcb6-ba7cb57305c4";
+const id = "da37d004-a24a-48f3-bcb6-ba7cb57305c4";
+const ref = `dispatch://TEST-1/ask/${id}`;
 const principle = "Require a deployment grace period.";
 const late = "The deployment completed before the request was sent.";
 
 const input: PreparedReplay = {
   caseId: "case-one",
   facts: {
-    item: { item: ref, kind: "questions", project: "TEST", arrived: requestedAt, evidence_at: requestedAt, revision: null },
-    facts: { subject: "Keep cache?", evidence: [{ link: ref, text: "The cache needs 3 GiB." }], options: ["Keep", "Remove"] },
+    item: {
+      item: ref,
+      id,
+      issue: "TEST-1",
+      kind: "questions",
+      project: "TEST",
+      arrived: requestedAt,
+      evidence_at: requestedAt,
+      revision: null,
+      documents: [],
+    },
+    facts: {
+      subject: "Keep cache?",
+      evidence: [{ link: ref, text: "The cache needs 3 GiB." }],
+      options: ["Keep", "Remove"],
+    },
     withheld: [{ source: ref, id: "late", field: "argument" }],
   },
   argument: { argument: late, entries: [{ text: late }] },
@@ -24,12 +39,20 @@ const input: PreparedReplay = {
   dispatch: {
     askedAt: requestedAt,
     whoami: { email: "owner@example.test" },
-    reads: [{ operation: "/api/v1/search?kind=ask&limit=20&project=TEST&q=Keep+cache", at: requestedAt, value: { results: [] } }],
+    reads: [
+      {
+        operation: "/api/v1/search?kind=ask&limit=20&project=TEST&q=Keep+cache",
+        at: requestedAt,
+        value: { results: [] },
+      },
+    ],
   },
 };
 
 async function fakeModel(executable: string) {
-  await writeFile(executable, `#!${process.execPath}
+  await writeFile(
+    executable,
+    `#!${process.execPath}
 const tools = new Map();
 const extension = Bun.argv[Bun.argv.indexOf("--extension") + 1];
 (await import(extension)).default({ registerTool: (tool) => tools.set(tool.name, tool) });
@@ -51,23 +74,34 @@ for await (const chunk of entries) {
     console.log(JSON.stringify({type: "prompt_result", id: frame.id, status: "completed"}));
   }
 }
-`, { mode: 0o700 });
+`,
+    { mode: 0o700 }
+  );
 }
 
 test("the production child judges staged historical packets and records the first verdict before revising", async () => {
   const omp = join(root, "omp-test");
   await fakeModel(omp);
   const output = await runProductionAttempt(input, {
-    checkout, output: root, model: "fixture-model", answerSentinels: ["The owner made this choice under a reserved label."], omp,
+    checkout,
+    output: root,
+    model: "fixture-model",
+    answerSentinels: ["The owner made this choice under a reserved label."],
+    omp,
   });
   expect(output.first.selected).toEqual(["Keep"]);
   expect(output.final.selected).toEqual(["Remove"]);
   expect(output.final.act_text).toContain("The owner's proxy wrote this.");
   expect(output.reads.map((read) => read.name)).toEqual([
-    "owner_proxy_facts", "dispatch_decision_support", "owner_proxy_instructions", "owner_proxy_argument",
+    "owner_proxy_facts",
+    "dispatch_decision_support",
+    "owner_proxy_instructions",
+    "owner_proxy_argument",
   ]);
   expect(output.reads.every((read) => read.servedAt === requestedAt)).toBe(true);
-  expect(output.dispatch).toContainEqual(expect.objectContaining({ servedAt: requestedAt, value: { results: [] } }));
+  expect(output.dispatch).toContainEqual(
+    expect.objectContaining({ servedAt: requestedAt, value: { results: [] } })
+  );
   expect(JSON.stringify(output.reads.slice(0, 3))).not.toContain(late);
   expect(JSON.stringify(output.reads[2].value)).toContain(principle);
 }, 20_000);

@@ -59,7 +59,39 @@ Retrieval drops terms absent from eligible earlier cases, ranks the remaining te
 Corpus frequencies, lexical ranking and query terms share one word splitter, including hyphenated, underscore-separated and digit-prefixed words such as `role-drafts` and `3stage_cache`.
 This shared retrieval also applies to the recipe arms in `run-round.ts`.
 
-## C8: approvals and questions, beside the previous version
+## C8 production replay
+
+Use a fixed roster of corpus case IDs and the principles history described below.
+
+```bash
+bun scripts/approval-eval/c8-packets.ts --corpus "$R/corpus" \
+  --roster "$R/roster.json" --principles "$R/principles-history.json" \
+  --owner-github '<login>' --out "$R/sealed"
+bun scripts/approval-eval/c8-production.ts --cases "$R/sealed/cases.json" \
+  --labels "$R/sealed/labels.json" --checkout '<production checkout>' \
+  --revision '<full commit>' --cut '<ISO time>' --model '<model>' \
+  --approval-minimum 20 --question-minimum 20 --out "$R/current"
+```
+
+Take the minimum counts from the measured owner's configuration.
+The runner starts the production `judge --work-json -` in a fresh shadow session for each attempt. It refuses undated Dispatch requests and carries the prompt inputs, tool reads, session IDs and both verdicts in private output.
+The scorer keeps the owner's labels outside the files read by the judge.
+The first attempt per case supplies the bound. Later attempts show how the answer varies. A hold or a cannot-judge verdict does not count toward the bound.
+
+Run the same roster, snapshots, cut and model on the previous judge version. Test changed principles separately on the current judge with `--principles <case-id-to-text.json>`. The `--checkout` must contain the staged judge command.
+
+```bash
+bun scripts/approval-eval/publish-round.ts --report "$R/current/production-round.json" \
+  --source '<access-matched report link>' --owner '<eval owner>' \
+  --person '<person>' --receipt "$R/current/registration.json"
+bun scripts/approval-eval/compare-rounds.ts --previous "$R/previous/registration.json" \
+  --current "$R/current/registration.json" --principles "$R/principles/registration.json"
+```
+
+The publisher reads back its metrics from the evaluation platform before it writes the receipt.
+The comparison refuses different cohorts or missing registrations. Use its output beside the pull request's verification.
+
+## Archived C8 comparison runner
 
 Supply principles history as a JSON array of `{number, createdAt, text, recordDates, recordActors}`.
 `recordDates` maps each cited record URL to its newest creation, update or answer timestamp; `recordActors` retains the comment author or the ask's answering user, including any delegated `act`.

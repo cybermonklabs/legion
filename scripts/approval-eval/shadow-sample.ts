@@ -42,18 +42,34 @@ export function fixSample(item: SampleItem, fixedAt: string): FixedSample {
     throw new Error("A sample commitment needs its item, revision and ordered source times");
   }
   const fixed = structuredClone(item);
-  const hash = createHash("sha256").update(JSON.stringify({
-    item: fixed.key, kind: fixed.kind, revision: fixed.revision, source: fixed.source,
-    question: fixed.question, options: fixed.options, arrivedAt: fixed.arrivedAt, fixedAt,
-    choice: fixed.verdict.choice, text: fixed.verdict.text,
-  })).digest("hex");
+  const hash = createHash("sha256")
+    .update(
+      JSON.stringify({
+        item: fixed.key,
+        kind: fixed.kind,
+        revision: fixed.revision,
+        source: fixed.source,
+        question: fixed.question,
+        options: fixed.options,
+        arrivedAt: fixed.arrivedAt,
+        fixedAt,
+        choice: fixed.verdict.choice,
+        text: fixed.verdict.text,
+      })
+    )
+    .digest("hex");
   return { item: fixed, fixedAt, hash };
 }
 
 export async function openSample(
   sample: FixedSample,
   persistAndReadBack: (entry: FixedSample) => Promise<FixedSample>,
-  open: (ask: { item: string; revision: string; question: string; options: string[] }) => Promise<{ ask: string; openedAt: string }>,
+  open: (ask: {
+    item: string;
+    revision: string;
+    question: string;
+    options: string[];
+  }) => Promise<{ ask: string; openedAt: string }>
 ): Promise<OpenedSample> {
   const saved = await persistAndReadBack(structuredClone(sample));
   if (saved.hash !== sample.hash || fixSample(saved.item, saved.fixedAt).hash !== sample.hash) {
@@ -68,8 +84,11 @@ export async function openSample(
 }
 
 export async function scoreShadow(
-  samples: readonly OpenedSample[], answers: readonly SampleAnswer[], kind: ShadowKind, owner: string,
-  agrees: (sample: OpenedSample, answer: SampleAnswer) => Promise<boolean>,
+  samples: readonly OpenedSample[],
+  answers: readonly SampleAnswer[],
+  kind: ShadowKind,
+  owner: string,
+  agrees: (sample: OpenedSample, answer: SampleAnswer) => Promise<boolean>
 ) {
   if (!owner) throw new Error("An owner identity is required for attribution");
   const who = owner.toLowerCase();
@@ -78,32 +97,59 @@ export async function scoreShadow(
   const answeredCases = [];
   const unansweredAsks = [];
   for (const sample of sampleRows) {
-    if (!sample.ask || sampleAsks.has(sample.ask) || fixSample(sample.item, sample.fixedAt).hash !== sample.hash ||
-        !(Date.parse(sample.fixedAt) < Date.parse(sample.openedAt))) {
+    if (
+      !sample.ask ||
+      sampleAsks.has(sample.ask) ||
+      fixSample(sample.item, sample.fixedAt).hash !== sample.hash ||
+      !(Date.parse(sample.fixedAt) < Date.parse(sample.openedAt))
+    ) {
       throw new Error(`Invalid or duplicated shadow commitment for ${sample.item.key}`);
     }
     sampleAsks.add(sample.ask);
-    const own = answers.filter((response) => response.ask === sample.ask && response.actor.kind === "user" &&
-      response.actor.act == null && response.actor.id.toLowerCase() === who && response.user.toLowerCase() === who &&
-      Date.parse(sample.openedAt) < Date.parse(response.at));
+    const own = answers.filter(
+      (response) =>
+        response.ask === sample.ask &&
+        response.actor.kind === "user" &&
+        response.actor.act == null &&
+        response.actor.id.toLowerCase() === who &&
+        response.user.toLowerCase() === who &&
+        Date.parse(sample.openedAt) < Date.parse(response.at)
+    );
     own.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     const answer = own[0];
     if (!answer) {
       unansweredAsks.push(sample.ask);
       continue;
     }
-    answeredCases.push({ item: sample.item.key, revision: sample.item.revision, ask: sample.ask, fixedAt: sample.fixedAt,
-      openedAt: sample.openedAt, answeredAt: answer.at, hash: sample.hash, agreed: await agrees(sample, answer) });
+    answeredCases.push({
+      item: sample.item.key,
+      revision: sample.item.revision,
+      ask: sample.ask,
+      fixedAt: sample.fixedAt,
+      openedAt: sample.openedAt,
+      answeredAt: answer.at,
+      hash: sample.hash,
+      agreed: await agrees(sample, answer),
+    });
   }
   const answered = answeredCases.length;
   const matched = answeredCases.filter((row) => row.agreed).length;
   const twoSidedTail = (1 + DEFAULT_CONFIDENCE) / 2;
   return {
-    kind, sampled: sampleRows.length, answered, matched, agreement: answered ? matched / answered : null,
-    unanswered: unansweredAsks.length, unansweredAsks, answeredCases,
-    interval: answered ? { confidence: DEFAULT_CONFIDENCE,
-      lower: 1 - clopperPearsonUpper(answered - matched, answered, twoSidedTail),
-      upper: clopperPearsonUpper(matched, answered, twoSidedTail),
-    } : null,
+    kind,
+    sampled: sampleRows.length,
+    answered,
+    matched,
+    agreement: answered ? matched / answered : null,
+    unanswered: unansweredAsks.length,
+    unansweredAsks,
+    answeredCases,
+    interval: answered
+      ? {
+          confidence: DEFAULT_CONFIDENCE,
+          lower: 1 - clopperPearsonUpper(answered - matched, answered, twoSidedTail),
+          upper: clopperPearsonUpper(matched, answered, twoSidedTail),
+        }
+      : null,
   };
 }

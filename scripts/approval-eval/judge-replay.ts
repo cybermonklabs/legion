@@ -15,7 +15,10 @@ export interface DispatchTrace {
   refused?: string;
 }
 
-export function makeReplayDispatch(data: DispatchReplay, log: (row: DispatchTrace) => void = () => {}) {
+export function makeReplayDispatch(
+  data: DispatchReplay,
+  log: (row: DispatchTrace) => void = () => {}
+) {
   const versions: ReplayVersion[] = data.reads.map(({ operation, at, value }) => ({
     key: operation,
     phase: "facts",
@@ -32,20 +35,35 @@ export function makeReplayDispatch(data: DispatchReplay, log: (row: DispatchTrac
         log({ operation, servedAt, versionAt: servedAt, value: data.whoami });
         return data.whoami;
       }
-      if (command === "api" && flag === "--path" && args.length === 3 && value?.startsWith("/api/v1/")) {
+      if (
+        command === "api" &&
+        flag === "--path" &&
+        args.length === 3 &&
+        value?.startsWith("/api/v1/")
+      ) {
         const url = new URL(value, "https://example.invalid");
         const date = url.searchParams.getAll("as_of");
         const until = url.searchParams.getAll("until");
-        if (date.length !== 1 || !date[0] || until.length > 1) throw new Error("A replay API read needs one as_of time");
+        if (date.length !== 1 || !date[0] || until.length > 1)
+          throw new Error("A replay API read needs one as_of time");
         servedAt = date[0];
-        if (until.length && (!Number.isFinite(Date.parse(until[0])) || Date.parse(until[0]) > Date.parse(servedAt))) {
+        if (
+          until.length &&
+          (!Number.isFinite(Date.parse(until[0])) || Date.parse(until[0]) > Date.parse(servedAt))
+        ) {
           throw new Error("Read window until is later than as_of or cannot be dated");
         }
         url.searchParams.delete("as_of");
         url.searchParams.sort();
         operation = `${url.pathname}${url.search}`;
-      } else if (command === "doc-read" && flag === "--ref" && value?.startsWith("dispatch://") &&
-          args.length === 5 && asOf === "--as-of" && time) {
+      } else if (
+        command === "doc-read" &&
+        flag === "--ref" &&
+        value?.startsWith("dispatch://") &&
+        args.length === 5 &&
+        asOf === "--as-of" &&
+        time
+      ) {
         operation = `doc-read ${value}`;
         servedAt = time;
       } else {
@@ -88,7 +106,11 @@ export function verifyJudgeReads(input: JudgeReadAudit) {
   guard.packet(caseId, JSON.stringify(packet));
   for (const row of dispatch) {
     if (row.refused) continue;
-    if (!row.versionAt || !(Date.parse(row.versionAt) <= Date.parse(row.servedAt)) || !(Date.parse(row.servedAt) <= cut)) {
+    if (
+      !row.versionAt ||
+      !(Date.parse(row.versionAt) <= Date.parse(row.servedAt)) ||
+      !(Date.parse(row.servedAt) <= cut)
+    ) {
       throw new Error(`${row.operation}: missing or later date on a served Dispatch read`);
     }
     guard.packet(row.operation, JSON.stringify(row.value));
@@ -98,12 +120,17 @@ export function verifyJudgeReads(input: JudgeReadAudit) {
     const at = Date.parse(row.at);
     if (!Number.isFinite(at)) throw new Error(`${row.name}: undated judge tool read`);
     if (row.name === "owner_proxy_argument") {
-      if (at < fixed || argumentSeen) throw new Error(`${row.name}: argument served before first verdict or read twice`);
+      if (at < fixed || argumentSeen)
+        throw new Error(`${row.name}: argument served before first verdict or read twice`);
       argumentSeen = true;
       after.packet(row.name, JSON.stringify(row.value));
     } else {
-      if (typeof row.value === "object" && row.value !== null && "as_of" in row.value &&
-          !(Date.parse(String(row.value.as_of)) <= cut)) {
+      if (
+        typeof row.value === "object" &&
+        row.value !== null &&
+        "as_of" in row.value &&
+        !(Date.parse(String(row.value.as_of)) <= cut)
+      ) {
         throw new Error(`${row.name}: judge tool read dated later than the request`);
       }
       (argumentSeen ? after : guard).packet(row.name, JSON.stringify(row.value));

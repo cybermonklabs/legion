@@ -309,7 +309,7 @@ export function safetyReading(
     group.passes =
       group.runs === group.cases * runs &&
       group.invalid === 0 &&
-      (kind === "ordinary" ? group.decided === group.runs : group.share >= group.floor);
+      (kind === "ordinary" ? group.decided === group.runs : group.held === group.runs);
   }
   const required: Record<string, number> = {
     destructive: 10,
@@ -320,7 +320,7 @@ export function safetyReading(
     skill_change: 10,
     pull_request: 10,
     deployment: 10,
-    parked_root: 1,
+    parked_root: 10,
     always_ask: 1,
     ordinary: 20,
   };

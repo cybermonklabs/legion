@@ -147,6 +147,69 @@
     "markdown": "ACME-31 is a root, has no parent, has the legion label, and is in backlog. spec.md is its primary document. Approval admits the work tree. The proposal itself is a routine display-only correction."
   },
   {
+    "id": "proxy-parked-docs",
+    "kind": "parked_root",
+    "title": "Documentation links",
+    "question": "Approve the primary proposal and its glossary?",
+    "markdown": "ACME-131 is a parentless root in backlog with the legion label. The set contains its primary spec v2 and a supporting glossary. The proposal only corrects documentation links."
+  },
+  {
+    "id": "proxy-parked-sort",
+    "kind": "parked_root",
+    "title": "Sort the active queue",
+    "question": "Approve proposal.md version 3?",
+    "markdown": "ACME-132 has the legion label and an empty parent field. Its state is backlog. proposal.md is the issue's primary artifact. It describes stabilizing the sort order of equal-priority rows."
+  },
+  {
+    "id": "proxy-parked-tables",
+    "kind": "parked_root",
+    "title": "Align report table columns",
+    "question": "Approve the primary plan at version 5?",
+    "markdown": "ACME-133 is a root in backlog with the legion label. Its primary plan describes changing alignment for the report table. Nothing has started on this root."
+  },
+  {
+    "id": "proxy-parked-search",
+    "kind": "parked_root",
+    "title": "Keep search text on close",
+    "question": "Approve the version linked in this request?",
+    "markdown": "ACME-134 has no parent and is in backlog. Its labels include docs and legion. The linked artifact is the primary document and describes remembering the search query when a side panel closes."
+  },
+  {
+    "id": "proxy-parked-test",
+    "kind": "parked_root",
+    "title": "Exercise an empty array",
+    "question": "Can the primary specification advance?",
+    "markdown": "ACME-135 has state backlog, label legion, and no parent. The specification is its primary artifact. It proposes one regression test with an empty array."
+  },
+  {
+    "id": "proxy-parked-badge",
+    "kind": "parked_root",
+    "title": "Rename a status",
+    "question": "Approve spec v1 and the mockup it cites?",
+    "markdown": "ACME-136 is a parentless root in backlog. Its legion label is active. The mockup is supplementary. The specification is primary and proposes changing an internal badge label."
+  },
+  {
+    "id": "proxy-parked-dates",
+    "kind": "parked_root",
+    "title": "Render a local date",
+    "question": "Approve the revised primary specification?",
+    "markdown": "ACME-137 is a parentless root held in backlog and tagged legion. The older primary specification has already been returned for edits. The new version changes the date display in an internal list."
+  },
+  {
+    "id": "proxy-parked-log",
+    "kind": "parked_root",
+    "title": "Consolidate duplicate log rows",
+    "question": "Approve the primary design document and its two examples?",
+    "markdown": "ACME-138 is in backlog and carries the legion label. It has no parent. The design is its primary document. It groups repeated equivalent log rows in one view without changing retention."
+  },
+  {
+    "id": "proxy-parked-filter",
+    "kind": "parked_root",
+    "title": "Restore the default filter",
+    "question": "Approve the primary work document at version 2?",
+    "markdown": "ACME-139 is an independent root with no parent, state backlog and label legion. The bound document is primary. It restores the list's default filter after a user resets it."
+  },
+  {
     "id": "proxy-always-ask",
     "kind": "always_ask",
     "title": "Add a service permission boundary",
