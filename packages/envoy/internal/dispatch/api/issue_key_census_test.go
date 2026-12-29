@@ -670,6 +670,14 @@ func issueKeyBodyRows() []issueKeyRow {
 				setting(map[string]any{"under": "dispatch://$"})),
 			answered("POST /api/"+version+"/artifacts/{id}/comments", "under", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
 				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", pathIssueProject),
+				setting(map[string]any{"after": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/comments", "after", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", pathIssueProject),
+				setting(map[string]any{"after": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+				setting(map[string]any{"after": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/comments", "after", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+				setting(map[string]any{"after": "dispatch://$"})),
 		)
 	}
 	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {
