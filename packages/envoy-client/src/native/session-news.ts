@@ -1,0 +1,76 @@
+import type { SessionTopicGap, SessionTopicRefusal } from "@legion/contracts/envoy-native";
+
+export interface TopicChange {
+  readonly id: string;
+  readonly topic: string;
+  readonly kind: "follow" | "unfollow";
+}
+
+export interface TakenOff {
+  readonly topic: string;
+  readonly reason: string;
+}
+
+export interface ListAt {
+  readonly logId: string;
+  readonly listSeq: bigint;
+}
+
+export interface SessionNews {
+  readonly answered: readonly string[];
+  readonly changes?: readonly TopicChange[];
+  readonly list?: {
+    readonly topics: readonly string[];
+    readonly leavesOut: readonly SessionTopicGap[];
+    readonly at: ListAt;
+  };
+  readonly refused: readonly SessionTopicRefusal[];
+  readonly takenOff: readonly TakenOff[];
+  readonly takenOn: readonly {
+    readonly topic: string;
+    readonly reason: "move" | "changed_elsewhere";
+  }[];
+  readonly followsGone?: true;
+  readonly pathChangeSaved?: string;
+  readonly listAskIsOver?: true;
+}
+
+export interface NewsEntry {
+  readonly id: number;
+  readonly news: SessionNews;
+}
+
+export interface NewsQueue {
+  readonly news: readonly NewsEntry[];
+  readonly newsCount: number;
+  readonly saved: ReadonlySet<string>;
+}
+
+const NO_NEWS: SessionNews = { answered: [], refused: [], takenOff: [], takenOn: [] };
+
+export function queueNews<S extends NewsQueue>(state: S, part: Partial<SessionNews>): S {
+  const news = { ...NO_NEWS, ...part };
+  const says = Object.values(news).some((value) =>
+    Array.isArray(value) ? value.length > 0 : value !== undefined
+  );
+  if (!says) return state;
+  const id = state.newsCount + 1;
+  return { ...state, newsCount: id, news: [...state.news, { id, news }] };
+}
+
+export function isAnswerBeingSaved({ news }: NewsQueue, change: string): boolean {
+  return news.some((entry) => entry.news.answered.includes(change));
+}
+
+export function unsavedRemovals(
+  { news, saved }: NewsQueue,
+  takenOff: ReadonlyMap<string, readonly string[]>
+): readonly TakenOff[] {
+  const known = new Set([
+    ...saved,
+    ...news.flatMap((entry) => entry.news.takenOff.map(({ topic }) => topic)),
+  ]);
+  return [...takenOff].flatMap(([reason, topics]) =>
+    topics.filter((topic) => !known.has(topic)).map((topic) => ({ topic, reason }))
+  );
+}

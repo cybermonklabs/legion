@@ -15,10 +15,10 @@ import {
   saveNews,
   signIn,
   startList,
-  type TopicChange,
-  takeAnswer,
   wholeList,
 } from "../native/follows";
+import { takeAnswer } from "../native/list-answer";
+import { type TopicChange } from "../native/session-news";
 
 const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });
 const unfollow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "unfollow" });
