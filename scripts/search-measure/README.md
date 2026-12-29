@@ -6,6 +6,11 @@ By default, `run_search.py` sends `keywords_only=true`, as the command bar does 
 This measures the keyword path without an embedding call, even if the server has an embedder.
 With `--mode full`, the runner omits `keywords_only` so the server can search by keyword and meaning.
 A server without an embedder runs the same keyword search in both modes and marks the results `degraded`.
+Both runners also record an answer's `rerank_fallback` (`timed_out` or `failed`), which a server build that reranks search answers adds when reranking did not finish and the answer keeps the fused order.
+The scorer counts each full-mode answer that carries it, printed as `rerank_fallback N` beside the `degraded` count.
+The runners record an answer without the field as `null`, not as reranked: a reranked answer, a keyword-only search, an answer from a server with no reranker set and an answer from a build before the field all leave it out, so a count of 0 does not show that the answers were reranked.
+Copy runs keep the field's value, and the version 3 answers that `score`, `gate` and `production` upload keep only whether the answer fell back.
+From set version 3, both leave the field out where it was not recorded; a copy run of an older set keeps the saved answer as it is.
 
 The measurement scripts harvest and measure the server through its read API, with `GET` and no other method.
 
@@ -14,6 +19,9 @@ The measurement scripts harvest and measure the server through its read API, wit
 `dispatch_read.py` is the read-only client the others share: `DISPATCH_URL`, read through the `dispatch proxy` socket `DISPATCH_PROXY_SOCKET` names or with the token in the file `DISPATCH_TOKEN_FILE` names, a retry for a transport error or a 5xx, and a pool that runs several reads at once.
 
 `pg.py` is the psql the others read the fixture with: a statement's rows as JSON, one object per line.
+It removes a URL password from the client's arguments and supplies it through the child's `PGPASSWORD`.
+It refuses an authority-changing removal, malformed password syntax, an unsupported TLS password, or a supplied URL password beside a decoded `service` query parameter or any child `PGSERVICE`, even an empty one.
+A service-file path alone selects no profile; without a URL password, the caller's credential and service environment remain unchanged.
 
 `corpus.py` is the corpus files the others write and read back — `projects.json`, `issues.jsonl` and the rest — and the progress line they say on stderr.
 
@@ -126,7 +134,7 @@ The error gives the query ID and failure class and, when available, the HTTP sta
 An HTTP 200 response with invalid JSON or no JSON object also stops the run and identifies the query.
 `--limit N` collects from 1 to 50 results per query; the default is 50.
 `--set-issue KEY` identifies a canonical set's owning issue for validation; the default is the reference set's issue.
-From set version 3, local captures keep positional build labels and otherwise use `run-<mode>`, omit `--settings`, and save an unknown degradation reason as a boolean and a nonnumeric server time as `null`.
+From set version 3, local captures keep positional build labels and otherwise use `run-<mode>`, omit `--settings`, and save an unknown degradation reason or rerank fallback as a boolean and a nonnumeric server time as `null`.
 
 - `score` grades saved answers and reports metrics and paired differences for the selected runs.
 
@@ -297,7 +305,7 @@ The cases reader skips controls and numbers each scored case's wordings `<case i
 Folding is Unicode NFKC, then case folding, then removing every character of the Unicode categories P (punctuation) and S (symbols, such as a backtick, `$`, `+` or `|`), then making each run of white space one space, with none at either end.
 It computes the list when it runs; the set's rows carry no mark.
 A left-out query counts in no paired difference, class size, failed-query count or lost first hit.
-From set version 3, excluded queries also contribute no candidate pairs, judge calls, fallback counts or agreement totals.
+From set version 3, excluded queries also contribute no candidate pairs, judge calls, `degraded` or `rerank_fallback` counts or agreement totals.
 The ranked answer artifacts retain the full saved runs.
 Before it judges, uploads or writes anything, the gate refuses `--leave-out-set-version` of the version it scores, and a list that leaves no held-out query to score.
 From set version 3, at least one held-out query from part (b) or (c) must remain after exclusions.
@@ -311,7 +319,7 @@ For held-out queries, it prints only the counts and checksum.
 
 From set version 3, each row carries `asked_at` (a real UTC time such as `2026-12-01T10:00:00Z`) and `source` (where the query was read from, not blank), and the header carries `judge_prompt_hash`, the 12 lowercase hex digits of `quality_judge.JudgePrompt.hash` that the judgments of its pool carry.
 
-`gate` and `outcome` print the fallback count and judge agreement for each side in each mode.
+`gate` and `outcome` print the `degraded` and `rerank_fallback` counts and judge agreement for each side in each mode.
 Agreement gives the number of opened or named items graded 2 or 3, out of the number graded.
 The gate stores these counts with the whole-change and step comparisons.
 
@@ -548,7 +556,8 @@ A marked build embeds the whole database again.
 Before reading coverage for a build that has the counts loop (migration `20261124011834`), the Job waits for that server's log to report `coverage counts recounted`, or `coverage counts filled` for an older build with that loop.
 A build from before the counts loop answers coverage from live rows and is read at once.
 Restores and vector rewrites disable triggers and empty the counts, so a report read before that first count ends can look complete while holding too few items.
-A copy holds most of Dispatch's ten retired one-time fills as unfinished, so a build that still runs them (`git merge-base --is-ancestor fd07553d <commit>` exits 1) runs them again while it answers, and a comparison with it can be wrong.
+A build that still runs Dispatch's ten retired one-time fills (`git merge-base --is-ancestor fd07553d <commit>` exits 1) does not start or become ready on a copy whose schema holds migration `20261228100954_drop_finished_fill_tables`.
+A copy from before that migration holds most of the fills as unfinished, so such a build runs them again while it answers, and a comparison with it can be wrong.
 On a copy that you serve yourself, measure such a build only once the query under Migrations in `docs/site/src/content/docs/dispatch/running-dispatch.md` answers `0`; the Job does not wait for it.
 Each `scripts` entry requires a repository-relative `path`.
 Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
@@ -589,6 +598,7 @@ Omit it to seed with the tool commit.
 Before serving any build on a seeded database (including `round_trip.prepare_vectors`), the Job refuses a seed whose `schema_migrations` lacks a retired-fill creating migration that a build under test holds; omit `seed_commit` or use `head`, `main`, or a commit that holds those migrations.
 `"plan_check": true` migrates the empty database first, counts the rows of every table, runs the seed binary's `--plan` with no database, and counts again, then seeds; the Job frames the plan and both counts (`cp-seed-plan`).
 It needs a seed binary that has `--plan`, which the tool commit has.
+The tool commit's migrations run first and drop the tables of the retired fills, so a `seed_commit` there must be `legion-envoy-v54.0.0` or later: the seed of `legion-envoy-v51.8.5` still writes to one of them.
 Add `"round_trip": {}` to dump the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, an optional one only where the seed's schema has it, and restore them before serving the builds.
 The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
 The following options apply only inside a seeded source's `round_trip` object:

@@ -11,8 +11,6 @@ import "regexp"
 const (
 	PublicationDigestTag     = "envoy-publication-digest-v1"
 	CopyIDTag                = "envoy-copy-id-v1"
-	GapDigestTag             = "envoy-gap-digest-v1"
-	GapRangeDigestTag        = "envoy-gap-range-digest-v1"
 	FanoutMarkerIDTag        = "envoy-fanout-marker-id-v1"
 	RegistrationMarkerIDTag  = "envoy-registration-marker-id-v1"
 	GapLossRecordKeyTag      = "envoy-gap-loss-record-key-v1"
@@ -40,19 +38,13 @@ const (
 	randomIDHexLength = 32
 )
 
-// The states of a covered message's copy that CurrentHistorySeq reads.
-const (
-	CoveredCopyPresent = "present"
-	CoveredCopyDeleted = "deleted"
-	CoveredCopyLost    = "lost"
-)
-
 // MailboxStream is the stream that holds every native mailbox copy and republishes the session
 // mailboxes.
 const MailboxStream = "ENVOY_MAILBOXES"
 
 // The headers of native mailbox copies and of the frames a client takes them in (header.go,
-// frame.go).
+// frame.go). No frame has HeaderRolePredecessor, HeaderGapSeq, HeaderGapFrom or HeaderGapThrough:
+// DecodeFrame refuses each by its name, since it passes over an Envoy- header that it does not know.
 const (
 	HeaderNatsStream                             = "Nats-Stream"
 	HeaderNatsSubject                            = "Nats-Subject"
@@ -96,13 +88,11 @@ const (
 const SessionContextsSeparator = ","
 
 // The words of a frame: its kind, its mailbox's kind, its item's type, a marker's kind, a gap's
-// kind and form, and a refusal's reason.
+// kind, and a refusal's reason.
 const (
 	FrameKindRepublished      = "republished"
 	FrameKindCatchup          = "catchup"
-	FrameKindRole             = "role"
 	MailboxKindSession        = "session"
-	MailboxKindRole           = "role"
 	ItemTypeCopy              = "copy"
 	ItemTypeMarker            = "marker"
 	ItemTypeGap               = "gap"
@@ -116,8 +106,6 @@ const (
 	GapKindExpired            = "expired"
 	GapKindLost               = "lost"
 	GapKindWithheld           = "withheld"
-	GapFormScalar             = "scalar"
-	GapFormRange              = "range"
 	RefusalMissingHeader      = "missing_header"
 	RefusalForbiddenHeader    = "forbidden_header"
 	RefusalDuplicateHeader    = "duplicate_header"
@@ -129,12 +117,8 @@ var (
 	markerKinds = []string{MarkerRegistration, MarkerRebuildComplete, MarkerGap}
 	// sessionGapKinds are the kinds a session mailbox's gap marker names.
 	sessionGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindRepositoryWithheld, GapKindContextUnknown}
-	// roleGapKinds are the kinds of a role message's gap.
-	roleGapKinds = []string{GapKindExpired, GapKindLost, GapKindRetention}
 	// catchupGapKinds are the kinds a catch-up answer's gap names.
 	catchupGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindExpired, GapKindLost}
-	// coveredCopyStates are the states of a covered message's copy, in COVERED_COPY_STATES's order.
-	coveredCopyStates = []string{CoveredCopyPresent, CoveredCopyDeleted, CoveredCopyLost}
 )
 
 // The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is
@@ -158,11 +142,10 @@ const (
 	JetStreamHeaderMaxBytes            = 65535
 	JSONSequenceMax                    = 9007199254740991
 	FanoutCopyHeaderBaseBytes          = 4715
-	RoleCopyHeaderMaxBytes             = 4496
+	RoleCopyHeaderMaxBytes             = 4450
 	SessionContextsMaxIDs              = 870
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742
-	RoleServiceFrameHeaderMaxBytes     = 10526
 	StoredReadItemFixedMaxBytes        = 24288
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
