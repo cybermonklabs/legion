@@ -17,6 +17,7 @@ go_library(
         "lens_row.go",
         "moved.go",
         "node_revision.go",
+        "node_writer_sql.go",
         "objects.go",
         "people.go",
         "pointer_check.go",

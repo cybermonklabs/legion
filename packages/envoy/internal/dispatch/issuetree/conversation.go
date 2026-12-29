@@ -72,27 +72,11 @@ func conversationRetracted(ask string) string {
 }
 
 func conversationWithdrawn(alias string) string {
-	return `coalesce((select s.to_id = '` + graphstore.StateGone + `' and ` + conversationSameWriter(alias+`.made_by`, `s.who`) + `
+	return `coalesce((select s.to_id = '` + graphstore.StateGone + `' and ` + graphstore.SameWriterSQL(alias+`.made_by`, `s.who`) + `
 		from graph_tuples s
 		where s.from_kind = ` + alias + `.kind and s.from_id = ` + alias + `.id and s.kind = '` + graphstore.AttributeState + `'
 			and s.to_kind = '` + graphstore.KindValue + `'
 		order by s.seq desc limit 1), false)`
-}
-
-func conversationSameWriter(made, stated string) string {
-	return `(` + graphstore.AuthorKeySQL(made) + ` = ` + graphstore.AuthorKeySQL(stated) +
-		` and ` + made + `->>'kind' = ` + stated + `->>'kind' and ` + made + `->>'id' = ` + stated + `->>'id'` +
-		` and ` + conversationActing(made) + ` = ` + conversationActing(stated) + `)`
-}
-
-func conversationActing(actor string) string {
-	return `(case
-		when coalesce(` + actor + `->'act'->>'session', '') <> '' and ` + actor + `->'act'->>'session_proven' = 'true'
-			then 'session ' || (` + actor + `->'act'->>'session')
-		when coalesce(` + actor + `->'act'->>'token_id', '') <> '' then 'token ' || (` + actor + `->'act'->>'token_id')
-		when ` + actor + `->>'kind' = 'session' and ` + actor + `->>'proven' = 'true' and coalesce(` + actor + `->>'id', '') <> ''
-			then 'session ' || (` + actor + `->>'id')
-	end)`
 }
 
 func conversationPost(kind, id, of string) string {
