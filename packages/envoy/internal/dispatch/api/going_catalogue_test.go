@@ -43,7 +43,7 @@ func servedRef(t *testing.T, routes []apiRoute, name string) RouteRef {
 
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	routes := composedTable(true)
 	t.Run("a tool naming a route the table does not serve fails the build", func(t *testing.T) {
 		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{Path: map[string]string{"id": "widget"}})
 		_, err := buildGoingCatalogue(routes, apiV1)
@@ -88,7 +88,7 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 // the call the tool spec carries, and refuses that call with any one required argument left out.
 func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T) {
 	t.Parallel()
-	catalogue, err := buildGoingCatalogue((&server{}).routes(), apiV1)
+	catalogue, err := buildGoingCatalogue(composedTable(false), apiV1)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -319,7 +319,7 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
 	t.Parallel()
 	for _, version := range []apiVersion{apiV1, apiV2} {
-		catalogue, err := buildGoingCatalogue((&server{}).routes(), version)
+		catalogue, err := buildGoingCatalogue(composedTable(false), version)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -441,10 +441,10 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 	}
 
 	withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
-		Route: servedRef(t, (&server{}).routes(), "POST /api/v1/projects"), Path: map[string]string{},
+		Route: servedRef(t, composedTable(false), "POST /api/v1/projects"), Path: map[string]string{},
 		Relations: []string{"mentions", "reminds_of"},
 	})
-	_, err := buildGoingCatalogue((&server{}).routes(), apiV1)
+	_, err := buildGoingCatalogue(composedTable(false), apiV1)
 	if err == nil || !strings.Contains(err.Error(), `relation "reminds_of" is neither a structural edge kind`) {
 		t.Fatalf("the build answered %v, want the relation in neither family named", err)
 	}

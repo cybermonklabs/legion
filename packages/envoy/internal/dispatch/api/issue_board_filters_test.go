@@ -17,7 +17,7 @@ func TestIssueListQAcceptsBoardFilters(t *testing.T) {
 	t.Parallel()
 	for _, pattern := range []string{"/api/v2/issues", "/api/v2/projects/{key}/issues"} {
 		t.Run(pattern, func(t *testing.T) {
-			for _, route := range (&server{}).routes() {
+			for _, route := range composedTable(false) {
 				if route.Method != http.MethodGet || route.Pattern != pattern {
 					continue
 				}
