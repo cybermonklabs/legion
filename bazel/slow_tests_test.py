@@ -1483,7 +1483,20 @@ class Limits(unittest.TestCase):
                        rule("//pkg/sub:source_shard_2", "medium", "long"), (),
                        "//pkg/sub:source_shard_2: a new test above 60 s"),
                       ("a part moved to another package at one report path, that ci starts to run",
-                       slow("//pkg/sub:source_shard_2"), ("manual",), "//pkg/sub:source_shard_2: a new test above 60 s")))):
+                       slow("//pkg/sub:source_shard_2"), ("manual",), "//pkg/sub:source_shard_2: a new test above 60 s"),
+                      ("a part moved to another package at one report path, with a raised deadline tag",
+                       rule("//pkg/sub:source_shard_2", "small", "long", tags=("deadline:600",)), ("deadline:75",),
+                       "//pkg/sub:source_shard_2: a new test above 60 s"))),
+                # a test named like a part, whose split neither the change base nor the tree holds, is a new test
+                ("a test named like a part, moved to another package at one report path",
+                 [keep, slow("//pkg/sub:lonely_shard_2")], [keep, slow("//pkg:sub/lonely_shard_2")], "", "",
+                 "//pkg/sub:lonely_shard_2: a new test above 60 s"),
+                # a row kept by report path keeps the limit a runner enforces, not only Bazel's
+                ("a package move at one report path, with a raised deadline tag",
+                 [keep, rule("//pkg/sub:kept", "small", "long", tags=("deadline:600",))],
+                 [keep, rule("//pkg:sub/kept", "small", "long", tags=("deadline:75",))],
+                 move("//pkg/sub:kept", "//pkg:previous_cut"), move("//pkg:sub/kept", "//pkg:previous_cut"),
+                 "//pkg/sub:kept (deadline: 600 s) is above //pkg:sub/kept (deadline: 75 s)")):
             with self.subTest(name):
                 problems = self.check(head_rules, base_rules, {ROWS_FILE: LISTED + head_rows},
                                       {ROWS_FILE: LISTED + base_rows})

@@ -1184,12 +1184,21 @@ def check(graph, base_graph, head=None, base=None):
 
     def keeps(label, named):
         """Whether a part moved to another package at its report path keeps the budget of the change base's
-        test there, as a row kept by report path does: that test is gone, no row this change adds names it,
-        and the part is no larger and ci's test step does not start to run it."""
+        test there, as a row kept by report path does: both are parts of a split whose other targets the
+        change base and the tree hold, that test is gone, no row this change adds names it, and the part is
+        no higher and ci's test step does not start to run it."""
         same = test_before.get(path_of(label))
         return (same is not None and same not in now and same not in named and above(before[same])
-                and SIZES.index(now[label][0]) <= SIZES.index(before[same][0]) and now[label][2] <= before[same][2]
-                and not entering(label, base_graph, same))
+                and unshard(same) != same and unshard(same) in before and unshard(label) in now
+                and not higher(label, same) and not entering(label, base_graph, same))
+
+    def higher(label, same):
+        """How the budget of label is above that of same, the change base's test at its report path, or ''.
+        A deadline: tag counts here: the test keeps the limit a runner enforces on it, not only Bazel's."""
+        mine, theirs = deadlines.get(label, now[label][2]), old_deadlines.get(same, before[same][2])
+        if SIZES.index(now[label][0]) > SIZES.index(before[same][0]) or now[label][2] > before[same][2]:
+            return f"{label} ({now[label][0]}, {now[label][2]} s) is above {same} ({before[same][0]}, {before[same][2]} s)"
+        return f"{label} (deadline: {mine} s) is above {same} (deadline: {theirs} s)" if mine > theirs else ""
 
     covered = covered_shards()
     for label in sorted(now.keys() - before.keys()):  # a new test is lifted only by a row this change moves
@@ -1197,10 +1206,8 @@ def check(graph, base_graph, head=None, base=None):
             continue
         same = test_before.get(path_of(label))  # the change base's test at its report path, in another package
         if (path_of(label), TARGET) in rows_by_path and same and same not in now and above(before[same]):
-            old = before[same]  # the same test, which keeps the row the change base gave it
-            if SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]:
-                problems.append(f"{label} ({now[label][0]}, {now[label][2]} s) is above {same} ({old[0]}, {old[2]} s), "
-                                "the test at its report path at the change base, whose row it keeps")
+            if why := higher(label, same):  # same keeps the row the change base gave it
+                problems.append(f"{why}, the test at its report path at the change base, whose row it keeps")
             elif why := entering(label, base_graph, same):
                 problems.append(runs_now(label, why))
             continue
