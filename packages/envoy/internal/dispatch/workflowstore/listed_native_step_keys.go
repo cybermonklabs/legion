@@ -36,13 +36,6 @@ func NewListedNativeStepRead(plans map[string]IssuePlans, visibleProjects []stri
 	return ListedNativeStepRead{plans: plans, generations: generations, visibleProjects: visibleProjects}
 }
 
-const listedNativeStepMetadata = `
-	cross join lateral (
-		select m.plan_id, m.team_project from workflow_task_attempts m
-		where m.issue_key = k.issue_key and m.id = k.id and m.plan_id <> ''
-		limit 1
-	) metadata`
-
 // A standing report selects its own launch. The latest launch is used only when
 // there is no standing report. Apply the session check to the selected launch.
 const listedNativeStepLaunch = `
@@ -62,8 +55,8 @@ const listedNativeStepLaunch = `
 		limit 1
 	) bound on true`
 
-const listedNativeStepVisible = `k.plan_id <> '' and ($2::jsonb->i.key) ? metadata.plan_id
-	and (metadata.team_project in ('', i.project_key) or $3::text[] is null or metadata.team_project = any($3))`
+const listedNativeStepVisible = `k.plan_id <> '' and ($2::jsonb->i.key) ? k.plan_id
+	and (k.team_project in ('', i.project_key) or $3::text[] is null or k.team_project = any($3))`
 
 const listedNativeStepTwin = `exists (
 	select from workflow_step_order o where o.id = k.id::text collate "C" and o.issue = i.key
@@ -87,12 +80,12 @@ func (read ListedNativeStepRead) Counts(ctx context.Context, q store.Queryer, ke
 		from issues i
 		cross join lateral (
 			select k.task_id, count(*) as runs, min(k.started_at) as started_at
-			from workflow_task_attempts k `+listedNativeStepMetadata+listedNativeStepLaunch+`
+			from workflow_task_attempt_keys k `+listedNativeStepLaunch+`
 			where k.issue_key = i.key and `+listedNativeStepVisible+` and not `+listedNativeStepTwin+`
 			group by k.task_id
 		) groups
 		cross join lateral (
-			select k.id from workflow_task_attempts k `+listedNativeStepMetadata+listedNativeStepLaunch+`
+			select k.id from workflow_task_attempt_keys k `+listedNativeStepLaunch+`
 			where k.issue_key = i.key and k.task_id = groups.task_id and k.started_at = groups.started_at
 				and `+listedNativeStepVisible+` and not `+listedNativeStepTwin+`
 			order by k.id limit 1
@@ -155,11 +148,11 @@ func (read ListedNativeStepRead) twins(ctx context.Context, q store.Queryer, cur
 		limits = append(limits, cursor)
 	}
 	rows, err := q.Query(ctx, `
-		select i.key, k.task_id, k.task_key, k.id::text, k.started_at, ($2::jsonb->i.key->>metadata.plan_id)::bigint
+		select i.key, k.task_id, k.task_key, k.id::text, k.started_at, ($2::jsonb->i.key->>k.plan_id)::bigint
 		from jsonb_to_recordset($1::jsonb) b(issue text, task text, started timestamptz, id uuid)
 		join issues i on i.key = b.issue
-		join workflow_task_attempts k on k.issue_key = i.key and k.task_id = b.task
-		`+listedNativeStepMetadata+listedNativeStepLaunch+`
+		join workflow_task_attempt_keys k on k.issue_key = i.key and k.task_id = b.task
+		`+listedNativeStepLaunch+`
 		where (k.started_at, k.id) < (b.started, b.id) and `+listedNativeStepVisible+` and `+listedNativeStepTwin+`
 		order by i.key, k.started_at, k.id
 	`, limits, read.generations, read.visibleProjects)

@@ -1,3 +1,4 @@
+["TestNativeAttemptKeysUpgrade"]	300
 ["TestReadinessAcceptsMigrationsANewerBuildAdded"]	300
 ["TestReadinessNamesEachIncompletePrerequisite"]	300
 ["TestReadinessNamesEveryMissingPrerequisiteAtOnce"]	300

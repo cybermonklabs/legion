@@ -98,17 +98,22 @@ func checkHistoricalStepVisits(t *testing.T, rig taskWorkflowRig, path string, s
 
 var nativeAttemptBodyColumn = regexp.MustCompile(`\b([a-zA-Z_][a-zA-Z_0-9]*)\.(task|fix_check)\b`)
 
-func checkNativeStepMetadataReads(t *testing.T, path, phase string, read returnedStatement, nodes []explaintest.Node, payloadAlias string) {
+func checkNativeStepMetadataReads(t *testing.T, path, phase string, read returnedStatement, nodes []explaintest.Node, payloadAlias string, minimum int) {
 	t.Helper()
 	metadata := map[string]bool{}
+	var visits float64
 	for _, node := range nodes {
-		if node.Relation == "workflow_task_attempts" && node.Alias != payloadAlias && node.Loops > 0 {
+		switch {
+		case node.Relation == "workflow_task_attempt_keys":
+			visits += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
+			metadata[node.Alias] = true
+		case node.Relation == "workflow_task_attempts" && node.Alias != payloadAlias:
+			t.Errorf("%s %s plan scans the attempt body table as %s before the bound", path, phase, node.Alias)
 			metadata[node.Alias] = true
 		}
 	}
-	if len(metadata) == 0 {
-		t.Errorf("%s %s plan did not execute an attempt metadata scan", path, phase)
-		return
+	if visits < float64(minimum) {
+		t.Errorf("%s %s plan visited %.0f narrow attempt rows, want at least %d", path, phase, visits, minimum)
 	}
 	for _, ref := range nativeAttemptBodyColumn.FindAllStringSubmatch(read.sql, -1) {
 		if metadata[ref[1]] {
@@ -118,6 +123,16 @@ func checkNativeStepMetadataReads(t *testing.T, path, phase string, read returne
 	for _, node := range nodes {
 		if node.Loops == 0 {
 			continue
+		}
+		if node.TempWrittenBlocks > 0 {
+			t.Errorf("%s %s plan wrote %.0f temporary blocks at %s", path, phase, node.TempWrittenBlocks, node.Type)
+		}
+		for _, expr := range node.Output {
+			for _, ref := range nativeAttemptBodyColumn.FindAllStringSubmatch(expr, -1) {
+				if metadata[ref[1]] {
+					t.Errorf("%s %s plan exposes attempt payload %s in %s Output before the bound", path, phase, ref[0], node.Type)
+				}
+			}
 		}
 		for _, expr := range []string{node.Filter, node.JoinFilter, node.IndexCond, node.RecheckCond, node.HashCond, node.MergeCond} {
 			for _, ref := range nativeAttemptBodyColumn.FindAllStringSubmatch(expr, -1) {
@@ -129,17 +144,23 @@ func checkNativeStepMetadataReads(t *testing.T, path, phase string, read returne
 	}
 }
 
-func checkNativeStepPayloadReads(t *testing.T, rig taskWorkflowRig, path string, statements []returnedStatement) {
+func checkNativeStepPayloadReads(t *testing.T, rig taskWorkflowRig, path string, statements []returnedStatement, attempts, wantTwins int) {
 	t.Helper()
-	var reads []returnedStatement
-	var counts []returnedStatement
+	var reads, counts, twins []returnedStatement
 	for _, statement := range statements {
-		if strings.Contains(statement.sql, "a.plan_version, a.task") &&
-			strings.Contains(statement.sql, "from workflow_task_attempts") {
-			reads = append(reads, statement)
+		if !strings.Contains(statement.sql, "workflow_task_attempt_keys") &&
+			!strings.Contains(statement.sql, "workflow_task_attempts") {
+			continue
 		}
-		if strings.Contains(statement.sql, "workflow_task_attempts") && strings.Contains(statement.sql, "count(*) as runs") {
+		switch {
+		case strings.Contains(statement.sql, "with picked as materialized"):
+			reads = append(reads, statement)
+		case strings.Contains(statement.sql, "count(*) as runs"):
 			counts = append(counts, statement)
+		case strings.Contains(statement.sql, "b(issue text, task text, started timestamptz, id uuid)"):
+			twins = append(twins, statement)
+		default:
+			t.Errorf("%s sent an unclassified attempt query:\n%s", path, statement.sql)
 		}
 	}
 	if len(reads) != 1 {
@@ -151,7 +172,17 @@ func checkNativeStepPayloadReads(t *testing.T, rig taskWorkflowRig, path string,
 	} else {
 		countPlan := explainMountedStepRead(t, rig, path, counts[0])
 		countNodes := explaintest.Nodes(t, explaintest.OnePlan(t, countPlan))
-		checkNativeStepMetadataReads(t, path, "count", counts[0], countNodes, "")
+		checkNativeStepMetadataReads(t, path, "count", counts[0], countNodes, "", attempts)
+	}
+	if len(twins) != wantTwins {
+		t.Errorf("%s sent %d historical-twin queries, want %d", path, len(twins), wantTwins)
+	}
+	for _, twin := range twins {
+		if twin.rows != 1 {
+			t.Errorf("%s historical twins query returned %d rows, want the fixture's one twin", path, twin.rows)
+		}
+		twinPlan := explainMountedStepRead(t, rig, path, twin)
+		checkNativeStepMetadataReads(t, path, "twins", twin, explaintest.Nodes(t, explaintest.OnePlan(t, twinPlan)), "", 1)
 	}
 	read := reads[0]
 	plan := explainMountedStepRead(t, rig, path, read)
@@ -159,19 +190,31 @@ func checkNativeStepPayloadReads(t *testing.T, rig taskWorkflowRig, path string,
 	scans := 0
 	indexed := true
 	nodes := explaintest.Nodes(t, explaintest.OnePlan(t, plan))
-	checkNativeStepMetadataReads(t, path, "picker", read, nodes, "a")
+	checkNativeStepMetadataReads(t, path, "picker", read, nodes, "a", 200)
+	var picked, limited, keysRead float64
 	for _, node := range nodes {
-		if node.Relation == "workflow_task_attempts" && node.Alias == "a" {
+		inPicker := node.SubplanName == "CTE picked"
+		for parent := node.Parent; !inPicker && parent >= 0; parent = nodes[parent].Parent {
+			inPicker = nodes[parent].SubplanName == "CTE picked"
+		}
+		switch {
+		case node.SubplanName == "CTE picked":
+			picked += node.Rows * node.Loops
+		case inPicker && node.Type == "Limit" && node.Rows == 200 && node.Loops == 1:
+			limited += node.Rows
+		case node.Type == "CTE Scan" && node.CTE == "picked":
+			keysRead += node.Rows * node.Loops
+		case node.Relation == "workflow_task_attempts" && node.Alias == "a":
 			scans++
-			indexed = indexed && (node.Type == "Index Scan" || node.Type == "Index Only Scan")
-			indexed = indexed && strings.Contains(node.IndexCond, "issue_key =") &&
-				strings.Contains(node.IndexCond, "id =") && node.Filter == "" && node.RecheckCond == ""
+			indexed = indexed && !inPicker && node.Type == "Index Scan" && node.Index == "workflow_task_attempts_pkey" &&
+				strings.Contains(node.IndexCond, "issue_key = p.issue") && strings.Contains(node.IndexCond, "id = p.id") &&
+				node.Filter == "" && node.RecheckCond == ""
 			visits += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 		}
 	}
-	if read.rows != 200 || visits != 200 || scans == 0 || !indexed {
-		t.Errorf("%s returned %d native payload rows and visited %.0f in %d attempt scans (all indexed: %t), want 200 returned and 200 visited by index:\n%s",
-			path, read.rows, visits, scans, indexed, plan)
+	if read.rows != 200 || visits != 200 || scans != 1 || !indexed || picked != 200 || limited != 200 || keysRead != 200 {
+		t.Errorf("%s returned %d native payload rows after %.0f capped keys (%.0f picked, %.0f read), and visited %.0f bodies in %d attempt scans (all keyed after picking: %t), want 200 keys and 200 indexed body visits:\n%s",
+			path, read.rows, limited, picked, keysRead, visits, scans, indexed, plan)
 	}
 }
 
@@ -189,6 +232,12 @@ func TestIssueListsKeepNativeStepsInTheirOrderedPrefix(t *testing.T) {
 	before := nativeParitySteps(t, rig, reader)
 	if ids := runIDs(t, "dedicated native-only steps", before.Items); before.Total != 2 || !slices.Equal(ids, []string{early, duplicate}) {
 		t.Fatalf("both launched attempts must appear before the historical runs are written, got %v of %d", ids, before.Total)
+	}
+	for _, path := range []string{"/api/v2/issues", "/api/v2/projects/" + legionProjectOf(rig.issue.Key) + "/issues"} {
+		request := rig.request(t, apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: path}}, tourRequest{
+			As: reader, Query: url.Values{"include": {"steps"}, "limit": {"0"}},
+		}, "")
+		requireRefused(t, rig.serve(request), http.StatusBadRequest, "INVALID_LIMIT")
 	}
 	write := func(id, task string, at time.Time) {
 		t.Helper()
@@ -674,7 +723,29 @@ func checkNativeStepGrantRevocation(t *testing.T, sourceGrant bool) {
 					wantStatus(t, "restore access before the offset read", dispatchRequest(t, source.handler, http.MethodPut, grantPath, nil, "alice"), http.StatusOK)
 					query.Set("offset", "20")
 					hook.act = revoke
-					requireNativeSourceStepsHidden(t, route.pattern, lateTitle, visible, 20, race())
+					if route.name == "global-plain" {
+						query.Set("sort", "rank")
+						setBoardRank(t, source.database, source.issue.Key, "z")
+						setBoardRank(t, source.database, visible, "y")
+						for index := range 20 {
+							earlier := createProjectIssue(t, source.handler, legionProjectOf(visible), "Earlier visible issue "+strconv.Itoa(index+1), "")
+							setBoardRank(t, source.database, earlier, string(rune('a'+index)))
+						}
+						before := readPage("read the source attempt on the second page", source.serve(request(reader)))
+						requireNativeParityStepIDs(t, "source attempt on the second page", before, []string{attempt})
+						response := wantStatus(t, "read the second page through revocation", race(), http.StatusOK)
+						page := decodeBody[logPage[includedStepsRow]](t, response)
+						if page.Total == nil || *page.Total != 21 || page.Offset != 20 || len(page.Items) != 1 || page.Items[0].Key != visible {
+							t.Fatalf("the second page should retain only the last visible issue: %s", response.Body)
+						}
+						for _, withheld := range []string{lateTitle, attempt, worker.Token} {
+							if strings.Contains(response.Body.String(), withheld) {
+								t.Errorf("the second page exposed a revoked issue detail: %s", response.Body)
+							}
+						}
+					} else {
+						requireNativeSourceStepsHidden(t, route.pattern, lateTitle, visible, 20, race())
+					}
 				}
 				if route.name == "project" {
 					wantStatus(t, "restore access before the blank-key read", dispatchRequest(t, source.handler, http.MethodPut, grantPath, nil, "alice"), http.StatusOK)
@@ -910,16 +981,16 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 			t.Fatalf("dedicated native record %d has attempt %d, want %d after removing the first attempt: %v", index, record.Attempt, index+2, err)
 		}
 	}
-	checkLists := func(steps nativeParityStepPage) {
+	checkLists := func(steps nativeParityStepPage, twins int) {
 		t.Helper()
 		trace.take()
 		checkNativeStepListParity(t, rig, reader, steps, func(path string) {
 			statements := trace.take()
-			checkNativeStepPayloadReads(t, rig, path, statements)
+			checkNativeStepPayloadReads(t, rig, path, statements, len(later)+1, twins)
 			checkHistoricalStepVisits(t, rig, path, statements, 0)
 		})
 	}
-	checkLists(steps)
+	checkLists(steps, 1)
 
 	seedExec(t, rig.database, "select a positional plan node while preserving its saved task versions", `
 		update workflow_nodes set attributes = jsonb_set(attributes, '{tasks}', '[{"id":"native","steps":["implementer"]}]')
@@ -936,5 +1007,5 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 			t.Fatalf("dedicated native record %d has attempt %d, want %d after excluding the historical twin before projection: %v", index, record.Attempt, index+1, err)
 		}
 	}
-	checkLists(steps)
+	checkLists(steps, 0)
 }
