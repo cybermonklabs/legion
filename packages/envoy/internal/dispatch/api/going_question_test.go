@@ -1,0 +1,97 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type recordedWriter struct {
+	mu     sync.Mutex
+	inputs []string
+	answer string
+}
+
+func (r *recordedWriter) Write(_ context.Context, _, input string) (string, int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.inputs = append(r.inputs, input)
+	return r.answer, 1, nil
+}
+
+func (r *recordedWriter) since(from int) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.Join(r.inputs[from:], "\n")
+}
+
+func (r *recordedWriter) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.inputs)
+}
+
+func TestCommandBarAnswersNothingFromAProjectThePersonMayNotSee(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+	vault := createTestIssue(t, w.alice, "VAULT", "Harbour code 4242 opens the east gate")
+	accessWrite(t, w.db, "make VAULT private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, w.server.deps.Events, "VAULT", model.ProjectPrivate,
+			model.Actor{Kind: "user", ID: commandWitnessAlice})
+		return err
+	})
+	writer := &recordedWriter{answer: question.NoAnswer + "."}
+	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"listing", "table"},
+		picks: map[string]string{"scope": "all", "group": "project", "shape": "table", "status": "any", "assignee": "any", "label": "any"}}, "",
+		func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+
+	words := "what is " + vault + " about, and how many issues does each project have"
+	for _, reader := range []struct {
+		name string
+		as   http.Handler
+		sees bool
+	}{{"bob, who may not see VAULT", w.bob, false}, {"alice, who owns VAULT", w.alice, true}} {
+		t.Run(reader.name, func(t *testing.T) {
+			asked := writer.count()
+			res := dispatchRequest(t, reader.as, http.MethodPost, commandBarRuns, goingRunInput{Words: words, Line: "ask"}, "")
+			requireCommandStatus(t, "start a question run", res, http.StatusCreated)
+			id := decodeBody[struct{ ID string }](t, res).ID
+			testwait.Until(t, "the question run to end", func() (string, bool) {
+				read := dispatchRequest(t, reader.as, http.MethodGet, commandBarRuns+"/"+id, nil, "")
+				requireCommandStatus(t, "read the run", read, http.StatusOK)
+				state := decodeBody[struct{ State string }](t, read).State
+				if state == "failed" {
+					t.Fatalf("the question run failed: %s", read.Body)
+				}
+				return state, state == "done"
+			})
+			var events string
+			if err := w.db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(name || ' ' || data::text, E'\n' order by sequence), '')
+				from going_run_events where run_id = $1::uuid`, id).Scan(&events); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(events, `"kind": "table"`) && !strings.Contains(events, `"kind":"table"`) {
+				t.Fatalf("the run drew no table, so this reading sees nothing of its counts:\n%s\nthe model was given:\n%s", events, writer.since(asked))
+			}
+			input := writer.since(asked)
+			for _, secret := range []string{"4242", "east gate"} {
+				if strings.Contains(input, secret) != reader.sees || strings.Contains(events, secret) && !reader.sees {
+					t.Errorf("the model's input holds %q: %t, want %t; the run's events hold it: %t", secret, strings.Contains(input, secret), reader.sees, strings.Contains(events, secret))
+				}
+			}
+			if counted := strings.Contains(events, `"VAULT"`); counted != reader.sees {
+				t.Errorf("the run's table counts VAULT: %t, want %t:\n%s", counted, reader.sees, events)
+			}
+		})
+	}
+}

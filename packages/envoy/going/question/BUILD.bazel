@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "question",
+    srcs = [
+        "answer.go",
+        "items.go",
+        "judge.go",
+        "listing.go",
+        "question.go",
+        "write.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/going/question",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going",
+        "//packages/envoy/internal/dispatch/text",
+    ],
+)
+
+go_test(
+    name = "question_test",
+    size = "small",
+    srcs = ["question_test.go"],
+    embed = [":question"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going",
+    ],
+)
