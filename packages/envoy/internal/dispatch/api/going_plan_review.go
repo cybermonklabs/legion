@@ -271,7 +271,7 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
 	if grant.kind == goingGrantSignIn {
-		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingHold, confirmCurrentGoingMembership); err != nil {
+		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingHold, confirmCurrentGoingMembership); err != nil && q == nil {
 			return endedSignInRefusal(err, "your sign-in ended")
 		}
 	}
