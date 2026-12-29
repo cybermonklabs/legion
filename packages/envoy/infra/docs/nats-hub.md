@@ -523,19 +523,31 @@ comes.
 ### The cut of a connection
 
 The hub closes a connection when its login ends, 10 to 15 minutes after it began.
-To cut one sooner, once its right has ended, the auth service lists and ends connections by a login of its own in the hub's system account ([its rights](nats-permissions.md#connection-cut)).
+To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account ([its rights](nats-permissions.md#connection-cut)).
+A right ends when a session's mail path changes, and when the operator ends a pod of a service or a Google service account's tokens with `POST /v1/nats/ends`.
+The broker's guide says how to send that, what stays stored, and what to alert on: "The cut of a connection whose right has ended" in `docs/site/src/content/docs/broker/operate.md`.
 It needs two settings of the broker, and the broker refuses to start with one of them alone:
 
 - A `connection-cut` entry in `BROKER_NATS_SERVICES` for each service account that the broker runs under.
 
 - `BROKER_NATS_SERVER_NAMES`, the name of every server of this one hub, parted by commas, each as the server reports its `server_name`.
   On `gcp:ClusteredNatsHub` these are the pods' names, `<n>-0,<n>-1,<n>-2`, and on `gcp:NatsHub` the hub's `hostname`.
+  Change the names in the same step as the servers: while the setting lacks a server that answers, or names one that is gone, no end counts as done, and `broker_nats_cut_overdue_total` rises at each end.
+
+The broker also needs its own pod's token for the audience of `BROKER_NATS_K8S_AUDIENCE` in the file that `NATS_SERVICE_TOKEN_FILE` names.
+
+While the writer hold is held the auth service refuses this login, so nothing is cut and an end that is stored then stays open: `broker_nats_cut_overdue_total` counts it as `server_silent`.
+The brokers sign in again within half a minute after the release.
+
+The hub's `authorization` timeout has to stay at 2 seconds or less, the server's default and what the render leaves.
+A sign-in can take twice that time, and the cut waits 5 seconds after it finds an end for a sign-in that was judged just before it.
 
 ### The login's own database
 
 The auth service decides a login at the hub by tables of its own: the row of the writer hold with
 its log, records and cutovers, the mail path of each session with its changes and kept refusals, the
-list of projects of each session on `native`, and the key of the connections' labels.
+list of projects of each session on `native`, the key of the connections' labels, and the ended pods,
+accounts and paths whose connections are cut.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they stand in. Unset, they stand
 in the broker's own database, and rows that are there stay.
 
@@ -561,7 +573,8 @@ in the broker's own database, and rows that are there stay.
   Each try gives up a connection that does not answer for 5 seconds, and the next one takes a new
   connection. Only where tables have to be made can a try last longer (below).
 - **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
-  `path`, `project_list` or `label_key` is the login's own database, and under `token` the broker's.
+  `path`, `project_list`, `label_key` or `end` is the login's own database, and under `token` the
+  broker's.
 - **Where tables have to be made**, at the first start with a database and at a release that adds a
   table, a try gets 10 minutes. The copies of the broker take one lock for it, so one of them makes the
   tables and the others wait, and the hub admits the operator alone: a copy is healthy after its first 5
@@ -640,7 +653,9 @@ Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` 
 
 The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
 left. Do not compare that time with another clock. Send the same request again until
-`from_path_ended` is `true`.
+`from_path_ended` is `true`. Where [the cut](#the-cut-of-a-connection) is on, that comes as soon as each
+server of the hub has said that it holds no connection from before the change, about 5 to 10 seconds
+after it.
 
 Some refusals end a move: `no_path` and `other_path`, and, while the move has made no change yet,
 `program_too_old` and `not_offered`. The broker keeps them, so each later request of the session with

@@ -58,7 +58,7 @@ func (c *cuts) of(t testing.TB, server string, connection uint64) Cut {
 func startCloser(t *testing.T, h *hub, d *door, on clock.Clock, servers []string, services ...string) (*Closer, *cuts) {
 	t.Helper()
 	seen := &cuts{}
-	c, err := New(Options{URL: d.url, Login: append(h.cutLogin(), nats.Timeout(testwait.Margin())), Servers: servers, Services: services, Clock: on, Cut: seen.add})
+	c, err := New(Options{URL: d.url, Login: append(h.cutLogin(), nats.Timeout(testwait.Margin())), Servers: servers, Services: services, Clock: on, SignedIn: func(string) {}, Cut: seen.add})
 	require.NoError(t, err)
 	run(t, c)
 	return c, seen
@@ -422,7 +422,7 @@ func (s *stepped) lose(t *testing.T, server string) {
 
 func TestALookWithoutAConnectionOrARow(t *testing.T) {
 	t.Parallel()
-	c, err := New(Options{URL: "nats://127.0.0.1:1", Servers: []string{"n1", "n2"}, Clock: clock.Real(), Cut: func(Cut) {}})
+	c, err := New(Options{URL: "nats://127.0.0.1:1", Servers: []string{"n1", "n2"}, Clock: clock.Real(), SignedIn: func(string) {}, Cut: func(Cut) {}})
 	require.NoError(t, err)
 	report := lookOver(t, c, Row{Label: endedPath, Age: past})
 	require.Equal(t, []State{ServerSilent}, report.States)

@@ -46,6 +46,9 @@ const (
 // Services are the names that the sign-in gives our own services: a connection of one of them, or of a
 // session, that has no label was let in without one and belongs to every row.
 //
+// SignedIn is told the server of each connection that the closer makes, also of one that it closes at
+// once since it has one there.
+//
 // Cut is told how each request to end a connection went: once its server has answered, or has given no
 // answer for 5 seconds. A connection is asked for again only where a later list still holds it. Cut is
 // called from several goroutines, also between two looks, and no more once Run has returned.
@@ -55,6 +58,7 @@ type Options struct {
 	Servers  []string
 	Services []string
 	Clock    clock.Clock
+	SignedIn func(server string)
 	Cut      func(Cut)
 }
 
@@ -133,6 +137,7 @@ func (c *Closer) dial() {
 		c.held[name] = conn
 	}
 	c.mu.Unlock()
+	c.o.SignedIn(name)
 	if !wanted {
 		conn.Close()
 	}
