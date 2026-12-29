@@ -28,6 +28,7 @@ type serverSearchState struct {
 	meaningBound           time.Duration
 	keepLosingKeywordRead  bool
 	searchFallbackBudget   time.Duration
+	searchWholeTexts       int
 	slotWait               time.Duration
 	searchBound            time.Duration
 	searchCutKeywordBudget time.Duration

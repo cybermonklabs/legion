@@ -582,6 +582,7 @@ func (k searchKinds) candidateKinds() searchKinds {
 }
 
 const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
+const searchMeaningIndexedKinds = searchNoKind &^ searchMeaningUnindexedKinds
 
 func (k searchKinds) hasMeaningArm() bool {
 	return k|searchMeaningUnindexedKinds != searchNoKind
@@ -820,6 +821,13 @@ func searchFailed(ctx context.Context, err error) error {
 	default:
 		return err
 	}
+}
+
+func searchReadFailed(ctx context.Context, err error) error {
+	if errors.Is(err, errSearchTimedOut) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return err
+	}
+	return searchFailed(ctx, searchEndedAt(err, store.RoleStatementTimeout))
 }
 
 func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
@@ -1493,7 +1501,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 			writeSearchNotFilled(w, r, cut, notReached)
 			return
 		case err != nil:
-			s.writeHandlerError(w, r, err)
+			s.writeHandlerError(w, r, s.searchRefusal(r.Context(), err))
 			return
 		}
 		parameters.versions = &versions
@@ -1526,6 +1534,19 @@ func searchQueryTooComplex(err error) bool {
 		s.Is(pgerrcode.ProgramLimitExceeded) && s.PgError().Message == "tsquery is too complex"
 }
 
+func (s *server) searchRefusal(ctx context.Context, err error) error {
+	err = searchReadFailed(ctx, err)
+	if !errors.Is(err, errSearchTimedOut) {
+		return err
+	}
+	bound := s.statementBound()
+	var ended *endedSearchStatement
+	if errors.As(err, &ended) {
+		bound = ended.bound
+	}
+	return errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
+}
+
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	ctx := r.Context()
 	engine, err := readSearchEngine(asof.WithoutCut(ctx), s.deps.Store.Pool, parameters.text)
@@ -1534,20 +1555,12 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
 	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, err)
 	}
 	parameters.engine = &engine
 	response, err := s.runSearch(ctx, origin, parameters)
-	if errors.Is(err, errSearchTimedOut) {
-		bound := s.statementBound()
-		var ended *endedSearchStatement
-		if errors.As(err, &ended) {
-			bound = ended.bound
-		}
-		return displaymodel.SearchResponse{}, errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
-	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, err)
 	}
 	trace := searchTraceOf(ctx)
 	response.Query.Operators = engine.operators()
@@ -1561,7 +1574,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		step.endWith(ctx, err)
 		if err != nil {
 			trace.fail(ctx, err)
-			return displaymodel.SearchResponse{}, err
+			return displaymodel.SearchResponse{}, s.searchRefusal(ctx, err)
 		}
 	}
 	started := time.Now()
@@ -1570,7 +1583,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	step.endWith(ctx, err)
 	if err != nil {
 		trace.fail(ctx, err)
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, err)
 	}
 	response.TookMS += time.Since(started).Milliseconds()
 	return response, nil
@@ -1614,7 +1627,10 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}()
 	}
 	trace.take(origin, parameters)
-	defer func() { trace.settle(ctx, response, err) }()
+	defer func() {
+		err = searchReadFailed(ctx, err)
+		trace.settle(ctx, response, err)
+	}()
 	if parameters.versions == nil {
 		indexStep := trace.start(searchStepIndexes)
 		read, err := s.prepareSearchOfThePresent(ctx)
@@ -2021,6 +2037,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	var statement, shape string
 	if parameters.versions != nil {
+		if parameters.wholeKinds, err = s.searchKindsWithFewTexts(ctx, tx, parameters); err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
 		statement, shape = meaningStatementAtACut(parameters)
 	} else {
 		filtered := parameters.filtered()
@@ -2110,7 +2129,7 @@ func meaningStatementForSeveral(statements *searchStatements, filtered bool) (st
 func meaningStatementAtACut(parameters searchParameters) (statement, shape string) {
 	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
 	if parameters.project != "" {
-		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
+		return searchAsOfMeaningQueryComparing(versions, ranksFirst, meaningOneProject, parameters.wholeKinds, parameters.kinds), searchShapeMeaningAsOfScoped
 	}
 	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf
 }
