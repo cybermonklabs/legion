@@ -26,7 +26,7 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 	}
 	write := func(project string) []oldText {
 		t.Helper()
-		document := func(title, text string) (artifact, markdown string) {
+		document := func(project, title, text string) (artifact, markdown string) {
 			t.Helper()
 			artifact = createInteractionIssue(t, source, project, title, unshownText(text)).PrimaryArtifactID
 			if err := database.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 and number = 1`,
@@ -35,8 +35,8 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 			}
 			return artifact, markdown
 		}
-		versioned, version := document("An old version", "# Head\n\nIts *own* text, of long ago.")
-		current, text := document("An old document", "# Plan\n\nThe *current* text, of long ago.")
+		versioned, version := document(project+"V", "An old version", "# Head\n\nIts *own* text, of long ago.")
+		current, text := document(project+"C", "An old document", "# Plan\n\nThe *current* text, of long ago.")
 		body := unshownText("The **freeze** of last month is over.")
 		sent := postBroadcast(t, source, map[string]any{"body": body, "delivery": "steer", "session_ids": []string{"planner"}}, "alice")
 		if sent.Code != http.StatusCreated {
