@@ -176,7 +176,7 @@ async function startSharedAppServer(
           if (accessToken === undefined) throw new Error("pod exchange has no access token")
           response = cipherTokenResponse(accessToken, 900, { credential_id: "pod-credential" })
         } else {
-          const markerPath = options.services?.LEGION_CODEX_THREAD_FILE
+          const markerPath = options.services?.["LEGION_CODEX_THREAD_FILE"]
           let markerThread: string | undefined
           if (markerPath !== undefined) {
             try {
@@ -555,7 +555,7 @@ function startCodex(
     generations.set(thread, generation)
     const value = {
       codex_executable: executable,
-      codex_home: services.CODEX_HOME ?? join(root, "codex-home"),
+      codex_home: services["CODEX_HOME"] ?? join(root, "codex-home"),
       codex_started: started,
       cwd,
       session_id: thread,
