@@ -330,15 +330,15 @@ func (r *fullRun) waitStanding(p *plainProcess, within time.Duration) bool {
 
 func (r *fullRun) wake(p *plainProcess) { p.signal(r.t, syscall.SIGCONT) }
 
-// judgeNumbers compares the number that fan-out keeps for each session with its newest copy in the
-// mailbox, once the writer is through.
+// judgeNumbers compares the numbers that fan-out keeps for each session with its newest copies in the mailbox, once the
+// writer is through. A row that was made anew has fewer of them.
 func (r *fullRun) judgeNumbers(question, label string) {
 	r.t.Helper()
 	ledger, err := r.readLedger(r.lead)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	wrong, seen := 0, 0
+	wrong, listed, seen := 0, 0, 0
 	if err := r.eachLast(fullFanout, false, func(msg jetstream.Msg, _ uint64) error {
 		name, ok := strings.CutPrefix(msg.Subject(), "fan.s.")
 		if !ok {
@@ -348,12 +348,21 @@ func (r *fullRun) judgeNumbers(question, label string) {
 		if err != nil {
 			return err
 		}
-		var kept fullNumber
-		if err := json.Unmarshal(msg.Data(), &kept); err != nil {
+		var row fullRow
+		if err := json.Unmarshal(msg.Data(), &row); err != nil {
 			return err
 		}
+		kept, got := row.fullNumber, ledger.got[session]
+		for i, number := range row.names() {
+			if at := len(got) - 1 - i; at >= 0 && got[at].number != number {
+				if listed++; listed <= 10 {
+					r.event("%s: the row of %s names copy %d, and it has copy %d there", label, name, number, got[at].number)
+				}
+				break
+			}
+		}
 		want := fullNumber{Number: r.newest[session], Log: r.logID, Message: r.newest[session]}
-		if got := ledger.got[session]; len(got) != 0 {
+		if len(got) != 0 {
 			want = fullNumber{got[len(got)-1].number, got[len(got)-1].log, got[len(got)-1].message}
 		}
 		seen++
@@ -367,4 +376,5 @@ func (r *fullRun) judgeNumbers(question, label string) {
 		r.t.Fatal(err)
 	}
 	r.atMost(question, fmt.Sprintf("%s: of %d sessions those whose number is not that of their newest copy", label, seen), float64(wrong+r.c.sessions()-seen), 0, "sessions")
+	r.atMost(question, label+": sessions whose row names another number than that of their copy", float64(listed), 0, "sessions")
 }

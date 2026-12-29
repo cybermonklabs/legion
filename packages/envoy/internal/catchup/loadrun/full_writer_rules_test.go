@@ -180,7 +180,7 @@ func TestFullLower(t *testing.T) {
 			if row.fresh {
 				target.newest = fullNumber{}
 			}
-			stored, ok := term.store(target, fullOwed{message: 10, stored: time.Now(), read: time.Now(), rights: "rights"}, target.newest)
+			stored, _, ok := term.store(target, fullOwed{message: 10, stored: time.Now(), read: time.Now(), rights: "rights"}, target.newest)
 			term.work.Wait()
 			w.rows.flush()
 
@@ -265,10 +265,10 @@ func TestFullShifted(t *testing.T) {
 		return fullOwed{message: message, stored: time.Now(), read: time.Now(), rights: "rights"}
 	}
 	one, another := &fullTarget{index: 3, name: c.name(3)}, &fullTarget{index: 4, name: c.name(4)}
-	if _, ok := term.store(one, owed(10), fullNumber{}); !ok {
+	if _, _, ok := term.store(one, owed(10), fullNumber{}); !ok {
 		t.Fatal("the first copy is not stored")
 	}
-	newest, ok := term.store(another, owed(10), fullNumber{})
+	newest, _, ok := term.store(another, owed(10), fullNumber{})
 	if !ok {
 		t.Fatal("the second copy is not stored")
 	}
@@ -782,7 +782,7 @@ func TestFullSearched(t *testing.T) {
 	target := &fullTarget{index: session, name: c.name(session)}
 	var copies []fullNumber
 	for i := range 3 {
-		stored, ok := term.store(target, fullOwed{message: uint64(10 + i), stored: time.Now(), read: time.Now(), rights: fmt.Sprintf("right%d", i%2)}, target.newest)
+		stored, _, ok := term.store(target, fullOwed{message: uint64(10 + i), stored: time.Now(), read: time.Now(), rights: fmt.Sprintf("right%d", i%2)}, target.newest)
 		if !ok {
 			t.Fatal("a copy is not stored")
 		}
@@ -889,4 +889,53 @@ func TestFullJudgeLower(t *testing.T) {
 	add(time.Second, 0, fullSearchWrong)
 	add(time.Second, 0, fullSearchWrong)
 	judge(counts{lags: 3, longest: 1e9, shifted: 1, wrong: 2}, 2)
+}
+
+// TestFullRowNames has a row name what fan-out has listed, down to the number that the oldest copy names before it.
+func TestFullRowNames(t *testing.T) {
+	long := []uint64{0}
+	for number := uint64(3); len(long) < fullRowNames+50; number += 1000 {
+		long = append(long, number)
+	}
+	last := long[len(long)-1]
+	newest := slices.Clone(long[50:])
+	slices.Reverse(newest)
+	for _, row := range []struct {
+		name string
+		// copies are the numbers that come, each with the one that it names.
+		copies [][2]uint64
+		want   []uint64
+	}{
+		{"no copy", nil, nil},
+		{"the first copy", [][2]uint64{{0, 5}}, []uint64{5, 0}},
+		{"a row made anew", [][2]uint64{{4, 9}}, []uint64{9, 4}},
+		{"a copy that names the last one", [][2]uint64{{0, 5}, {5, 9}}, []uint64{9, 5, 0}},
+		{"a copy that names another one", [][2]uint64{{0, 5}, {7, 9}, {9, 12}}, []uint64{12, 9, 7}},
+		{"a copy that comes again", [][2]uint64{{0, 5}, {5, 9}, {0, 5}}, []uint64{9, 5, 0}},
+	} {
+		target := &fullTarget{}
+		for _, copied := range row.copies {
+			target.lists(copied[0], copied[1])
+		}
+		if got := fullRowOf(fullNumber{Number: target.last()}, target.listed).names(); !slices.Equal(got, row.want) {
+			t.Errorf("%s: the row names %v, want %v", row.name, got, row.want)
+		}
+	}
+	target := &fullTarget{}
+	for i, number := range long[1:] {
+		target.lists(long[i], number)
+	}
+	if got := fullRowOf(fullNumber{Number: last}, target.listed).names(); !slices.Equal(got, newest) {
+		t.Errorf("a long list is named as %d numbers from %d to %d, want %d from %d to %d", len(got), got[0], got[len(got)-1], len(newest), newest[0], newest[len(newest)-1])
+	}
+	if got := fullRowOf(fullNumber{Number: 9}, []uint64{0, 5, 9, 12}).names(); !slices.Equal(got, []uint64{9, 5, 0}) {
+		t.Errorf("a row for copy 9 of a list that goes on behind it names %v", got)
+	}
+	if size := len(encodePlain(fullRowOf(fullNumber{Number: last}, target.listed))); size > 2048 {
+		t.Errorf("a long row has %d bytes", size)
+	}
+	filled := fullNamesOf([]int32{-1, 0, 1, 0}, 3)
+	if want := [][]uint64{{0, 1, 3}, {0, 2}, nil}; !slices.EqualFunc(filled, want, slices.Equal[[]uint64]) {
+		t.Errorf("the filled mailbox is listed as %v, want %v", filled, want)
+	}
 }
