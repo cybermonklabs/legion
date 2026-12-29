@@ -319,8 +319,10 @@ type provenHold struct {
 // from key's own Dispatch event log: a hold from before stop_seq existed, or a walk mark whose own
 // notice applied as a duplicate before the notice recorded its sequence. It is key's newest own stop
 // event (a move to a parked status or the removal of the Legion label) where key holds itself, else
-// key's newest issue.stopped notice of the stop of the issue that holds it. Where key holds itself
-// and the log read shows no such event, the record applied its own stop at or before its own cursor
+// key's newest issue.stopped notice of the stop of the issue that holds it. Where that issue is in
+// another project, a notice whose source Dispatch does not show may be that notice, so it counts as
+// one; Dispatch shows this daemon each source of its own project. Where key holds itself and the log
+// read shows no such event, the record applied its own stop at or before its own cursor
 // (LastDispatchSeq, read here before the todo is applied), unless the stop is an own move to a
 // parked status that is not Parked (the daemon's own write) and that the record has not read yet.
 // The hold's sequence is then the later of that cursor and key's newest own move to a parked status
@@ -403,7 +405,9 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	// the walk of the same stop took its fence first and the workflow applied nothing. Where another
 	// stop already holds the issue at a known event (StopSeq > 0), the notice raises that event to its
 	// own sequence, so a todo older than the notice, delivered late, leaves the hold. A hold whose
-	// event is not known (StopSeq 0) stays unknown: its own notice may still come after the todo.
+	// event is not known (StopSeq 0) stays unknown: its own notice may still come after the todo. A
+	// notice with no source names the issue itself (StopReached), as a hold of the issue's own move
+	// does, so it raises that hold also where its event is not known: both are of the issue's log.
 	holdSeq := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) error {
 		stop, ok := settled.(intake.StopReached)
 		if !ok || stop.Seq <= 0 {
@@ -990,7 +994,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 				continue
 			}
 			q.work.log.Info("issue worker: a stop notice the worker missed is applied at its own event", "issue", snapshot.Issue,
-				"event_id", intake.DispatchEventID(notice.Event), "seq", notice.Fact.Seq, "by", notice.Fact.By, "bySeq", notice.Fact.BySeq,
+				"event_id", intake.DispatchEventID(notice.Event), "seq", notice.Fact.Seq, "by", notice.Fact.Source(), "bySeq", notice.Fact.BySeq,
 				"recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
 			if err := q.applyStopNotice(ctx, notice.Event, notice.Fact); err != nil {
 				return err

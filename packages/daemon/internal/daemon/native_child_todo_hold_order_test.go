@@ -250,7 +250,8 @@ func TestARedeliveredTodoOlderThanTheAppliedNoticeLeavesTheHold(t *testing.T) {
 // meets it, and the issue worker reads the issue's own log for the event that holds it: the issue's
 // newest issue.stopped notice of the stop that holds it, or its own newest stop event where it holds
 // itself. A todo after that event records it and resumes; a todo before it, or a log that shows none,
-// leaves the hold. The listing hands the todo to the issue worker, which proves it the same way.
+// leaves the hold. A notice with no source may be of the stop that holds it only where that stop is of
+// another project's issue. The listing hands the todo to the issue worker, which proves it the same way.
 func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
@@ -258,6 +259,9 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 	todo := func(seq int64) json.RawMessage { return nativeStatusMove(writeChild, seq, person, "todo", fields()) }
 	notice := func(seq int64) json.RawMessage {
 		return issueEvent(writeChild, seq, intake.StopReachedEventType, person, map[string]any{"by": writeRoot, "by_seq": 8, "cause": "backlog"})
+	}
+	hidden := func(seq int64) json.RawMessage {
+		return issueEvent(writeChild, seq, intake.StopReachedEventType, person, map[string]any{"cause": "backlog"})
 	}
 	heldBy := func(by string) func(context.Context, pgx.Tx, *record.Postgres) error {
 		return func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -290,6 +294,12 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 			applied: 6, todo: 7, listing: true},
 		{name: "its own backlog below the todo", by: writeChild,
 			log: []json.RawMessage{nativeStatusMove(writeChild, 3, person, "backlog", fields()), todo(4)}, applied: 3, todo: 4, resumes: true},
+		{name: "a notice with no source below the todo, held by an issue of another project", by: "OTHER-1",
+			log: []json.RawMessage{hidden(6), todo(7)}, applied: 6, todo: 7, resumes: true},
+		{name: "a notice with no source above the todo, held by an issue of another project", by: "OTHER-1",
+			log: []json.RawMessage{todo(5), hidden(6)}, applied: 4, todo: 5},
+		{name: "a notice with no source below the todo, held by an issue of its own project", by: writeRoot,
+			log: []json.RawMessage{hidden(6), todo(7)}, applied: 6, todo: 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

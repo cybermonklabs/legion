@@ -370,6 +370,31 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		r.toldTurnStops(mark, turn.token, pathChild, record.DoneStatus, moved, true)
 	})
 
+	for by, source := range map[string]string{"OTHER-1": "OTHER-1", pathChild: "an ancestor that Dispatch does not show"} {
+		t.Run("2b the agent of a retro open beside the merge, in a phase turn at a stop of "+source+", is told whose stop it is", func(t *testing.T) {
+			t.Parallel()
+			r := childCloseRig(t, workflow.Config{}, phase.Planning)
+			r.markRunStarted(pathChild)
+			turn := r.implementingTurn(pathChild)
+			child := readIssue(t, r.pool, pathChild)
+			child.Phase = phase.Merging
+			putOutboxIssue(t, r.pool, r.records, *child)
+			r.openRetroBesideTheMerge(pathChild, turn.token)
+			mark := r.markFor(turn.token)
+			seq := child.LastDispatchSeq + 1
+			applyFact(t, r.pool, "dispatch", "stop-"+pathChild,
+				intake.StopReached{Issue: pathChild, By: by, Cause: record.StopBacklog, BySeq: seq, Seq: seq}, r.engine, r.admission)
+			rows := r.seenSince(mark.row, roleMessagesTo(turn.token))
+			if len(rows) != 1 {
+				t.Fatalf("the role messages to %s since the stop = %+v, want one", turn.token, rows)
+			}
+			told, want := rows[0].payload.(record.RoleMessage).Body, pathChild+" left the workflow: "+source+" moved it to backlog at "
+			if !strings.HasPrefix(told, want) {
+				t.Fatalf("the notice = %q, want it to begin %q", told, want)
+			}
+		})
+	}
+
 	t.Run("2b the agent of a retro open beside the merge, in the retro's own turn at a later done, is told nothing", func(t *testing.T) {
 		t.Parallel()
 		r, turn := retroBesideTheMergeTurn(t)

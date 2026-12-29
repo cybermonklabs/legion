@@ -183,3 +183,31 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		t.Errorf("LEGION-201's waitingLine.reason = %q, want the place alone", line.Reason)
 	}
 }
+
+// TestAStoppedRootThatKeepsItsPlaceSaysWhichStopHoldsIt: a stop recorded under the root's own key is
+// one of the root itself or one of an ancestor that Dispatch does not show, and the record does not
+// tell them apart, so its reason names both. A stop under another key names that issue.
+func TestAStoppedRootThatKeepsItsPlaceSaysWhichStopHoldsIt(t *testing.T) {
+	t.Parallel()
+	const own, reached = "LEGION-200", "LEGION-201"
+	stopped := func(key, by string) record.Issue {
+		issue := lineIssue(key, key, "todo", phase.Admitted, "A")
+		issue.StoppedBy = by
+		return issue
+	}
+	store := projectionStore{issues: []record.Issue{stopped(own, own), stopped(reached, "OTHER-1")}}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	for key, reason := range map[string]string{
+		own: "A stop of this issue, or of one above it that Dispatch does not show, holds its place. " +
+			"Its own authorized move to todo is required before it can take a slot.",
+		reached: "The stop of OTHER-1 holds this issue's place. Its own authorized move to todo is required before it can take a slot.",
+	} {
+		want := api.WhyView{State: api.WhyWaiting, Reason: reason}
+		if why := got.Issues[key].Why; why == nil || *why != want {
+			t.Errorf("%s's why = %+v, want %+v", key, why, want)
+		}
+	}
+}

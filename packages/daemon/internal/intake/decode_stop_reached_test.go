@@ -2,6 +2,7 @@ package intake
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +33,10 @@ func wellFormedStop() map[string]any {
 	return map[string]any{"by": stopSource, "by_seq": 14, "cause": "backlog"}
 }
 
+func stopWithNoSource() map[string]any {
+	return map[string]any{"cause": "backlog"}
+}
+
 func decodeStopEvent(t *testing.T, payload map[string]any) (Fact, error) {
 	t.Helper()
 	fact, _, err := DecodeDispatchEvent("OTH", stopRecipient, stopEventJSON(t, payload))
@@ -52,9 +57,10 @@ func TestAWellFormedStopDecodesIntoTheFactItsHandlerTakes(t *testing.T) {
 	}
 }
 
-// TestEveryCauseAProducerSendsDecodes pins the three causes against the one it must not take. A
-// table of acceptances alone would not say that `ancestor` is refused, and a table of refusals
-// alone would not say that the other three are not.
+// TestEveryCauseAProducerSendsDecodes pins the three causes against the one it must not take, for a
+// stop that names its source and for one that does not. A table of acceptances alone would not say
+// that `ancestor` is refused, and a table of refusals alone would not say that the other three are
+// not.
 func TestEveryCauseAProducerSendsDecodes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,33 +78,67 @@ func TestEveryCauseAProducerSendsDecodes(t *testing.T) {
 		{wire: "Backlog"},
 		{wire: "stopped"},
 	} {
-		t.Run("cause "+tc.wire, func(t *testing.T) {
+		for shape, stop := range map[string]func() map[string]any{"a named source": wellFormedStop, "no source": stopWithNoSource} {
+			t.Run("cause "+tc.wire+" with "+shape, func(t *testing.T) {
+				t.Parallel()
+				payload := stop()
+				payload["cause"] = tc.wire
+				fact, err := decodeStopEvent(t, payload)
+				if !tc.takes {
+					if err == nil {
+						t.Fatalf("the cause %q decoded as %#v, want a refusal", tc.wire, fact)
+					}
+					if !strings.Contains(err.Error(), "which no producer sends") {
+						t.Fatalf("the cause %q was refused with %q, want the refusal to name the cause", tc.wire, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("the cause %q: %v", tc.wire, err)
+				}
+				if got := fact.(StopReached).Cause; got != tc.want {
+					t.Fatalf("the cause %q decoded as %q, want %q", tc.wire, got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// TestAStopWithNoSourceIsTheRecipientsOwnAtItsNoticesSequence takes a stop that names neither its
+// source nor the source's sequence, in each shape a payload can leave a field out. By and BySeq then
+// name the recipient and the notice's own sequence, so what the daemon records as the stop's source
+// is never empty and its fence has a sequence to order by.
+func TestAStopWithNoSourceIsTheRecipientsOwnAtItsNoticesSequence(t *testing.T) {
+	t.Parallel()
+	null := json.RawMessage("null")
+	for _, tc := range []struct {
+		name   string
+		fields map[string]any
+	}{
+		{name: "both fields omitted"},
+		{name: "both fields empty", fields: map[string]any{"by": "", "by_seq": 0}},
+		{name: "both fields null", fields: map[string]any{"by": null, "by_seq": null}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			payload := wellFormedStop()
-			payload["cause"] = tc.wire
+			payload := stopWithNoSource()
+			maps.Copy(payload, tc.fields)
 			fact, err := decodeStopEvent(t, payload)
-			if !tc.takes {
-				if err == nil {
-					t.Fatalf("the cause %q decoded as %#v, want a refusal", tc.wire, fact)
-				}
-				if !strings.Contains(err.Error(), "which no producer sends") {
-					t.Fatalf("the cause %q was refused with %q, want the refusal to name the cause", tc.wire, err)
-				}
-				return
-			}
 			if err != nil {
-				t.Fatalf("the cause %q: %v", tc.wire, err)
+				t.Fatalf("decode a stop with %s: %v", tc.name, err)
 			}
-			if got := fact.(StopReached).Cause; got != tc.want {
-				t.Fatalf("the cause %q decoded as %q, want %q", tc.wire, got, tc.want)
+			want := StopReached{Issue: stopRecipient, By: stopRecipient, Cause: record.StopBacklog, BySeq: 3, Seq: 3}
+			if fact != Fact(want) {
+				t.Fatalf("a stop with %s decoded as %#v, want %#v", tc.name, fact, want)
 			}
 		})
 	}
 }
 
-// TestAStopNamingNoSourceIsRefused and the two cases after it are the three refusals, each beside
-// the value that must still be taken. The zero and the empty string are the shapes that read as
-// valid when a decoder forgets them: both arrive from a payload that simply omits the field.
+// TestAStopNamingNoSourceIsRefused and the case after it are the two refusals of a stop that carries
+// one of the source's two fields without the other, each beside the value that must still be taken.
+// Nothing says which stop such a payload is of, so it is a producer's defect and not a stop whose
+// source is not shown.
 func TestAStopNamingNoSourceIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -107,6 +147,7 @@ func TestAStopNamingNoSourceIsRefused(t *testing.T) {
 		takes bool
 	}{
 		{name: "the field omitted", by: nil},
+		{name: "null", by: json.RawMessage("null")},
 		{name: "an empty string", by: ""},
 		{name: "not an issue key", by: "not a key"},
 		{name: "an issue key", by: stopSource, takes: true},
@@ -147,6 +188,7 @@ func TestAStopCarryingNoSourceSequenceIsRefused(t *testing.T) {
 		// newer than the one it holds. A second zero would read as a stop already seen, so the
 		// stop would be dropped rather than applied.
 		{name: "the field omitted", seq: nil},
+		{name: "null", seq: json.RawMessage("null")},
 		{name: "zero", seq: 0},
 		{name: "negative", seq: -1},
 		{name: "one", seq: 1, takes: true},
@@ -218,6 +260,13 @@ func TestALateStopNoticeIsLoggedAsTheStopItIs(t *testing.T) {
 			line: OutdatedStopNoticeLine,
 			attrs: []any{"event_id", "dispatch:91", "issue", stopRecipient, "seq", int64(2),
 				"by", stopSource, "by_seq", int64(14), "readmitted", int64(3)},
+		},
+		{
+			name: "stop_notice_with_no_source",
+			fact: StopReached{Issue: stopRecipient, By: stopRecipient, Cause: record.StopBacklog, BySeq: 2, Seq: 2},
+			line: OutdatedStopNoticeLine,
+			attrs: []any{"event_id", "dispatch:91", "issue", stopRecipient, "seq", int64(2),
+				"by", "an ancestor that Dispatch does not show", "by_seq", int64(2), "readmitted", int64(3)},
 		},
 		{
 			name:  "issue_event",
