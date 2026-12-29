@@ -904,9 +904,11 @@ Dispatch records each unanswered attempt the copy carried as `failed`, with no p
 so a person can retry it.
 The notice names its cause (`cause`): `expired`, the end of the copy's hour; `delivery_mode`, with
 the mode (`mode`), where the session that holds the role now does not advertise the copy's
-delivery mode; or `key_conflict`, where the hub already stores a message for another role under
-the copy's id. The attempt's error says which, and a notice with no cause, from a listener of an
-earlier release, reads as the end of the hour. When the notice says `forward_unconfirmed`, the
+delivery mode; `key_conflict`, where the hub already stores a message for another role under
+the copy's id; or `too_large`, where the copy with the header that names where it was first
+published does not fit the bus. The attempt's error says which, and a notice with no cause, from
+a listener of an earlier release, reads as the end of the hour. When the notice says
+`forward_unconfirmed`, the
 attempt's error says the holder may already have the message, and the targeted message's card
 warns beside its Retry that sending it in a different mode delivers it again. A notice that
 reaches Dispatch before it has recorded the attempt settles it all the same: Dispatch records the

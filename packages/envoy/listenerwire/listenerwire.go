@@ -9,9 +9,9 @@
 // publishes it on (LegionHandoffSubject), the delivery_ready wake report that says a session's
 // deliveries reach it again (DeliveryReady) and its reader (DecodeDeliveryReady), the causes the
 // listener's expiry notice of a kept copy names, a bus body the listener writes and Dispatch reads
-// (KeptExpiryCauseExpired, KeptExpiryCauseDeliveryMode and KeptExpiryCauseKeyConflict), and the
-// envelope and the states they carry. The listener (cmd/listener) writes and reads these types, and
-// so does
+// (KeptExpiryCauseExpired, KeptExpiryCauseDeliveryMode, KeptExpiryCauseKeyConflict and
+// KeptExpiryCauseTooLarge), and the envelope and the states they carry. The listener
+// (cmd/listener) writes and reads these types, and so does
 // each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's client
 // (internal/dispatch/envoy), the load-test harness's listener client (loadtest/listenerclient), the
 // refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
