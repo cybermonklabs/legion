@@ -1980,8 +1980,8 @@ test("closing a pull request refreshes its GitHub cards without refreshing verif
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
-    { queryKey: ["github-link"], when: expect.any(Function) },
-    { queryKey: ["github"], when: expect.any(Function) },
+    { queryKey: ["github-link"], match: expect.any(Function) },
+    { queryKey: ["github"], match: expect.any(Function) },
   ]);
 });
 
