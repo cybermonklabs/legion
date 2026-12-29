@@ -22,6 +22,7 @@ const (
 	repositoryBranchPassLimit  = 45 * time.Second
 	repositoryBranchReadLimit  = 25 * time.Second
 	repositoryBranchWriteLimit = 15 * time.Second
+	repositoryBranchDelayLimit = 5 * time.Second
 )
 
 const repositoryBranchesQuery = `
@@ -43,17 +44,25 @@ const repositoryBranchesQuery = `
 				where r.project = n.project and r.repo = repositories.repo)))
 		and (retry.retry_at is null or retry.retry_at <= statement_timestamp())
 		and ($2::text = '' or repositories.repo = $2)
-	order by repositories.repo`
+	order by coalesce(retry.retry_at, b.read_at) nulls first, repositories.repo`
 
+// RefreshRepositoryBranches is one pass over the repositories whose default branch or GitHub id is
+// due a read, at most repositoryBranchPassLimit long. The repository that has waited longest goes
+// first. One whose read or write fails waits before its next try, and that wait is stored even where
+// the failed write used up the time of the pass, so no repository can be the first of every pass.
 func RefreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client) error {
 	return refreshRepositoryBranches(ctx, pool, broker, client, "")
 }
 
 func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
-	ctx, cancel := context.WithTimeout(ctx, repositoryBranchPassLimit)
+	pass, cancel := context.WithTimeout(ctx, repositoryBranchPassLimit)
 	defer cancel()
-	ctx = githubrate.WithCaller(ctx, "repository_branches")
-	rows, err := pool.Query(ctx, repositoryBranchesQuery, repositoryBranchStaleAfter, repository)
+	return refreshRepositoryBranchesIn(ctx, pass, pool, broker, client, repository)
+}
+
+func refreshRepositoryBranchesIn(ctx, pass context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
+	pass = githubrate.WithCaller(pass, "repository_branches")
+	rows, err := pool.Query(pass, repositoryBranchesQuery, repositoryBranchStaleAfter, repository)
 	if err != nil {
 		return fmt.Errorf("list the repositories Dispatch resolves: %w", err)
 	}
@@ -63,18 +72,18 @@ func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *ev
 	}
 	var failures []error
 	for _, repo := range repositories {
-		if err := ctx.Err(); err != nil {
+		if err := pass.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
 		readAt := time.Now()
-		readCtx, cancelRead := context.WithTimeout(ctx, repositoryBranchReadLimit)
+		readCtx, cancelRead := context.WithTimeout(pass, repositoryBranchReadLimit)
 		answer, err := readRepository(readCtx, client, repo)
 		cancelRead()
 		if err == nil && answer.DefaultBranch == "" {
 			err = errors.New("GitHub returned no default branch")
 		}
 		if err != nil {
-			if err := ctx.Err(); err != nil {
+			if err := pass.Err(); err != nil {
 				return errors.Join(append(failures, err)...)
 			}
 			delay := repositoryBranchRetryAfter
@@ -88,8 +97,8 @@ func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *ev
 			}
 			continue
 		}
-		if err := errors.Join(recordRepositoryBranch(ctx, pool, broker, repo, answer.DefaultBranch, readAt),
-			recordProjectRepositoryIDs(ctx, pool, repo, answer.ID)); err != nil {
+		if err := errors.Join(recordRepositoryBranch(pass, pool, broker, repo, answer.DefaultBranch, readAt),
+			recordProjectRepositoryIDs(pass, pool, repo, answer.ID)); err != nil {
 			failures = append(failures, err)
 			if ctx.Err() == nil {
 				failures = append(failures, delayRepositoryRead(ctx, pool, repo, readAt.Add(repositoryBranchRetryAfter)))
@@ -100,7 +109,9 @@ func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *ev
 }
 
 func delayRepositoryRead(ctx context.Context, pool *store.Pool, repo string, until time.Time) error {
-	if _, err := pool.Exec(ctx, `
+	ctx, cancel := context.WithTimeout(ctx, repositoryBranchDelayLimit)
+	defer cancel()
+	if _, err := duty.ExecFenced(ctx, pool, `
 		insert into repository_default_branch_read_retries (repo, retry_at) values ($1, $2)
 		on conflict (repo) do update set retry_at = excluded.retry_at`, repo, until); err != nil {
 		return fmt.Errorf("delay the next default branch read of %s: %w", repo, err)
