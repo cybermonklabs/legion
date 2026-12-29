@@ -1227,10 +1227,22 @@ func TestCase_R19_BothAnswersFromInsideTheCall(t *testing.T) {
 
 func TestCase_H2_TheConnectionChanges(t *testing.T) {
 	t.Parallel()
-	for _, down := range []time.Duration{0, 3 * time.Second} {
-		t.Run(fmt.Sprintf("it is away for %s", down), func(t *testing.T) {
+	for _, run := range []struct {
+		down   time.Duration
+		hidden int
+	}{{0, 0}, {3 * time.Second, 0}, {0, 100}} {
+		t.Run(fmt.Sprintf("it is away for %s, behind %d hidden messages", run.down, run.hidden), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
+				r.config.Rights = rights("narrow")
+				for i := range run.hidden {
+					r.svc.store(reviewer, fmt.Sprint("hidden ", i))
+				}
+				r.svc.with(func() {
+					for _, m := range r.svc.mail[reviewer] {
+						m.hidden = true
+					}
+				})
 				over := time.Now().Add(4 * time.Minute)
 				r.host.answers = func(*given) *nativeclient.Answer {
 					if time.Now().Before(over) {
@@ -1242,7 +1254,7 @@ func TestCase_H2_TheConnectionChanges(t *testing.T) {
 				r.start(t)
 				for time.Now().Before(over) {
 					after(50 * time.Second)
-					readingAway(r, down)
+					readingAway(r, run.down)
 				}
 				after(2 * time.Minute)
 				first, lines := r.host.nth(reviewer, 1).At, logOf(t, r, reviewer)
@@ -1252,7 +1264,7 @@ func TestCase_H2_TheConnectionChanges(t *testing.T) {
 				if l := lines[0]; !strings.Contains(l.WaitsFor, "host") || !l.Since.Equal(first) || l.Time.Sub(first) != 2*time.Minute {
 					t.Errorf("the line is %+v, want one after two minutes that names the host since %s", l, first)
 				}
-				readingUnread(t, r, reviewer, 0)
+				readingUnread(t, r, reviewer, run.hidden)
 			})
 		})
 	}
@@ -1316,27 +1328,56 @@ func TestARoleThatIsGoneDoesNotWaitForTheHost(t *testing.T) {
 		after(time.Second)
 	}
 	for _, run := range []struct {
-		name string
-		gone func(*rig)
+		name   string
+		gone   func(*rig)
+		answer *nativeclient.Answer
 	}{
 		{"it is lost after the not now", func(r *rig) {
 			r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
 			lose(r)
-		}},
+		}, nil},
 		{"it is lost before the not now", func(r *rig) {
 			lose(r)
 			r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
-		}},
+		}, nil},
 		{"the host gives it up", func(r *rig) {
 			r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
 			r.svc.lose(errors.New("the server is not there"))
 			r.Release(reviewer)
-		}},
+		}, nil},
+		{"the host gives it up after its lease is lost", func(r *rig) {
+			r.svc.with(func() {
+				delete(r.svc.leases, reviewer)
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.RoleCallVerbClaim {
+						return &treatment{loseRequest: true}
+					}
+					return nil
+				}
+			})
+			r.svc.await(native.RoleCallVerbClaim, reviewer, 2, 10*time.Millisecond)
+			r.Release(reviewer)
+			r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
+		}, nil},
+		{"its lease is lost while the host puts off, and the host gives it up", func(r *rig) {
+			r.svc.with(func() {
+				delete(r.svc.leases, reviewer)
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.RoleCallVerbClaim {
+						return &treatment{loseRequest: true}
+					}
+					return nil
+				}
+			})
+			r.svc.push(reviewer)
+			r.svc.await(native.RoleCallVerbClaim, reviewer, 2, 10*time.Millisecond)
+			r.Release(reviewer)
+		}, &nativeclient.NotNow},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
-				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				r.host.answers = func(*given) *nativeclient.Answer { return run.answer }
 				r.svc.store(reviewer, "one")
 				r.start(t)
 				after(time.Second)
@@ -1350,4 +1391,30 @@ func TestARoleThatIsGoneDoesNotWaitForTheHost(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestEachGapWaitsForTheHostByItself(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.with(func() { r.svc.gaps[reviewer] = time.Now() })
+		r.start(t)
+		after(5 * time.Second)
+		r.svc.with(func() { r.svc.gaps[reviewer] = time.Now() })
+		r.svc.push(reviewer)
+		after(time.Second)
+		open := r.host.open(reviewer)
+		if len(open) != 2 {
+			t.Fatalf("%d gaps are with the host, want 2", len(open))
+		}
+		r.host.answer(open[0], nativeclient.Handled)
+		after(5 * time.Minute)
+		if lines := logOf(t, r, reviewer); len(lines) != 1 || !strings.Contains(lines[0].WaitsFor, "host") || !lines[0].Since.Equal(open[1].At) {
+			t.Errorf("the library logged %+v, want one line for the second gap since %s", lines, open[1].At)
+		}
+		if all := r.Status(); all[0].Reason != nativeclient.ReasonHost {
+			t.Errorf("the status is %+v, want one that waits for the host", all[0])
+		}
+	})
 }

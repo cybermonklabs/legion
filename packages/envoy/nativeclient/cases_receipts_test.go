@@ -246,6 +246,11 @@ func TestCase_C5(t *testing.T) {
 		}
 		readingUnread(t, r, reviewer, 3)
 		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+
+		r.svc.with(func() { r.svc.leases[reviewer].free = true })
+		tenureClaim(t, r, reviewer, false)
+		after(2 * time.Second)
+		wantTexts(t, r, reviewer, "one", "two", "three", "one", "two", "three")
 	})
 }
 

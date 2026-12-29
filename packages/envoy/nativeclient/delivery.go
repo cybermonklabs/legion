@@ -242,7 +242,7 @@ func (r *row) giveUp() {
 	r.forgetLocked()
 }
 
-func (r *row) readFromStart() {
+func (r *row) readToTheEnd() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.anew {
@@ -272,12 +272,12 @@ func (r *row) add(gap *Item, copies []*entry, anew bool) {
 	knows := func(like func(*entry) bool) bool {
 		return slices.ContainsFunc(r.entries, like) || slices.ContainsFunc(r.answers, func(a answered) bool { return like(a.entry) })
 	}
-	if gap != nil && !knows(func(e *entry) bool { return e.id == "" && !e.item.Gap.Before(gap.Gap) }) {
+	if gap != nil && !knows(func(e *entry) bool { return e.item.Copy == nil && !e.item.Gap.Before(gap.Gap) }) {
 		var last uint64
 		if n := len(r.entries); n > 0 {
 			last = r.entries[n-1].order | 1
 		}
-		r.entries = append(r.entries, &entry{item: *gap, order: last, run: r.run})
+		r.entries = append(r.entries, &entry{id: gap.Gap.String(), item: *gap, order: last, run: r.run})
 	}
 	for _, c := range copies {
 		if knows(func(e *entry) bool { return e.id == c.id }) {

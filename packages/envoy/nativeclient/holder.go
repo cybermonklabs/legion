@@ -47,6 +47,7 @@ type holder struct {
 	dead      uint64
 	heldSince time.Time
 	leaseless bool
+	owes      bool
 	forbidden bool
 
 	askLoss  bool
@@ -417,7 +418,7 @@ func (h *holder) hold(epoch uint64, now time.Time) {
 
 func (h *holder) leased(epoch uint64, now time.Time) {
 	h.stopReading()
-	h.epoch, h.leaseless = epoch, false
+	h.epoch, h.leaseless, h.owes = epoch, false, true
 	for _, c := range h.ends {
 		c.again(now)
 		if !h.pauses[c.key].until.After(now) {
@@ -475,7 +476,7 @@ func (h *holder) stopReading() {
 func (h *holder) drop() {
 	h.suspend()
 	h.row.giveUp()
-	h.held, h.leaseless = false, false
+	h.held, h.leaseless, h.owes = false, false, false
 	delete(h.silent, native.RoleCallVerbCatchup)
 	h.dropEnds()
 	clear(h.newer)
@@ -483,6 +484,7 @@ func (h *holder) drop() {
 
 func (h *holder) letGo() {
 	h.suspend()
+	h.row.giveUp()
 	h.releaseEnds()
 	h.held, h.leaseless = false, false
 	delete(h.silent, native.RoleCallVerbCatchup)
@@ -611,7 +613,7 @@ func (h *holder) takeAnswers(now time.Time) {
 			if item.Gap.After(h.savedGap) {
 				h.savedGap = item.Gap
 			}
-		case !h.held:
+		case !h.owes:
 		case a.answer.handled:
 			h.end(a.entry.id, a.entry.order/2, nil, now)
 		default:
@@ -678,8 +680,8 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 		}}})
 	}
 	h.row.add(gap, copies, anew)
-	if after == 0 {
-		h.row.readFromStart()
+	if !a.More {
+		h.row.readToTheEnd()
 	}
 }
 

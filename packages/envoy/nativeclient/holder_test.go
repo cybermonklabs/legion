@@ -26,7 +26,7 @@ func loneHolder() *holder {
 func TestAReleaseWaitsForAnAnswerThatIsNotTakenIn(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
-	h.held, h.epoch = true, 7
+	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
 	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	_, started, given, _ := h.row.next()
@@ -78,7 +78,7 @@ func TestALookReleasesALeaseThatTheHostDoesNotWant(t *testing.T) {
 func TestTheAnswerToAnOldReleaseLeavesTheNewOne(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
-	h.held, h.epoch = true, 7
+	h.held, h.owes, h.epoch = true, true, 7
 	h.release(7, now)
 	old := h.nextAsk(now)
 	h.asking = old
@@ -92,7 +92,7 @@ func TestTheAnswerToAnOldReleaseLeavesTheNewOne(t *testing.T) {
 func TestAnAnswerThatIsNotTakenInHasItsTimeOnANewConnection(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
-	h.held, h.epoch = true, 7
+	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
 	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	_, started, given, _ := h.row.next()
@@ -125,7 +125,7 @@ func TestAReleaseTakesBackTheWordsOfItsHold(t *testing.T) {
 func TestAnAnswerThatIsNotTakenInGoesBeforeAReleaseThatIsOut(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
-	h.held, h.epoch = true, 7
+	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
 	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	_, started, given, _ := h.row.next()
@@ -230,12 +230,12 @@ func TestAPageThatTheRowDoesNotTakeEndsNoTime(t *testing.T) {
 	h.row.flow()
 	h.row.asked["one"] = time.Now()
 	h.row.anew = true
-	h.row.readFromStart()
+	h.row.readToTheEnd()
 	if h.row.oldest().IsZero() {
 		t.Error("the time of a message is forgotten by a page that the row did not take")
 	}
 	h.row.anew = false
-	h.row.readFromStart()
+	h.row.readToTheEnd()
 	if !h.row.oldest().IsZero() {
 		t.Error("the time of a message that is gone stays")
 	}

@@ -1588,3 +1588,64 @@ func TestCase_E3_TheLookHasNoAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestCase_E3_TheClaimAfterLostLeasesHasNoAnswer(t *testing.T) {
+	t.Parallel()
+	const lost, wait, readOpen = "is lost", "names a wait", "is lost, and a read is open"
+	for _, handsBack := range []bool{false, true} {
+		for _, answer := range []string{lost, wait, readOpen} {
+			for _, handles := range []time.Duration{0, time.Second, 8 * time.Second} {
+				t.Run(fmt.Sprintf("hands back %t, the answer %s, handled after %s", handsBack, answer, handles), func(t *testing.T) {
+					t.Parallel()
+					synctest.Test(t, func(t *testing.T) {
+						r := newRig(t, reviewer)
+						r.host.answers = func(*given) *nativeclient.Answer { return nil }
+						r.svc.store(reviewer, "one")
+						r.start(t)
+						after(3 * time.Second)
+						first := r.svc.leaseOf(reviewer).epoch
+						r.svc.with(func() {
+							delete(r.svc.leases, reviewer)
+							r.svc.treat = func(q request, n int) *treatment {
+								switch {
+								case q.Verb == native.RoleCallVerbClaim && answer == wait:
+									r.svc.grant(reviewer, mySession, myProcess).authority = q.Authority
+									return &treatment{answer: unavailable(q.Verb, time.Minute)}
+								case q.Verb == native.RoleCallVerbClaim:
+									return &treatment{loseAnswer: true}
+								case q.Verb == native.RoleCallVerbRead && n == 2:
+									return &treatment{delay: 3 * time.Second}
+								}
+								return nil
+							}
+						})
+						r.svc.await(native.RoleCallVerbClaim, reviewer, 2, 10*time.Millisecond)
+						if answer == readOpen {
+							if err := r.Claim(reviewer, true); err != nil {
+								t.Fatal(err)
+							}
+							r.svc.await(native.RoleCallVerbRead, reviewer, 2, 10*time.Millisecond)
+						}
+						after(200 * time.Millisecond)
+						l := r.svc.leaseOf(reviewer)
+						if !tenureMine(l) || l.epoch == first {
+							t.Fatalf("the lost claim took no new lease: %+v", l)
+						}
+						if handsBack {
+							r.HandBack(reviewer)
+						} else {
+							r.Release(reviewer)
+						}
+						after(handles)
+						r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+						after(5 * time.Minute)
+						if n := r.svc.unread(reviewer); n != 0 {
+							t.Errorf("the next holder gets the handled message again; receipts %+v", r.svc.sent(native.RoleCallVerbReceipt, reviewer))
+						}
+						tenureReleased(t, r, reviewer, l.epoch)
+					})
+				})
+			}
+		}
+	}
+}
