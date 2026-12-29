@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -296,18 +297,35 @@ func (s *Server) ReleaseRole(role string) error {
 
 // EndSession stops stand as its plugin does when the agent stops: its relay subscription goes with
 // its connection, and its registration leaves the session bucket, so nothing answers the listener's
-// probe of its relay subject and the listener reads the session stopped.
+// probe of its relay subject and the listener reads the session stopped. It waits until the
+// listener's registry lookup no longer finds it among live or unresponsive sessions.
 func (s *Server) EndSession(t testing.TB, stand *Session) {
 	t.Helper()
 	stand.closed.Store(true)
 	stand.conn.Close()
+	s.RemoveRegistration(t, stand.ID)
+}
+
+// RemoveRegistration removes sessionID's registration from the session bucket and waits until
+// the listener's registry lookup no longer finds it among live or unresponsive sessions.
+func (s *Server) RemoveRegistration(t testing.TB, sessionID string) {
+	t.Helper()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
-	if err := sessions.Delete(stand.ID); err != nil {
-		t.Fatalf("end %s: %v", stand.ID, err)
+	if err := sessions.Delete(sessionID); err != nil {
+		t.Fatalf("end %s: %v", sessionID, err)
 	}
+	path := "/v1/registry/" + url.PathEscape(sessionID) + "?include=" + string(session.Unresponsive)
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("the listener to forget session %.16s", sessionID), func() (string, bool) {
+		status, answer, err := s.call(reading, http.MethodGet, path, nil)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("status %d %.300s", status, answer), status == http.StatusNotFound
+	})
 }
 
 // Crash stops stand as a process that died does: its relay subscription goes with its connection,

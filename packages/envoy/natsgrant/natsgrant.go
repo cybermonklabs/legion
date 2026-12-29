@@ -977,6 +977,11 @@ const (
 	OperatorPhaseHeld     OperatorPhase = "held"
 )
 
+// OperatorPhases are the phases of the writer hold in their order.
+func OperatorPhases() []OperatorPhase {
+	return []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld}
+}
+
 const OperatorInbox = ReplyRoot + "._operator"
 
 const HoldBarrierStream = "ENVOY_HOLD_BARRIER"

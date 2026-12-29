@@ -162,6 +162,7 @@ test("a list whose people cannot be read says so", async () => {
   try {
     await user.click(screen.getByRole("button", { name: "Owner" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the people list.");
+    expect(screen.queryByText("Nobody matches that.")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     listUsers.mockRestore();
