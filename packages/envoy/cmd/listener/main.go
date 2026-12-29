@@ -1214,10 +1214,12 @@ func main() {
 			log.Fatalf("open the CI store: %v", err)
 		}
 		if webhookCfg.GitHub.CILane {
-			if err := ensureCIEventsStream(starting, client.APIRequester(), client.StreamsOperatorMade(), client.StartHangGuard(), logger); err != nil {
-				logger.Error(webhook.CILaneEnvVar+"=on: the CI events stream cannot be read or made: "+err.Error(), slog.String("error", err.Error()))
-				client.Conn.Close()
-				os.Exit(1)
+			for {
+				err := ensureCIEventsStream(starting, client.APIRequester(), client.StreamsOperatorMade(), client.StartHangGuard(), logger)
+				if err == nil {
+					break
+				}
+				time.Sleep(5 * time.Second)
 			}
 			ciLane = client
 			logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job and workflow_run delivery is stored on "+topology.CIEventsStream, slog.String("stream", topology.CIEventsStream))
