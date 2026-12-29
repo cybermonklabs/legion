@@ -102,7 +102,13 @@ import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ActivityPills } from "./ActivityPills";
 import type { Activity } from "./activity";
-import { AgentImagesBlock, AgentImagesPart, AgentImagesSession } from "./agent-images-part";
+import {
+  AgentImagesBlock,
+  AgentImagesPart,
+  AgentImagesSession,
+  type PictureReadReports,
+  type PictureSession,
+} from "./agent-images-part";
 import { BackgroundResult } from "./BackgroundResult";
 import {
   AGENT_EVENT_PART,
@@ -1117,6 +1123,7 @@ export function AgentThread({
   onPickMode,
   onPlace,
   ownSendCount,
+  pictureReports,
   placeholder,
   replayCount,
   resetKey,
@@ -1148,6 +1155,7 @@ export function AgentThread({
   onPickMode: (mode: MessageDeliveryMode) => void;
   onPlace: (place: LivePlace | null) => void;
   ownSendCount: number;
+  pictureReports?: PictureReadReports;
   placeholder: string;
   replayCount: number;
   resetKey: string;
@@ -1161,6 +1169,10 @@ export function AgentThread({
 }): ReactNode {
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const boxTextEmpty = useAuiState((state) => state.composer.text === "");
+  const pictureSession = useMemo<PictureSession>(
+    () => (pictureReports === undefined ? { sessionId } : { reports: pictureReports, sessionId }),
+    [pictureReports, sessionId]
+  );
   const refusal = boxEmpty && !held ? "Type a message first." : null;
   const [refusedPress, setRefusedPress] = useState(false);
   const shownRefusal = refusedPress ? refusal : null;
@@ -1198,7 +1210,7 @@ export function AgentThread({
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
       <SendControls.Provider value={sends}>
         <SendAgainContext.Provider value={sendAgain === undefined ? null : { ...sendAgain, held }}>
-          <AgentImagesSession.Provider value={sessionId}>
+          <AgentImagesSession.Provider value={pictureSession}>
             <AgentTranscript
               contentIds={contentIds}
               earlierIds={earlierIds}
