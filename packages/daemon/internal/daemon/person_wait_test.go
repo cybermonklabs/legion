@@ -1,14 +1,17 @@
 package daemon
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -59,13 +63,61 @@ func TestOnlyThisIssuesOpenAskDefersTheArchitect(t *testing.T) {
 }
 
 func TestArchitectPersonWait(t *testing.T) {
+	testArchitectPersonWait(t, false)
+}
+
+// Not parallel: the observer is installed on the process's default HTTP transport.
+func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
+	testArchitectPersonWait(t, true)
+}
+
+func testArchitectPersonWait(t *testing.T, recoverAnswer bool) {
+	t.Helper()
 	r := newPersonHandoverRig(t, 1)
 	ctx := t.Context()
 	mounted := &built{}
+	var intakeConnection *testnats.CutProxy
+	var holdPersonWake atomic.Bool
+	var watchedAnswer atomic.Int64
+	var answerEventReads *requestLog
+	if recoverAnswer {
+		brokerURL, err := url.Parse(r.scratch.natsURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intakeConnection = testnats.NewCutProxy(t, brokerURL.Host)
+		r.cfg.NatsURLs = []string{"nats://" + intakeConnection.Addr}
+		dispatchURL, err := url.Parse(r.baseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := http.DefaultTransport
+		answerEventReads = &requestLog{base: base}
+		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if id := watchedAnswer.Load(); id > 0 && req.URL.Host == dispatchURL.Host &&
+				req.Method == http.MethodGet && req.Header.Get(dispatch.DaemonContractHeader) != "" &&
+				strings.HasPrefix(req.URL.Path, "/api/v1/issues/") && strings.HasSuffix(req.URL.Path, "/events") &&
+				slices.Contains(strings.Split(req.URL.Query().Get("ids"), ","), fmt.Sprint(id)) {
+				return answerEventReads.RoundTrip(req)
+			}
+			return base.RoundTrip(req)
+		})
+		t.Cleanup(func() { http.DefaultTransport = base })
+	}
 	r.bootRuntime = fake.NewRuntime()
 	r.tune = func(o *overrides) {
 		o.runtime = fakeRuntime(r.bootRuntime, mounted).runtime
 		o.outboxSweep = 100 * time.Millisecond
+		if recoverAnswer {
+			o.holdOutbox = func(row record.OutboxRow) bool {
+				if !holdPersonWake.Load() || row.Kind != record.OutboxKindSupervise {
+					return false
+				}
+				payload, _ := record.DecodeOutboxPayload(row)
+				start, ok := payload.(record.SuperviseRequest)
+				return ok && strings.HasPrefix(start.WaitID, personWaitPrefix)
+			}
+		}
 	}
 	r.boot()
 	issue := r.create(asSession, "Wait for a release decision", map[string]any{"labels": []string{"legion"}}).Key
@@ -96,26 +148,42 @@ func TestArchitectPersonWait(t *testing.T) {
 	original, launches := slot(), r.launches(string(claim))
 	recordOutboxWrites(t, r.pool)
 	js := workflowJetStream(t, r.scratch.natsURL)
-	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	const notifications = "ENVOY_NOTIFICATIONS"
+	stream, err := js.Stream(ctx, notifications)
 	if err != nil {
 		t.Fatal(err)
 	}
+	published := func(event scratchEvent) (first, last uint64) {
+		t.Helper()
+		sequenceOn := func(prefix string) uint64 {
+			m, err := stream.GetLastMsgForSubject(ctx, "notifications.dispatch.issue."+prefix+issue+"."+event.Type)
+			var envelope struct {
+				ID string `json:"event_id"`
+			}
+			if err != nil || json.Unmarshal(m.Data, &envelope) != nil || envelope.ID != event.factID() {
+				return 0
+			}
+			return m.Sequence
+		}
+		testwait.Eventually(t, "the exact Dispatch event "+event.factID()+" on the issue stream", func() bool {
+			project := sequenceOn(r.cfg.Project + ".")
+			if !recoverAnswer && project != 0 {
+				first, last = project, project
+				return true
+			}
+			legacy := sequenceOn("")
+			if !recoverAnswer {
+				first, last = legacy, legacy
+				return legacy != 0
+			}
+			first, last = min(project, legacy), max(project, legacy)
+			return first != 0
+		})
+		return first, last
+	}
 	acknowledged := func(event scratchEvent) uint64 {
 		t.Helper()
-		var sequence uint64
-		testwait.Eventually(t, "the exact Dispatch event "+event.factID()+" on the issue stream", func() bool {
-			for _, prefix := range []string{r.cfg.Project + ".", ""} {
-				m, err := stream.GetLastMsgForSubject(ctx, "notifications.dispatch.issue."+prefix+issue+"."+event.Type)
-				var envelope struct {
-					ID string `json:"event_id"`
-				}
-				if err == nil && json.Unmarshal(m.Data, &envelope) == nil && envelope.ID == event.factID() {
-					sequence = m.Sequence
-					return true
-				}
-			}
-			return false
-		})
+		_, sequence := published(event)
 		dispatchHandled(t, js, r.cfg.Project, sequence)
 		return sequence
 	}
@@ -221,6 +289,114 @@ func TestArchitectPersonWait(t *testing.T) {
 			t.Fatalf("acknowledgement does not name %s: %s", identity, ack.Payload)
 		}
 		t.Logf("%s %s ask=%s revision=%d declaration=%d source=person-wait-reconciliation %s=%d delivery=%s architect=%s ack=%d body=%q", issue, w.ID, w.AskID, w.AskRevision, w.Declared.EventID, kind, source, prompt.DeliveryID, owner.session, ack.ID, saved)
+	}
+	if recoverAnswer {
+		deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+		first := open()
+		w := declare(first, uuid.NewString(), deadline)
+		acknowledged(r.newestEvent(issue, "workflow.wait.declared", nil))
+		if w.Answered != nil || !awaitingIssueAnswer(r.basisWorkflow(issue), time.Now()) {
+			t.Fatalf("wait %s was not standing before the disconnect: %+v", w.ID, w)
+		}
+		durable := "legion-go-" + r.cfg.Project + "-dispatch"
+		if _, err := js.PauseConsumer(ctx, notifications, durable, deadline); err != nil {
+			t.Fatalf("hold the live Dispatch envelopes: %v", err)
+		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_, _ = js.ResumeConsumer(cleanup, notifications, durable)
+		}()
+		const disconnected = `"msg":"NATS connection lost"`
+		lost := strings.Count(r.logs.String(), disconnected)
+		intakeConnection.Cut()
+		defer intakeConnection.Restore()
+		testwait.Eventually(t, "the daemon's broker connection to drop", func() bool {
+			return strings.Count(r.logs.String(), disconnected) > lost
+		})
+		holdPersonWake.Store(true)
+		event := answer(first)
+		firstSeq, lastSeq := published(event)
+		identity := fmt.Sprintf("person/%s/%d/answer/%d", w.ID, w.Declared.EventID, event.ID)
+		standing := readWait(w.ID)
+		if standing.Answered == nil || standing.Answered.EventID != event.ID || standing.Acknowledged != nil {
+			t.Fatalf("Dispatch did not retain answer %d for its unacknowledged wait %s: %+v", event.ID, w.ID, standing)
+		}
+		wakes := func() (pending, written int) {
+			t.Helper()
+			if err := r.pool.QueryRow(ctx, `select
+				(select count(*) from outbox where issue=$1 and kind='supervise' and payload->>'waitId'=$2),
+				(select count(*) from outbox_written where issue=$1 and kind='supervise' and payload->>'waitId' like $3)`,
+				issue, identity, "person/"+w.ID+"/%").Scan(&pending, &written); err != nil {
+				t.Fatal(err)
+			}
+			return pending, written
+		}
+		if pending, written := wakes(); pending != 0 || written != 0 {
+			t.Fatalf("before reconnect, wait %s already has %d pending wakes and %d writes", w.ID, pending, written)
+		}
+		intakeConnection.Restore()
+		testwait.Eventually(t, "reconnect to queue the answer's durable wake", func() bool {
+			pending, _ := wakes()
+			return pending > 0
+		})
+		if pending, written := wakes(); pending != 1 || written != 1 {
+			t.Fatalf("before live delivery, recovered answer %d has %d pending wakes and %d writes, want one of each", event.ID, pending, written)
+		}
+		consumer, err := stream.Consumer(ctx, durable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := consumer.CachedInfo()
+		if !before.Paused || before.Delivered.Stream >= firstSeq || before.AckFloor.Stream >= firstSeq {
+			t.Fatalf("answer %d at stream sequence %d reached the consumer before release: paused=%t delivered=%d acknowledged=%d",
+				event.ID, firstSeq, before.Paused, before.Delivered.Stream, before.AckFloor.Stream)
+		}
+		was := r.record(issue)
+		watchedAnswer.Store(event.ID)
+		if _, err := js.ResumeConsumer(ctx, notifications, durable); err != nil {
+			t.Fatalf("release the original answer envelopes at sequences %d and %d: %v", firstSeq, lastSeq, err)
+		}
+		dispatchHandled(t, js, r.cfg.Project, lastSeq)
+		t.Logf("recovered answer %d was held at consumer acknowledgement %d, then acknowledged through stream sequence %d", event.ID, before.AckFloor.Stream, lastSeq)
+		if pending, written := wakes(); pending != 1 || written != 1 {
+			t.Fatalf("live copy of recovered answer %d left %d pending wakes and %d writes, want one of each", event.ID, pending, written)
+		}
+		if reads := len(answerEventReads.all()); reads != 0 {
+			t.Fatalf("live copy of recovered answer %d repeated %d by-ID event reads", event.ID, reads)
+		}
+		if got := r.record(issue); got.Status != was.Status || got.Phase != was.Phase || got.Generation != was.Generation {
+			t.Fatalf("live copy of recovered answer %d changed issue %s from %s/%s generation %d to %s/%s generation %d",
+				event.ID, issue, was.Status, was.Phase, was.Generation, got.Status, got.Phase, got.Generation)
+		}
+		holdPersonWake.Store(false)
+		confirm(w, "answer", event.ID)
+		later := open()
+		next := declare(later, uuid.NewString(), deadline)
+		acknowledged(r.newestEvent(issue, "workflow.wait.declared", nil))
+		fresh := answer(later)
+		if fresh.ID <= event.ID || fresh.Seq <= event.Seq {
+			t.Fatalf("second wait %s did not get a distinct later answer: first=%+v second=%+v", next.ID, event, fresh)
+		}
+		acknowledged(fresh)
+		confirm(next, "answer", fresh.ID)
+		testwait.Eventually(t, "the two delivered person wakes to leave the outbox", func() bool {
+			var pending int
+			if err := r.pool.QueryRow(ctx, `select count(*) from outbox where issue=$1 and kind='supervise'
+				and (payload->>'waitId' like $2 or payload->>'waitId' like $3)`,
+				issue, "person/"+w.ID+"/%", "person/"+next.ID+"/%").Scan(&pending); err != nil {
+				t.Fatal(err)
+			}
+			return pending == 0
+		})
+		if _, written := wakes(); written != 1 || len(answerEventReads.all()) != 0 {
+			t.Fatalf("after a later answer, recovered answer %d has %d wake writes and %d by-ID reads, want one wake and no reads",
+				event.ID, written, len(answerEventReads.all()))
+		}
+		if got := slot(); got != original || launches != r.launches(string(claim)) || len(r.asks(issue)) != opened {
+			t.Fatalf("wait changed slot %s to %s, restarted the architect, or created an ask", original, got)
+		}
+		return
 	}
 	first := open()
 	event := answer(first)
