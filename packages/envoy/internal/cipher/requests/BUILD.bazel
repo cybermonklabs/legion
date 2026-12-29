@@ -146,7 +146,6 @@ go_test(
         "minted_installations_test.go",
         "moved_session_test.go",
         "one_decision_test.go",
-        "owed_wakes_test.go",
         "page_session_test.go",
         "pending_ask_test.go",
         "person_pod_owner_test.go",

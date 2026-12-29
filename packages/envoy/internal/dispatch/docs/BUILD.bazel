@@ -393,7 +393,6 @@ go_test(
         "guarded_markers_test.go",
         "history_fold_test.go",
         "hold_timings_test.go",
-        "idle_load_test.go",
         "indexed_document_write_test.go",
         "insert_into_test.go",
         "insert_line_number_test.go",

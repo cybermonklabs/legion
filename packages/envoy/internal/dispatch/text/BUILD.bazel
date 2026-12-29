@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "text",
     srcs = [
-        "anchored_diff.go",
         "bytes.go",
         "code.go",
         "dashboard_pages.go",
