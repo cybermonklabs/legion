@@ -35,10 +35,17 @@ It refuses an explicitly named Legion repository without a read.
 It refuses the mutation unless the read proves that every destination is outside Legion.
 If a typed field expands a placeholder, the wrapper also requires proof that every destination is outside Legion.
 Use `--raw-field` to send the complete text instead.
-This check does not apply to the daemon's own GitHub client (`packages/daemon/internal/ghtool`).
-It reads `PRIVATE_NAMES_GITLEAKS_CONFIG`, or `gitleaks/private-names.toml` under `$XDG_CONFIG_HOME` if nonempty and `$HOME/.config` otherwise.
-Install the deployment's rules file at that path before deploying workers with this check.
-The wrapper refuses the write if it cannot read or compile the file, or if a rule matches.
+The daemon's `POST /legion/v1/reviews/submit` route runs the same guard over its final review body, including the footer, and each inline comment body before creating a GitHub review.
+It checks the repository the daemon currently serves, including a configured rename, with the same private-name destination policy.
+An elapsed retry that creates a review runs the checks again.
+A replay or recovery of a review already posted makes no GitHub write and does not run them.
+A match answers `422 REVIEW_TEXT_REFUSED`; a checker setup failure answers `503 REVIEW_TEXT_CHECK_FAILED`.
+Each refusal names `body` or `comments[<index>].body` and makes no GitHub write.
+Other daemon GitHub writes do not gain this check.
+The Legion-specific check reads `PRIVATE_NAMES_GITLEAKS_CONFIG`, or `gitleaks/private-names.toml` under `$XDG_CONFIG_HOME` if nonempty and `$HOME/.config` otherwise.
+Install the deployment's rules file at that path in both the worker's and the daemon's environment before deploying this check.
+An unconfigured shared check is skipped, as it is for `legion gh`; the review route does not require one.
+The wrapper and the review route refuse the write if they cannot read or compile the file, or if a rule matches.
 It does not print matched text.
 It sends the bytes it scanned when the call supplies a file or standard input.
 Supply the title and body explicitly when using `pr revert` or creating a pull request with `--fill`, `--fill-first`, or `--fill-verbose`.

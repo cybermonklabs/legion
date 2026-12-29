@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -205,6 +206,15 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	}
 	review, err := s.postReview(ctx, &submitted, req, github, author, listed)
 	if err != nil {
+		var text *reviewTextFailure
+		if errors.As(err, &text) {
+			status, code := http.StatusServiceUnavailable, "REVIEW_TEXT_CHECK_FAILED"
+			if errors.As(text.err, new(*leakguard.Refusal)) {
+				status, code = http.StatusUnprocessableEntity, "REVIEW_TEXT_REFUSED"
+			}
+			s.writeFailure(w, r, status, code, text.Error())
+			return
+		}
 		s.logRequestFailure(r, err, "api: post a review as the review App", "issue", grant.Issue, "repo", submitted.Repo, "pullRequest", submitted.Number)
 		if errors.Is(err, errAmbiguousReview) {
 			s.writeFailure(w, r, http.StatusConflict, "REVIEW_SUBMISSION_AMBIGUOUS", fmt.Sprintf(
@@ -469,6 +479,9 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 	if submitted.AttemptedAt != nil && now.Sub(*submitted.AttemptedAt) < reviewRetryWait {
 		return githubReview{}, fmt.Errorf("%w: the prior create has no visible matching review yet and its two-minute retry wait has not ended", errAmbiguousReview)
 	}
+	if err := s.checkReviewText(ctx, *submitted, req, body, github); err != nil {
+		return githubReview{}, err
+	}
 	submitted.Before = make([]int64, len(listed))
 	for at, review := range listed {
 		submitted.Before[at] = review.ID
@@ -497,6 +510,45 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 		return githubReview{}, fmt.Errorf("GitHub answered the review of %s#%d with a missing id or different author, head, event or body", submitted.Repo, submitted.Number)
 	}
 	return review, nil
+}
+
+type reviewTextFailure struct {
+	field string
+	err   error
+}
+
+func (f *reviewTextFailure) Error() string {
+	return fmt.Sprintf("%s: %v; this call made no GitHub write", f.field, f.err)
+}
+
+func (s *server) checkReviewText(ctx context.Context, submitted record.SubmittedReview, req ReviewSubmitRequest, body string, github githubrest.Client) error {
+	repository := s.serving(ghrepo.MustParse(submitted.Repo))
+	guard := leakguard.New(leakguard.Options{Visibility: func(ctx context.Context, _ string) (leakguard.Visibility, error) {
+		var answer struct {
+			Visibility leakguard.Visibility `json:"visibility"`
+		}
+		err := github.Get(ctx, "", &answer)
+		return answer.Visibility, err
+	}})
+	check := func(field, text string) error {
+		_, err := guard.GhCall(ctx, leakguard.GhRequest{
+			Args: []string{"pr", "review", strconv.Itoa(submitted.Number), "--repo", repository.String(), "--comment", "--body", text},
+			Repo: repository.String(), PrivateNames: ghrepo.IsLegion(repository.Owner(), repository.Name()),
+		})
+		if err != nil {
+			return &reviewTextFailure{field: field, err: err}
+		}
+		return nil
+	}
+	if err := check("body", body); err != nil {
+		return err
+	}
+	for at, comment := range req.Comments {
+		if err := check(fmt.Sprintf("comments[%d].body", at), comment.Body); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func matches(review githubReview, submitted *record.SubmittedReview, body, author string) bool {
