@@ -25,7 +25,6 @@ go_test(
         "recovery_test.go",
     ],
     embed = [":loadtest_lib"],
-    package_test_files = False,
 )
 
 go_library(
@@ -230,7 +229,6 @@ go_test(
         "sse_test.go",
     ],
     embed = [":loadtest_lib"],
-    package_test_files = False,
 )
 
 # gazelle:exclude mentions_test.go
@@ -246,7 +244,6 @@ go_test(
         "schedule_test.go",
     ],
     embed = [":loadtest_lib"],
-    package_test_files = False,
 )
 
 go_binary(
@@ -543,7 +540,6 @@ go_test(
         "pgwire_test.go",
     ],
     embed = [":loadtest_lib"],
-    package_test_files = False,
     deps = [
         "//packages/envoy/internal/logtest",
         "@com_github_jackc_pgx_v5//pgproto3",
@@ -699,7 +695,6 @@ go_test(
     size = "medium",
     srcs = ["copymeta_test.go"],
     embed = [":loadtest_lib"],
-    package_test_files = False,
 )
 
 # gazelle:exclude marker_test.go
@@ -709,7 +704,6 @@ go_test(
     size = "small",
     srcs = ["marker_test.go"],
     embed = [":loadtest_lib"],
-    package_test_files = False,
 )
 
 # gazelle:exclude marker_trigger_test.go
@@ -719,7 +713,6 @@ go_test(
     size = "small",
     srcs = ["marker_trigger_test.go"],
     embed = [":loadtest_lib"],
-    package_test_files = False,
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/testpg/testdb",
@@ -792,7 +785,6 @@ go_test(
     size = "medium",
     srcs = ["pacing_test.go"],
     embed = [":loadtest_lib"],
-    package_test_files = False,
 )
 
 # gazelle:exclude fence_cases_test.go
@@ -837,7 +829,6 @@ go_test(
         "fixture_json_test.go",
     ],
     embed = [":loadtest_lib"],
-    package_test_files = False,
 )
 
 # gazelle:exclude restart_test.go
