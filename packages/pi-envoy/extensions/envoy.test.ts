@@ -19892,8 +19892,8 @@ describe("envoy OMP extension", () => {
           const { accepts, agent, context, fixture, replies, sends } = await bootDirectSession(
             "card-left-in-accept",
             {
-              accept: async () => {
-                await move.fire?.();
+              accept: async (count) => {
+                if (count === 1) await move.fire?.();
                 return { code: "ACCEPT_FAILED", status: 409 };
               },
               storedBefore: FAILED_SEND,
@@ -19928,7 +19928,7 @@ describe("envoy OMP extension", () => {
             () => carded().length === 1
           );
 
-          expect(accepts).toHaveLength(1);
+          expect(accepts).toHaveLength(2);
         } finally {
           stopSink();
         }
