@@ -5,8 +5,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const architectUpgradeVersion = 20261113182000
@@ -100,13 +98,13 @@ func TestTheArchitectUpgradeSettlesEveryRootArchitectWith20261113182000(t *testi
 	}
 
 	if arms := architectUpgradeMarks(t, store, "LEGION-208", 3); !slices.Equal(arms,
-		[]record.ArchitectStallArm{record.ArchitectSlowBeforeGate, record.ArchitectTookNothing}) {
+		[]string{"slow-before-gate", "took-nothing"}) {
 		t.Fatalf("the arms LEGION-208 is marked told for = %v, want the first and the third: the second reports a claim that is failed "+
 			"or retired with no start queued to relaunch it, which no send of the sweep cures", arms)
 	}
 
 	if arms := architectUpgradeMarks(t, store, "LEGION-212", 5); !slices.Equal(arms,
-		[]record.ArchitectStallArm{record.ArchitectSlowBeforeGate, record.ArchitectTookNothing}) {
+		[]string{"slow-before-gate", "took-nothing"}) {
 		t.Fatalf("the arms the promoted LEGION-212 is marked told for = %v, want the first and the third: its run started under "+
 			"the older release, as every root the fill marks did", arms)
 	}
@@ -165,7 +163,7 @@ func TestTheArchitectUpgradeSettlesEveryRootArchitectWith20261113182000(t *testi
 	}
 }
 
-func architectUpgradeMarks(t *testing.T, store *Store, issue string, generation uint64) []record.ArchitectStallArm {
+func architectUpgradeMarks(t *testing.T, store *Store, issue string, generation uint64) []string {
 	t.Helper()
 	rows, err := store.Pool().Query(context.Background(), `select arm from architect_stalled_notices
 		where issue = $1 and generation = $2 order by arm`, issue, int64(generation))
@@ -173,13 +171,13 @@ func architectUpgradeMarks(t *testing.T, store *Store, issue string, generation 
 		t.Fatalf("list the arms %s is marked told for: %v", issue, err)
 	}
 	defer rows.Close()
-	var arms []record.ArchitectStallArm
+	var arms []string
 	for rows.Next() {
 		var arm string
 		if err := rows.Scan(&arm); err != nil {
 			t.Fatalf("read an arm %s is marked told for: %v", issue, err)
 		}
-		arms = append(arms, record.ArchitectStallArm(arm))
+		arms = append(arms, arm)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("list the arms %s is marked told for: %v", issue, err)

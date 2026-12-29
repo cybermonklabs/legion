@@ -10,6 +10,7 @@ const (
 	DriftVolumes                DriftKind = "volumes"
 	DriftMounts                 DriftKind = "mounts"
 	DriftDisk                   DriftKind = "disk"
+	DriftSupersededDisk         DriftKind = "superseded_disk"
 	DriftSandbox                DriftKind = "sandbox"
 	DriftUnreadableShape        DriftKind = "unreadable_shape"
 	DriftRoles                  DriftKind = "roles"
@@ -51,6 +52,7 @@ var driftDeclarations = []DriftDeclaration{
 		"pod keeps the ones it was made with, as it keeps its volumes."},
 	{Kind: DriftDisk, Drains: true, Reason: "The disk's size bounds how much the workspace holds and nothing a role reads: " +
 		"the old disk holds what it held, and the volume trimmer and its notices guard its fill."},
+	{Kind: DriftSupersededDisk, Drains: true, StartWaits: true, Reason: "A launch that cannot use the issue Sandbox's disk template waits for its Pod's update round."},
 	{Kind: DriftSandbox, Drains: true, Reason: "The sandbox class is where the pod runs, fixed when it was made: the old pod " +
 		"keeps the sandbox, the disk class and the metadata endpoint it was made with, and its roles " +
 		"keep working in it."},
