@@ -203,7 +203,7 @@ func TestNewTextGoesBeforeTheOldPostsWindows(t *testing.T) {
 //
 // TestAPostOfNoIssueGetsNoWindow holds that a comment with no issue and no document has no window,
 // no window stamp and no mark that would give it one, whichever build's pass runs, since both list a
-// comment by that mark: a direct message, a broadcast's copy and a message to a role, each written
+// comment by that mark: a direct message and a broadcast's copy, each written
 // by the base before the copy and after it, and a direct post of this release. It holds after the
 // ticks and the queue, and after a rebuild, which marks every comment. A post of an issue beside
 // them has its window. The window the base made of its own direct message stays.
@@ -217,13 +217,12 @@ func TestAPostOfNoIssueGetsNoWindow(t *testing.T) {
 	base := func(what string, n int) {
 		t.Helper()
 		movedExec(t, database.Pool, `insert into messages (id, author, body, target) values ($1, '{"kind":"user","id":"alice"}', 'Hidden.', 'session:s')`, movedID(n))
-		movedExec(t, database.Pool, `insert into messages (id, author, body, target) values ($1, '{"kind":"user","id":"alice"}', 'Hidden.', 'role:r')`, movedID(n+1))
 		movedExec(t, database.Pool, `
 			with sent as (insert into broadcasts (author, body, delivery) values ('{"kind":"user","id":"alice"}', 'Hidden.', 'steer') returning id)
 			insert into messages (id, author, body, target, broadcast_id, broadcast_position)
-			select $1, '{"kind":"user","id":"alice"}', 'Hidden.', 'session:s', id, 0 from sent`, movedID(n+2))
-		posts[what+" direct message"], posts[what+" message to a role"], posts[what+" broadcast copy"] = movedID(n), movedID(n+1), movedID(n+2)
-		for _, id := range []string{movedID(n), movedID(n + 1), movedID(n + 2)} {
+			select $1, '{"kind":"user","id":"alice"}', 'Hidden.', 'session:s', id, 0 from sent`, movedID(n+1))
+		posts[what+" direct message"], posts[what+" broadcast copy"] = movedID(n), movedID(n+1)
+		for _, id := range []string{movedID(n), movedID(n + 1)} {
 			indexBaseMessage(t, database, id, true)
 		}
 	}

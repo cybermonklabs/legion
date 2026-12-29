@@ -214,7 +214,7 @@ func (s *server) queueDirectPost(
 	if !post.createdAt.IsZero() {
 		reads.createdAt = post.createdAt
 	}
-	reads.project, reads.parties = graphstore.CommentScope("", "", post.session, "", post.author)
+	reads.project, reads.parties = graphstore.CommentScope("", "", post.session, post.author)
 	stored, err := queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", reads)
 	if err != nil {
 		return model.Comment{}, nil, err

@@ -309,7 +309,6 @@ var postWriters = []postWriter{
 			return waiting, len(waiting) == 0
 		})
 		rig.keep(frameCarriedDirectPost, rig.movedPost(t, storetest.ShapePendingDirect))
-		rig.keep(frameCarriedRolePost, rig.movedPost(t, storetest.ShapeRoleNoSession))
 	}},
 	{"", "the sweep", func(t *testing.T, rig *releaseOneRig) {
 		if err := rig.served.settleOwedDeliveries(context.Background()); err != nil {

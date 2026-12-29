@@ -399,14 +399,22 @@ The build before release 1 writes messages, beside release 1 during a rollout an
 Release 1 reads and writes comments alone.
 The keys that a comment's sends go under come from its mention and the attempt's number alone (`model.CommentMentionIdempotencyKey`), whether the comment was a message or not.
 Migration `20261227170104_message_bridge` holds every function and trigger that knows both.
+It first counts the messages that have no issue and name no session, which no build writes and no comment can be made of, and stops where one stands, having changed nothing.
 `message_comments_make` makes the comment of a message, whole and with its thread, under the message's id, and marks it `comments.moved`.
 The copy calls it for the messages already stored, and each trigger calls it for a message that has no comment yet.
 
 After that a trigger carries the act, and only what the statement changed.
-An edit puts the comment's own text in its history and takes the message's new text, a delete leaves no text of the comment, and an answer never replaces the answer an attempt has.
+An edit puts the comment's own text in its history and takes the message's new text, and a delete leaves no text of the comment.
+What release 1 knows and the build before did not see stays:
+
+- An attempt of the comment keeps the first answer that it got, and with an answer it keeps its state and its error, so an error report of the build before does not fail it.
+- The first outcome of a command that either build writes stays on the comment and on the message, whatever answer each of them names.
+- A dismissal hides the whole conversation in release 1, whatever its time.
+  So a dismissal on the build before reaches the comment only where each session's reply has a message, which that build's page showed, or where the person has dismissed the conversation in release 1 already; it never moves a later dismissal back.
+
 A session's reply brings back a direct conversation that a person dismissed.
 The blocks, references, search and windows of a comment come from its own text, so no later index of the message reaches it.
-A row that names a message and is written once names the comment too: a person named in the text, a dismissal, the key of a send, the source of a side question and the question of a rewrite.
+A row that names a message and is written once names the comment too: a person named in the text, the key of a send, the source of a side question and the question of a rewrite.
 
 Two things go from the comment to the message: a delete, and an attempt at the message's own target with its state, its take and its withdrawal.
 So the build before release 1 shows no deleted text and runs no taken command again.
@@ -439,8 +447,7 @@ Each build records that in its fleet announcement (`server_build_announcements.r
 A trigger writes no graph node, since every graph write goes on a write phase's batch (`graphstore/write.go`), so the bridge makes each comment with no node and no facts.
 The block-index tick's object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass on every tick (`writeCommentPass`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a first deploy's backlog spreads over ticks.
 It states the node, the facts and the author of each comment that names no node.
-It restates the parties of each comment whose owner the bridge moved for a base write, which the trigger records in `comment_owner_moves`.
-And it gives the node of a direct post that a build before this one stated with no parties the parties of its conversation (`graphstore.ThreadParties`), walking the direct posts from a cursor of its own (`comment_parties_cursor`).
+It also gives the node of a direct post that a build before this one stated with no parties the parties of its conversation (`graphstore.ThreadParties`), walking the direct posts from a cursor of its own (`comment_parties_cursor`).
 Until the pass states a post's node, the post resolves by its owner row's read rule and lacks its node's facts: its author, its state and its project or parties.
 
 **A moved post's windows are its comment's own.**
@@ -455,6 +462,7 @@ Its lease is its own, `moved-posts`, which the release before never takes: under
 **A copied post's block texts are recorded before this build serves.**
 SQL cannot split a body as `itemblocks.Split` does, so a comment made from an indexed message queues its blocks in `comment_block_texts_owed`.
 The release pass records their texts in `comment_block_texts` from the body they were indexed from, the comment's current body or one that `post_body_history` keeps (`docs.DrainCopiedBlockTexts`), up to 200 posts in one transaction under their owner locks.
+That transaction has the bound of a batch of the copy (`store.InMovedPostsBatch`): past 500 ms of waiting for a lock it gives back every lock it holds and runs again, up to 10 times, so one busy issue does not hold back the writes of the others.
 A deleted post's row is deleted with no text recorded, and so is one whose body matches none, which it logs at WARN.
 A drain that fails fails the pass, and the next run goes on from the posts still queued.
 No later write queues a row, since every message has its comment by then.

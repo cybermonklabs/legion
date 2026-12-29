@@ -1260,163 +1260,7 @@ func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 	}
 }
 
-// ───── (27) a base plugin holder's answer to an ownerless role post is stored ─
-
-// TestABasePluginHoldersAnswerToAnOwnerlessRolePostIsStored: release 1 keeps an attempt of an
-// ownerless carried role post, R having no live holder; a base-release session takes R and answers
-// at POST /api/v1/comments/{id}/reply. On a base process the answer gets the guard's 403
-// THREAD_FORBIDDEN, a listed cost; release 1 stores it as the attempt's reply and sets that session
-// as the post's owner.
-func TestABasePluginHoldersAnswerToAnOwnerlessRolePostIsStored(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneRoll(t, false)
-	defer roll.logActions(t)
-	dispatchSlots.reserve(t, 2)
-	// No base process is killed here: release 1 relays a base message intent only once no base
-	// process is live, and a killed one stays live in the registry until its window lapses.
-	carried := seedReleaseOneCarried(t, roll, "ROR")
-	post := carried.shapes[storetest.ShapeRoleNoSession][0]
-	head := roll.startHead(t)
-	awaitReleaseOnePublisher(t, head, "release 1")
-	testwait.Until(t, "release 1 to keep the role post's attempt for R's next holder", func() ([]releaseOneSend, bool) {
-		sends := roll.listener.sendsOf(post, releaseOneHeadSender)
-		return sends, slices.ContainsFunc(sends, func(send releaseOneSend) bool { return send.kept })
-	})
-	holder := releaseOneSessionID()
-	roll.listener.setRole(carried.role, holder)
-	answer := releaseOneSessionAnswer(holder, "The new holder answers the kept role post.", 1)
-	base := roll.startBase(t)
-	refused := releaseOneCall(t, base, http.MethodPost, "/api/v1/comments/"+post+"/reply", answer, agentBearer())
-	if refused.status != http.StatusForbidden || refused.code() != "THREAD_FORBIDDEN" {
-		t.Errorf("the base answered the holder's answer %s, want 403 THREAD_FORBIDDEN", refused)
-	}
-	requireReleaseOneStatus(t, "release 1 stores the holder's answer", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+post+"/reply", answer, agentBearer()), http.StatusCreated)
-	if owner, _ := releaseOneOwner(t, roll.database, post); owner != holder {
-		t.Errorf("the ownerless role post's owner is %q after its holder's answer, want %s", owner, holder)
-	}
-	if attempts := releaseOneAttempts(t, roll.database, post); len(attempts) == 0 || attempts[0].Reply == nil {
-		t.Errorf("the holder's answer is not the attempt's reply: %+v", attempts)
-	}
-	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
-}
-
-// ───── (13) a base-written role message takes its owner on reach ────────────
-
-func TestABaseWrittenRoleMessageTakesItsOwnerOnReachFromTheBase(t *testing.T) {
-	t.Parallel()
-	testBaseWrittenRoleMessageTakesItsOwnerOnReach(t, false, false)
-}
-
-func TestABaseWrittenRoleMessageTakesItsOwnerOnReachAfterTheBaseStops(t *testing.T) {
-	t.Parallel()
-	testBaseWrittenRoleMessageTakesItsOwnerOnReach(t, true, false)
-}
-
-func TestABaseWrittenRoleMessageTakesItsOwnerOnReachFromAKeptAttempt(t *testing.T) {
-	t.Parallel()
-	testBaseWrittenRoleMessageTakesItsOwnerOnReach(t, false, true)
-}
-
-func testBaseWrittenRoleMessageTakesItsOwnerOnReach(t *testing.T, headPublishes, kept bool) {
-	t.Helper()
-	var readings releaseOneOwnerlessReadings
-	t.Run("roll", func(t *testing.T) {
-		roll := newReleaseOneRoll(t, true)
-		defer roll.logActions(t)
-		readings.readRoll(t, roll.database)
-		dispatchSlots.reserve(t, 2)
-		role, holder := "r-own-"+strings.ToLower(uniqueProjectKey(t, "R")), releaseOneSessionID()
-		if !kept {
-			roll.listener.setRole(role, holder)
-		}
-		broker := ciphertokentest.NewStubBroker(t)
-		var base, head *dispatchProcess
-		if headPublishes {
-			head = roll.startHead(t, releaseOneBrokerEnv(t, broker))
-			awaitReleaseOnePublisher(t, head, "release 1")
-			base = roll.startBase(t)
-		} else {
-			base = roll.startBase(t)
-			awaitReleaseOnePublisher(t, base, "the base")
-			head = roll.startHead(t, releaseOneBrokerEnv(t, broker))
-		}
-		issue := roll.makeIssue(t, base, "ROW")
-		hToken := releaseOneTokenReader(broker, ciphertokentest.NewCaller(t), holder, roll.project)
-		alice := graphstore.PartyPerson(dispatchTestLogin)
-		releaseCensus := holdWorkerLeases(t, "the census ticks", roll.database, []string{docs.BlockIndexLease}, base, head)
-		post := releaseOneRoleMessage(t, roll.database, role, "A base message to the role.", true)
-		if owner, carriedRole := releaseOneOwner(t, roll.database, post); owner != "" || carriedRole == "" {
-			t.Fatalf("the carried comment of the role message has owner %q and mark %q, want no owner and the role's mark", owner, carriedRole)
-		}
-		requireReleaseOneReads(t, head, issue, post, releaseOneOpenViewer(), false, "with no owner")
-		requireReleaseOneReads(t, head, issue, post, hToken, false, "with no owner")
-		requireReleaseOneReads(t, head, issue, post, releaseOnePersonReader(), true, "with no owner")
-		runReleaseOneCensusTick(t, roll.database)
-		requireReleaseOneParties(t, roll.database, post, []string{alice, "role:" + role}, "with no owner")
-
-		if headPublishes {
-			stop(t, base)
-		}
-		releaseOneEndBackOff(t, roll.database, post)
-		if kept {
-			// The base appends no event of a message on no issue to a role ("ownerless event
-			// requires session target", events/broker.go at the base pin), so its relay publishes
-			// the attempt and neither keeps nor settles it, and holds no later send behind it.
-			testwait.Until(t, "the base's relay to publish the role message's attempt", func() ([]releaseOneSend, bool) {
-				sends := roll.listener.sendsOf(post, releaseOneBaseSender)
-				return sends, len(sends) > 0
-			})
-			if attempts := releaseOneAttempts(t, roll.database, post); len(attempts) != 1 || attempts[0].State != model.DeliveryStatePending {
-				t.Errorf("the base's relay left the role message's attempts as %+v, want its one attempt pending", attempts)
-			}
-			other := releaseOneSessionID()
-			later := releaseOneDirectMessage(t, base, other, "A later base message to another session.", "steer", nil)
-			requireReleaseOneDeliveredOnce(t, roll, later, other, releaseOneOnTime, "the base's later message to another session")
-			stop(t, base)
-			awaitReleaseOnePublisher(t, head, "release 1 once the last base process ended")
-			testwait.Until(t, "release 1 to keep the role message's attempt for R's next holder", func() ([]releaseOneAttempt, bool) {
-				attempts := releaseOneAttempts(t, roll.database, post)
-				return attempts, len(attempts) == 1 && attempts[0].State == model.DeliveryStateQueued
-			})
-			if sends := roll.listener.sendsOf(post, releaseOneHeadSender); len(sends) != 1 || !sends[0].kept {
-				t.Errorf("release 1 sent the role message's attempt as %+v, want one send kept for R's next holder", sends)
-			}
-			roll.listener.setRole(role, holder)
-			requireReleaseOneStatus(t, "H's answer to the kept attempt", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+post+"/reply",
-				releaseOneSessionAnswer(holder, "H answers the kept role message.", 1), agentBearer()), http.StatusCreated)
-		} else {
-			requireReleaseOneDeliveredOnce(t, roll, post, holder, releaseOneRelayWait, "the role message's attempt to H")
-		}
-		testwait.Until(t, "the role message's owner to become H", func() (string, bool) {
-			owner, _ := releaseOneOwner(t, roll.database, post)
-			return owner, owner == holder
-		})
-		releaseOneNamedH := headPublishes || kept
-		if releaseOneNamedH {
-			requireReleaseOneParties(t, roll.database, post, []string{alice, "session:" + holder}, "before the next census tick, release 1 having named H")
-		} else {
-			requireReleaseOneReads(t, head, issue, post, hToken, true, "the base's relay having named H")
-			requireReleaseOneParties(t, roll.database, post, []string{alice, "role:" + role}, "before release 1's next census tick, the base having named H")
-			runReleaseOneCensusTick(t, roll.database)
-			requireReleaseOneParties(t, roll.database, post, []string{alice, "session:" + holder}, "after release 1's census tick")
-		}
-		releaseCensus()
-		if !kept {
-			// A post to a role names its attempt by the role's mention, so the answer names it.
-			answer := releaseOneSessionAnswer(holder, "H answers the role message.", 1)
-			answer["target"] = "role:" + role
-			requireReleaseOneStatus(t, "H's answer on release 1", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+post+"/direct-replies",
-				answer, agentBearer()), http.StatusCreated)
-		}
-		if attempts := releaseOneAttempts(t, roll.database, post); len(attempts) == 0 || attempts[0].Reply == nil {
-			t.Errorf("H's answer is not the attempt's reply: %+v", attempts)
-		}
-		requireReleaseOneReads(t, head, issue, post, hToken, true, "after H's answer")
-	})
-	readings.require(t, 1)
-}
-
-func TestTheOwnerCheckRefusesAnUnmarkedCommentWithNoOwner(t *testing.T) {
+func TestTheOwnerCheckRefusesACommentWithNoOwner(t *testing.T) {
 	t.Parallel()
 	var readings releaseOneOwnerlessReadings
 	t.Run("roll", func(t *testing.T) {
@@ -1424,9 +1268,9 @@ func TestTheOwnerCheckRefusesAnUnmarkedCommentWithNoOwner(t *testing.T) {
 		defer roll.logActions(t)
 		readings.readRoll(t, roll.database)
 		_, err := roll.database.Pool.Exec(context.Background(),
-			`insert into comments (author, body) values ('{"kind":"user","id":"alice"}', 'A comment with no owner and no mark.')`)
+			`insert into comments (author, body) values ('{"kind":"user","id":"alice"}', 'A comment with no owner.')`)
 		if err == nil {
-			t.Errorf("an unmarked comment with no owner was stored: the owner check took it")
+			t.Errorf("a comment with no owner was stored: the owner check took it")
 		}
 	})
 	readings.require(t, 1)
@@ -1494,16 +1338,16 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 
 // ───── (5) the base's search and reads give no text of a direct post ────────
 
-// TestTheBaseSearchAndReadsGiveNoTextOfADirectPost: the base wrote a direct message, a broadcast
-// copy and a message to a role with no issue, which are comments now, and release 1 wrote a direct
-// post. search_items holds no row of any of them after the queue drain of the base, which runs
-// alone by then. The base's search, under a person outside the conversation, finds none of them by
-// words or by meaning, with both builds' embedder the fixture that answers the word-hash vector,
-// so a query sharing a word with the post would find it by meaning where a base read let it
-// through. The base's by-id, reference and prefix reads of each comment, and its PUT
-// /api/v2/comments/{id}/state with the present state, are refused with no text of it, and its
-// event log gives at most the first 32,000 units of a direct post's body, one of 42,000 units and
-// more in three blocks, each within the block cap (contracts.DispatchBlockUnits).
+// TestTheBaseSearchAndReadsGiveNoTextOfADirectPost: the base wrote a direct message and a broadcast
+// copy, which are comments now, and release 1 wrote a direct post. search_items holds no row of any
+// of them after the queue drain of the base, which runs alone by then. The base's search, under a
+// person outside the conversation, finds none of them by words or by meaning, with both builds'
+// embedder the fixture that answers the word-hash vector, so a query sharing a word with the post
+// would find it by meaning where a base read let it through. The base's by-id, reference and prefix
+// reads of each comment, and its PUT /api/v2/comments/{id}/state with the present state, are
+// refused with no text of it, and its event log gives at most the first 32,000 units of a direct
+// post's body, one of 42,000 units and more in three blocks, each within the block cap
+// (contracts.DispatchBlockUnits).
 func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
@@ -1518,11 +1362,10 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	word := "zygomorphic" + strings.ToLower(uniqueProjectKey(t, "W"))
 	moved := releaseOneDirectMessage(t, base, s, "A moved direct post the base must not find: "+word+".", "steer", nil)
 	_, copies := releaseOneBroadcast(t, base, "A moved broadcast copy the base must not find: "+word+".", s)
-	toRole := releaseOneRoleMessage(t, roll.database, "r-sr-"+strings.ToLower(uniqueProjectKey(t, "R")), "A moved message to a role the base must not find: "+word+".", true)
 	fresh := releaseOneDirectPost(t, head, s, "A new direct post the base must not find: "+word+".", "steer", nil)
 	long := releaseOneDirectPost(t, head, s, strings.Join(slices.Repeat([]string{strings.Repeat("A long direct post. ", 700)}, 3), "\n\n"), "steer", nil)
 	private := map[string]string{
-		"the old direct message": moved, "the old broadcast copy": copies[s], "the old message to a role": toRole, "the new direct post": fresh,
+		"the old direct message": moved, "the old broadcast copy": copies[s], "the new direct post": fresh,
 	}
 	for what, id := range private {
 		if !releaseOneMovedPost(t, roll.database, id) {
@@ -1546,7 +1389,7 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	if hits := releaseOneSearch(t, base, word, outsider); !slices.ContainsFunc(hits, func(hit releaseOneSearchHit) bool { return hit.ID == sentinel }) {
 		t.Errorf("the base's search for %q does not find the issue comment that holds the word, so it proves nothing: %+v", word, hits)
 	}
-	for _, q := range []string{word, "moved direct post the base must not find " + word, "broadcast copy the base must not find " + word, "message to a role the base must not find " + word} {
+	for _, q := range []string{word, "moved direct post the base must not find " + word, "broadcast copy the base must not find " + word} {
 		hits := releaseOneSearch(t, base, q, outsider)
 		for what, id := range private {
 			if hit, found := releaseOneFound(hits, id); found {

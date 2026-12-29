@@ -312,7 +312,6 @@ type settledAttempt struct {
 	createdAt time.Time
 	receipt   model.Event
 	reached   bool
-	unowned   bool
 }
 
 func (s *server) settleRelayIntent(
@@ -361,9 +360,6 @@ func (s *server) settleRelayIntent(
 		default:
 			return model.IntentOutcome{}, err
 		}
-	}
-	if receipt != nil && receipt.unowned {
-		receipt = nil
 	}
 
 	var event model.Event

@@ -99,33 +99,23 @@ const (
 	movedDirectReply = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a04"
 )
 
-// A message alice sent to a role on the release before this one, carried to the comment side with
-// no owner, whose first attempt then reached session s-role and so gave it that owner
-// (message_thread_takes_session), and which s-role answered, is one conversation of s-role's: GET
-// /api/v1/agents/s-role/comments lists it once and unread, alice's Inbox lists it once as an
-// Agent row holding the unread reply, and her Agents badge counts that one reply. The three reads
-// take the same roots, so the badge and the list agree with the conversation. Production change
-// that fails it: the Inbox's roots and the badge's (myAgentRootFilter, unreadDirectRepliesCTE)
-// leaving out a root that carried_role marks, as the release before left out a message to a role,
-// which the conversation window lists.
+// A message alice sent to session s-planner on the release before this one, which s-planner
+// answered, is one conversation of s-planner's: GET /api/v1/agents/s-planner/comments lists it once
+// and unread, alice's Inbox lists it once as an Agent row holding the unread reply, and her Agents
+// badge counts that one reply. The three reads take the same roots, so the badge and the list agree
+// with the conversation.
 func TestTheAgentInboxCountsWhatTheConversationShows(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
-	execAll(t, database, "write the base's message to a role, its attempt and its owner's answer",
+	execAll(t, database, "write the base's message to a session, its attempt and the session's answer",
 		[]any{`insert into messages (id, author, body, target, created_at)
-		       values ($1, '{"kind":"user","id":"alice"}', 'A question for the planner.', 'role:planner', now() - interval '2 minutes')`, movedDirectRoot},
+		       values ($1, '{"kind":"user","id":"alice"}', 'A question for the planner.', 'session:s-planner', now() - interval '2 minutes')`, movedDirectRoot},
 		[]any{`insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		       values ($1, 1, 'btw', 's-role', 'sent')`, movedDirectRoot},
+		       values ($1, 1, 'btw', 's-planner', 'sent')`, movedDirectRoot},
 		[]any{`insert into messages (id, author, body, in_reply_to, target, created_at)
-		       values ($1, '{"kind":"session","id":"s-role"}', 'The planner answers.', $2, 'role:planner', now() - interval '1 minute')`,
+		       values ($1, '{"kind":"session","id":"s-planner"}', 'The planner answers.', $2, 'session:s-planner', now() - interval '1 minute')`,
 			movedDirectReply, movedDirectRoot},
 	)
-	var owner, role *string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select direct_session_id, carried_role from comments where id = $1`, movedDirectRoot).Scan(&owner, &role); err != nil ||
-		owner == nil || *owner != "s-role" || role == nil || *role != "role:planner" {
-		t.Fatalf("the carried role post's owner and mark are %v and %v (%v), want s-role and role:planner", owner, role, err)
-	}
 	read := func(path string) *httptest.ResponseRecorder {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
@@ -138,7 +128,7 @@ func TestTheAgentInboxCountsWhatTheConversationShows(t *testing.T) {
 	for _, row := range decodeBody[page[struct {
 		ID     string `json:"id"`
 		Unread bool   `json:"unread"`
-	}]](t, read("/api/v1/agents/s-role/comments")).Items {
+	}]](t, read("/api/v1/agents/s-planner/comments")).Items {
 		if row.ID == movedDirectRoot && row.Unread {
 			conversations++
 		}
@@ -149,9 +139,9 @@ func TestTheAgentInboxCountsWhatTheConversationShows(t *testing.T) {
 			inbox++
 		}
 	}
-	badge := decodeBody[userAgentStates](t, read("/api/v1/me/agents/state"))["s-role"].UnreadReplies
+	badge := decodeBody[userAgentStates](t, read("/api/v1/me/agents/state"))["s-planner"].UnreadReplies
 	if conversations != 1 || inbox != 1 || badge != 1 {
-		t.Fatalf("s-role's conversation is listed unread %d times, alice's Inbox lists it %d times and her badge counts %d unread replies; want each 1",
+		t.Fatalf("s-planner's conversation is listed unread %d times, alice's Inbox lists it %d times and her badge counts %d unread replies; want each 1",
 			conversations, inbox, badge)
 	}
 }

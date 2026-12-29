@@ -50,6 +50,7 @@ const (
 	movedPostsCopyLockRetry    = 20 * time.Millisecond
 	movedPostsCopyLockRetryMax = time.Second
 	copyBatchRetries           = 10
+	movedPostsBatchLockTimeout = "500ms"
 )
 
 // movedPostsCopyHold is how long a batch of the copy is to hold its rows, since a write of the build
@@ -313,26 +314,55 @@ type copyBatchResult struct {
 	size, ceiling int
 }
 
-// copyMovedPostsBatch runs the next batch of the copy, of size(step) rows for the step it runs,
-// trying it again from the copy's last commit while it meets a held lock or ends a deadlock, and
+// copyMovedPostsBatch runs the next batch of the copy, of size(step) rows for the step it runs, and
 // answers it with the attempts it took.
-func copyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep) int) (copyBatchResult, int, error) {
+func copyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep) int) (result copyBatchResult, attempts int, err error) {
+	attempts, err = retryMovedPostsBatch(ctx, "the copy of the moved posts", func() error {
+		result, err = tryCopyMovedPostsBatch(ctx, pool, size)
+		return err
+	})
+	return result, attempts, err
+}
+
+// InMovedPostsBatch runs batch in a transaction that it commits, under the bound of a batch of the
+// copy of the moved posts: a wait for a lock past half a second, or a deadlock, gives back every lock
+// the transaction holds and runs batch again in a new one, up to copyBatchRetries times in all. of
+// names what the batch is a part of, for the log and the error.
+func InMovedPostsBatch(ctx context.Context, pool *Pool, of string, batch func(tx pgx.Tx) error) error {
+	_, err := retryMovedPostsBatch(ctx, of, func() error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, movedPostsBatchLockTimeout); err != nil {
+			return fmt.Errorf("bound the lock waits of a batch of %s: %w", of, err)
+		}
+		if err := batch(tx); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
+	return err
+}
+
+func retryMovedPostsBatch(ctx context.Context, of string, try func() error) (attempts int, err error) {
 	pause := movedPostsCopyLockRetry
 	for attempt := 1; ; attempt++ {
-		result, err := tryCopyMovedPostsBatch(ctx, pool, size)
+		err := try()
 		if err == nil {
-			return result, attempt, nil
+			return attempt, nil
 		}
 		state := ReadSQLState(err)
 		if !state.Is(pgerrcode.LockNotAvailable) && !state.Is(pgerrcode.DeadlockDetected) {
-			return copyBatchResult{}, attempt, err
+			return attempt, err
 		}
 		if attempt >= copyBatchRetries {
-			return copyBatchResult{}, attempt, fmt.Errorf("a batch of the copy of the moved posts met a held lock %d times: %w", attempt, err)
+			return attempt, fmt.Errorf("a batch of %s met a held lock %d times: %w", of, attempt, err)
 		}
-		slog.Info("dispatch: a batch of the copy of the moved posts met a held lock; it runs again", "error", err, "attempt", attempt, "pause", pause)
+		slog.Info("dispatch: a batch of the moved posts met a held lock; it runs again", "of", of, "error", err, "attempt", attempt, "pause", pause)
 		if err := clock.Real().Sleep(ctx, pause); err != nil {
-			return copyBatchResult{}, attempt, err
+			return attempt, err
 		}
 		pause = min(2*pause, movedPostsCopyLockRetryMax)
 	}
@@ -362,8 +392,8 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
 	// One round trip sets the batch up: its 500 ms lock_timeout, and a custom plan for each statement,
 	// which is prepared once and run with each batch's cursor, so its plan reads the keys past the
 	// cursor at hand through the key's index.
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', '500ms', true),
-		set_config('plan_cache_mode', 'force_custom_plan', true)`); err != nil {
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true),
+		set_config('plan_cache_mode', 'force_custom_plan', true)`, movedPostsBatchLockTimeout); err != nil {
 		return copyBatchResult{}, fmt.Errorf("set up a batch of the copy of the moved posts: %w", err)
 	}
 	index := 0

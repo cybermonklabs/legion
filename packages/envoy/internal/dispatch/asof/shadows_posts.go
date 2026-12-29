@@ -226,8 +226,8 @@ func CommentHistoryRowsAtCut(cut string) string {
 // transaction's start. Columns no write changes after the insert are the row's (id, issue_key,
 // author, reply_to, created_at, ask_id, artifact_id, turn, written_version, replies_to_block, answers,
 // replies_to_quote and replies_to_occurrence, which the reply's insert writes beside
-// replies_to_block and no edit changes, 20261125133328, and broadcast_id, broadcast_position,
-// carried_role and moved).
+// replies_to_block and no edit changes, 20261125133328, and direct_session_id, broadcast_id,
+// broadcast_position and moved).
 //   - node_kind and node_address: the row's, the address of the comment's node in graph_nodes
 //     (20261109022248). It names the comment, not anything it holds, so it is the same at every
 //     time; a writer of an older build left it null, and a later pass fills it.
@@ -241,9 +241,6 @@ func CommentHistoryRowsAtCut(cut string) string {
 //     present read gives it.
 //   - search: what the comments_search trigger computes, from the body at the cut, and null for a
 //     comment with no issue and no document, for which the trigger computes none (20261227170014).
-//   - direct_session_id: the row's. Its session is written at the insert, or, on a post that
-//     carried_role marks, when an attempt first reaches a session; no index keyed by the comment
-//     holds that attempt's receipt, so a read at a cut gives the row's session at every cut.
 //
 // Each read of the comment's events is a lateral join of one row, by the comment's id in their
 // payload, so it reads events_comment_state for that comment, and events_message_state too for a
@@ -282,7 +279,6 @@ func commentsShadow(cut string) string {
 		c.direct_session_id as direct_session_id,
 		c.broadcast_id as broadcast_id,
 		c.broadcast_position as broadcast_position,
-		c.carried_role as carried_role,
 		c.moved as moved
 	from public.comments c
 	cross join lateral (

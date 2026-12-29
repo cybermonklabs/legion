@@ -11,16 +11,12 @@
 --                        its foreign key to broadcasts.
 --   broadcast_position   the copy's place among the broadcast's recipients, as
 --                        messages.broadcast_position (0052).
---   carried_role         `role:<name>` on the comment the bridge makes of a message to a role with
---                        no issue, and nothing on any other row. Only the bridge writes it, and it
---                        stays once the post has its owner.
 --
 -- comments_one_owner_or_session admits exactly one of issue_key, artifact_id and
--- direct_session_id, or none of them on a row that carried_role marks: a message to a role that no
--- attempt has brought to a session yet has no owner. comments_one_owner (0009), which admits
--- exactly one of issue_key and artifact_id, is dropped after it. The release before this one
--- writes only a comment of an issue or of a document, which the new check admits too, and names
--- none of the new columns, so it serves on this schema.
+-- direct_session_id. comments_one_owner (0009), which admits exactly one of issue_key and
+-- artifact_id, is dropped after it. The release before this one writes only a comment of an issue
+-- or of a document, which the new check admits too, and names none of the new columns, so it serves
+-- on this schema.
 --
 -- Every statement writes the catalog alone. Each column is nullable with no default and rewrites
 -- no row. The foreign key and the check are added `not valid`, so neither reads a stored row:
@@ -44,12 +40,8 @@ alter table comments add column broadcast_position integer;
 alter table comments add constraint comments_broadcast_id_fkey
   foreign key (broadcast_id) references broadcasts (id) not valid;
 
-alter table comments add column carried_role text;
-
-alter table comments add constraint comments_one_owner_or_session check (
-  num_nonnulls(issue_key, artifact_id, direct_session_id) = 1
-  or (carried_role is not null and num_nonnulls(issue_key, artifact_id, direct_session_id) = 0)
-) not valid;
+alter table comments add constraint comments_one_owner_or_session
+  check (num_nonnulls(issue_key, artifact_id, direct_session_id) = 1) not valid;
 
 -- The check above admits every row this one does.
 -- squawk-ignore ban-drop-constraint

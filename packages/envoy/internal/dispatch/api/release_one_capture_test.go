@@ -87,8 +87,7 @@ func TestReleaseOneWritesNoMessage(t *testing.T) {
 // releaseOneFramesFixture is the frames fixture of cmd/listener, from this package's directory.
 const releaseOneFramesFixture = "../../../cmd/listener/testdata/release_one_direct_post_frames.json"
 
-// The kinds of frame the fixture holds, in its order: the six kinds of a direct post's frame, and
-// a carried role post's frame, which is none of them and which the edge listener withholds.
+// The kinds of frame the fixture holds, in its order: the six kinds of a direct post's frame.
 const (
 	frameDirectPost        = "direct post"
 	frameDirectReply       = "reply in a direct conversation"
@@ -96,12 +95,11 @@ const (
 	frameRewriteQuestion   = "Ask Rewrite side question"
 	frameDefineQuestion    = "Define side question"
 	frameCarriedDirectPost = "carried direct post"
-	frameCarriedRolePost   = "carried role post"
 )
 
 var releaseOneFrameKinds = []string{
 	frameDirectPost, frameDirectReply, frameBroadcastCopy, frameRewriteQuestion, frameDefineQuestion,
-	frameCarriedDirectPost, frameCarriedRolePost,
+	frameCarriedDirectPost,
 }
 
 // The sessions and the role the rig's listener stand-in knows besides s-alpha and s-beta: the
@@ -390,13 +388,12 @@ func (rig *releaseOneRig) waitFrame(t *testing.T, what string, matches func(capt
 }
 
 // writeFrames writes the frames fixture: for each kind, in releaseOneFrameKinds' order, the first
-// frame of the post kept for it, the carried role post's marked withheld.
+// frame of the post kept for it.
 func (rig *releaseOneRig) writeFrames(t *testing.T, frames []capturedFrame) {
 	t.Helper()
 	type fixtureFrame struct {
-		Kind     string          `json:"kind"`
-		Frame    json.RawMessage `json:"frame"`
-		Withheld bool            `json:"withheld,omitempty"`
+		Kind  string          `json:"kind"`
+		Frame json.RawMessage `json:"frame"`
 	}
 	var written []fixtureFrame
 	for _, kind := range releaseOneFrameKinds {
@@ -410,7 +407,7 @@ func (rig *releaseOneRig) writeFrames(t *testing.T, frames []capturedFrame) {
 		if at < 0 {
 			t.Fatalf("-update: no frame of post %s, the %s, was sent", post, kind)
 		}
-		written = append(written, fixtureFrame{Kind: kind, Frame: frames[at].raw, Withheld: kind == frameCarriedRolePost})
+		written = append(written, fixtureFrame{Kind: kind, Frame: frames[at].raw})
 	}
 	encoded, err := json.MarshalIndent(written, "", "  ")
 	if err != nil {

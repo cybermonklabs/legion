@@ -247,14 +247,10 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	deliver(roleOnIssue, answersReader, "sent")
 	roleReplyOnIssue := written(fixtureMessage{issue: "AN-1", author: alice, body: "The diff is up.", target: &toRole, inReplyTo: roleOnIssue, at: at.Add(7 * time.Second)})
 	deliver(roleReplyOnIssue, answersReader, "sent")
-	roleDirect := written(fixtureMessage{author: alice, body: "Review the queue.", target: &toRole, at: at.Add(8 * time.Second)})
-	deliver(roleDirect, answersReader, "queued")
-	roleDirectReply := written(fixtureMessage{author: alice, body: "Any news on the queue?", target: &toRole, inReplyTo: roleDirect, at: at.Add(9 * time.Second)})
-	deliver(roleDirectReply, answersReader, "sent")
 	f.send()
 
 	readerMarks := map[string]bool{
-		direct.ID: true, readerCopy.ID: true, elsewhere.ID: true, roleDirect.ID: true, roleDirectReply.ID: true,
+		direct.ID: true, readerCopy.ID: true, elsewhere.ID: true,
 		onIssue.ID: true, roleOnIssue.ID: true, roleReplyOnIssue.ID: true, routed.ID: false, comment.ID: false,
 	}
 	cut := asof.CutAt(at.Add(10 * time.Second))
@@ -296,21 +292,21 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	}
 }
 
-// A post with no issue and no document reaches a session only through an attempt to it, as a
-// direct message did, and no project owns it. So the answers view lists it to every viewer, as main
-// lists a direct message, though the deployment holds a private project and the viewer reads no
-// project. Each post is a person's, and the session's own attempt of it is sent or queued: the
-// direct post and the broadcast copy that release 1 writes, and a post the base wrote to a role,
-// which the bridge carried and whose attempt release 1's relay sent to the session. A second post
-// to the role, whose attempt the relay sent to another holder, is in that holder's list alone. A
-// person's comment on the private project's issue reached the session too, and only the project's
-// member is shown it. Release 1's relay sent each as a comment, so a reader that does not declare
-// targetedComments is told of comments with no mark, at the present and at a cut.
+// A post with no issue and no document reaches a session only through an attempt to it, as a direct
+// message did, and no project owns it. So the answers view lists it to every viewer, as main lists
+// a direct message, though the deployment holds a private project and the viewer reads no project.
+// Each post is a person's, and the session's own attempt of it is sent or queued: the direct post
+// and the broadcast copy that release 1 writes, and a direct message the base wrote, which the
+// bridge carried and whose attempt release 1's relay sent to the session. A second such message, to
+// another session, is in that session's list alone. A person's comment on the private project's
+// issue reached the session too, and only the project's member is shown it. Release 1's relay sent
+// each as a comment, so a reader that does not declare targetedComments is told of comments with no
+// mark, at the present and at a cut.
 func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
 	at := f.now.Add(-time.Hour)
-	const holder, role = "session-holder", "role:reviewer"
+	const other = "session-other"
 	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
 	f.issue("AN-1", 1, "The private plan", nil, nil)
 	f.event(issueOwner("AN-1"), "issue.created", alice, map[string]any{"title": "The private plan", "status": "backlog"}, at.Add(-time.Second))
@@ -342,18 +338,15 @@ func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 		receipt(post.ID, target, answersReader, state, at)
 		return post.ID
 	}
-	// The base writes a post to a role with its first attempt naming no session, and the bridge
-	// carries both to the comment side. Release 1's relay then sends that attempt, and the session it
-	// reached becomes the post's owner, as api's moveCarriedOwner makes it.
+	// The bridge carries the base's message and its pending attempt to the comment side, and release
+	// 1's relay then sends that attempt.
 	carried := func(body, session string, at time.Time) string {
-		m := f.message(fixtureMessage{author: alice, body: body, target: new(role), at: at})
+		target := "session:" + session
+		m := f.message(fixtureMessage{author: alice, body: body, target: &target, at: at})
 		f.messageCreated(m)
-		f.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
-			values ($1, 1, 'btw', '', 'pending', $2)`, m.ID, at)
-		f.exec(`update comment_deliveries set session_id = $3, state = 'sent'
-			where comment_id = $1 and target = $2 and attempt = 1`, m.ID, role, session)
-		f.exec(`update comments set direct_session_id = $2 where id = $1`, m.ID, session)
-		receipt(m.ID, role, session, "sent", at.Add(time.Second))
+		f.messageDelivery(m, session, "btw", "pending", at)
+		f.exec(`update comment_deliveries set state = 'sent' where comment_id = $1 and attempt = 1`, m.ID)
+		receipt(m.ID, target, session, "sent", at.Add(time.Second))
 		return m.ID
 	}
 	toReader := direct("Are you free?", nil, "sent", at)
@@ -361,8 +354,8 @@ func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 	f.exec(`insert into broadcasts (id, author, body, delivery, created_at) values ($1, $2, 'Stand down.', 'btw', $3)`,
 		broadcast, f.encode(alice), at.Add(time.Second))
 	readerCopy := direct("Stand down.", &broadcast, "queued", at.Add(time.Second))
-	toRole := carried("Review the queue.", answersReader, at.Add(2*time.Second))
-	toHolder := carried("Review the pool.", holder, at.Add(3*time.Second))
+	carriedToReader := carried("Review the queue.", answersReader, at.Add(2*time.Second))
+	carriedToOther := carried("Review the pool.", other, at.Add(3*time.Second))
 	f.send()
 
 	noProject := model.Viewer{Person: "bob", Open: true, AnyPrivate: true}
@@ -383,11 +376,11 @@ func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 			want    map[string]bool
 		}{
 			{"the reader's list to a viewer that reads no project", noProject, answersReader,
-				map[string]bool{toReader: false, readerCopy: false, toRole: false}},
+				map[string]bool{toReader: false, readerCopy: false, carriedToReader: false}},
 			{"the reader's list to the private project's member", member, answersReader,
-				map[string]bool{toReader: false, readerCopy: false, toRole: false, private.ID: false}},
-			{"the other holder's list to a viewer that reads no project", noProject, holder,
-				map[string]bool{toHolder: false}},
+				map[string]bool{toReader: false, readerCopy: false, carriedToReader: false, private.ID: false}},
+			{"the other session's list to a viewer that reads no project", noProject, other,
+				map[string]bool{carriedToOther: false}},
 		} {
 			t.Run(read.name+" "+when.name, func(t *testing.T) {
 				items, err := List(when.ctx, f.database.Pool, read.viewer, read.session, when.since, false, false)

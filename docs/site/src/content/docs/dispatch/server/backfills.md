@@ -33,7 +33,7 @@ Every tick with a proven safe horizon reads its events, also with no other build
 Events also owe the object pass, because that build can hold every period of the shared lease while it serves.
 With nothing to write, the object pass took 97 to 190 ms at production's row counts, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s.
 Those times include a whole read of the messages, which this build's pass does not make, and leave out the comments.
-For the comments the pass reads no table whole (`graphcensus.writeCommentPass`): it takes the comments naming no node through an index of those alone (`comments_naming_no_node`), the rows of `comment_owner_moves`, and one batch of 200 direct posts a run from a cursor.
+For the comments the pass reads no table whole (`graphcensus.writeCommentPass`): it takes the comments naming no node through an index of those alone (`comments_naming_no_node`), and one batch of 200 direct posts a run from a cursor.
 The tick takes document revision rows before nodes, matching the block writers' lock order to avoid a cycle.
 Use a cursor or backfill horizon only from the same marking rule, because another rule proves only its own work.
 The run records its horizon before it reads any row, once every event at or below it is final, so every event that the run cannot have seen is above it.

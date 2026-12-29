@@ -10,9 +10,13 @@
 --   an edit       puts the comment's own text in its history and takes the message's new text.
 --   a delete      clears the comment's text wherever it is stored.
 --   an attempt    is the comment's attempt with the same number at the message's target. Its state
---                 follows the message's, and an answer the comment's attempt has stays.
---   a person named on the message, a dismissal, the key of a send, the source of a side question and
---                 the question of a rewrite name the comment where they name the message.
+--                 follows the message's, but an answer the comment's attempt has stays, and with it
+--                 the attempt's state and error. The first outcome of a command that either side
+--                 writes stays on both.
+--   a dismissal   crosses where the older page showed each answer of the conversation, and never
+--                 moves a later one back.
+--   a person named on the message, the key of a send, the source of a side question and the question
+--                 of a rewrite name the comment where they name the message.
 --
 -- The message's blocks, references and owed marks cross only when its comment is made. A new
 -- message has none but the marks its insert owes, and an edit changes the comment's body, so the
@@ -39,6 +43,12 @@
 -- deadlock_timeout, makes it give up first where a writer holds one table and waits for another,
 -- having applied nothing, and the runner tries it again (internal/pgmigrate/doc.go).
 --
+-- A message with no issue that names no session has no place among the comments, each of which has an
+-- issue, a document or a session (20261227170000). No build writes one, so the migration counts them
+-- and refuses to go on where one stands, before it makes anything. It counts under the lock on
+-- messages: a row that commits before the lock is counted, and a later one fires the triggers, whose
+-- comment the owner check refuses.
+--
 -- dispatch.mirroring, transaction-local, is on while the bridge writes an attempt, so its twin's
 -- trigger writes nothing back, and while it makes a comment, so the comment's triggers owe nothing
 -- (20261227170021) and count no reply again (20261227170022).
@@ -51,6 +61,23 @@ lock table public.messages, public.message_deliveries, public.post_body_history,
   public.user_agent_thread_dismissed, public.message_send_request_keys, public.going_request_posts, public.ask_rewrites,
   public.comments, public.comment_deliveries
   in share row exclusive mode;
+
+do $$
+declare
+  v_count bigint;
+begin
+  select count(*) into v_count from public.messages
+  where issue_key is null and (target is null or target not like 'session:_%');
+  if v_count > 0 then
+    raise exception using errcode = 'check_violation', message = format(
+      '20261227170104 refuses: %s message(s) have no issue, and their target names no session. Each comment has an '
+      'issue, a document or a session, so no comment can be made of them. This migration changed nothing, and the '
+      'release before this one can go on. To list them: select id, target, created_at from messages where issue_key '
+      'is null and (target is null or target not like ''session:_%%''). Give each one an issue or a target of the '
+      'form session:<id>, then run the migrations again.', v_count);
+  end if;
+end;
+$$;
 
 -- The block texts a copied index owes: the sum of the body it was made from, and the blocks that
 -- stand in it. The copy's release pass records them (docs.DrainCopiedBlockTexts), since SQL cannot
@@ -74,34 +101,22 @@ $$;
 
 create function message_thread_head(p_message uuid) returns uuid language plpgsql stable as $$
 declare
-  v_root uuid := p_message;
+  v_head uuid := p_message;
   v_parent uuid;
-  v_depth integer := 0;
 begin
-  select in_reply_to into v_parent from public.messages where id = v_root;
-  while v_parent is not null and v_depth < 64 loop
-    v_root := v_parent;
-    select in_reply_to into v_parent from public.messages where id = v_root;
-    v_depth := v_depth + 1;
+  loop
+    select in_reply_to into v_parent from public.messages where id = v_head;
+    if v_parent is null then
+      return v_head;
+    end if;
+    v_head := v_parent;
   end loop;
-  return v_root;
 end;
 $$;
 
--- The session a thread with no issue belongs to: its head's target, or for a role's thread the first
--- session one of the head's attempts reached, null until one does.
+-- The session a thread with no issue belongs to: its head's target.
 create function message_thread_session(p_head uuid) returns text language sql stable as $$
-  select case
-    when h.issue_key is not null then null
-    when h.target like 'session:%' then substring(h.target from 9)
-    else (select d.session_id from public.message_deliveries d
-          where d.message_id = h.id and d.session_id <> '' order by d.attempt limit 1)
-  end
-  from public.messages h where h.id = p_head
-$$;
-
-create function message_thread_role(p_head uuid) returns text language sql stable as $$
-  select case when h.issue_key is null and h.target not like 'session:%' then h.target end
+  select case when h.issue_key is null and h.target like 'session:_%' then substring(h.target from 9) end
   from public.messages h where h.id = p_head
 $$;
 
@@ -130,11 +145,11 @@ begin
   end if;
   v_saved := public.message_bridge_enter();
   with made as (
-  insert into public.comments (id, issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role,
+  insert into public.comments (id, issue_key, author, body, created_at, answers, reply_to, direct_session_id,
                                broadcast_id, broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by,
                                replies_to_quote, replies_to_occurrence, moved)
   select m.id, m.issue_key, m.author, m.body, m.created_at, m.in_reply_to, nullif(h.head, m.id),
-         public.message_thread_session(h.head), public.message_thread_role(h.head), m.broadcast_id, m.broadcast_position,
+         public.message_thread_session(h.head), m.broadcast_id, m.broadcast_position,
          pg_catalog.regexp_replace(m.replies_to_block, '^message/', 'comment/'), m.edited_at, m.deleted_at, m.deleted_by,
          m.replies_to_quote, m.replies_to_occurrence, true
   from public.messages m cross join lateral (select public.message_thread_head(m.id) as head) h
@@ -239,26 +254,6 @@ begin
   select 'comment', o.id, o.enqueued_at from public.refs_store_forms_owed o where o.kind = 'message' and o.id = any (v_ids)
   on conflict (kind, id) do nothing;
   perform pg_catalog.set_config('dispatch.mirroring', v_saved, true);
-end;
-$$;
-
--- A role's thread takes the first session that one of its head's attempts reaches, and keeps it.
-create function message_thread_takes_session(p_message uuid) returns void language plpgsql as $$
-declare
-  v_head uuid := public.message_thread_head(p_message);
-  v_session text := public.message_thread_session(v_head);
-begin
-  if v_session is null then
-    return;
-  end if;
-  with moved as (
-    update public.comments set direct_session_id = v_session
-    where (id = v_head or reply_to = v_head) and direct_session_id is null and carried_role is not null and issue_key is null
-    returning id
-  )
-  insert into public.comment_owner_moves (comment_id, moved_at)
-  select id, pg_catalog.now() from moved
-  on conflict (comment_id) do update set moved_at = excluded.moved_at;
 end;
 $$;
 
@@ -383,8 +378,8 @@ begin
       delivery = case when new.delivery is distinct from old.delivery then new.delivery else c.delivery end,
       session_id = case when new.session_id is distinct from old.session_id then nullif(new.session_id, '') else c.session_id end,
       envelope_id = case when new.envelope_id is distinct from old.envelope_id then new.envelope_id else c.envelope_id end,
-      state = case when new.state is distinct from old.state then new.state else c.state end,
-      error = case when new.error is distinct from old.error then new.error else c.error end,
+      state = case when c.reply_id is null and new.state is distinct from old.state then new.state else c.state end,
+      error = case when c.reply_id is null and new.error is distinct from old.error then new.error else c.error end,
       reply_id = coalesce(c.reply_id, new.reply_id),
       claimed_at = case when new.claimed_at is distinct from old.claimed_at then new.claimed_at else c.claimed_at end,
       duplicate = case when new.duplicate is distinct from old.duplicate then new.duplicate else c.duplicate end,
@@ -394,20 +389,13 @@ begin
       urgency = case when new.urgency is distinct from old.urgency then new.urgency else c.urgency end,
       connected_only = case when new.connected_only is distinct from old.connected_only then new.connected_only else c.connected_only end,
       withdrawn_at = case when new.withdrawn_at is distinct from old.withdrawn_at then new.withdrawn_at else c.withdrawn_at end,
-      command_outcome = case when c.reply_id is null or c.reply_id = new.reply_id then
-        case when new.command_outcome is distinct from old.command_outcome then new.command_outcome else c.command_outcome end
-        else c.command_outcome end,
-      command_outcome_at = case when c.reply_id is null or c.reply_id = new.reply_id then
-        case when new.command_outcome_at is distinct from old.command_outcome_at then new.command_outcome_at else c.command_outcome_at end
-        else c.command_outcome_at end
+      command_outcome = coalesce(c.command_outcome, new.command_outcome),
+      command_outcome_at = case when c.command_outcome is null then new.command_outcome_at else c.command_outcome_at end
     where c.comment_id = new.message_id and c.target = v_target and c.attempt = new.attempt;
   end if;
   perform pg_catalog.set_config('dispatch.mirroring', v_saved, true);
   if new.accepted_at is not null then
     insert into public.comment_acceptances (comment_id) values (new.message_id) on conflict (comment_id) do nothing;
-  end if;
-  if v_target like 'role:%' and new.session_id <> '' then
-    perform public.message_thread_takes_session(new.message_id);
   end if;
   return null;
 end;
@@ -444,8 +432,9 @@ begin
       delivery = new.delivery, session_id = v_session, envelope_id = new.envelope_id, state = new.state,
       error = new.error, reply_id = coalesce(m.reply_id, v_reply), claimed_at = new.claimed_at, duplicate = new.duplicate,
       requested_by = new.requested_by, accepted_at = new.accepted_at, accepted_as = new.accepted_as, urgency = new.urgency,
-      connected_only = new.connected_only, withdrawn_at = new.withdrawn_at, command_outcome = new.command_outcome,
-      command_outcome_at = new.command_outcome_at
+      connected_only = new.connected_only, withdrawn_at = new.withdrawn_at,
+      command_outcome = coalesce(m.command_outcome, new.command_outcome),
+      command_outcome_at = case when m.command_outcome is null then new.command_outcome_at else m.command_outcome_at end
     where m.message_id = new.comment_id and m.attempt = new.attempt;
   end if;
   perform pg_catalog.set_config('dispatch.mirroring', v_saved, true);
@@ -473,9 +462,20 @@ begin
     return null;
   end if;
   perform public.message_comments_make(array[new.message_id]);
-  insert into public.user_agent_comment_thread_dismissed (comment_id, login, dismissed_at)
-  select c.id, new.login, new.dismissed_at from public.comments c where c.id = new.message_id
-  on conflict (comment_id, login) do update set dismissed_at = excluded.dismissed_at;
+  -- A session's answer locks this row before it clears a dismissal (20261227170007), so an answer
+  -- not committed yet is either read below or clears the dismissal itself.
+  perform from public.comments where id = new.message_id for update;
+  -- A dismissal hides the conversation whole, whatever its time, so it crosses only where the older
+  -- page showed every answer, or where this release has the conversation dismissed already.
+  insert into public.user_agent_comment_thread_dismissed as held (comment_id, login, dismissed_at)
+  select c.id, new.login, new.dismissed_at from public.comments c
+  where c.id = new.message_id
+    and (exists (select from public.user_agent_comment_thread_dismissed d where d.comment_id = c.id and d.login = new.login)
+         or not exists (select from public.comments r
+                        where r.reply_to = c.id and r.author->>'kind' = 'session'
+                          and not exists (select from public.messages m where m.id = r.id)))
+  on conflict (comment_id, login) do update set dismissed_at = excluded.dismissed_at
+    where held.dismissed_at < excluded.dismissed_at;
   return null;
 end;
 $$;

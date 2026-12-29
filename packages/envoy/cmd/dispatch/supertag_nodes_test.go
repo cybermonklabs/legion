@@ -277,9 +277,8 @@ func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
 }
 
 const (
-	lendBackfillColumns = `alter table comments add column direct_session_id text, add column carried_role text,
-		add column moved boolean not null default false`
-	dropBackfillColumns = `alter table comments drop column direct_session_id, drop column carried_role, drop column moved`
+	lendBackfillColumns = `alter table comments add column direct_session_id text, add column moved boolean not null default false`
+	dropBackfillColumns = `alter table comments drop column direct_session_id, drop column moved`
 )
 
 func backfilledRows(t *testing.T, ctx context.Context, pool *store.Pool) map[string][]string {

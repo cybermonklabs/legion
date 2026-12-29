@@ -353,41 +353,32 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 	}
 }
 
-// TestReleaseOnesExpiryPassSettlesAKeptRoleCopyWithNoIssue: one expiry pass settles, in the order
-// their kept copies ended, the queued attempt of a carried message to a role on no issue, that of
-// an issue message to the role behind it, and that of a moved issue message whose edit gave it a
-// mention of the role, whose attempt a comment intent names. The first has no owner to lock and
-// none to append a receipt on, so it is settled with no receipt. The cursor moves past all three.
-//
-// Production change that fails it: lock the owner of the first notice's post as of any other post.
-// The lock refuses a post with no owner, so the cursor stays and no notice is settled.
-func TestReleaseOnesExpiryPassSettlesAKeptRoleCopyWithNoIssue(t *testing.T) {
+// TestReleaseOnesExpiryPassSettlesTheKeptRoleCopiesOfMovedPosts: one expiry pass settles, in the
+// order their kept copies ended, the queued attempt of a moved issue message to a role, and that of a
+// moved issue message whose edit gave it a mention of the role, whose attempt a comment intent names.
+// The cursor moves past both.
+func TestReleaseOnesExpiryPassSettlesTheKeptRoleCopiesOfMovedPosts(t *testing.T) {
 	rig := newRoleRig(t)
 	ctx := context.Background()
-	role := "kept-delivery-unowned"
+	role := "kept-delivery-moved"
 	seedIssue(t, rig.database, "T-1", nil)
-	message := func(issue *string, target string) string {
-		var id string
-		if err := rig.database.Pool.QueryRow(ctx, `
-			insert into messages (issue_key, author, body, target) values ($1, '{"kind":"user","id":"alice"}', 'For the role.', $2)
-			returning id::text
-		`, issue, target).Scan(&id); err != nil {
-			t.Fatalf("create the message to %s: %v", target, err)
-		}
-		return id
-	}
-	unowned := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message(nil, "role:"+role)}
 	owned := seedRolePost(t, rig.database, listenerwire.DispatchPostMessage, role)
-	edited := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: message(new("T-1"), "session:ses_first_target")}
+	edited := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment}
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into messages (issue_key, author, body, target)
+		values ('T-1', '{"kind":"user","id":"alice"}', 'For the role.', 'session:ses_first_target')
+		returning id::text
+	`).Scan(&edited.ID); err != nil {
+		t.Fatalf("create the message that an edit addresses to the role: %v", err)
+	}
 	kept := map[string]envoybustest.StoredMessage{}
 	queued := func(post listenerwire.DispatchPost, unpinned string) []roleAttempt {
 		return []roleAttempt{{attempt: 1, delivery: "aside", session: unpinned, envelope: envelopeOf(t, kept[post.ID]).EventID, state: model.DeliveryStateQueued, failure: sqlNull}}
 	}
 	expired := func(attempts []roleAttempt) []roleAttempt { return []roleAttempt{expiredAttempt(attempts[0])} }
-	for _, post := range []listenerwire.DispatchPost{unowned, owned, edited} {
+	for _, post := range []listenerwire.DispatchPost{owned, edited} {
 		kept[post.ID] = keepDelivery(t, rig, role, post)
 	}
-	seedRoleAttempts(t, rig.database, unowned, role, queued(unowned, "")...)
 	seedRoleAttempts(t, rig.database, owned, role, queued(owned, "")...)
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into comment_mentions (comment_id, target, delivery, added_at) values ($1, $2, 'aside', now())
@@ -409,23 +400,13 @@ func TestReleaseOnesExpiryPassSettlesAKeptRoleCopyWithNoIssue(t *testing.T) {
 	outbox := holding(t, rig.deps())
 	subscription, unsubscribe := rig.broker.Subscribe()
 	defer unsubscribe()
-	for _, post := range []listenerwire.DispatchPost{unowned, owned, edited} {
+	for _, post := range []listenerwire.DispatchPost{owned, edited} {
 		expire(t, rig.client, role, kept[post.ID])
 	}
 	notice := lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
 
 	passExpiries(t, outbox)
 
-	if got, want := roleAttempts(t, rig.database, unowned), expired(queued(unowned, "")); !slices.Equal(got, want) {
-		t.Fatalf("the carried post's attempts are %+v, want %+v", got, want)
-	}
-	if receipts := deliveryReceipts(t, rig.database, unowned); len(receipts) != 0 {
-		t.Fatalf("the carried post no session owns has receipts %+v, want none", receipts)
-	}
-	var owner *string
-	if err := rig.database.Pool.QueryRow(ctx, `select direct_session_id from comments where id = $1`, unowned.ID).Scan(&owner); err != nil || owner != nil {
-		t.Fatalf("the carried post's owner session is %v (%v), want none still", owner, err)
-	}
 	var appended []int64
 	for _, post := range []struct {
 		listenerwire.DispatchPost
@@ -443,7 +424,7 @@ func TestReleaseOnesExpiryPassSettlesAKeptRoleCopyWithNoIssue(t *testing.T) {
 		t.Fatalf("the expiry pass published receipts %v, want the ones it appended, %v", published, appended)
 	}
 	if cursor := expiryCursor(t, rig.database); cursor != int64(notice) {
-		t.Fatalf("the expiry cursor is %d, want it past the three notices, at %d", cursor, notice)
+		t.Fatalf("the expiry cursor is %d, want it past both notices, at %d", cursor, notice)
 	}
 }
 

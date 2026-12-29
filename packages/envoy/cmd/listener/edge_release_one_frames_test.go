@@ -28,12 +28,11 @@ var releaseOneFrameKinds = []string{
 }
 
 // releaseOneFrame is one entry of testdata/release_one_direct_post_frames.json, which the capture
-// of TestReleaseOneWritesNoMessage writes: the kind of frame, whether the edge withholds it, and
-// the targeted frame {event, delivery} as Dispatch sent it.
+// of TestReleaseOneWritesNoMessage writes: the kind of frame, and the targeted frame {event,
+// delivery} as Dispatch sent it.
 type releaseOneFrame struct {
-	Kind     string          `json:"kind"`
-	Withheld bool            `json:"withheld"`
-	Frame    json.RawMessage `json:"frame"`
+	Kind  string          `json:"kind"`
+	Frame json.RawMessage `json:"frame"`
 }
 
 // releaseOneEdgeSend is a frame of the fixture as the listener's send route stores it on a
@@ -46,13 +45,13 @@ type releaseOneEdgeSend struct {
 
 // TestTheEdgeRulePassesEachReleaseOneDirectPostFrame holds the edge listener's rule
 // (edge_frames.go) to the frames release 1 sends for a direct post: an edge listener passes each
-// of the six to its session on the session's own agent subject, and withholds the fixture's
-// seventh, a carried role post's frame, whose delivery names the role and not the session, as it
-// withholds a role's message on no issue. Each frame is stored as the listener's send route stores
-// Dispatch's send, and the session's relay is read up to a marker stored after them. The rule that
-// passes a direct post's comment.created frame is the guard's; an edge listener whose rule takes a
-// direct message alone withholds all six. Under ENVOY_EDGE_PROJECTS set empty, the control of every
-// edge row, the listener passes the seventh too, and the test fails naming it.
+// of the six to its session on the session's own agent subject, and withholds the direct post's
+// frame from another session, on whose own subject it is stored too. Each frame is stored as the
+// listener's send route stores Dispatch's send, and the session's relay is read up to a marker
+// stored after them. The rule that passes a direct post's comment.created frame is the guard's; an
+// edge listener whose rule takes a direct message alone withholds all six. Under
+// ENVOY_EDGE_PROJECTS set empty, the control of every edge row, the listener passes the other
+// session's frame too, and the test fails naming it.
 func TestTheEdgeRulePassesEachReleaseOneDirectPostFrame(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile("testdata/release_one_direct_post_frames.json")
@@ -64,11 +63,8 @@ func TestTheEdgeRulePassesEachReleaseOneDirectPostFrame(t *testing.T) {
 		t.Fatalf("decode the frames fixture: %v", err)
 	}
 	kinds := map[string]releaseOneFrame{}
-	var withheld []releaseOneFrame
 	for _, entry := range entries {
 		switch {
-		case entry.Withheld:
-			withheld = append(withheld, entry)
 		case !slices.Contains(releaseOneFrameKinds, entry.Kind):
 			t.Errorf("the frames fixture holds a frame of kind %q, which is none of the six %q", entry.Kind, releaseOneFrameKinds)
 		case kinds[entry.Kind].Frame != nil:
@@ -81,9 +77,6 @@ func TestTheEdgeRulePassesEachReleaseOneDirectPostFrame(t *testing.T) {
 		if kinds[kind].Frame == nil {
 			t.Errorf("the frames fixture holds no frame of kind %q; the capture of TestReleaseOneWritesNoMessage writes one of each of the six kinds", kind)
 		}
-	}
-	if len(withheld) != 1 {
-		t.Errorf("the frames fixture holds %d withheld frames, want one: the carried role post's", len(withheld))
 	}
 	if t.Failed() {
 		t.FailNow()
@@ -98,19 +91,8 @@ func TestTheEdgeRulePassesEachReleaseOneDirectPostFrame(t *testing.T) {
 		}
 		sends[session] = append(sends[session], releaseOneEdgeSend{kind: kind, item: releaseOneSent(t, session, kind, frame), passes: true})
 	}
-	role, found := strings.CutPrefix(releaseOneDeliveryTarget(t, withheld[0].Frame), "role:")
-	if !found {
-		t.Fatalf("the withheld frame's delivery names %q, not a role", releaseOneDeliveryTarget(t, withheld[0].Frame))
-	}
-	// The role's holder: the owner release 1 wrote on the post, or, for an attempt the listener
-	// kept, the session the direct post went to. The frame is stored as a send to that session,
-	// with no role mark, so the edge judges its content alone: a role mark would have the relay
-	// judge the session's claim of the role first, at any listener, and the control would not bite.
-	holder := releaseOneDirectSession(t, withheld[0].Frame)
-	if holder == "" {
-		holder = releaseOneDirectSession(t, kinds["direct post"].Frame)
-	}
-	sends[holder] = append(sends[holder], releaseOneEdgeSend{kind: withheld[0].Kind, item: releaseOneSent(t, holder, withheld[0].Kind, withheld[0].Frame)})
+	const outsider, kind = "s-outside", "direct post"
+	sends[outsider] = []releaseOneEdgeSend{{kind: kind, item: releaseOneSent(t, outsider, kind, kinds[kind].Frame)}}
 
 	rig := newEdgeRig(t)
 	for _, session := range slices.Sorted(maps.Keys(sends)) {
@@ -136,7 +118,7 @@ func TestTheEdgeRulePassesEachReleaseOneDirectPostFrame(t *testing.T) {
 			case send.passes && !received[send.item.EventID]:
 				t.Errorf("the edge withheld the %s frame from %s on its own agent subject: %s", send.kind, session, send.item.Payload)
 			case !send.passes && received[send.item.EventID]:
-				t.Errorf("the edge passed the %s frame to %s, whose delivery names role %s and not the session: %s", send.kind, session, role, send.item.Payload)
+				t.Errorf("the edge passed the %s frame to %s, whose delivery names another session: %s", send.kind, session, send.item.Payload)
 			}
 		}
 	}

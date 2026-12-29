@@ -143,31 +143,6 @@ func releaseOneAnsweredID(t *testing.T, answer httpAnswer) string {
 	return read.Message.ID
 }
 
-// releaseOneRoleMessage writes, by SQL as the base's writer leaves one, alice's message with no
-// issue to role, its attempt 1 pending with no session, which the base writes as the empty string
-// (api/messages.go at the base pin), and its delivery intent, and answers its id: the base serves
-// no route that writes such a message, and a base relay sends it. With held, the intent is written
-// in back-off, so no relay takes it until releaseOneEndBackOff: either build's relay writes the
-// holder it resolves onto the attempt when it takes the intent, before it sends, and the bridge
-// then makes that holder the post's owner. The message and its attempt are two statements, as the
-// base's writer sends them.
-func releaseOneRoleMessage(t *testing.T, database *store.Store, role, body string, held bool) string {
-	t.Helper()
-	var id string
-	releaseOneScan(t, database, "write alice's message to the role", `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice","proven":true}', $2, 'role:' || $1)
-		returning id::text`, []any{role, body}, &id)
-	releaseOneExec(t, database, "write the attempt of alice's message to the role", `
-		with attempt as (
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-			values ($1::uuid, 1, 'steer', '', 'pending', '{"kind":"user","id":"alice","proven":true}')
-		)
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id, next_attempt_at)
-		values ('message', $1::uuid, 'role:' || $2, 1, 'agent:' || $2, $2, 'direct', 'steer', $1::uuid::text || ':steer',
-		        case when $3::boolean then now() + interval '1 hour' end)`, id, role, held)
-	return id
-}
-
 // releaseOneEndBackOff ends the back-off of post's pending intents and wakes the intent pass of
 // the process holding the outbox, which armed its timer at the back-off's end: an update notifies
 // nothing, so this sends the notice an intent's insert sends (delivery_intents_notify).

@@ -36,9 +36,6 @@ func TestEachDirectPostFramePassesTheGuardsEdgeListener(t *testing.T) {
 	sends := map[string][]releaseOneEdgeSend{}
 	kinds := map[string]bool{}
 	for _, entry := range entries {
-		if entry.Withheld {
-			continue
-		}
 		if !slices.Contains(releaseOneFrameKinds, entry.Kind) || kinds[entry.Kind] {
 			t.Fatalf("the frames fixture holds an unexpected or repeated kind %q", entry.Kind)
 		}

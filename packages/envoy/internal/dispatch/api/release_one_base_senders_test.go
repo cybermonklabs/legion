@@ -117,15 +117,15 @@ func TestABaseSenderTakesNoReleaseOneAttempt(t *testing.T) {
 // messageTables names a statement that reads or writes a message table.
 var messageTables = regexp.MustCompile(`\b(messages|message_deliveries|message_blocks|message_block_state|message_block_refs|message_send_request_keys)\b`)
 
-// baseRecordedKeptAttempt writes a carried post to directRole whose attempt 1 is queued under the
+// baseRecordedKeptAttempt writes a carried post of rig's issue to directRole whose attempt 1 is queued under the
 // copy the listener kept for the role, and the record of that copy's end a base process's expiry
 // pass writes for a post it tells apart, settling nothing. It answers the post's id.
 func baseRecordedKeptAttempt(t *testing.T, rig *directPostRig) string {
 	t.Helper()
 	var post string
 	if err := rig.database.Pool.QueryRow(context.Background(), `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, $2) returning id::text`,
-		directText("A post to the role a release-1 Retry sent"), "role:"+directRole).Scan(&post); err != nil {
+		insert into messages (issue_key, author, body, target) values ($1, '{"kind":"user","id":"alice"}', $2, $3) returning id::text`,
+		rig.issue, directText("A post to the role a release-1 Retry sent"), "role:"+directRole).Scan(&post); err != nil {
 		t.Fatalf("write a carried post to role %s: %v", directRole, err)
 	}
 	seedExec(t, rig.database, "the attempt the listener kept for the role", `

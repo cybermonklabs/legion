@@ -92,7 +92,6 @@ var commentParties = `case
 		when owner.session_id is not null then ` + sessionParties("owner.session_id") + `
 		when c.direct_session_id is not null
 			then ` + partiesOf(authorParty("coalesce(head.author, c.author)"), `'`+graphstore.KindSession+`:' || c.direct_session_id`) + `
-		when c.carried_role is not null then ` + partiesOf(authorParty("coalesce(head.author, c.author)"), "c.carried_role") + `
 	end`
 var scopedRowsSQL = strings.NewReplacer(
 	"KIND_ISSUE", graphstore.KindIssue,

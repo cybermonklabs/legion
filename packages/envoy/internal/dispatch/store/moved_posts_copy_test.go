@@ -135,9 +135,9 @@ func TestTheCopyMakesTheCommentOfEachShapeOfAMessage(t *testing.T) {
 		{"the thread of a reply to a reply", `select reply_to::text from comments where id = $1`, thread[2], thread[0]},
 		{"the thread of the first post", `select coalesce(reply_to::text, '') from comments where id = $1`, thread[0], ""},
 		{"the session of a direct post", `select direct_session_id from comments where id = $1`, shapes[storetest.ShapeDirectFollowUp][1], "s-moved-one"},
-		{"the session of a role's post", `select direct_session_id || ' ' || carried_role from comments where id = $1`, shapes[storetest.ShapeRoleTwoSessions][0], "s-moved-one role:moved-role"},
-		{"the role of a post that reached nobody", `select coalesce(direct_session_id, '') || carried_role from comments where id = $1`, shapes[storetest.ShapeRoleNoSession][0], "role:moved-role"},
-		{"the session of an issue's post", `select coalesce(direct_session_id, '') || coalesce(carried_role, '') from comments where id = $1`, shapes[storetest.ShapeTargetedAttempts][0], ""},
+		{"the owner and the target of an issue's post to a role", `select concat_ws(' ', c.issue_key, c.direct_session_id, m.target)
+			from comments c join comment_mentions m on m.comment_id = c.id where c.id = $1`, shapes[storetest.ShapeKeptExpiry][0], "MOVED-1 role:moved-role"},
+		{"the session of an issue's post", `select coalesce(direct_session_id, '') from comments where id = $1`, shapes[storetest.ShapeTargetedAttempts][0], ""},
 		{"the texts it owes", `select string_agg(e->>'block_id', ' ' order by e->>'block_id') from comment_block_texts_owed, jsonb_array_elements(blocks) e where comment_id = $1`,
 			shapes[storetest.ShapeCitedBlock][0], "b1 b2"},
 	} {

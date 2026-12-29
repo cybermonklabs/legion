@@ -209,6 +209,76 @@ func TestTheDrainRecordsTheTextsTheCopyQueued(t *testing.T) { //nolint:parallelt
 	}
 }
 
+// TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld: another transaction holds the owner lock
+// of the last of two issues a batch of the drain locks, so the batch holds the first issue and waits.
+// A write that takes the first issue's lock goes through while the other issue is still held, and once
+// that one is let go the drain records the texts of both posts.
+//
+// Production change that fails it: a batch that waits for an owner lock with no bound, which keeps the
+// issues it already has for as long as the other one is held.
+//
+// If this test fails because it is brittle, delete it.
+func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openMovedPostsBase(t)
+	movedExec(t, database.Pool, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('MOVED-2', 'MOVED', 2, 'More moved posts', '{"kind":"user","id":"alice"}', 'U0002')`)
+	posts := []string{movedID(91), movedID(92)}
+	writeIndexedBaseMessage(t, database, posts[0], twoSections)
+	movedExec(t, database.Pool, `
+		insert into messages (id, issue_key, author, body) values ($1, 'MOVED-2', '{"kind":"user","id":"alice"}', $2)`, posts[1], twoSections)
+	indexBaseMessage(t, database, posts[1], true)
+	migrateMovedPosts(t, database)
+	var order []string
+	if err := database.Pool.QueryRow(ctx, `
+		select array_agg(key order by hashtext('issue:' || key)) from issues where key in ('MOVED-1', 'MOVED-2')`).Scan(&order); err != nil {
+		t.Fatalf("read the order the owner locks are taken in: %v", err)
+	}
+	first, last := store.IssueOwner(order[0]), store.IssueOwner(order[1])
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds %s: %v", last.Key, err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := store.LockOwner(ctx, holder, last); err != nil {
+		t.Fatalf("hold %s: %v", last.Key, err)
+	}
+	type drain struct {
+		revisions int
+		err       error
+	}
+	drained := make(chan drain, 1)
+	go func() {
+		revisions, err := DrainCopiedBlockTexts(ctx, database.Pool)
+		drained <- drain{revisions, err}
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	wrote := make(chan error, 1)
+	go func() {
+		wrote <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return store.LockOwner(ctx, tx, first) })
+	}()
+	if err := testwait.Receive(t, "a write to "+first.Key+" to go through while "+last.Key+" is held", wrote); err != nil {
+		t.Fatalf("the write to %s: %v", first.Key, err)
+	}
+	if len(drained) != 0 {
+		t.Fatalf("the drain ended with %+v while %s was held, want it still to wait or to try again", <-drained, last.Key)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let go of %s: %v", last.Key, err)
+	}
+	if got := testwait.Receive(t, "the drain to end", drained); got.err != nil || got.revisions != 2 {
+		t.Errorf("the drain answered %d revisions (%v), want the two queued", got.revisions, got.err)
+	}
+	for _, id := range posts {
+		if recorded := recordedTexts(t, database.Pool, id, 1); recorded != 4 {
+			t.Errorf("the drain recorded %d texts of %s, want one for each of its 4 blocks", recorded, id)
+		}
+	}
+}
+
 // TestTheMovedPostsTickRunsWhileAnotherBuildServesTheBlockIndexLease records every period of the
 // block-index lease for the next hour as served, as a process of the release before that comes
 // first in each period leaves them, and starts this build's block-index loop over a copied post:

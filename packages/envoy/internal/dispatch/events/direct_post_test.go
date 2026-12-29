@@ -14,8 +14,8 @@ func directPostEvent(eventType string, payload any) model.Event {
 
 // TestAnOwnerlessCommentEventIsTheSessionsLane: a comment.* event of a direct post names no owner,
 // so its lane is its session's (agent:<session>), as a direct message's is: the post's own events
-// and its attempts' receipts alike. A comment with no owner of any kind, a carried post to a role
-// no attempt has brought to a session yet, has no lane, and the append refuses it. Reading the
+// and its attempts' receipts alike. An event that names no owner of any kind has no lane, and the append
+// refuses it. Reading the
 // payloads' direct_session_id nowhere answers the error for each of the first two.
 func TestAnOwnerlessCommentEventIsTheSessionsLane(t *testing.T) {
 	t.Parallel()
@@ -44,9 +44,9 @@ func TestAnOwnerlessCommentEventIsTheSessionsLane(t *testing.T) {
 			t.Errorf("%s of a direct post takes an owner lock, want none: a session's conversation has no owner row", event.Type)
 		}
 	}
-	ownerless := directPostEvent("comment.created", model.CommentEventPayload{Comment: model.Comment{ID: "a-role-post"}})
+	ownerless := directPostEvent("comment.created", model.CommentEventPayload{Comment: model.Comment{ID: "a-post"}})
 	if key, err := eventOwnerKey(ownerless); err == nil {
-		t.Errorf("a comment.created of a post no session owns has the owner %q, want it refused", key)
+		t.Errorf("a comment.created that names no session has the owner %q, want it refused", key)
 	}
 }
 

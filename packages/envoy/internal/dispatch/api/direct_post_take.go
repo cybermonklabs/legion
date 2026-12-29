@@ -67,8 +67,7 @@ type acceptedCommentDelivery struct {
 // acceptDirectComment is the take's check that the post is the one kind a session takes as its
 // turn: a post of a direct conversation written to that session ($3) itself - on no issue and no
 // document, neither a broadcast's copy nor in a broadcast copy's thread, its one mention and its
-// thread head's one mention session:<id> - so a post to a role is never taken, though the session
-// owns it now. $1 is the post.
+// thread head's one mention session:<id>. $1 is the post.
 const acceptDirectComment = `coalesce((
 	select c.issue_key is null and c.artifact_id is null and c.broadcast_id is null and head.broadcast_id is null
 	       and (select array_agg(m.target) from comment_mentions m where m.comment_id = c.id) = array['session:' || $3::text]
@@ -87,9 +86,8 @@ const acceptCommentByAuthor = `coalesce(
 // session an attempt of a direct post went to records that it took the post as its user's own
 // turn, and is answered the post's stored body. It keeps each check the take of a message made,
 // in its order and with its code, holding the take to a post written to the session
-// (acceptDirectComment); a post no session owns is 409 COMMENT_HAS_NO_OWNER. An attempt a Stop of
-// the session withdrew, which no other check refuses, is 409 ACCEPT_WITHDRAWN, since the session
-// dropped the post at that Stop.
+// (acceptDirectComment). An attempt a Stop of the session withdrew, which no other check refuses,
+// is 409 ACCEPT_WITHDRAWN, since the session dropped the post at that Stop.
 // The attempt it already accepted for the same session answers the attempt
 // and writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and
 // DELIVERY_NOT_FOUND at /api/v2. It writes accepted_at as the transaction's now(), the time its
@@ -128,11 +126,6 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if comment.IssueKey == nil && comment.ArtifactID == nil && comment.DirectSessionID == nil {
-		writeError(w, r, apicode.CommentHasNoOwner,
-			"this post to a role has reached no session yet, so no session takes it as its turn")
 		return
 	}
 	var target *string

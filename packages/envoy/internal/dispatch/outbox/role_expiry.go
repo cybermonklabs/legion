@@ -99,7 +99,7 @@ func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, e
 		if err != nil || !held {
 			return holderWrite{}, err
 		}
-		if err := attempts.lockOwner(ctx, deps, tx); err != nil {
+		if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 			return holderWrite{}, err
 		}
 		var found bool

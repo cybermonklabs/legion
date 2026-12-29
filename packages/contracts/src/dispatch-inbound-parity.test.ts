@@ -1501,7 +1501,7 @@ const recordedDirectPostFrames = JSON.parse(
       import.meta.url
     )
   ).text()
-) as readonly { readonly kind: string; readonly withheld?: boolean; readonly frame: unknown }[];
+) as readonly { readonly kind: string; readonly frame: unknown }[];
 
 function disagreement(sample: Sample): string | null {
   const old = OLD[sample.parser].safeParse(sample.frame);
@@ -1533,15 +1533,12 @@ describe("the inbound parsers read every recorded frame as they did", () => {
   }
 
   test("each recorded frame of a direct post is its kind's base, but for what names the post", () => {
-    const found = recordedDirectPostFrames
-      .filter((entry) => entry.withheld !== true)
-      .map(({ kind, frame }) => {
-        const base = DIRECT_POST_BASES[kind];
-        if (base === undefined)
-          return `a recorded frame of kind "${kind}", which is none of the six`;
-        const unlike = unlikeBase(base, frame, new Map());
-        return unlike === null ? null : `${kind}: ${unlike}`;
-      });
+    const found = recordedDirectPostFrames.map(({ kind, frame }) => {
+      const base = DIRECT_POST_BASES[kind];
+      if (base === undefined) return `a recorded frame of kind "${kind}", which is none of the six`;
+      const unlike = unlikeBase(base, frame, new Map());
+      return unlike === null ? null : `${kind}: ${unlike}`;
+    });
     expect(found.filter((unlike) => unlike !== null)).toEqual([]);
   });
 });

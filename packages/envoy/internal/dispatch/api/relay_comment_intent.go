@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -214,10 +213,6 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		}
 		return resolvedDelivery{}, instead, nil
 	}
-	if carriedWithNoOwner(comment) && recorded.SessionID != nil {
-		comment.DirectSessionID = recorded.SessionID
-		c.comment = comment
-	}
 	c.target, c.recorded, c.renewed, c.firstTry = target, recorded, renewed, firstTry
 
 	if err := hydrateCommentReplyBlocks(ctx, c.s.deps.Store.Pool, everyReader, &comment); err != nil {
@@ -351,106 +346,19 @@ func (c *commentRelay) post() listenerwire.DispatchPost {
 }
 
 func (c *commentRelay) ownerEvents() []model.Event {
-	if carriedWithNoOwner(c.comment) {
-		return nil
-	}
 	return []model.Event{commentDeliveryReceipt(c.comment, c.actor, model.CommentDelivery{})}
 }
 
 func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle) (settledAttempt, error) {
-	if carriedWithNoOwner(c.comment) {
-		if err := lockCarriedThread(ctx, tx, c.comment); err != nil {
-			return settledAttempt{}, err
-		}
-	}
 	settled, err := c.settleAttemptRow(ctx, tx, in)
 	if err != nil {
-		return settledAttempt{}, err
-	}
-	if err := c.moveOwnerOnto(ctx, tx, settled); err != nil {
 		return settledAttempt{}, err
 	}
 	return c.settled(settled, !c.superseded), nil
 }
 
-func (c *commentRelay) moveOwnerOnto(ctx context.Context, tx pgx.Tx, row model.CommentDelivery) error {
-	if !carriedWithNoOwner(c.comment) || row.SessionID == nil {
-		return nil
-	}
-	if err := moveCarriedOwner(ctx, tx, c.comment, *row.SessionID); err != nil {
-		return err
-	}
-	c.comment.DirectSessionID = row.SessionID
-	return nil
-}
-
-func carriedWithNoOwner(comment model.Comment) bool {
-	return comment.IssueKey == nil && comment.ArtifactID == nil && comment.DirectSessionID == nil
-}
-
 func commentDeletedSQL(param string) string {
 	return `coalesce((select deleted.deleted_at is not null from comments deleted where deleted.id = ` + param + `::uuid), true)`
-}
-
-func carriedThreadHead(comment model.Comment) string {
-	if comment.ReplyTo != nil {
-		return *comment.ReplyTo
-	}
-	return comment.ID
-}
-
-// lockCarriedThread takes the rows of the posts whose owner moveCarriedOwner moves. A relay takes
-// them before the attempt's row, the order in which a take, an answer and a delete of a direct post
-// lock the two.
-func lockCarriedThread(ctx context.Context, tx pgx.Tx, comment model.Comment) error {
-	rows, err := tx.Query(ctx, `select id::text from comments where id = $1::uuid or reply_to = $1::uuid`, carriedThreadHead(comment))
-	if err != nil {
-		return fmt.Errorf("read the carried post's thread: %w", err)
-	}
-	thread, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("read the carried post's thread: %w", err)
-	}
-	return refs.LockCommentOwners(ctx, tx, thread)
-}
-
-func moveCarriedOwner(ctx context.Context, tx pgx.Tx, comment model.Comment, session string) error {
-	head := carriedThreadHead(comment)
-	if _, err := tx.Exec(ctx, `
-		with moved as (
-			update comments set direct_session_id = $2
-			where (id = $1::uuid or reply_to = $1::uuid)
-			  and direct_session_id is null and carried_role is not null and issue_key is null
-			returning id
-		)
-		insert into comment_owner_moves (comment_id, moved_at)
-		select id, now() from moved
-		on conflict (comment_id) do update set moved_at = excluded.moved_at`, head, session); err != nil {
-		return fmt.Errorf("make the session the owner of the carried post: %w", err)
-	}
-	return restateMovedThread(ctx, tx, head)
-}
-
-// restateMovedThread restates the node of each post of head's thread whose owner moved, in the
-// transaction that moved it, since a node's parties are set when the node is written. The bridge's
-// trigger writes no node, so a move it records for a base write waits for the census's comment
-// pass.
-func restateMovedThread(ctx context.Context, tx pgx.Tx, head string) error {
-	rows, err := tx.Query(ctx, `
-		select m.comment_id::text from comment_owner_moves m join comments c on c.id = m.comment_id
-		where c.id = $1::uuid or c.reply_to = $1::uuid
-		order by m.comment_id`, head)
-	if err != nil {
-		return fmt.Errorf("read the owner moves of the carried post's thread: %w", err)
-	}
-	moved, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("read the owner moves of the carried post's thread: %w", err)
-	}
-	if _, err := refs.RestateOwnerMoves(ctx, tx, moved); err != nil {
-		return fmt.Errorf("restate the parties of the carried post's thread: %w", err)
-	}
-	return nil
 }
 
 func (c *commentRelay) settleAttemptRow(ctx context.Context, tx pgx.Tx, in relaySettle) (model.CommentDelivery, error) {
@@ -495,12 +403,6 @@ func (c *commentRelay) settleAttemptRow(ctx context.Context, tx pgx.Tx, in relay
 }
 
 func (c *commentRelay) readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (settledAttempt, bool, error) {
-	if carriedWithNoOwner(c.comment) {
-		if err := tx.QueryRow(ctx, `select direct_session_id from comments where id = $1`, c.intent.PostID).
-			Scan(&c.comment.DirectSessionID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return settledAttempt{}, false, err
-		}
-	}
 	var mine bool
 	row, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`, claimed_at is not distinct from $4
@@ -524,7 +426,6 @@ func (c *commentRelay) settled(row model.CommentDelivery, reached bool) settledA
 	return settledAttempt{
 		state: row.State, error: row.Error, replied: row.ReplyID != nil, sessionID: session,
 		createdAt: row.CreatedAt, receipt: receipt, reached: reached,
-		unowned: carriedWithNoOwner(c.comment),
 	}
 }
 
@@ -558,11 +459,6 @@ func (s *server) recordCommentIntentResolution(
 		return model.CommentDelivery{}, claim, false, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if carriedWithNoOwner(comment) {
-		if err := lockCarriedThread(ctx, tx, comment); err != nil {
-			return model.CommentDelivery{}, claim, false, false, err
-		}
-	}
 	if err := lockCommentAttemptTx(ctx, tx, comment.ID, target.Target, claim.attempt); err != nil {
 		return model.CommentDelivery{}, claim, false, false, err
 	}
@@ -585,11 +481,6 @@ func (s *server) recordCommentIntentResolution(
 	}
 	if err != nil {
 		return model.CommentDelivery{}, claim, false, false, err
-	}
-	if carriedWithNoOwner(comment) && recorded.SessionID != nil {
-		if err := moveCarriedOwner(ctx, tx, comment, *recorded.SessionID); err != nil {
-			return model.CommentDelivery{}, claim, false, false, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.CommentDelivery{}, claim, false, false, err

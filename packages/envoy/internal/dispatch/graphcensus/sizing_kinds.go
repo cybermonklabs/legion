@@ -147,11 +147,6 @@ func storeKinds() []StoreKind {
 		Driver: "comments.created_at: each alias_of and recorded_as the credential that wrote one proved",
 		count:  `(select coalesce(sum(aliases), 0) from sized_comments)`,
 	}, {
-		Name: "owner_move", MovedBy: movedHere, Tuples: 1,
-		Driver: "comments.created_at of a post carried to a role that has taken its owner: the parties the census's comment" +
-			" pass restates once the bridge records the move (comment_owner_moves)",
-		count: `(select count(*) from sized_comments where owner_moved)`,
-	}, {
 		Name: "delivery", MovedBy: movedHere, Tuples: 1,
 		Driver: "comment_deliveries.created_at, taken by the listener: a delivered_to for each attempt that reached its destination," +
 			" but a moved post's attempt, whose delivered_to message_delivery counts",
@@ -597,9 +592,8 @@ func reachesANode(topic string) string {
 // pass states, so the comment's own terms count it, while the inbox terms count it once as the
 // message it was. Its thread is its reply_to, the root the bridge found up in_reply_to as
 // user_threads_message finds one, and only a moved post on an issue is in a thread a person takes
-// part in. Its message names a target where it is on no issue and has a session or the role it was
-// carried to, and on an issue where it was written with a mention: one an edit added is the
-// comment's alone.
+// part in. Its message names a target where it is on no issue, and on an issue where it was written
+// with a mention: one an edit added is the comment's alone.
 var sizingWritesWith = `
 	with sized_comments as (
 		select c.id, coalesce(c.ask_id, c.reply_to, c.id) as thread,
@@ -607,9 +601,8 @@ var sizingWritesWith = `
 		       (c.reply_to is not null or c.ask_id is not null or c.answers is not null
 		        or c.replies_to_block is not null) as replies,
 		       c.moved, c.issue_key is not null as threaded, c.broadcast_id,
-		       c.moved and case when c.issue_key is null then c.direct_session_id is not null or c.carried_role is not null
-		                        else exists (select 1 from comment_mentions n where n.comment_id = c.id and n.added_at is null) end as targeted,
-		       c.carried_role is not null and c.direct_session_id is not null as owner_moved,
+		       c.moved and (c.issue_key is null
+		                    or exists (select 1 from comment_mentions n where n.comment_id = c.id and n.added_at is null)) as targeted,
 		       (` + authoredLink("c.author") + `) is not null as authored,
 		       coalesce(octet_length(anchor.ref_key) <= ` + addressBound + `, false) as anchored,
 		       coalesce(octet_length(owner.ref_key) <= ` + addressBound + `, false) as owned,

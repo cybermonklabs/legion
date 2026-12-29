@@ -668,11 +668,9 @@ func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectio
 var bridgeProjectionWrites = map[string][]string{
 	"migration": {
 		"20261227170104_message_bridge.up.sql: insert into comments",
-		"20261227170104_message_bridge.up.sql: update comments setting direct_session_id (the comment's node, as one of its parties)",
 	},
 	"stored function": {
 		"message_comments_make(uuid[]): insert into comments",
-		"message_thread_takes_session(uuid): update comments setting direct_session_id (the comment's node, as one of its parties)",
 	},
 }
 

@@ -175,19 +175,14 @@ function directPostBases(): [string, Json, number][] {
   if (!existsSync(directPostFramesFile)) return [];
   const entries = JSON.parse(readFileSync(directPostFramesFile, "utf8")) as {
     kind: string;
-    withheld?: boolean;
     frame: Json;
   }[];
-  return entries
-    .filter((entry) => entry.withheld !== true)
-    .map((entry): [string, Json, number] => {
-      if (!directPostKinds.includes(entry.kind)) {
-        throw new Error(
-          `the frames fixture holds a frame of kind "${entry.kind}", none of the six`
-        );
-      }
-      return [entry.kind, entry.frame, 3];
-    });
+  return entries.map((entry): [string, Json, number] => {
+    if (!directPostKinds.includes(entry.kind)) {
+      throw new Error(`the frames fixture holds a frame of kind "${entry.kind}", none of the six`);
+    }
+    return [entry.kind, entry.frame, 3];
+  });
 }
 
 export function dispatchFrameCorpus(): DispatchFrameCase[] {

@@ -417,29 +417,29 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 	}
 
 	const commentAt, messageAt = "/api/v1/comments/", "/api/v1/messages/"
-	t.Run("a message to a role, on no issue", func(t *testing.T) {
-		const role, held = "role:reviewer", "s-held-the-role"
+	t.Run("a direct message", func(t *testing.T) {
+		const session, target = "s-of-the-message", "session:s-of-the-message"
 		var message string
 		if err := rig.database.Pool.QueryRow(t.Context(), `
 			insert into messages (author, body, target) values ('{"kind": "user", "id": "alice"}', 'Can this ship?', $1) returning id::text
-		`, role).Scan(&message); err != nil {
+		`, target).Scan(&message); err != nil {
 			t.Fatalf("write the message: %v", err)
 		}
 		exec(t, `
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
-			values ($1, 1, 'steer', $2, 'failed', 'the listener did not answer'), ($1, 2, 'steer', '', 'failed', 'no session holds the role')
-		`, message, held)
+			values ($1, 1, 'steer', $2, 'failed', 'the listener did not answer'), ($1, 2, 'steer', $2, 'failed', 'the listener did not answer')
+		`, message, session)
 		exec(t, `
 			insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, state,
 				created_at, first_tried_at, settled_at)
 			select $2, $1, $3::text, attempt, $3::text, 'direct', 'steer', gen_random_uuid()::text, 'failed',
 				now() - interval '9 days', now() - interval '8 days', now() - attempt * interval '1 day'
 			from generate_series(1, 2) attempt
-		`, message, model.IntentPostMessage, role)
-		for _, read := range []string{messageAt + message, "/api/v2/messages/" + message, "/api/v1/agents/" + held + "/messages"} {
+		`, message, model.IntentPostMessage, target)
+		for _, read := range []string{messageAt + message, "/api/v2/messages/" + message, "/api/v1/agents/" + session + "/messages"} {
 			doc := world.readNow(t, read)
 			for attempt := 1; attempt <= 2; attempt++ {
-				requireTimes(t, "GET "+read, doc, message, role, attempt, intentTimes(t, rig.database, message, role, attempt))
+				requireTimes(t, "GET "+read, doc, message, target, attempt, intentTimes(t, rig.database, message, target, attempt))
 			}
 		}
 	})

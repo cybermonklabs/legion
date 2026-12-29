@@ -11,8 +11,8 @@ import (
 // document out of search_items and deletes such a comment's row that stands.
 const searchItemsCommentOwnerVersion = 20261227170015
 
-// A comment with no issue and no document, a post of a direct conversation or a message to a role
-// carried to the comment side, is in no search source of either build. Its insert or edit by SQL,
+// A comment with no issue and no document, a post of a direct conversation, is in no search source
+// of either build. Its insert or edit by SQL,
 // as each build's writer and the bridge write it, stores no vector and queues no search item,
 // while an issue's comment stores its vector and queues its item as before. No drain of a queue row
 // that names it writes its row of search_items, and a direct upsert of that row, as a base build's
@@ -31,7 +31,7 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 	issue := seedSearchItemsIssue(t, store, 1, "The comments' issue")
 	drainSearchItems(t, store)
 
-	direct, carried, ownedLater, onIssue := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	direct, onIssue := uuid.NewString(), uuid.NewString()
 	for _, row := range []struct {
 		name      string
 		id        string
@@ -45,14 +45,6 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 			[]any{direct, searchItemsAlice}, false},
 		{"the direct post's edit", direct,
 			`update comments set body = 'A direct post about tables, edited.', edited_at = now() where id = $1`, []any{direct}, false},
-		{"a carried post to a role with no owner", carried,
-			`insert into comments (id, carried_role, author, body) values ($1, 'role:reviewer', $2, 'A post to a role about tables.')`,
-			[]any{carried, searchItemsAlice}, false},
-		{"a carried post to a role whose owner is set later", ownedLater,
-			`insert into comments (id, carried_role, author, body) values ($1, 'role:reviewer', $2, 'Another post to a role about tables.')`,
-			[]any{ownedLater, searchItemsAlice}, false},
-		{"its owner set", ownedLater,
-			`update comments set direct_session_id = 'sess-2' where id = $1`, []any{ownedLater}, false},
 		{"an issue's comment", onIssue,
 			`insert into comments (id, issue_key, author, body) values ($1, $2, $3, 'A comment on the issue about tables.')`,
 			[]any{onIssue, issue, searchItemsAlice}, true},
@@ -88,7 +80,7 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 			}
 		}
 	}
-	owned := map[string]bool{direct: false, carried: false, ownedLater: false, onIssue: true}
+	owned := map[string]bool{direct: false, onIssue: true}
 	held("after the worker drained each write", owned)
 
 	// A queue row that names a direct post, as a trigger of an earlier text wrote one.

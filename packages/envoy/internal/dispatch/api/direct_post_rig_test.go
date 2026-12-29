@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -95,32 +94,6 @@ func (rig *directPostRig) post(t *testing.T, version, session, body string) stri
 		ID string `json:"id"`
 	}](t, response).ID
 	awaitIntentsSettled(t, rig.database, id)
-	return id
-}
-
-// ownerlessRolePost writes, as a base process writes it, a message of body to directRole with no
-// issue whose attempt the listener kept for the role, and answers its id: the bridge carries it as
-// a comment marked carried_role that no session owns.
-func (rig *directPostRig) ownerlessRolePost(t *testing.T, body string) string {
-	t.Helper()
-	ctx := context.Background()
-	var id string
-	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target) values ($1::jsonb, $2, $3) returning id::text`,
-		`{"kind":"user","id":"alice"}`, body, "role:"+directRole).Scan(&id); err != nil {
-		t.Fatalf("write a base message to role %s: %v", directRole, err)
-	}
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', '', 'queued')`, id); err != nil {
-		t.Fatalf("write the kept attempt of the base message %s: %v", id, err)
-	}
-	var carried, owner *string
-	if err := rig.database.Pool.QueryRow(ctx, `select carried_role, direct_session_id from comments where id = $1`, id).Scan(&carried, &owner); err != nil {
-		t.Fatalf("read the comment the bridge made of message %s: %v", id, err)
-	}
-	if carried == nil || *carried != "role:"+directRole || owner != nil {
-		t.Fatalf("the bridge made message %s as carried_role %v owned by %v, want role:%s and no owner", id, carried, owner, directRole)
-	}
 	return id
 }
 

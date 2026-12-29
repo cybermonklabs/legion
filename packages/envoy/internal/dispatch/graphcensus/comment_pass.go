@@ -23,82 +23,23 @@ const commentPassBatches = 4
 // writeCommentPass is the object pass's comment pass (WriteOwedObjectNodes): the bridge makes the
 // comment of every message with no node and no facts, in the copy and in a base build's write
 // alike, since a trigger writes no node, so the pass reads rows, not events, and states them
-// through the comment backfill's own statements. It runs three arms, each of which holds back
-// none of the others: a failure is answered joined with the rest, and the next run reads again
-// what the failed one left.
+// through the comment backfill's own statements. It runs two arms, neither of which holds back the
+// other: a failure is answered joined with the rest, and the next run reads again what the failed
+// one left.
 //
-//   - The owner moves (restateMovedOwners): each comment whose owner the bridge's trigger set for a
-//     base write, which records it in comment_owner_moves rather than write the node's parties.
 //   - The comments naming no node (writeCommentRows): each one's node, facts and author, caused by
 //     the event that stored it.
 //   - The direct posts whose node holds no parties (fillDirectPostParties): a build before this one
 //     states the node of a comment naming none with no parties, and names it on the row, so no
 //     other arm reads it again.
 //
-// The first two spend budget, each batch that writes one of its batches, nil being no bound, and
-// answer more where one stopped with rows left; the third reads one batch a run from a cursor of
+// The first spends budget, each batch that writes one of its batches, nil being no bound, and
+// answers more where it stopped with rows left; the second reads one batch a run from a cursor of
 // its own. It answers how many comments it wrote the node or the parties of.
 func writeCommentPass(ctx context.Context, database *store.Store, budget *int) (rows int64, more bool, err error) {
-	restated, movesLeft, movesErr := restateMovedOwners(ctx, database, budget)
-	written, commentsLeft, commentsErr := writeCommentRows(ctx, database, budget)
+	written, more, commentsErr := writeCommentRows(ctx, database, budget)
 	filled, fillErr := fillDirectPostParties(ctx, database)
-	return restated + written.Rows + filled, movesLeft || commentsLeft, errors.Join(movesErr, commentsErr, fillErr)
-}
-
-// restateMovedOwners restates the parties of the node of every comment comment_owner_moves names,
-// walking its rows one batch at a time in comment order (restateOwnerMoveBatch), and answers how
-// many nodes it restated. Each batch spends one of budget's batches, nil being no bound; once budget
-// is spent it answers whether a row is left (more).
-func restateMovedOwners(ctx context.Context, database *store.Store, budget *int) (restated int64, more bool, err error) {
-	after := zeroUUID
-	for {
-		var ids []string
-		rows, err := database.Pool.Query(ctx, `
-			select comment_id::text from comment_owner_moves where comment_id > $1::uuid order by comment_id limit $2
-		`, after, backfillBatch)
-		if err != nil {
-			return restated, false, fmt.Errorf("read the comments whose owner moved: %w", err)
-		}
-		if ids, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return restated, false, fmt.Errorf("read the comments whose owner moved: %w", err)
-		}
-		if len(ids) == 0 {
-			return restated, false, nil
-		}
-		if budget != nil && *budget == 0 {
-			return restated, true, nil
-		}
-		written, err := restateOwnerMoveBatch(ctx, database, ids)
-		if err != nil {
-			return restated, false, err
-		}
-		restated += written
-		if budget != nil {
-			*budget--
-		}
-		if len(ids) < backfillBatch {
-			return restated, false, nil
-		}
-		after = ids[len(ids)-1]
-	}
-}
-
-// restateOwnerMoveBatch restates the moves of ids in one transaction of its own
-// (refs.RestateOwnerMoves), which takes the lock each comment stands under first.
-func restateOwnerMoveBatch(ctx context.Context, database *store.Store, ids []string) (int64, error) {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("begin a batch of owner moves: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	restated, err := refs.RestateOwnerMoves(ctx, tx, ids)
-	if err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit a batch of owner moves: %w", err)
-	}
-	return restated, nil
+	return written.Rows + filled, more, errors.Join(commentsErr, fillErr)
 }
 
 // fillDirectPostParties reads one batch of the direct posts, in the order of

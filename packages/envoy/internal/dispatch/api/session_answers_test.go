@@ -854,33 +854,6 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	roleReply := f.message(t, map[string]any{"body": "The diff is up.", "in_reply_to": roleRoot}, "alice")
 	sentToSession(roleReply)
 	cases["a person's reply in the role's thread on the issue"] = targetedCase{ID: roleReply, Targeted: true}
-	issueless := func(statement, from string) string {
-		t.Helper()
-		var id string
-		if err := f.database.Pool.QueryRow(context.Background(), statement, from).Scan(&id); err != nil {
-			t.Fatalf("write a message on no issue to %s: %v", toRole, err)
-		}
-		if _, err := f.database.Pool.Exec(context.Background(), `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-			select id, 1, 'btw', $2, 'sent', author from messages where id = $1
-		`, id, answersSession); err != nil {
-			t.Fatalf("write message %s's attempt sent to %s: %v", id, answersSession, err)
-		}
-		return id
-	}
-	issuelessRoot := issueless(`
-		insert into messages (author, body, target)
-		select c.author, 'Review the queue.', m.target
-		from comments c join comment_mentions m on m.comment_id = c.id
-		where c.id = $1
-		returning id::text
-	`, roleRoot)
-	cases["an issue-less Send to the session's role"] = targetedCase{ID: issuelessRoot, Targeted: true}
-	cases["a person's reply in the issue-less role thread"] = targetedCase{ID: issueless(`
-		insert into messages (author, body, target, in_reply_to)
-		select author, 'Any news on the queue?', target, id from messages where id = $1
-		returning id::text
-	`, issuelessRoot), Targeted: true}
 	cases["a command that ran"] = targetedCase{ID: command("/effort high", map[string]any{
 		"body": "Thinking set to high.", "command_outcome": "ran",
 	}, http.StatusCreated), Targeted: true, Outcome: model.SessionAnswerCommandRan}

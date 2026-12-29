@@ -769,7 +769,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		if threadTarget.ReplyRoot != nil {
 			head = threadTarget.ReplyRoot.Author
 		}
-		reads.project, reads.parties = graphstore.CommentScope("", "", *owner.SessionID, "", head)
+		reads.project, reads.parties = graphstore.CommentScope("", "", *owner.SessionID, head)
 	}
 	_, onMessageRoute := messageRouteOf(r)
 	keepsMessageMark := onMessageRoute && actor.Kind == "user" && owner.SessionID == nil

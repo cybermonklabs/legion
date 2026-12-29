@@ -32,7 +32,6 @@ const frames = JSON.parse(
 ) as readonly {
   readonly kind: string;
   readonly frame: DirectPostFrame;
-  readonly withheld?: boolean;
 }[];
 const directory = temporaryDirectory("base-release-reader");
 let base: BaseReleaseReader;
@@ -54,12 +53,7 @@ function envelope(frame: unknown): string {
 }
 
 test("the archived base reader shows every release-one frame as a comment card", () => {
-  expect(
-    frames
-      .filter(({ withheld }) => withheld !== true)
-      .map(({ kind }) => kind)
-      .sort()
-  ).toEqual(
+  expect(frames.map(({ kind }) => kind).sort()).toEqual(
     [
       "direct post",
       "reply in a direct conversation",

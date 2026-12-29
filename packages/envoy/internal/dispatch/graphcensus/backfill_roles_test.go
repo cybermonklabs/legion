@@ -148,9 +148,17 @@ func TestTheBackfillGivesAMovedPostsSessionAndRoleTheirNodesWithTheMessageTables
 	)
 	ctx := context.Background()
 	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		with project as (insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice') returning key)
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'MOVED-1', key, 1, 'Moved posts', '{"kind":"user","id":"alice"}', 'U0001' from project
+	`); err != nil {
+		t.Fatalf("write the issue: %v", err)
+	}
 	var message string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'For the role alone.', $1)
+		insert into messages (issue_key, author, body, target)
+		values ('MOVED-1', '{"kind":"user","id":"alice"}', 'For the role alone.', $1)
 		returning id::text
 	`, "role:"+role).Scan(&message); err != nil {
 		t.Fatalf("write the message to the role: %v", err)
