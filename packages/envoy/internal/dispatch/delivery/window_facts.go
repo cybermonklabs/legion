@@ -592,8 +592,8 @@ func writeWindowReview(ctx context.Context, tx pgx.Tx, r PullRequestReview, writ
 		on conflict (repo, number, reviewer) do update
 		set review_id = excluded.review_id, state = excluded.state, commit_sha = excluded.commit_sha, submitted_at = excluded.submitted_at,
 			write_access = excluded.write_access
-		where (excluded.submitted_at, excluded.review_id, excluded.state = 'DISMISSED')
-			> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')`,
+		where (excluded.review_id, excluded.submitted_at, excluded.state = 'DISMISSED')
+			> (pull_request_reviews.review_id, pull_request_reviews.submitted_at, pull_request_reviews.state = 'DISMISSED')`,
 		r.Repo, r.Number, windowReviewer(r.Reviewer), r.ReviewID, r.State, r.CommitSHA, r.SubmittedAt, writeAccess)
 	return err
 }
