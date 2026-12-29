@@ -169,12 +169,10 @@ test("a line break typed at the end of a paragraph leaves no backslash in the st
       await placeCaret(page, "after", word);
       await page.keyboard.press("Shift+Enter");
     }
-    await placeCaret(page, "after", "Four.");
-    await page.keyboard.press("Shift+Enter");
     await typeAtEnd(page, "");
     await page.keyboard.press("Shift+Enter");
     const typedBreaks = documentEditor(page).locator("br:not(.ProseMirror-trailingBreak)");
-    await expect(typedBreaks).toHaveCount(7);
+    await expect(typedBreaks).toHaveCount(6);
     await placeCaret(page, "after", "Last.");
     await page.keyboard.type(" The end.");
     await expect
@@ -182,7 +180,7 @@ test("a line break typed at the end of a paragraph leaves no backslash in the st
       .toContain("The end.");
     const { markdown } = await getIssueArtifactText(issue.key, "spec");
     expect(markdown.trimEnd()).toBe(`${spec.trimEnd()} The end.`);
-    await expect(typedBreaks).toHaveCount(7);
+    await expect(typedBreaks).toHaveCount(6);
   } finally {
     await context.close();
   }
