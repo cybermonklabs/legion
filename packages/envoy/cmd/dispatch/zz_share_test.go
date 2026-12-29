@@ -11,22 +11,30 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
+func zzVacuum(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) events`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestZZTesterCancelledShares(t *testing.T) {
 	database, _ := seedV1Lists(t, issuelistseed.Tenfold)
-	execV1(t, database, "vacuum", `vacuum (analyze) events`)
+	zzVacuum(t, database)
 	texts := api.ZZTexts()
 	shown := map[string]bool{}
-	for _, share := range []int{0, 2, 5, 10, 15, 20, 30, 50} {
+	for _, share := range []int{0, 5, 10, 15, 20, 25, 35, 50} {
 		n := execV1(t, database, "cancel closes", `
 			update events e set payload = e.payload || '{"close": {"disposition": "cancelled"}}'::jsonb
 			where e.payload #>> '{close,disposition}' is distinct from 'cancelled' and e.id in (
 				select (select c.id from events c where c.issue_key = i.key and c.type = 'issue.closed' order by c.seq desc limit 1)
 				from issues i where i.status = 'done' and hashtext(i.key) & 1023 < $1 * 1024 / 100
 			)`, share)
-		execV1(t, database, "vacuum", `vacuum (analyze) events`)
+		zzVacuum(t, database)
 		var cancelled int
 		if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled'`).Scan(&cancelled); err != nil {
 			t.Fatal(err)
