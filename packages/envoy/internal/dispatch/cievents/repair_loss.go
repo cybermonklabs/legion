@@ -210,9 +210,19 @@ from page order by raw_seq, receipt_seq, delivery_guid`
 const rangeReceipts = rangeReceiptsPage + rangeReceiptsRest
 
 // rangeReceiptsWithout is rangeReceipts without the receipts of the owners $9 names (lower case),
-// whose installation a refusal stopped for the rest of the pass.
+// whose installation a refusal stopped for the rest of the pass, and without an owed receipt whose
+// key holds a live claim. A pinned scan starts at the stopped receipt each pass, so the receipts
+// of other owners it read in an earlier pass come first again: each stays owed until the intake
+// applies its answer, and its claim stands until its lease ends, so no read of it is due. Leaving
+// them out gives the scan bound to receipts a read can repair. A covered receipt stays, for its
+// mark.
 const rangeReceiptsWithout = rangeReceiptsPage + `
-		and lower(split_part(r.repo,'/',1)) <> all($9::text[])` + rangeReceiptsRest
+		and lower(split_part(r.repo,'/',1)) <> all($9::text[])
+		and (c.covered or not exists (select from ci_receipt_repairs k
+			where (k.raw_stream, k.stream_epoch, k.repo, k.kind, k.object_id, k.context, k.attempt) =
+				(r.raw_stream, r.stream_epoch, lower(r.repo), r.kind, r.object_id, r.context, r.attempt)
+				and k.head_key = case when r.kind = 'status' then r.head_sha else '' end
+				and k.claim_through > 0 and k.claim_until > clock_timestamp()))` + rangeReceiptsRest
 
 func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, after lossPosition, limit int) ([]lossReceipt, error) {
 	return collect(ctx, s.Pool, rangeReceipts, scanLossReceipt,
