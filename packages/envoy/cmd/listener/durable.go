@@ -118,12 +118,7 @@ func startListenerSubscription(ctx context.Context, client *bus.Client, consumer
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return client.Subscribe(
-		"",
-		handler,
-		nats.Bind(bus.Stream, consumer),
-		nats.ManualAck(),
-	)
+	return client.Subscribe("", bus.Stream, consumer, handler, nats.ManualAck())
 }
 
 func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) error {

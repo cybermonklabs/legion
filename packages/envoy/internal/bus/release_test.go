@@ -15,25 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func releaseDurable(t *testing.T, client *bus.Client, name string) string {
-	t.Helper()
-	if _, err := client.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable:        name,
-		DeliverSubject: natsgo.NewInbox(),
-		AckPolicy:      natsgo.AckExplicitPolicy,
-		FilterSubjects: bus.StreamSubjects(),
-	}); err != nil {
-		t.Fatalf("add the durable %s: %v", name, err)
-	}
-	return name
-}
-
 func bindCounting(t *testing.T, client *bus.Client, consumer string, count *atomic.Int32) *natsgo.Subscription {
 	t.Helper()
-	sub, err := client.Subscribe("", func(msg *natsgo.Msg) {
+	sub, err := client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) {
 		count.Add(1)
 		_ = msg.Ack()
-	}, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
+	}, natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the durable: %v", err)
 	}
@@ -106,7 +93,7 @@ func TestADrainedSubscriptionIsNotBoundAgainByAReconnect(t *testing.T) {
 				t.Fatalf("connect: %v", err)
 			}
 			defer client.Close()
-			consumer := releaseDurable(t, client, "released")
+			consumer := allNotificationsDurable(t, client, "released", natsgo.DeliverAllPolicy)
 			hooked := make(chan struct{}, 8)
 			client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
 				hooked <- struct{}{}
@@ -165,7 +152,7 @@ func TestDrainSubscriptionEndsWhatARestoreBoundAfterTheSubscriptionEnded(t *test
 		t.Fatalf("connect: %v", err)
 	}
 	defer client.Close()
-	consumer := releaseDurable(t, client, "released")
+	consumer := allNotificationsDurable(t, client, "released", natsgo.DeliverAllPolicy)
 	hooked := make(chan struct{}, 8)
 	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
 		hooked <- struct{}{}
@@ -216,7 +203,7 @@ func TestDrainSubscriptionWhileTheConnectionIsDownLeavesNoPushBindingBehind(t *t
 		t.Fatalf("connect the second client: %v", err)
 	}
 	defer direct.Close()
-	consumer := releaseDurable(t, direct, "released")
+	consumer := allNotificationsDurable(t, direct, "released", natsgo.DeliverAllPolicy)
 	hooked := make(chan struct{}, 8)
 	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
 		hooked <- struct{}{}
@@ -277,7 +264,7 @@ func TestDrainSubscriptionWhileTheDrainIsInFlightLeavesNoPushBindingBehind(t *te
 		t.Fatalf("connect the second client: %v", err)
 	}
 	defer direct.Close()
-	consumer := releaseDurable(t, direct, "released")
+	consumer := allNotificationsDurable(t, direct, "released", natsgo.DeliverAllPolicy)
 	hooked := make(chan struct{}, 8)
 	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
 		hooked <- struct{}{}
@@ -289,12 +276,12 @@ func TestDrainSubscriptionWhileTheDrainIsInFlightLeavesNoPushBindingBehind(t *te
 	letGo := sync.OnceFunc(func() { close(held) })
 	defer letGo()
 	var stopped atomic.Int32
-	sub, err := client.Subscribe("", func(msg *natsgo.Msg) {
+	sub, err := client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) {
 		stopped.Add(1)
 		_ = msg.Ack()
 		handling <- struct{}{}
 		<-held
-	}, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
+	}, natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the durable: %v", err)
 	}
@@ -348,7 +335,7 @@ func TestDrainSubscriptionWhileTheConnectionIsLiveStillDrains(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	defer client.Close()
-	consumer := releaseDurable(t, client, "released")
+	consumer := allNotificationsDurable(t, client, "released", natsgo.DeliverAllPolicy)
 
 	var (
 		handedMu sync.Mutex
@@ -359,7 +346,7 @@ func TestDrainSubscriptionWhileTheConnectionIsLiveStillDrains(t *testing.T) {
 	letGo := sync.OnceFunc(func() { close(held) })
 	defer letGo()
 	var hold sync.Once
-	sub, err := client.Subscribe("", func(msg *natsgo.Msg) {
+	sub, err := client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) {
 		if meta, err := msg.Metadata(); err == nil {
 			handedMu.Lock()
 			handed[meta.Sequence.Stream] = true
@@ -370,7 +357,7 @@ func TestDrainSubscriptionWhileTheConnectionIsLiveStillDrains(t *testing.T) {
 			<-held
 		})
 		_ = msg.Ack()
-	}, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
+	}, natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the durable: %v", err)
 	}
@@ -411,8 +398,8 @@ func TestDrainSubscriptionOfAReplacedSubscriptionKeepsTheReplacement(t *testing.
 		t.Fatalf("connect: %v", err)
 	}
 	defer client.Close()
-	replacedDurable := releaseDurable(t, client, "replaced")
-	replacementDurable := releaseDurable(t, client, "replacement")
+	replacedDurable := allNotificationsDurable(t, client, "replaced", natsgo.DeliverAllPolicy)
+	replacementDurable := allNotificationsDurable(t, client, "replacement", natsgo.DeliverAllPolicy)
 
 	var first, second atomic.Int32
 	replaced := bindCounting(t, client, replacedDurable, &first)
@@ -435,10 +422,10 @@ func TestDrainSubscriptionOfAReplacedSubscriptionKeepsTheReplacement(t *testing.
 
 func subscribeAbsent(t *testing.T, client *bus.Client, name string, count *atomic.Int32) {
 	t.Helper()
-	sub, err := client.Subscribe("", func(msg *natsgo.Msg) {
+	sub, err := client.Subscribe("", bus.Stream, name, func(msg *natsgo.Msg) {
 		count.Add(1)
 		_ = msg.Ack()
-	}, natsgo.Bind(bus.Stream, name), natsgo.ManualAck())
+	}, natsgo.ManualAck())
 	if err == nil {
 		t.Fatalf("bound the durable %s before it existed (%v); the test proves nothing", name, sub)
 	}
@@ -473,7 +460,7 @@ func TestAFailedSubscriptionReleasedIsNotBoundByAReconnect(t *testing.T) {
 			var failed atomic.Int32
 			subscribeAbsent(t, client, "failed", &failed)
 			client.ReleaseFailed("")
-			consumer := releaseDurable(t, client, "failed")
+			consumer := allNotificationsDurable(t, client, "failed", natsgo.DeliverAllPolicy)
 
 			if err := tc.reconnect(client); err != nil {
 				t.Fatalf("reconnect: %v", err)
@@ -520,7 +507,7 @@ func TestReleaseFailedUnsubscribesWhatARestoreBound(t *testing.T) {
 
 	var failed atomic.Int32
 	subscribeAbsent(t, client, "failed", &failed)
-	consumer := releaseDurable(t, client, "failed")
+	consumer := allNotificationsDurable(t, client, "failed", natsgo.DeliverAllPolicy)
 	if err := client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
@@ -557,14 +544,14 @@ func TestReleaseFailedKeepsASubscriptionThatBound(t *testing.T) {
 
 	var failed, bound atomic.Int32
 	subscribeAbsent(t, client, "later", &failed)
-	consumer := releaseDurable(t, client, "later")
+	consumer := allNotificationsDurable(t, client, "later", natsgo.DeliverAllPolicy)
 	bindCounting(t, client, consumer, &bound)
 	client.ReleaseFailed("")
 	if !client.SubOK() {
 		t.Fatal("ReleaseFailed gave up a later Subscribe's bound subscription")
 	}
 	const other = "notifications.github.test.other"
-	if _, err := client.Subscribe(other, func(*natsgo.Msg) {}); !errors.Is(err, bus.ErrSubscriptionHeld) {
+	if _, err := client.Subscribe(other, bus.Stream, consumer, func(*natsgo.Msg) {}); !errors.Is(err, bus.ErrSubscriptionHeld) {
 		t.Fatalf("subscribe on another subject: %v, want %v", err, bus.ErrSubscriptionHeld)
 	}
 	client.ReleaseFailed(other)
@@ -589,7 +576,7 @@ func TestDrainSubscriptionDrainsTheHandleARestoreBound(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	defer client.Close()
-	consumer := releaseDurable(t, client, "drained")
+	consumer := allNotificationsDurable(t, client, "drained", natsgo.DeliverAllPolicy)
 	hooked := make(chan struct{}, 8)
 	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
 		hooked <- struct{}{}

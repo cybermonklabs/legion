@@ -87,7 +87,7 @@ func TestAStreamsEpochIsReadOnlyFromItsLeadersAnswer(t *testing.T) {
 		{name: "a server that runs no cluster", answer: info(`{"leader":"n1"}`), epoch: created},
 		{name: "a member answering while its group has no leader", answer: info(`{"name":"envoy-nats","replicas":[{"name":"n1"},{"name":"n2"},{"name":"n3"}]}`), fails: true},
 		{name: "a member naming another peer as the leader", answer: info(`{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`), fails: true},
-		{name: "no stream", answer: []byte(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`)},
+		{name: "no stream", answer: []byte(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`), fails: true},
 		{name: "another error", answer: []byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`), fails: true},
 		{name: "no creation time", answer: []byte(`{"cluster":{"leader":"n1"}}`), fails: true},
 	} {

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // ExpiryStreamState is how the notification stream ends its messages. EarlyDrop says a setting can
@@ -38,6 +40,7 @@ func (c *Client) streamInfo(ctx context.Context, request []byte) (*nats.StreamIn
 		return nil, fmt.Errorf("bus: read the settings of %s: %w", Stream, err)
 	}
 	if info.Error != nil {
+		eventline.APIErrorCode("Client.streamInfo", "STREAM.INFO", int(info.Error.ErrorCode))
 		return nil, fmt.Errorf("bus: read the settings of %s: %w", Stream, info.Error)
 	}
 	return &info.StreamInfo, nil
@@ -89,6 +92,7 @@ func (c *Client) ExpiryStream(ctx context.Context) (ExpiryStreamState, error) {
 
 func (c *Client) keptToMaxAge(ctx context.Context, subjects []string) (bool, error) {
 	keeper, err := c.JS().ConsumerInfo(Stream, RetentionDurable, nats.Context(ctx))
+	eventline.APIError("Client.keptToMaxAge", "CONSUMER.INFO", err)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		return false, nil
 	}
