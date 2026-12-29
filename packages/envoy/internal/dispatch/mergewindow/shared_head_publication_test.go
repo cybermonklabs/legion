@@ -508,6 +508,9 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 		{"#1's base conflict with everything read", stCase{top: stMember{landing: landUpper}, sib: stMember{landing: landUpper}},
 			func(o stOutcome) bool { return o.v1 == "ConflictsWithBase" && o.v4 == "ConflictsWithBase" }},
 	} {
+		if !slices.Contains(ties, check.c.tie) {
+			continue
+		}
 		if o := byKey[check.c.key()]; !check.ok(o) {
 			t.Errorf("canonical row %q (%s): judged #1 %s, #4 %s", check.name, check.c.key(), o.v1, o.v4)
 		}
@@ -525,13 +528,16 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	}
 }
 
-// TestPublishingABaseSettledRunChangesNoJudgementWithoutACap: with no queue cap, in every
-// combination at a shared head the admissions are the judged ones, and each pull request is
-// published as judged but where it is judged Not judged and its own run conflicts with main with
-// no fact of its own unread, which is published as a conflict with main.
+// GitHub gives one check run to a head shared by several pull requests, so publishing one
+// member's base conflict must not change another member's judgement or the admission list.
 func TestPublishingABaseSettledRunChangesNoJudgementWithoutACap(t *testing.T) {
 	t.Parallel()
-	stRequireRule(t, capNone, []bool{false, true})
+	stRequireRule(t, capNone, []bool{false})
+}
+
+func TestPublishingABaseSettledRunChangesNoJudgementWithoutACapAtTiedRanks(t *testing.T) {
+	t.Parallel()
+	stRequireRule(t, capNone, []bool{true})
 }
 
 // TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom: the same rule under a queue
