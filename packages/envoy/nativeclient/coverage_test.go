@@ -20,6 +20,7 @@ type coverageCase struct {
 	t      *testing.T
 	c      *coverage
 	bound  time.Time
+	answer uint64
 	record string
 	told   []coverageWord
 }
@@ -31,12 +32,25 @@ func newCoverageCase(t *testing.T, bound string) *coverageCase {
 	return w
 }
 
-func (w *coverageCase) restarts() { w.c = newCoverage(w.bound, w.record) }
+func (w *coverageCase) restarts() { w.c, w.answer = newCoverage(w.bound, w.record), 0 }
 
-func (w *coverageCase) saves() {
-	record, words := w.c.gives()
+func (w *coverageCase) changed(seq uint64, lacks *native.SessionListLacks, projects []string, ownRights bool, clock string) uint64 {
+	w.answer++
+	w.c.isChanged(w.answer, listAt(seq), lacks, projects, ownRights, at(clock))
+	return w.answer
+}
+
+func (w *coverageCase) stored(seq uint64, projects []string, clock string) uint64 {
+	w.answer++
+	w.c.isStored(w.answer, listAt(seq), projects, at(clock))
+	return w.answer
+}
+
+func (w *coverageCase) saves() { w.savesList(w.answer) }
+
+func (w *coverageCase) savesList(answer uint64) {
+	record, words := w.c.gives(answer)
 	w.record, w.told = record, append(w.told, words...)
-	w.c.isSaved()
 }
 
 func (w *coverageCase) hasTold(want ...coverageWord) {
@@ -55,6 +69,7 @@ func lacking(others bool, projects ...string) *native.SessionListLacks {
 }
 
 func TestCoverage_FO26_AListUnderOurRightsEndsTheLossWithItsAnswer(t *testing.T) {
+	t.Parallel()
 	for _, run := range []struct {
 		name  string
 		lacks *native.SessionListLacks
@@ -68,12 +83,12 @@ func TestCoverage_FO26_AListUnderOurRightsEndsTheLossWithItsAnswer(t *testing.T)
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			w := newCoverageCase(t, "10:00:00")
-			w.c.isChanged(listAt(100), run.lacks, []string{"P", "Q"}, true, at("10:07:00"))
+			w.changed(100, run.lacks, []string{"P", "Q"}, true, "10:07:00")
 			w.saves()
 			w.hasTold(run.want...)
 			w.saves()
 			w.restarts()
-			w.c.isStored([]string{"P", "Q"}, at("10:09:00"))
+			w.stored(101, []string{"P", "Q"}, "10:09:00")
 			w.saves()
 			w.hasTold(run.want...)
 		})
@@ -81,21 +96,23 @@ func TestCoverage_FO26_AListUnderOurRightsEndsTheLossWithItsAnswer(t *testing.T)
 }
 
 func TestCoverage_FO26_UnderOtherRightsTheLossLastsToOurOwnList(t *testing.T) {
+	t.Parallel()
 	for _, run := range []string{"other rights", "no list"} {
 		for _, crash := range []bool{false, true} {
 			t.Run(run, func(t *testing.T) {
 				w := newCoverageCase(t, "10:00:00")
 				if run == "other rights" {
-					w.c.isChanged(listAt(100), lacking(true, "P"), []string{"P"}, false, at("10:07:00"))
+					w.changed(100, lacking(true, "P"), []string{"P"}, false, "10:07:00")
 					w.saves()
 				} else {
-					w.c.hasNoList(lacking(true, "P"))
+					w.answer++
+					w.c.hasNoList(w.answer, lacking(true, "P"))
 				}
 				w.hasTold()
 				if crash && run == "other rights" {
 					w.restarts()
 				}
-				w.c.isStored([]string{"P"}, at("10:09:00"))
+				w.stored(101, []string{"P"}, "10:09:00")
 				w.saves()
 				w.hasTold(coverageWord{"", at("10:00:00"), at("10:09:00")}, coverageWord{"P", at("10:00:00"), at("10:09:00")})
 			})
@@ -104,90 +121,121 @@ func TestCoverage_FO26_UnderOtherRightsTheLossLastsToOurOwnList(t *testing.T) {
 }
 
 func TestCoverage_FO26_AProjectThatWeMayNotSeeStaysOpen(t *testing.T) {
+	t.Parallel()
 	w := newCoverageCase(t, "10:00:00")
-	w.c.isChanged(listAt(100), lacking(false, "P"), []string{"P"}, false, at("10:07:00"))
+	w.changed(100, lacking(false, "P"), []string{"P"}, false, "10:07:00")
 	w.saves()
-	w.c.isStored([]string{"Q"}, at("10:09:00"))
+	w.stored(101, []string{"Q"}, "10:09:00")
 	w.saves()
 	w.hasTold()
 	w.restarts()
-	w.c.isStored([]string{"P", "Q"}, at("11:00:00"))
+	w.stored(102, []string{"P", "Q"}, "11:00:00")
 	w.saves()
 	w.hasTold(coverageWord{"P", at("10:00:00"), at("11:00:00")})
 }
 
 func TestCoverage_FO26_TheLossBeginsAtTheLastConfirmationBeforeItWasHeard(t *testing.T) {
+	t.Parallel()
 	w := newCoverageCase(t, "10:00:00")
 	w.c.isConfirmed(at("10:03:00"))
-	w.c.isChanged(listAt(100), lacking(false, "P"), []string{"P"}, false, at("10:07:00"))
+	w.changed(100, lacking(false, "P"), []string{"P"}, false, "10:07:00")
 	w.c.isConfirmed(at("10:08:00"))
-	w.c.isChanged(listAt(101), lacking(false, "P"), []string{"P"}, false, at("10:08:30"))
-	w.c.isStored([]string{"P"}, at("10:09:00"))
+	w.changed(101, lacking(false, "P"), []string{"P"}, false, "10:08:30")
+	w.stored(102, []string{"P"}, "10:09:00")
 	w.saves()
 	w.hasTold(coverageWord{"P", at("10:03:00"), at("10:09:00")})
 }
 
 func TestCoverage_FO26_AFailedSaveAndARestartKeepTheStart(t *testing.T) {
+	t.Parallel()
 	w := newCoverageCase(t, "10:00:00")
-	w.c.isStored([]string{"P"}, at("10:00:05"))
+	w.stored(99, []string{"P"}, "10:00:05")
 	w.saves()
-	w.c.isChanged(listAt(100), lacking(false, "P"), []string{"P"}, true, at("10:10:00"))
-	if _, words := w.c.gives(); len(words) != 1 {
+	if _, words := w.c.gives(w.changed(100, lacking(false, "P"), []string{"P"}, true, "10:10:00")); len(words) != 1 {
 		t.Fatalf("the save brings %+v, want the one loss", words)
 	}
-	w.c.isPutOff()
-	if _, words := w.c.gives(); len(words) != 1 {
-		t.Fatalf("after a failed save the next one brings %+v, want the loss again", words)
-	}
 	w.restarts()
-	w.c.isChanged(listAt(100), lacking(false, "P"), []string{"P"}, true, at("10:20:00"))
+	w.changed(100, lacking(false, "P"), []string{"P"}, true, "10:20:00")
 	w.saves()
 	w.hasTold(coverageWord{"P", at("10:00:00"), at("10:20:00")})
 }
 
 func TestCoverage_FO26_TheSameListIsHeardOnce(t *testing.T) {
+	t.Parallel()
 	w := newCoverageCase(t, "10:00:00")
-	w.c.isChanged(listAt(100), lacking(false, "P"), []string{"P"}, true, at("10:07:00"))
+	w.changed(100, lacking(false, "P"), []string{"P"}, true, "10:07:00")
 	w.saves()
-	w.c.isChanged(listAt(100), lacking(false, "P"), []string{"P"}, true, at("10:08:00"))
+	w.changed(100, lacking(false, "P"), []string{"P"}, true, "10:08:00")
 	w.saves()
 	w.hasTold(coverageWord{"P", at("10:00:00"), at("10:07:00")})
-	w.c.isChanged(listAt(103), lacking(false, "P"), []string{"P"}, true, at("10:30:00"))
+	w.changed(103, lacking(false, "P"), []string{"P"}, true, "10:30:00")
 	w.saves()
 	w.hasTold(coverageWord{"P", at("10:00:00"), at("10:07:00")}, coverageWord{"P", at("10:00:00"), at("10:30:00")})
 }
 
-func TestCoverage_ALossDuringASaveComesWithTheNext(t *testing.T) {
+func TestCoverage_FO26_ARepeatBeforeTheSaveBringsTheLossOnce(t *testing.T) {
+	t.Parallel()
 	w := newCoverageCase(t, "10:00:00")
-	w.c.isChanged(listAt(100), lacking(false, "P"), []string{"P", "Q"}, true, at("10:07:00"))
-	record, words := w.c.gives()
-	w.c.isChanged(listAt(101), lacking(false, "P", "Q"), []string{"P", "Q"}, true, at("10:08:00"))
-	w.c.isSaved()
-	w.record, w.told = record, words
+	w.changed(100, lacking(false, "P"), []string{"P"}, true, "10:07:00")
+	w.changed(100, lacking(false, "P"), []string{"P"}, true, "10:08:00")
 	w.saves()
+	w.hasTold(coverageWord{"P", at("10:00:00"), at("10:07:00")})
+	if w.c.waits() {
+		t.Fatal("an answer waits after the save of the last list")
+	}
+}
+
+func TestCoverage_ALossDuringASaveComesWithTheNext(t *testing.T) {
+	t.Parallel()
+	w := newCoverageCase(t, "10:00:00")
+	first := w.changed(100, lacking(false, "P"), []string{"P", "Q"}, true, "10:07:00")
+	second := w.changed(101, lacking(false, "P", "Q"), []string{"P", "Q"}, true, "10:08:00")
+	w.savesList(first)
+	w.hasTold(coverageWord{"P", at("10:00:00"), at("10:07:00")})
+	w.savesList(second)
 	w.hasTold(coverageWord{"P", at("10:00:00"), at("10:07:00")}, coverageWord{"P", at("10:00:00"), at("10:08:00")}, coverageWord{"Q", at("10:00:00"), at("10:08:00")})
 }
 
-func TestCoverage_TwoLossesOfAProjectBeforeTheSaveAreOne(t *testing.T) {
+func TestCoverage_AListThatStandsAgainTakesAllThatCameBefore(t *testing.T) {
+	t.Parallel()
 	w := newCoverageCase(t, "10:00:00")
-	w.c.isChanged(listAt(100), lacking(false, "P"), []string{"P"}, true, at("10:07:00"))
-	w.c.isChanged(listAt(101), lacking(false, "P"), []string{"P"}, true, at("10:08:00"))
+	w.stored(100, []string{"P", "Q"}, "10:01:00")
+	w.changed(101, lacking(false, "P"), []string{"P", "Q"}, true, "10:07:00")
+	w.changed(100, lacking(false, "Q"), []string{"P", "Q"}, true, "10:08:00")
+	w.saves()
+	w.hasTold(coverageWord{"P", at("10:00:00"), at("10:07:00")}, coverageWord{"Q", at("10:00:00"), at("10:08:00")})
+	if w.c.waits() {
+		t.Fatal("an answer waits after the save of the last list")
+	}
+}
+
+func TestCoverage_TwoLossesOfAProjectBeforeTheSaveAreOne(t *testing.T) {
+	t.Parallel()
+	w := newCoverageCase(t, "10:00:00")
+	w.changed(100, lacking(false, "P"), []string{"P"}, true, "10:07:00")
+	w.changed(101, lacking(false, "P"), []string{"P"}, true, "10:08:00")
 	w.saves()
 	w.hasTold(coverageWord{"P", at("10:00:00"), at("10:08:00")})
 }
 
-func TestCoverage_ALossAfterAFailedSaveJoinsTheOneThatWaits(t *testing.T) {
+func TestCoverage_FO26_ASaveWithoutAListTakesNoLoss(t *testing.T) {
+	t.Parallel()
 	w := newCoverageCase(t, "10:00:00")
-	for minute, seq := range []uint64{100, 101, 102} {
-		w.c.isChanged(listAt(seq), lacking(false, "P"), []string{"P"}, true, at("10:07:00").Add(time.Duration(minute)*time.Minute))
-		w.c.gives()
-		w.c.isPutOff()
+	w.answer++
+	w.c.hasNoList(w.answer, lacking(true, "P"))
+	w.savesList(0)
+	w.hasTold()
+	if w.record != `{"open":{}}` || !w.c.waits() {
+		t.Fatalf("the save of the mark takes the loss into the record %s", w.record)
 	}
+	w.c.isConfirmed(at("10:05:00"))
+	w.stored(100, []string{"P"}, "10:07:00")
 	w.saves()
-	w.hasTold(coverageWord{"P", at("10:00:00"), at("10:09:00")})
+	w.hasTold(coverageWord{"", at("10:00:00"), at("10:07:00")}, coverageWord{"P", at("10:00:00"), at("10:07:00")})
 }
 
 func TestCoverage_ARecordThatCannotBeReadIsToldWithoutTimes(t *testing.T) {
+	t.Parallel()
 	w := newCoverageCase(t, "10:00:00")
 	w.record = `{"open":7}`
 	w.restarts()
@@ -199,10 +247,11 @@ func TestCoverage_ARecordThatCannotBeReadIsToldWithoutTimes(t *testing.T) {
 }
 
 func TestCoverage_ALossWithoutANameStandsBesideALostRecord(t *testing.T) {
+	t.Parallel()
 	w := newCoverageCase(t, "10:00:00")
 	w.record = "{"
 	w.restarts()
-	w.c.isChanged(listAt(100), lacking(true), nil, true, at("10:07:00"))
+	w.changed(100, lacking(true), nil, true, "10:07:00")
 	w.saves()
 	w.hasTold(coverageWord{}, coverageWord{"", at("10:00:00"), at("10:07:00")})
 }

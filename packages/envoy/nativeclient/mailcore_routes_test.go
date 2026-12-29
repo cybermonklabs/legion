@@ -1,0 +1,189 @@
+package nativeclient
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func coreLive(seq uint64, list listNumber) (liveCopy, native.SessionMailCopy) {
+	whole := copyOf(seq)
+	whole.LogID, whole.ListSeq, whole.Kind = list.logID, list.seq, native.SessionMailCopyKindMessage
+	at := spot{Seq: seq, LogID: list.logID, LogSeq: whole.LogSeq}
+	return liveCopy{seenCopy: seenCopy{at, whole.MessageID}, store: storeOne, before: seq - 1, list: list}, whole
+}
+
+func signedCoreAt(t *testing.T, seq uint64) *coreCase {
+	t.Helper()
+	w := signedCore(t)
+	w.hears(seq)
+	w.page(pageOf(seq))
+	w.confirmReceipt()
+	return w
+}
+
+func (w *coreCase) mailSaysNoList() {
+	w.t.Helper()
+	number := w.read.number
+	w.read = nil
+	answer := native.SessionCallAnswer[native.SessionMailPage]{Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalNoList}}
+	if err := w.c.paged(number, &answer, w.now); err != nil {
+		w.t.Fatal(err)
+	}
+	w.pump()
+}
+
+func TestMailCore_LO3_ALiveCopyOfAnotherLogStartsASignIn(t *testing.T) {
+	t.Parallel()
+	w := signedCoreAt(t, 40)
+	lists, reads := len(w.lists), len(w.reads)
+	l, whole := coreLive(41, listNumber{logTwo, 100})
+	w.c.live(l, whole, w.now)
+	w.pump()
+	if len(w.lists) != lists+1 || w.list == nil || !w.list.Start || w.list.Whole || w.list.Base != nil || w.read != nil {
+		t.Fatalf("after the copy %+v and %+v go, want one sign-in without a base", w.list, w.read)
+	}
+	r := coreList(native.SessionListStatusStored, 80)
+	r.List.LogID = logTwo
+	w.answer(r)
+	if len(w.reads) != reads+1 || w.read == nil || len(w.read.request.After) != 0 {
+		t.Fatalf("after the sign-in the reads are %+v, want one from the start", w.reads[reads:])
+	}
+	p := pageOf(41, 41)
+	p.LogID, p.Copies[0].LogID, p.Through[me] = logTwo, logTwo, spot{Seq: 41, LogID: logTwo, LogSeq: 4100}
+	w.page(p)
+	w.hasGiven(nameOf(41))
+}
+
+func TestMailCore_LO3_WhatSaysNothingOfTheLogStartsNoSignIn(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name  string
+		seq   uint64
+		does  func(w *coreCase, l *liveCopy, whole *native.SessionMailCopy)
+		reads bool
+	}{
+		{"the entry of a gap", 41, func(_ *coreCase, l *liveCopy, whole *native.SessionMailCopy) {
+			*l, *whole = liveCopy{seenCopy: seenCopy{spot: spot{Seq: 41}}, store: storeOne, isGap: true}, native.SessionMailCopy{}
+		}, true},
+		{"a bad list number", 41, func(_ *coreCase, l *liveCopy, _ *native.SessionMailCopy) { l.list.seq = 0 }, true},
+		{"a bad kind", 41, func(_ *coreCase, _ *liveCopy, whole *native.SessionMailCopy) { whole.Kind = "" }, true},
+		{"another mailbox", 41, func(_ *coreCase, l *liveCopy, _ *native.SessionMailCopy) { l.store = storeTwo }, true},
+		{"a copy that a page has passed", 40, func(*coreCase, *liveCopy, *native.SessionMailCopy) {}, false},
+		{"a closed connection", 41, func(w *coreCase, _ *liveCopy, _ *native.SessionMailCopy) { w.c.disconnect() }, false},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			w := signedCoreAt(t, 40)
+			lists := len(w.lists)
+			l, whole := coreLive(run.seq, listNumber{logTwo, 100})
+			run.does(w, &l, &whole)
+			w.c.live(l, whole, w.now)
+			w.pump()
+			if len(w.lists) != lists || (w.read != nil) != run.reads {
+				t.Fatalf("%+v and the read %+v go, want no list and a read %t", w.lists[lists:], w.read, run.reads)
+			}
+			w.hasGiven()
+		})
+	}
+}
+
+func TestMailCore_LV8_ABadKindUnderTheRightListIsReadAgain(t *testing.T) {
+	t.Parallel()
+	w := signedCoreAt(t, 40)
+	l, whole := coreLive(41, listNumber{logOne, 100})
+	whole.Kind = ""
+	w.c.live(l, whole, w.now)
+	w.pump()
+	w.hasGiven()
+	if w.read == nil || w.read.request.Reach != 41 {
+		t.Fatalf("the read is %+v, want one that reaches 41", w.read)
+	}
+}
+
+func TestMailCore_LO11_ALowerListLowersTheFirstOneWithoutANewSignIn(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{native.SessionListStatusStored, native.SessionListStatusChanged} {
+		t.Run(status, func(t *testing.T) {
+			w := signedCoreAt(t, 40)
+			w.follows(topicB)
+			w.answer(coreList(status, 80))
+			if status == native.SessionListStatusChanged {
+				w.c.list.hostList([]followChange{{topic: topicA, number: 30, id: "host-a", since: w.now}}, true, w.now)
+				w.pump()
+			}
+			l, whole := coreLive(41, listNumber{logOne, 80})
+			w.c.live(l, whole, w.now)
+			w.pump()
+			w.hasGiven(nameOf(41))
+			if w.read != nil {
+				t.Fatalf("the read %+v goes for a copy that the new list lets through", w.read)
+			}
+		})
+	}
+}
+
+func TestMailCore_FO23_NewRightsStateTheListWithoutAnotherToken(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.c.disconnect()
+	w.c.list.wishes(topicB, false, false, w.now)
+	w.connects("fresh")
+	if w.tokens != 0 || w.list == nil || w.list.Start || len(w.list.Add) != 0 || w.read != nil {
+		t.Fatalf("%d tokens are asked for, %+v and %+v go, want the rights alone", w.tokens, w.list, w.read)
+	}
+	w.answer(coreList(native.SessionListStatusStored, 110))
+	if w.read == nil || w.list == nil || !slices.Equal(w.list.Add, []string{topicB}) {
+		t.Fatalf("after the list %+v and %+v go, want a read and the follow of B", w.read, w.list)
+	}
+}
+
+func TestMailCore_FO10_TheMailHasNoListForAMinute(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(1)
+	for n, pause := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second} {
+		w.mailSaysNoList()
+		w.passes(pause - time.Second)
+		if w.list != nil || w.read != nil {
+			t.Fatalf("%+v and %+v go before %s are over", w.list, w.read, pause)
+		}
+		w.passes(time.Second)
+		if w.list == nil {
+			t.Fatalf("no list goes after %s", pause)
+		}
+		w.answer(coreList(native.SessionListStatusStored, 101+uint64(n)))
+		w.persist()
+	}
+	w.page(pageOf(1, 1))
+	w.hasGiven(nameOf(1))
+	w.hears(2)
+	w.mailSaysNoList()
+	w.passes(5 * time.Second)
+	if w.list == nil {
+		t.Fatal("after a page the pause does not begin at 5 seconds again")
+	}
+}
+
+func TestMailCore_RD3_AFullRecordPageIsNoFirstPage(t *testing.T) {
+	t.Parallel()
+	saved := coreSaved(90)
+	saved.wasAsked = true
+	w := newCoreCase(t, saved)
+	w.answer(coreList(native.SessionListStatusStored, 100))
+	w.persist()
+	gap := caseGap(1)
+	p := coreGapPage(3, gap, 1, 2, 3)
+	p.GapsFull, p.RetryAfterMs = true, 1000
+	w.page(p)
+	w.hasGiven(gapKey(gap.GapID))
+	if w.given[0].slept || w.save != nil || w.c.box.number.Seq != 0 {
+		t.Fatalf("the page gives %+v, saves %+v and moves the number to %d", w.given[0], w.save, w.c.box.number.Seq)
+	}
+	w.passes(time.Second)
+	w.page(pageOf(0))
+	if w.save == nil || !w.save.listAskIsOver {
+		t.Fatalf("the host is to save %+v, want the end of the mark with the first normal page", w.save)
+	}
+}
