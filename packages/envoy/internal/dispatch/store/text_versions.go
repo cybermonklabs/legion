@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -279,6 +281,15 @@ func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reac
 // a session that only has the name counts, and so does a step until it has the lease. A row whose
 // name this role cannot read counts too.
 //
+// A session in which the store builds its search indexes, or applies a migration outside a
+// transaction, is no writer either, and it can run for hours. It builds, drops and renames indexes,
+// whose expressions can call immutable functions alone, and it records the migration's version; the
+// runner refuses such a migration any other statement (pgmigrate.ExecNonTransactional). A backend is
+// one where it has MaintenanceIndexBuildApplication and also holds one of indexBuildKeys in the
+// exclusive mode in which such a session takes it. The name alone counts, as of a session that drops
+// a retired index, and so does a key alone, as of a migration in a transaction, which can write
+// events under the same key.
+//
 // The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
 // and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
@@ -289,7 +300,8 @@ with writers as materialized (
        select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', $1)),
      held as materialized (
        select l.pid, bool_or(l.locktype = 'virtualxid') as in_transaction,
-              bool_or(` + duty.LeaseHeldCondition("l", QuoteLiteral(searchIndexCompactionLease)) + `) as step_lease
+              bool_or(` + duty.LeaseHeldCondition("l", QuoteLiteral(searchIndexCompactionLease)) + `) as step_lease,
+              bool_or(` + sessionKeyHeldCondition("l", indexBuildKeys...) + `) as index_build_key
          from pg_locks l where l.locktype in ('virtualxid', 'advisory') group by l.pid)
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
        coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and h.in_transaction), false)
@@ -299,10 +311,22 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
  where a.datname = current_database() and a.pid <> pg_backend_pid()
    and (a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)
    and (a.application_name is distinct from '` + SearchIndexStepApplicationName + `' or h.step_lease is not true)
+   and (a.application_name is distinct from '` + MaintenanceIndexBuildApplication + `' or h.index_build_key is not true)
    and case when u.oid is null then true
             when u.rolsuper then true
             else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
        end`
+
+var indexBuildKeys = []int64{SearchIndexLockKey, migrationLockKey, deferredIndexKey}
+
+func sessionKeyHeldCondition(lock string, keys ...int64) string {
+	halves := make([]string, len(keys))
+	for n, key := range keys {
+		halves[n] = fmt.Sprintf("(%d::oid, %d::oid)", key>>32, key&math.MaxUint32)
+	}
+	return fmt.Sprintf(`%[1]s.locktype = 'advisory' and %[1]s.granted and %[1]s.mode = 'ExclusiveLock' and %[1]s.objsubid = 1
+                      and (%[1]s.classid, %[1]s.objid) in (%[2]s)`, lock, strings.Join(halves, ", "))
+}
 
 // textVersionsFillWindow bounds the number of unwritten events above the cursor for which the
 // reach is computed. A larger backlog keeps the stored reach until the fill catches up.
