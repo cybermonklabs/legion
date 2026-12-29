@@ -12,9 +12,12 @@ body: |-
   An end by an operator counts whatever mark it names. An owner that is back takes away the word that it is gone
   (`native.Complete.IsOwnerGone`) in its first pass.
   An owner no longer ends a mark because its record does not name it, since the record can have come back from before the
-  suspend. It starts the agent, and ends the mark once the agent has reported back (`marks.Agent.Adopts`). The program
-  compares its records with its runtime in each pass, and starts an agent that sleeps against its record
-  (`marks.Agent.FoundSuspended`).
+  suspend. It notes the mark (`marks.Agent.FoundID`), and ends it once the agent has reported back after that
+  (`marks.Agent.Adopts`). Each report has a number (`marks.Agent.AwaitsReport`), and `marks.Agent.ReportBack` takes it, so
+  an earlier report counts for no later question. The program compares its records with its runtime in each pass, and
+  starts an agent that sleeps against its record (`marks.Agent.FoundSuspended`).
+  The record says in `marks.Agent.MayHaveAnswers` that an answer to one of its marks can be left. No start, deletion or
+  later mark takes that away, nor the end that is owed.
   An end by an operator or by fan-out (`markstore.Store.End`) no longer goes after 72 hours. It stays until the owner
   has written its own over it.
   `markowner.Options.Stalled` tells of a reader of the owner that stands still.
