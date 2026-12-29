@@ -136,6 +136,7 @@ async function startSharedAppServer(
     readonly podSession?: string
     readonly requestedSession?: string
     readonly projectedTokenContents?: string
+    readonly dispatch?: (request: Request) => Promise<Response>
   } = {},
 ) {
   const root = makeDirectory()
@@ -265,7 +266,10 @@ async function startSharedAppServer(
         await options.beforeDeregister?.(session)
         return new Response(null, { status: 200 })
       }
-      return Response.json({ error: "not found" }, { status: 404 })
+      return (
+        (await options.dispatch?.(request)) ??
+        Response.json({ error: "not found" }, { status: 404 })
+      )
     },
   })
   stops.push(async () => {
@@ -294,6 +298,9 @@ async function startSharedAppServer(
   const services: CodexServices = {
     ENVOY_NATS_URL: hub.url,
     ENVOY_URL: listener.url.origin,
+    ...(options.dispatch === undefined
+      ? {}
+      : { DISPATCH_URL: listener.url.origin, DISPATCH_TOKEN: fixtureSecret("dispatch") }),
     ...podEnv,
   }
   const describeServices = (): string =>

@@ -177,7 +177,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   data directory, so a resume delivers nothing again (up
   to 20,000 messages in 72 hours); a crash between handing a message over and recording it
   can deliver it twice, never lose it. A message that fails three times is replaced by one notice
-  naming it. Codex keeps all of this in its host-record file instead, for the life of the
+  naming it. A person's message that waits for Dispatch has not failed: it comes again until
+  Dispatch answers. Codex keeps all of this in its host-record file instead, for the life of the
   conversation (`codex/README.md`). In Codex, a message that arrives while the server still reads the session's
   transcript is no failure: it comes again until the read has ended.
   A registration the listener can give no consumer is refused by name, and the server

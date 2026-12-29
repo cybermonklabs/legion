@@ -4,6 +4,7 @@ import { dirname, join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import type { DirectReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
+import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
@@ -16,7 +17,7 @@ import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { codexCardNotifier } from "../src/codex/codex-server"
-import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { type CodexUserTurnOptions, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotification,
   type ChannelNotifier,
@@ -66,6 +67,20 @@ export const claudeTranscript = (directory: string): string =>
   join(directory, "home", "projects", "workspace", `${SESSION}.jsonl`)
 
 const second = () => jest.advanceTimersByTime(1_000)
+
+function managedAcceptance(): NonNullable<CodexUserTurnOptions["managedAcceptance"]> {
+  const requests = new Map<string, RetainedUserTurnRequest>()
+  return () => ({
+    request: async ({ id, attempt }, create) => {
+      const key = `${id}#${attempt}`
+      const request = requests.get(key) ?? create?.()
+      if (request !== undefined) requests.set(key, request)
+      return request
+    },
+    forget: async ({ id, attempt }) => void requests.delete(`${id}#${attempt}`),
+    handoff: async () => undefined,
+  })
+}
 
 async function settle(): Promise<void> {
   for (let turns = 4; turns > 0; turns -= 1) await turn()
@@ -250,6 +265,8 @@ export function useAnsweringSessions() {
       ask = async () => ANSWER,
       nats = new FakeNats(),
       listener = {},
+      managed = false,
+      queueRefuses = () => false,
     }: {
       readonly linked?: boolean
       readonly inPane?: boolean
@@ -261,6 +278,8 @@ export function useAnsweringSessions() {
       readonly listener?: Partial<
         Pick<ChannelSessionOptions, "client" | "handoffPid" | "scheduleRetry">
       >
+      readonly managed?: boolean
+      readonly queueRefuses?: (content: string) => boolean
     } = {},
   ) {
     const { directory, host, hostRecords } = machine
@@ -329,7 +348,10 @@ export function useAnsweringSessions() {
         if (reads <= unread) throw new StartupDeferral("the Codex transcript is still being read")
         return () => true
       },
-      queue: ({ content }) => show("turn", content),
+      queue: async ({ content }) => {
+        if (queueRefuses(content)) throw new Error("codex queue ended with status 1")
+        await show("turn", content)
+      },
       warn: () => undefined,
     })
     const cards = codexCardNotifier(codex.deliver)
@@ -404,6 +426,7 @@ export function useAnsweringSessions() {
                     },
                     deliver: codex.deliver,
                     dispatch,
+                    ...(managed ? { managedAcceptance: managedAcceptance() } : {}),
                     records,
                     reply: watched(reply),
                     sessionId: () => identity.id,

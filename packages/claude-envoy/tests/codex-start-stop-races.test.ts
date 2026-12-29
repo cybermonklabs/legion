@@ -180,7 +180,7 @@ test("a Codex session whose follows cannot be read opens no relay, and shows eac
   ])
 })
 
-test("a stop of a Codex session waits for the record of a command that its router just refused", async () => {
+async function codexWithHeldSave(held: "completion" | "owed") {
   const order: string[] = []
   const release = Promise.withResolvers<void>()
   const machine = await codexThatOpens(async (open) => {
@@ -188,9 +188,7 @@ test("a stop of a Codex session waits for the record of a command that its route
     if (opened.kind !== "found") return opened
     const { records, view } = opened.value
     const append: DeliveryRecords["append"] = async (address, batch) => {
-      if (!batch.some(({ kind }) => kind === "completion")) {
-        return await records.append(address, batch)
-      }
+      if (!batch.some(({ kind }) => kind === held)) return await records.append(address, batch)
       order.push("the save began")
       await release.promise
       const saved = await records.append(address, batch)
@@ -199,6 +197,31 @@ test("a stop of a Codex session waits for the record of a command that its route
     }
     return { kind: "found", value: { records: { ...records, append }, view } }
   })
+  return { machine, order, release: release.resolve }
+}
+
+test("a stop of a Codex session waits for an answer whose save is not done, posts it and records it", async () => {
+  const { machine, order, release } = await codexWithHeldSave("owed")
+  const standIn = directReplyStandIn(() => "stored", "/compact")
+  const session = await start(machine, standIn)
+  session.relay(post("/compact"))
+  await passUntil("the save of the answer", () => order.length > 0)
+  let isEnded = false
+  const stopped = session.end().then(() => {
+    isEnded = true
+  })
+  await pass(2_000)
+  expect({ isEnded, tries: standIn.tries }).toEqual({ isEnded: false, tries: [] })
+
+  release()
+  await turnsUntil("the session's end", () => isEnded)
+  await stopped
+  expect(standIn.tries).toHaveLength(1)
+  expect(await machine.completions()).toEqual(["answered-command"])
+})
+
+test("a stop of a Codex session waits for the record of a command that its router just refused", async () => {
+  const { machine, order, release } = await codexWithHeldSave("completion")
   const standIn = directReplyStandIn(() => "stored", "/compact")
   const nats = new FakeNats()
   const session = await start(machine, standIn, { nats })
@@ -210,7 +233,7 @@ test("a stop of a Codex session waits for the record of a command that its route
   await turnsUntil("the relay to close", () => nats.unsubscribed.includes(deliverSubject(SESSION)))
   for (let turns = 20; turns > 0; turns -= 1) await turn()
   expect(order).toEqual(["the save began"])
-  release.resolve()
+  release()
   await turnsUntil("the save", () => order.length > 1)
   await passThrough("the session's end", stopped)
 
@@ -342,8 +365,18 @@ test.each([
 )
 
 test.each([
-  ["the stopped session", "The message was not sent: this session closed before the command ran.", "not_sent", "refused"],
-  ["the next one where the process ended first", `/compact was not run: ${CODEX_COMMAND_REFUSAL}`, "refused", "answered-command"],
+  [
+    "the stopped session",
+    "The message was not sent: this session closed before the command ran.",
+    "not_sent",
+    "refused",
+  ],
+  [
+    "the next one where the process ended first",
+    `/compact was not run: ${CODEX_COMMAND_REFUSAL}`,
+    "refused",
+    "answered-command",
+  ],
 ] as const)(
   "a command that Dispatch accepts after a Codex session's stop is refused once, by %s, and never shown when the session opens again",
   async (by, body, outcome, recorded) => {
@@ -354,7 +387,10 @@ test.each([
     session.relay(post("/compact"))
     await passUntil("the accept to reach Dispatch", () => held.keys.length === 1)
     const began = Date.now()
-    await passThrough("the session's end", session.end({ processLives: by === "the stopped session" }))
+    await passThrough(
+      "the session's end",
+      session.end({ processLives: by === "the stopped session" }),
+    )
     expect(Date.now() - began).toBeLessThanOrEqual(1_000)
     expect(standIn.tries).toEqual([])
     if (by === "the stopped session") {

@@ -11,6 +11,8 @@ import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { commandLine } from "@legion/test-fixtures/process-end"
+import { span } from "@legion/test-fixtures/wait"
+import { codexHostRecordsFile } from "../src/codex/codex-host-records"
 import { codexInboxDirectory, inboxDeliveries } from "../src/codex/codex-inbox"
 import { acceptingCodexOwner, registerServer } from "../src/codex/codex-owner"
 import { processStarted } from "../src/codex/codex-process-reads"
@@ -27,6 +29,7 @@ import { writeAtomicStateFile } from "../src/session-state"
 import { codexWrites, inputRows } from "./codex-record-fixture"
 import { recordedTakes } from "./codex-recorded-takes"
 import { A, B, sharedCodexFixture } from "./codex-shared-fixture"
+import { personSendFrame } from "./dispatch-frames"
 
 const { makeDirectory, makePreloadDirectory, startSharedAppServer } = sharedCodexFixture()
 const POD_SESSION = "019c0000-1234-7000-8000-000000000001"
@@ -226,21 +229,26 @@ test("the replacement pod owner keeps the previously registered thread", async (
   ).rejects.toThrow("has no active session")
 })
 
-test("a pod side question forks the Codex thread, not the recorded session", async () => {
-  const run = await startSharedAppServer(1, { podSession: POD_SESSION })
-  const fork = join(run.root, "fork.json")
-  const codex = join(run.root, "side-codex")
+/** A Codex whose side question ends at its fork with an error, once `mayAnswer` exists. */
+function sideCodex(
+  root: string,
+  mayAnswer?: string,
+): { readonly codex: string; readonly fork: string } {
+  const fork = join(root, "fork.json")
+  const codex = join(root, "side-codex")
   writeFileSync(
     codex,
     `#!${process.execPath}
-    import { renameSync, writeFileSync } from "node:fs"
+    import { existsSync, renameSync, writeFileSync } from "node:fs"
     import { createInterface } from "node:readline"
+    const mayAnswer = ${JSON.stringify(mayAnswer ?? null)}
     for await (const line of createInterface({ input: process.stdin })) {
       const { id, method, params } = JSON.parse(line)
       if (method === "initialize") console.log(JSON.stringify({ jsonrpc: "2.0", id, result: {} }))
       if (method === "thread/fork") {
         writeFileSync(${JSON.stringify(`${fork}.part`)}, JSON.stringify(params))
         renameSync(${JSON.stringify(`${fork}.part`)}, ${JSON.stringify(fork)})
+        while (mayAnswer !== null && !existsSync(mayAnswer)) await Bun.sleep(20)
         console.log(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message: "probe stops at fork" } }))
         break
       }
@@ -248,6 +256,12 @@ test("a pod side question forks the Codex thread, not the recorded session", asy
     `,
     { mode: 0o755 },
   )
+  return { codex, fork }
+}
+
+test("a pod side question forks the Codex thread, not the recorded session", async () => {
+  const run = await startSharedAppServer(1, { podSession: POD_SESSION })
+  const { codex, fork } = sideCodex(run.root)
   await run.record(A, "alpha", "startup", undefined, codex)
   await run.until("the pod session to register", () => run.live(POD_SESSION))
   const topic = legacyAgentSubject(POD_SESSION)
@@ -738,6 +752,56 @@ describe("under Codex's shared app server", () => {
     expect(again?.instance).not.toBe(instanceOfA)
     const ended = { instance: instanceOfA ?? null, session: A }
     expect(run.deregistrations.filter((each) => !Bun.deepEquals(each, ended))).toEqual([])
+  })
+
+  test("a side question that is answered after its thread ended is posted and recorded while the server serves another thread", async () => {
+    const messageId = "e5b5dd2b-14e5-4410-a477-0c3a133a211d"
+    const replies: unknown[] = []
+    const run = await startSharedAppServer(1, {
+      dispatch: async (request) => {
+        const { pathname } = new URL(request.url)
+        if (pathname !== `/api/v1/messages/${messageId}/reply`) {
+          return Response.json({ code: "NOT_FOUND", error: pathname }, { status: 404 })
+        }
+        replies.push(await request.json())
+        const key = request.headers.get("Idempotency-Key") ?? ""
+        return Response.json({}, { status: 201, headers: { "Idempotency-Key": key } })
+      },
+    })
+    const mayAnswer = join(run.root, "may-answer")
+    const { codex, fork } = sideCodex(run.root, mayAnswer)
+    await run.record(A, "alpha", "startup", undefined, codex)
+    await run.record(B, "beta")
+    await run.until("each thread registered", () => run.live(A) && run.live(B))
+    run.hub.deliverRelay(A, {
+      subject: legacyAgentSubject(A),
+      seq: 1,
+      reply: "_INBOX.late_answer",
+      payload: personSendFrame({
+        session: A,
+        eventId: "evt-late-answer",
+        messageId,
+        body: "what changed?",
+        mode: "btw",
+      }),
+    })
+    await run.until("the side question to run", () => existsSync(fork))
+    await run.end(A)
+    await run.until("thread A's deregistration", () =>
+      run.deregistrations.some((each) => each.session === A),
+    )
+    await span(1_000, "the end of a thread's stop leaves nothing to wait for")
+
+    writeFileSync(mayAnswer, "")
+    await run.until("the late answer", () => replies.length > 0)
+    const records = codexHostRecordsFile(join(run.root, "state"), A)
+    await run.until("its record", () =>
+      readFileSync(records, "utf8").includes('"kind":"completion"'),
+    )
+    expect(replies).toEqual([
+      expect.objectContaining({ error: expect.stringContaining("probe stops at fork") }),
+    ])
+    expect(run.live(B)).toBe(true)
   })
 
   // If this test fails because it is brittle, delete it.

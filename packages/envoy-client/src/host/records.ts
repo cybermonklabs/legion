@@ -7,7 +7,7 @@ import {
   effectTime,
   HandledIdentitySchema,
   heldOf,
-  joins,
+  isSameMessage,
   namesOf,
   PersonIdentitySchema,
   repeats,
@@ -893,17 +893,20 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     if (previous !== undefined && previous !== "queued" && state === "queued") return;
     commands.set(key, command);
   };
-  const endOwed = (identity: HandledIdentity) => {
-    const at = owed.findIndex((earlier) => joins(earlier.identity, identity));
+  const endOwed = (ends: (held: HandledIdentity) => boolean) => {
+    const at = owed.findIndex(({ identity }) => ends(identity));
     if (at !== -1) owed.splice(at, 1);
   };
   const setOwed = (next: OwedPayload) => {
     const { identity, debt } = next;
     const isCompleted = namesOf(identity).some(({ text }) =>
-      completionsByName.get(text)?.some((completion) => joins(completion.identity, identity))
+      completionsByName
+        .get(text)
+        ?.some((completion) => repeats(heldOf(completion), identity, Infinity))
     );
-    if (debt.kind === "none" || isCompleted) return endOwed(identity);
-    const at = owed.findIndex((earlier) => joins(earlier.identity, identity));
+    const isSame = (held: HandledIdentity) => isSameMessage(held, identity);
+    if (debt.kind === "none" || isCompleted) return endOwed(isSame);
+    const at = owed.findIndex((earlier) => isSame(earlier.identity));
     if (at === -1) owed.push(next);
     else owed[at] = next;
   };
@@ -948,7 +951,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
           else named.push(completion);
         }
         indexOutcome(completion);
-        endOwed(completion.identity);
+        endOwed((held) => repeats(heldOf(completion), held, Infinity));
         break;
       }
       case "display-confirmed": {

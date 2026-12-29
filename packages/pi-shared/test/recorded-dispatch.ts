@@ -24,6 +24,7 @@ export class RecordedDispatch {
   silent = false;
   refusesReads: { readonly status: 403 | 404; readonly code: string } | undefined;
   refusesReplies: { readonly status: 403 | 503; readonly code: string } | undefined;
+  refusesTakes: { readonly status: 401 | 503; readonly code: string } | undefined;
   readonly refusedReplies: { readonly code: string; readonly body: Reply }[] = [];
   readsWaitFor: Promise<void> | undefined;
   oncePerMessage: boolean;
@@ -123,6 +124,10 @@ export class RecordedDispatch {
     headers: Record<string, string>
   ): Response {
     this.accepts.push(`${id}#${attempt}`);
+    if (this.refusesTakes !== undefined) {
+      const { status, code } = this.refusesTakes;
+      return Response.json({ code, error: "the take is refused" }, { status, headers });
+    }
     const stored = this.#attempts.get(`${id}#${attempt}`);
     if (stored === undefined) {
       return Response.json({ code: "NOT_FOUND", error: "no attempt" }, { status: 404, headers });

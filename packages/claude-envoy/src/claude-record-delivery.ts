@@ -26,6 +26,7 @@ import {
   type HandledIdentity,
   type Held,
   heldAs,
+  isSameMessage,
   joins,
   repeats,
   STILL_HELD,
@@ -114,13 +115,18 @@ class UnpreparedDeliveryError extends Error {}
 
 export type RecordedOutcome = ConfirmedOutcome | ImportedOutcome
 
-type OwedAnswer = Extract<Debt, { readonly kind: "answer" }>
+type AnswerDebt = Extract<Debt, { readonly kind: "answer" }>
+type OwedAnswer = AnswerDebt & {
+  readonly mode: NonNullable<HandledIdentity["person"]>["mode"] | undefined
+}
 
 type PostAnswer = (result: DeliveryReplyArgs, client: DispatchClientOptions) => Promise<void>
 
 function owedAnswer(view: RecordView, identity: HandledIdentity): OwedAnswer | undefined {
-  const debt = view.owed.find((owed) => joins(owed.identity, identity))?.debt
-  return debt?.kind === "answer" ? debt : undefined
+  const owed = view.owed.find((held) => isSameMessage(held.identity, identity))
+  return owed?.debt.kind === "answer"
+    ? { ...owed.debt, mode: owed.identity.person?.mode }
+    : undefined
 }
 
 export interface DeliveryRecords extends ConfirmedHostRecords {
@@ -207,7 +213,7 @@ export interface ClaudeRecordRuntime {
     owed: OwedAnswer,
     post: PostAnswer,
   ): Promise<ConfirmedOutcome>
-  /** Settles once no answer is on its way to Dispatch, and each that was is recorded. */
+  /** Settles once no answer is being saved or is on its way to Dispatch, and each that was is recorded. */
   answersPosted(): Promise<void>
   /** Holds the records of a stopped session open until `answer` settles, while its process lives. */
   answerIsDue(answer: Promise<unknown>): void
@@ -380,9 +386,18 @@ export function createClaudeRecordRuntime(
   const answering = new Set<Promise<unknown>>()
   const due = new Set<Promise<unknown>>()
 
+  const answersUntilRecorded = (delivery: DispatchDelivery, step: Promise<unknown>): void => {
+    const recorded = [...recording].find(
+      ([{ person }]) => person?.id === delivery.id && person.attempt === delivery.attempt,
+    )?.[1]
+    const answered = Promise.allSettled([step, recorded])
+    answering.add(answered)
+    void answered.then(() => answering.delete(answered))
+  }
+
   const sendOwed = async (
     delivery: DispatchDelivery,
-    { key, reply }: OwedAnswer,
+    { key, reply, mode }: OwedAnswer,
     post: PostAnswer,
     mayBeStored: boolean,
   ): Promise<ConfirmedOutcome> => {
@@ -395,7 +410,7 @@ export function createClaudeRecordRuntime(
     )
     if (reply.error !== undefined) return { kind: "failed", shown: false, reason: reply.error }
     if ("refused" in answer) return { kind: "failed", shown: false, reason: answer.refused }
-    if (delivery.mode === "btw") return { kind: "answered-side-question", shown: true, answer }
+    if (mode === "btw") return { kind: "answered-side-question", shown: true, answer }
     const { body, command_outcome: told } = reply
     const commandOutcome =
       told === "ran" ? "completed" : told === undefined ? "not-known" : "failed"
@@ -564,12 +579,7 @@ export function createClaudeRecordRuntime(
         log: options.log,
         mayBeStored,
       })
-      const recorded = [...recording].find(
-        ([{ person }]) => person?.id === delivery.id && person.attempt === delivery.attempt,
-      )?.[1]
-      const answered = Promise.allSettled([sending, recorded])
-      answering.add(answered)
-      void answered.then(() => answering.delete(answered))
+      answersUntilRecorded(delivery, sending)
       const end = await sending
       if (end.kind === "refused") return { refused: messageFor(end.error) }
       return {
@@ -583,11 +593,12 @@ export function createClaudeRecordRuntime(
       }
     },
     async answerOnce(identity, delivery, reply, post) {
-      const owed: OwedAnswer = { kind: "answer", key: randomUUID(), reply }
-      const saving = append([{ ...record("owed", { identity, debt: owed }), required: false }])
+      const debt: AnswerDebt = { kind: "answer", key: randomUUID(), reply }
+      const saving = append([{ ...record("owed", { identity, debt }), required: false }])
+      answersUntilRecorded(delivery, saving)
       const saveMs = options.answerSaveMs ?? ANSWER_SAVE_MS
       await Promise.race([saving, delay(saveMs, undefined, { ref: false, signal })])
-      return await sendOwed(delivery, owed, post, false)
+      return await sendOwed(delivery, { ...debt, mode: identity.person?.mode }, post, false)
     },
     answerAgain: (delivery, owed, post) => sendOwed(delivery, owed, post, true),
     async answersPosted() {

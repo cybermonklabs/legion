@@ -284,6 +284,30 @@ async function owing(f: Fixture, identity = f.identity) {
   ])
 }
 
+test.each(HOSTS)(
+  "on %s, a side question's saved answer goes out although its attempt comes again as a message for the session",
+  async (host) => {
+    const f = await fixture("what blocks it?", "btw")
+    await owing(f)
+    const raw = personSendFrame({
+      session: sessionId,
+      eventId: "send",
+      messageId,
+      body: f.body,
+      mode: "steer",
+    })
+    const dispatch = answersAtDispatch()
+    await sideQuestionsOn(host, f, f.runtime, {
+      ask: async () => "another answer",
+      reply: dispatch.reply,
+    }).enqueue({ subject, raw }, openDelivery)
+    expect(dispatch.stored).toEqual([{ body: "the saved answer" }])
+    const { completions, owed } = await f.runtime.read()
+    expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["answered-side-question"])
+    expect(owed).toEqual([])
+  },
+)
+
 test("a question whose words were changed gets an answer of its own, not the one saved for the old words", async () => {
   const f = await fixture("what blocks it?", "btw")
   const { person } = f.identity

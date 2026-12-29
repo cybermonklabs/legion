@@ -101,6 +101,28 @@ describe("append only record projection", () => {
       expect(owedOf(owes(card("two"), text("second"), "2"), done)).toHaveLength(1);
     });
 
+    test("ends with a completion of its attempt in another mode, but not where that copy was only passed over", () => {
+      const sent: HandledIdentity = { ...PERSON, person: { ...PERSON.person, mode: "steer" } };
+      const answer: Debt = { kind: "answer", key: "key-1", reply: { body: "Done." } };
+      const shown = completion(
+        sent,
+        { kind: "conversation", shown: true, effect: EFFECT },
+        "shown"
+      );
+      expect(owedOf(owes(PERSON, answer, "1"), shown)).toEqual([]);
+      expect(owedOf(shown, owes(PERSON, answer, "1"))).toEqual([]);
+      expect(owedOf(owes(PERSON, answer, "1"), completion(sent, passedOver, "late"))).toHaveLength(
+        1
+      );
+      expect(owedOf(owes(sent, answer, "1"), owes(PERSON, answer, "2"))).toHaveLength(1);
+    });
+
+    test("stays owed when only a copy that shows to nobody was handled", () => {
+      const quiet = completion({ ...card("one"), silent: true }, passedOver, "quiet");
+      expect(owedOf(owes(card("one"), text("first"), "1"), quiet)).toHaveLength(1);
+      expect(owedOf(quiet, owes(card("one"), text("first"), "1"))).toHaveLength(1);
+    });
+
     test("ends without a completion where another session took it over", () => {
       const view = found(
         projectRecords(BINDING, [

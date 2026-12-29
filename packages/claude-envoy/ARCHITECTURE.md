@@ -91,6 +91,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Failed writes return items to the inbox, and startup preserves unresolved handoffs owned by the same parent across Envoy and lifecycle restarts.
   Before accepting a person's managed message, Envoy retains the exact keyed Dispatch request and any known wait target in the private parent-thread journal.
   After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.
+  While Dispatch does not answer that request, refuses the session's sign-in or has a server error, the message stays open and the request goes again under the same key.
+  No such try counts as a failed delivery: the third counted one would put a notice with a summary in place of the person's words.
   If Dispatch answers that request only with "already accepted", the message comes as a card, once.
   Nobody was shown it, and more tries would end in a notice with its summary.
   A kept handoff serves only the event that it was made for.
@@ -139,6 +141,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   In Claude Code the stop first closes the mod link, which ends a run that the mod has not answered yet with an error, so there it waits, within the same 3 s, for the post that says so.
   Without host records, an answer that comes after the stop is still posted and noted while the process lives: without its note, the session that opens again would not know the message.
   With host records the stop waits the same way, since an answer on its way has no other chance where nobody opens the session again, and the records stay open until the answer is recorded (`answersPosted` in `src/claude-record-delivery.ts`).
+  There the wait begins with the save of the answer, which comes before its post: the process ends as soon as its stop does, so an answer that is still being saved would otherwise wait for the next start.
   The answer was saved before it was posted, so where the 3 s end first, the next start sends the same words under the same key, and Dispatch holds them once.
   A side question or a command that still runs then, or whose accept is still at Dispatch, holds back only the close of the records, for at most 6 minutes: while the process lives, its late answer or refusal is posted and recorded.
 

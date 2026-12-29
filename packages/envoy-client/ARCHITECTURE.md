@@ -53,7 +53,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A follow-up on a message is known by its text: Dispatch stores the same words of the same session under the same answer once.
   Codex saves the answer to a side question and the outcome of a command before it sends it, as an `owed` record with one idempotency key.
   If the process ends before Dispatch has it, the next one that gets the message sends exactly that text under that key. It asks the model nothing again, and it does not say that the outcome is not known.
-  Only a copy with the same words gets that answer, and an answer that is ready waits at most five seconds for its save, since a person must not wait for the session's store.
+  Only a copy with the same words gets that answer, in whichever mode it comes, and an answer that is ready waits at most five seconds for its save, since a person must not wait for the session's store.
   A direct post has only the key, which Dispatch forgets after 24 hours, so a copy that comes later than that can post its answer a second time.
   Where Dispatch refuses the answer for good, the agent gets a notice with the text, and the host records the outcome only once a kill cannot lose that notice.
   If an earlier try may have stored the answer, the notice says so and tells the agent to read the conversation first.

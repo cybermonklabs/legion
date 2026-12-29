@@ -514,6 +514,46 @@ test.each([
   },
 )
 
+test("the plugin's process does not end at its stop before an answer on its way is stored and recorded", async () => {
+  const run = open(THREAD)
+  await run.start(run.rollout({ made: 1 }))
+  const replying = run.holdStep("reply")
+  run.send(run.person(FIRST_SEND, "/compact"))
+  const reply = await replying
+  const ended = run.end()
+  await span(1_000, "a process that must stay leaves no later fact to wait for")
+  await reply.answer()
+  await ended
+  expect(run.dispatch.replies).toHaveLength(1)
+  expect(run.recorded()).toEqual([{ attempt: 1, kind: "answered-command" }])
+})
+
+test("a managed worker's message comes back uncounted while Dispatch refuses its sign-in, and shows once after that", async () => {
+  const run = open(THREAD, { managed: true })
+  const journal = run.rollout({ made: 1 })
+  journal.append(turnStarted)
+  const env = run.managedRole(journal)
+  await run.start(journal, { env })
+  const asked = { ...run.person(FIRST_SEND, "Ship it."), seq: 1 }
+  run.dispatch.refusesTakes = { status: 401, code: "UNAUTHENTICATED" }
+  for (let delivered = 1; delivered <= 4; delivered += 1) {
+    const sent = run.send({ ...asked, delivered })
+    await run.until("the message to go back", () => sent.answers().includes("nak"))
+    expect(sent.answers()).toContain("refused:other")
+  }
+  expect(run.waiting()).toBe(0)
+
+  run.dispatch.refusesTakes = undefined
+  const sent = run.send({ ...asked, delivered: 5 })
+  await run.until("the accepted message in the hook's inbox", () => run.waiting() === 1)
+  const context = await run.postToolUse(env)
+  expect(context.split("Ship it.")).toHaveLength(2)
+  await run.confirmHookTakes()
+  journal.append(hookContextRow(context))
+  await run.until("the shown message's answer", () => sent.answers().includes("done"))
+  expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
+})
+
 test("a command whose take never reached Dispatch shows as a card with its whole body, and nobody is told that it was refused", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })

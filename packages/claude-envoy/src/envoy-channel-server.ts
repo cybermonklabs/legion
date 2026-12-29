@@ -119,7 +119,7 @@ import {
   type SubscribeResult,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
-import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
+import { isUserTurnCandidate, TakeUnansweredError } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
   isTargetedPost,
@@ -2947,7 +2947,10 @@ function installRelay(
           await finishClosedHandoff(handoff, closedRelayRefusal())
           return
         }
-        if (error instanceof StopUnreadError && !error.refused) {
+        if (
+          error instanceof TakeUnansweredError ||
+          (error instanceof StopUnreadError && !error.refused)
+        ) {
           frame.nak("other")
           return
         }
