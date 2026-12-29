@@ -1,16 +1,27 @@
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { githubVerdictValidator } from "../kinds/github/register.ts";
 import { loadConfig } from "./config.ts";
 import { type ProxyEntry, parseEntry } from "./entry.ts";
-import { type Ledger, openLedger } from "./ledger.ts";
+import { type Ledger, type LedgerAppendOptions, openLedger } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
 
 export function firstVerdict(records: ProxyEntry[], project: ProxyEntry["project"]) {
-  const scoped = records.filter((record) => record.project === project);
-  const start = scoped.findLastIndex((record) => record.type === "cancelled");
-  return scoped.slice(start + 1).find((record) => record.type === "verdict_before");
+  const boundary = records.findLastIndex(
+    (record) =>
+      (typeof record.project === "string" && record.project !== project) ||
+      (record.project === project && record.type === "cancelled")
+  );
+  return records
+    .slice(boundary + 1)
+    .find((record) => record.project === project && record.type === "verdict_before");
 }
 
-export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyEntry[]) {
+export function appendVerdict(
+  ledger: Ledger,
+  entry: ProxyEntry,
+  records: ProxyEntry[],
+  validateSnapshot?: LedgerAppendOptions["validateSnapshot"]
+) {
   if (entry.mode === "decide" && !entry.instructions_revision) {
     throw new Error("A deciding verdict requires its instruction revision");
   }
@@ -35,7 +46,7 @@ export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyE
   if (latest?.id !== entry.id && !["judging", "verdict_before"].includes(latest?.type ?? "")) {
     throw new Error("The item has no current judgement claim for this verdict");
   }
-  return ledger.append(entry, { ifLatest: latest?.id ?? null, ifRunning: true });
+  return ledger.append(entry, { ifLatest: latest?.id ?? null, ifRunning: true, validateSnapshot });
 }
 
 export async function recordCommand(args: string[], configPath?: string) {
@@ -55,7 +66,12 @@ export async function recordCommand(args: string[], configPath?: string) {
   return {
     entry:
       entry.type === "verdict"
-        ? await appendVerdict(ledger, entry, await ledger.readDays())
+        ? await appendVerdict(
+            ledger,
+            entry,
+            await ledger.readDays(),
+            githubVerdictValidator(entry, configPath)
+          )
         : await ledger.append(entry),
   };
 }

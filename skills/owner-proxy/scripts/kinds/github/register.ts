@@ -22,9 +22,9 @@ function sourceFor(kind: JudgeWork["kind"]) {
 }
 
 function githubWorkInScope(
-  work: JudgeWork,
+  work: Pick<JudgeWork, "kind" | "item" | "project">,
   config: ProxyConfig,
-  entries: ProxyEntry[],
+  entries: readonly ProxyEntry[],
   readProjects?: typeof projectsForGitHub
 ) {
   const source = sourceFor(work.kind);
@@ -35,21 +35,52 @@ function githubWorkInScope(
   return source.scopeWork(scope, readProjects)(work.item, work.project);
 }
 
+export class GitHubAuthorityChanged extends Error {}
+
+export function githubVerdictValidator(
+  { kind, item, project, mode }: Pick<ProxyEntry, "kind" | "item" | "project" | "mode">,
+  configPath?: string
+) {
+  if (kind !== "code_owner_reviews" && kind !== "deployments") return undefined;
+  if (
+    typeof item !== "string" ||
+    typeof project !== "string" ||
+    (mode !== "shadow" && mode !== "decide")
+  )
+    throw new Error("A GitHub verdict requires an item, project and valid mode");
+  return async (snapshot: readonly ProxyEntry[]) => {
+    const lookup = await projectsForGitHub().then(
+      (projects) => ({ ok: true, projects }) as const,
+      (error: unknown) => ({ ok: false, error }) as const
+    );
+    const config = loadConfig(configPath);
+    const live = effectiveMode(config, snapshot, kind, project);
+    const changed = () =>
+      new GitHubAuthorityChanged("GitHub authority changed before the verdict was recorded");
+    if (live === "off" || (mode === "decide" && live !== "decide")) throw changed();
+    if (!lookup.ok) throw lookup.error;
+    if (
+      !(await githubWorkInScope(
+        { kind, item, project },
+        config,
+        snapshot,
+        async () => lookup.projects
+      ))
+    )
+      throw changed();
+  };
+}
+
 export async function verdictAuthority(
   job: JudgeJob,
   current: () => Promise<ProxyEntry[]>,
   resolveMode: (records: readonly ProxyEntry[]) => Promise<Mode>
 ) {
   const { work } = job;
-  const projects = sourceFor(work.kind) ? await projectsForGitHub() : undefined;
   const records = await current();
-  const mode = await resolveMode(records);
-  const active = mode !== "off" && !stopIsCurrent(records);
-  const inScope =
-    active &&
-    (!projects ||
-      (await githubWorkInScope(work, loadConfig(job.configPath), records, async () => projects)));
-  return { records, mode, inScope };
+  const mode = stopIsCurrent(records) ? "off" : await resolveMode(records);
+  const validate = mode === "off" ? undefined : githubVerdictValidator({ ...work, mode }, job.configPath);
+  return { records, mode, validate };
 }
 
 function judgeWith(prepare: (work: WorkItem, config: ProxyConfig) => Promise<string>) {

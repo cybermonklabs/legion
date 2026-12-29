@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promptFor, verdictFor } from "../kinds/github/judgement.ts";
-import { verdictAuthority } from "../kinds/github/register.ts";
+import { GitHubAuthorityChanged, verdictAuthority } from "../kinds/github/register.ts";
 import { effectiveMode, loadConfig } from "./config.ts";
 import { newEntry } from "./entry.ts";
 import { stringField } from "./json.ts";
@@ -151,10 +151,10 @@ async function runJudge(job: JudgeJob) {
     });
     finished = await activeModel.close();
     model = undefined;
-    const { records: latestRecords, mode, inScope } = await verdictAuthority(job, current, (rows) =>
+    const { records: latestRecords, mode, validate } = await verdictAuthority(job, current, (rows) =>
       finalJudgeMode(job, rows, item.evidence_at, judgedRevision, instructionsRevision)
     );
-    if (!inScope) {
+    if (mode === "off") {
       await cancel();
       return;
     }
@@ -169,7 +169,7 @@ async function runJudge(job: JudgeJob) {
         type: "verdict",
         state: "final",
         mode,
-        ...(judgedRevision ? { instructions_revision: judgedRevision } : {}),
+        instructions_revision: judgedRevision || undefined,
         finished,
         due: judgeDue(work),
         sample_draw: sampleDraw,
@@ -178,11 +178,16 @@ async function runJudge(job: JudgeJob) {
         cost: activeModel.cost(),
         new_fact_link: result.new_fact ? item.item : undefined,
       }),
-      latestRecords
+      latestRecords,
+      validate
     );
     if (stopIsCurrent(await ledger.readDays())) await cancel();
   } catch (error) {
     if (model) finished = await model.close();
+    if (error instanceof GitHubAuthorityChanged) {
+      await cancel();
+      return;
+    }
     if (stopIsCurrent(await ledger.readDays())) {
       await cancel();
       return;

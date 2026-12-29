@@ -1,3 +1,6 @@
+import { mkdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { captureCommand, type DispatchGet, dispatchApiAnswer } from "./commands.ts";
 import { datedDays } from "./entry-format.ts";
 import { field, stringField } from "./json.ts";
@@ -63,6 +66,42 @@ const dispatch: DispatchLedgerDeps = {
   },
 };
 
+async function withProjectControlLock<T>(project: string, action: () => Promise<T>): Promise<T> {
+  const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  const dir = join(state, "owner-proxy", "ledger-locks");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const child = Bun.spawn(
+    [
+      "flock",
+      "--exclusive",
+      "--wait",
+      "30",
+      "--conflict-exit-code",
+      "75",
+      "--no-fork",
+      join(dir, `${project}.lock`),
+      "sh",
+      "-c",
+      "printf 'locked\\n' && exec cat >/dev/null",
+    ],
+    { stdin: "pipe", stdout: "pipe", stderr: "pipe" }
+  );
+  const ready = child.stdout.getReader();
+  const error = new Response(child.stderr).text();
+  try {
+    if ((await ready.read()).done) {
+      if ((await child.exited) === 75)
+        throw new Error("The Dispatch ledger control lock stayed busy");
+      throw new Error((await error).trim() || "Could not lock the Dispatch ledger");
+    }
+    return await action();
+  } finally {
+    child.stdin.end();
+    ready.releaseLock();
+    await child.exited;
+  }
+}
+
 export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch): LedgerBackend {
   const match =
     /^dispatch:\/\/([A-Z][A-Z0-9]*(?:-\d+)?)(?:\/(?:artifact\/([A-Za-z0-9_.-]+)|(spec)))?$/.exec(
@@ -86,6 +125,9 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
   }
   return {
     dated,
+    ...(!dated && {
+      serializeControl: <T>(action: () => Promise<T>) => withProjectControlLock(key, action),
+    }),
     async days() {
       if (dated) {
         const doc = await readExisting("");

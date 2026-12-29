@@ -6,7 +6,7 @@ import {
   parseEntry,
   renderEntry,
 } from "./entry.ts";
-import { datedSection, markdownLines, readMarkedEntries } from "./entry-format.ts";
+import { datedDays, datedSection, markdownLines, readMarkedEntries } from "./entry-format.ts";
 import { type DispatchLedgerDeps, dispatchBackend } from "./ledger-dispatch.ts";
 import { fileBackend } from "./ledger-file.ts";
 
@@ -23,6 +23,7 @@ export interface LedgerBackend {
   dated: boolean;
   days(from?: string, to?: string): Promise<string[]>;
   read(day: string): Promise<LedgerSnapshot>;
+  serializeControl?<T>(action: () => Promise<T>): Promise<T>;
   insert(
     snapshot: LedgerSnapshot,
     day: string,
@@ -31,11 +32,14 @@ export interface LedgerBackend {
   ): Promise<InsertResult>;
 }
 
+export interface LedgerAppendOptions {
+  ifLatest?: string | null;
+  ifRunning?: boolean;
+  validateSnapshot?: (records: readonly ProxyEntry[]) => void | Promise<void>;
+}
+
 export interface Ledger {
-  append(
-    entry: ProxyEntry,
-    options?: { ifLatest?: string | null; ifRunning?: boolean }
-  ): Promise<ProxyEntry>;
+  append(entry: ProxyEntry, options?: LedgerAppendOptions): Promise<ProxyEntry>;
   readDays(from?: string, to?: string): Promise<ProxyEntry[]>;
   openEntries(now?: Date | string): Promise<ProxyEntry[]>;
 }
@@ -82,6 +86,16 @@ export function stopIsCurrent(entries: readonly ProxyEntry[]): boolean {
   );
 }
 
+const authorityEntries = new Set([
+  "start",
+  "stop",
+  "grant_status",
+  "round",
+  "shadow_report",
+  "mode_hold",
+  "mode_hold_cleared",
+]);
+
 export function createLedger(backend: LedgerBackend): Ledger {
   async function readDays(from?: string, to?: string): Promise<ProxyEntry[]> {
     const days = (await backend.days(from, to)).filter(
@@ -93,53 +107,76 @@ export function createLedger(backend: LedgerBackend): Ledger {
       ).flat()
     );
   }
+  async function insertHistory(snapshot: LedgerSnapshot, day: string): Promise<ProxyEntry[]> {
+    if (backend.dated)
+      return ordered(
+        datedDays(snapshot.markdown).flatMap((dated) => entriesOf(backend, snapshot, dated))
+      );
+    const otherDays = (await backend.days()).filter((other) => other !== day);
+    const otherEntries = await Promise.all(
+      otherDays.map(async (other) => entriesOf(backend, await backend.read(other), other))
+    );
+    return ordered([...entriesOf(backend, snapshot, day), ...otherEntries.flat()]);
+  }
+
+  async function append(input: ProxyEntry, options?: LedgerAppendOptions) {
+    const entry = parseEntry(input);
+    const history = entry.item ? await readDays() : [];
+    const first = history.find((record) => sameItem(record, entry));
+    const day = (entry.arrived ?? first?.arrived ?? first?.at ?? entry.at).slice(0, 10);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const snapshot = await backend.read(day);
+      const validate = options?.validateSnapshot;
+      const checked = validate ? await insertHistory(snapshot, day) : undefined;
+      if (options?.ifRunning && stopIsCurrent(checked ?? (await readDays()))) {
+        throw new LedgerConflictError("The proxy stopped before recording the judgement");
+      }
+      const records = entriesOf(backend, snapshot, day);
+      const existing = records.find((record) => record.id === entry.id);
+      if (existing) {
+        if (!isDeepStrictEqual(entry, existing))
+          throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
+        return existing;
+      }
+      if (options?.ifLatest !== undefined) {
+        const latest = ordered(records).findLast((record) => sameItem(record, entry));
+        if ((latest?.id ?? null) !== options.ifLatest)
+          throw new LedgerConflictError(`Ledger claim conflict for ${entry.item}`);
+      }
+      if (checked) await validate?.(checked);
+      let result: InsertResult;
+      try {
+        result = await backend.insert(snapshot, day, entrySection(entry), renderEntry(entry));
+      } catch (error) {
+        result = { status: "ambiguous", reason: String(error) };
+      }
+      if (result.status === "stale") continue;
+      if (result.status === "rejected") throw new Error(result.reason || "Ledger write rejected");
+      let returned: ProxyEntry | undefined;
+      try {
+        returned = entriesOf(backend, await backend.read(day), day).find(
+          (record) => record.id === entry.id
+        );
+      } catch (error) {
+        throw new Error(`Ambiguous ledger write ${entry.id}: ${String(error)}`);
+      }
+      if (returned && isDeepStrictEqual(entry, returned)) return returned;
+      if (returned) throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
+      throw new Error(
+        `Ambiguous ledger write ${entry.id}: ${result.reason ?? "entry did not read back"}`
+      );
+    }
+    throw new LedgerConflictError(`Ledger changed repeatedly while appending ${entry.id}`);
+  }
+
   return {
     readDays,
-    async append(input, options) {
-      const entry = parseEntry(input);
-      const history = entry.item ? await readDays() : [];
-      const first = history.find((record) => sameItem(record, entry));
-      const day = (entry.arrived ?? first?.arrived ?? first?.at ?? entry.at).slice(0, 10);
-      for (let attempt = 0; attempt < 5; attempt++) {
-        const snapshot = await backend.read(day);
-        if (options?.ifRunning && stopIsCurrent(await readDays())) {
-          throw new LedgerConflictError("The proxy stopped before recording the judgement");
-        }
-        const records = entriesOf(backend, snapshot, day);
-        const existing = records.find((record) => record.id === entry.id);
-        if (existing) {
-          if (!isDeepStrictEqual(entry, existing))
-            throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
-          return existing;
-        }
-        if (options?.ifLatest !== undefined) {
-          const latest = ordered(records).findLast((record) => sameItem(record, entry));
-          if ((latest?.id ?? null) !== options.ifLatest)
-            throw new LedgerConflictError(`Ledger claim conflict for ${entry.item}`);
-        }
-        let result: InsertResult;
-        try {
-          result = await backend.insert(snapshot, day, entrySection(entry), renderEntry(entry));
-        } catch (error) {
-          result = { status: "ambiguous", reason: String(error) };
-        }
-        if (result.status === "stale") continue;
-        if (result.status === "rejected") throw new Error(result.reason || "Ledger write rejected");
-        let returned: ProxyEntry | undefined;
-        try {
-          returned = entriesOf(backend, await backend.read(day), day).find(
-            (record) => record.id === entry.id
-          );
-        } catch (error) {
-          throw new Error(`Ambiguous ledger write ${entry.id}: ${String(error)}`);
-        }
-        if (returned && isDeepStrictEqual(entry, returned)) return returned;
-        if (returned) throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
-        throw new Error(
-          `Ambiguous ledger write ${entry.id}: ${result.reason ?? "entry did not read back"}`
-        );
-      }
-      throw new LedgerConflictError(`Ledger changed repeatedly while appending ${entry.id}`);
+    append(input, options) {
+      const control =
+        options?.ifRunning || options?.validateSnapshot || authorityEntries.has(input.type);
+      return control && backend.serializeControl
+        ? backend.serializeControl(() => append(input, options))
+        : append(input, options);
     },
     async openEntries(now = new Date()) {
       const cutoff = new Date(now).valueOf();
