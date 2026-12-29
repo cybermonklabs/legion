@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { Tabs } from "../../components/Tabs";
-import { buildIssuePath, type IssueTab } from "../refs/page-routes";
+import { buildIssuePath, type IssueTab, threadsTabOn } from "../refs/page-routes";
 import { issueTabs } from "./issue-tab-list";
 
 export function IssueTabs({
@@ -21,6 +21,7 @@ export function IssueTabs({
   toolbar?: ReactNode;
 }): ReactNode {
   const navigate = useNavigate();
+  const { search } = useLocation();
 
   return (
     <div data-testid="issue-tabs">
@@ -37,7 +38,7 @@ export function IssueTabs({
               : { pathname: buildIssuePath({ key: issueKey, kind: tab }), search: keptSearch }
           )
         }
-        tabs={issueTabs(artifactCount)}
+        tabs={issueTabs(artifactCount, threadsTabOn(search))}
         trailing={toolbar}
       />
     </div>

@@ -7,6 +7,7 @@ CHECK_STATES_TESTS = [
 ]
 
 _SOURCE_WALK = [
+    "TestIntakeSpellsNoConsumerNameItself",
     "TestTheVocabularyNamesEveryFactType",
 ]
 
@@ -68,6 +69,7 @@ go_library(
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/eventline",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/subjectforms",
@@ -158,6 +160,7 @@ go_test(
         "open_tries_test.go",
         "outdated_issue_fact_test.go",
         "outdated_redelivery_test.go",
+        "own_deliveries_test.go",
         "own_write_asker_test.go",
         "owners_test.go",
         "per_session_copies_test.go",
@@ -252,9 +255,11 @@ go_test(
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testforeigndelivery",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsinprocess",
         "@com_github_jackc_pgx_v5//:pgx",

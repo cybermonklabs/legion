@@ -10,6 +10,7 @@ import {
   pullRequestCloseLine,
 } from "../issue/event-description";
 import { unsubscribeEventLine } from "../issue/unsubscribe-words";
+import { sessionPart } from "../refs/AgentName";
 import { textSourceOf } from "../refs/text-references";
 import { askQuestionProse, askResolvedParts, eventProse, type SentencePart } from "./SentenceParts";
 
@@ -125,7 +126,7 @@ function describe(
     case "issue.deployed":
       return `deployed ${event.payload.repo}#${event.payload.number} to production (run ${event.payload.run_id})`;
     case "issue.stopped": {
-      const { by, cause } = event.payload;
+      const { by = "an issue", cause } = event.payload;
       const write =
         cause === "backlog"
           ? `moved ${by} to backlog, icebox or triage`
@@ -310,35 +311,19 @@ function describe(
     case "ask.follower_added":
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "followed an ask"
-        : [
-            "added ",
-            { sessionId: event.payload.session_id, storedTitle: undefined },
-            " to an ask's followers",
-          ];
+        : ["added ", sessionPart(event.payload.session_id), " to an ask's followers"];
     case "ask.follower_removed":
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "unfollowed an ask"
-        : [
-            "removed ",
-            { sessionId: event.payload.session_id, storedTitle: undefined },
-            " from an ask's followers",
-          ];
+        : ["removed ", sessionPart(event.payload.session_id), " from an ask's followers"];
     case "thread.follower_added":
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "followed a thread"
-        : [
-            "added ",
-            { sessionId: event.payload.session_id, storedTitle: undefined },
-            " to a thread's followers",
-          ];
+        : ["added ", sessionPart(event.payload.session_id), " to a thread's followers"];
     case "thread.follower_removed":
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "left a thread"
-        : [
-            "removed ",
-            { sessionId: event.payload.session_id, storedTitle: undefined },
-            " from a thread's followers",
-          ];
+        : ["removed ", sessionPart(event.payload.session_id), " from a thread's followers"];
     case "block.repaired":
       return `repaired server-owned state on block ${event.payload.block_id}`;
     case "block.invalid":

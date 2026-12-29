@@ -204,7 +204,6 @@ export const SUCCESS_HOVER_TEXT = THEME_COLORS["success-hover"];
 export const dangerHoverText = "hover:text-danger-hover";
 export const dangerHoverBorder = "hover:border-danger-hover-line";
 export const successText = "text-success";
-export const successHoverText = "hover:text-success-hover";
 export const hoverToDangerText = "hover:text-danger";
 
 export const chipRemoveButton = `font-medium ${secondaryButtonText} ${hoverToDangerText} refused:cursor-not-allowed refused:opacity-50`;

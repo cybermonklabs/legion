@@ -69,6 +69,11 @@ export const EVENTS: readonly OrderEvent[] = [
   ...VERBS.flatMap((verb) => FATES.map((fate) => `${verb} ${fate}` as const)),
 ];
 
+export const MAY_REFUSE_AFTER_A_CHANGE: ReadonlySet<OrderEvent> = new Set<OrderEvent>([
+  "push",
+  "the last share",
+]);
+
 export interface OrderLibrary {
   readonly RoleActor: new (options: RoleActorOptions) => RoleActor;
   readonly endTimes: (now: number, withinMs: number) => EndTimes;
@@ -146,9 +151,9 @@ export class OrderWorld {
     return isPlayed;
   }
 
-  rest(): void {
+  rest(answered: Set<string> = new Set()): void {
     if (this.#isDown && this.#overAt === undefined) this.play("connection");
-    if (this.#overAt === undefined) this.#run();
+    if (this.#overAt === undefined && this.#run(answered) === "played before") return;
     if (this.#overAt !== undefined) this.#judgeEnd(this.#overAt);
     else if (this.calls.all.length <= MOST_CALLS) this.judge.rested();
   }
@@ -547,15 +552,16 @@ export class OrderWorld {
     }
   }
 
-  #run(): void {
+  #run(answered: Set<string>): "played" | "played before" {
     const { calls } = this;
     this.#arePagesSlow = false;
     const until = this.#now + REST_MS;
     let beatAt = this.#now + HEARTBEAT_MS;
+    let isAnswered = false;
     for (let turn = 0; turn < 600 && this.#overAt === undefined; turn += 1) {
       if (calls.all.length >= MOST_CALLS) {
         this.judge.fail("calls go round without a pause");
-        return;
+        return "played";
       }
       const open = calls.all.find((flight) => calls.isHere(flight) && !flight.isLost);
       if (open !== undefined) {
@@ -568,15 +574,22 @@ export class OrderWorld {
         this.#serve(first);
         continue;
       }
+      if (!isAnswered) {
+        isAnswered = true;
+        const state = this.key(1);
+        if (answered.has(state)) return "played before";
+        answered.add(state);
+      }
       const arrivals = late.map(({ sentAt }) => sentAt + ARRIVES_AT_LAST_MS);
       const at = Math.min(this.#next() ?? until, beatAt, ...arrivals, until);
-      if (at >= until && this.#until === undefined) return;
+      if (at >= until && this.#until === undefined) return "played";
       this.#advance(Math.max(at, this.#now));
       if (this.#now < beatAt || this.#overAt !== undefined) continue;
       beatAt += HEARTBEAT_MS;
       this.play("beat");
       this.play("push");
     }
+    return "played";
   }
 
   #judgeEnd(overAt: number): void {
@@ -591,7 +604,7 @@ export class OrderWorld {
     this.judge.ended(overAt, this.#until !== undefined && overAt < this.#until.receipts);
   }
 
-  key(): string {
+  key(grain = 100): string {
     const { service, judge, calls } = this;
     const { inputs: _, ...role } = this.#actor.role;
     const flights = calls.all
@@ -635,20 +648,21 @@ export class OrderWorld {
       this.#inside,
       this.#until,
       this.#arePagesSlow,
+      grain === 1 ? service.past : undefined,
     ];
     return JSON.stringify([...state, this.#overAt, calls.busyUntil()], (name, value) =>
-      this.#plain(name, value, role.calls)
+      this.#plain(name, value, role.calls, grain)
     );
   }
 
-  #plain(name: string, value: unknown, calls: number): unknown {
+  #plain(name: string, value: unknown, calls: number, grain: number): unknown {
     if (typeof value === "bigint") {
       return value > 1_000_000n ? `e${value - this.service.epoch}` : `n${value}`;
     }
     if (typeof value === "number") {
       if (name === "call" || name === "calls" || name === "ask") return calls - value;
       if (value <= START_MS / 2) return Number.isFinite(value) ? value : String(value);
-      return `t${Math.max(-900, Math.round((value - this.#now) / 100) / 10)}`;
+      return `t${Math.max(-900, (Math.round((value - this.#now) / grain) * grain) / 1000)}`;
     }
     if (value instanceof Map) return [...value];
     if (value instanceof Set) return [...value];
