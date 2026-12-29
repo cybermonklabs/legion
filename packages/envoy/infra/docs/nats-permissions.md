@@ -916,19 +916,32 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   stream `ENVOY_HOLD_BARRIER`'s create and delete; `STREAM.LIST`, `STREAM.NAMES` and
   `CONSUMER.LIST.*`; the consumer delete on `ENVOY_NOTIFICATIONS`; the create of `ENVOY_MEASURE`;
   the session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
-  create, update, delete, snapshot and restore with its chunks, and its barrier key
-  `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and the buckets
+  create, update, delete, snapshot and restore with its chunks; the create and update of `ENVOY_NOTIFICATIONS` and the buckets
   `prepare` names; every stream's and consumer's delete; the stored-message get and the purge of
   `ENVOY_CI_COPIES`, which `envoy-dispatch ci-purge` uses, on a hub with no layout step, to inspect and then record the range
   `dispatch-ci` may still need before purging
   ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream)); the snapshot and restore
-  of every other protected stream; and last the publishes of the two stream barriers,
-  `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier`, and of the
+  of every other protected stream; the hold's barrier on each store
+  that takes one, with the calls that take it away from a bucket again (below); and last the publish of the
   agent-input cut, `notifications.envoy.agentinput.cut`, the stored-message get of
   `ENVOY_NOTIFICATIONS`, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, with which the hold reads
   the last message of a family it moves and the storage scrub reads the stream, and the put of the
   role-lease bucket's key `$KV.envoy_role_leases.accounts.moved`, which records that a step's stores
   sit in their new accounts. Each of the operator's snapshots, and so each backup of a copied bucket, and each purge of the CI copy stream is taken under a hold.
+
+Under a hold the operator puts the hold's barrier on each store, with the hold's id as the message, and
+takes the sequence of the acknowledgement as the store's floor. `natsgrant.HoldBarrier` names the subject
+for the right and for the command alike: `notifications.envoy.hold.barrier` on `ENVOY_NOTIFICATIONS`,
+`notifications.envoy.mailbox.hold.barrier` on `ENVOY_MAILBOXES`, and in every bucket that a layout step
+places the one key `$KV.<bucket>.hold.barrier`, the same in every hold. Every other stream and the
+object store have none, and a store that it does not know is an error. A layout that holds such a store is
+refused. The barrier leaves a bucket before the hold ends. The operator purges the key, for which it holds
+`$JS.API.STREAM.PURGE.KV_<bucket>`: NATS grants a purge for a whole bucket only, so the command names the
+key in each. A bucket whose declared `deny_purge` is true (`topology.DeniesPurge`), today
+`KV_envoy_session_marks`, refuses a purge. There the operator holds `$JS.API.STREAM.MSG.GET.KV_<bucket>`
+and `$JS.API.STREAM.MSG.DELETE.KV_<bucket>` in its place. On the two streams the barrier ends by its age.
+A login that writes a whole bucket, such as a listener, may write that bucket's barrier key too. That
+moves no floor, since a hold reads the acknowledgement of its own put.
 
 Every phase's grant also takes the flow-control deny and the role-lease deny every grant
 `natsgrant` builds takes: an explicit deny of each flow-control form of the context records and of
@@ -947,7 +960,8 @@ hub is closed (below), into that account, refusing it `operator_user_not_held` o
 hold each holds `natsgrant.OperatorHeldIn` of the streams its account stores: every `held` entry that
 names one of those streams, a publish
 going with the stream that captures it (the notification stream's barrier and the agent-input cut
-with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`), and the entries that name
+with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`, a bucket's barrier with the
+bucket), and the entries that name
 no stream, `$JS.API.INFO`, `STREAM.LIST`, `STREAM.NAMES`, `CONSUMER.LIST.*`, `STREAM.DELETE.*` and
 `CONSUMER.DELETE.*.*`, which reach that account's own store alone. Of the
 [protected consumers](#permission-sets), each keeps the delete of the ones the held `service` user

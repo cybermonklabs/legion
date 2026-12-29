@@ -438,6 +438,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
 
+- `natsgrant.HoldBarrier` names the subject of the writer hold's barrier on each store, once for the command that puts it and for the held operator's right to it.
+  A declaration that holds a store it does not know is refused, so a new store cannot go without that right or pass for one that has no barrier.
+
 - A new hub is closed until its stores have moved in: while its servers carry the tag `closed`, the auth service lets in the operator's own entry alone, as if the hold's row read `held`, and refuses everybody else.
   The operator's rights to make and set each store, and to make, set back and delete the consumers of the two streams that a mirror copies, hang on that tag and never on a hold, since a hub in use would otherwise give them in every hold.
   Only the command that moves the stores writes the tag and takes it out, so no deploy closes a hub in use or opens a closed one.
