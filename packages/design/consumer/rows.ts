@@ -170,14 +170,31 @@ export async function targetsKeepOff(page: Page): Promise<string[]> {
     const over = (one: DOMRect | ReturnType<typeof area>, other: DOMRect) =>
       Math.min(one.right, other.right) - Math.max(one.left, other.left) > 0.5 &&
       Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top) > 0.5;
-    const nameOf = (control: Element) =>
-      control.getAttribute("aria-label") ??
-      (control as HTMLInputElement).labels?.[0]?.textContent ??
-      (control.textContent ?? "").trim().slice(0, 24);
+    const nameOf = (control: Element) => {
+      const words =
+        control.getAttribute("aria-label") ??
+        (control as HTMLInputElement).labels?.[0]?.textContent ??
+        (control.textContent ?? "").trim().slice(0, 24);
+      const mark = `<${control.tagName.toLowerCase()}${control.className === "" ? "" : `.${String(control.className).split(" ")[0]}`}>`;
+      return words.trim() === "" ? mark : words;
+    };
+    const clipped = (element: Element | null) => {
+      for (let at = element; at !== null; at = at.parentElement) {
+        const box = at.getBoundingClientRect();
+        if (box.width <= 1 && box.height <= 1 && getComputedStyle(at).overflow !== "visible") {
+          return true;
+        }
+      }
+      return false;
+    };
+    const drawn = (element: Element) =>
+      element.getClientRects().length > 0 &&
+      getComputedStyle(element).visibility === "visible" &&
+      !clipped(element);
     const main = document.querySelector("main");
     if (main === null) return ["UNKNOWN: the page draws no main"];
     const controls = [...main.querySelectorAll("button, a[href], input, textarea, select")].filter(
-      (control) => control.getClientRects().length > 0 && !(control as HTMLInputElement).hidden
+      (control) => drawn(control) && !(control as HTMLInputElement).hidden
     );
     if (controls.length < 20) return [`UNKNOWN: only ${controls.length} controls read`];
     const areas = controls.map((control) => ({ control, name: nameOf(control), ...area(control) }));
@@ -206,6 +223,7 @@ export async function targetsKeepOff(page: Page): Promise<string[]> {
       const parent = node.parentElement;
       if (words.trim() === "" || parent === null) continue;
       if (parent.closest("button, a[href], label, svg, option") !== null) continue;
+      if (!drawn(parent)) continue;
       range.selectNodeContents(node);
       for (const rect of range.getClientRects()) {
         if (rect.width <= 0 || rect.height <= 0) continue;
