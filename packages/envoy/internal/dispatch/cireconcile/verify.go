@@ -1441,11 +1441,10 @@ func verifyRetryAfter(failures int) time.Duration {
 // behind it (githubapp.ErrRepositoryUnreadable, which githubapp.CheckRepositoryResponse makes of
 // both, so no *githubapp.StatusError carries them), or 410, a page past githubapp's response
 // limit, a listing that does not end within maxPages, or the bound's refusal of the answer's own
-// write (bus.ErrTooLarge from MarkVerified, where the stamp alone would take the record past its
-// bound, and the store writes it marked Overflowed). A write of what GitHub answered past the
-// record's bound never reaches here: record takes it as written (refused), the store writes the
-// record marked Overflowed, and what ends that episode is the listener letting its claim go on an
-// Overflowed record (cistore's checkVerify).
+// write (bus.ErrTooLarge from MarkVerified, where the record is Overflowed already, or the stamp
+// alone would take it past its bound and the store writes it marked Overflowed). A write of what
+// GitHub answered past the record's bound never reaches here: record takes it as written
+// (refused), and the store writes the record marked Overflowed.
 func permanentVerifyFailure(err error) bool {
 	var tooLarge *githubapp.ResponseTooLargeError
 	var status *githubapp.StatusError

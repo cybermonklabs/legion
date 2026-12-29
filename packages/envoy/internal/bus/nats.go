@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsconn"
@@ -85,6 +86,9 @@ type connectOpts struct {
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
+	permissionErrOnSubscribe    bool
+	observer                    *connectionObserver
+	replyPathHooks              ReplyPathHooks
 	remoteNATSAuthorized        bool
 	streamMessageReads          bool
 	maxPayloadCap               int64
@@ -125,6 +129,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.inboxPrefix != "" {
 		settings = append(settings, nats.CustomInboxPrefix(o.inboxPrefix))
+	}
+	if o.permissionErrOnSubscribe {
+		settings = append(settings, nats.PermissionErrOnSubscribe(true))
 	}
 	if o.reconnectWait != 0 {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
@@ -425,6 +432,7 @@ type Client struct {
 	connFlagMu    sync.Mutex
 	installedConn *nats.Conn
 	connReports   map[*nats.Conn]connectionReport
+	observer      *connectionObserver
 
 	reconnectQueueMu sync.Mutex
 	reconnectQueue   []*nats.Conn
@@ -449,6 +457,7 @@ type Client struct {
 	coreQueues              []string
 	streamMessageReads      bool
 	maxPayloadCap           int64
+	inboxPrefix             string
 	lossAtOnce              bool
 	keeperStepGuard         time.Duration
 	startGuard              time.Duration
@@ -462,7 +471,14 @@ type Client struct {
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	unreadable              unreadableSeries
+	storedReads             storedReadGate
 	finishedTakeovers       finishedTakeovers
+	acknowledgedSends       atomic.Pointer[func(time.Duration)]
+	batchVersionMu          sync.Mutex
+	batchVersionLife        <-chan struct{}
+	batchVersion            string
+	batchVersionRead        uint64
+	batchGateReads          atomic.Uint64
 
 	recovering int32
 	stopCh     chan struct{}
@@ -639,6 +655,8 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,
 		maxPayloadCap:               opts.maxPayloadCap,
+		inboxPrefix:                 opts.inboxPrefix,
+		observer:                    opts.observer,
 		lossAtOnce:                  opts.lossAtOnce,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
@@ -1010,6 +1028,13 @@ func (c *Client) noteConnectionFlag(nc *nats.Conn, connected bool) {
 	if c.installedConn != nc {
 		return
 	}
+	if c.observer != nil {
+		if connected {
+			c.observer.began(nc)
+		} else {
+			c.observer.ended(nc)
+		}
+	}
 	if connected {
 		c.connectedConn.Store(nc)
 	} else {
@@ -1030,6 +1055,9 @@ func (c *Client) markConnected(nc *nats.Conn, dialedUp bool, maxPayload int64) {
 	c.maxPayload.Store(report.maxPayload)
 	c.connReports = map[*nats.Conn]connectionReport{nc: report}
 	c.installedConn = nc
+	if c.observer != nil {
+		c.observer.installed(nc, report.up)
+	}
 	if report.up {
 		c.connectedConn.Store(nc)
 		return
@@ -1198,7 +1226,12 @@ func (c *Client) markHooksDueLocked() {
 	}
 }
 
-func (c *Client) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
+// Subscribe binds the durable consumer durable of stream, which it never creates, and delivers
+// its messages on subject to handler: it passes nats.Bind(stream, durable) to nats.go's Subscribe
+// before opts, so nats.go's one JetStream API request there is its read of the consumer, which
+// SkipConsumerLookup among opts leaves out. The client binds it again on each connection that
+// replaces its own.
+func (c *Client) Subscribe(subject, stream, durable string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()
@@ -1206,7 +1239,7 @@ func (c *Client) Subscribe(subject string, handler nats.MsgHandler, opts ...nats
 		transport: jetStreamSubscription,
 		subject:   subject,
 		handler:   handler,
-		opts:      opts,
+		opts:      append([]nats.SubOpt{nats.Bind(stream, durable)}, opts...),
 	}, conn, js)
 }
 
@@ -1355,7 +1388,9 @@ func describeSubscription(subject, queue string) string {
 
 func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
 	if registration.transport == jetStreamSubscription {
-		return js.Subscribe(registration.subject, registration.handler, registration.opts...)
+		sub, err := js.Subscribe(registration.subject, registration.handler, registration.opts...)
+		eventline.APIError("bind", "CONSUMER.INFO", err)
+		return sub, err
 	}
 	var sub *nats.Subscription
 	var err error
@@ -1570,6 +1605,9 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	refusal, ok := readSubscriptionRefusal(err)
 	if !ok {
 		return
+	}
+	if c.observer != nil {
+		c.observer.refused(nc, refusal.subject, err.Error())
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2149,9 +2187,6 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 }
 
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
-	if err := checkSubject(subject); err != nil {
-		return StoredAck{}, err
-	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
@@ -2164,6 +2199,12 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
+	if err := checkSubject(subject); err != nil {
+		return StoredAck{}, err
+	}
+	if err := c.lineFits(msg, muxReply); err != nil {
+		return StoredAck{}, err
+	}
 	if err := c.fitForward(msg, item, originDropped); err != nil {
 		return StoredAck{}, err
 	}
@@ -2188,6 +2229,9 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 		return StoredAck{}, err
 	}
 	if err := checkSubject(item.Topic); err != nil {
+		return StoredAck{}, err
+	}
+	if err := c.lineFits(msg, muxReply); err != nil {
 		return StoredAck{}, err
 	}
 	ack, err := c.sendStoredWithin(ctx, msg)
@@ -2262,11 +2306,14 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	willNotTake := func(ctx context.Context) bool {
 		return streamWillNotTake(ctx, msg.Subject, c,
 			func() (*nats.StreamInfo, error) {
-				return c.JS().StreamInfo(expected, nats.Context(ctx))
+				info, err := c.JS().StreamInfo(expected, nats.Context(ctx))
+				eventline.APIError("Client.sendStored", "STREAM.INFO", err)
+				return info, err
 			},
 			func(readCtx context.Context) (bool, error) {
 				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
 					name, err := c.JS().StreamNameBySubject(msg.Subject, nats.Context(readCtx))
+					eventline.APIError("Client.sendStored", "STREAM.NAMES", err)
 					if err != nil {
 						return false, err
 					}
@@ -2363,6 +2410,9 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
+	if err := c.lineFits(msg, muxReply); err != nil {
+		return StoredAck{}, err
+	}
 	if err := c.checkSend(msg); err != nil {
 		return StoredAck{}, err
 	}
@@ -2404,6 +2454,9 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 		return err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data}
+	if err := c.lineFits(msg, noReply); err != nil {
+		return err
+	}
 	if err := c.checkSend(msg); err != nil {
 		return err
 	}
@@ -2510,6 +2563,9 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	forward := &nats.Msg{Subject: subject, Data: data, Header: forwardHeader(msgID, keep)}
+	if err := c.lineFits(forward, inboxReply); err != nil {
+		return nil, err
+	}
 	if err := c.fitForward(forward, item, keep.OriginDropped); err != nil {
 		return nil, err
 	}

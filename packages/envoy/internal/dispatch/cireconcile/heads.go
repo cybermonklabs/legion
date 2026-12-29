@@ -362,7 +362,9 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 		}
 		changed, err := writer.RecordStatus(ctx, observation)
 		if err != nil {
-			ok = false
+			if !refused(err) {
+				ok = false
+			}
 			r.Logger.Warn("ci reconcile did not record a commit status",
 				"context", observation.Context, "repository", head.repository(),
 				"pr", head.number, "sha", head.sha, "error", err)

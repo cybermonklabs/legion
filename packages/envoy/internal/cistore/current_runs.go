@@ -387,15 +387,20 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current
 			}
 		}
 	}
+	starts := make(map[string]groupStarts, len(groups))
+	for id, members := range groups {
+		starts[id] = startsOf(runs, members)
+	}
 	replaced := make([]bool, len(runs))
 	for oldID, old := range groups {
-		for nextID, next := range groups {
-			if oldID == nextID || !replaces(suites[nextID], suites[oldID]) || !startsAfter(runs, next, old) {
+		for nextID := range groups {
+			if oldID == nextID || !starts[nextID].after(starts[oldID]) || !replaces(suites[nextID], suites[oldID]) {
 				continue
 			}
 			for _, i := range old {
 				replaced[i] = true
 			}
+			break
 		}
 	}
 	current = make([]projectedRun, 0, len(runs))
@@ -414,24 +419,31 @@ func replaces(next, old actionsSuite) bool {
 		!old.began.IsZero() && next.began.After(old.began)
 }
 
-func startsAfter(runs []projectedRun, next, old []int) bool {
-	var last time.Time
-	for _, i := range old {
+type groupStarts struct {
+	first, last time.Time
+	told, skips bool
+}
+
+func startsOf(runs []projectedRun, members []int) groupStarts {
+	starts := groupStarts{told: true}
+	for n, i := range members {
 		start, begun := startOf(runs[i].Check)
 		if !begun || runs[i].unresolved {
-			return false
+			return groupStarts{}
 		}
-		if start.After(last) {
-			last = start
+		if n == 0 || start.Before(starts.first) {
+			starts.first = start
 		}
+		if n == 0 || start.After(starts.last) {
+			starts.last = start
+		}
+		starts.skips = starts.skips || classify(runs[i].Check) == catSkipped
 	}
-	for _, i := range next {
-		start, begun := startOf(runs[i].Check)
-		if !begun || runs[i].unresolved || classify(runs[i].Check) == catSkipped || !start.After(last) {
-			return false
-		}
-	}
-	return true
+	return starts
+}
+
+func (next groupStarts) after(old groupStarts) bool {
+	return next.told && old.told && !next.skips && next.first.After(old.last)
 }
 
 func startOf(run Check) (time.Time, bool) {

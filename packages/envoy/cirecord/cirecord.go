@@ -29,6 +29,7 @@ type (
 	Attempt         = cistore.Attempt
 	Carriage        = cistore.Carriage
 	HeadRecord      = cistore.HeadRecord
+	HeadListing     = cistore.HeadListing
 	Summary         = cistore.Summary
 	SettlementClaim = cistore.SettlementClaim
 	ConcludedRun    = cistore.ConcludedRun

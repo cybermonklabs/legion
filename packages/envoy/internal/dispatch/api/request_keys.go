@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -1123,12 +1124,14 @@ func (s *server) answerHeldKey(
 	return true
 }
 
+var _ routing.JSONWriter = recoveryReplayAnswer{}
+
 type recoveryReplayAnswer struct {
 	http.ResponseWriter
 	version apiVersion
 }
 
-func (a recoveryReplayAnswer) writeJSON(status int, body any) {
+func (a recoveryReplayAnswer) WriteJSON(status int, body any) {
 	if refusal, ok := body.(errorBody); ok {
 		if name, _, _ := codePair(a.version, apicode.RecoveryUnreadable); refusal.Code == name {
 			a.Header().Del(contracts.IdempotencyReplayedHeader)
@@ -1411,7 +1414,9 @@ func storedAnswer(status int, body []byte) bool {
 		// PARENT_CONTENDED applied nothing and tells the caller to read the issue and retry. Stored,
 		// it would answer that retry under the same key with the same refusal for the key's whole
 		// retention, and the Legion daemon retries a contended status write under the same key.
-		if keptRefusalCode(body) == apicode.ParentContended.Name() {
+		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
+		switch keptRefusalCode(body) {
+		case apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
 			return false
 		}
 	}

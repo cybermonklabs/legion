@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -31,8 +32,11 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // written onto every record the stream's leader holds of the commit by now (recordsOnLeader): one of
 // the two places it on any record made while it ran. At a record's bounds the note gives way as a
 // commit status does (atBounds): the record stays as it was, a WARN line names the note, and the
-// note answers no error. It returns the strongest completed head decision, excluding pending-only
-// staging: a changed note, an applicable repeat, or no contribution.
+// note answers no error. A record already overflowed refuses a note that would change it
+// (contracts.ErrCIRecordBound); the note still goes onto the commit's other records, and the
+// refusals are answered once it has. It returns the strongest completed head decision, excluding
+// pending-only staging and refusing records: a changed note, an applicable repeat, or no
+// contribution.
 func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (Decision, error) {
 	if job.JobID == 0 || job.Attempt <= 1 {
 		return "", nil
@@ -131,16 +135,22 @@ func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, rep
 
 func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
 	var decision Decision
+	var refused error
 	for _, head := range heads {
 		pending := s.noteMutation(note, true, repository, mutate)
-		if _, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA, pending); err != nil {
+		_, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA, pending)
+		if errors.Is(err, contracts.ErrCIRecordBound) {
+			refused = withRefusal(refused, err)
+			continue
+		}
+		if err != nil {
 			return decision, err
 		}
 		if pending.decision != "" && (decision == "" || pending.decision != DecisionRepeat) {
 			decision = pending.decision
 		}
 	}
-	return decision, nil
+	return decision, refused
 }
 
 func (s *Store) noteMutation(note string, heldOnly bool, repository contracts.RepositoryIDs, mutate func(*State) bool) *pendingMutation {

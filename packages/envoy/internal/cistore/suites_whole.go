@@ -233,9 +233,10 @@ func attemptOfSuite(st *State, next *Suite) {
 }
 
 func keepSuiteCounts(next *Suite, current Suite) {
-	if current.ObservedAt != next.ObservedAt {
+	if !sameInstant(current.ObservedAt, next.ObservedAt) {
 		return
 	}
+	next.ObservedAt = current.ObservedAt
 	next.LatestRuns = cmp.Or(next.LatestRuns, current.LatestRuns)
 	next.CompletedAttempt = max(next.CompletedAttempt, current.CompletedAttempt)
 }

@@ -49,8 +49,8 @@
 -- workspace_unread, which the release before reads again after an hour, writes the reason check
 -- again as 20261123050533 wrote it, drops the two tables, and deletes this migration's version row,
 -- so the roll forward applies this file again. The tables are the record of who confirmed the
--- release of a pod and when, so copy both out before the way back
--- (docs/rollbacks/20261207034849_workspace_no_reader.md says how). Run the way back, the last
+-- release of a pod and when, so copy both out before the way back.
+-- Run the way back, the last
 -- paragraph of this header (migrations.WayBack), with every project's daemon on the database
 -- stopped and before the earlier image is pinned, through PGPASSFILE=<pgpass file>
 -- psql '<postgres_url>' -X -v ON_ERROR_STOP=1. A rollback runs the ways back of the migrations

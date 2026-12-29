@@ -249,11 +249,14 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer *contracts.CIRepair, o
 	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.verdictAppID) {
 	case contracts.VerdictNoVerdictApp, contracts.VerdictUntrusted, contracts.VerdictAppsOwnRun:
 		_, err := r.store.NoteDroppedRun(ctx, observation)
-		if err == nil && answer.Attempt > 0 {
-			_, err = r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
+		if (err == nil || errors.Is(err, contracts.ErrCIRecordBound)) && answer.Attempt > 0 {
+			_, attemptErr := r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
 				Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA,
 				JobID: observation.CheckRunID, Attempt: answer.Attempt,
 			})
+			if attemptErr != nil && (err == nil || !errors.Is(attemptErr, contracts.ErrCIRecordBound)) {
+				err = attemptErr
+			}
 		}
 		return r.written(answer, 0, err)
 	}

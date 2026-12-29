@@ -79,28 +79,57 @@ function TodoRow({ entry }: { entry: AgentStreamPlanEntry }): ReactNode {
   );
 }
 
+interface PhaseRun {
+  readonly entries: AgentStreamPlanEntry[];
+  readonly phase: string | undefined;
+}
+
+function phaseRuns(entries: readonly AgentStreamPlanEntry[]): readonly PhaseRun[] {
+  const runs: PhaseRun[] = [];
+  for (const entry of entries) {
+    const last = runs.at(-1);
+    if (last !== undefined && last.phase === entry.phase) last.entries.push(entry);
+    else runs.push({ entries: [entry], phase: entry.phase });
+  }
+  return runs;
+}
+
+function TodoRows({ entries }: { entries: readonly AgentStreamPlanEntry[] }): ReactNode {
+  return (
+    <ul className="flex flex-col gap-2">
+      {entries.map((entry, index) => (
+        <TodoRow entry={entry} key={`entry ${index}`} />
+      ))}
+    </ul>
+  );
+}
+
 export function TodoList({ plan }: { plan: AgentStreamPlanFrame }): ReactNode {
-  const entries = openEntriesFirst(plan.entries);
+  const headings = useId();
   return (
     <div className="flex flex-col gap-2" data-testid="agent-todo-list">
-      <ul className="flex flex-col gap-2">
-        {entries.map((entry, index) => {
-          const { phase } = entry;
-          const heading = phase !== undefined && phase !== entries[index - 1]?.phase;
-          return [
-            heading ? (
-              <li
-                className={`text-xs font-medium ${textMutedOnCanvas}`}
-                key={`phase ${index}`}
-                data-testid="agent-todo-phase"
-              >
-                {phase}
-              </li>
-            ) : null,
-            <TodoRow entry={entry} key={`entry ${index}`} />,
-          ];
-        })}
-      </ul>
+      {phaseRuns(openEntriesFirst(plan.entries)).map(({ entries, phase }, index) =>
+        phase === undefined ? (
+          <TodoRows entries={entries} key={`run ${index}`} />
+        ) : (
+          // biome-ignore lint/a11y/useSemanticElements: a phase holds to-dos, not form fields, and a fieldset's legend would leave the column whose gap spaces it.
+          <div
+            aria-labelledby={`${headings}-${index}`}
+            className="flex flex-col gap-2"
+            key={`run ${index}`}
+            role="group"
+          >
+            <p
+              className={`text-xs font-medium ${textMutedOnCanvas}`}
+              data-testid="agent-todo-phase"
+              id={`${headings}-${index}`}
+            >
+              {phase}
+            </p>
+            <TodoRows entries={entries} />
+          </div>
+        )
+      )}
       <LeftOut count={plan.omitted} item="to-do" />
     </div>
   );

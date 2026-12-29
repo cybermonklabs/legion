@@ -24,9 +24,9 @@
 -- among them.
 --
 -- It carries no way back of its own: an earlier daemon leaves project_releases and the expanded
--- suspension-source check in place and needs no SQL change. Before pinning an earlier image, follow
--- docs/rollbacks/20261221094715_project_release.md so this release starts the claims it stopped and
--- finishes the queued update asks that an earlier release cannot handle.
+-- suspension-source check in place and needs no SQL change. Before pinning an earlier image, let
+-- this release start the claims it stopped and finish the queued update asks that an earlier
+-- release cannot handle.
 create table project_releases (
   id bigint generated always as identity primary key,
   project text not null,

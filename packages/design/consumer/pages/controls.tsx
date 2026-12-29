@@ -85,6 +85,12 @@ export function Page() {
             <TextButton onClick={press}>Laptop</TextButton>
             <Button onClick={press}>Rename</Button>
           </div>
+          <div className={CONTROL_ROW}>
+            <TextButton onClick={press} wrap>
+              observatory/telescope-dome-controller
+            </TextButton>
+            <Button onClick={press}>Change</Button>
+          </div>
         </div>
       </Section>
       <Section heading="Icons">

@@ -146,15 +146,20 @@ func (check *Check) UnmarshalJSON(data []byte) error {
 // this release no longer reads and the next write of the record drops. LatestRuns is GitHub's count
 // of the suite's newest runs, and countedNoRuns where GitHub counted none: an absent field is a
 // count GitHub never gave, and a build that knows no such value keeps it and holds nothing on it.
+// TrimmedAttempt and TrimmedThrough mark a suite whose runs an earlier build dropped to keep the
+// record within its bound, TrimmedThrough alone once a later attempt of the suite ended: a read
+// takes the record for one that lacks runs, and clears the marks.
 type Suite struct {
-	ID               string `json:"id"`
-	AppID            string `json:"app_id"`
-	Status           string `json:"status"`
-	Conclusion       string `json:"conclusion"`
-	ObservedAt       string `json:"observed_at"`
-	NoPullRequest    bool   `json:"no_pull_request,omitempty"`
-	LatestRuns       int    `json:"latest_runs,omitempty"`
-	CompletedAttempt int    `json:"completed_attempt,omitempty"`
+	ID               string     `json:"id"`
+	AppID            string     `json:"app_id"`
+	Status           string     `json:"status"`
+	Conclusion       string     `json:"conclusion"`
+	ObservedAt       string     `json:"observed_at"`
+	NoPullRequest    bool       `json:"no_pull_request,omitempty"`
+	LatestRuns       int        `json:"latest_runs,omitempty"`
+	CompletedAttempt int        `json:"completed_attempt,omitempty"`
+	TrimmedAttempt   int        `json:"trimmed_attempt,omitempty"`
+	TrimmedThrough   checkRunID `json:"trimmed_through,omitempty"`
 }
 
 // Status is the newest terminal commit status of one context on a commit (applyStatus). A status
@@ -273,6 +278,7 @@ type State struct {
 	LastExpiresAt    time.Time                    `json:"-"`
 	MultiKey         bool                         `json:"-"`
 	HeadRecords      []State                      `json:"-"`
+	runsMissing      bool
 }
 
 const recordSchema = 1
@@ -297,7 +303,9 @@ func due(r cachedRecord, now int64, debounce time.Duration) bool {
 }
 
 // UnmarshalJSON maps the retired resettled marker to the durable fact that
-// this record emitted at least one settlement.
+// this record emitted at least one settlement. It restores a packed run list (MarshalJSON), and
+// reads the runs as not whole where the list cannot be read or an earlier build dropped the runs of
+// a suite (Suite.TrimmedThrough), until a listing of the head brings them.
 func (state *State) UnmarshalJSON(data []byte) error {
 	_, err := state.decodeJSON(data)
 	return err
@@ -310,6 +318,7 @@ func (state *State) decodeJSON(data []byte) (bool, error) {
 		*stateAlias
 		Resettled bool            `json:"resettled"`
 		Kind      json.RawMessage `json:"kind"`
+		Packed    *packedRuns     `json:"packed_runs"`
 	}{stateAlias: (*stateAlias)(state)}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return false, err
@@ -317,6 +326,7 @@ func (state *State) decodeJSON(data []byte) (bool, error) {
 	if (wire.Resettled || state.SettledEmitted) && state.EmittedCount == 0 {
 		state.EmittedCount = 1
 	}
+	state.restoreRuns(wire.Packed)
 	return len(wire.Kind) != 0, nil
 }
 
@@ -1759,14 +1769,14 @@ const mergeBotRunMarked = "merge bot run marked"
 // which the webhook route answers 503 before it publishes anything, and the redelivery sweep asks
 // for the delivery again.
 //
-// A record past its bounds refuses the observation (bus.ErrTooLarge), as it refuses every
-// observation it has not seen: that is the record's own outcome, and the write goes on to the
-// commit's other records. The refusals are answered once the write is done, beside the records
-// it read, as one error that is a bus.ErrTooLarge naming each refusing record, which is not
-// answered as a record: the webhook route logs it on the line the webhook-refused alarm counts and
-// goes on with the delivery. Any other failed write is the error at once, with the records read
-// before it: the webhook route logs those it changed and answers the delivery as it answers a
-// failed attributed write, and nothing is published.
+// A record past its bounds refuses the observation (contracts.ErrCIRecordBound), as it refuses
+// every observation it has not seen: that is the record's own outcome, and the write goes on to
+// the commit's other records. The refusals are answered once the write is done, beside the
+// records it read, as one error that is a contracts.ErrCIRecordBound naming each refusing record,
+// which is not answered as a record: the webhook route logs it on the line the webhook-refused
+// alarm counts and goes on with the delivery. Any other failed write is the error at once, with
+// the records read before it: the webhook route logs those it changed and answers the delivery as
+// it answers a failed attributed write, and nothing is published.
 func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]HeldRecord, error) {
 	apply := s.applyCheckRun
 	if observation.CheckName == "" {
@@ -1846,12 +1856,8 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 			return applied
 		}))
 		changed, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, sha, pending)
-		if errors.Is(err, bus.ErrTooLarge) {
-			if refused == nil {
-				refused = err
-			} else {
-				refused = fmt.Errorf("%w; %w", refused, err)
-			}
+		if errors.Is(err, contracts.ErrCIRecordBound) {
+			refused = withRefusal(refused, err)
 			continue
 		}
 		if err != nil {
@@ -1870,6 +1876,13 @@ type HeldRecord struct {
 	contracts.CIHead
 	Decision Decision
 	Changed  bool
+}
+
+func withRefusal(refused, err error) error {
+	if refused == nil {
+		return err
+	}
+	return fmt.Errorf("%w; %w", refused, err)
 }
 
 func (s *Store) heldHeads(owner, repo, sha string) []contracts.CIHead {
@@ -2258,7 +2271,7 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 }
 
 func (s *Store) applyListedSuite(st *State, suite contracts.CIObservation) (bool, Decision) {
-	if held := st.Suites[suite.SuiteID]; held.LatestRuns != 0 && held.ObservedAt == suite.ObservedAt {
+	if held := st.Suites[suite.SuiteID]; held.LatestRuns != 0 && sameInstant(held.ObservedAt, suite.ObservedAt) {
 		suite.SuiteLatestRuns, suite.SuiteNoRuns = 0, false
 	}
 	return s.applySuite(st, suite)
@@ -2718,11 +2731,11 @@ func suiteOrder(a, b Suite) int {
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),
 		strings.Compare(a.ObservedAt, b.ObservedAt),
-		strings.Compare(a.AppID, b.AppID),
-		boolOrder(a.NoPullRequest, b.NoPullRequest),
+		cmp.Compare(a.CompletedAttempt, b.CompletedAttempt),
 		boolOrder(a.LatestRuns != 0, b.LatestRuns != 0),
 		cmp.Compare(a.LatestRuns, b.LatestRuns),
-		cmp.Compare(a.CompletedAttempt, b.CompletedAttempt))
+		strings.Compare(a.AppID, b.AppID),
+		boolOrder(a.NoPullRequest, b.NoPullRequest))
 }
 
 func statusOrder(a, b Status) int {
@@ -2750,6 +2763,12 @@ func observedOrder(a, b string) int {
 		return -1
 	}
 	return 0
+}
+
+func sameInstant(a, b string) bool {
+	at, aErr := time.Parse(time.RFC3339, a)
+	bt, bErr := time.Parse(time.RFC3339, b)
+	return a == b || (aErr == nil && bErr == nil && at.Equal(bt))
 }
 
 // CheckRunProgressRank orders REST and GraphQL check-run states without regard
@@ -2879,10 +2898,36 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 		if err != nil {
 			return State{}, 0, false, err
 		}
+		var refused error
+		if len(buf) > max(maxRecordBytes, len(entry.Value())) {
+			past := fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, boundsRefusal(key, len(buf), 0))
+			var stored State
+			if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+				return State{}, 0, false, err
+			}
+			if stored.Overflowed {
+				return State{}, 0, false, past
+			}
+			if !state.Overflowed {
+				state, refused = stored, past
+			}
+			if buf, err = encodeOverflowed(&state); err != nil {
+				return State{}, 0, false, err
+			}
+		}
 		if s.casHook != nil {
 			s.casHook(key)
 		}
 		revision, err := update(key, buf, entry.Revision())
+		if err == nil && refused != nil {
+			s.logger.Error("ci record refused a settlement's mark past its bound",
+				slog.String("owner", state.Owner),
+				slog.String("repo", state.Repo),
+				slog.String("number", state.Number),
+				slog.String("sha", state.SHA),
+				slog.String("error", refused.Error()))
+			return State{}, 0, false, refused
+		}
 		if err == nil {
 			return state, revision, true, nil
 		}

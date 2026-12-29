@@ -248,86 +248,43 @@ func TestHeadEvidenceBatchDoesNotRetryItemsAfterStorageFailure(t *testing.T) {
 	}
 }
 
-func TestHeadEvidenceBatchSizeFallbackPreservesItemOrdering(t *testing.T) {
+func TestAListingPastTheBoundEndsTheRecordAndCountsAsWritten(t *testing.T) {
 	t.Parallel()
-	for _, order := range []string{"large first", "large last"} {
-		t.Run(order, func(t *testing.T) {
+	large, small := headBatchSuite(100, headSHA, strings.Repeat("x", 2048)), headBatchSuite(101, headSHA, "success")
+	for _, tc := range []struct {
+		name   string
+		room   int
+		suites []github.CheckSuite
+	}{
+		{"its first suite is too large", 1200, []github.CheckSuite{large, small}},
+		{"its last suite is too large", 1200, []github.CheckSuite{small, large}},
+		{"each suite fits alone", 1800, []github.CheckSuite{headBatchSuite(100, headSHA, strings.Repeat("x", 1000)), headBatchSuite(101, headSHA, strings.Repeat("x", 1000))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHeadBatchRig(t)
-			h.seed(1200, nil)
-			large := headBatchSuite(100, headSHA, strings.Repeat("x", 2048))
-			small := headBatchSuite(101, headSHA, "success")
-			suites := []github.CheckSuite{large, small}
-			if order == "large last" {
-				suites[0], suites[1] = suites[1], suites[0]
+			h.seed(tc.room, nil)
+			answer := headAnswer{
+				runs:     []github.CheckRun{{ID: new(int64(17)), Name: new("build"), HeadSHA: new(headSHA), Status: new("completed"), Conclusion: new("success")}},
+				suites:   tc.suites,
+				statuses: []github.RepoStatus{headBatchStatus("ci/build", "success")},
 			}
-			statuses := []github.RepoStatus{headBatchStatus("ci/build", "success")}
-			changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{suites: suites, statuses: statuses})
-			if !changed || !ok {
-				t.Fatalf("size fallback = changed %v, ok %v; want fitting peers recorded", changed, ok)
+			changed, ok := h.r.record(t.Context(), h.writer, h.head, answer)
+			st, revision := h.stored(headSHA)
+			if changed || !ok || !st.Overflowed || st.RunsWhole || st.VerifiedRev != 0 || cistore.SettlementReady(st) {
+				t.Fatalf("a listing past the bound = changed %t, ok %t, overflowed %t, whole %t, verified at %d, ready to settle %t; want it taken as written on an overflowed record that settles nothing",
+					changed, ok, st.Overflowed, st.RunsWhole, st.VerifiedRev, cistore.SettlementReady(st))
 			}
-			st, _ := h.stored(headSHA)
-			if !st.Overflowed || len(st.Suites) != 1 || st.Suites["101"].Conclusion != "success" || len(st.Statuses) != 1 {
-				t.Fatalf("size fallback holds overflowed %v, suites %+v, statuses %+v; want the small suite and status, with only the large suite refused", st.Overflowed, st.Suites, st.Statuses)
+			if len(st.Checks) != 1 || st.Checks["seed"].CheckRunID != 1 || len(st.Suites) != 0 || len(st.Statuses) != 0 {
+				t.Fatalf("the overflowed record holds %d checks, suites %+v and statuses %+v, want the check it had alone", len(st.Checks), st.Suites, st.Statuses)
+			}
+
+			answer.suites = []github.CheckSuite{small}
+			changed, ok = h.r.record(t.Context(), h.writer, h.head, answer)
+			if _, later := h.stored(headSHA); changed || !ok || later != revision {
+				t.Fatalf("a listing that would fit the overflowed record = changed %t, ok %t, revision %d after %d; want it taken as written, with the record as it was", changed, ok, later, revision)
 			}
 		})
-	}
-}
-
-func TestAListingTheBoundRefusesLeavesTheRecordUnmarkedAndTheNextOneWritesItsSuitesWithTheRuns(t *testing.T) {
-	t.Parallel()
-	h := newHeadBatchRig(t)
-	h.seed(1200, nil)
-	seeded, _ := h.stored(headSHA)
-	seeded.RunsWhole = false
-	data, err := json.Marshal(seeded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.kv.Put(cistore.Key(h.head.owner, h.head.repo, h.head.number, headSHA), data); err != nil {
-		t.Fatal(err)
-	}
-	build := github.CheckRun{ID: new(int64(17)), Name: new("build"), HeadSHA: new(headSHA), Status: new("completed"), Conclusion: new("success")}
-
-	changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{
-		runs:   []github.CheckRun{build},
-		suites: []github.CheckSuite{headBatchSuite(100, headSHA, strings.Repeat("x", 2048)), headBatchSuite(101, headSHA, "success")},
-	})
-	refused, _ := h.stored(headSHA)
-	if !changed || !ok || !refused.Overflowed || refused.RunsWhole || refused.VerifiedRev != 0 || len(refused.Checks) != 1 || len(refused.Suites) != 1 || refused.Suites["101"].ID != "101" {
-		t.Fatalf("a listing past the bound = changed %v, ok %v, overflowed %v, whole %v, verified at %d, %d checks, suites %+v; want an overflowed record that is not whole, with the fitting suite alone",
-			changed, ok, refused.Overflowed, refused.RunsWhole, refused.VerifiedRev, len(refused.Checks), refused.Suites)
-	}
-
-	h.calls.states = nil
-	changed, ok = h.r.record(t.Context(), h.writer, h.head, headAnswer{
-		runs:   []github.CheckRun{build},
-		suites: []github.CheckSuite{headBatchSuite(101, headSHA, "success"), headBatchSuite(102, headSHA, "success")},
-	})
-	if !changed || !ok || len(h.calls.states) != 1 {
-		t.Fatalf("a listing that fits again = changed %v, ok %v in %d writes, want one write", changed, ok, len(h.calls.states))
-	}
-	if fits := h.calls.states[0]; !fits.RunsWhole || len(fits.Checks) != 2 || len(fits.Suites) != 2 || !fits.Overflowed || cistore.SettlementReady(fits) {
-		t.Fatalf("that write holds whole %v, %d checks, %d suites, overflowed %v, ready to settle %v; want the run and both suites in it, on a record that stays overflowed and settles nothing",
-			fits.RunsWhole, len(fits.Checks), len(fits.Suites), fits.Overflowed, cistore.SettlementReady(fits))
-	}
-}
-
-func TestHeadEvidenceBatchCombinedSizeFallsBackWithoutLosingFittingPeers(t *testing.T) {
-	t.Parallel()
-	h := newHeadBatchRig(t)
-	h.seed(1800, nil)
-	answer := headAnswer{statuses: []github.RepoStatus{headBatchStatus("ci/small", "success")}}
-	for i := range 2 {
-		answer.suites = append(answer.suites, headBatchSuite(int64(100+i), headSHA, strings.Repeat("x", 1000)))
-	}
-	changed, ok := h.r.record(t.Context(), h.writer, h.head, answer)
-	if !changed || !ok {
-		t.Fatalf("size fallback = changed %v, ok %v; want fitting items recorded", changed, ok)
-	}
-	st, _ := h.stored(headSHA)
-	if !st.Overflowed || len(st.Suites) != 1 || st.Suites["100"].ID != "100" || len(st.Statuses) != 1 {
-		t.Fatalf("combined size fallback holds overflowed %v, suites %v, statuses %v; want first suite, small status, and the individually refused second suite's overflow mark", st.Overflowed, len(st.Suites), len(st.Statuses))
 	}
 }
 
@@ -476,18 +433,15 @@ func TestAListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion(t *testin
 			_, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{suites: listed(1)})
 			return ok
 		}},
-		{"the commit's own listing, refused whole for its size", func() bool {
-			refusals := 1
-			h.calls.before = func(int) error {
-				if refusals == 0 {
-					return nil
-				}
-				refusals--
-				return bus.ErrTooLarge
-			}
-			_, ok := h.r.record(t.Context(), h.writer, other, headAnswer{runs: runs, suites: append(listed(1), empty)})
+		{"the commit's own listing, after one that storage refused for its size", func() bool {
+			answer := headAnswer{runs: runs, suites: append(listed(1), empty)}
+			h.calls.before = func(int) error { return bus.ErrTooLarge }
+			_, landed := h.r.record(t.Context(), h.writer, other, answer)
+			unchanged, _ := h.stored(otherSHA)
+			h.calls.before = nil
+			_, ok := h.r.record(t.Context(), h.writer, other, answer)
 			st, _ := h.stored(otherSHA)
-			return ok && refusals == 0 && st.Suites["102"].ID == "102"
+			return !landed && unchanged.Suites["102"].ID == "" && unchanged.Suites["101"].LatestRuns == 2 && ok && st.Suites["102"].ID == "102"
 		}},
 	} {
 		if !write.do() {
