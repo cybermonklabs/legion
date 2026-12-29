@@ -62,6 +62,22 @@ out=$(cd "$empty" && PRIVATE_NAME_SCAN_ROOT="$empty" "$check_script" named 2>&1)
 check "an explicitly named empty directory still passes" \
   "$(is "$status:$(contains "$out" '0 files under named')" 0:true)"
 
+printf 'Read the %s notes.\n' "$planted" > "$empty/notes.md"
+git -C "$empty" add notes.md
+printf '*\n' > "$empty/.git/info/exclude"
+status=0
+out=$(PRIVATE_NAME_SCAN_ROOT="$empty" "$check_script" 2>&1) || status=$?
+check "the normal index exposes a finding in the tracked file" \
+  "$(is "$status:$(contains "$out" 'notes.md:1:.*PRIVATE_NAME_TERMS')" 1:true)"
+GIT_INDEX_FILE="$work/empty-index" git -C "$empty" read-tree --empty
+GIT_INDEX_FILE="$work/empty-index" git -C "$empty" ls-files -z --cached --others --exclude-standard > "$work/hidden-listing"
+check "the alternate index lists nothing while the tracked file remains" \
+  "$(test -f "$empty/notes.md" && test ! -s "$work/hidden-listing" && echo true || echo false)"
+status=0
+out=$(PRIVATE_NAME_SCAN_ROOT="$empty" GIT_INDEX_FILE="$work/empty-index" "$check_script" 2>&1) || status=$?
+check "an empty listing over a marked file gives an unknown verdict" \
+  "$(is "$status:$(contains "$out" 'UNKNOWN:.*repository'):$(contains "$out" '^check-private-names: no file or path names')" 2:true:false)"
+
 echo "case: every spelling of the deployment repository and its project key is refused"
 mentions=(
   "the $repo repository"
