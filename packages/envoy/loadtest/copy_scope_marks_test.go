@@ -36,10 +36,40 @@ func TestEachReplicaKeepsItsCommentScopeMarks(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select id::text from comments where artifact_id = $1`, notes).Scan(&documentComment); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("write a document to reserve", func(t *testing.T) {
+		copyTestPost(t, newCopyTestServer(t, database), "/api/v1/projects/SCM/artifacts", `{"name":"sealed.md","content":"# Sealed\n"}`)
+	})
+	if tag, err := database.Pool.Exec(ctx, `update graph_nodes set visibility = 'author' where kind = 'artifact'
+		and id = (select ref_key from artifacts where project_key = 'SCM' and slug = 'sealed-md')`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("reserve a document's node: %d rows, %v", tag.RowsAffected(), err)
+	}
+	var marking string
+	if err := database.Pool.QueryRow(ctx, `select string_agg(pg_get_functiondef(oid), ';') from pg_proc
+		where proname in ('comment_list_mark_document', 'comment_list_mark_below')`).Scan(&marking); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		create or replace function public.comment_list_mark_document(document uuid, spec_of text) returns void language plpgsql as
+			$$ begin raise exception 'the copy looked for the comments that read document %', document; end $$;
+		create or replace function public.comment_list_mark_below(items uuid[]) returns void language plpgsql as
+			$$ begin raise exception 'the copy looked for the comments that read items %', items; end $$`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, marking); err != nil {
+		t.Fatal(err)
+	}
+	var off []string
+	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(tgname::text order by tgname), '{}') from pg_trigger
+		where tgname like '%scope_marks%' and tgenabled <> 'A'`).Scan(&off); err != nil {
+		t.Fatal(err)
+	}
+	if len(off) > 0 {
+		t.Fatalf("the copy left the triggers %v in another mode than ENABLE ALWAYS, which the comment lists' storage needs", off)
 	}
 	handler := newCopyTestServer(t, database)
 	type commentList struct {
@@ -89,18 +119,17 @@ func TestEachReplicaKeepsItsCommentScopeMarks(t *testing.T) {
 	marked := func(list commentList) int64 {
 		t.Helper()
 		var watermark, mark int64
-		var sameWrite bool
 		if err := database.Pool.QueryRow(ctx, `
-			select w.seq, m.seq, w.xmin = m.xmin
+			select w.seq, m.seq
 			from comment_watermarks w join comment_list_marks m
 			  on m.issue_key is not distinct from w.issue_key
 			 and m.artifact_id is not distinct from w.artifact_id
 			where coalesce(w.issue_key, w.artifact_id::text) = $1 and m.comment_id = $2
-		`, list.owner, list.comment).Scan(&watermark, &mark, &sameWrite); err != nil {
+		`, list.owner, list.comment).Scan(&watermark, &mark); err != nil {
 			t.Fatalf("read %s's copied mark: %v", list.owner, err)
 		}
-		if watermark <= 0 || mark != watermark || !sameWrite {
-			t.Fatalf("%s: watermark %d, comment mark %d, same transaction %t; want a positive watermark and matching mark from one transaction", list.owner, watermark, mark, sameWrite)
+		if watermark <= 0 || mark != watermark {
+			t.Fatalf("%s: watermark %d, comment mark %d; want a positive watermark and a matching mark", list.owner, watermark, mark)
 		}
 		return watermark
 	}

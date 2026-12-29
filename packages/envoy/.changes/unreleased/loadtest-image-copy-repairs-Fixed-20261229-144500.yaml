@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Resume an image-migrated load-test copy through only its own recorded trigger pause, while completion and readiness still require enabled triggers.
+  Keep offline search-copy shards parallel under a file-and-function lock exemption that still rejects route-reachable writes and stale entries.
+  Read copied event-type counts in the load-test report and retain version-source parsing support for private document rewrites.
+  Discover private-key owner columns from the restored schema so rules for newer releases do not query absent tables or columns.
+  Seed each replica's pull request head on its source's branch, with the replica's issue where the branch names one, and copy a head's fork claim, so a replica document's checks apply to the same heads as its source's.
+  Leave an image-migrated copy's display trees to the native server by default, with an explicit parser opt-in recorded for resume and completion checks.
+custom:
+  Issue: loadtest-image-copy-repairs
