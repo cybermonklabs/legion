@@ -37,7 +37,7 @@ func newFailedDeliveries(kept int, age time.Duration) *failedDeliveries {
 
 func (f *failedDeliveries) deliveryFailed(w http.ResponseWriter, action string, err error, on failedOn) {
 	status, answer := f.logFailure(action, err, on)
-	http.Error(w, answer, status)
+	answerFailure(w, err, status, answer)
 }
 
 func (f *failedDeliveries) logFailure(action string, err error, on failedOn) (status int, answer string) {

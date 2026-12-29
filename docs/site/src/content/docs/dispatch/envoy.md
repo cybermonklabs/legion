@@ -1354,9 +1354,9 @@ bucket. Each store the topology declares, and the session consumers' bucket
 (`KV_envoy_session_consumers`), has a series at 0 for each of its methods from the listener's
 start, so the first refusal is an increase. The listener's bus client counts it where it
 reads the server's refusal as a full store, so every route and every write of the listener's own
-is counted, and no delivery and no other refusal is. A route answers the refusal 503 with
-`Retry-After: 1` and an error that opens `envoy: the message bus refused the message because its
-stream is full`, a bucket's refusal as well as the notification stream's.
+is counted, and no delivery and no other refusal is. A route, a webhook's among them, answers the
+refusal 503 with `Retry-After: 1` and an error that opens `envoy: the message bus refused the
+message because its stream is full`, a bucket's refusal as well as a stream's.
 
 A listener that takes broker tokens also exports `envoy_listener_broker_token_live_peak`, the
 most distinct tokens whose introspection answers were live at once since it started, counted

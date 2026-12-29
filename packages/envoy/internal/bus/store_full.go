@@ -17,6 +17,10 @@ import (
 // store has room. FullStoreName names the store.
 var ErrStoreFull = errors.New("store is full")
 
+// StoreFullPrefix opens the error of every 503 the listener answers for an ErrStoreFull, on its /v1
+// routes and its webhook routes.
+const StoreFullPrefix = "envoy: the message bus refused the message because its stream is full"
+
 type fullStore struct{ store, text string }
 
 func (f fullStore) Error() string { return f.text }

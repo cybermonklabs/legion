@@ -57,6 +57,13 @@ type Publisher interface {
 func deliveryFailed(w http.ResponseWriter, action string, err error, on failedOn) {
 	result, status, answer := failureOutcome(err)
 	log.Print(failureLine(action, result, err, on))
+	answerFailure(w, err, status, answer)
+}
+
+func answerFailure(w http.ResponseWriter, err error, status int, answer string) {
+	if errors.Is(err, bus.ErrStoreFull) {
+		w.Header().Set("Retry-After", "1")
+	}
 	http.Error(w, answer, status)
 }
 
@@ -76,6 +83,8 @@ func failureOutcome(err error) (result string, status int, answer string) {
 		return "refused", http.StatusUnprocessableEntity, err.Error()
 	case errors.Is(err, bus.ErrDuplicateInProcess):
 		return "in process", http.StatusServiceUnavailable, "service unavailable"
+	case errors.Is(err, bus.ErrStoreFull):
+		return "failed", http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", bus.StoreFullPrefix, err)
 	}
 	return "failed", http.StatusServiceUnavailable, "service unavailable"
 }

@@ -116,6 +116,47 @@ func countedAsAFailedPublish(line string) bool {
 	return words[3] == "publish" && strings.HasPrefix(words[4], "failed")
 }
 
+func TestADeliveryAFullStoreRefusesIsAnsweredFull(t *testing.T) {
+	t.Parallel()
+	const secret = "s"
+	budget := func() *bodybudget.BodyBudget { return bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil) }
+	routes := map[string]func(Publisher) *httptest.ResponseRecorder{
+		"github": func(p Publisher) *httptest.ResponseRecorder {
+			push := []byte(`{"ref":"refs/heads/main","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`)
+			return serveSigned(GitHubHandler(secret, "@legion", "", p, &mockRecorder{}, budget()), "push", "d-full", push, "", "")
+		},
+		"slack": func(p Publisher) *httptest.ResponseRecorder {
+			body := []byte(`{"type":"event_callback","event_id":"ev-full","team_id":"T01234567",` +
+				`"event":{"type":"message","channel":"C01234567","user":"U01234567","text":"hello world"}}`)
+			req := httptest.NewRequest(http.MethodPost, "/webhook/slack", bytes.NewReader(body))
+			ts := strconv.FormatInt(time.Now().Unix(), 10)
+			req.Header.Set("X-Slack-Request-Timestamp", ts)
+			req.Header.Set("X-Slack-Signature", slackSign(secret, ts, body))
+			rec := httptest.NewRecorder()
+			SlackHandler(secret, p, budget()).ServeHTTP(rec, req)
+			return rec
+		},
+	}
+	full := fmt.Errorf("publish: %w", bus.ErrStreamFull)
+	for route, post := range routes {
+		for _, row := range []struct {
+			name, retryAfter, answer string
+			err                      error
+		}{
+			{"the full stream", "1", bus.StoreFullPrefix + ": " + full.Error(), full},
+			{"control: a stream that does not answer", "", "service unavailable", nats.ErrNoStreamResponse},
+		} {
+			t.Run(route+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				rec := post(&mockPublisher{err: row.err})
+				if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != row.retryAfter || strings.TrimSpace(rec.Body.String()) != row.answer {
+					t.Fatalf("answered %d (Retry-After %q) %q, want 503 (Retry-After %q) %q", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String(), row.retryAfter, row.answer)
+				}
+			})
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T) {
 	var logged capturedLog

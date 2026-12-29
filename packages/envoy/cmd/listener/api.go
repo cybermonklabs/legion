@@ -207,7 +207,7 @@ func writeNATSError(w http.ResponseWriter, err error, status int, message string
 
 const busUnansweredPrefix = contracts.BusUnansweredPrefix
 
-const streamFullPrefix = "envoy: the message bus refused the message because its stream is full"
+const streamFullPrefix = bus.StoreFullPrefix
 
 const storedCopyUnreadablePrefix = "envoy: the stream already knows this message's id, and no stored copy of it was read"
 
