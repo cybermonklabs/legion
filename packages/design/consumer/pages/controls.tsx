@@ -5,6 +5,7 @@ import {
   CONTROL_ROW,
   Collapsible,
   Count,
+  Description,
   DisclosureButton,
   Field,
   ICON_NAMES,
@@ -47,6 +48,7 @@ export function Page() {
   const [presses, setPresses] = useState(0);
   const press = () => setPresses((count) => count + 1);
   const [pastOpen, setPastOpen] = useState(false);
+  const sharedHint = useId();
   return (
     <div className="flex flex-col gap-6">
       <h1 className="text-xl font-semibold">Controls</h1>
@@ -116,12 +118,13 @@ export function Page() {
       </Section>
       <Section heading="Fields">
         <div className="flex max-w-sm flex-col gap-4">
-          <Field label="Title">
+          <Field describedBy={sharedHint} label="Title">
             <Input defaultValue="One design language" />
           </Field>
-          <Field error="A key is three to six capital letters" label="Key">
-            <Input defaultValue="infra" />
+          <Field describedBy={sharedHint} error="A key is three to six capital letters" label="Key">
+            <Input defaultValue="infra" mono />
           </Field>
+          <Description id={sharedHint}>Shown in every list</Description>
           <Field description="Shown under the title" label="Summary">
             <Textarea defaultValue="Every page draws its controls from the package." />
           </Field>
