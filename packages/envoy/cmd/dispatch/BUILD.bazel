@@ -1163,6 +1163,10 @@ go_test_part(
     deadline = 60,
     services = ["postgres_large"],
     shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:4000",
+    ],
 )
 
 # keep
@@ -1179,6 +1183,10 @@ go_test_part(
         deadline = 60,
         services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres_dispatch"],
         shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:4000",
+        ],
     )
     for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
     if name != "dispatch_full_margin_memory_other_test"

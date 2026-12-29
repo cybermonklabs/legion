@@ -107,6 +107,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `priority-rank`
 - `slack-channels`
 - `session-owner`
+- `session-tie`
 - `test-hook`
 - `storetest-template-hold`
 - `storetest-template-build`

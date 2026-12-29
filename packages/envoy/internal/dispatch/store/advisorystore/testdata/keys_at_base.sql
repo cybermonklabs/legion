@@ -747,4 +747,12 @@ from (values (:'repo'::text)) named(repo) \g /dev/null
 \echo '# captured at 993265ea (internal/dispatch/delivery/repository_branches.go:190)'
 select 'repository-default-branch', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
 rollback;
+
+-- eca6403d internal/dispatch/access/store.go:735-740, the lock of one session that a proof of it
+-- takes after its person's session-owner lock
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext(:'session')) \g /dev/null
+\echo '# captured at eca6403d (internal/dispatch/access/store.go:739)'
+select 'session-tie', 'exclusive', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
+rollback;
 \endif

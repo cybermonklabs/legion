@@ -159,16 +159,18 @@ const (
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
 	DeferredIndexKey               int64 = 0x494e424f58494458
 	SessionOwnerName                     = "dispatch-session-owner"
+	SessionTieName                       = "dispatch-session-tie"
 	DashboardAssetsName                  = "dispatch-dashboard-assets"
 )
 
 const (
-	ownerLockStatement         = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
-	ownersLockShared           = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
-	ownersTryLock              = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
-	ownerWriteLock             = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
-	sessionOwnerSharedFragment = `select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))`
-	sessionOwnersHead          = `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerName + `'), hashtext(lost.login)))
+	ownerLockStatement = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
+	ownersLockShared   = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
+	ownersTryLock      = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
+	ownerWriteLock     = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
+	sessionOwnerShared = `select pg_advisory_xact_lock_shared(hashtext('` + SessionOwnerName + `'), hashtext($1::text))`
+	sessionTieSQL      = `select pg_advisory_xact_lock(hashtext('` + SessionTieName + `'), hashtext($1::text))`
+	sessionOwnersHead  = `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerName + `'), hashtext(lost.login)))
 	from (select distinct tied.login `
 	sessionOwnersTail = `
 		order by tied.login offset 0) as lost`
@@ -346,7 +348,15 @@ var (
 		Name: "session-owner", Key: pair(hashName(SessionOwnerName), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A session's tie to a person against a change that removes that person's read access to a project.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, sessionOwnerSharedFragment}},
+		Statements: []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, sessionOwnerShared}},
+	}
+	SessionTie = Row{
+		Name: "session-tie", Key: pair(hashName(SessionTieName), hashInput("")),
+		Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One session's proofs against each other, across processes, so each reads the session's newest ties after the one before committed.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "eca6403d",
+		Statements:    []Statement{{Exclusive, Transaction, sessionTieSQL}},
 	}
 	MachineLoginApprovals = Row{
 		Name: "machine-login-approvals", Key: single(KeyPart{Form: ExtendedHashInput, Text: "machine_login_approvals:", Transform: LowerBTrim}),
@@ -814,7 +824,7 @@ var (
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
 var Rows = []*Row{
-	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
+	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &SessionTie, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,

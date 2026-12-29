@@ -521,6 +521,7 @@ var Order = []string{
 	PriorityRank.Name,
 	SlackChannels.Name,
 	SessionOwner.Name,
+	SessionTie.Name,
 	TestHook.Name,
 	StoretestTemplateHold.Name,
 	StoretestTemplateBuild.Name,

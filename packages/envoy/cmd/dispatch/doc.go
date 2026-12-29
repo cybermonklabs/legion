@@ -719,9 +719,7 @@
 // under that bound in one round trip, and no lift of the role's default reaches it.
 // TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound drives countsTransaction behind a held
 // counts lock: a bound past the role's default outlasts it, and a bound short of it ends the wait
-// with 57014. access.TieSession embeds its session-owner lock with Take.Embed too, inside the one
-// statement that writes the tie and sets no bound of its own, so that wait runs under the bound in
-// force for the statement (TestATieOfASessionWaitsUnderItsStatementsBound).
+// with 57014.
 //
 // A statement that takes a row lock and also does other work stays under the default: a for update
 // read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no

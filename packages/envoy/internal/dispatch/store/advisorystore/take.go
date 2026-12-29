@@ -156,10 +156,12 @@ func LockSessionOwners(logins []string) Take {
 	return t
 }
 
-// TieSession binds the keys of sessionOwnerSharedFragment. Embed the fragment in the existing
-// session write with args (session, login, SessionOwnerName) before scanning that write's result.
-func TieSession(session, login string) Take {
-	return take(&SessionOwner, Shared, Transaction, login, session, login, SessionOwnerName)
+func LockSessionOwnerShared(login string) Take {
+	return take(&SessionOwner, Shared, Transaction, login, login)
+}
+
+func LockSessionTie(session string) Take {
+	return take(&SessionTie, Exclusive, Transaction, session, session)
 }
 
 func LockMachineLoginApprovals(email string, mode Mode) Take {
