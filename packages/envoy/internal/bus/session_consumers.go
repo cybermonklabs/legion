@@ -300,16 +300,8 @@ func (start SessionConsumerStart) withPrior(info *jetstream.ConsumerInfo) Sessio
 }
 
 func (s *SessionConsumers) Ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
-	return s.ensure(ctx, sessionID, subjects, startSeq, false)
-}
-
-func (s *SessionConsumers) EnsureAfterStop(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
-	return s.ensure(ctx, sessionID, subjects, startSeq, true)
-}
-
-func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
 	if s.fresh != nil {
-		return s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
+		return s.freshEnsure(ctx, sessionID, subjects, startSeq, false)
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
@@ -318,7 +310,7 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	for attempt := 0; ; attempt++ {
 		info, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
-			created, err := s.create(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, wasStopped))
+			created, err := s.create(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, false))
 			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
 				continue
 			}
@@ -334,8 +326,8 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	}
 }
 
-func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopped bool) consumerStart {
-	start := consumerStart{seq: startSeq, caller: true, afterStop: wasStopped}
+func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, rowStored bool) consumerStart {
+	start := consumerStart{seq: startSeq, caller: true, rowStored: rowStored}
 	if kept > 0 {
 		start.seq, start.caller = kept, false
 	}
@@ -351,9 +343,9 @@ func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name stri
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}.withPrior(info), err
 }
 
-func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
+func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, rowStored bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
 	if s.fresh != nil {
-		start, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
+		start, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, rowStored)
 		return start, nil, err
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
@@ -362,7 +354,7 @@ func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjec
 	}
 	info, err := s.info(ctx, name)
 	if errors.Is(err, ErrSessionConsumerNotFound) {
-		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, kept, wasStopped))
+		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, kept, rowStored))
 		return SessionConsumerStart{}, create, err
 	}
 	if err != nil {
@@ -1295,7 +1287,7 @@ func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []s
 type consumerStart struct {
 	seq       uint64
 	caller    bool
-	afterStop bool
+	rowStored bool
 	judged    *judgedEnd
 }
 
@@ -1303,19 +1295,18 @@ type consumerStart struct {
 // sequence start.seq, which start.caller says is the caller's own start (Ensure's startSeq)
 // rather than a pending one a restart left (RestartAtFloor). A sequence of 0 starts it at the floor the
 // session's resume record holds (SessionResumeSubject) plus one; when the stream holds no record
-// of this stream's own identity, at the stream's first sequence if the session's stored interest
-// row was stopped, otherwise at the first sequence the stream holds on any of the session's own
+// of this stream's own identity, at the stream's first sequence if the session had a stored interest
+// row, otherwise at the first sequence the stream holds on any of the session's own
 // subjects (SessionOwnSubjects, firstOwnMessage); and when it holds none of those either, at the
 // sequence after the stream's last, which delivers what the stream stores from then on, as
 // DeliverNew does (Ensure).
 //
-// A stopped session starts at the stream's first sequence so it gets messages stored on its kept
-// topics while it was away. A resume record and a message expire at the same age, so when the
-// record expires, the stream no longer holds messages from before the session stopped. This rule
-// can hand a session messages it already acknowledged if the server's inactivity threshold removed
-// its consumer before the sweep recorded its floor and the reaper then stopped its interest row.
-// This case can occur on a deployment that does not derive its threshold above the sweep's bound
-// (SessionConsumerInactiveThreshold, InactiveThresholdFor). The cost is the same as for a clamped
+// A session with a stored row starts at the stream's first sequence so it gets the messages stored on
+// its topics while it was away, whether or not the reaper has stopped the row. A resume record and a
+// message expire at the same age, so when the record expires, the stream no longer holds messages
+// from before the session stopped. This rule can hand a session messages it already acknowledged if
+// its consumer went without a record, as when the server's inactivity threshold removed it while no
+// listener ran. The cost is the same as for a clamped
 // start: the plugin's delivery ledger drops repeat frames within 72 hours and 20,000 frames.
 //
 // A caller's start above 0 reads the same record, and is lowered to its floor plus one when that
@@ -1419,7 +1410,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		}
 	case recorded:
 		startSeq = floor + 1
-	case start.afterStop:
+	case start.rowStored:
 		startSeq = state.firstStart()
 	default:
 		if startSeq, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {

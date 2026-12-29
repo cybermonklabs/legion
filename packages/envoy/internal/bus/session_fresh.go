@@ -126,7 +126,7 @@ func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, co
 
 // SetDeleteFinished sets the hook told of each session whose current consumer a call of one of c's
 // session consumer handles deleted by finishing a delete an earlier call left open, a delete the
-// server accepted (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info,
+// server accepted (consumernames Selection.Deleted): Ensure, Prepare, Info,
 // UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, KeepListed and CleanRetired, each
 // once the selection step that finished it has returned, whatever the call answers after it, and
 // SessionReadFloor, whose Info is made on a handle of c's own. Delete is not among them: its answer
@@ -291,7 +291,7 @@ type loweredStart struct {
 	asked, floor, start uint64
 }
 
-func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStopped bool, lowered *loweredStart) func(context.Context) (consumernames.Start, error) {
+func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, rowStored bool, lowered *loweredStart) func(context.Context) (consumernames.Start, error) {
 	return func(ctx context.Context) (consumernames.Start, error) {
 		state, err := s.streamState(ctx)
 		if err != nil {
@@ -310,7 +310,7 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 			return consumernames.Start{Seq: startSeq}, nil
 		case recorded:
 			return consumernames.Start{Seq: floor + 1}, nil
-		case wasStopped:
+		case rowStored:
 			return consumernames.Start{Seq: state.firstStart()}, nil
 		}
 		first, err := s.firstOwnMessage(ctx, sessionID, state.lastSeq+1)
@@ -334,7 +334,7 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	return start, err
 }
 
-func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
+func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, rowStored bool) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -343,7 +343,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	var lowered loweredStart
 	sel, created, err := s.fresh.names.Ensure(ctx, sessionID, consumernames.CreateRequest{
 		Create: s.freshCreate(sessionID, filters, &result, &lowered, nil),
-		First:  s.freshFirst(sessionID, startSeq, wasStopped, &lowered),
+		First:  s.freshFirst(sessionID, startSeq, rowStored, &lowered),
 		Lower:  startSeq,
 	})
 	s.deleteFinished(sessionID, sel.Deleted)

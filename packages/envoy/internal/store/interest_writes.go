@@ -146,9 +146,14 @@ func (r *Registry) PlanInterestAfterConflict(ctx context.Context, sessionID stri
 
 func (r *Registry) planInterest(ctx context.Context, sessionID string, requested []string, read interestRead) (InterestPlan, error) {
 	cur, revision, err := r.getLatest(ctx, sessionID, read)
+	if errors.Is(err, nats.ErrKeyNotFound) && read != readLeader {
+		read = readLeader
+		cur, revision, err = r.getLatest(ctx, sessionID, read)
+	}
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, ErrMalformedInterest) {
 		return InterestPlan{}, err
 	}
+	stored := !errors.Is(err, nats.ErrKeyNotFound)
 	roles, err := r.controllerLaneRoles(ctx, sessionID, cur.Topics, requested)
 	if err != nil {
 		return InterestPlan{}, err
@@ -158,6 +163,7 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 		Topics:     MergedTopics(sessionID, roles, cur.Topics, requested),
 		Revision:   revision,
 		WasStopped: cur.Stopped,
+		Stored:     stored,
 		read:       read,
 	}, nil
 }
