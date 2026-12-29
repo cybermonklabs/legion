@@ -198,7 +198,6 @@ export type HostRecordPayloads = {
     readonly gapId: string;
     readonly effect: DurableEffect;
     readonly detail: string;
-    readonly followsSlept?: true | undefined;
   };
   readonly "follow-change": FollowPayload;
   readonly "relay-position": {
@@ -648,7 +647,6 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
           gapId: text,
           effect: DurableEffectSchema,
           detail: z.string(),
-          followsSlept: z.literal(true).optional(),
         })
         .passthrough(),
     })

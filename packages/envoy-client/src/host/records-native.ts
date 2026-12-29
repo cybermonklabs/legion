@@ -218,9 +218,6 @@ export function createNativeProjection(): NativeProjection {
             );
           break;
         }
-        case "gap":
-          if (record.payload.followsSlept === true) native.wholeListAsked = false;
-          break;
         case "notice-shown":
           notices.delete(record.payload.noticeId);
           break;
