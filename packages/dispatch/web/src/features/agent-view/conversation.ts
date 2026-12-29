@@ -13,6 +13,7 @@ import type {
 import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamBackgroundJob,
+  type AgentStreamImage,
   agentStreamDeliveredHeading,
   compareAgentStreamHistoryPosition,
   completedShellOutput,
@@ -22,6 +23,8 @@ import {
   isAgentStreamPiCardId,
   readAgentStreamBackgroundJob,
   readAgentStreamDeliveredMessage,
+  readAgentStreamImages,
+  readAgentStreamImagesOmitted,
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
@@ -398,6 +401,7 @@ type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
 
 export type ToolThreadPart = Extract<ThreadPart, { type: "tool-call" }> & {
   readonly title?: string;
+  readonly images?: AgentImagesData;
 };
 
 export interface StreamPosition {
@@ -409,6 +413,36 @@ export interface StreamPosition {
 export type StreamMessage = KeyedMessage & { readonly stream: StreamPosition };
 
 export const AGENT_EVENT_PART = "agent-event";
+
+export const AGENT_IMAGES_PART = "agent-images";
+
+export interface AgentImagesData {
+  readonly images: readonly AgentStreamImage[];
+  readonly omitted?: number;
+}
+
+function shownImages(images: unknown, imagesOmitted: unknown): AgentImagesData | undefined {
+  const listed = images === undefined ? [] : readAgentStreamImages(images);
+  const omitted = readAgentStreamImagesOmitted(imagesOmitted);
+  if (listed === undefined || (listed.length === 0 && omitted === undefined)) return undefined;
+  return { images: listed, ...(omitted !== undefined && { omitted }) };
+}
+
+function placeholdersOf(data: AgentImagesData | undefined): number {
+  return data === undefined ? 0 : data.images.length + (data.omitted ?? 0);
+}
+
+function withoutPlaceholderLines(output: string, count: number): string {
+  let left = count;
+  return output
+    .split("\n")
+    .filter((line) => {
+      if (left === 0 || line !== PICTURE_PLACEHOLDER) return true;
+      left -= 1;
+      return false;
+    })
+    .join("\n");
+}
 
 export interface AgentEventData {
   readonly source: string;
@@ -489,28 +523,49 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
   return [{ data, name: AGENT_EVENT_PART, type: "data" }];
 }
 
+function threadParts(
+  message: AgentStreamMessage,
+  results: AgentConversation["results"]
+): ThreadPart[] {
+  const images = shownImages(message.images, message.imagesOmitted);
+  let hidden = placeholdersOf(images);
+  const parts = message.parts.flatMap<ThreadPart>((part) => {
+    if (part.type === "text") {
+      if (hidden > 0 && part.text === PICTURE_PLACEHOLDER) {
+        hidden -= 1;
+        return [];
+      }
+      return [{ text: part.text, type: "text" as const }];
+    }
+    if (message.role !== "assistant") return [];
+    if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
+    const result = results[part.toolCallId];
+    const resultImages = shownImages(result?.images, result?.imagesOmitted);
+    const call: ToolThreadPart = {
+      argsText: part.argsText,
+      isError: result?.isError ?? false,
+      result:
+        result === undefined
+          ? undefined
+          : withoutPlaceholderLines(result.output, placeholdersOf(resultImages)),
+      toolCallId: part.toolCallId,
+      toolName: part.toolName,
+      type: "tool-call",
+      ...(part.title === undefined ? {} : { title: part.title }),
+      ...(resultImages === undefined ? {} : { images: resultImages }),
+    };
+    return [call];
+  });
+  return images === undefined
+    ? parts
+    : [...parts, { data: images, name: AGENT_IMAGES_PART, type: "data" }];
+}
+
 export function toThreadMessages(
   state: Pick<AgentConversation, "messages" | "results">
 ): StreamMessage[] {
   return state.messages.map((message) => ({
-    content:
-      eventParts(message) ??
-      message.parts.flatMap<ThreadPart>((part) => {
-        if (part.type === "text") return [{ text: part.text, type: "text" as const }];
-        if (message.role !== "assistant") return [];
-        if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
-        const result = state.results[part.toolCallId];
-        const call: ToolThreadPart = {
-          argsText: part.argsText,
-          isError: result?.isError ?? false,
-          result: result?.output,
-          toolCallId: part.toolCallId,
-          toolName: part.toolName,
-          type: "tool-call",
-          ...(part.title === undefined ? {} : { title: part.title }),
-        };
-        return [call];
-      }),
+    content: eventParts(message) ?? threadParts(message, state.results),
     createdAt: new Date(message.at),
     id: message.id,
     role: message.role,

@@ -98,8 +98,14 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { AgentImagesBlock, AgentImagesPart, AgentImagesSession } from "./agent-images-part";
 import { BackgroundResult } from "./BackgroundResult";
-import { AGENT_EVENT_PART, type AgentEventData, type ToolThreadPart } from "./conversation";
+import {
+  AGENT_EVENT_PART,
+  AGENT_IMAGES_PART,
+  type AgentEventData,
+  type ToolThreadPart,
+} from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
@@ -126,7 +132,8 @@ const ToolCall = ({
   result,
   isError,
   title,
-}: ToolCallMessagePartProps & Pick<ToolThreadPart, "title">): ReactNode => {
+  images,
+}: ToolCallMessagePartProps & Pick<ToolThreadPart, "title" | "images">): ReactNode => {
   const [expanded, setExpanded] = useState(false);
   const previewAsk = useAuiState(
     (state) =>
@@ -199,6 +206,7 @@ const ToolCall = ({
               {output}
             </ScrollingText>
           )}
+          {images === undefined ? null : <AgentImagesBlock {...images} />}
         </div>
       ) : null}
     </div>
@@ -264,9 +272,11 @@ function useCorrection(): { deleted: PostDeletion | null; edited: string | undef
   return { deleted: at === undefined ? null : { at, by: by ?? null }, edited };
 }
 
+const PICTURE_PARTS = { by_name: { [AGENT_IMAGES_PART]: AgentImagesPart } };
+
 function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
   return deleted === null ? (
-    <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+    <MessagePrimitive.Parts components={{ data: PICTURE_PARTS, Text: MarkdownText }} />
   ) : (
     <DeletedBody deleted={deleted} />
   );
@@ -506,7 +516,12 @@ function AssistantMessage(): ReactNode {
       ) : null}
       <ReasoningTurn.Provider value={reasoningTurn}>
         <MessagePrimitive.Parts
-          components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
+          components={{
+            data: PICTURE_PARTS,
+            Reasoning,
+            Text: MarkdownText,
+            tools: { Fallback: ToolCall },
+          }}
         />
       </ReasoningTurn.Provider>
     </div>
@@ -1102,7 +1117,9 @@ export function AgentThread({
                   value={sendAgain === undefined ? null : { ...sendAgain, held }}
                 >
                   <ReasoningThread.Provider value={reasoningThread}>
-                    <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                    <AgentImagesSession.Provider value={sessionId}>
+                      <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                    </AgentImagesSession.Provider>
                   </ReasoningThread.Provider>
                 </SendAgainContext.Provider>
               </SendControls.Provider>

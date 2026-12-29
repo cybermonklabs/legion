@@ -57,6 +57,12 @@ This file owns the interface between those two plugins and the rules both follow
 
 - While the history source hands the same array of messages, a page after the first reads only its own rows and the rows the array gained: the agent stream places the transcript's rows once, keeps them in place order and walks only the rows that array gains (`AgentStreamPublisher`'s page index); a source that hands a new array has its rows placed again.
 
+- No frame carries the bytes of a picture in the conversation (`src/agent-stream-images.ts`).
+  A message or a tool result lists each picture's type, size and a cursor, which the attached history's secret signs and which names the ring entry and the content part.
+  The history request answers that cursor with the picture's bytes in pieces within the page budget, and each piece names the cursor of the next.
+  A child's own publisher has its own secret and answers its own pictures in the same way, so the children router adds only its prefix to a picture's cursor.
+  Each picture a frame does not list (past the limit, a stored reference, a cursor too long, or no attached history) is counted on that frame, so the live view says how many it does not show.
+
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
   Each arm puts the state and the replacement on the wire once, and nothing before it: a watch announces an arm its own call makes, the stream announces any later arm, and a restore that arms the stream says so, so its caller adds no replacement.

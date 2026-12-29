@@ -372,6 +372,10 @@ export class TranscriptRows {
     this.#rows.splice(firstAtOrAfter(this.#rows, row), 0, row);
   }
 
+  positionOf(key: string): number | undefined {
+    return this.#bySlot.get(key)?.position;
+  }
+
   page(boundary: HistoryBoundary, held: { has(key: string): boolean }): TranscriptRow[] {
     if (this.#unsorted) {
       this.#rows.sort(compareHistory);

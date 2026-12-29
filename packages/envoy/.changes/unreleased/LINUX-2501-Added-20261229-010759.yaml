@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The live view shows a picture in an Oh My Pi session's conversation: one in a message below its text,
+  and one a tool read in the tool call's row when the row is open. It reads the picture from the session
+  and does not store it. If it cannot read a picture, **Try again** reads it again. It says how many
+  pictures of a turn it does not show.
+time: 2026-12-29T01:07:59Z
+custom:
+  Issue: LINUX-2501
