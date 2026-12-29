@@ -76,14 +76,13 @@ func ghAuthUsesToken(header http.Header, ownerToken string) bool {
 }
 
 func (r *ghRelay) usesOwnerToken(request *http.Request) bool {
-	if envValue(r.environ, "GH_TOKEN") != "" || envValue(r.environ, "GITHUB_TOKEN") != "" {
+	if ghAuthUsesToken(request.Header, r.ownerToken) {
+		return true
+	}
+	if r.ownerDir == "" {
 		return false
 	}
-	dir := ghOwnerBundleDir(r.owner.call.env["LEGION_GH_OWNERS_DIR"], envValue(r.environ, "GH_CONFIG_DIR"))
-	if dir == "" {
-		return false
-	}
-	token, err := ghconfig.DirToken(dir)
+	token, err := ghconfig.DirToken(r.ownerDir)
 	return err == nil && ghAuthUsesToken(request.Header, token)
 }
 
@@ -116,12 +115,15 @@ func ghCipherDialFailed(ctx context.Context, raw string) bool {
 }
 
 func (r *ghRelay) cipherRoundTrip(request *http.Request) (*http.Response, error) {
-	if len(request.Header.Values("Authorization")) != 0 && !r.usesOwnerToken(request) {
+	githubAPI := request.URL.Host == ghQuotaHost || request.URL.Host == "uploads.github.com"
+	auth := request.Header.Values("Authorization")
+	if githubAPI && r.kind == ghKindRun && len(auth) == 1 && auth[0] != "" &&
+		auth[0] == r.owner.explicitAuthorization && !r.usesOwnerToken(request) {
 		return nil, nil
 	}
 	if origin, err := os.ReadFile(filepath.Join(r.cipherDir, shimwire.GitHubCipherUnreachableFile)); err == nil &&
 		ghCipherDialFailed(request.Context(), string(origin)) {
-		if (request.URL.Host == ghQuotaHost || request.URL.Host == "uploads.github.com") && r.usesOwnerToken(request) {
+		if githubAPI && r.usesOwnerToken(request) {
 			return nil, nil
 		}
 		return nil, errors.New("Cipher is unreachable and this request has no owner-scoped fallback")
@@ -130,7 +132,6 @@ func (r *ghRelay) cipherRoundTrip(request *http.Request) (*http.Response, error)
 	proxied.URL.Scheme = "http"
 	proxied.Host = request.URL.Host
 	proxied.Header.Del("Authorization")
-	githubAPI := request.URL.Host == ghQuotaHost || request.URL.Host == "uploads.github.com"
 	if githubAPI {
 		marker, err := ghconfig.DirToken(r.cipherDir)
 		if err != nil || marker == "" {

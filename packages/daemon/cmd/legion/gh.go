@@ -144,6 +144,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	}
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
 	relays := call.relays
+	relays.explicitAuthorization = target.ExplicitAuthorization
 	var buffered []byte
 	read := leakguard.GhReadWhole
 	mode := ghCallModeOf(rateLimitRead, isVisibilityRead, ghVersionRead(args), target.WritesNothing)

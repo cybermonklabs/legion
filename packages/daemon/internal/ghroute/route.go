@@ -18,18 +18,19 @@ import (
 )
 
 type Target struct {
-	Dir                 string
-	Owner               string
-	Repo                string
-	Command             []string
-	Sent                *leakguard.GhSent
-	WritesNothing       bool
-	PrivateNames        bool
-	PrivateNamesGraphQL bool
-	FileArguments       []FileArgument
-	RewrittenArgs       []string
-	PrintsOnly          bool
-	Watches             bool
+	Dir                   string
+	Owner                 string
+	Repo                  string
+	Command               []string
+	Sent                  *leakguard.GhSent
+	WritesNothing         bool
+	PrivateNames          bool
+	PrivateNamesGraphQL   bool
+	FileArguments         []FileArgument
+	RewrittenArgs         []string
+	PrintsOnly            bool
+	Watches               bool
+	ExplicitAuthorization string
 }
 
 type TargetOptions struct {
@@ -252,7 +253,23 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path,
 		Sent: sent, WritesNothing: reads, PrivateNames: privateNames, PrivateNamesGraphQL: graphQL, FileArguments: parsed.files,
 		RewrittenArgs: rewritten, Watches: watches,
+		ExplicitAuthorization: explicitAuthorization(parsed.values["header"]),
 	}, nil
+}
+
+func explicitAuthorization(headers []string) string {
+	var authorization string
+	for _, header := range headers {
+		if headerName(header) != "authorization" {
+			continue
+		}
+		_, value, _ := strings.Cut(header, ":")
+		if authorization != "" || strings.TrimSpace(value) == "" {
+			return ""
+		}
+		authorization = strings.TrimSpace(value)
+	}
+	return authorization
 }
 
 func cannotPlace(name, why string, api bool) error {

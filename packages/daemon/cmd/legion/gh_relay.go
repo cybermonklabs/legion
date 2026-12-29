@@ -50,11 +50,12 @@ func ghRoutedEnviron(environ []string) []string {
 }
 
 type ghRelays struct {
-	stderr  io.Writer
-	cache   *ghRelayCache
-	call    *ghCallRecord
-	writes  *ghKeyedWrites
-	configs ghConfigs
+	stderr                io.Writer
+	cache                 *ghRelayCache
+	call                  *ghCallRecord
+	writes                *ghKeyedWrites
+	configs               ghConfigs
+	explicitAuthorization string
 
 	mu       sync.Mutex
 	dir      string
@@ -65,21 +66,23 @@ type ghRelays struct {
 }
 
 type ghRelay struct {
-	owner     *ghRelays
-	environ   []string
-	kind      ghCallKind
-	configDir string
-	socket    string
-	transport *http.Transport
-	cipher    *http.Transport
-	cipherDir string
-	roots     func() *x509.CertPool
-	trusted   sync.Once
-	quota     ghRelayQuota
-	server    *http.Server
-	cancel    context.CancelFunc
-	done      chan struct{}
-	conns     sync.WaitGroup
+	owner      *ghRelays
+	environ    []string
+	kind       ghCallKind
+	configDir  string
+	socket     string
+	transport  *http.Transport
+	cipher     *http.Transport
+	cipherDir  string
+	ownerDir   string
+	ownerToken string
+	roots      func() *x509.CertPool
+	trusted    sync.Once
+	quota      ghRelayQuota
+	server     *http.Server
+	cancel     context.CancelFunc
+	done       chan struct{}
+	conns      sync.WaitGroup
 }
 
 func newGhRelays(stderr io.Writer, call *ghCallRecord) *ghRelays {
@@ -123,6 +126,10 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 	if sessionDir := r.call.env[shimwire.GitHubCipherDir]; sessionDir != "" && !child.quota.viaAirlock &&
 		envValue(environ, "GH_TOKEN") == "" && envValue(environ, "GITHUB_TOKEN") == "" {
 		child.cipherDir = sessionDir
+		child.ownerDir = ghOwnerBundleDir(r.call.env["LEGION_GH_OWNERS_DIR"], routed)
+		if child.ownerDir != "" {
+			child.ownerToken, _ = ghconfig.DirToken(child.ownerDir)
+		}
 		child.cipher = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(sessionDir, "github.sock"))
 		}, DisableCompression: true}
