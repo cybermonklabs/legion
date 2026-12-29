@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261231235900_control_dc_old_to_new_off.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261231235900_control_dc_old_to_new_off.up.sql
+new file mode 100644
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20261231235900_control_dc_old_to_new_off.up.sql
+@@ -0,0 +1,6 @@
++drop trigger pull_request_deploys_mirror on public.pull_request_deploys;
++drop trigger merge_bot_judgements_mirror on public.merge_bot_judgements;
++drop trigger merge_bot_outcome_claims_mirror on public.merge_bot_outcome_claims;
++drop trigger merge_bot_staging_claims_mirror on public.merge_bot_staging_claims;
++drop trigger merge_bot_tree_claims_mirror on public.merge_bot_tree_claims;
++drop trigger merge_window_queues_mirror on public.merge_window_queues;
