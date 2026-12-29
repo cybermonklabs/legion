@@ -74,6 +74,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows no runtime's implementation; a runtime reports process facts only.
 
+- The runtime suite (`internal/runtime/runtimetest`) checks the same process contract in tmux and Agent Sandbox for Oh My Pi and Claude Code.
+  A runtime that can freeze a place without replacing its processes also tests freeze and thaw through `runtime.Freezer`.
+
 - Tasks that reuse an agent wait for that agent to be free.
   An independent task with an available agent may start while another task is running.
 
@@ -141,6 +144,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
+  Dispatch's typed answer alone decides whether a native issue takes a slot.
+  Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
