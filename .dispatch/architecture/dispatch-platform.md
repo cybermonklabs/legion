@@ -11,6 +11,10 @@ paths:
   - packages/envoy/internal/dispatch/config
   - packages/envoy/internal/dispatch/githuboauth
   - packages/envoy/internal/dispatch/platform/routing
+  - packages/envoy/internal/dispatch/platform/writequeue
+  - packages/envoy/internal/dispatch/platform/apiform
+  - packages/envoy/internal/dispatch/platform/threadpage
+  - packages/envoy/internal/dispatch/platform/ownhistory
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks

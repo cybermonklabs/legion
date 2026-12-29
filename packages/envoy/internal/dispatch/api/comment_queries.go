@@ -20,10 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
@@ -41,19 +45,19 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 
 // (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who model.Actor, owner owner, artifactFilter, name string) {
-	var page *threadPage
+	var page *threadpage.Page
 	if owner.IssueKey != nil {
 		if refuseThreadPageAtCut(w, r) {
 			return
 		}
 		var err error
-		page, err = parseThreadPage(r.URL.Query(), "in")
+		page, err = threadpage.Parse(r.URL.Query(), "in")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
-	trees := wantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	var key listAnswerKey
 	var basis commentListBasis
@@ -88,12 +92,12 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		var comments []model.Comment
 		comments, err = s.loadOwnerComments(r.Context(), s.deps.Store.Pool, everyReader, who, owner, artifactFilter)
 		if err == nil {
-			_, err = s.commentsAtTheCut(r.Context(), comments, elementsOf(""), trees)
+			_, err = s.commentsAtTheCut(r.Context(), comments, asof.ElementsOf(""), trees)
 		}
 		if err == nil {
 			reader := s.readDisplayTrees(r.Context(), trees)
-			reads = shapedComments(comments, reader)
-			reader.resolve()
+			reads = texttrees.ShapedComments(comments, reader)
+			reader.Resolve()
 		}
 	} else {
 		reads, err = s.readCommentThreadPage(r.Context(), who, *owner.IssueKey, artifactFilter, *page, trees)
@@ -168,7 +172,7 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	return basis, nil
 }
 
-func (s *server) commentListETag(who model.Actor, owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
+func (s *server) commentListETag(who model.Actor, owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadpage.Page) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
 		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
@@ -179,11 +183,11 @@ func (s *server) commentListETag(who model.Actor, owner owner, artifactFilter st
 	}
 	if page != nil {
 		before := ""
-		if page.before != nil {
-			before = page.before.cursor()
+		if page.Before != nil {
+			before = page.Before.Cursor()
 		}
 		_, _ = fmt.Fprintf(hash, "order=activity\nlimit=%d\nbefore=%q\nauthor=%q\nperson=%q\n",
-			page.limit, before, page.author, page.person)
+			page.Limit, before, page.Author, page.Person)
 	}
 	return s.listETag(hash, trees)
 }
@@ -252,9 +256,9 @@ func commentHasOwner(comment model.Comment, owner owner) bool {
 }
 
 type commentRead struct {
-	Comment         shapedComment   `json:"comment"`
-	Replies         []shapedComment `json:"replies"`
-	ReplacedSession string          `json:"replaced_session,omitempty"`
+	Comment         displaymodel.ShapedComment   `json:"comment"`
+	Replies         []displaymodel.ShapedComment `json:"replies"`
+	ReplacedSession string                       `json:"replaced_session,omitempty"`
 }
 
 type commentReadQuery struct {
@@ -272,7 +276,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r))
+	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), texttrees.Wanted(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -285,7 +289,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment shapedComment) (string, error) {
+func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment displaymodel.ShapedComment) (string, error) {
 	if r.URL.RawQuery == "" {
 		return "", nil
 	}
@@ -400,7 +404,7 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
 	var err error
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		thread := append([]model.Comment{comment}, replies...)
-		reply := elementsOf("/replies")
+		reply := asof.ElementsOf("/replies")
 		undatedBlocks, err = s.commentsAtTheCut(ctx, thread, func(index int) string {
 			if index == 0 {
 				return "/comment"
@@ -411,17 +415,15 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
 			return commentRead{}, err
 		}
 	}
-	if !anchorAtTheCut(ctx, comment.Anchor, "/comment", undatedBlocks[comment.ID]) {
-		comment.AnchorPosition, err = s.anchorBlock(ctx, comment.Anchor)
-		if err != nil {
-			return commentRead{}, err
-		}
+	comment.AnchorPosition, err = docs.PositionOf(ctx, s.deps.Docs, comment.Anchor, "/comment", undatedBlocks[comment.ID])
+	if err != nil {
+		return commentRead{}, err
 	}
 	reader := s.readDisplayTrees(ctx, trees)
-	read := commentRead{Replies: shapedComments(replies, reader)}
+	read := commentRead{Replies: texttrees.ShapedComments(replies, reader)}
 	read.Comment.Comment = comment
-	read.Comment.shape(reader)
-	reader.resolve()
+	texttrees.ShapeComment(&read.Comment, reader)
+	reader.Resolve()
 	return read, nil
 }
 
@@ -542,8 +544,8 @@ func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	if comment.DeletedAt, comment.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 		return model.Comment{}, err
 	}
-	comment.ResolvedAt = timestampPtr(resolvedAt)
-	comment.EditedAt = timestampPtr(editedAt)
+	comment.ResolvedAt = apiform.TimestampPtr(resolvedAt)
+	comment.EditedAt = apiform.TimestampPtr(editedAt)
 	if len(suggestion) > 0 {
 		var value model.Suggestion
 		if err := json.Unmarshal(suggestion, &value); err != nil {
@@ -735,7 +737,7 @@ func (s *server) rereadComment(w http.ResponseWriter, r *http.Request, id string
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, r, status, stored, newShapedComment(comment, wantsDisplayTrees(r)))
+	s.writeRefreshed(w, r, status, stored, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 }
 
 func (s *server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {

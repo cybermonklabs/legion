@@ -1,0 +1,279 @@
+package asks
+
+import (
+	"cmp"
+	"context"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+// Unsent is the asks of one transaction: what its write queue is to write of them, which a later
+// read of the same transaction finds in no table yet, and what the transaction read of them under
+// their owner's lock. Once the queue went, the tables answer, and Unsent answers nothing. A nil
+// Unsent holds nothing.
+type Unsent struct {
+	writes      *writequeue.Writes
+	origins     text.Origins
+	known       map[string]known
+	settled     map[string]settlement
+	settleReads map[string]*heldAnswerRead
+	parts       map[string]refs.ItemIndex
+	partReads   map[string]*refs.ItemIndexRead
+	references  map[string][]refs.Target
+	anchors     map[string][]UnsentAnchor
+	events      []*Event
+}
+
+type known struct {
+	ask       Ask
+	scope     string
+	blockHeld bool
+	opened    *int64
+	changed   bool
+	// followed is whether the transaction renewed this approval request, with other versions of its
+	// documents or another summary, or answered it.
+	followed bool
+}
+
+// UnsentAnchor is the anchor of an open ask as a queued refresh leaves it.
+type UnsentAnchor struct {
+	ID     string
+	Anchor model.Anchor
+}
+
+// NewUnsent returns the unsent asks of a transaction whose writes wait in writes. The links of
+// an ask's text are read with origins.
+func NewUnsent(writes *writequeue.Writes, origins text.Origins) *Unsent {
+	unsent := &Unsent{writes: writes, origins: origins}
+	writes.Require(unsent.eventsAppended)
+	return unsent
+}
+
+func (u *Unsent) held() bool {
+	return u != nil && !u.writes.Sealed()
+}
+
+func (u *Unsent) refusal() error {
+	switch {
+	case u == nil:
+		return writequeue.ErrNoQueue
+	// kept for one release: decisions-step
+	case u.writes.AtOnce():
+		return nil
+	}
+	return u.writes.Refusal()
+}
+
+func (u *Unsent) queue(ctx context.Context, step writequeue.Step) error {
+	if err := u.refusal(); err != nil {
+		return err
+	}
+	return u.writes.Write(ctx, step)
+}
+
+func (u *Unsent) change(ask known) {
+	ask.changed = true
+	u.remember(ask)
+}
+
+func (u *Unsent) remember(ask known) {
+	if u.known == nil {
+		u.known = make(map[string]known, 1)
+	}
+	u.known[ask.ask.ID] = ask
+}
+
+func (u *Unsent) queueReads(b *pgx.Batch, askID string) (keep func(), err error) {
+	held := queueHeldAnswer(b, askID)
+	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		if u.settleReads == nil {
+			u.settleReads = make(map[string]*heldAnswerRead, 1)
+			u.partReads = make(map[string]*refs.ItemIndexRead, 1)
+		}
+		u.settleReads[askID], u.partReads[askID] = held, parts
+	}, nil
+}
+
+func (u *Unsent) planSettle(ctx context.Context, askID string, change Change) (settlement, error) {
+	tx := u.writes.Tx()
+	var settled settlement
+	var err error
+	if earlier, planned := u.settled[askID]; planned {
+		settled, err = planSettleAfter(earlier, change)
+	} else if read, ahead := u.settleReads[askID]; ahead {
+		delete(u.settleReads, askID)
+		settled, err = read.planSettle(change)
+	} else {
+		settled, err = readAndPlanSettle(u.writes.ReadContext(ctx), tx, askID, change)
+	}
+	if err != nil {
+		return settlement{}, err
+	}
+	if u.settled == nil {
+		u.settled = make(map[string]settlement, 1)
+	}
+	u.settled[askID] = settled
+	return settled, nil
+}
+
+// Settled returns the ask as the last settlement planned of it leaves it: its state, its answer
+// and its resolution.
+func (u *Unsent) Settled(askID string) (Ask, bool) {
+	if !u.held() {
+		return Ask{}, false
+	}
+	settled, planned := u.settled[askID]
+	return settled.Ask, planned
+}
+
+// Blocks returns the asks of a document's blocks that the queue changes, by their block.
+func (u *Unsent) Blocks(artifactID string) map[string]Ask {
+	if !u.held() {
+		return nil
+	}
+	return u.changedBlocks(artifactID)
+}
+
+func (u *Unsent) changedBlocks(artifactID string) map[string]Ask {
+	var blocks map[string]Ask
+	for _, kept := range u.known {
+		if !kept.changed || kept.ask.BlockID == nil || kept.ask.BlockArtifactID == nil || *kept.ask.BlockArtifactID != artifactID {
+			continue
+		}
+		if blocks == nil {
+			blocks = make(map[string]Ask, 1)
+		}
+		blocks[*kept.ask.BlockID] = kept.ask
+	}
+	return blocks
+}
+
+// PendingBlockAsks answers refs.Pending for the changed asks of a document, also once the queue
+// went.
+func (u *Unsent) PendingBlockAsks(artifactID string) []refs.PendingBlockAsk {
+	if u == nil {
+		return nil
+	}
+	var pending []refs.PendingBlockAsk
+	for _, ask := range u.changedBlocks(artifactID) {
+		pending = append(pending, pendingBlockAsk(ask))
+	}
+	return pending
+}
+
+// PendingAsk answers refs.Pending for one changed ask of a block, also once the queue went.
+func (u *Unsent) PendingAsk(id string) (refs.PendingBlockAsk, bool) {
+	if u == nil {
+		return refs.PendingBlockAsk{}, false
+	}
+	kept, found := u.known[id]
+	if !found || !kept.changed || kept.ask.BlockID == nil {
+		return refs.PendingBlockAsk{}, false
+	}
+	return pendingBlockAsk(kept.ask), true
+}
+
+func pendingBlockAsk(ask Ask) refs.PendingBlockAsk {
+	return refs.PendingBlockAsk{BlockID: *ask.BlockID, ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID}
+}
+
+// Approval returns the approval request that names the document as the queue leaves it, or nil
+// where the transaction neither moved nor answered one: the newest open one, else an answered one.
+func (u *Unsent) Approval(artifactID string) *Ask {
+	if !u.held() {
+		return nil
+	}
+	var followed []Ask
+	for _, kept := range u.known {
+		if kept.followed && kept.ask.Approval.Document(artifactID) != nil {
+			followed = append(followed, kept.ask)
+		}
+	}
+	return newestRequest(followed)
+}
+
+// openRequests returns the approval requests that name one of the documents and that the queue
+// opens, changes and leaves open.
+func (u *Unsent) openRequests(artifactIDs []string) []Ask {
+	var open []Ask
+	for _, kept := range u.known {
+		if kept.changed && kept.ask.State == StateOpen && kept.ask.Approval != nil && slices.ContainsFunc(artifactIDs, func(artifactID string) bool {
+			return kept.ask.Approval.Document(artifactID) != nil
+		}) {
+			open = append(open, kept.ask)
+		}
+	}
+	return open
+}
+
+func newestRequest(requests []Ask) *Ask {
+	if len(requests) == 0 {
+		return nil
+	}
+	newest := slices.MaxFunc(requests, func(a, b Ask) int {
+		if open := a.State == StateOpen; open != (b.State == StateOpen) {
+			if open {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return &newest
+}
+
+func (u *Unsent) partsOf(ctx context.Context, askID string) (refs.ItemIndex, error) {
+	if index, kept := u.parts[askID]; kept {
+		return index, nil
+	}
+	tx := u.writes.Tx()
+	if read := u.partReads[askID]; read != nil {
+		delete(u.partReads, askID)
+		return read.Index(ctx, tx)
+	}
+	return refs.ReadItemIndex(ctx, tx, refs.ItemAsk, askID)
+}
+
+func (u *Unsent) keepParts(askID string, index refs.ItemIndex) {
+	if u.parts == nil {
+		u.parts = make(map[string]refs.ItemIndex, 1)
+	}
+	u.parts[askID] = index
+}
+
+func (u *Unsent) keepReferences(askID string, held []refs.Target) {
+	if u.references == nil {
+		u.references = make(map[string][]refs.Target, 1)
+	}
+	u.references[askID] = held
+}
+
+func (u *Unsent) keepAnchor(id string, anchor model.Anchor) {
+	if u.anchors == nil {
+		u.anchors = make(map[string][]UnsentAnchor, 1)
+	}
+	kept := u.anchors[anchor.ArtifactID]
+	if at := slices.IndexFunc(kept, func(ask UnsentAnchor) bool { return ask.ID == id }); at >= 0 {
+		kept[at].Anchor = anchor
+		return
+	}
+	u.anchors[anchor.ArtifactID] = append(kept, UnsentAnchor{ID: id, Anchor: anchor})
+}
+
+// Anchors returns the anchors on a document that the queue refreshes.
+func (u *Unsent) Anchors(artifactID string) []UnsentAnchor {
+	if !u.held() {
+		return nil
+	}
+	return u.anchors[artifactID]
+}

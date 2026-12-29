@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
@@ -23,7 +24,7 @@ var routePatchCommentsId = declareRow(func(s *server) routeRow {
 		Handler:  s.editCommentV2,
 		Resource: "comments", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: editCommentInput{}},
-		Shape: routeShape{Status: http.StatusOK, Response: shapedComment{}},
+		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.ShapedComment{}},
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,

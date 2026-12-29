@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
@@ -53,13 +54,6 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 			{raw: `"owner/name"`, want: "owner/name"},
 			{raw: `"nope"`, code: apicode.InvalidProject},
 		}},
-		{"answer precondition", testDecoderValue(func(raw json.RawMessage) (*string, bool, error) {
-			return parseAnswerPrecondition("expected_answer_at", raw)
-		}), nil, []valueCase{
-			{raw: `"null"`, want: "null"},
-			{raw: `"2026-12-02T00:00:00Z"`, want: "2026-12-02T00:00:00Z"},
-			{raw: `5`, code: apicode.InvalidAnswer},
-		}},
 		{"components", testDecoderValue(parseIssueComponents), componentsInput{Mode: "inherit"}, []valueCase{
 			{raw: `"null"`, code: apicode.ComponentsInput},
 			{raw: `{"mode":"explicit","ids":["dispatch-server"]}`, want: componentsInput{Mode: "explicit", IDs: []string{"dispatch-server"}}},
@@ -79,11 +73,11 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 					}
 					return
 				}
-				var refusal *apiError
+				var refusal *apicode.Refused
 				if !errors.As(err, &refusal) {
 					t.Errorf("decode(%q) error = %v, want %s", raw, err, wantCode)
-				} else if refusal.code != wantCode {
-					t.Errorf("decode(%q) code = %s, want %s", raw, refusal.code, wantCode)
+				} else if refusal.Code != wantCode {
+					t.Errorf("decode(%q) code = %s, want %s", raw, refusal.Code, wantCode)
 				}
 			}
 
@@ -140,7 +134,7 @@ func TestDecodeTriStateReadsAbsentNullAndAValue(t *testing.T) {
 					return &value
 				}
 			}
-			got, provided, err := decodeTriState(row.raw, onNull, func(raw json.RawMessage) (*string, error) {
+			got, provided, err := apiform.TriState(row.raw, onNull, func(raw json.RawMessage) (*string, error) {
 				parses++
 				if string(raw) != string(row.raw) {
 					t.Errorf("parser got %q, want the unchanged input %q", raw, row.raw)

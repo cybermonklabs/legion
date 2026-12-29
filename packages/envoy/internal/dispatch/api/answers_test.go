@@ -13,22 +13,24 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type myAnswerRowRead struct {
-	Kind     string           `json:"kind"`
-	At       string           `json:"at"`
-	AskID    string           `json:"ask_id"`
-	Ref      string           `json:"ref"`
-	Question string           `json:"question"`
-	AskKind  string           `json:"ask_kind"`
-	AskState string           `json:"ask_state"`
-	EditedAt *string          `json:"edited_at"`
-	Owner    openAskOwner     `json:"owner"`
-	Answer   *model.AskAnswer `json:"answer"`
-	Current  bool             `json:"current"`
+	Kind     string                 `json:"kind"`
+	At       string                 `json:"at"`
+	AskID    string                 `json:"ask_id"`
+	Ref      string                 `json:"ref"`
+	Question string                 `json:"question"`
+	AskKind  string                 `json:"ask_kind"`
+	AskState string                 `json:"ask_state"`
+	EditedAt *string                `json:"edited_at"`
+	Owner    askroutes.OpenAskOwner `json:"owner"`
+	Answer   *model.AskAnswer       `json:"answer"`
+	Current  bool                   `json:"current"`
 	Reply    *struct {
 		ID   string `json:"id"`
 		Body string `json:"body"`
@@ -314,7 +316,7 @@ func TestListMyAnswersMarksAChangedAnswerAsNoLongerCurrent(t *testing.T) {
 	if first.Answer == nil {
 		t.Fatal("first answer is missing")
 	}
-	firstAt := timestampValue(first.Answer.At)
+	firstAt := apiform.Timestamp(first.Answer.At)
 	answerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
 
 	answers := getMyAnswers(t, handler, "alice", "")

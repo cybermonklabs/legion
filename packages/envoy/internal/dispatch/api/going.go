@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const goingRequestColumns = `id::text, author, project, words, created_at, ends_at`
@@ -41,8 +42,8 @@ func (request *goingRequest) texts(visit textVisit) {
 	visitTreeText(visit, &request.WordsTree, request.Words)
 }
 
-func (request *goingRequest) shape(reader *displayTreeReader) {
-	request.texts(reader.text)
+func (request *goingRequest) shape(reader *texttrees.Reader) {
+	request.texts(reader.Text)
 }
 
 type goingEvent struct {

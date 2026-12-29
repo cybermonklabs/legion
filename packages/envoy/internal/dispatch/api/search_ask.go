@@ -6,9 +6,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func nameSearchHitDocuments(results []displaymodel.SearchResult) {
@@ -21,7 +21,7 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 	}
 }
 
-func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor, results []displaymodel.SearchResult, reader *displayTreeReader) error {
+func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor, results []displaymodel.SearchResult, reader *texttrees.Reader) error {
 	indexByID := map[string]int{}
 	var askIDs []string
 	for index := range results {
@@ -34,49 +34,33 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor
 		return nil
 	}
 
-	rows, err := q.Query(ctx, searchAskStatesQuery,
-		askIDs, refs.VisibilityArg(who))
+	hits, err := asks.EndingsUnchecked(ctx, q, who, askIDs)
 	if err != nil {
 		return fmt.Errorf("load search ask states: %w", err)
 	}
-	defer rows.Close()
 	var resolvedIDs []string
-	for rows.Next() {
-		var nodeAnswer []byte
-		var scope *string
-		ask, err := docs.ScanAsk(rows, &nodeAnswer, &scope)
-		if err != nil {
-			return fmt.Errorf("scan search ask state: %w", err)
+	for _, hit := range hits {
+		if hit.State == asks.StateResolved {
+			resolvedIDs = append(resolvedIDs, hit.ID)
 		}
-		node, err := asks.ReadNodeAnswer(nodeAnswer)
-		if err != nil {
-			return fmt.Errorf("read search ask %s: %w", ask.ID, err)
-		}
-		node.ApplyTo(&ask)
-		if ask.State == "resolved" {
-			resolvedIDs = append(resolvedIDs, ask.ID)
-		}
-		result := &results[indexByID[ask.ID]]
+		result := &results[indexByID[hit.ID]]
 		result.Ask = &displaymodel.SearchAsk{
-			State:      ask.State,
-			Answer:     newAskAnswerWithTree(ask.Answer, reader),
-			Resolution: newAskResolutionWithTree(ask.Resolution, reader),
+			State:      hit.State,
+			Answer:     texttrees.NewAskAnswer(hit.Answer, reader),
+			Resolution: newAskResolutionWithTree(hit.Resolution, reader),
 		}
-		result.Author = &ask.Author
-		result.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("load search ask states: %w", err)
+		result.Author = &hit.Author
+		result.NamedDocument = model.NamedDocumentOf(hit.Scope)
 	}
 
 	if len(resolvedIDs) > 0 {
-		answers, err := s.loadAskAnswersByAsk(ctx, q, resolvedIDs)
+		answers, err := asks.AnswersUnchecked(ctx, q, resolvedIDs)
 		if err != nil {
 			return fmt.Errorf("load search ask answers: %w", err)
 		}
 		for _, id := range resolvedIDs {
 			if history := answers[id]; len(history) > 0 {
-				results[indexByID[id]].Ask.Answer = newAskAnswerWithTree(&history[len(history)-1], reader)
+				results[indexByID[id]].Ask.Answer = texttrees.NewAskAnswer(&history[len(history)-1], reader)
 			}
 		}
 	}
@@ -121,8 +105,6 @@ func attachItemAuthors(ctx context.Context, q queryer, who model.Actor, results 
 	}
 	return nil
 }
-
-var searchAskStatesQuery = `select ` + docs.AskColumns + `, ` + asks.NodeAnswerColumn("a") + `, ` + askReaderScopeColumn(2) + ` from asks a where a.id = any($1::uuid[])`
 
 var searchHitAuthorsQuery = `
 		select 'comment', c.id::text, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c where c.id = any($1::uuid[])
