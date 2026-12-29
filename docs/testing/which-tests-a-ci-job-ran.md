@@ -7,7 +7,8 @@ Remove a label from `KNOWN_FAILURES` with its repair.
 The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
 The check reports removed or renamed tests without blocking the change.
-The package checks fail if Bazel reports success without a passing or flaky result for each selected label.
+For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
+They reject `FLAKY` and retries even when the final attempt passed.
 The separate `Full CI` workflow has one job, not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
 After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
@@ -36,6 +37,8 @@ This step fails the job on its own, and does not change the result of `Build and
 
 Download `bazel-bep` from the run and read `ci-failed-targets.json` for the tests and `ci-failed-targets-build.json` for the build.
 In older `Full selection` jobs, `ci-failed-targets-test-build.json` describes a failed prerequisite build and `ci-failed-targets.json` also names its failures.
+If that job ran `//bazel/go:check_go_work_sum` separately, `go-work-sum-bep.json` holds its events and `ci-failed-targets-guard.json` describes the command.
+The combined `ci-failed-targets.json` can name a failure in the `guard` phase even when its own `exit_code` is 0.
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
@@ -62,10 +65,10 @@ If the job did not save the file's size at that moment, no event counts.
 `events_read` is false if no event of the file counts: then an empty list does not say that nothing failed.
 
 `failed_targets` lists confirmed `test_failure` and `build_failure` rows by label, configuration and Bazel status.
-The `phase` of a row is `test`, `build` or, for an older prerequisite build, `test-build`.
+The `phase` of a row is `test` or `build`, or in older jobs also `test-build` or `guard`.
 A build failure that `bazel test` repeats has one row, with the phase `test`.
-The older `Full selection` job wrote its records after the tests and again at its end.
-If the second write cannot read the whole event file of a command, because it was cut or removed, it keeps the failed targets and the first error that the first write named for that command.
+The older `Full selection` job wrote its records after the tests, after the separate workspace check if it ran, and again at its end.
+If a later write cannot read the whole event file of a command, because it was cut or removed, it keeps the failed targets and the first error that an earlier write named for that command.
 `first_error` has the phase and the text of the first error that Bazel printed, with the output of the action that failed.
 It is null if there is none: Bazel prints no such text for a failed test.
 The text can also hold the log of a test that failed at the same time, and it ends early if the action printed a line that starts like one of Bazel's own, such as `INFO` or `Target`.
