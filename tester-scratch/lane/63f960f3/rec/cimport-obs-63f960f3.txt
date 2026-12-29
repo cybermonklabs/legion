@@ -1,0 +1,5 @@
+For the head 63f960f30c2d97644f3bb0f4365c168d19ac8104 of cybermonklabs/legion#15475 (tree d4064b9c), against Verification v51 and spec v38, 2026-12-28. It is the first part of #12926, the pull request merged with main 08401619, which holds #11820's change of the stream's file and of how a listener starts: the bus with the stream's writer, the grant, the hold's take id and the rule on orbit.go. Dispatch's outbox and its start are not in it.
+
+AT THIS HEAD: bazel test --config=ci of //packages/envoy/internal/orbitimports:orbitimports_test in a full checkout, unedited: PASSED (TestOnlyTheBusImportsOrbit, uncached).
+gs://theorem-build-io/out/legion/20261228T232351Z-63f960f30c2d-a941/artifacts.tar.gz, sha256 4323af66373a57ceefb003e1a321d66acdd1ee9a1c4079939e3edbfc03479382.
+The check has a package of its own since this head's line, internal/orbitimports; its file is internal/textcheck's of the passes before, but for the package line.

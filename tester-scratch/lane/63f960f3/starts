@@ -1,0 +1,17 @@
+23:23:01 start 00, 61 tests; 2044 GiB, 2 pending
+23:23:18 start 01, 205 tests; 2038 GiB, 3 pending
+23:23:37 start 02, 208 tests; 2062 GiB, 3 pending
+23:26:30 start 0v, 1 tests; 1876 GiB, 8 pending
+23:26:45 start 03, 96 tests; 1836 GiB, 4 pending
+23:27:02 start 04, 253 tests; 1804 GiB, 5 pending
+23:28:27 start 05, 287 tests; 1824 GiB, 5 pending
+23:28:47 start 06, 317 tests; 1902 GiB, 6 pending
+23:29:11 start 07, 352 tests; 1874 GiB, 8 pending
+23:30:39 start 08, 304 tests; 1946 GiB, 15 pending
+23:31:23 start 09, 347 tests; 2052 GiB, 16 pending
+23:31:42 start 10, 293 tests; 2086 GiB, 12 pending
+23:34:48 start L1, 29 tests; 2580 GiB, 12 pending
+23:37:40 start drive
+23:37:42 start c-stream's cases
+23:43:27 start R1, 2 tests; 3036 GiB, 6 pending
+23:49:18 start R2, 1 tests; 3194 GiB, 12 pending

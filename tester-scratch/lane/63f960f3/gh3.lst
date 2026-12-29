@@ -1,0 +1,1 @@
+//bazel/go/testdata/wrapped:docker_part_test //bazel/go/testdata/wrapped:docker_service_test //bazel/go/testdata/wrapped:docker_shared_service_part_test //bazel/go/testdata/wrapped:docker_test //packages/pi-legion:bun_test_judge_docker //packages/pi-legion:bun_test_visible_world
