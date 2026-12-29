@@ -212,11 +212,7 @@ func (s *roleSend) deliveredCopy(held contracts.Envelope, recipient string, outc
 	}
 	held.DedupeKey = strings.TrimPrefix(held.DedupeKey, roleForwardDedupePrefix)
 	s.duplicate = s.record.answerStored(&s.item, held, s.sender)
-	if s.hidesAnotherCopy(s.duplicate) {
-		s.windowEnded()
-		return
-	}
-	s.delivered(outcome, shown, recipient)
+	s.accept(s.duplicate, func() { s.delivered(outcome, shown, recipient) })
 }
 
 const (
@@ -258,13 +254,12 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	case err != nil:
 		s.refused(s.shownHandoffError(err))
 		return
-	case handed != nil && s.hidesAnotherCopy(duplicate):
-		s.windowEnded()
-		return
 	case handed != nil:
-		s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: s.shownRecipient(handed.TargetSession), Duplicate: duplicate, Warnings: s.warnings})
-		s.holder = handed.TargetSession
-		s.settle(sendHandedOff)
+		s.accept(duplicate, func() {
+			s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: s.shownRecipient(handed.TargetSession), Duplicate: duplicate, Warnings: s.warnings})
+			s.holder = handed.TargetSession
+			s.settle(sendHandedOff)
+		})
 		return
 	}
 	refuseNoSourceSession := tellsNobody && !s.d.keepRoleWithoutSourceSession
@@ -387,27 +382,25 @@ func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
 	}
 	duplicate := s.record.answerStored(&s.item, kept.item, s.sender)
 	s.hold(result)
-	if s.hidesAnotherCopy(duplicate) {
-		s.windowEnded()
-		return
-	}
-	s.record.holder = s.holder
-	answer := listenerwire.PublishResponse{
-		Envelope:     s.item,
-		ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply),
-		Holder:       s.shown.Holder,
-		HolderState:  s.shown.HolderState,
-		Kept:         true,
-		KeptReason:   s.shown.State,
-		KeptUntil:    kept.until,
-		Duplicate:    duplicate,
-		Warnings:     s.warnings,
-	}
-	if s.shown.LastSeen != 0 {
-		answer.LastSeen = &s.shown.LastSeen
-	}
-	s.record.acceptWith(s.w, http.StatusAccepted, answer)
-	s.settle(sendKept)
+	s.accept(duplicate, func() {
+		s.record.holder = s.holder
+		answer := listenerwire.PublishResponse{
+			Envelope:     s.item,
+			ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply),
+			Holder:       s.shown.Holder,
+			HolderState:  s.shown.HolderState,
+			Kept:         true,
+			KeptReason:   s.shown.State,
+			KeptUntil:    kept.until,
+			Duplicate:    duplicate,
+			Warnings:     s.warnings,
+		}
+		if s.shown.LastSeen != 0 {
+			answer.LastSeen = &s.shown.LastSeen
+		}
+		s.record.acceptWith(s.w, http.StatusAccepted, answer)
+		s.settle(sendKept)
+	})
 }
 
 func (s *roleSend) unresolved(err error) {
@@ -422,8 +415,12 @@ func (s *roleSend) unreadAfterForward(err error) error {
 	return err
 }
 
-func (s *roleSend) hidesAnotherCopy(duplicate bool) bool {
-	return s.record.handedOver() && duplicate && s.item.Source == "" && len(s.unsettled) > 0
+func (s *roleSend) accept(duplicate bool, answer func()) {
+	if hidesTheSender := duplicate && s.item.Source == ""; hidesTheSender && s.record.handedOver() {
+		s.refuse(nil, answer)
+		return
+	}
+	answer()
 }
 
 func (s *roleSend) refused(err error) {
