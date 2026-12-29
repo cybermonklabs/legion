@@ -5,6 +5,7 @@ package inbox_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -52,6 +54,55 @@ func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 	}
 	if row := apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", ""), root.ID); row.UnreadCount != 1 || !row.Unread {
 		t.Fatalf("after reading the first reply: unread_count = %d, unread = %v, want 1 and true", row.UnreadCount, row.Unread)
+	}
+}
+
+func TestInboxRowsCarryTheirIssuesStatus(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Status", "The spec.")
+	asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Which way?", "asked_of": "alice", "actor": apitest.SessionActor(),
+	})
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("create ask: status=%d body=%s", asked.Code, asked.Body.String())
+	}
+	askID := apitest.DecodeBody[model.Ask](t, asked).ID
+	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Which fox?"}, "alice")
+	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "The quick one.", "reply_to": root.ID})
+
+	for _, status := range []string{"todo", "in_progress"} {
+		if moved := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": status}, "alice"); moved.Code != http.StatusOK {
+			t.Fatalf("move to %s: status=%d body=%s", status, moved.Code, moved.Body.String())
+		}
+		got := map[string]string{}
+		for _, item := range readUnifiedInboxAs(t, handler, "alice", "").Items {
+			switch {
+			case item.Ask != nil && item.Ask.ID == askID:
+				got["unified ask"] = core.DerefForTest(item.Ask.Issue.Status)
+			case item.Thread != nil && item.Thread.ThreadID == root.ID:
+				got["unified thread"] = core.DerefForTest(item.Thread.IssueStatus)
+			}
+		}
+		got["reply"] = core.DerefForTest(apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", ""), root.ID).IssueStatus)
+		listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("inbox: status=%d body=%s", listed.Code, listed.Body.String())
+		}
+		for _, ask := range apitest.DecodeBody[[]core.InboxAskForTest](t, listed) {
+			if ask.ID == askID {
+				got["v1 ask"] = core.DerefForTest(ask.Issue.Status)
+			}
+		}
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID, nil, "alice")
+		if read.Code != http.StatusOK {
+			t.Fatalf("read ask: status=%d body=%s", read.Code, read.Body.String())
+		}
+		got["v2 ask"] = core.DerefForTest(apitest.DecodeBody[core.AskV2](t, read).Issue.Status)
+		want := map[string]string{"unified ask": status, "unified thread": status, "reply": status, "v1 ask": status, "v2 ask": status}
+		if !maps.Equal(got, want) {
+			t.Fatalf("issue status on the rows = %v, want %v", got, want)
+		}
 	}
 }
 

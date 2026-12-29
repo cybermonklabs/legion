@@ -16,6 +16,7 @@ import (
 type inboxIssue struct {
 	Key      string  `json:"key"`
 	Title    string  `json:"title"`
+	Status   *string `json:"status,omitempty"`
 	Assignee *string `json:"assignee"`
 }
 
@@ -91,9 +92,9 @@ func ShapeInboxAsks(reads []InboxAskRead, resolveRoute func(*AskReach), reader *
 
 func ScanInboxAsk(scanned pgx.Row, extra ...any) (InboxAsk, error) {
 	var ask InboxAsk
-	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
+	var issueKey, issueTitle, issueStatus, issueAssignee, documentProject, documentSlug, documentName *string
 	var snoozedUntil *time.Time
-	row, reply, err := ScanAskRead(scanned, append([]any{&issueKey, &issueTitle, &issueAssignee, &ask.Priority,
+	row, reply, err := ScanAskRead(scanned, append([]any{&issueKey, &issueTitle, &issueStatus, &issueAssignee, &ask.Priority,
 		&ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil}, extra...)...)
 	if err != nil {
 		return InboxAsk{}, err
@@ -105,7 +106,7 @@ func ScanInboxAsk(scanned pgx.Row, extra ...any) (InboxAsk, error) {
 		ask.SnoozedUntil = &stamp
 	}
 	if issueKey != nil {
-		ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
+		ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Status: issueStatus, Assignee: issueAssignee}
 	}
 	if documentProject != nil {
 		ask.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}

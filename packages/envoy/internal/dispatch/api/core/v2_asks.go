@@ -116,7 +116,7 @@ func (read AskV2Read) clause() string {
 	return strings.Join(read.conditions, " and ")
 }
 
-var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name, ` + AskScopeColumn
+var askV2Columns = `, i.key, i.title, i.status::text, i.assignee, i.priority, ar.project_key, ar.slug, ar.name, ` + AskScopeColumn
 
 func AskV2RowsQuery(read AskV2Read, page *PageQuery) (string, []any) {
 	read.Arguments = slices.Clone(read.Arguments)
@@ -163,9 +163,9 @@ func ScanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]AskV2, error) {
 	defer rows.Close()
 	listed := []AskV2{}
 	var row AskV2
-	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scopeArtifact, askScope *string
+	var issueKey, issueTitle, issueStatus, issueAssignee, documentProject, documentSlug, documentName, scopeArtifact, askScope *string
 	var snoozedUntil *time.Time
-	extra := []any{&issueKey, &issueTitle, &issueAssignee, &row.Priority,
+	extra := []any{&issueKey, &issueTitle, &issueStatus, &issueAssignee, &row.Priority,
 		&documentProject, &documentSlug, &documentName, &scopeArtifact, &snoozedUntil}
 	if scoped {
 		extra = append(extra, &askScope)
@@ -181,7 +181,7 @@ func ScanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]AskV2, error) {
 		}
 		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, Deref(scopeArtifact)
 		if issueKey != nil {
-			row.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
+			row.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Status: issueStatus, Assignee: issueAssignee}
 		}
 		if documentProject != nil {
 			row.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}

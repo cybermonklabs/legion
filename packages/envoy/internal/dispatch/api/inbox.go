@@ -35,7 +35,7 @@ func inboxRowsQuery(atCut bool) string {
 			where ` + listed + `
 		), ` + refs.IssuePriorityTerms + `
 		select ` + inboxsql.AskReadColumns + `,
-		       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
+		       i.key, i.title, i.status::text, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
 		       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `, ` + core.AskReaderScopeColumn(scopeParam) + `
 		` + inboxsql.AskReadFrom + `
 		` + refs.IssuePriorityJoin + snoozeJoin + `
