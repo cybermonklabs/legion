@@ -133,7 +133,7 @@ func formatReportProblems(raw []byte, want []formatComparison) []error {
 				problems = append(problems, fmt.Errorf("the report of %s against %s holds map %s, which this test's inputs do not add with bazel_format", got.Head, got.Base, id))
 			}
 		}
-		for _, problem := range report[0].Problems {
+		for _, problem := range got.Problems {
 			problems = append(problems, errors.New(problem))
 		}
 	}
