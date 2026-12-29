@@ -564,6 +564,11 @@ struct Counts {
     /// Runs that ended with the error that a unit made something anew after the load had read it.
     too_early: usize,
     mute_quiet: usize,
+    /// Units that need no other and ran twice in a run that had one pass by its load.
+    started_twice: usize,
+    /// Where each unit starts once in a run: the runs after a run until nothing ran, and how often that did not come.
+    next_runs: usize,
+    unsettled: usize,
 }
 
 impl Counts {
@@ -598,6 +603,9 @@ impl Counts {
         self.mute_ended += other.mute_ended;
         self.too_early += other.too_early;
         self.mute_quiet += other.mute_quiet;
+        self.started_twice += other.started_twice;
+        self.next_runs += other.next_runs;
+        self.unsettled += other.unsettled;
     }
 
     fn text(&self) -> String {
@@ -616,7 +624,8 @@ impl Counts {
              unit that they do not need {}; ran in a pass and restored in a later one {}; loads started {}, runs in which \
              nothing on the load was kept {}, second passes {}; starts of the plug-in {}, of them anew in \
              a run {}, with a worker {}; plug-in mute at its second start: the run ended with the error {}, no second \
-             start {}; runs that ended with the error that a unit made anew what the load had read {}; steps: {}",
+             start {}; runs that ended with the error that a unit made anew what the load had read {}; units that need no other and ran twice in one pass {}; next runs until \
+             nothing ran {}, without an end {}; steps: {}",
             self.sequences,
             self.runs,
             self.statuses,
@@ -646,6 +655,9 @@ impl Counts {
             self.mute_ended,
             self.mute_quiet,
             self.too_early,
+            self.started_twice,
+            self.next_runs,
+            self.unsettled,
             kinds.collect::<Vec<_>>().join(", "),
         )
     }
@@ -705,7 +717,11 @@ impl Search {
     }
 
     fn start(&self, verb: &str, words: &[String], jobs: usize) -> Child {
-        spawn(self.state.command(&self.root(), &self.store(), verb, words, jobs))
+        let mut words = words.to_vec();
+        if starts_once() && verb == "run" {
+            words.insert(0, "--starts-once".to_owned());
+        }
+        spawn(self.state.command(&self.root(), &self.store(), verb, &words, jobs))
     }
 
     /// What the run said, once the plug-in and the load program ended.
@@ -737,6 +753,10 @@ impl Search {
         let failed = "load: nothing that rests on it is kept: ";
         let second = errors.matches(failed).count() - errors.matches("kept: it did not start").count();
         self.counts.second_passes += second;
+        let needs =
+            |unit: &str| self.state.spec(unit).is_none_or(|one| one.words.iter().any(|w| w.starts_with("needs:")));
+        self.counts.started_twice +=
+            wrote.iter().filter(|(unit, wrote)| second == 0 && wrote.len() > 1 && !needs(unit)).count();
         let mut named: BTreeMap<String, usize> = BTreeMap::new();
         for unit in printed.lines().filter_map(unit_of) {
             *named.entry(unit).or_default() += 1;
@@ -1027,8 +1047,37 @@ impl Search {
     fn run(&mut self, words: &[String], jobs: usize) -> Result<(), String> {
         self.counts.runs += 1;
         let said = self.engine("run", words, jobs);
+        self.judge(&said)?;
+        if starts_once() && said.code != Some(2) { self.settles(words, jobs) } else { Ok(()) }
+    }
+
+    /// Where each unit starts once in a run, a run may leave a unit on what it read too early. The next ones start it, each
+    /// is judged as any run, and the last keeps all.
+    fn settles(&mut self, words: &[String], jobs: usize) -> Result<(), String> {
+        let words: Vec<String> = words.iter().filter(|word| *word != "--force").cloned().collect();
+        let mut same = 0;
+        for _ in 0..2 * MOST {
+            self.counts.next_runs += 1;
+            let before = self.outs();
+            let said = self.engine("run", &words, jobs);
+            self.judge(&said)?;
+            let ran = |(unit, word): (&String, &String)| word == "ran" && !self.state.is_random(unit);
+            if said.code == Some(2) || !said.units.iter().any(ran) {
+                return Ok(());
+            }
+            same = if self.outs() == before { same + 1 } else { 0 };
+            if same == 3 {
+                return Err(format!("units run in each run, and no output changes: {:?}\n{}", said.units, said.errors));
+            }
+        }
+        self.counts.unsettled += 1;
+        Ok(())
+    }
+
+    /// The check of a run that has to end with each unit settled.
+    fn judge(&mut self, said: &Said) -> Result<(), String> {
         match said.code {
-            Some(0 | 1) => self.check(&said, Check::Run),
+            Some(0 | 1) => self.check(said, Check::Run),
             // It says itself that a result can come from an old output, so there is nothing to compare. Only a unit that
             // makes another thing each time brings that about.
             Some(2) if said.errors.contains(TOO_EARLY) && self.state.makes_another_thing_each_time() => {
@@ -1544,6 +1593,12 @@ fn search(
     (counts, found)
 }
 
+/// Whether the engine under test starts each unit once in a run (`LOAD_SEARCH_STARTS_ONCE`). The build from nothing, which
+/// judges it, does not.
+fn starts_once() -> bool {
+    std::env::var_os("LOAD_SEARCH_STARTS_ONCE").is_some()
+}
+
 fn number<T: FromStr>(name: &str, default: T) -> T {
     std::env::var(name).ok().and_then(|text| text.parse().ok()).unwrap_or(default)
 }
@@ -1873,7 +1928,7 @@ fn a_layer_of_the_old_process_does_not_hold_after_the_plugin_starts_anew() {
 
 /// Seeds from `LOAD_SEARCH_SEED` (1) on, until `LOAD_SEARCH_SECONDS` (3600) are over, or `LOAD_SEARCH_SEQUENCES` ran, in
 /// `LOAD_SEARCH_THREADS` (4) threads, with `LOAD_SEARCH_STEPS` (20) steps each. It stops at the first fault, and with
-/// `LOAD_SEARCH_GO_ON` set it goes on. One seed again: `LOAD_SEARCH_SEED=<seed> LOAD_SEARCH_SEQUENCES=1`.
+/// `LOAD_SEARCH_GO_ON` set it goes on. With `LOAD_SEARCH_STARTS_ONCE` set each unit starts once in a run (`--starts-once`). One seed again: `LOAD_SEARCH_SEED=<seed> LOAD_SEARCH_SEQUENCES=1`.
 #[test]
 #[ignore = "it searches until LOAD_SEARCH_SECONDS are over: runs in a build Job"]
 fn a_search_for_a_keep_that_a_run_from_nothing_gives_otherwise() {
