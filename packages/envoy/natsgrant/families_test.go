@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 // An unreached row is one that no grant built on the listener grant allows, so none takes its deny.
@@ -26,7 +27,7 @@ type earlyFamilyRow struct {
 func earlyFamilyRows() []earlyFamilyRow {
 	listeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"}
 	statics := []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"}
-	storage := []string{"kind:role-storage", "RoleStorage"}
+	const storage = "kind:role-storage"
 	held := []string{"Operator(held)", "OperatorHeldIn"}
 	const mailboxes = "notifications.envoy.mailbox.>"
 	row := func(capture, deny string, writers ...string) earlyFamilyRow {
@@ -40,15 +41,16 @@ func earlyFamilyRows() []earlyFamilyRow {
 		return earlyFamilyRow{capture: pattern, deny: pattern, unreached: true, writers: writers}
 	}
 	return []earlyFamilyRow{
-		same(mailboxes, slices.Concat(storage, []string{"kind:fanout"}, held)...),
+		same(mailboxes, slices.Concat([]string{storage, "kind:fanout"}, held)...),
 		row("notifications.envoy.mailbox.session.>", mailboxes, "kind:fanout"),
 		row("notifications.envoy.mailbox.fence.>", mailboxes, "kind:fanout"),
 		row("notifications.envoy.mailbox.hold.barrier", mailboxes, held...),
-		row("notifications.envoy.mailbox.role.>", mailboxes, slices.Concat(storage, held)...),
+		row("notifications.envoy.mailbox.role.>", mailboxes, slices.Concat([]string{storage}, held)...),
 		row("notifications.envoy.mailbox.role.hold.barrier", mailboxes, held...),
 		same("notifications.envoy.agentinput.cut", held...),
 		same("notifications.envoy.context.>"),
 		row("notifications.envoy.retire.*", "notifications.envoy.retire.>", "kind:fanout"),
+		row("notifications.envoy.list.*", "notifications.envoy.list.>", "kind:catchup-store"),
 		row("notifications.envoy.fanout.owner.>", "notifications.envoy.fanout.>", "kind:fanout"),
 		same("notifications.envoy.authority.>", "kind:fanout"),
 		same("notifications.envoy.deadletter.*.*", "kind:catchup-store"),
@@ -57,20 +59,20 @@ func earlyFamilyRows() []earlyFamilyRow {
 		same("notifications.envoy.catchup.witness", "kind:catchup-store"),
 		same("notifications.envoy.hold.barrier", held...),
 		same("notifications.envoy.brokerwake.>", "kind:broker-wake"),
-		same("notifications.envoy.mark.owner.>", "kind:owner"),
+		same("notifications.envoy.mark.owner.>"),
 		same("notifications.envoy.mark.*.*"),
-		same("notifications.envoy.ownerwake.>", "kind:fanout"),
+		same("notifications.envoy.ownerwake.>"),
 		same("notifications.envoy.control.>", "kind:catchup-store", "kind:fanout"),
 		same("notifications.envoy.kept.session.>"),
-		same("notifications.envoy.kept.daemon.>", storage...),
+		same("notifications.envoy.kept.daemon.>", storage),
 		written("notifications.envoy.kept.fence.>", nil, nil),
-		written("notifications.envoy.notice.>", slices.Concat([]string{"kind:catchup-store"}, storage), nil),
-		written("notifications.legion.*.wake", nil, slices.Concat([]string{"kind:fanout"}, storage)),
-		written("private.*.notifications.legion.*.wake", nil, slices.Concat([]string{"kind:fanout"}, storage)),
-		bucket("$KV.envoy_role_leases.>", slices.Concat(storage, held)...),
-		bucket("$KV.envoy_role_succession.>", storage...),
-		bucket("$KV.envoy_role_groups.>", storage...),
-		bucket("$KV.envoy_role_outcomes.>", storage...),
+		written("notifications.envoy.notice.>", []string{"kind:catchup-store", storage}, nil),
+		written("notifications.legion.*.wake", nil, []string{"kind:fanout", storage}),
+		written("private.*.notifications.legion.*.wake", nil, []string{"kind:fanout", storage}),
+		bucket("$KV.envoy_role_leases.>", slices.Concat([]string{storage}, held)...),
+		bucket("$KV.envoy_role_succession.>", storage),
+		bucket("$KV.envoy_role_groups.>", storage),
+		bucket("$KV.envoy_role_outcomes.>", storage),
 	}
 }
 
@@ -98,6 +100,8 @@ func earlyFamilyName(label string) string {
 		return name + "(" + strings.TrimSuffix(connection, "/"+tableGeneration+")") + ")"
 	case "BrokerWake":
 		return "kind:broker-wake"
+	case "RoleStorage":
+		return "kind:role-storage"
 	}
 	return name
 }
@@ -168,6 +172,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 			continue
 		}
 		require.Equal(t, grant.PublishDeny, exported.PublishDeny, "%s takes no row", name)
+		require.Equal(t, grant.SubscribeDeny, exported.SubscribeDeny, "%s takes no row", name)
 		require.Equal(t, grant, natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantNone), "%s", name)
 	}
 }
@@ -193,12 +198,19 @@ func requireEarlyFamilyDenies(t *testing.T, name string, built, denied natsgrant
 		}
 	}
 	require.Len(t, denied.PublishDeny, len(built.PublishDeny)+len(added), "%s", name)
+	unheard := slices.Clone(built.SubscribeDeny)
+	if slices.Contains(built.Subscribe, "notifications.>") {
+		unheard = append(unheard, "notifications.envoy.list.>")
+	}
+	require.Equal(t, unheard, denied.SubscribeDeny, "%s", name)
 }
 
 func TestEarlyFamilyExports(t *testing.T) {
 	var want []natsgrant.ProtectedFamily
 	for _, row := range earlyFamilyRows() {
-		want = append(want, natsgrant.ProtectedFamily{Capture: row.capture, Writers: row.writers})
+		level, known := natslevel.FirstDeny(row.deny)
+		require.True(t, known, "no level denies %s", row.deny)
+		want = append(want, natsgrant.ProtectedFamily{Capture: row.capture, Writers: row.writers, Level: level})
 	}
 	families := natsgrant.ProtectedFamilies()
 	require.Equal(t, want, families)
@@ -223,15 +235,24 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
-		"RoleDispatch", "RolePassListener", "RoleService", "RoleSession", "RoleStorage", "Session", "SessionPattern",
+		"RoleDispatch", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
-		"WithinProjects(Daemon)", "kind:broker-wake",
+		"WithinProjects(Daemon)", "kind:broker-wake", "kind:role-storage",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {
 			if !slices.Contains(row.writers, builder.Name) {
 				require.True(t, natsgrant.PassesFamily(builder.Grant, row.capture), "%s reaches %s", builder.Name, row.capture)
 			}
+		}
+	}
+
+	for _, builder := range builders {
+		hears := len(builder.Grant.Subscribe) == 0 || slices.ContainsFunc(builder.Grant.Subscribe, func(entry string) bool {
+			return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], "notifications.envoy.list.*")
+		})
+		if hears {
+			require.Contains(t, builder.Grant.SubscribeDeny, "notifications.envoy.list.>", "%s hears a session's list", builder.Name)
 		}
 	}
 
@@ -311,4 +332,14 @@ func exportedGrantFunctions(t *testing.T, dir string) []string {
 func isPermissions(expression ast.Expr) bool {
 	name, ok := expression.(*ast.Ident)
 	return ok && name.Name == "Permissions"
+}
+
+func TestEarlyFamilyDenyWritesInNoListOfItsCaller(t *testing.T) {
+	publish, subscribe := append(make([]string, 0, 64), "a.>", "unread"), append(make([]string, 0, 64), "b.>", "unread")
+	grant := natsgrant.Permissions{Subscribe: []string{"notifications.>"}, PublishDeny: publish[:1], SubscribeDeny: subscribe[:1]}
+	denied := natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantHost)
+	require.Greater(t, len(denied.PublishDeny), 1)
+	require.Greater(t, len(denied.SubscribeDeny), 1)
+	require.Equal(t, []string{"a.>", "unread"}, publish)
+	require.Equal(t, []string{"b.>", "unread"}, subscribe)
 }
