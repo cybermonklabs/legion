@@ -51,6 +51,7 @@ export async function seriousAxeFindings(page: Page): Promise<string[]> {
 
 export const CONTROL_ROWS = [
   "actions",
+  "decision",
   "held",
   "icons",
   "icons-more",
