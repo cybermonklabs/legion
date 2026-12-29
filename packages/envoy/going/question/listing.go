@@ -23,6 +23,8 @@ const (
 	pickSpan     = "span"
 	pickGroup    = "group"
 	pickShape    = "shape"
+	pickItems    = "items"
+	pickAgent    = "agent"
 	priorityAsk  = "priority:"
 	listedMax    = 50
 	countColumn  = "issues"
@@ -120,6 +122,7 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 		groups[id] = groupings[id].words
 	}
 	questions[pickGroup] = choice(groups, "How does `request` ask to group the items it counts or charts, such as per project, by status, by assignee or per week? Choose none when it groups nothing.")
+	questions[pickItems] = noul("Does `request` ask for the issues or asks themselves, so that the answer names each one? It does when it asks which they are, what is left, or for a list, and when it only describes them, as in open bugs in OPS or children that aren't done yet. Answer no when it asks how many there are, or how they split into groups, such as per project or by status.")
 	spans := a.spans()
 	spanWords := map[string]string{}
 	for id, s := range spans {
@@ -140,7 +143,7 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 			states[status] = "only issues in status " + statusWords(status)
 		}
 	}
-	questions[pickStatus] = choice(states, "Which issues does `request` limit to by status? Choose any when it limits none, as in all statuses or every issue.")
+	questions[pickStatus] = choice(states, "Which issues does `request` limit to by status? Choose any when it limits none, as in all statuses or every issue, and when it asks whether they are closed or done.")
 	for priority := range 4 {
 		questions[fmt.Sprintf("%sP%d", priorityAsk, priority)] = noul("Does `request` limit the issues to some priorities, and is P%d one of them?", priority)
 	}
@@ -159,6 +162,9 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 		}
 	}
 	questions[pickAssignee] = choice(people, "Which assignee does `request` limit the issues to? Choose any when it names none, or when it groups by person.")
+	if agents := a.agentFilters(rows); len(agents) > 1 {
+		questions[pickAgent] = choice(agents, "Which one agent session does `request` limit the issues to, by the session their events route to or the session that holds their claim? When it says this agent, the session is the one of `page`. Choose any when it names no agent session.")
+	}
 	questions[pickLabel] = choice(labels, "Which one label does `request` limit the issues to, by name or by a word of the same stem, such as bugs for bug or alerts for alert? Choose any when it names none, or when it groups by label.")
 	questions[pickWhen] = choice(map[string]string{"closed": "when they were closed", "created": "when they were made"},
 		"Which time does `request` count or limit the issues by, when they were closed or when they were made? Choose closed when it says closed, done or finished.")
@@ -167,6 +173,7 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 
 type listing struct {
 	shape, group string
+	items        bool
 	chain        going.Chain
 	title        string
 	steps        []int
@@ -178,6 +185,7 @@ type listing struct {
 }
 
 func (a *answer) list(ctx context.Context, targets []string) error {
+	a.listed = true
 	asks := a.look.listsAsks()
 	scope := a.scope()
 	var source listed
@@ -228,7 +236,7 @@ func (a *answer) listChildren(ctx context.Context, parent string) (listed, error
 }
 
 func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) listing {
-	l := listing{shape: found.pick(pickShape), group: found.pick(pickGroup), asks: asks, scope: scope, parent: parent}
+	l := listing{shape: found.pick(pickShape), group: found.pick(pickGroup), items: found.yes(pickItems), asks: asks, scope: scope, parent: parent}
 	if a.look.chart {
 		l.shape = shapeChart
 	}
@@ -281,6 +289,16 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		default:
 			filter(going.Transform{Op: going.TransformFilter, Field: "assignee", Is: new(going.Operand(person))}, "")
 			noun += " assigned to " + person
+		}
+		if by, session, held := strings.Cut(found.pick(pickAgent), ":"); held {
+			switch by {
+			case "route":
+				filter(going.Transform{Op: going.TransformFilter, Field: "route", Is: new(going.Operand(sessionRoute + session))}, "")
+				noun += " routed to " + a.sessionTitle(session)
+			case "claim":
+				filter(going.Transform{Op: going.TransformFilter, Field: "claim.actor.id", Is: new(going.Operand(session))}, "")
+				noun += " claimed by " + a.sessionTitle(session)
+			}
 		}
 	}
 	timeField := "created_at"
@@ -388,7 +406,8 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	if err != nil {
 		return err
 	}
-	if group := groupings[l.group]; grouped && l.shape != shapeChart && l.oneGroup() {
+	itemsAsked := l.items && l.shape != shapeChart
+	if group := groupings[l.group]; grouped && l.shape != shapeChart && (itemsAsked || l.oneGroup()) {
 		grouped, l.chain = false, l.filters()
 		l.title = strings.TrimSuffix(l.title, " "+strings.TrimPrefix(group.words, "closed "))
 	}
@@ -405,14 +424,64 @@ func (a *answer) show(ctx context.Context, l listing) error {
 			kind = going.BlockChart
 		}
 		return a.draw(ctx, going.RunBlock{Kind: kind, Title: l.title, Steps: refs, Chain: l.chain})
-	case l.shape == shapeNumber || (a.look.count && l.shape != shapeTable && l.shape != shapeChart):
+	case !itemsAsked && (l.shape == shapeNumber || a.look.count && l.shape != shapeTable && l.shape != shapeChart):
 		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformCount, As: noun})
 		return a.draw(ctx, going.RunBlock{Kind: going.BlockMetric, Title: l.title, Steps: refs, Chain: chain, Field: noun, Label: sentenceCase(noun)})
-	case l.shape == shapeTable && len(matched) > 0 && len(matched) <= listedMax && !l.asks:
+	case (itemsAsked || l.shape == shapeTable) && len(matched) > 0 && !l.asks:
+		if len(matched) > listedMax {
+			a.facts = append(a.facts, fmt.Sprintf("The table lists the first %d of them by key, and %d more are not in it.", listedMax, len(matched)-listedMax))
+		}
 		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: append(slices.Clone(l.chain),
 			going.Transform{Op: going.TransformSort, Field: "key", Order: "asc"}), Columns: []string{"key", "title", "status", "assignee", "priority"}})
 	}
 	return nil
+}
+
+const sessionRoute = "session:"
+
+func (a *answer) agentFilters(rows []map[string]any) map[string]string {
+	filters := map[string]string{"any": "no limit by agent session"}
+	for _, row := range rows {
+		var issue issueRead
+		if remarshal(row, &issue) != nil {
+			continue
+		}
+		if issue.Route != nil && strings.HasPrefix(*issue.Route, sessionRoute) {
+			session := strings.TrimPrefix(*issue.Route, sessionRoute)
+			filters["route:"+session] = "only issues whose events route to " + a.sessionNamed(session)
+		}
+		if claim := issue.Claim; claim != nil && claim.Actor.Kind == "session" {
+			if claim.Actor.Origin != nil && claim.Actor.Origin.SessionTitle != "" {
+				a.claimTitles[claim.Actor.ID] = claim.Actor.Origin.SessionTitle
+			}
+			filters["claim:"+claim.Actor.ID] = "only issues whose claim " + a.sessionNamed(claim.Actor.ID) + " holds"
+		}
+	}
+	return filters
+}
+
+func (a *answer) sessionTitle(session string) string {
+	for _, row := range a.roster {
+		if row.SessionID == session && strings.TrimSpace(row.Title) != "" {
+			return row.Title
+		}
+	}
+	if title := a.claimTitles[session]; title != "" {
+		return title
+	}
+	for _, issue := range a.issues {
+		if claim := issue.Claim; claim != nil && claim.Actor.ID == session && claim.Actor.Origin != nil && claim.Actor.Origin.SessionTitle != "" {
+			return claim.Actor.Origin.SessionTitle
+		}
+	}
+	return "the agent session " + session
+}
+
+func (a *answer) sessionNamed(session string) string {
+	if title := a.sessionTitle(session); title != "the agent session "+session {
+		return fmt.Sprintf("the agent session %q (%s)", title, session)
+	}
+	return "the agent session " + session
 }
 
 func (l listing) oneGroup() bool {
@@ -443,6 +512,9 @@ func (a *answer) citeRows(rows []map[string]any, asks bool) {
 			line := issue.line()
 			if issue.Claim != nil {
 				line += " · claim held by " + issue.Claim.Actor.named()
+			}
+			if issue.Route != nil && *issue.Route != "" {
+				line += " · events route to " + a.sessionNamed(strings.TrimPrefix(*issue.Route, sessionRoute))
 			}
 			if issue.ClosedAt != nil {
 				line += " · closed " + when(*issue.ClosedAt, a.request.Now)

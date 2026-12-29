@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -461,6 +462,186 @@ func TestTheStreamHoldsBackALinkUntilTheServerCanResolveIt(t *testing.T) {
 	} {
 		if got := l.all(row.written[:l.holdFrom(row.written)]); got != row.shown {
 			t.Errorf("%q streams as %q, want %q", row.written, got, row.shown)
+		}
+	}
+}
+
+func TestAListingThatAsksWhichIssuesShowsThemAndOneThatAsksHowManyCountsThem(t *testing.T) {
+	rows := make([]map[string]any, 0, listedMax+3)
+	for n := range listedMax + 3 {
+		status := "todo"
+		if n%2 == 0 {
+			status = "done"
+		}
+		rows = append(rows, map[string]any{"key": fmt.Sprintf("OPS-%d", n+1), "title": "Backups", "status": status, "assignee": "femi@example.com", "priority": 0.0})
+	}
+	for _, c := range []struct {
+		name, shape, group string
+		items              bool
+		rows               int
+		want               string
+	}{
+		{name: "which, read as a table by status", shape: shapeTable, group: "status", items: true, rows: 4, want: "items"},
+		{name: "which, read as a list by status", shape: shapeList, group: "status", items: true, rows: 4, want: "items"},
+		{name: "which, read as one number", shape: shapeNumber, group: "none", items: true, rows: 4, want: "items"},
+		{name: "which, more than a table holds", shape: shapeTable, group: "status", items: true, rows: listedMax + 3, want: "items"},
+		{name: "how many by status", shape: shapeTable, group: "status", rows: 4, want: "groups"},
+		{name: "how many", shape: shapeNumber, group: "none", rows: 4, want: "number"},
+		{name: "which, as a chart by status", shape: shapeChart, group: "status", items: true, rows: 4, want: "groups"},
+	} {
+		run := &fakeRun{}
+		a := newAnswer(run, Request{Words: "the P0s of OPS", Now: time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC)})
+		found := decisions{pickShape: {Choice: c.shape}, pickGroup: {Choice: c.group}, pickStatus: {Choice: "any"}, pickAssignee: {Choice: "any"}}
+		if c.items {
+			found[pickItems] = agentloop.Decision{Noul: 1}
+		}
+		l := a.shapeListing(found, false, "", "")
+		l.rows, l.steps = rows[:c.rows], []int{1}
+		if err := a.show(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
+		if len(run.drawn) != 1 {
+			t.Fatalf("%s: drew %+v, want one block", c.name, run.drawn)
+		}
+		block, got := run.drawn[0], "number"
+		switch {
+		case slices.ContainsFunc(block.Chain, func(step going.Transform) bool { return step.Op == going.TransformGroup }):
+			got = "groups"
+		case slices.Contains(block.Columns, "key"):
+			got = "items"
+		}
+		if got != c.want {
+			t.Errorf("%s: drew the %s (%+v), want the %s", c.name, got, block, c.want)
+		}
+		more := slices.ContainsFunc(a.facts, func(fact string) bool { return strings.Contains(fact, "and 3 more are not in it") })
+		if more != (c.rows > listedMax) {
+			t.Errorf("%s: a fact says how many more the table leaves out: %t, want %t (%q)", c.name, more, c.rows > listedMax, a.facts)
+		}
+	}
+}
+
+func TestAListingKeepsToTheIssuesOfTheAgentSessionTheWordsName(t *testing.T) {
+	rows := []map[string]any{
+		{"key": "OPS-2", "title": "Queue latency alert", "status": "in_progress", "priority": 1.0, "route": "session:session-oncall-01"},
+		{"key": "OPS-4", "title": "Nightly backup", "status": "in_progress", "priority": 0.0,
+			"claim": map[string]any{"actor": map[string]any{"kind": "session", "id": "session-impl-02", "origin": map[string]any{"session_title": "Implementer of OPS-4"}}}},
+		{"key": "OPS-6", "title": "Disk usage alert", "status": "todo", "priority": 1.0, "route": "session:session-oncall-01"},
+		{"key": "DEMO-3", "title": "Back-links", "status": "todo", "priority": 2.0, "route": "session:session-architect-01"},
+		{"key": "DEMO-9", "title": "Dark mode", "status": "todo", "priority": 3.0},
+	}
+	a := newAnswer(&fakeRun{}, Request{Words: "which issues route to this agent", Path: "/agents/session-oncall-01/live", Now: time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC)})
+	a.roster = []rosterRow{{SessionID: "session-oncall-01", Title: "On-call agent of OPS", State: "live"}}
+	var offered map[string]string
+	if question, held := a.listingQuestions(rows, false)[pickAgent]; !held || json.Unmarshal(question.Criteria, &offered) != nil {
+		t.Fatalf("the listing asks no agent session to keep to: %+v", question)
+	}
+	for option, words := range map[string]string{"any": "", "route:session-oncall-01": `"On-call agent of OPS"`, "claim:session-impl-02": `"Implementer of OPS-4"`, "route:session-architect-01": "session-architect-01"} {
+		if !strings.Contains(offered[option], words) {
+			t.Errorf("the agent session option %s reads %q, want it to hold %q (%v)", option, offered[option], words, offered)
+		}
+	}
+	if len(offered) != 4 {
+		t.Errorf("offered %v, want any and the three sessions the rows route to or that hold a claim", offered)
+	}
+	for agent, want := range map[string][]string{"route:session-oncall-01": {"OPS-2", "OPS-6"}, "claim:session-impl-02": {"OPS-4"}} {
+		run := &fakeRun{}
+		a.run, a.facts, a.cites, a.cited = run, nil, nil, map[string]int{}
+		l := a.shapeListing(decisions{pickShape: {Choice: shapeList}, pickGroup: {Choice: "none"}, pickStatus: {Choice: "any"}, pickAssignee: {Choice: "any"},
+			pickAgent: {Choice: agent}, pickItems: {Noul: 1}}, false, "", "")
+		l.rows, l.steps = rows, []int{1}
+		if err := a.show(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
+		if len(run.drawn) != 1 {
+			t.Fatalf("%s: drew %+v, want one table of the issues", agent, run.drawn)
+		}
+		kept, err := run.drawn[0].Chain.Run(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		for _, row := range kept {
+			keys = append(keys, row["key"].(string))
+		}
+		if !slices.Equal(keys, want) {
+			t.Errorf("%s: the table keeps %v, want %v", agent, keys, want)
+		}
+	}
+	a.cites, a.cited = nil, map[string]int{}
+	a.citeRows(rows, false)
+	routed := slices.ContainsFunc(a.cites, func(cited citation) bool {
+		return cited.ID == "OPS-2" && strings.Contains(cited.text, `events route to the agent session "On-call agent of OPS" (session-oncall-01)`)
+	})
+	if !routed {
+		t.Errorf("the item of OPS-2 does not say where its events route: %+v", a.cites)
+	}
+}
+
+func TestTheStateOfWorkHoldsTheOpenAsksThatWaitOnItsIssues(t *testing.T) {
+	run := &fakeRun{reads: map[string]string{
+		"/api/v2/issues?limit=200&offset=0&project=OPS": `{"total":2,"items":[
+			{"key":"OPS-4","title":"Nightly backup","status":"in_progress","created_at":"2026-11-01T09:00:00Z",
+			 "claim":{"actor":{"kind":"session","id":"session-impl-02","origin":{"session_title":"Implementer of OPS-4"}},"at":"2026-11-17T08:00:00Z"}},
+			{"key":"OPS-5","title":"Flaky restore test","status":"todo","created_at":"2026-11-01T09:00:00Z"}]}`,
+		"/api/v2/issues/OPS-4/messages?limit=50": `{"items":[]}`,
+		"/api/v2/asks?limit=200&offset=0&project=OPS&state=all": `{"total":3,"items":[
+			{"id":"a03","issue_key":"OPS-4","question":"May the nightly job start at 03:00?","state":"open","created_at":"2026-11-18T09:30:00Z"},
+			{"id":"a04","issue_key":"OPS-4","question":"May I skip the attachments bucket?","state":"answered","created_at":"2026-11-16T09:30:00Z"},
+			{"id":"a06","issue_key":"OPS-5","question":"May I mark the test as flaky?","state":"open","created_at":"2026-11-18T09:30:00Z"}]}`,
+	}}
+	a := newAnswer(run, Request{Words: "state of the backups work", Project: "OPS", Path: "/projects/OPS", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)})
+	a.projects = []projectRead{{Key: "OPS", Name: "Operations"}}
+	a.look.scope = "OPS"
+	if err := a.readWork(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var asks []string
+	for _, cited := range a.cites {
+		if cited.Kind == "ask" {
+			asks = append(asks, cited.ID)
+		}
+	}
+	if !slices.Equal(asks, []string{"a03"}) {
+		t.Errorf("the state of the work holds the asks %v, want only a03, the open ask on the issue an agent works on", asks)
+	}
+}
+
+func TestAnAnswerThatSaysNothingIsHeldIsFirstCheckedAgainstTheItemsRead(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		answers   bool
+		want      string
+		writes    int
+		toldFacts bool
+	}{
+		{name: "an item answers", answers: true, want: "The triage agent is idle: it [said so](dispatch://OPS-31/comment/c1).", writes: 2, toldFacts: true},
+		{name: "no item answers", want: NoAnswer + ". [OPS-21](dispatch://OPS-21) is in triage.", writes: 1},
+	} {
+		run := &fakeRun{pieces: 3, yes: map[string]bool{}, written: []string{NoAnswer + ". [OPS-21](1) is in triage.", "The triage agent is idle: it [said so](2)."}}
+		if c.answers {
+			run.yes[answersAsk+"1"], run.yes[answersAsk+"2"] = true, true
+		}
+		a := newAnswer(run, Request{Words: "is the triage agent busy", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)})
+		a.cite(Item{Kind: "issue", ID: "OPS-21", Title: "Noisy CPU alert", Href: "dispatch://OPS-21"}, "issue OPS-21 · triage · Noisy CPU alert")
+		a.cite(Item{Kind: "comment", ID: "c1", Title: "a comment on OPS-31", Href: "dispatch://OPS-31/comment/c1"}, "comment on OPS-31, in part: Idle. I last triaged OPS-31 at 08:15Z.")
+		outcome, err := a.write(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if outcome.Answer != c.want || len(run.inputs) != c.writes {
+			t.Errorf("%s: answered %q after %d writes, want %q after %d", c.name, outcome.Answer, len(run.inputs), c.want, c.writes)
+		}
+		if told := strings.Contains(run.inputs[0], "the items [2] say something that answers the question"); told != c.toldFacts {
+			t.Errorf("%s: the writer is told which items answer: %t, want %t", c.name, told, c.toldFacts)
+		}
+		var shown strings.Builder
+		for _, frame := range run.frames {
+			if frame.name == FrameText {
+				shown.WriteString(frame.data)
+			}
+		}
+		if c.answers && (strings.Contains(shown.String(), "holds no") || run.named(FrameReplace) != 0) {
+			t.Errorf("%s: the person saw %q and %d replaces before the check, want no words that nothing is held", c.name, shown.String(), run.named(FrameReplace))
 		}
 	}
 }

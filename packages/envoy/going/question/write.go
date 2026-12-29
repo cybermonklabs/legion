@@ -10,16 +10,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
-	flushChars    = 40
-	flushEvery    = 100 * time.Millisecond
-	inputChars    = 150000
-	closestLinked = 5
-	earlierChars  = 2000
+	flushChars       = 40
+	flushEvery       = 100 * time.Millisecond
+	inputChars       = 150000
+	closestLinked    = 5
+	earlierChars     = 2000
+	answersAsk       = "answers:"
+	answeringChecked = 24
+	answeringChars   = 800
 )
 
 // BlockRefusal is a block the server would not draw, with its reason.
@@ -106,6 +110,9 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 			return Outcome{}, err
 		}
 	}
+	if err := a.findAnswering(ctx); err != nil {
+		return Outcome{}, err
+	}
 	refusal := ""
 	for range 2 {
 		stream := &streamer{ctx: ctx, run: a.run, link: a.linker()}
@@ -113,13 +120,13 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 		if err != nil {
 			return Outcome{}, err
 		}
-		stream.written.Reset()
-		stream.written.WriteString(written)
-		if err := stream.flush(true); err != nil {
-			return Outcome{}, err
-		}
 		final := strings.TrimSpace(a.linker().all(written))
 		if refusal = a.check(final); refusal == "" {
+			stream.written.Reset()
+			stream.written.WriteString(written)
+			if err := stream.flush(true); err != nil {
+				return Outcome{}, err
+			}
 			return a.finish(ctx, final)
 		}
 		if stream.sent {
@@ -133,6 +140,52 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 		return Outcome{}, err
 	}
 	return a.finish(ctx, fallback)
+}
+
+func (a *answer) findAnswering(ctx context.Context) error {
+	if a.shaped || a.listed || len(a.cites) == 0 {
+		return nil
+	}
+	checked := a.cites[:min(len(a.cites), answeringChecked)]
+	state := a.state()
+	questions := make(map[string]agentloop.Question, len(checked))
+	for _, cited := range checked {
+		state.Items = append(state.Items, fmt.Sprintf("[%s] %s", cited.ref, cut(strings.TrimSpace(cited.text), answeringChars)))
+		questions[answersAsk+cited.ref] = noul("Does the item [%s] of `items` itself say something that answers `request`, or a part of it? Answer no when it is only on the same subject and answers nothing.", cited.ref)
+	}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	found, err := a.run.Decide(ctx, encoded, questions)
+	if err != nil {
+		return err
+	}
+	var said []string
+	for _, cited := range checked {
+		if !decisions(found).yes(answersAsk + cited.ref) {
+			continue
+		}
+		a.answering = append(a.answering, cited.ref)
+		if cited.Kind != "issue" && cited.Kind != "session" {
+			said = append(said, cited.ref)
+		}
+	}
+	if len(said) > 0 {
+		a.facts = append(a.facts, "Beside all else the answer needs, the items "+refsWords(said)+" say something that answers the question: leave none of them out.")
+	}
+	return nil
+}
+
+func refsWords(refs []string) string {
+	shown := make([]string, len(refs))
+	for at, ref := range refs {
+		shown[at] = "[" + ref + "]"
+	}
+	if len(shown) == 1 {
+		return shown[0]
+	}
+	return strings.Join(shown[:len(shown)-1], ", ") + " and " + shown[len(shown)-1]
 }
 
 func (a *answer) finish(ctx context.Context, text string) (Outcome, error) {
@@ -157,8 +210,14 @@ func (a *answer) fallback() string {
 		return NoAnswer + "."
 	}
 	var b strings.Builder
-	b.WriteString(NoAnswer + ". The closest items:\n")
-	for at, cited := range a.cites {
+	shown := a.cites
+	if len(a.answering) > 0 {
+		b.WriteString("The answer is in these items:\n")
+		shown = slices.DeleteFunc(slices.Clone(a.cites), func(cited citation) bool { return !slices.Contains(a.answering, cited.ref) })
+	} else {
+		b.WriteString(NoAnswer + ". The closest items:\n")
+	}
+	for at, cited := range shown {
 		if at == closestLinked {
 			break
 		}
@@ -207,6 +266,9 @@ func (a *answer) check(text string) string {
 			return fmt.Sprintf("it writes the number %d, which is in no fact, no item and not in the question.", number)
 		}
 	}
+	if len(a.answering) > 0 && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
+		return "it says Dispatch holds no answer, but the items " + refsWords(a.answering) + " answer the question."
+	}
 	if len(a.cites) > 0 && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) && !strings.Contains(text, "](dispatch://") {
 		return "it says Dispatch holds no answer and links none of the closest items."
 	}
@@ -233,6 +295,8 @@ func (s *streamer) flush(done bool) error {
 	stable := s.link.all(text[:s.link.holdFrom(text)])
 	if done {
 		stable = s.link.all(text)
+	} else if mayOpenNoAnswer(stable) {
+		return nil
 	}
 	if !strings.HasPrefix(stable, s.shown) {
 		if !done {
@@ -252,6 +316,12 @@ func (s *streamer) flush(done bool) error {
 	}
 	s.shown, s.lastSent, s.sent = stable, time.Now(), true
 	return nil
+}
+
+func mayOpenNoAnswer(text string) bool {
+	opening := strings.ToLower(strings.TrimLeft(text, "*_# \n"))
+	said := strings.ToLower(NoAnswer)
+	return strings.HasPrefix(opening, said) || strings.HasPrefix(said, opening)
 }
 
 type linker struct {

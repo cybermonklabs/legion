@@ -61,25 +61,28 @@ type hit struct {
 }
 
 type answer struct {
-	run      Run
-	request  Request
-	page     *issueRead
-	projects []projectRead
-	hits     []hit
-	look     firstLook
-	issues   map[string]issueRead
-	cites    []citation
-	cited    map[string]int
-	read     []string
-	facts    []string
-	blocks   []going.BlockData
-	shaped   bool
-	lists    map[string]listed
-	roster   []rosterRow
+	run         Run
+	request     Request
+	page        *issueRead
+	projects    []projectRead
+	hits        []hit
+	look        firstLook
+	issues      map[string]issueRead
+	cites       []citation
+	cited       map[string]int
+	read        []string
+	facts       []string
+	blocks      []going.BlockData
+	shaped      bool
+	lists       map[string]listed
+	roster      []rosterRow
+	listed      bool
+	answering   []string
+	claimTitles map[string]string
 }
 
 func newAnswer(run Run, request Request) *answer {
-	return &answer{run: run, request: request, issues: map[string]issueRead{}, cited: map[string]int{}, lists: map[string]listed{}}
+	return &answer{run: run, request: request, issues: map[string]issueRead{}, cited: map[string]int{}, lists: map[string]listed{}, claimTitles: map[string]string{}}
 }
 
 func (a *answer) get(ctx context.Context, label, path string, into any) (Read, bool, error) {
@@ -273,6 +276,7 @@ type judgeState struct {
 	Page        string   `json:"page,omitempty"`
 	Earlier     []Turn   `json:"earlier,omitempty"`
 	Found       []string `json:"found_by_search,omitempty"`
+	Items       []string `json:"items,omitempty"`
 }
 
 func (a *answer) state() judgeState {
@@ -653,7 +657,7 @@ func (a *answer) readWork(ctx context.Context) error {
 	if err != nil || step == 0 {
 		return err
 	}
-	kept := 0
+	work := map[string]bool{}
 	for _, row := range rows {
 		var issue issueRead
 		if remarshal(row, &issue) != nil || issue.ClosedAt != nil {
@@ -666,14 +670,27 @@ func (a *answer) readWork(ctx context.Context) error {
 			a.issues[issue.Key] = issue
 		}
 		a.citeIssue(issue, issue.whole(a.request.Now))
-		if kept++; kept <= workIssuesKept {
+		if work[issue.Key] = true; len(work) <= workIssuesKept {
 			if err := a.readMessages(ctx, issue, "/api/v2/issues/"+escapedPath(issue.Key)); err != nil {
 				return err
 			}
 		}
 	}
-	if kept == 0 {
+	if len(work) == 0 {
 		a.facts = append(a.facts, "No open issue "+scopeWords(scope)+" has a claim or a route to an agent session.")
+		return nil
+	}
+	asks, err := a.listAll(ctx, "asks", scope)
+	if err != nil {
+		return err
+	}
+	for _, row := range asks.rows {
+		var ask askRead
+		if remarshal(row, &ask) != nil || ask.IssueKey == nil || ask.State != "open" || !work[*ask.IssueKey] {
+			continue
+		}
+		a.cite(Item{Kind: "ask", ID: ask.ID, Title: "an ask on " + *ask.IssueKey, Href: "dispatch://" + *ask.IssueKey + "/ask/" + ask.ID},
+			cut(ask.whole(*ask.IssueKey, a.request.Now), itemChars))
 	}
 	return nil
 }
