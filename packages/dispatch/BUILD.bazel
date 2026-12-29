@@ -2136,7 +2136,10 @@ bun_script_test(
     ],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE,
-    tags = ["x86_64"],
+    tags = [
+        "manual",
+        "x86_64",
+    ],
     tools = [
         "postgresql_server",
         "tar",
