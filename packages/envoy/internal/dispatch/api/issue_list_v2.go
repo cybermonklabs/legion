@@ -951,12 +951,11 @@ var listingValuesSeenV2 = listingValues{
 }
 
 var issueKeyedSummaryJoins = `left join lateral (
-		select facts.keys, facts.seen_unmet || case when cardinality(facts.every_unmet) > cardinality(facts.seen_unmet)
-		       then array[null::text] else '{}' end as unmet
+		select facts.keys, ` + store.UnseenBlockersHold("facts.unmet", "facts.unseen", "i.key", asof.CutArgument) + ` as unmet
 		from (
 			select array_agg(l.target_key order by l.target_key) filter (where b.seen) as keys,
-			       issue_unmet_blockers(jsonb_object_agg(l.target_key, ` + store.IssueBlockerFact("b", "b_delivery", "i.key") + `) filter (where b.seen)) as seen_unmet,
-			       issue_unmet_blockers(jsonb_object_agg(l.target_key, ` + store.RequestBlockerFact("b", "b_delivery", "l.target_key", "i.key", asof.CutArgument) + `)) as every_unmet
+			       issue_unmet_blockers(jsonb_object_agg(l.target_key, ` + store.IssueBlockerFact("b", "b_delivery", "i.key") + `) filter (where b.seen)) as unmet,
+			       bool_or(b.seen is not true) as unseen
 			from issue_links l
 			left join lateral (
 				select blocker.key, blocker.project_key, blocker.status, blocker.parent_key, blocker.last_seq,

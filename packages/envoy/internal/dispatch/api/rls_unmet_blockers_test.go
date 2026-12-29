@@ -1,13 +1,18 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,19 +39,26 @@ type hiddenBlockers struct {
 	waiting    []waitingIssue
 }
 
+func patchHeldIssue(t *testing.T, rig *brokerTokenRig, key string, fields map[string]any) {
+	t.Helper()
+	wantStatus(t, "change "+key, rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, fields), http.StatusOK)
+}
+
+func fileHeldIssue(t *testing.T, rig *brokerTokenRig, project, title, status string, blockers ...string) string {
+	t.Helper()
+	key := createdIssue(t, "file "+title, rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": project, "title": title, "labels": []string{"legion"}, "blocked_by": blockers, "force": true,
+	})).Key
+	patchHeldIssue(t, rig, key, map[string]any{"status": status})
+	return key
+}
+
 func newHiddenBlockers(t *testing.T) hiddenBlockers {
 	t.Helper()
 	var held hiddenBlockers
 	held.sightFixture = sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true}), func(f *sightFixture) {
-		move := func(key, status string) {
-			wantStatus(t, "move "+key+" to "+status, f.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}), http.StatusOK)
-		}
 		file := func(project, title, status string, blockers ...string) string {
-			key := createdIssue(t, "file "+title, f.rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-				"project": project, "title": title, "labels": []string{"legion"}, "blocked_by": blockers, "force": true,
-			})).Key
-			move(key, status)
-			return key
+			return fileHeldIssue(t, f.rig, project, title, status, blockers...)
 		}
 		held.open = file(sightHidden, "Open and unseen", "todo")
 		held.done = file(sightHidden, "Done and unseen", "done")
@@ -148,19 +160,73 @@ func TestEveryReadCountsTheBlockersItsReaderDoesNotSee(t *testing.T) {
 
 func TestAReadAtACutTakesNoPresentStateOfAHiddenBlocker(t *testing.T) {
 	t.Parallel()
+	for _, counted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("planned merges counted %t", counted), func(t *testing.T) {
+			t.Parallel()
+			readHiddenBlockersAtACut(t, counted)
+		})
+	}
+}
+
+func readHiddenBlockersAtACut(t *testing.T, counted bool) {
+	t.Helper()
 	held := newHiddenBlockers(t)
-	waiting := held.waiting[0]
+	if counted {
+		enablePlannedBlockerDelivery(t, held.rig.database)
+	}
+	type change struct {
+		name, then, now        string
+		addedLater             bool
+		blocker, waiting       string
+		eligibleThen, eligible bool
+	}
+	changes := []change{
+		{name: "open at the cut and done now", then: "todo", now: "done", eligible: true},
+		{name: "done at the cut and open now", then: "done", now: "todo", eligibleThen: true},
+		{name: "done at both", then: "done", now: "done", eligibleThen: true, eligible: true},
+		{name: "open at both", then: "todo", now: "todo"},
+		{name: "open, and linked after the cut", then: "todo", now: "todo", addedLater: true, eligibleThen: true},
+	}
+	for index := range changes {
+		made := &changes[index]
+		made.blocker = fileHeldIssue(t, held.rig, sightHidden, "Blocks: "+made.name, made.then)
+		var blockers []string
+		if !made.addedLater {
+			blockers = []string{made.blocker}
+		}
+		if made.then == "done" {
+			recordCloseDisposition(t, held.rig.database, made.blocker, model.IssueCloseVerified)
+		}
+		made.waiting = fileHeldIssue(t, held.rig, sightSeen, "Waits for a blocker "+made.name, "todo", blockers...)
+	}
 	cut := databaseCut(t, held.rig.database)
 	awaitDatabasePast(t, held.rig.database, cut.Time())
-	wantStatus(t, "close "+held.open, held.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+held.open, map[string]any{"status": "done"}), http.StatusOK)
-	for login := range hiddenBlockerReaders {
-		for _, read := range eligibilityReadsAtACut(waiting.key) {
-			for _, past := range []bool{false, true} {
-				if past {
-					read.target = withAsOf(t, read.target, cut)
-				}
-				if got := read.eligibility(t, held.send(t, read, login), waiting.key); got.Eligible == nil || *got.Eligible == past {
-					t.Errorf("GET %s as %s: %s, want eligible %t: %s was open at the cut and is done now", read.target, login, jsonOf(got), !past, held.open)
+	for _, made := range changes {
+		if made.now != made.then {
+			patchHeldIssue(t, held.rig, made.blocker, map[string]any{"status": made.now})
+			if made.now == "done" {
+				recordCloseDisposition(t, held.rig.database, made.blocker, model.IssueCloseVerified)
+			}
+		}
+		if made.addedLater {
+			patchHeldIssue(t, held.rig, made.waiting, map[string]any{"blocked_by": []string{made.blocker}})
+		}
+	}
+	for login, everything := range hiddenBlockerReaders {
+		for _, made := range changes {
+			for _, read := range eligibilityReadsAtACut(made.waiting) {
+				for _, past := range []bool{false, true} {
+					eligible := made.eligible
+					if past {
+						read.target, eligible = withAsOf(t, read.target, cut), made.eligibleThen
+					}
+					response := held.send(t, read, login)
+					if got := read.eligibility(t, response, made.waiting); got.Eligible == nil || *got.Eligible != eligible {
+						t.Errorf("GET %s as %s, with a hidden blocker %s: %s, want eligible %t", read.target, login, made.name, jsonOf(got), eligible)
+					}
+					if !everything && strings.Contains(response.Body.String(), sightHidden+"-") {
+						t.Errorf("GET %s as %s names an issue of %s: %s", read.target, login, sightHidden, cutBody(response.Body.String()))
+					}
 				}
 			}
 		}
@@ -173,19 +239,21 @@ func TestOnlyAReaderWhoMissesABlockerAsksForItsFact(t *testing.T) {
 	cut := databaseCut(t, held.rig.database)
 	awaitDatabasePast(t, held.rig.database, cut.Time())
 	seedExec(t, held.rig.database, "refuse each question for an unseen blocker", `
-		create or replace function public.dispatch_unseen_blocker_unmet(blocker text, dependent text) returns boolean
+		create or replace function public.dispatch_issue_has_unmet_blocker(dependent text, at timestamptz) returns boolean
 		language plpgsql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
-		as $$ begin raise exception 'asked about %', blocker; end $$`)
+		as $$ begin raise exception 'asked about %', dependent; end $$`)
 	for _, waiting := range held.waiting {
 		for _, read := range eligibilityReads(waiting.key) {
 			held.send(t, read, sightControl)
 		}
-		for _, read := range eligibilityReadsAtACut(waiting.key) {
-			read.target = withAsOf(t, read.target, cut)
-			held.send(t, read, sightOutsider)
+		asked := http.StatusInternalServerError
+		if len(waiting.seen) > 0 {
+			asked = http.StatusOK
 		}
-		if response := dispatchRequest(t, held.rig.handler, http.MethodGet, "/api/v1/issues/"+waiting.key, nil, sightOutsider); response.Code != http.StatusInternalServerError {
-			t.Errorf("GET %s as %s answers %d without the decision on its hidden blocker: %s", waiting.key, sightOutsider, response.Code, cutBody(response.Body.String()))
+		issue := "/api/v1/issues/" + waiting.key
+		for _, target := range []string{issue, withAsOf(t, issue, cut)} {
+			wantStatus(t, "GET "+target+" as "+sightControl, dispatchRequest(t, held.rig.handler, http.MethodGet, target, nil, sightControl), http.StatusOK)
+			wantStatus(t, "GET "+target+" as "+sightOutsider+", with "+waiting.holds, dispatchRequest(t, held.rig.handler, http.MethodGet, target, nil, sightOutsider), asked)
 		}
 	}
 }
@@ -222,38 +290,58 @@ func TestACheckedAdmissionCountsTheBlockersItsDaemonDoesNotSee(t *testing.T) {
 	}
 }
 
-func TestAnIssueEventCountsAHiddenBlockerOnARouteThatStatesNoOwnerRule(t *testing.T) {
+func TestAnIssueEventIsJudgedInADeclaredOwnerOperationAlone(t *testing.T) {
 	t.Parallel()
 	held := newHiddenBlockers(t)
 	waiting := held.waiting[0]
-	ctx := store.WithOwnerRules(t.Context(), "POST /no-owner-rule", nil)
-	ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
-	tx, err := storetest.Request(t, held.rig.database).Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	request := storetest.Request(t, held.rig.database).Pool
+	appendIn := func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+		return events.NewBroker().Append(ctx, tx, model.Event{
+			IssueKey: &waiting.key, Type: model.IssueEligibilityChangedEventType, Actor: model.Actor{Kind: "user", ID: sightOutsider},
+			Payload: model.IssueEligibilityChangedEventPayload{Key: waiting.key},
+		})
 	}
-	defer tx.Rollback(ctx)
-	var hidden bool
-	if err := tx.QueryRow(ctx, `select not exists (select from issues where key = $1)`, waiting.hidden[0]).Scan(&hidden); err != nil || !hidden {
-		t.Fatalf("the writer sees %s (%v), want it hidden", waiting.hidden[0], err)
-	}
-	event, err := events.NewBroker().Append(ctx, tx, model.Event{
-		IssueKey: &waiting.key, Type: model.IssueEligibilityChangedEventType, Actor: model.Actor{Kind: "user", ID: sightOutsider},
-		Payload: model.IssueEligibilityChangedEventPayload{Key: waiting.key},
-	})
-	if err != nil {
-		t.Fatalf("append an issue event without an owner rule: %v", err)
-	}
-	stored := event.Payload.(model.IssueEligibilityChangedEventPayload)
-	if stored.Eligible == nil || *stored.Eligible || !slices.Equal(stored.UnmetBlockers, waiting.hidden) {
-		t.Errorf("the event of %s stores %+v, want it held by %v", waiting.key, stored.IssueEligibility, waiting.hidden)
+	for _, inside := range []bool{true, false} {
+		t.Run(fmt.Sprintf("inside an owner operation %t", inside), func(t *testing.T) {
+			var refusals atomic.Int64
+			ctx := context.WithValue(t.Context(), expectsUndeclaredRules{}, &refusals)
+			ctx = store.WithOwnerRules(ctx, "POST /pull-request-heads", []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+			ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
+			tx, err := request.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			var hidden bool
+			if err := tx.QueryRow(ctx, `select not exists (select from issues where key = $1)`, held.open).Scan(&hidden); err != nil || !hidden {
+				t.Fatalf("the writer sees %s (%v), want it hidden", held.open, err)
+			}
+			var event model.Event
+			if !inside {
+				if _, err := appendIn(ctx, tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+					t.Errorf("an issue event outside an owner operation: %v, want %v", err, store.ErrOwnerRuleNotDeclared)
+				}
+				return
+			}
+			if err := store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
+				var err error
+				event, err = appendIn(ctx, tx)
+				return err
+			}); err != nil {
+				t.Fatalf("append an issue event inside an owner operation: %v", err)
+			}
+			stored := event.Payload.(model.IssueEligibilityChangedEventPayload)
+			if stored.Eligible == nil || *stored.Eligible || !slices.Equal(stored.UnmetBlockers, waiting.hidden) {
+				t.Errorf("the event of %s stores %+v, want it held by %v", waiting.key, stored.IssueEligibility, waiting.hidden)
+			}
+		})
 	}
 }
 
 func TestTheEventOfANewIssueCountsAHiddenBlocker(t *testing.T) {
 	t.Parallel()
 	held := newHiddenBlockers(t)
-	ctx := store.WithOwnerRules(t.Context(), "POST /no-owner-rule", nil)
+	ctx := store.WithOwnerRules(t.Context(), "POST /issues", []store.OwnerRule{store.OwnerRecordsIssueWrites})
 	ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
 	request := storetest.Request(t, held.rig.database).Pool
 	for number, want := range map[int]struct {

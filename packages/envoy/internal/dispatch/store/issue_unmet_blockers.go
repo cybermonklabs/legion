@@ -18,23 +18,6 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 			'owed', ` + delivery + `.owed)`
 }
 
-// RequestBlockerFact is IssueBlockerFact in a statement of a request, whose reader may not see the
-// blocker: target is then the alias of a left join that gives no row, and blocker the SQL of the
-// blocker's key. The fact of such a blocker holds one of two statuses, done or open, after the
-// decision on it (public.dispatch_unseen_blocker_unmet, migration 20261229051003), and is open
-// where that function refuses to decide. A statement that names the keys of its unmet blockers
-// names such a blocker too, and its caller must not tell that key to the reader.
-//
-// cut is the SQL of the time of a read at a past time, and null in a read of the present
-// (asof.CutArgument). The function reads the present alone, so at a cut it is not asked, and a
-// blocker the reader does not see has no status and holds the issue.
-func RequestBlockerFact(target, delivery, blocker, dependent, cut string) string {
-	return `case when ` + target + `.key is null and ` + cut + ` is null
-			then jsonb_build_object('status', case when public.dispatch_unseen_blocker_unmet(` + blocker + `, ` + dependent + `) is false
-				then 'done' else 'open' end)
-			else ` + IssueBlockerFact(target, delivery, dependent) + ` end`
-}
-
 // IssueBlockerDeliveryJoin joins the delivery and close evidence of the blocker whose issues row
 // is the alias target, which IssueBlockerFact reads.
 //
@@ -190,20 +173,38 @@ func taskAcceptedReportOf(slot string) string {
 // 20261225132501), which holds the rule. It names issue_links and issues in the statement itself,
 // so a read at a past time reads the shadows of both (asof.Bind).
 func IssueUnmetBlockersOf(key string) string {
-	return issueUnmetBlockersOf(key, "join", IssueBlockerFact("unmet_target", "unmet_target_delivery", key))
-}
-
-// RequestUnmetBlockersOf is IssueUnmetBlockersOf in a statement of a request: it also judges the
-// blockers its reader does not see, and names those it leaves unmet (RequestBlockerFact, which says
-// what cut is).
-func RequestUnmetBlockersOf(key, cut string) string {
-	return issueUnmetBlockersOf(key, "left join",
-		RequestBlockerFact("unmet_target", "unmet_target_delivery", "unmet_link.target_key", key, cut))
-}
-
-func issueUnmetBlockersOf(key, join, fact string) string {
-	return `issue_unmet_blockers((select jsonb_object_agg(unmet_link.target_key, ` + fact + `)
-		from issue_links unmet_link ` + join + ` issues unmet_target on unmet_target.key = unmet_link.target_key` +
+	return `issue_unmet_blockers((select jsonb_object_agg(unmet_link.target_key, ` +
+		IssueBlockerFact("unmet_target", "unmet_target_delivery", key) + `)
+		from issue_links unmet_link join issues unmet_target on unmet_target.key = unmet_link.target_key` +
 		IssueBlockerDecisionJoin("unmet_target") + `
 		where unmet_link.issue_key = ` + key + ` and unmet_link.kind = 'blocked_by'))`
+}
+
+// RequestUnmetBlockersOf is IssueUnmetBlockersOf in a statement of a request, whose reader may not
+// see each blocker: it names the unmet blockers the reader sees and judges the others as
+// UnseenBlockersHold says, which also says what cut is.
+func RequestUnmetBlockersOf(key, cut string) string {
+	return `(select ` + UnseenBlockersHold("judged.unmet", "judged.unseen", key, cut) + `
+		from (select issue_unmet_blockers(jsonb_object_agg(unmet_link.target_key, ` +
+		IssueBlockerFact("unmet_target", "unmet_target_delivery", key) + `) filter (where unmet_target.key is not null)) as unmet,
+				bool_or(unmet_target.key is null) as unseen
+			from issue_links unmet_link left join issues unmet_target on unmet_target.key = unmet_link.target_key` +
+		IssueBlockerDecisionJoin("unmet_target") + `
+			where unmet_link.issue_key = ` + key + ` and unmet_link.kind = 'blocked_by') judged)`
+}
+
+// UnseenBlockersHold is the SQL text[] of the unmet blockers a request answers for the issue keyed
+// by key: unmet, the SQL of those its reader sees, or one null where there are none and something
+// the reader does not see holds the issue. The null names nothing and counts nothing. unseen is the
+// SQL of whether the row of any blocker is missing for the reader: only then, and only where unmet
+// is empty, does the statement ask public.dispatch_issue_has_unmet_blocker (migration
+// 20261229051003), which decides on all blockers at once under OwnerReadsIssueEligibility. An issue
+// it does not decide is held.
+//
+// cut is the SQL of the time of a read at a past time, and null in a read of the present
+// (asof.CutArgument).
+func UnseenBlockersHold(unmet, unseen, key, cut string) string {
+	return `case when cardinality(` + unmet + `) > 0 or ` + unseen + ` is not true then ` + unmet + `
+			when public.dispatch_issue_has_unmet_blocker(` + key + `, ` + cut + `) is not false then array[null::text]
+			else ` + unmet + ` end`
 }

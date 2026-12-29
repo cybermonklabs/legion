@@ -24,16 +24,16 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	}
 	facts := report.WorkflowIssueFacts{Children: []report.WorkflowChildSnapshot{}, Admission: report.WorkflowAdmissionFacts{BlockedBy: []string{}}}
 	var parent *string
-	var blockedBy []string
+	var unmet []*string
 	if err := tx.QueryRow(ctx, `
 		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key,
 		       `+store.RequestUnmetBlockersOf("i.key", asof.CutArgument)+`
 		from issues i where i.key = $1`, workflow.Issue).
-		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
+		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &unmet); err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
-	facts.Admission.Eligible = workflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)
-	visible, err := seenIssueKeys(ctx, tx, blockedBy)
+	facts.Admission.Eligible = workflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, unmet)
+	visible, err := seenIssueKeys(ctx, tx, summaryEligibility(unmet).UnmetBlockers)
 	if err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
@@ -47,8 +47,8 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	return facts, nil
 }
 
-func workflowAdmissionEligible(open, handedOver bool, status string, blockedBy []string) bool {
-	return open && handedOver && len(blockedBy) == 0 &&
+func workflowAdmissionEligible(open, handedOver bool, status string, unmet []*string) bool {
+	return open && handedOver && len(unmet) == 0 &&
 		(status == "todo" || slices.Contains(model.IssueStatusesInFlight, status))
 }
 
@@ -56,11 +56,11 @@ func checkIssueAdmission(ctx context.Context, tx pgx.Tx, issue model.Issue, writ
 	if !writer.provesProjectDaemon(issue.Project) {
 		return errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can check admission for a slot")
 	}
-	var blockedBy []string
-	if err := tx.QueryRow(ctx, `select `+store.RequestUnmetBlockersOf("$1", asof.CutArgument), issue.Key).Scan(&blockedBy); err != nil {
+	var unmet []*string
+	if err := tx.QueryRow(ctx, `select `+store.RequestUnmetBlockersOf("$1", asof.CutArgument), issue.Key).Scan(&unmet); err != nil {
 		return err
 	}
-	if !workflowAdmissionEligible(issue.ClosedAt == nil, carriesLegion(issue.Labels), issue.Status, blockedBy) {
+	if !workflowAdmissionEligible(issue.ClosedAt == nil, carriesLegion(issue.Labels), issue.Status, unmet) {
 		return errorf(apicode.IssueChanged, "the issue no longer qualifies for admission")
 	}
 	return nil

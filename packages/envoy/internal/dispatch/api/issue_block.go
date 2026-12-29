@@ -24,6 +24,7 @@ const (
 	issueFactResolved issueFact = iota
 	issueFactSpec
 	issueFactBlocker
+	issueFactUnseenBlocker
 	issueFactOpenAsk
 	issueFactChild
 	issueFactAdvance
@@ -53,10 +54,18 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 	issueFactBlocker: {
 		places: `k.place`, first: `l.target_key`, order: ` order by k.place, l.target_key`,
-		holds: `cardinality(issue_unmet_blockers(jsonb_build_object(l.target_key, ` +
-			store.RequestBlockerFact("t", "t", "l.target_key", "k.key", asof.CutArgument) + `))) > 0`,
+		holds: `t.key is not null and ` + seenBlockerHolds("k.key"),
 		from: `listed k join page_links l on l.issue_key = k.key
 			left join page_targets t on t.key = l.target_key`,
+	},
+	issueFactUnseenBlocker: {
+		places: `k.place`,
+		from: `listed k join (
+				select distinct l.issue_key from page_links l left join page_targets t on t.key = l.target_key where t.key is null
+			) unseen on unseen.issue_key = k.key
+			where case when k.key in (
+				select l.issue_key from page_links l join page_targets t on t.key = l.target_key where ` + seenBlockerHolds("l.issue_key") + `
+			) then false else public.dispatch_issue_has_unmet_blocker(k.key, ` + asof.CutArgument + `) is not false end`,
 	},
 	issueFactOpenAsk: {
 		places: `k.place`,
@@ -92,6 +101,10 @@ var issueFactReads = [issueFactCount]issueFactRead{
 		first: `p.key`, second: `p.default_repo`,
 		from: `projects p where p.default_repo is not null`,
 	},
+}
+
+func seenBlockerHolds(dependent string) string {
+	return `cardinality(issue_unmet_blockers(jsonb_build_object(l.target_key, ` + store.IssueBlockerFact("t", "t", dependent) + `))) > 0`
 }
 
 var issueFactsQuery = func() string {
@@ -289,6 +302,9 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 		if blockers.holds[at] {
 			row.unmet = append(row.unmet, &blockers.first[at])
 		}
+	}
+	if len(facts[issueFactUnseenBlocker].at(place)) > 0 {
+		row.unmet = append(row.unmet, nil)
 	}
 	if row.issue.ClosedAt == nil {
 		row.issue.OpenAsks = len(facts[issueFactOpenAsk].at(place))

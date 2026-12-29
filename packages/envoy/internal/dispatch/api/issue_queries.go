@@ -579,12 +579,17 @@ func pageBlockerTerms(issueKeyIn string) string {
 
 var issueSummaryBlockersJoin = `left join (
 		with ` + pageBlockerTerms(`l.issue_key in (select key from subjects)`) + `
-		select pl.issue_key, array_agg(pl.target_key order by pl.target_key) as keys,
-		       issue_unmet_blockers(jsonb_object_agg(pl.target_key, ` +
-	store.RequestBlockerFact("pt", "pt", "pl.target_key", "pl.issue_key", asof.CutArgument) + `)) as unmet
-		from page_links pl
-		left join page_targets pt on pt.key = pl.target_key
-		group by pl.issue_key
+		select judged.issue_key, judged.keys, ` +
+	store.UnseenBlockersHold("judged.unmet", "judged.unseen", "judged.issue_key", asof.CutArgument) + ` as unmet
+		from (
+			select pl.issue_key, array_agg(pl.target_key order by pl.target_key) as keys,
+			       issue_unmet_blockers(jsonb_object_agg(pl.target_key, ` +
+	store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `) filter (where pt.key is not null)) as unmet,
+			       bool_or(pt.key is null) as unseen
+			from page_links pl
+			left join page_targets pt on pt.key = pl.target_key
+			group by pl.issue_key
+		) judged
 	) blockers on blockers.issue_key = i.key`
 
 func issueSummaryJoins(values listingValues, progress, moved string) string {
@@ -1424,10 +1429,9 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt, &r.issue.CancelledCloseSeq)
 }
 
-// summaryEligibility answers whether any blocker holds the issue, and the unmet blockers that have
-// a key: a null among them is an unmet blocker the reader does not see (issueKeyedSummaryJoins),
-// which holds the issue and is named to nobody. issueKeyProjection withholds a key the reader does
-// not see after this has counted it.
+// summaryEligibility answers whether any blocker holds the issue, and the unmet blockers its
+// reader sees: a null in their place is what the reader does not see and what holds the issue
+// (store.UnseenBlockersHold), and is named to nobody.
 func summaryEligibility(unmet []*string) model.IssueEligibility {
 	seen := make([]string, 0, len(unmet))
 	for _, key := range unmet {
@@ -2132,7 +2136,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	var progress progressScan
 	var repo repoScan
 	var advances advancesScan
-	var unmet []string
+	var unmet []*string
 	targets := []any{
 		&issue.Key, &issue.Project, &issue.Number, &issue.Title, &issue.Status, &issue.Priority, &issue.Rank, &issue.Labels,
 		&issue.Parent, &issue.BlockedBy,
@@ -2158,7 +2162,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	}
 	issue.Repo, issue.ResolvedRepo = own, resolvedRepo
 	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
-	issue.IssueEligibility = model.NewIssueEligibility(unmet)
+	issue.IssueEligibility = summaryEligibility(unmet)
 	issue.Advances = advances.resolve()
 	issue.AdvancesRevision = advances.revision
 	issue.Components = components.resolve(issue.Key)

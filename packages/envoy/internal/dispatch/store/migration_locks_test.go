@@ -230,7 +230,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261229051000_workflow_task_issue_lifecycle_security_invoker": {},
 		"20261229051001_workflow_review_checks_owed_security_invoker":   {},
 		"20261229051002_launch_team_lifecycle_owner_rights":             {},
-		"20261229051003_unseen_blocker_fact":                            {},
+		"20261229051003_issue_eligibility":                              {},
 		"20261228224100_graph_tuples_requirement_check_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},

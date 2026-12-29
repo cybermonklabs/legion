@@ -52,10 +52,15 @@ func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 }
 
 func requireStatementRules(ctx context.Context, sql string) error {
-	if !strings.Contains(sql, "dispatch_issue_inherited_values(") {
-		return nil
+	if strings.Contains(sql, "dispatch_issue_inherited_values(") {
+		if err := checkOwnerRule(ctx, OwnerReadsIssueInheritance); err != nil {
+			return err
+		}
 	}
-	return checkOwnerRule(ctx, OwnerReadsIssueInheritance)
+	if strings.Contains(sql, "dispatch_issue_has_unmet_blocker(") {
+		return checkOwnerRule(ctx, OwnerReadsIssueEligibility)
+	}
+	return nil
 }
 
 func requireBatchRules(ctx context.Context, batch *pgx.Batch) error {
