@@ -306,6 +306,9 @@ export function assembleSessions(answers: TimeSplitAnswers): Map<string, Session
           : { at: row.last_row[0], role: row.last_row[1], kind: row.last_row[2] }
       ),
       envoyCalls: "missing" in readCalls ? readCalls : decoded.envoyCalls,
+      callStarts: new Map(
+        ("missing" in readCalls ? [] : readCalls).map((row) => [row.call_id, row.newest[1]])
+      ),
       declaredWaits: "missing" in readCalls ? readCalls : decoded.declaredWaits,
       cutCalls: decoded.cutCalls,
       unparsed: decoded.unparsed,

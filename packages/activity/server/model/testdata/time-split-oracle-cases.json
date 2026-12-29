@@ -656,40 +656,60 @@
           "classified_from": 0,
           "classified_to": 2000,
           "in_window": [
-            ["message_wait", 0, 2000, "envoy", [["envoy", "github.example.project.v2.pr.7.>", ""]]]
+            [
+              "message_wait",
+              0,
+              2000,
+              "envoy",
+              [["envoy", "github.example.project.v2.pr.7.>", "direct-topic"]]
+            ]
           ]
         },
-        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+        "pullRequestSpans": [{"pr": 7, "queue": [[0, 1250]]}],
+        "kind": "other"
       },
       "points": [
         [
           "0",
           "cause_unknown",
-          "gap",
-          [["intervals", "github.example.project.v2.pr.7.>", "corrupt"]]
+          "14",
+          [
+            ["intervals", "[\"direct-topic\",\"github.example.project.v2.pr.7.>\"]", "unrecognized"],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ],
         [
           "1249999999",
           "cause_unknown",
-          "gap",
-          [["intervals", "github.example.project.v2.pr.7.>", "corrupt"]]
+          "14",
+          [
+            ["intervals", "[\"direct-topic\",\"github.example.project.v2.pr.7.>\"]", "unrecognized"],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ],
         [
           "1250000000",
           "cause_unknown",
-          "gap",
-          [["intervals", "github.example.project.v2.pr.7.>", "corrupt"]]
+          "14",
+          [
+            ["intervals", "[\"direct-topic\",\"github.example.project.v2.pr.7.>\"]", "unrecognized"],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ],
         [
           "1999999999",
           "cause_unknown",
-          "gap",
-          [["intervals", "github.example.project.v2.pr.7.>", "corrupt"]]
+          "14",
+          [
+            ["intervals", "[\"direct-topic\",\"github.example.project.v2.pr.7.>\"]", "unrecognized"],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ]
       ],
       "fields": {
         "sums_ns.merge_queue_wait": "0",
-        "sums_ns.cause_unknown": "2000000000"
+        "sums_ns.cause_unknown": "2000000000",
+        "sums_ns.idle": "0"
       }
     },
     {
@@ -729,41 +749,71 @@
               0,
               2000,
               "envoy",
-              [["envoy", "github.example.project.v2.pr.7.pr.8.>", ""]]
+              [["envoy", "github.example.project.v2.pr.7.pr.8.>", "direct-topic"]]
             ]
           ]
         },
-        "pullRequestSpans": [{ "pr": 8, "queue": [[0, 1250]] }]
+        "pullRequestSpans": [{"pr": 8, "queue": [[0, 1250]]}],
+        "kind": "other"
       },
       "points": [
         [
           "0",
           "cause_unknown",
-          "gap",
-          [["intervals", "github.example.project.v2.pr.7.pr.8.>", "corrupt"]]
+          "14",
+          [
+            [
+              "intervals",
+              "[\"direct-topic\",\"github.example.project.v2.pr.7.pr.8.>\"]",
+              "unrecognized"
+            ],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ],
         [
           "1249999999",
           "cause_unknown",
-          "gap",
-          [["intervals", "github.example.project.v2.pr.7.pr.8.>", "corrupt"]]
+          "14",
+          [
+            [
+              "intervals",
+              "[\"direct-topic\",\"github.example.project.v2.pr.7.pr.8.>\"]",
+              "unrecognized"
+            ],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ],
         [
           "1250000000",
           "cause_unknown",
-          "gap",
-          [["intervals", "github.example.project.v2.pr.7.pr.8.>", "corrupt"]]
+          "14",
+          [
+            [
+              "intervals",
+              "[\"direct-topic\",\"github.example.project.v2.pr.7.pr.8.>\"]",
+              "unrecognized"
+            ],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ],
         [
           "1999999999",
           "cause_unknown",
-          "gap",
-          [["intervals", "github.example.project.v2.pr.7.pr.8.>", "corrupt"]]
+          "14",
+          [
+            [
+              "intervals",
+              "[\"direct-topic\",\"github.example.project.v2.pr.7.pr.8.>\"]",
+              "unrecognized"
+            ],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ]
       ],
       "fields": {
         "sums_ns.merge_queue_wait": "0",
-        "sums_ns.cause_unknown": "2000000000"
+        "sums_ns.cause_unknown": "2000000000",
+        "sums_ns.idle": "0"
       }
     },
     {
@@ -782,25 +832,41 @@
             ]
           }
         ],
-        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 2000]] }]
+        "pullRequestSpans": [{"pr": 7, "queue": [[0, 2000]]}],
+        "kind": "other"
       },
       "points": [
         [
           "0",
           "cause_unknown",
-          "gap",
-          [["envoyCalls", "github.example.project.v2.pr.7.checks.>", "corrupt"]]
+          "14",
+          [
+            [
+              "envoyCalls",
+              "[\"subscribe\",\"notifications.github.example.project.v2.pr.7.checks.>\"]",
+              "unrecognized"
+            ],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ],
         [
           "1999999999",
           "cause_unknown",
-          "gap",
-          [["envoyCalls", "github.example.project.v2.pr.7.checks.>", "corrupt"]]
+          "14",
+          [
+            [
+              "envoyCalls",
+              "[\"subscribe\",\"notifications.github.example.project.v2.pr.7.checks.>\"]",
+              "unrecognized"
+            ],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ]
       ],
       "fields": {
         "sums_ns.merge_queue_wait": "0",
-        "sums_ns.cause_unknown": "2000000000"
+        "sums_ns.cause_unknown": "2000000000",
+        "sums_ns.idle": "0"
       }
     },
     {
@@ -811,13 +877,15 @@
           "classifier_version": "r6-2026-12-22.2",
           "classified_from": 0,
           "classified_to": 2000,
-          "in_window": [
-            ["message_wait", 0, 2000, "envoy", [["envoy", "github.example.project_v2.pr.7.>", ""]]]
-          ]
+          "in_window": [["message_wait", 0, 2000, "envoy", [["envoy", "github.example.project_v2.pr.7.>", ""]]]]
         },
-        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+        "pullRequestSpans": [{"pr": 7, "queue": [[0, 1250]]}]
       },
-      "fields": { "sums_ns.merge_queue_wait": "0" }
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.cause_unknown": "2000000000"
+      },
+      "points": [["0", "cause_unknown", "gap", [["intervals", "github.example.project_v2.pr.7.>", "absent"]]]]
     },
     {
       "id": "C-REF12-underscore-repository-without-identity-witness",
@@ -846,15 +914,34 @@
           "classified_from": 0,
           "classified_to": 2000,
           "in_window": [
-            ["message_wait", 0, 2000, "envoy", [["envoy", "github.example.project.pr.7.8", ""]]]
+            [
+              "message_wait",
+              0,
+              2000,
+              "envoy",
+              [["envoy", "github.example.project.pr.7.8", "direct-topic"]]
+            ]
           ]
         },
-        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+        "pullRequestSpans": [{"pr": 7, "queue": [[0, 1250]]}],
+        "kind": "other"
       },
       "points": [
-        ["0", "cause_unknown", "gap", [["intervals", "github.example.project.pr.7.8", "corrupt"]]]
+        [
+          "0",
+          "cause_unknown",
+          "14",
+          [
+            ["intervals", "[\"direct-topic\",\"github.example.project.pr.7.8\"]", "unrecognized"],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
+        ]
       ],
-      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.cause_unknown": "2000000000" }
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "sums_ns.idle": "0"
+      }
     },
     {
       "id": "C-REF14-invented-topic-event",
@@ -869,21 +956,33 @@
               0,
               2000,
               "envoy",
-              [["envoy", "github.example.project.pr.7.invented", ""]]
+              [["envoy", "github.example.project.pr.7.invented", "direct-topic"]]
             ]
           ]
         },
-        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+        "pullRequestSpans": [{"pr": 7, "queue": [[0, 1250]]}],
+        "kind": "other"
       },
       "points": [
         [
           "0",
           "cause_unknown",
-          "gap",
-          [["intervals", "github.example.project.pr.7.invented", "corrupt"]]
+          "14",
+          [
+            [
+              "intervals",
+              "[\"direct-topic\",\"github.example.project.pr.7.invented\"]",
+              "unrecognized"
+            ],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ]
       ],
-      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.cause_unknown": "2000000000" }
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "sums_ns.idle": "0"
+      }
     },
     {
       "id": "C-REF15-zero-padded-pull-number",
@@ -892,16 +991,15 @@
           "classifier_version": "r6-2026-12-22.2",
           "classified_from": 0,
           "classified_to": 2000,
-          "in_window": [
-            ["message_wait", 0, 2000, "envoy", [["envoy", "github.example.project.pr.007", ""]]]
-          ]
+          "in_window": [["message_wait", 0, 2000, "envoy", [["envoy", "github.example.project.pr.007", ""]]]]
         },
-        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+        "pullRequestSpans": [{"pr": 7, "queue": [[0, 1250]]}]
       },
-      "points": [
-        ["0", "cause_unknown", "gap", [["intervals", "github.example.project.pr.007", "corrupt"]]]
-      ],
-      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.cause_unknown": "2000000000" }
+      "points": [["0", "cause_unknown", "gap", [["intervals", "github.example.project.pr.007", "absent"]]]],
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.cause_unknown": "2000000000"
+      }
     },
     {
       "id": "C-REF16-confirmed-subscription-to-numeric-suffix",
@@ -909,21 +1007,28 @@
         "calls": [
           {
             "call_id": "subscribe",
-            "newest": [
-              "envoy_subscribe",
-              0,
-              false,
-              "{\"topics\":[\"github.example.project.pr.7.8\"]}",
-              false
-            ]
+            "newest": ["envoy_subscribe", 0, false, "{\"topics\":[\"github.example.project.pr.7.8\"]}", false]
           }
         ],
-        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 2000]] }]
+        "pullRequestSpans": [{"pr": 7, "queue": [[0, 2000]]}],
+        "kind": "other"
       },
       "points": [
-        ["0", "cause_unknown", "gap", [["envoyCalls", "github.example.project.pr.7.8", "corrupt"]]]
+        [
+          "0",
+          "cause_unknown",
+          "14",
+          [
+            ["envoyCalls", "[\"subscribe\",\"github.example.project.pr.7.8\"]", "unrecognized"],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
+        ]
       ],
-      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.cause_unknown": "2000000000" }
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "sums_ns.idle": "0"
+      }
     },
     {
       "id": "C-REF17-non-ascii-repository-token",
@@ -943,10 +1048,20 @@
             ]
           ]
         },
-        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+        "pullRequestSpans": [{"pr": 7, "queue": [[0, 1250]]}]
       },
-      "points": [["0", "idle", "10", []]],
-      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.idle": "2000000000" }
+      "points": [
+        [
+          "0",
+          "cause_unknown",
+          "gap",
+          [["intervals", "github.example.project-\u212a.pr.7.>", "absent"]]
+        ]
+      ],
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.cause_unknown": "2000000000"
+      }
     },
     {
       "id": "C-REF18-resource-marker-after-wildcard",
@@ -961,21 +1076,33 @@
               0,
               2000,
               "envoy",
-              [["envoy", "github.example.project.pr.7.*.pr.8", ""]]
+              [["envoy", "github.example.project.pr.7.*.pr.8", "direct-topic"]]
             ]
           ]
         },
-        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+        "pullRequestSpans": [{"pr": 7, "queue": [[0, 1250]]}],
+        "kind": "other"
       },
       "points": [
         [
           "0",
           "cause_unknown",
-          "gap",
-          [["intervals", "github.example.project.pr.7.*.pr.8", "corrupt"]]
+          "14",
+          [
+            [
+              "intervals",
+              "[\"direct-topic\",\"github.example.project.pr.7.*.pr.8\"]",
+              "unrecognized"
+            ],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ]
       ],
-      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.cause_unknown": "2000000000" }
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "sums_ns.idle": "0"
+      }
     },
     {
       "id": "C-REF19-repeated-notification-namespace-in-direct-topic",
@@ -1290,11 +1417,17 @@
             ]
           }
         ],
-        "pullRequestSpans": [
+        "pullRequestSpans": [{"pr": 7, "queue": [[0, 1000], [1500, 2000]], "close_occurred_ats": [1000]}],
+        "stateChanges": [
           {
-            "pr": 7,
-            "queue": [[0, 1000], [1500, 2000]],
-            "close_occurred_ats": [1000]
+            "at_ms": 0,
+            "seq": 1,
+            "event": "{\"changes\":[{\"kind\":\"claim\",\"role\":\"builder\",\"new\":\"idle\"},{\"kind\":\"phase\",\"new\":\"reviewer\"}]}"
+          },
+          {
+            "at_ms": 1200,
+            "seq": 2,
+            "event": "{\"changes\":[{\"kind\":\"claim\",\"role\":\"builder\",\"new\":\"working\"}]}"
           }
         ]
       },
@@ -1306,14 +1439,28 @@
         [
           "1200000000",
           "cause_unknown",
-          "gap",
-          [["envoyCalls", "github.example.project.pr.7.checks.>", "corrupt"]]
+          "14",
+          [
+            [
+              "envoyCalls",
+              "[\"subscribe-1200\",\"notifications.github.example.project.pr.7.checks.>\"]",
+              "unrecognized"
+            ],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ],
         [
           "1999999999",
           "cause_unknown",
-          "gap",
-          [["envoyCalls", "github.example.project.pr.7.checks.>", "corrupt"]]
+          "14",
+          [
+            [
+              "envoyCalls",
+              "[\"subscribe-1200\",\"notifications.github.example.project.pr.7.checks.>\"]",
+              "unrecognized"
+            ],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
         ]
       ],
       "fields": {
@@ -1325,9 +1472,16 @@
             "2000000000",
             "cause_unknown",
             "waiting",
-            "gap",
-            [["envoyCalls", "github.example.project.pr.7.checks.>", "corrupt"]],
-            ["agent_wait", "ci_wait", "merge_queue_wait"],
+            "14",
+            [
+              [
+                "envoyCalls",
+                "[\"subscribe-1200\",\"notifications.github.example.project.pr.7.checks.>\"]",
+                "unrecognized"
+              ],
+              ["intervals", "message_wait [0,2000)", "absent"]
+            ],
+            [],
             [],
             [],
             []
@@ -1336,6 +1490,643 @@
         "sums_ns.cause_unknown": "800000000",
         "sums_ns.idle": "200000000",
         "sums_ns.merge_queue_wait": "1000000000"
+      }
+    },
+    {
+      "id": "C-RAW-weather-short-spelling-retained",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          {
+            "call_id": "weather-subscribe",
+            "newest": ["envoy_subscribe", 0, false, "{\"topics\":[\"weather.x\"]}", false]
+          },
+          {
+            "call_id": "other-unsubscribe",
+            "newest": [
+              "envoy_unsubscribe", 250, false, "{\"topics\":[\"notifications.weather.x\"]}", false
+            ]
+          }
+        ]
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "0",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "slices": [
+          [
+            "0", "2000000000", "cause_unknown", "waiting", "14",
+            [
+              ["envoyCalls", "[\"weather-subscribe\",\"weather.x\"]", "unrecognized"],
+              ["intervals", "message_wait [0,2000)", "absent"]
+            ],
+            [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-RAW-weather-long-spelling-retained",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          {
+            "call_id": "weather-subscribe",
+            "newest": ["envoy_subscribe", 0, false, "{\"topics\":[\"notifications.weather.x\"]}", false]
+          },
+          {
+            "call_id": "other-unsubscribe",
+            "newest": ["envoy_unsubscribe", 250, false, "{\"topics\":[\"weather.x\"]}", false]
+          }
+        ]
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "0",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "slices": [
+          [
+            "0", "2000000000", "cause_unknown", "waiting", "14",
+            [
+              ["envoyCalls", "[\"weather-subscribe\",\"notifications.weather.x\"]", "unrecognized"],
+              ["intervals", "message_wait [0,2000)", "absent"]
+            ],
+            [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-RAW-known-alias-unsubscribes",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          {
+            "call_id": "short-subscribe",
+            "newest": [
+              "envoy_subscribe", 0, false, "{\"topics\":[\"github.example.project.pr.7.>\"]}", false
+            ]
+          },
+          {
+            "call_id": "long-unsubscribe",
+            "newest": [
+              "envoy_unsubscribe", 1250, false,
+              "{\"topics\":[\"notifications.github.example.project.pr.7.>\"]}", false
+            ]
+          }
+        ],
+        "pullRequestSpans": [{"pr": 7, "queue": [[0, 2000]]}]
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "1250000000",
+        "sums_ns.cause_unknown": "750000000",
+        "slices": [
+          ["0", "1250000000", "merge_queue_wait", "waiting", "7", [], [], [], [], []],
+          [
+            "1250000000", "2000000000", "cause_unknown", "waiting", "14",
+            [["intervals", "message_wait [0,2000)", "absent"]], [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-RAW-eval-disposition-retains-selector",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          {
+            "call_id": "eval-subscribe",
+            "newest": [
+              "eval", 0, false,
+              "{\"code\":\"envoy_subscribe({\\\"topics\\\":[\\\"notifications.weather.x\\\"]})\"}", false
+            ]
+          }
+        ],
+        "dispositions": {
+          "eval-subscribe": {"op": "envoy_subscribe", "topics": ["notifications.weather.x"]}
+        }
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "0",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "slices": [
+          [
+            "0", "2000000000", "cause_unknown", "waiting", "14",
+            [
+              ["envoyCalls", "[\"eval-subscribe\",\"notifications.weather.x\"]", "unrecognized"],
+              ["intervals", "message_wait [0,2000)", "absent"]
+            ],
+            [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-RAW-write-disposition-retains-selector",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          {
+            "call_id": "write-subscribe",
+            "newest": [
+              "write", 0, false,
+              "{\"path\":\"xd://envoy_subscribe\",\"content\":\"{\\\"topics\\\":[\\\"weather.x\\\"]}\"}",
+              false
+            ]
+          }
+        ],
+        "dispositions": {"write-subscribe": {"op": "envoy_subscribe", "topics": ["weather.x"]}}
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "0",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "slices": [
+          [
+            "0", "2000000000", "cause_unknown", "waiting", "14",
+            [
+              ["envoyCalls", "[\"write-subscribe\",\"weather.x\"]", "unrecognized"],
+              ["intervals", "message_wait [0,2000)", "absent"]
+            ],
+            [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-R14-original-interval-full",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          { "call_id": "direct-original", "newest": ["unknown-tool", -1, false, "{}", false] },
+          {
+            "call_id": "different-call",
+            "newest": ["envoy_subscribe", 0, false, "{\"topics\":[\"notifications.weather.x\"]}", false]
+          }
+        ],
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            [
+              "message_wait", 0, 2000, "envoy",
+              [["envoy", "weather.x notifications.github.example.project.pr.seven", "direct-original"]]
+            ]
+          ]
+        },
+        "window_ns": ["0", "2000000000"]
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "0",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "slices": [
+          [
+            "0", "2000000000", "cause_unknown", "waiting", "14",
+            [
+              ["envoyCalls", "[\"different-call\",\"notifications.weather.x\"]", "unrecognized"],
+              [
+                "intervals", "[\"direct-original\",\"notifications.github.example.project.pr.seven\"]",
+                "unrecognized"
+              ],
+              ["intervals", "[\"direct-original\",\"weather.x\"]", "unrecognized"],
+              ["intervals", "message_wait [0,2000)", "absent"]
+            ],
+            [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-R14-original-interval-clipped",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          { "call_id": "direct-original", "newest": ["unknown-tool", -1, false, "{}", false] },
+          {
+            "call_id": "different-call",
+            "newest": ["envoy_subscribe", 0, false, "{\"topics\":[\"notifications.weather.x\"]}", false]
+          }
+        ],
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            [
+              "message_wait", 0, 2000, "envoy",
+              [["envoy", "weather.x notifications.github.example.project.pr.seven", "direct-original"]]
+            ]
+          ]
+        },
+        "window_ns": ["500000000", "1500000000"]
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "0",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "1000000000",
+        "slices": [
+          [
+            "500000000", "1500000000", "cause_unknown", "waiting", "14",
+            [
+              ["envoyCalls", "[\"different-call\",\"notifications.weather.x\"]", "unrecognized"],
+              [
+                "intervals", "[\"direct-original\",\"notifications.github.example.project.pr.seven\"]",
+                "unrecognized"
+              ],
+              ["intervals", "[\"direct-original\",\"weather.x\"]", "unrecognized"],
+              ["intervals", "message_wait [0,2000)", "absent"]
+            ],
+            [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-R14-original-coverage-full",
+      "rows": {
+        "kind": "other",
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 500,
+          "classified_to": 1500,
+          "in_window": []
+        }
+      },
+      "fields": {
+        "slices": [
+          [
+            "0", "500000000", "cause_unknown", "outside_classifier", "14",
+            [["set", "r6-2026-12-22.2 coverage [500,1500)", "absent"]], [], [], [], []
+          ],
+          ["500000000", "1500000000", "residual_gap", "residual_gap", "residual", [], [], [], [], []],
+          [
+            "1500000000", "2000000000", "cause_unknown", "outside_classifier", "14",
+            [["set", "r6-2026-12-22.2 coverage [500,1500)", "absent"]], [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-R14-original-coverage-clipped",
+      "rows": {
+        "kind": "other",
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 500,
+          "classified_to": 1500,
+          "in_window": []
+        },
+        "window_ns": ["100000000", "400000000"]
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "0",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "300000000",
+        "slices": [
+          [
+            "100000000", "400000000", "cause_unknown", "outside_classifier", "14",
+            [["set", "r6-2026-12-22.2 coverage [500,1500)", "absent"]], [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-R14-coverage-bounds-null",
+      "rows": {
+        "kind": "other",
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": null,
+          "classified_to": null,
+          "in_window": []
+        }
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "0",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "slices": [
+          [
+            "0", "2000000000", "cause_unknown", "outside_classifier", "14",
+            [["set", "r6-2026-12-22.2 coverage bounds absent", "absent"]], [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-R14-session-span-without-coverage",
+      "rows": {
+        "kind": "other",
+        "window_ns": ["100000000", "400000000"],
+        "span": {"span_from": 0, "span_to": 2000},
+        "intervals": {"classifier_version": "r6-2026-12-22.2", "in_window": []}
+      },
+      "fields": {
+        "sums_ns.cause_unknown": "300000000",
+        "slices": [
+          [
+            "100000000", "400000000", "cause_unknown", "outside_classifier", "14",
+            [["span", "[0,2000)", "absent"]], [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-RAW-unmatchable-selector-loses-to-declared-wait",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          {
+            "call_id": "subscribe",
+            "newest": ["envoy_subscribe", 0, false, "{\"topics\":[\"weather.x\"]}", false]
+          },
+          {
+            "call_id": "declare",
+            "newest": [
+              "declare_wait", 1000, false,
+              "{\"waiting_on\":\"another agent\",\"wake_at\":\"1970-01-01T00:00:02Z\"}", false
+            ]
+          }
+        ]
+      },
+      "fields": {
+        "sums_ns.cause_unknown": "1000000000",
+        "sums_ns.agent_wait": "1000000000",
+        "slices": [
+          [
+            "0", "1000000000", "cause_unknown", "waiting", "14",
+            [
+              ["envoyCalls", "[\"subscribe\",\"weather.x\"]", "unrecognized"],
+              ["intervals", "message_wait [0,2000)", "absent"]
+            ],
+            [], [], [], []
+          ],
+          ["1000000000", "2000000000", "agent_wait", "waiting", "8", [], [], [], [], []]
+        ]
+      }
+    },
+    {
+      "id": "C-RAW-generic-match-retains-uncertain-call-outcome",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "uncertain",
+            "newest": ["envoy_subscribe", 0, null, "{\"topics\":[\"team.sample\"]}", false]
+          },
+          {
+            "call_id": "confirmed",
+            "newest": [
+              "envoy_subscribe", 1000, false, "{\"topics\":[\"notifications.team.sample\"]}", false
+            ]
+          },
+          {
+            "call_id": "refused",
+            "newest": ["envoy_unsubscribe", 1500, true, "{\"topics\":[\"team.sample\"]}", false]
+          }
+        ]
+      },
+      "fields": {
+        "sums_ns.cause_unknown": "1000000000",
+        "sums_ns.agent_wait": "1000000000",
+        "slices": [
+          [
+            "0", "1000000000", "cause_unknown", "waiting", "gap",
+            [["envoyCalls", "uncertain", "outcome_unknown"]], ["agent_wait"], [], [], []
+          ],
+          ["1000000000", "2000000000", "agent_wait", "waiting", "7", [], [], [], [], []]
+        ]
+      }
+    },
+    {
+      "id": "C-DATE-direct-before-publication",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          {"call_id": "unrelated-call", "newest": ["unknown-tool", 1798362978050, false, "{}", false]},
+          {
+            "call_id": "dated-target",
+            "newest": [
+              "unknown-tool", 1798362977999, false,
+              "{\"topics\":[\"notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted\"]}", false
+            ]
+          }
+        ],
+        "window_ns": ["1798362978100000000", "1798362980100000000"],
+        "span": {"span_from": 1798362978100, "span_to": 1798362980100},
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 1798362978100,
+          "classified_to": 1798362980100,
+          "in_window": [
+            [
+              "message_wait", 1798362978100, 1798362980100, "envoy",
+              [
+                [
+                  "envoy", "notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted",
+                  "dated-target"
+                ]
+              ]
+            ]
+          ]
+        }
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "0",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "slices": [
+          [
+            "1798362978100000000", "1798362980100000000", "cause_unknown", "waiting", "14",
+            [
+              [
+                "intervals",
+                "[\"dated-target\",\"notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted\"]",
+                "unrecognized"
+              ],
+              ["intervals", "message_wait [1798362978100,1798362980100)", "absent"]
+            ],
+            [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-DATE-direct-at-publication",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          {"call_id": "unrelated-call", "newest": ["unknown-tool", 1798362977999, false, "{}", false]},
+          {
+            "call_id": "dated-target",
+            "newest": [
+              "unknown-tool", 1798362978000, false,
+              "{\"topics\":[\"notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted\"]}", false
+            ]
+          }
+        ],
+        "window_ns": ["1798362978100000000", "1798362980100000000"],
+        "span": {"span_from": 1798362978100, "span_to": 1798362980100},
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 1798362978100,
+          "classified_to": 1798362980100,
+          "in_window": [
+            [
+              "message_wait", 1798362978100, 1798362980100, "envoy",
+              [
+                [
+                  "envoy", "notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted",
+                  "dated-target"
+                ]
+              ]
+            ]
+          ]
+        }
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "2000000000",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "0",
+        "slices": [
+          ["1798362978100000000", "1798362980100000000", "agent_wait", "waiting", "6", [], [], [], [], []]
+        ]
+      }
+    },
+    {
+      "id": "C-DATE-direct-unread-publication",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          {"call_id": "unrelated-call", "newest": ["unknown-tool", 1798362978050, false, "{}", false]}
+        ],
+        "window_ns": ["1798362978100000000", "1798362980100000000"],
+        "span": {"span_from": 1798362978100, "span_to": 1798362980100},
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 1798362978100,
+          "classified_to": 1798362980100,
+          "in_window": [
+            [
+              "message_wait", 1798362978100, 1798362980100, "envoy",
+              [
+                [
+                  "envoy", "notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted",
+                  "dated-target"
+                ]
+              ]
+            ]
+          ]
+        }
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "0",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "slices": [
+          [
+            "1798362978100000000", "1798362980100000000", "cause_unknown", "waiting", "14",
+            [
+              [
+                "intervals",
+                "[\"dated-target\",\"notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted\"]",
+                "unrecognized"
+              ],
+              ["intervals", "message_wait [1798362978100,1798362980100)", "absent"]
+            ],
+            [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-DATE-subscription-before-publication",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          {"call_id": "unrelated-call", "newest": ["unknown-tool", 1798362978050, false, "{}", false]},
+          {
+            "call_id": "dated-target",
+            "newest": [
+              "envoy_subscribe", 1798362977999, false,
+              "{\"topics\":[\"notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted\"]}", false
+            ]
+          }
+        ],
+        "window_ns": ["1798362978100000000", "1798362980100000000"],
+        "span": {"span_from": 1798362978100, "span_to": 1798362980100},
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 1798362978100,
+          "classified_to": 1798362980100,
+          "in_window": [["message_wait", 1798362978100, 1798362980100, "unknown", []]]
+        }
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "0",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "2000000000",
+        "slices": [
+          [
+            "1798362978100000000", "1798362980100000000", "cause_unknown", "waiting", "14",
+            [
+              [
+                "envoyCalls",
+                "[\"dated-target\",\"notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted\"]",
+                "unrecognized"
+              ],
+              ["intervals", "message_wait [1798362978100,1798362980100)", "absent"]
+            ],
+            [], [], [], []
+          ]
+        ]
+      }
+    },
+    {
+      "id": "C-DATE-subscription-at-publication",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          {"call_id": "unrelated-call", "newest": ["unknown-tool", 1798362977999, false, "{}", false]},
+          {
+            "call_id": "dated-target",
+            "newest": [
+              "envoy_subscribe", 1798362978000, false,
+              "{\"topics\":[\"notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted\"]}", false
+            ]
+          }
+        ],
+        "window_ns": ["1798362978100000000", "1798362980100000000"],
+        "span": {"span_from": 1798362978100, "span_to": 1798362980100},
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 1798362978100,
+          "classified_to": 1798362980100,
+          "in_window": [["message_wait", 1798362978100, 1798362980100, "unknown", []]]
+        }
+      },
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.agent_wait": "2000000000",
+        "sums_ns.idle": "0",
+        "sums_ns.cause_unknown": "0",
+        "slices": [
+          ["1798362978100000000", "1798362980100000000", "agent_wait", "waiting", "7", [], [], [], [], []]
+        ]
       }
     }
   ],
@@ -1367,16 +2158,16 @@
       "queue",
       { "repository": "example/project-v2" }
     ],
-    ["P13", "notifications.github.Example.project.pr.7", "corrupt"],
-    ["P14", "notifications.github.example.Project.pr.7.merge_state", "corrupt"],
+    ["P13", "notifications.github.Example.project.pr.7", "absent"],
+    ["P14", "notifications.github.example.Project.pr.7.merge_state", "absent"],
     [
       "P15",
       "notifications.github.example.project.pr.7.*",
-      "corrupt",
+      "absent",
       { "repository": "Example/Project" }
     ],
-    ["P16", "notifications.github.example.project.PR.7.checks", "corrupt"],
-    ["P17", "notifications.github.example.project.pr.7.Checks", "corrupt"],
+    ["P16", "notifications.github.example.project.PR.7.checks", "unknown"],
+    ["P17", "notifications.github.example.project.pr.7.Checks", "unknown"],
     [
       "P18",
       "notifications.github.example.project.pr.8.checks",
@@ -1384,42 +2175,42 @@
       { "pr": 8, "other_queue": { "pr": 7, "queue": [[0, 1000]] } }
     ],
     ["P19", "notifications.github.example.project.pr.8.checks", "missing"],
-    ["R01", "github.example.project.v2.pr.7", "corrupt", { "repository": "example/project.v2" }],
-    ["R02", "github.example.project.v2.pr.7.>", "corrupt", { "repository": "example/project.v2" }],
+    ["R01", "github.example.project.v2.pr.7", "unknown", { "repository": "example/project.v2" }],
+    ["R02", "github.example.project.v2.pr.7.>", "unknown", { "repository": "example/project.v2" }],
     [
       "R03",
       "notifications.github.example.project.v2.pr.7.*",
-      "corrupt",
+      "unknown",
       { "repository": "example/project.v2" }
     ],
     [
       "R04",
       "notifications.github.example.project.v2.pr.7.checks",
-      "corrupt",
+      "unknown",
       { "repository": "example/project.v2" }
     ],
     [
       "R05",
       "notifications.github.example.project.v2.pr.7.checks.>",
-      "corrupt",
+      "unknown",
       { "repository": "example/project.v2" }
     ],
     [
       "R06",
       "notifications.github.example.project.v2.pr.7.checks.*",
-      "corrupt",
+      "unknown",
       { "repository": "example/project.v2" }
     ],
     [
       "R07",
       "github.example.project.v2.pr.7.pr.8.>",
-      "corrupt",
+      "unknown",
       { "repository": "example/project.v2.pr.7", "pr": 8 }
     ],
     [
       "R08",
       "github.example.project.v2.pr.7.pr.8.>",
-      "idle",
+      "unknown",
       { "repository": "example/project.v2" }
     ],
     [
@@ -1455,25 +2246,25 @@
     [
       "R14",
       "notifications.github.example.project_v2.pr.7.checks.>",
-      "corrupt",
+      "unknown",
       { "repository": "example/project_v2" }
     ],
-    ["R15", "notifications.github.other.project.pr.7.>", "idle"],
-    ["R16", "notifications.github.example.other.pr.7.checks", "idle"],
-    ["R17", "notifications.github.example.project.v2.pr.7.>", "idle"],
+    ["R15", "notifications.github.other.project.pr.7.>", "absent"],
+    ["R16", "notifications.github.example.other.pr.7.checks", "absent"],
+    ["R17", "notifications.github.example.project.v2.pr.7.>", "unknown"],
     [
       "R18",
       "notifications.github.example.project%2Ev2.pr.7.checks",
-      "idle",
+      "absent",
       { "repository": "example/project.v2" }
     ],
     [
       "R19",
       "notifications.github.example.project-\u212a.pr.7.>",
-      "idle",
+      "absent",
       { "repository": "example/project-k" }
     ],
-    ["R20", "notifications.github.example.old-project.pr.7.merge_state", "idle"],
+    ["R20", "notifications.github.example.old-project.pr.7.merge_state", "absent"],
     ["W01", "notifications.github.example.project.pr.*", "absent"],
     ["W02", "notifications.github.example.project.pr.>", "absent"],
     ["W03", "notifications.github.example.project.pr.*.checks", "absent"],
@@ -1484,49 +2275,49 @@
     ["W08", "notifications.github.example.*.pr.7.>", "absent"],
     ["W09", "notifications.github.*.*.pr.7.merge_state", "absent"],
     ["W10", "notifications.github.*.*.pr.>.checks", "corrupt"],
-    ["W11", "notifications.github.example.project.*.7", "idle"],
-    ["W12", "notifications.github.example.project.*.7.checks", "idle"],
-    ["W13", "notifications.github.example.project.*.>", "idle"],
-    ["W14", "notifications.github.example.project.>", "idle"],
-    ["W15", "notifications.github.example.project.*", "idle"],
-    ["W16", "notifications.github.example.>", "idle"],
-    ["W17", "github.>", "idle"],
-    ["W18", "notifications.>", "idle"],
-    ["W19", ">", "idle"],
-    ["W20", "*", "idle"],
-    ["W21", "*.github.example.project.pr.7.checks", "idle"],
-    ["W22", "notifications.*.example.project.pr.7.checks", "idle"],
-    ["X01", "notifications.github.example.project.pr.7.checks.>", "corrupt"],
-    ["X02", "notifications.github.example.project.pr.7.checks.*", "corrupt"],
-    ["X03", "notifications.github.example.project.pr.7.comment.reply", "corrupt"],
-    ["X04", "notifications.github.example.project.pr.7.review.>", "corrupt"],
-    ["X05", "notifications.github.example.project.pr.7.mention.*", "corrupt"],
-    ["X06", "notifications.github.example.project.pr.7.merge_state.>", "corrupt"],
-    ["X07", "notifications.github.example.project.pr.7.8", "corrupt"],
-    ["X08", "notifications.github.example.project.pr.7.invented", "corrupt"],
-    ["X09", "notifications.github.example.project.pr.7.*.>", "corrupt"],
-    ["X10", "notifications.github.example.project.pr.*.*.>", "corrupt"],
+    ["W11", "notifications.github.example.project.*.7", "agent"],
+    ["W12", "notifications.github.example.project.*.7.checks", "agent"],
+    ["W13", "notifications.github.example.project.*.>", "agent"],
+    ["W14", "notifications.github.example.project.>", "agent"],
+    ["W15", "notifications.github.example.project.*", "agent"],
+    ["W16", "notifications.github.example.>", "agent"],
+    ["W17", "github.>", "agent"],
+    ["W18", "notifications.>", "agent"],
+    ["W19", ">", "agent"],
+    ["W20", "*", "unknown"],
+    ["W21", "*.github.example.project.pr.7.checks", "queue"],
+    ["W22", "notifications.*.example.project.pr.7.checks", "agent"],
+    ["X01", "notifications.github.example.project.pr.7.checks.>", "unknown"],
+    ["X02", "notifications.github.example.project.pr.7.checks.*", "unknown"],
+    ["X03", "notifications.github.example.project.pr.7.comment.reply", "unknown"],
+    ["X04", "notifications.github.example.project.pr.7.review.>", "unknown"],
+    ["X05", "notifications.github.example.project.pr.7.mention.*", "unknown"],
+    ["X06", "notifications.github.example.project.pr.7.merge_state.>", "unknown"],
+    ["X07", "notifications.github.example.project.pr.7.8", "unknown"],
+    ["X08", "notifications.github.example.project.pr.7.invented", "unknown"],
+    ["X09", "notifications.github.example.project.pr.7.*.>", "unknown"],
+    ["X10", "notifications.github.example.project.pr.*.*.>", "unknown"],
     ["X11", "notifications.github.example.project.pr.7.>.checks", "corrupt"],
     ["X12", "notifications.github.example.project.pr.>.7", "corrupt"],
     ["X13", "notifications.github.>.project.pr.7.checks", "corrupt"],
-    ["X14", "notifications.github.example.project.pr.7.*.pr.8", "corrupt"],
-    ["X15", "notifications.github.example.project.pr.checks.7", "corrupt"],
-    ["X16", "notifications.github.example.project.pr.7*", "corrupt"],
-    ["X17", "notifications.github.example.project.pr.7.checks>", "corrupt"],
-    ["X18", "notifications.github.example.project.pr.7.**", "corrupt"],
-    ["X19", "notifications.github.example.project.pr.7.>>", "corrupt"],
-    ["X20", "notifications.github.example.project.pr", "corrupt"],
+    ["X14", "notifications.github.example.project.pr.7.*.pr.8", "unknown"],
+    ["X15", "notifications.github.example.project.pr.checks.7", "unknown"],
+    ["X16", "notifications.github.example.project.pr.7*", "unknown"],
+    ["X17", "notifications.github.example.project.pr.7.checks>", "unknown"],
+    ["X18", "notifications.github.example.project.pr.7.**", "unknown"],
+    ["X19", "notifications.github.example.project.pr.7.>>", "unknown"],
+    ["X20", "notifications.github.example.project.pr", "absent"],
     ["X21", "notifications.github.example.project.pr.7.", "corrupt"],
     ["X22", "notifications.github.example.project.pr..7.checks", "corrupt"],
     ["X23", "notifications.github.example..pr.7.checks", "corrupt"],
     ["X24", "notifications.github..project.pr.7.checks", "corrupt"],
     ["X25", "notifications.github.example.project.pr.7. checks", "corrupt"],
-    ["X26", "notifications.github.example.project.pr.007", "corrupt"],
-    ["X27", "notifications.github.example.project.pr.0", "corrupt"],
-    ["X28", "notifications.github.example.project.pr.-7", "corrupt"],
-    ["X29", "notifications.github.example.project.pr.+7", "corrupt"],
-    ["X30", "notifications.github.example.project.pr.\uff17.checks", "corrupt"],
-    ["X31", "notifications.github.example.project.pr.7e0", "corrupt"],
+    ["X26", "notifications.github.example.project.pr.007", "absent"],
+    ["X27", "notifications.github.example.project.pr.0", "absent"],
+    ["X28", "notifications.github.example.project.pr.-7", "unknown"],
+    ["X29", "notifications.github.example.project.pr.+7", "unknown"],
+    ["X30", "notifications.github.example.project.pr.\uff17.checks", "unknown"],
+    ["X31", "notifications.github.example.project.pr.7e0", "unknown"],
     [
       "X32",
       "notifications.github.example.project.pr.2147483647.merge_state",
@@ -1536,7 +2327,7 @@
     [
       "X33",
       "notifications.github.example.project.pr.2147483648.merge_state",
-      "corrupt",
+      "unknown",
       { "pr": 2147483648 }
     ],
     ["X34", "notifications.github.example.project.pr.2147483648.>", "queue", { "pr": 2147483648 }],
@@ -1546,20 +2337,20 @@
       "queue",
       { "pr": 9007199254740991 }
     ],
-    ["X36", "notifications.github.example.project.pr.9007199254740992.checks", "corrupt"],
+    ["X36", "notifications.github.example.project.pr.9007199254740992.checks", "absent"],
     [
       "X37",
       "notifications.github.example.project.pr.7.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "corrupt"
+      "unknown"
     ],
     [
       "X38",
       "notifications.github.example.project.pr.7.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
       "corrupt"
     ],
-    ["X39-BOM", "notifications.github.example.project.pr.7.checks\uFEFF", "corrupt"],
-    ["X40-NBSP", "notifications.github.example.project.pr.7.checks\u00A0", "corrupt"],
-    ["X41-ZWSP", "notifications.github.example.project.pr.7.checks\u200B", "corrupt"],
+    ["X39-BOM", "notifications.github.example.project.pr.7.checks\uFEFF", "unknown"],
+    ["X40-NBSP", "notifications.github.example.project.pr.7.checks\u00A0", "unknown"],
+    ["X41-ZWSP", "notifications.github.example.project.pr.7.checks\u200B", "unknown"],
     ["X42-LF", "notifications.github.example.project.pr.7.checks\n", "corrupt"],
     ["X43-space", "notifications.github.example.project.pr.7.checks ", "corrupt"],
     [
@@ -1582,10 +2373,11 @@
     [
       "D05-invalid-member",
       "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.pr.7.checks.>",
-      "corrupt"
+      "agent",
+      { "subscription": "corrupt" }
     ],
-    ["D06-invalid-legacy-key", "notifications.dispatch.issue.example-1.>", "corrupt"],
-    ["D07-invalid-qualified-key", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-.>", "corrupt"],
+    ["D06-invalid-legacy-key", "notifications.dispatch.issue.example-1.>", "unknown"],
+    ["D07-invalid-qualified-key", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-.>", "unknown"],
     ["D08-event-descendants", "notifications.dispatch.issue.EXAMPLE-1.issue.closed.>", "idle"],
     ["D09-invented-event", "notifications.dispatch.issue.EXAMPLE-1.invented.event", "idle"],
     ["D10-legacy-issue", "notifications.dispatch.issue.EXAMPLE-1.issue.closed", "dispatch"],
@@ -1594,7 +2386,8 @@
     [
       "D13-unusable-field-with-queue",
       "notifications.github.example.project.pr.7.checks github.example.project.pr.7.checks.>",
-      "corrupt"
+      "queue",
+      { "subscription": "corrupt" }
     ],
     ["D14-project-event", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "idle"],
     ["D15-no-status-event", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.status.>", "idle"],
@@ -1607,14 +2400,116 @@
     ["F04", "Notifications.github.example.project.pr.7.>", "idle"],
     ["F05", ".notifications.github.example.project.pr.7.>", "corrupt"],
     ["F06", "", "corrupt"],
-    ["F07", "notifications.github.example.project.issue.7.comment", "idle"],
-    ["F08", "notifications.github.example.project.mention", "idle"],
-    ["F09", "notifications.github.example.project.merge_group", "idle"],
-    ["F10", "notifications.github.example.project.ci.pull_request.enqueued", "idle"],
+    ["F07", "notifications.github.example.project.issue.7.comment", "agent"],
+    ["F08", "notifications.github.example.project.mention", "agent"],
+    ["F09", "notifications.github.example.project.merge_group", "agent"],
+    ["F10", "notifications.github.example.project.ci.pull_request.enqueued", "absent"],
     ["F11", "notifications.github.example.project.stream.7.updated", "idle"],
-    ["F12", "notifications.github.example.project.workflow.pr.completed", "idle"],
+    ["F12", "notifications.github.example.project.workflow.pr.completed", "agent"],
     ["F13", "notifications.dispatch.issue.EXA.EXA-1006.>", "dispatch"],
-    ["F14", "notifications.github.other.project.pr.7.checks", "unknown"],
-    ["F15", "notifications.github.example.project.pr.7.checks", "ci"]
+    ["F14", "notifications.github.other.project.pr.7.checks", "absent"],
+    ["F15", "notifications.github.example.project.pr.7.checks", "ci"],
+    ["F01-fallback", "notifications.notifications.github.example.project.pr.7.>", "unknown"],
+    ["F02-fallback", "GitHub.example.project.pr.7.>", "unknown"],
+    ["F03-fallback", "notifications.GitHub.example.project.pr.7.>", "unknown"],
+    ["F04-fallback", "Notifications.github.example.project.pr.7.>", "unknown"],
+    ["F11-fallback", "notifications.github.example.project.stream.7.updated", "unknown"],
+    [
+      "D08-event-descendants-fallback",
+      "notifications.dispatch.issue.EXAMPLE-1.issue.closed.>",
+      "unknown"
+    ],
+    [
+      "D09-invented-event-fallback",
+      "notifications.dispatch.issue.EXAMPLE-1.invented.event",
+      "unknown"
+    ],
+    [
+      "D14-project-event-fallback",
+      "notifications.dispatch.issue.EXAMPLE-1.user_state.updated",
+      "unknown"
+    ],
+    [
+      "D15-no-status-event-fallback",
+      "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.status.>",
+      "unknown"
+    ],
+    [
+      "D18-unmatchable-wildcard-legacy-fallback",
+      "notifications.dispatch.issue.*.status.>",
+      "unknown"
+    ],
+    [
+      "F07-without-idle",
+      "notifications.github.example.project.issue.7.comment",
+      "agent",
+      {
+        "kind": "other"
+      }
+    ],
+    ["F08-without-idle", "notifications.github.example.project.mention", "agent", {"kind": "other"}],
+    [
+      "F09-without-idle",
+      "notifications.github.example.project.merge_group",
+      "agent",
+      {
+        "kind": "other"
+      }
+    ],
+    [
+      "F12-without-idle",
+      "notifications.github.example.project.workflow.pr.completed",
+      "agent",
+      {
+        "kind": "other"
+      }
+    ],
+    [
+      "packed-wire-fault",
+      "github.example.project.pr.7.checks notifications.dispatch.issue.EXAMPLE-.>.closed",
+      "corrupt"
+    ],
+    ["mixed-resource-comment", "github.example.project.*.7.comment", "agent"],
+    ["issue-leading-zero", "github.example.project.issue.007.comment", "agent"],
+    ["issue-zero", "github.example.project.issue.0.comment", "agent"],
+    ["job-leading-zero", "github.example.project.job.007.completed", "agent"],
+    ["job-zero", "github.example.project.job.0.completed", "agent"],
+    ["stream-exact-number", "github.example.project.stream.7.read", "queue"],
+    ["stream-wildcard-number", "github.example.project.stream.*.read", "absent"],
+    [
+      "twice-wrapped-exception",
+      "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.team.sample",
+      "unknown"
+    ],
+    ["legacy-role-exception", "notifications.envoy.exceptions.notifications.role.unread", "agent"],
+    ["legacy-role", "notifications.role.unread", "agent"],
+    ["qualified-role-no-project", "notifications.role._.lead-reviewer", "agent"],
+    ["qualified-agent-no-project", "notifications.agent._.ses_sample", "agent"],
+    ["global-legion-wake", "notifications.legion.wake", "agent"],
+    [
+      "dotted-whatsapp-jid",
+      "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.message",
+      "agent"
+    ],
+    ["ghostwispr-session-end", "notifications.ghostwispr.20260326041405.session.ended", "agent"],
+    ["dispatch-project-user-state", "dispatch.project.EXAMPLE.user_state.updated", "agent"],
+    ["dispatch-legacy-short-key", "dispatch.issue.T-1.issue.updated", "agent"],
+    ["dispatch-qualified-legacy-key", "dispatch.issue.TT.T-1.issue.updated", "agent"],
+    ["envoy-service-prefix-alone", "envoy.model.ready", "unknown"],
+    ["B3-weather-raw-4032", "weather.", "unknown", { "repeat": ["x", 4024] }],
+    ["B4-weather-raw-4033", "weather.", "corrupt", { "repeat": ["x", 4025] }],
+    ["B4a-weather-prefixed-same-suffix", "notifications.weather.", "corrupt", { "repeat": ["x", 4024] }],
+    ["B5-team-wire-4032", "team.", "agent", { "repeat": ["x", 4013] }],
+    ["B5-team-wire-4033", "team.", "corrupt", { "repeat": ["x", 4014] }],
+    [
+      "B5-concrete-publisher-too-long",
+      "dispatch.issue.T-",
+      "unknown",
+      { "repeat": ["7", 3999], "suffix": ".>" }
+    ],
+    ["unpublished-project-controller-feed", "dispatch.project.TT.controller.feed", "unknown"],
+    ["issue-artifact-test-hook", "dispatch.issue.T-1.artifact.restored", "unknown"],
+    ["issue-only-check-state", "dispatch.document.EXAMPLE.notes.check.state_changed", "unknown"],
+    ["qualified-issue-without-event", "dispatch.issue.TT.T-1", "unknown"]
   ]
 }

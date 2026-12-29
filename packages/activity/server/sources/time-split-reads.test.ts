@@ -1455,30 +1455,30 @@ test("subscription calls: a write to xd://envoy_subscribe, a native call, an uns
   ).toBeNull();
 });
 
-test("every call kind drops the notifications. prefix; an unsubscribe whose arguments do not parse is unparsed", () => {
+test("subscription decoders preserve the recorded prefix and reject unreadable arguments", () => {
   const short = "github.acme.exp-a.pr.62.>";
   const long = `notifications.${short}`;
   const written = (path: string, content: unknown) => JSON.stringify({ path, content });
-  const shortened = (op: "subscribe" | "unsubscribe"): { envoy: EnvoyCall } => ({
-    envoy: { at: 1000, callId: "c", outcome: "ok", op, topics: [short] },
+  const recorded = (op: "subscribe" | "unsubscribe"): { envoy: EnvoyCall } => ({
+    envoy: { at: 1000, callId: "c", outcome: "ok", op, topics: [long] },
   });
   expect(callFromRow(call("envoy_subscribe", JSON.stringify({ topics: [long] })))).toEqual(
-    shortened("subscribe")
+    recorded("subscribe")
   );
   expect(callFromRow(call("envoy_unsubscribe", JSON.stringify({ topics: [long] })))).toEqual(
-    shortened("unsubscribe")
+    recorded("unsubscribe")
   );
   expect(
     callFromRow(
       call("write", written("xd://envoy_unsubscribe", JSON.stringify({ topics: [long] })))
     )
-  ).toEqual(shortened("unsubscribe"));
+  ).toEqual(recorded("unsubscribe"));
   expect(
     callFromRow(call("eval", cell(`await tool.envoy_subscribe({'topics': ['${long}']})`)))
-  ).toEqual(shortened("subscribe"));
+  ).toEqual(recorded("subscribe"));
   expect(
     callFromRow(call("eval", cell(`await tool.envoy_unsubscribe({'topics': ['${long}']})`)))
-  ).toEqual(shortened("unsubscribe"));
+  ).toEqual(recorded("unsubscribe"));
 
   expect(callFromRow(call("envoy_unsubscribe", '{"topics": '))).toEqual({
     unparsed: expect.any(String),

@@ -6,6 +6,7 @@ import {
   type Answer,
   assembleSessions,
   type CallClassRow,
+  type KeyedCallRow,
   type KeyedJobRow,
   type TimeSplitAnswers,
 } from "./time-split-assemble";
@@ -93,6 +94,86 @@ function decisionAt(answers: TimeSplitAnswers, at: number) {
     (slice) => slice.startNs <= point && point < slice.endNs
   );
 }
+
+test.each([
+  ["direct", -1, "14"],
+  ["direct", 0, "6"],
+  ["direct", null, "14"],
+  ["subscription", -1, "14"],
+  ["subscription", 0, "7"],
+] as const)("a dated %s topic uses the recorded call start %s", (path, offset, ruleId) => {
+  const release = Date.parse("2026-12-27T09:16:18Z");
+  const start = release + 100;
+  const end = start + 2000;
+  const raw = "notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted";
+  const direct = path === "direct";
+  const id = direct ? "example-direct" : "example-subscribe";
+  const answers = base(window(start, end));
+  answers.sessions = [{ host, sessionId, issue: "EXA-1", kind: "other", role: null }];
+  answers.spans = answer([
+    { ...hostRow, span_from: start, span_to: end, title: null, parent_session: null },
+  ]);
+  answers.intervals = answer([
+    {
+      ...hostRow,
+      set_version: 1,
+      classifier_version: "r6-2026-12-22.2",
+      classified_from: start,
+      classified_to: end,
+      in_window: [
+        [
+          "message_wait",
+          start,
+          end,
+          direct ? "envoy" : "unknown",
+          direct ? [["envoy", raw, id]] : [],
+        ],
+      ],
+    },
+  ]);
+  const decoy: KeyedCallRow = {
+    ...hostRow,
+    call_id: "example-unrelated",
+    newest: ["other", release + (offset === 0 ? -1 : 1), false, "{}", false],
+  };
+  answers.calls =
+    offset === null
+      ? answer([decoy])
+      : answer([
+          decoy,
+          {
+            ...hostRow,
+            call_id: id,
+            newest: [
+              direct ? "other" : "envoy_subscribe",
+              release + offset,
+              false,
+              JSON.stringify({ topics: [raw] }),
+              false,
+            ],
+          },
+        ]);
+  const split = splitSession(input(answers), answers.window);
+  const sources =
+    ruleId === "14"
+      ? [
+          {
+            input: direct ? "intervals" : "envoyCalls",
+            key: JSON.stringify([id, raw]),
+            defect: "unrecognized",
+          },
+          { input: "intervals", key: `message_wait [${start},${end})`, defect: "absent" },
+        ]
+      : [];
+  expect(split.slices).toHaveLength(1);
+  expect(split.slices[0]).toMatchObject({
+    startNs: nsOfMs(start),
+    endNs: nsOfMs(end),
+    ruleId,
+    member: ruleId === "14" ? "cause_unknown" : "agent_wait",
+    sources,
+  });
+});
 
 test("assembly preserves unrequested, refused, answered-empty and host-qualified evidence", () => {
   const answers = base();
@@ -328,10 +409,13 @@ storeTest(
       admissionWaiting: [{ from: 28_800_000, to: 46_800_000 }],
     });
     expect(decisionAt(answers, 12 * hours)).toMatchObject({ member: "agent_wait", sources: [] });
+    const noCause = [
+      { input: "intervals", key: "message_wait [36000000,54000000)", defect: "absent" },
+    ];
     expect(decisionAt(answers, 14 * hours)).toMatchObject({
       member: "cause_unknown",
       ruleId: "14",
-      sources: [],
+      sources: noCause,
     });
     const later = window(11 * hours, 15 * hours);
     const laterRows = (await runOn(timeSplitSql.admission("EXA", 11 * hours, later), {
@@ -349,7 +433,7 @@ storeTest(
     expect(decisionAt(laterAnswers, 14 * hours)).toMatchObject({
       member: "cause_unknown",
       ruleId: "14",
-      sources: [],
+      sources: noCause,
     });
     answers.admission = answer(
       rows.filter((row) => !row.prior),
@@ -368,7 +452,7 @@ storeTest(
     expect(decisionAt(answers, 14 * hours)).toMatchObject({
       member: "cause_unknown",
       ruleId: "14",
-      sources: [],
+      sources: noCause,
     });
     answers.admission = answer([], ["EXA-1"], { from: since, to: 15 * hours });
     expect(decisionAt(answers, 14 * hours)).toMatchObject({

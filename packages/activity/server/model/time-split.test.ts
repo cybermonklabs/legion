@@ -1857,7 +1857,14 @@ test("R6 versions: a prior set derives F2 and F4; a next set reads them from its
     spanAt("command_wait", at(3), at(10)),
     spanAt("failed_model_request", at(10), at(12)),
     spanAt("model_work", at(12), at(12.5)),
-    spanAt("cause_unknown", at(12.5), at(15)),
+    spanAt("cause_unknown", at(12.5), at(14)),
+    spanAt("cause_unknown", at(14), at(15)),
+  ]);
+  expect(
+    next.slices.filter((slice) => slice.member === "cause_unknown").map((slice) => slice.sources)
+  ).toEqual([
+    [source("intervals", `message_wait [${at(12.5)},${at(14)})`, "absent")],
+    [source("intervals", `message_wait [${at(14)},${at(15)})`, "absent")],
   ]);
   expect(next.unknownMembers).toEqual([]);
 });
@@ -3151,8 +3158,7 @@ test("a foreign Envoy pull request topic cannot use queue evidence from the assi
   expect(exactSlices(foreign)).toEqual([["idle", 0n, 2_000_000_000n]]);
   const assigned = read("example/project.v2.pr.7", 8);
   expect(assigned.sumsNs.merge_queue_wait).toBe(0n);
-  expect(exactSlices(assigned)).toEqual([["cause_unknown", 0n, 2_000_000_000n]]);
-  expect(assigned.slices[0]?.sources).toEqual([source("intervals", target, "corrupt")]);
+  expect(exactSlices(assigned)).toEqual([["idle", 0n, 2_000_000_000n]]);
 });
 
 test("a raw dotted Envoy subscription to descendants of an event gives no queue credit", () => {
@@ -3167,7 +3173,12 @@ test("a raw dotted Envoy subscription to descendants of an event gives no queue 
   );
   expect(exactSlices(split)).toEqual([["cause_unknown", 0n, 2_000_000_000n]]);
   expect(split.slices[0]?.sources).toEqual([
-    source("envoyCalls", "github.example.project.v2.pr.7.checks.>", "corrupt"),
+    source(
+      "envoyCalls",
+      '["subscribe-0","notifications.github.example.project.v2.pr.7.checks.>"]',
+      "unrecognized"
+    ),
+    source("intervals", "message_wait [0,2000)", "absent"),
   ]);
 });
 
@@ -3210,9 +3221,9 @@ test.each([
     "github.example.project_v2.pr.7.>",
     "absent",
   ],
-  ["numeric suffix", "example/project", "github.example.project.pr.7.8", "corrupt"],
-  ["invented event", "example/project", "github.example.project.pr.7.invented", "corrupt"],
-  ["zero-padded number", "example/project", "github.example.project.pr.007", "corrupt"],
+  ["numeric suffix", "example/project", "github.example.project.pr.7.8", "unrecognized"],
+  ["invented event", "example/project", "github.example.project.pr.7.invented", "unrecognized"],
+  ["zero-padded number", "example/project", "github.example.project.pr.007", "absent"],
 ] as const)(
   "an Envoy pull request topic with %s gives no queue credit",
   (_, repository, topic, defect) => {
@@ -3226,7 +3237,14 @@ test.each([
     );
     expect(direct.sumsNs.merge_queue_wait).toBe(0n);
     expect(exactSlices(direct)).toEqual([["cause_unknown", 0n, 2_000_000_000n]]);
-    expect(direct.slices[0]?.sources).toEqual([source("intervals", topic, defect)]);
+    expect(direct.slices[0]?.sources).toEqual(
+      defect === "absent"
+        ? [source("intervals", topic, "absent")]
+        : [
+            source("intervals", JSON.stringify(["", topic]), "unrecognized"),
+            source("intervals", "message_wait [0,2000)", "absent"),
+          ]
+    );
   }
 );
 
@@ -3242,7 +3260,10 @@ test("a confirmed Envoy subscription to a numeric suffix gives no queue credit",
   );
   expect(split.sumsNs.merge_queue_wait).toBe(0n);
   expect(exactSlices(split)).toEqual([["cause_unknown", 0n, 2_000_000_000n]]);
-  expect(split.slices[0]?.sources).toEqual([source("envoyCalls", topic, "corrupt")]);
+  expect(split.slices[0]?.sources).toEqual([
+    source("envoyCalls", '["subscribe-0","github.example.project.pr.7.8"]', "unrecognized"),
+    source("intervals", "message_wait [0,2000)", "absent"),
+  ]);
 });
 
 type TopicCaseVerdict =
@@ -3251,13 +3272,13 @@ type TopicCaseVerdict =
   | "absent"
   | "idle"
   | "missing"
-  | "dispatch"
+  | "agent"
   | "unknown"
   | "ci";
 type TopicCase = [
   id: string,
   topic: string,
-  expected: TopicCaseVerdict,
+  expected: TopicCaseVerdict | readonly [direct: TopicCaseVerdict, subscription: TopicCaseVerdict],
   repository?: string,
   queuedPr?: number,
 ];
@@ -3274,21 +3295,21 @@ const topicCases: readonly TopicCase[] = [
   ["P10", "notifications.github.Example.Project.pr.7.checks", "queue", "Example/Project"],
   ["P11", "notifications.github.example.Project.pr.7.merge_state", "queue", "example/Project"],
   ["P12", "notifications.github.example.project-v2.pr.7.>", "queue", "example/project-v2"],
-  ["P13", "notifications.github.Example.project.pr.7", "corrupt"],
-  ["P14", "notifications.github.example.Project.pr.7.merge_state", "corrupt"],
-  ["P15", "notifications.github.example.project.pr.7.*", "corrupt", "Example/Project"],
-  ["P16", "notifications.github.example.project.PR.7.checks", "corrupt"],
-  ["P17", "notifications.github.example.project.pr.7.Checks", "corrupt"],
+  ["P13", "notifications.github.Example.project.pr.7", "absent"],
+  ["P14", "notifications.github.example.Project.pr.7.merge_state", "absent"],
+  ["P15", "notifications.github.example.project.pr.7.*", "absent", "Example/Project"],
+  ["P16", "notifications.github.example.project.PR.7.checks", "unknown"],
+  ["P17", "notifications.github.example.project.pr.7.Checks", "unknown"],
   ["P18", "notifications.github.example.project.pr.8.checks", "queue", "example/project", 8],
   ["P19", "notifications.github.example.project.pr.8.checks", "missing"],
-  ["R01", "github.example.project.v2.pr.7", "corrupt", "example/project.v2"],
-  ["R02", "github.example.project.v2.pr.7.>", "corrupt", "example/project.v2"],
-  ["R03", "notifications.github.example.project.v2.pr.7.*", "corrupt", "example/project.v2"],
-  ["R04", "notifications.github.example.project.v2.pr.7.checks", "corrupt", "example/project.v2"],
-  ["R05", "notifications.github.example.project.v2.pr.7.checks.>", "corrupt", "example/project.v2"],
-  ["R06", "notifications.github.example.project.v2.pr.7.checks.*", "corrupt", "example/project.v2"],
-  ["R07", "github.example.project.v2.pr.7.pr.8.>", "corrupt", "example/project.v2.pr.7", 8],
-  ["R08", "github.example.project.v2.pr.7.pr.8.>", "idle", "example/project.v2"],
+  ["R01", "github.example.project.v2.pr.7", "unknown", "example/project.v2"],
+  ["R02", "github.example.project.v2.pr.7.>", "unknown", "example/project.v2"],
+  ["R03", "notifications.github.example.project.v2.pr.7.*", "unknown", "example/project.v2"],
+  ["R04", "notifications.github.example.project.v2.pr.7.checks", "unknown", "example/project.v2"],
+  ["R05", "notifications.github.example.project.v2.pr.7.checks.>", "unknown", "example/project.v2"],
+  ["R06", "notifications.github.example.project.v2.pr.7.checks.*", "unknown", "example/project.v2"],
+  ["R07", "github.example.project.v2.pr.7.pr.8.>", "unknown", "example/project.v2.pr.7", 8],
+  ["R08", "github.example.project.v2.pr.7.pr.8.>", "unknown", "example/project.v2"],
   ["R09", "notifications.github.example.project_v2.pr.7.checks", "absent", "example/project.v2"],
   ["R10", "notifications.github.example.project_v2.pr.7.checks", "absent", "example/project_v2"],
   ["R11", "notifications.github.example.project_v2.pr.7.>", "absent", "example/project.v2"],
@@ -3300,13 +3321,13 @@ const topicCases: readonly TopicCase[] = [
     "example/project.v2.pr.7",
     8,
   ],
-  ["R14", "notifications.github.example.project_v2.pr.7.checks.>", "corrupt", "example/project_v2"],
-  ["R15", "notifications.github.other.project.pr.7.>", "idle"],
-  ["R16", "notifications.github.example.other.pr.7.checks", "idle"],
-  ["R17", "notifications.github.example.project.v2.pr.7.>", "idle"],
-  ["R18", "notifications.github.example.project%2Ev2.pr.7.checks", "idle", "example/project.v2"],
-  ["R19", "notifications.github.example.project-\u212a.pr.7.>", "idle", "example/project-k"],
-  ["R20", "notifications.github.example.old-project.pr.7.merge_state", "idle"],
+  ["R14", "notifications.github.example.project_v2.pr.7.checks.>", "unknown", "example/project.v2"],
+  ["R15", "notifications.github.other.project.pr.7.>", "absent"],
+  ["R16", "notifications.github.example.other.pr.7.checks", "absent"],
+  ["R17", "notifications.github.example.project.v2.pr.7.>", "unknown"],
+  ["R18", "notifications.github.example.project%2Ev2.pr.7.checks", "absent", "example/project.v2"],
+  ["R19", "notifications.github.example.project-\u212a.pr.7.>", "absent", "example/project-k"],
+  ["R20", "notifications.github.example.old-project.pr.7.merge_state", "absent"],
   ["W01", "notifications.github.example.project.pr.*", "absent"],
   ["W02", "notifications.github.example.project.pr.>", "absent"],
   ["W03", "notifications.github.example.project.pr.*.checks", "absent"],
@@ -3317,49 +3338,49 @@ const topicCases: readonly TopicCase[] = [
   ["W08", "notifications.github.example.*.pr.7.>", "absent"],
   ["W09", "notifications.github.*.*.pr.7.merge_state", "absent"],
   ["W10", "notifications.github.*.*.pr.>.checks", "corrupt"],
-  ["W11", "notifications.github.example.project.*.7", "idle"],
-  ["W12", "notifications.github.example.project.*.7.checks", "idle"],
-  ["W13", "notifications.github.example.project.*.>", "idle"],
-  ["W14", "notifications.github.example.project.>", "idle"],
-  ["W15", "notifications.github.example.project.*", "idle"],
-  ["W16", "notifications.github.example.>", "idle"],
-  ["W17", "github.>", "idle"],
-  ["W18", "notifications.>", "idle"],
-  ["W19", ">", "idle"],
-  ["W20", "*", "idle"],
-  ["W21", "*.github.example.project.pr.7.checks", "idle"],
-  ["W22", "notifications.*.example.project.pr.7.checks", "idle"],
-  ["X01", "notifications.github.example.project.pr.7.checks.>", "corrupt"],
-  ["X02", "notifications.github.example.project.pr.7.checks.*", "corrupt"],
-  ["X03", "notifications.github.example.project.pr.7.comment.reply", "corrupt"],
-  ["X04", "notifications.github.example.project.pr.7.review.>", "corrupt"],
-  ["X05", "notifications.github.example.project.pr.7.mention.*", "corrupt"],
-  ["X06", "notifications.github.example.project.pr.7.merge_state.>", "corrupt"],
-  ["X07", "notifications.github.example.project.pr.7.8", "corrupt"],
-  ["X08", "notifications.github.example.project.pr.7.invented", "corrupt"],
-  ["X09", "notifications.github.example.project.pr.7.*.>", "corrupt"],
-  ["X10", "notifications.github.example.project.pr.*.*.>", "corrupt"],
+  ["W11", "notifications.github.example.project.*.7", "agent"],
+  ["W12", "notifications.github.example.project.*.7.checks", "agent"],
+  ["W13", "notifications.github.example.project.*.>", "agent"],
+  ["W14", "notifications.github.example.project.>", "agent"],
+  ["W15", "notifications.github.example.project.*", "agent"],
+  ["W16", "notifications.github.example.>", "agent"],
+  ["W17", "github.>", "agent"],
+  ["W18", "notifications.>", "agent"],
+  ["W19", ">", "agent"],
+  ["W20", "*", "unknown"],
+  ["W21", "*.github.example.project.pr.7.checks", "queue"],
+  ["W22", "notifications.*.example.project.pr.7.checks", "agent"],
+  ["X01", "notifications.github.example.project.pr.7.checks.>", "unknown"],
+  ["X02", "notifications.github.example.project.pr.7.checks.*", "unknown"],
+  ["X03", "notifications.github.example.project.pr.7.comment.reply", "unknown"],
+  ["X04", "notifications.github.example.project.pr.7.review.>", "unknown"],
+  ["X05", "notifications.github.example.project.pr.7.mention.*", "unknown"],
+  ["X06", "notifications.github.example.project.pr.7.merge_state.>", "unknown"],
+  ["X07", "notifications.github.example.project.pr.7.8", "unknown"],
+  ["X08", "notifications.github.example.project.pr.7.invented", "unknown"],
+  ["X09", "notifications.github.example.project.pr.7.*.>", "unknown"],
+  ["X10", "notifications.github.example.project.pr.*.*.>", "unknown"],
   ["X11", "notifications.github.example.project.pr.7.>.checks", "corrupt"],
   ["X12", "notifications.github.example.project.pr.>.7", "corrupt"],
   ["X13", "notifications.github.>.project.pr.7.checks", "corrupt"],
-  ["X14", "notifications.github.example.project.pr.7.*.pr.8", "corrupt"],
-  ["X15", "notifications.github.example.project.pr.checks.7", "corrupt"],
-  ["X16", "notifications.github.example.project.pr.7*", "corrupt"],
-  ["X17", "notifications.github.example.project.pr.7.checks>", "corrupt"],
-  ["X18", "notifications.github.example.project.pr.7.**", "corrupt"],
-  ["X19", "notifications.github.example.project.pr.7.>>", "corrupt"],
-  ["X20", "notifications.github.example.project.pr", "corrupt"],
+  ["X14", "notifications.github.example.project.pr.7.*.pr.8", "unknown"],
+  ["X15", "notifications.github.example.project.pr.checks.7", "unknown"],
+  ["X16", "notifications.github.example.project.pr.7*", "unknown"],
+  ["X17", "notifications.github.example.project.pr.7.checks>", "unknown"],
+  ["X18", "notifications.github.example.project.pr.7.**", "unknown"],
+  ["X19", "notifications.github.example.project.pr.7.>>", "unknown"],
+  ["X20", "notifications.github.example.project.pr", "absent"],
   ["X21", "notifications.github.example.project.pr.7.", "corrupt"],
   ["X22", "notifications.github.example.project.pr..7.checks", "corrupt"],
   ["X23", "notifications.github.example..pr.7.checks", "corrupt"],
   ["X24", "notifications.github..project.pr.7.checks", "corrupt"],
   ["X25", "notifications.github.example.project.pr.7. checks", "corrupt"],
-  ["X26", "notifications.github.example.project.pr.007", "corrupt"],
-  ["X27", "notifications.github.example.project.pr.0", "corrupt"],
-  ["X28", "notifications.github.example.project.pr.-7", "corrupt"],
-  ["X29", "notifications.github.example.project.pr.+7", "corrupt"],
-  ["X30", "notifications.github.example.project.pr.\uff17.checks", "corrupt"],
-  ["X31", "notifications.github.example.project.pr.7e0", "corrupt"],
+  ["X26", "notifications.github.example.project.pr.007", "absent"],
+  ["X27", "notifications.github.example.project.pr.0", "absent"],
+  ["X28", "notifications.github.example.project.pr.-7", "unknown"],
+  ["X29", "notifications.github.example.project.pr.+7", "unknown"],
+  ["X30", "notifications.github.example.project.pr.\uff17.checks", "unknown"],
+  ["X31", "notifications.github.example.project.pr.7e0", "unknown"],
   [
     "X32",
     "notifications.github.example.project.pr.2147483647.merge_state",
@@ -3370,7 +3391,7 @@ const topicCases: readonly TopicCase[] = [
   [
     "X33",
     "notifications.github.example.project.pr.2147483648.merge_state",
-    "corrupt",
+    "unknown",
     "example/project",
     2147483648,
   ],
@@ -3388,12 +3409,12 @@ const topicCases: readonly TopicCase[] = [
     "example/project",
     9007199254740991,
   ],
-  ["X36", "notifications.github.example.project.pr.9007199254740992.checks", "corrupt"],
-  ["X37", `notifications.github.example.project.pr.7.${"x".repeat(3990)}`, "corrupt"],
+  ["X36", "notifications.github.example.project.pr.9007199254740992.checks", "absent"],
+  ["X37", `notifications.github.example.project.pr.7.${"x".repeat(3990)}`, "unknown"],
   ["X38", `notifications.github.example.project.pr.7.${"x".repeat(3991)}`, "corrupt"],
-  ["X39-BOM", "notifications.github.example.project.pr.7.checks\uFEFF", "corrupt"],
-  ["X40-NBSP", "notifications.github.example.project.pr.7.checks\u00A0", "corrupt"],
-  ["X41-ZWSP", "notifications.github.example.project.pr.7.checks\u200B", "corrupt"],
+  ["X39-BOM", "notifications.github.example.project.pr.7.checks\uFEFF", "unknown"],
+  ["X40-NBSP", "notifications.github.example.project.pr.7.checks\u00A0", "unknown"],
+  ["X41-ZWSP", "notifications.github.example.project.pr.7.checks\u200B", "unknown"],
   ["X42-LF", "notifications.github.example.project.pr.7.checks\n", "corrupt"],
   ["X43-space", "notifications.github.example.project.pr.7.checks ", "corrupt"],
   [
@@ -3416,24 +3437,24 @@ const topicCases: readonly TopicCase[] = [
   [
     "D05-invalid-member",
     "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.pr.7.checks.>",
-    "corrupt",
+    ["agent", "corrupt"],
   ],
-  ["D06-invalid-legacy-key", "notifications.dispatch.issue.example-1.>", "corrupt"],
-  ["D07-invalid-qualified-key", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-.>", "corrupt"],
+  ["D06-invalid-legacy-key", "notifications.dispatch.issue.example-1.>", "unknown"],
+  ["D07-invalid-qualified-key", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-.>", "unknown"],
   ["D08-event-descendants", "notifications.dispatch.issue.EXAMPLE-1.issue.closed.>", "idle"],
   ["D09-invented-event", "notifications.dispatch.issue.EXAMPLE-1.invented.event", "idle"],
-  ["D10-legacy-issue", "notifications.dispatch.issue.EXAMPLE-1.issue.closed", "dispatch"],
-  ["D11-project-selector", "notifications.dispatch.issue.OTHER.>", "dispatch"],
-  ["D12-qualified-issue", "notifications.dispatch.issue.OTHER.EXAMPLE-1.artifact.*", "dispatch"],
+  ["D10-legacy-issue", "notifications.dispatch.issue.EXAMPLE-1.issue.closed", "agent"],
+  ["D11-project-selector", "notifications.dispatch.issue.OTHER.>", "agent"],
+  ["D12-qualified-issue", "notifications.dispatch.issue.OTHER.EXAMPLE-1.artifact.*", "agent"],
   [
     "D13-unusable-field-with-queue",
     "notifications.github.example.project.pr.7.checks github.example.project.pr.7.checks.>",
-    "corrupt",
+    ["queue", "corrupt"],
   ],
   ["D14-project-event", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "idle"],
   ["D15-no-status-event", "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.status.>", "idle"],
-  ["D16-wildcard-project", "notifications.dispatch.issue.*.EXAMPLE-1.issue.updated", "dispatch"],
-  ["D17-wildcard-legacy", "notifications.dispatch.issue.*.issue.updated", "dispatch"],
+  ["D16-wildcard-project", "notifications.dispatch.issue.*.EXAMPLE-1.issue.updated", "agent"],
+  ["D17-wildcard-legacy", "notifications.dispatch.issue.*.issue.updated", "agent"],
   ["D18-unmatchable-wildcard-legacy", "notifications.dispatch.issue.*.status.>", "idle"],
   ["F01", "notifications.notifications.github.example.project.pr.7.>", "idle"],
   ["F02", "GitHub.example.project.pr.7.>", "idle"],
@@ -3441,15 +3462,47 @@ const topicCases: readonly TopicCase[] = [
   ["F04", "Notifications.github.example.project.pr.7.>", "idle"],
   ["F05", ".notifications.github.example.project.pr.7.>", "corrupt"],
   ["F06", "", "corrupt"],
-  ["F07", "notifications.github.example.project.issue.7.comment", "idle"],
-  ["F08", "notifications.github.example.project.mention", "idle"],
-  ["F09", "notifications.github.example.project.merge_group", "idle"],
-  ["F10", "notifications.github.example.project.ci.pull_request.enqueued", "idle"],
+  ["F07", "notifications.github.example.project.issue.7.comment", "agent"],
+  ["F08", "notifications.github.example.project.mention", "agent"],
+  ["F09", "notifications.github.example.project.merge_group", "agent"],
+  ["F10", "notifications.github.example.project.ci.pull_request.enqueued", "absent"],
   ["F11", "notifications.github.example.project.stream.7.updated", "idle"],
-  ["F12", "notifications.github.example.project.workflow.pr.completed", "idle"],
-  ["F13", "notifications.dispatch.issue.EXA.EXA-1006.>", "dispatch"],
-  ["F14", "notifications.github.other.project.pr.7.checks", "unknown"],
+  ["F12", "notifications.github.example.project.workflow.pr.completed", "agent"],
+  ["F13", "notifications.dispatch.issue.EXA.EXA-1006.>", "agent"],
+  ["F14", "notifications.github.other.project.pr.7.checks", "absent"],
   ["F15", "notifications.github.example.project.pr.7.checks", "ci"],
+  ["F01 without idle", "notifications.notifications.github.example.project.pr.7.>", "unknown"],
+  ["F02 without idle", "GitHub.example.project.pr.7.>", "unknown"],
+  ["F03 without idle", "notifications.GitHub.example.project.pr.7.>", "unknown"],
+  ["F04 without idle", "Notifications.github.example.project.pr.7.>", "unknown"],
+  ["F11 without idle", "notifications.github.example.project.stream.7.updated", "unknown"],
+  ["D14 without idle", "notifications.dispatch.issue.EXAMPLE-1.user_state.updated", "unknown"],
+  ["D14 project", "notifications.dispatch.project.EXAMPLE.user_state.updated", "agent"],
+  ["historical issue key", "notifications.dispatch.issue.T-1.issue.updated", "agent"],
+  ["qualified historical issue key", "notifications.dispatch.issue.TT.T-1.issue.updated", "agent"],
+  ["legacy role", "notifications.role.unread", "agent"],
+  ["legacy role exception", "notifications.envoy.exceptions.notifications.role.unread", "agent"],
+  ["no-project agent", "notifications.agent._.ses_sample", "agent"],
+  ["no-project role", "notifications.role._.lead-reviewer", "agent"],
+  ["no legacy agent descendants", "notifications.agent.ses_sample.>", "unknown"],
+  ["Actions zero run number", "notifications.github.example.project.job.0.completed", "agent"],
+  ["Actions padded run number", "notifications.github.example.project.job.007.completed", "agent"],
+  ["single wrapped team", "notifications.envoy.exceptions.notifications.team.sample", "agent"],
+  [
+    "double wrapped team",
+    "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.team.sample",
+    "unknown",
+  ],
+  ["Ghost Wispr", "notifications.ghostwispr.20260326041405.session.ended", "agent"],
+  [
+    "dotted WhatsApp ID",
+    "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.message",
+    "agent",
+  ],
+  ["global Legion wake", "notifications.legion.wake", "agent"],
+  ["B5 exactly 4,032 wire bytes", `team.${"x".repeat(4013)}`, "agent"],
+  ["B5 over the wire limit by one", `team.${"x".repeat(4014)}`, "corrupt"],
+  ["wildcard requires more publishable bytes", `*.role.*.${"x".repeat(4023)}`, "unknown"],
 ];
 
 const topicIdle: LegionRecords = {
@@ -3484,10 +3537,12 @@ function recordedEnvoyWait(topic: string | null): StateSet {
   });
 }
 
-for (const [id, topic, expected, repository = "example/project", pr = 7] of topicCases) {
+for (const [id, topic, expectedByPath, repository = "example/project", pr = 7] of topicCases) {
   for (const path of ["direct", "subscription"] as const) {
-    test(`PR topic ${id} ${path}`, () => {
+    test(`Envoy topic ${id} ${path}`, () => {
       const direct = path === "direct";
+      const expected =
+        typeof expectedByPath === "string" ? expectedByPath : expectedByPath[direct ? 0 : 1];
       const envoyCalls = direct ? [] : recordedSubscription(0, topic);
       if (!direct) expect(envoyCalls).toHaveLength(1);
       const set = recordedEnvoyWait(direct ? topic : null);
@@ -3507,35 +3562,92 @@ for (const [id, topic, expected, repository = "example/project", pr = 7] of topi
         exact(0, 2000)
       );
       const rule = direct ? "6" : "7";
-      const key = direct && expected === "corrupt" ? topic : topic.replace(/^notifications\./, "");
+      const inputSource = direct ? "intervals" : "envoyCalls";
       const verdicts = {
         queue: ["merge_queue_wait", rule, []],
         ci: ["ci_wait", rule, []],
-        dispatch: ["agent_wait", rule, []],
+        agent: ["agent_wait", rule, []],
         idle: ["idle", "10", []],
-        unknown: ["cause_unknown", "14", []],
+        unknown: [
+          "cause_unknown",
+          "14",
+          [
+            source(
+              inputSource,
+              JSON.stringify([direct ? "example-call" : "subscribe-0", topic]),
+              "unrecognized"
+            ),
+            source("intervals", "message_wait [0,2000)", "absent"),
+          ],
+        ],
         missing: ["cause_unknown", "gap", [source("pullRequests", "pull request 8", "absent")]],
-        absent: [
-          "cause_unknown",
-          "gap",
-          [source(direct ? "intervals" : "envoyCalls", key, "absent")],
-        ],
-        corrupt: [
-          "cause_unknown",
-          "gap",
-          [source(direct ? "intervals" : "envoyCalls", key, "corrupt")],
-        ],
+        absent: ["cause_unknown", "gap", [source(inputSource, topic, "absent")]],
+        corrupt: ["cause_unknown", "gap", [source(inputSource, topic, "corrupt")]],
       } as const;
       const [member, ruleId, sources] = verdicts[expected];
       expect(split.slices.map(topicSlice)).toEqual([[member, 0n, 2_000_000_000n, ruleId, sources]]);
       expect(split.sumsNs.merge_queue_wait).toBe(expected === "queue" ? 2_000_000_000n : 0n);
       expect(split.sumsNs[member]).toBe(2_000_000_000n);
+      if (expected === "unknown") {
+        const narrow = splitSession(
+          recoveryInput([...set.intervals], { set, repository, pullRequests, envoyCalls }),
+          exact(100, 1600)
+        );
+        expect(narrow.slices.map(topicSlice)).toEqual([
+          ["cause_unknown", 100_000_000n, 1_600_000_000n, "14", sources],
+        ]);
+      }
       if (expected === "absent")
         expect(split.slices[0]?.reason).toMatch(/repository|identify one pull request/);
       if (expected === "corrupt") expect(split.slices[0]?.reason).toMatch(/topic|subject/);
     });
   }
 }
+
+test.each([
+  ["weather.x", "notifications.weather.x"],
+  ["notifications.weather.x", "weather.x"],
+])("%s remains as evidence after unsubscribing from %s", (subscribed, other) => {
+  const set = recordedEnvoyWait(null);
+  const session = recoveryInput([...set.intervals], {
+    set,
+    envoyCalls: [
+      ...recordedSubscription(0, subscribed),
+      ...recordedSubscription(1000, other, "unsubscribe"),
+    ],
+  });
+  const sources = [
+    source("envoyCalls", JSON.stringify(["subscribe-0", subscribed]), "unrecognized"),
+    source("intervals", "message_wait [0,2000)", "absent"),
+  ];
+  const full = splitSession(session, exact(0, 2000));
+  expect(full.slices.map(topicSlice)).toEqual([
+    ["cause_unknown", 0n, 2_000_000_000n, "14", sources],
+  ]);
+  const narrow = splitSession(session, exact(1100, 1900));
+  expect(narrow.slices.map(topicSlice)).toEqual([
+    ["cause_unknown", 1_100_000_000n, 1_900_000_000n, "14", sources],
+  ]);
+});
+
+test.each([
+  "notifications.github.example.project.issue.7.comment",
+  "notifications.github.example.project.mention",
+  "notifications.github.example.project.merge_group",
+  "notifications.github.example.project.workflow.pr.completed",
+])("a publisher filter gives time even without independent idle evidence for %s", (raw) => {
+  const direct = splitSession(recoveryInput([...recordedEnvoyWait(raw).intervals]), exact(0, 2000));
+  const subscription = splitSession(
+    recoveryInput([...recordedEnvoyWait(null).intervals], {
+      envoyCalls: recordedSubscription(0, raw),
+    }),
+    exact(0, 2000)
+  );
+  expect(direct.slices.map(topicSlice)).toEqual([["agent_wait", 0n, 2_000_000_000n, "6", []]]);
+  expect(subscription.slices.map(topicSlice)).toEqual([
+    ["agent_wait", 0n, 2_000_000_000n, "7", []],
+  ]);
+});
 
 test.each([
   "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.pr.7.checks",
@@ -3626,18 +3738,11 @@ test("PR topic X01 subscription cannot renew a closed PR", () => {
   );
   expect(split.slices.map(topicSlice)).toEqual([
     ["merge_queue_wait", 0n, 1_000_000_000n, "7", []],
-    ["idle", 1_000_000_000n, 1_200_000_000n, "10", []],
-    [
-      "cause_unknown",
-      1_200_000_000n,
-      2_000_000_000n,
-      "gap",
-      [source("envoyCalls", "github.example.project.pr.7.checks.>", "corrupt")],
-    ],
+    ["idle", 1_000_000_000n, 2_000_000_000n, "10", []],
   ]);
   expect(split.sumsNs.merge_queue_wait).toBe(1_000_000_000n);
-  expect(split.sumsNs.idle).toBe(200_000_000n);
-  expect(split.sumsNs.cause_unknown).toBe(800_000_000n);
+  expect(split.sumsNs.idle).toBe(1_000_000_000n);
+  expect(split.sumsNs.cause_unknown).toBe(0n);
 });
 
 test("recovery C-CUT1 and C-CUT2 preserve cut notes only on decided time", () => {
@@ -3991,7 +4096,7 @@ test("recovery C-STATE1 reports an unrecognized state separately from a complete
   expect(read("parked").slices[0]).toMatchObject({
     member: "cause_unknown",
     ruleId: "14",
-    sources: [],
+    sources: [source("intervals", "parked [100,1000)", "absent")],
     reason: "the records do not identify the cause",
   });
   const unknown = read("dreaming");

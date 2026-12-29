@@ -451,7 +451,6 @@ const declareWaitArgs = z.object({
 });
 const writeArgs = z.object({ path: z.string(), content: z.unknown() });
 const evalCell = z.object({ code: z.string(), language: z.string().optional() });
-const notifications = "notifications.";
 
 function json(text: string): unknown {
   try {
@@ -492,10 +491,7 @@ function envoy(
   op: EnvoyCall["op"],
   topics: readonly string[] | null
 ) {
-  const short = topics?.map((t) =>
-    t.startsWith(notifications) ? t.slice(notifications.length) : t
-  );
-  return { envoy: { ...timing, op, topics: short ?? null } };
+  return { envoy: { ...timing, op, topics } };
 }
 
 function envoyArguments(

@@ -50,15 +50,6 @@ const coverage = [
 const declared = (row: Row): EvalAnswer =>
   "refused" in row.expect ? { refused: row.expect.refused } : row.expect.call;
 const runsInPython = (row: Row) => row.language === "py" && !/[%!]/.test(row.code);
-const short = (call: Call | "mixed" | null) =>
-  call === null || call === "mixed" || call.topics === null
-    ? call
-    : {
-        op: call.op,
-        topics: call.topics.map((t) =>
-          t.startsWith("notifications.") ? t.slice("notifications.".length) : t
-        ),
-      };
 const fromRow = (row: Row, raised: boolean) =>
   callFromRow({
     call_id: row.id,
@@ -115,19 +106,19 @@ for (const v of versions)
             ? { op: answer.envoy.op, topics: answer.envoy.topics }
             : undefined;
       if (answer !== null && "envoy" in answer && answer.envoy.outcome === "unknown") {
-        const possible = "call" in row.expect ? short(row.expect.call) : undefined;
+        const possible = "call" in row.expect ? row.expect.call : undefined;
         if (run.raised === null || !Bun.deepEquals(read, possible))
           wrong.push({ id: row.id, uncertain: read, possible, raised: run.raised });
         continue;
       }
       if (row.limit !== undefined) {
-        if (!Bun.deepEquals(read, declared(row)) || Bun.deepEquals(read, short(run.ran)))
+        if (!Bun.deepEquals(read, declared(row)) || Bun.deepEquals(read, run.ran))
           wrong.push({ id: row.id, limit: row.limit, read, ran: run.ran });
         continue;
       }
       if (answer !== null && !("envoy" in answer) && !("unparsed" in answer))
         wrong.push({ id: row.id, answer });
-      else if (read !== undefined && !Bun.deepEquals(read, short(run.ran)))
+      else if (read !== undefined && !Bun.deepEquals(read, run.ran))
         wrong.push({ id: row.id, read, ran: run.ran, raised: run.raised });
     }
     expect(wrong).toEqual([]);
