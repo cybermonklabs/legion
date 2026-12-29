@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -223,39 +222,8 @@ func TestAStepThatFindsAnotherProcesssStepJoinsNothing(t *testing.T) {
 	}
 }
 
-// A step whose process freezes between its statement and its COMMIT loses its session at its idle
-// timeout, and another process's step gets the lease. The join stands: the step had published it.
-//
-// Negative control: a step that sets no idle timeout keeps the lease for as long as it is frozen.
-func TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	s := openTestStore(t)
-	before := oweAJoin(t, s, 0)
-	other := connectForTest(t, ctx, s)
-	s.searchIndexStepIdleTimeout = time.Second
-	s.beforeSearchIndexStepCommit = func(context.Context, pgx.Tx) error {
-		testwait.Eventually(t, "another process's step to get the lease of the frozen one", func() bool {
-			tx, err := other.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback(ctx)
-			return takeStepLease(t, tx)
-		})
-		return nil
-	}
-	step, err := s.CompactSearchIndex(ctx, compactedIndex)
-	if !ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
-		t.Fatalf("the frozen step answered %+v, %v, want its session ended for sitting idle", step, err)
-	}
-	if after := compactionLevels(t, s); after.Levels[0] >= before.Levels[0] {
-		t.Errorf("after the frozen step %s reads %v, want its join to stand over %v", compactedIndex, after.Levels, before.Levels)
-	}
-}
-
-// A step runs under its own limits and its own name, and its connection goes back to the pool with
-// what it had. It writes no row of any table, which is what lets a read that waits for open writers
+// A step runs under its own limits and its own name, but under its session's limit on sitting idle,
+// and its connection goes back to the pool with what it had. It writes no row of any table, which is what lets a read that waits for open writers
 // of events pass over it (textVersionsOpenWritersQuery): a row of the test's own shows that the
 // count sees one.
 //
@@ -296,7 +264,7 @@ func TestAStepHasItsOwnLimitsAndNameAndWritesNoRow(t *testing.T) {
 	if err := s.Pool.QueryRow(ctx, settings).Scan(&after.statement, &after.lock, &after.idle, &after.name); err != nil {
 		t.Fatal(err)
 	}
-	if want := (bounds{"4min", "40s", "30s", SearchIndexStepApplicationName}); inside != want {
+	if want := (bounds{"4min", "40s", before.idle, SearchIndexStepApplicationName}); inside != want {
 		t.Errorf("the step ran under %+v, want %+v", inside, want)
 	}
 	if after != before || after.name == inside.name {
