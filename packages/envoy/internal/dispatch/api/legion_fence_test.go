@@ -1426,7 +1426,8 @@ type fenceRouteWrite struct {
 }
 
 // TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each write of the Legion daemon's client
-// that a route serves, which the table here lists and a new one joins, a write of FENCEA's daemon
+// that a route serves, which the table here or a TestARaiseRefuses… table of its own lists and a new
+// one joins, a write of FENCEA's daemon
 // at FENCEA/2 that would store something passes the first check under fence 2 and is held
 // there (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is raised
 // to 3; released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row
@@ -1603,6 +1604,11 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			return request
 		}},
 	}
+	rig.requireARaiseRefusesEach(t, memory, writes)
+}
+
+func (rig *fenceRig) requireARaiseRefusesEach(t *testing.T, memory *filestest.Memory, writes []fenceRouteWrite) {
+	t.Helper()
 	for _, write := range writes {
 		name := write.route
 		if write.also != "" {
