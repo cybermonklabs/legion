@@ -183,6 +183,10 @@ func goingAgentReadRoute(pattern string) bool {
 		"/api/v1/people", "/api/v2/projects", "/api/v2/projects/{key}/labels",
 		"/api/v2/issues/{key}/comments", "/api/v2/artifacts/{id}", "/api/v2/search-results":
 		return true
+	case "/api/v2/issues/{key}/asks", "/api/v2/issues/{key}/messages", "/api/v2/issues/{key}/handoffs",
+		"/api/v2/issues/{key}/events", "/api/v2/issues/{key}/artifacts", "/api/v2/asks",
+		"/api/v2/projects/{key}/artifacts", "/api/v2/artifacts/{id}/versions/{number}":
+		return true
 	}
 	return false
 }
@@ -214,6 +218,8 @@ func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequ
 		path = "/api/v2/priorities"
 	case agentwire.ReadRoster:
 		path = "/api/v1/agents"
+	case questionReadTool:
+		return questionReadPath(request.Arguments)
 	case agentwire.ReadProgress, agentwire.ReadArchitecture:
 		var args goingrun.Context
 		if len(request.Arguments) != 0 && json.Unmarshal(request.Arguments, &args) != nil {

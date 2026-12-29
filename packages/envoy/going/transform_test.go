@@ -243,6 +243,36 @@ func TestAGroupHoldsEachRowOnce(t *testing.T) {
 	})
 }
 
+func TestARowWithoutAProjectHasTheProjectOfItsKey(t *testing.T) {
+	for _, row := range []struct{ name, chain, rows, want string }{
+		{
+			name:  "issues by project",
+			chain: `[{"op":"group","field":"project"},{"op":"count"}]`,
+			rows:  `[{"key":"DEMO-1"},{"key":"OPS-2"},{"key":"DEMO-3"}]`,
+			want:  `[{"count":2,"project":"DEMO"},{"count":1,"project":"OPS"}]`,
+		},
+		{
+			name:  "asks by the project of their issue",
+			chain: `[{"op":"filter","field":"project","is":"OPS"},{"op":"count"}]`,
+			rows:  `[{"id":"a","issue_key":"OPS-4"},{"id":"b","issue_key":"DEMO-7"},{"id":"c","issue_key":null}]`,
+			want:  `[{"count":1}]`,
+		},
+		{
+			name:  "a project the row holds",
+			chain: `[{"op":"group","field":"project"},{"op":"count"}]`,
+			rows:  `[{"key":"DEMO-1","project":"MOVED"}]`,
+			want:  `[{"count":1,"project":"MOVED"}]`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := runChain(t, row.chain, row.rows)
+			if err != nil || got != row.want {
+				t.Errorf("the chain answered %s, %v; want %s", got, err, row.want)
+			}
+		})
+	}
+}
+
 func TestAFilterOnPresentReadsAnEmptyListAsNoValue(t *testing.T) {
 	const rows = `[{"key":"DEMO-30","blocked_by":[]},{"key":"DEMO-31","blocked_by":["DEMO-30"]},{"key":"DEMO-32","blocked_by":null},{"key":"DEMO-33"}]`
 	for _, row := range []struct{ name, chain, want string }{

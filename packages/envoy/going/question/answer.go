@@ -1,0 +1,720 @@
+package question
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+const (
+	searchLimit     = 10
+	hitsKept        = 6
+	targetsKept     = 3
+	subjectsOffered = 8
+	listPage        = 250
+	listPages       = 4
+	commentsRead    = 100
+	eventsRead      = 100
+	itemChars       = 3000
+	documentChars   = 12000
+	workIssuesKept  = 12
+)
+
+var issueKey = regexp.MustCompile(`(?i)\b` + text.IssueKeyShape + `\b`)
+
+type projectRead struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
+type hit struct {
+	Kind  string `json:"kind"`
+	Owner struct {
+		Kind       string `json:"kind"`
+		Key        string `json:"key"`
+		Title      string `json:"title"`
+		Status     string `json:"status"`
+		Project    string `json:"project"`
+		Slug       string `json:"slug"`
+		ArtifactID string `json:"artifact_id"`
+		Name       string `json:"name"`
+	} `json:"owner"`
+	Artifact *struct {
+		Slug string `json:"slug"`
+		Name string `json:"name"`
+	} `json:"artifact"`
+	ID      string `json:"id"`
+	Snippet string `json:"snippet"`
+	Href    string `json:"href"`
+}
+
+type answer struct {
+	run      Run
+	request  Request
+	page     *issueRead
+	projects []projectRead
+	hits     []hit
+	look     firstLook
+	issues   map[string]issueRead
+	cites    []citation
+	cited    map[string]int
+	read     []string
+	facts    []string
+	blocks   []going.BlockData
+	shaped   bool
+	lists    map[string]listed
+}
+
+func newAnswer(run Run, request Request) *answer {
+	return &answer{run: run, request: request, issues: map[string]issueRead{}, cited: map[string]int{}, lists: map[string]listed{}}
+}
+
+func (a *answer) get(ctx context.Context, label, path string, into any) (Read, bool, error) {
+	read, err := a.run.Get(ctx, label, path)
+	if err != nil {
+		return read, false, err
+	}
+	if read.Status/100 != 2 {
+		return read, false, nil
+	}
+	a.read = append(a.read, string(read.Body))
+	if into == nil {
+		return read, true, nil
+	}
+	if err := decode(read.Body, into); err != nil {
+		return read, false, fmt.Errorf("question: read %s: %w", path, err)
+	}
+	return read, true, nil
+}
+
+func (a *answer) cite(item Item, body string) string {
+	if at, held := a.cited[item.Href]; held {
+		if body != "" && !strings.Contains(a.cites[at].text, body) {
+			a.cites[at].text += "\n" + body
+		}
+		return a.cites[at].ref
+	}
+	ref := strconv.Itoa(len(a.cites) + 1)
+	a.cited[item.Href] = len(a.cites)
+	a.cites = append(a.cites, citation{Item: item, ref: ref, text: body})
+	return ref
+}
+
+func (a *answer) citeIssue(issue issueRead, body string) string {
+	return a.cite(Item{Kind: "issue", ID: issue.Key, Title: issue.Title, Href: issueHref(issue.Key)}, body)
+}
+
+func (a *answer) gather(ctx context.Context) error {
+	if a.request.Issue != "" {
+		var page issueRead
+		if _, found, err := a.get(ctx, "Read "+a.request.Issue, "/api/v2/issues/"+escapedPath(a.request.Issue), &page); err != nil {
+			return err
+		} else if found {
+			a.page = &page
+			a.issues[page.Key] = page
+		}
+	}
+	var found list[hit]
+	if _, _, err := a.get(ctx, fmt.Sprintf("Searched Dispatch for “%s”", a.request.Words),
+		"/api/v2/search-results?"+query(map[string]string{"q": a.request.Words, "limit": strconv.Itoa(searchLimit)}), &found); err != nil {
+		return err
+	}
+	a.hits = found.Items
+	var projects list[projectRead]
+	if _, _, err := a.get(ctx, "Read the projects", "/api/v2/projects?limit=200", &projects); err != nil {
+		return err
+	}
+	a.projects = projects.Items
+	if err := a.judgeFirst(ctx); err != nil {
+		return err
+	}
+	targets := a.targets()
+	for _, key := range targets {
+		if err := a.readIssue(ctx, key, len(targets) == 1); err != nil {
+			return err
+		}
+	}
+	if len(targets) > 0 || !a.wantsListing(targets) {
+		if err := a.readHits(ctx, targets); err != nil {
+			return err
+		}
+	}
+	if a.look.work && len(targets) == 0 && !a.wantsListing(targets) {
+		if err := a.readWork(ctx); err != nil {
+			return err
+		}
+	}
+	if a.look.work {
+		if err := a.readRoster(ctx); err != nil {
+			return err
+		}
+	}
+	if a.wantsListing(targets) {
+		if err := a.list(ctx, targets); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type rosterRow struct {
+	SessionID    string  `json:"session_id"`
+	Title        string  `json:"title"`
+	State        string  `json:"state"`
+	LastSeen     int64   `json:"last_seen"`
+	OpenAsks     int     `json:"open_asks"`
+	LastActivity *string `json:"last_activity"`
+}
+
+func (a *answer) readRoster(ctx context.Context) error {
+	read, err := a.run.Get(ctx, "Read the agent roster", "/api/v1/agents")
+	if err != nil {
+		return err
+	}
+	var roster []rosterRow
+	if read.Status != 200 || decode(read.Body, &roster) != nil {
+		a.facts = append(a.facts, fmt.Sprintf("The agent roster could not be read (status %d), so whether a session is live, unresponsive or gone is not known here. Say that the session's state could not be read, and answer from the records.", read.Status))
+		return nil
+	}
+	a.read = append(a.read, string(read.Body))
+	on := map[string]bool{}
+	for _, row := range roster {
+		on[row.SessionID] = true
+		line := fmt.Sprintf("Agent roster: the session %q (%s) is %s, last seen %s", row.Title, row.SessionID, row.State, seenAt(row.LastSeen))
+		if row.LastActivity != nil && *row.LastActivity != "" {
+			line += ", last active " + *row.LastActivity
+		}
+		a.facts = append(a.facts, line+".")
+	}
+	for _, key := range slices.Sorted(maps.Keys(a.issues)) {
+		issue := a.issues[key]
+		if issue.Claim != nil && issue.Claim.Actor.Kind == "session" && !on[issue.Claim.Actor.ID] {
+			a.facts = append(a.facts, fmt.Sprintf("The session %s, which holds the claim of %s, is not on the agent roster: it is gone.", issue.Claim.Actor.ID, key))
+		}
+	}
+	return nil
+}
+
+func seenAt(at int64) string {
+	if at > 1e12 {
+		return time.UnixMilli(at).UTC().Format(time.RFC3339)
+	}
+	return time.Unix(at, 0).UTC().Format(time.RFC3339)
+}
+
+func (a *answer) judgeFirst(ctx context.Context) error {
+	subjects := a.subjects()
+	questions := a.firstQuestions(subjects)
+	state, err := json.Marshal(a.state())
+	if err != nil {
+		return err
+	}
+	found, err := a.run.Decide(ctx, state, questions)
+	if err != nil {
+		return err
+	}
+	if missed := misanswered(questions, found); missed != "" {
+		return fmt.Errorf("question: the decision model answered no %s", missed)
+	}
+	a.look = readFirstLook(found)
+	return nil
+}
+
+type judgeState struct {
+	Request     string   `json:"request"`
+	ThisIssue   string   `json:"this_issue,omitempty"`
+	ThisProject string   `json:"this_project,omitempty"`
+	Page        string   `json:"page,omitempty"`
+	Earlier     []Turn   `json:"earlier,omitempty"`
+	Found       []string `json:"found_by_search,omitempty"`
+}
+
+func (a *answer) state() judgeState {
+	state := judgeState{Request: a.request.Words, ThisProject: a.request.Project, Page: a.request.Path, Earlier: a.request.Earlier}
+	if a.page != nil {
+		state.ThisIssue = a.page.Key + ": " + a.page.Title
+		state.ThisProject = projectOf(a.page.Key)
+	}
+	for _, found := range a.hits[:min(len(a.hits), hitsKept)] {
+		state.Found = append(state.Found, found.line())
+	}
+	return state
+}
+
+func projectOf(key string) string {
+	project, _, _ := strings.Cut(key, "-")
+	return project
+}
+
+func (h hit) issue() string {
+	if h.Owner.Kind == "issue" {
+		return h.Owner.Key
+	}
+	return ""
+}
+
+func (h hit) line() string {
+	snippet := strings.NewReplacer("<mark>", "", "</mark>", "").Replace(h.Snippet)
+	switch {
+	case h.Kind == "issue":
+		return fmt.Sprintf("issue %s: %s", h.Owner.Key, h.Owner.Title)
+	case h.Owner.Kind == "issue":
+		return fmt.Sprintf("%s on %s (%s): %s", h.Kind, h.Owner.Key, h.Owner.Title, cut(snippet, 200))
+	}
+	return fmt.Sprintf("%s %s of %s: %s", h.Kind, h.Owner.Name, h.Owner.Project, cut(snippet, 200))
+}
+
+func (a *answer) named() []string {
+	var keys []string
+	for _, key := range issueKey.FindAllString(a.request.Words, -1) {
+		if key = strings.ToUpper(key); !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+func (a *answer) subjects() map[string]string {
+	subjects := map[string]string{"none": "no single issue: the request names none, or asks about many"}
+	add := func(key, about string) {
+		if _, held := subjects[key]; !held && len(subjects) <= subjectsOffered {
+			subjects[key] = about
+		}
+	}
+	if a.page != nil {
+		add(a.page.Key, "this_issue, "+a.page.Title)
+	}
+	for _, key := range a.named() {
+		add(key, "named in the request")
+	}
+	for at := len(a.request.Earlier) - 1; at >= 0; at-- {
+		for _, key := range issueKey.FindAllString(a.request.Earlier[at].Answer+" "+a.request.Earlier[at].Words, -1) {
+			add(strings.ToUpper(key), "named in an earlier turn")
+		}
+	}
+	for _, found := range a.hits {
+		if key := found.issue(); key != "" {
+			add(key, found.Owner.Title)
+		}
+	}
+	return subjects
+}
+
+func (a *answer) targets() []string {
+	targets := a.named()
+	if subject := a.look.subject; subject != "" && subject != "none" && !slices.Contains(targets, subject) {
+		targets = append(targets, subject)
+	}
+	if len(targets) == 0 && a.look.this && a.page != nil {
+		targets = append(targets, a.page.Key)
+	}
+	if a.look.listing && len(a.named()) == 0 && !a.look.children && !a.look.blockers {
+		return nil
+	}
+	return targets[:min(len(targets), targetsKept)]
+}
+
+func (a *answer) issue(ctx context.Context, key string) (issueRead, bool, error) {
+	if issue, held := a.issues[key]; held {
+		return issue, true, nil
+	}
+	var issue issueRead
+	_, found, err := a.get(ctx, "Read "+key, "/api/v2/issues/"+escapedPath(key), &issue)
+	if found {
+		a.issues[key] = issue
+	}
+	return issue, found, err
+}
+
+func (a *answer) readIssue(ctx context.Context, key string, deep bool) error {
+	issue, found, err := a.issue(ctx, key)
+	if err != nil || !found {
+		return err
+	}
+	a.citeIssue(issue, issue.whole())
+	path := "/api/v2/issues/" + escapedPath(key)
+	look := a.look
+	general := !look.children && !look.discussion && !look.document && !look.asks && !look.history && !look.blockers && !look.work
+	if deep || look.discussion || general {
+		if err := a.readComments(ctx, issue, path); err != nil {
+			return err
+		}
+	}
+	if deep || look.asks || look.discussion || look.work || general {
+		if err := a.readAsks(ctx, issue, path); err != nil {
+			return err
+		}
+	}
+	if deep || look.work || look.discussion || general {
+		if err := a.readMessages(ctx, issue, path); err != nil {
+			return err
+		}
+	}
+	if look.work {
+		var handoffs list[json.RawMessage]
+		if _, found, err := a.get(ctx, "Read the handoffs of "+key, path+"/handoffs", &handoffs); err != nil {
+			return err
+		} else if found && len(handoffs.Items) > 0 {
+			for _, handoff := range handoffs.Items {
+				a.citeIssue(issue, "handoff on "+key+": "+cut(string(handoff), itemChars))
+			}
+		}
+	}
+	if deep || look.children || general {
+		if err := a.readChildren(ctx, issue); err != nil {
+			return err
+		}
+	}
+	if deep || look.document || general {
+		if err := a.readDocuments(ctx, issue, path); err != nil {
+			return err
+		}
+	}
+	if look.history {
+		if err := a.readEvents(ctx, issue, path); err != nil {
+			return err
+		}
+	}
+	if look.blockers || deep {
+		if err := a.readBlockers(ctx, issue); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *answer) readComments(ctx context.Context, issue issueRead, path string) error {
+	var comments list[commentRead]
+	_, found, err := a.get(ctx, "Read the comments of "+issue.Key, path+"/comments?limit="+strconv.Itoa(commentsRead), &comments)
+	if err != nil || !found {
+		return err
+	}
+	for _, comment := range comments.Items {
+		if comment.DeletedAt != nil {
+			continue
+		}
+		a.cite(Item{Kind: "comment", ID: comment.ID, Title: "a comment on " + issue.Key,
+			Href: "dispatch://" + issue.Key + "/comment/" + comment.ID}, cut(comment.whole(issue.Key), itemChars))
+	}
+	return nil
+}
+
+func (a *answer) readAsks(ctx context.Context, issue issueRead, path string) error {
+	var asks list[askRead]
+	_, found, err := a.get(ctx, "Read the asks of "+issue.Key, path+"/asks", &asks)
+	if err != nil || !found {
+		return err
+	}
+	for _, ask := range asks.Items {
+		a.cite(Item{Kind: "ask", ID: ask.ID, Title: "an ask on " + issue.Key,
+			Href: "dispatch://" + issue.Key + "/ask/" + ask.ID}, cut(ask.whole(issue.Key), itemChars))
+	}
+	return nil
+}
+
+func (a *answer) readMessages(ctx context.Context, issue issueRead, path string) error {
+	var messages list[messageRead]
+	_, found, err := a.get(ctx, "Read the messages of "+issue.Key, path+"/messages?limit=50", &messages)
+	if err != nil || !found {
+		return err
+	}
+	for _, message := range messages.Items {
+		a.cite(Item{Kind: "message", ID: message.ID, Title: "a message on " + issue.Key,
+			Href: "dispatch://" + issue.Key + "/message/" + message.ID}, cut(message.whole(issue.Key), itemChars))
+	}
+	return nil
+}
+
+func (a *answer) readChildren(ctx context.Context, issue issueRead) error {
+	var children list[issueRead]
+	_, found, err := a.get(ctx, "Read the sub-issues of "+issue.Key, "/api/v2/issues?"+query(map[string]string{"parent": issue.Key, "limit": strconv.Itoa(listPage)}), &children)
+	if err != nil || !found || len(children.Items) == 0 {
+		return err
+	}
+	done := 0
+	for _, child := range children.Items {
+		if child.ClosedAt != nil {
+			done++
+		}
+		a.citeIssue(child, "sub-issue of "+issue.Key+": "+child.line())
+	}
+	a.facts = append(a.facts, fmt.Sprintf("%s has %d sub-issues; %d of them are closed and %d open.", issue.Key, len(children.Items), done, len(children.Items)-done))
+	return nil
+}
+
+func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string) error {
+	var artifacts list[artifactRead]
+	_, found, err := a.get(ctx, "Read the documents of "+issue.Key, path+"/artifacts", &artifacts)
+	if err != nil || !found {
+		return err
+	}
+	if len(artifacts.Items) == 0 {
+		a.citeIssue(issue, issue.Key+" holds no spec and no file.")
+	}
+	for _, artifact := range artifacts.Items {
+		if err := a.readArtifact(ctx, artifact); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error {
+	item := Item{Kind: "document", ID: artifact.Slug, Title: artifact.title(), Href: artifact.href()}
+	if _, held := a.cited[item.Href]; held && artifact.Markdown == "" {
+		return nil
+	}
+	label := "Read " + artifact.title()
+	var content string
+	if artifact.Kind == "doc" {
+		var whole artifactRead
+		_, found, err := a.get(ctx, label, "/api/v2/artifacts/"+escapedPath(artifact.ID)+"?include=text", &whole)
+		if err != nil {
+			return err
+		}
+		content = whole.Markdown
+		if !found {
+			return nil
+		}
+	} else {
+		read, found, err := a.get(ctx, label, "/api/v2/artifacts/"+escapedPath(artifact.ID)+"/versions/"+strconv.Itoa(max(artifact.Version, 1)), nil)
+		if err != nil || !found {
+			return err
+		}
+		content = string(read.Body)
+	}
+	about := fmt.Sprintf("%s %q of %s", map[bool]string{true: "spec", false: "file"}[artifact.Primary], artifact.Name, artifact.owner())
+	if artifact.Kind == "doc" && !artifact.Primary {
+		about = fmt.Sprintf("document %q of %s", artifact.Name, artifact.owner())
+	}
+	if strings.TrimSpace(content) == "" {
+		a.cite(item, about+" is empty.")
+		return nil
+	}
+	a.cite(item, about+":\n"+cut(content, documentChars))
+	return nil
+}
+
+func (a *answer) readEvents(ctx context.Context, issue issueRead, path string) error {
+	var events list[eventRead]
+	_, found, err := a.get(ctx, "Read the history of "+issue.Key, path+"/events?limit="+strconv.Itoa(eventsRead), &events)
+	if err != nil || !found {
+		return err
+	}
+	lines := make([]string, 0, len(events.Items))
+	for _, event := range events.Items {
+		lines = append(lines, event.whole())
+	}
+	if len(lines) > 0 {
+		a.citeIssue(issue, "history of "+issue.Key+":\n"+strings.Join(lines, "\n"))
+	}
+	return nil
+}
+
+func (a *answer) readBlockers(ctx context.Context, issue issueRead) error {
+	for _, key := range issue.BlockedBy {
+		blocker, found, err := a.issue(ctx, key)
+		if err != nil {
+			return err
+		}
+		if found {
+			a.citeIssue(blocker, "blocks "+issue.Key+": "+blocker.line())
+		}
+	}
+	rows, step, err := a.listIssues(ctx, projectOf(issue.Key))
+	if err != nil || step == 0 {
+		return err
+	}
+	chain := going.Chain{{Op: going.TransformFilter, Field: "blocked_by", Has: new(going.Operand(issue.Key))}}
+	blocked, err := chain.Run(rows)
+	if err != nil {
+		return err
+	}
+	for _, row := range blocked {
+		var other issueRead
+		if remarshal(row, &other) == nil {
+			a.citeIssue(other, other.Key+" is blocked by "+issue.Key+": "+other.line())
+		}
+	}
+	if len(blocked) == 0 {
+		a.facts = append(a.facts, fmt.Sprintf("No issue of %s is blocked by %s.", projectOf(issue.Key), issue.Key))
+	}
+	return nil
+}
+
+func remarshal(from any, into any) error {
+	encoded, err := json.Marshal(from)
+	if err != nil {
+		return err
+	}
+	return decode(encoded, into)
+}
+
+func (a *answer) readHits(ctx context.Context, targets []string) error {
+	kept := 0
+	for _, found := range a.hits {
+		if kept == hitsKept {
+			break
+		}
+		owner := found.issue()
+		if owner != "" && slices.Contains(targets, owner) {
+			continue
+		}
+		kept++
+		snippet := strings.NewReplacer("<mark>", "", "</mark>", "").Replace(found.Snippet)
+		switch {
+		case found.Kind == "issue":
+			a.cite(Item{Kind: "issue", ID: owner, Title: found.Owner.Title, Href: issueHref(owner)},
+				fmt.Sprintf("issue %s · %s · %s (found by search)", owner, statusWords(found.Owner.Status), found.Owner.Title))
+		case found.Kind == "comment" || found.Kind == "ask" || found.Kind == "message":
+			a.cite(Item{Kind: found.Kind, ID: found.ID, Title: "a " + found.Kind + " on " + owner,
+				Href: "dispatch://" + owner + "/" + found.Kind + "/" + found.ID},
+				fmt.Sprintf("%s on %s (%s), found by search, in part: %s", found.Kind, owner, found.Owner.Title, cut(snippet, itemChars)))
+		case found.Kind == "document":
+			if err := a.readHitDocument(ctx, found, snippet, kept); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (a *answer) readHitDocument(ctx context.Context, found hit, snippet string, rank int) error {
+	artifact := artifactRead{ID: found.ID, Kind: "doc", Version: 1}
+	switch {
+	case found.Owner.Kind == "issue" && found.Artifact != nil:
+		key := found.Owner.Key
+		artifact.IssueKey, artifact.Slug, artifact.Name = &key, found.Artifact.Slug, found.Artifact.Name
+		artifact.Primary = found.Artifact.Slug == "spec"
+		artifact.Project = projectOf(key)
+	case found.Owner.Kind == "document":
+		artifact.Project, artifact.Slug, artifact.Name = found.Owner.Project, found.Owner.Slug, found.Owner.Name
+		artifact.ID = found.Owner.ArtifactID
+	default:
+		return nil
+	}
+	if a.look.document || rank <= 2 {
+		return a.readArtifact(ctx, artifact)
+	}
+	a.cite(Item{Kind: "document", ID: artifact.Slug, Title: artifact.title(), Href: artifact.href()},
+		fmt.Sprintf("document %q of %s, found by search, in part: %s", artifact.Name, artifact.owner(), cut(snippet, itemChars)))
+	return nil
+}
+
+func (a *answer) readWork(ctx context.Context) error {
+	scope := a.scope()
+	rows, step, err := a.listIssues(ctx, scope)
+	if err != nil || step == 0 {
+		return err
+	}
+	kept := 0
+	for _, row := range rows {
+		var issue issueRead
+		if remarshal(row, &issue) != nil || issue.ClosedAt != nil {
+			continue
+		}
+		if issue.Claim == nil && (issue.Route == nil || *issue.Route == "") {
+			continue
+		}
+		if _, held := a.issues[issue.Key]; !held {
+			a.issues[issue.Key] = issue
+		}
+		a.citeIssue(issue, issue.whole())
+		if kept++; kept <= workIssuesKept {
+			if err := a.readMessages(ctx, issue, "/api/v2/issues/"+escapedPath(issue.Key)); err != nil {
+				return err
+			}
+		}
+	}
+	if kept == 0 {
+		a.facts = append(a.facts, "No open issue "+scopeWords(scope)+" has a claim or a route to an agent session.")
+	}
+	return nil
+}
+
+func scopeWords(scope string) string {
+	if scope == "" {
+		return "in any project you can see"
+	}
+	return "of " + scope
+}
+
+func (a *answer) scope() string {
+	scope := a.look.scope
+	if scope == "all" {
+		return ""
+	}
+	if slices.ContainsFunc(a.projects, func(p projectRead) bool { return p.Key == scope }) {
+		return scope
+	}
+	return ""
+}
+
+type listed struct {
+	rows  []map[string]any
+	steps []int
+}
+
+func (a *answer) listIssues(ctx context.Context, project string) ([]map[string]any, int, error) {
+	read, err := a.listAll(ctx, "issues", project)
+	if err != nil || len(read.steps) == 0 {
+		return nil, 0, err
+	}
+	return read.rows, read.steps[0], nil
+}
+
+func (a *answer) listAll(ctx context.Context, what, project string) (listed, error) {
+	if held, read := a.lists[what+" "+project]; read {
+		return held, nil
+	}
+	out, err := a.readList(ctx, what, project)
+	if err == nil && len(out.steps) > 0 {
+		a.lists[what+" "+project] = out
+	}
+	return out, err
+}
+
+func (a *answer) readList(ctx context.Context, what, project string) (listed, error) {
+	base, label := "/api/v2/issues", "Read the issues "+scopeWords(project)
+	values := url.Values{}
+	if project != "" {
+		values.Set("project", project)
+	}
+	if what == "asks" {
+		base, label = "/api/v2/asks", "Read the asks "+scopeWords(project)
+		values.Set("state", "all")
+	}
+	var out listed
+	for page := range listPages {
+		values.Set("limit", strconv.Itoa(listPage))
+		values.Set("offset", strconv.Itoa(page*listPage))
+		var body struct {
+			Items []map[string]any `json:"items"`
+			Total int              `json:"total"`
+		}
+		shown := label
+		if page > 0 {
+			shown = fmt.Sprintf("%s, from row %d", label, page*listPage+1)
+		}
+		read, found, err := a.get(ctx, shown, base+"?"+values.Encode(), &body)
+		if err != nil || !found {
+			return out, err
+		}
+		out.rows = append(out.rows, body.Items...)
+		out.steps = append(out.steps, read.Step)
+		if len(out.rows) >= body.Total || len(body.Items) == 0 {
+			break
+		}
+	}
+	return out, nil
+}
