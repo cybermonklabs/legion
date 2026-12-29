@@ -559,14 +559,16 @@ func newV1Reader(t *testing.T, login string) *v1Reader {
 	return &v1Reader{client: &http.Client{Transport: transport}, login: login}
 }
 
-// v1AddedMembers are the members that #13801 (INFRA-3570) added to issue objects on main after the base.
+// v1AddedMembers are the members that #13801 (INFRA-3570) added to issue objects on main after the base. One is
+// cut out of the head's bodies; the two others have left /api/v1 again, and no body may hold them.
 var v1AddedMembers = []struct {
-	name string
-	text *regexp.Regexp
+	name   string
+	text   *regexp.Regexp
+	absent bool
 }{
-	{"eligible", regexp.MustCompile(`,"eligible":(?:true|false)`)},
-	{"unmet_blockers", regexp.MustCompile(`,"unmet_blockers":\[[^\]]*\]`)},
-	{"cancelled_close_seq", regexp.MustCompile(`,"cancelled_close_seq":[0-9]+`)},
+	{"eligible", regexp.MustCompile(`"eligible":`), true},
+	{"unmet_blockers", regexp.MustCompile(`"unmet_blockers":`), true},
+	{"cancelled_close_seq", regexp.MustCompile(`,"cancelled_close_seq":[0-9]+`), false},
 }
 
 type v1Added struct {
@@ -587,6 +589,9 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 		found := len(member.text.FindAllIndex(answer.body, -1))
 		switch {
 		case found == 0:
+		case member.absent:
+			r.added.wrong[at]++
+			t.Errorf("%s: a body holds %s, which has left /api/v1", read.name, member.name)
 		case p == r.base && !r.baseIsHead:
 			r.added.wrong[at]++
 			t.Errorf("%s: the base's body holds %s", read.name, member.name)
@@ -603,7 +608,7 @@ func (r *v1Reader) reportAdded(t *testing.T) {
 	r.added.mu.Lock()
 	defer r.added.mu.Unlock()
 	for at, member := range v1AddedMembers {
-		t.Logf("ZA %s: cut %q out of %d of the head's %d bodies, at %d issues; %d of the base's bodies held it", t.Name(), member.name, r.added.bodies[at], r.added.read, r.added.places[at], r.added.wrong[at])
+		t.Logf("ZA %s: cut %q out of %d of the head's %d bodies, at %d issues; %d bodies held it that may not", t.Name(), member.name, r.added.bodies[at], r.added.read, r.added.places[at], r.added.wrong[at])
 	}
 }
 
