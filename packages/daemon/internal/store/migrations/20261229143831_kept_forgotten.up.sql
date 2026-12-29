@@ -72,7 +72,7 @@
 --     join readmitted_approvals standing on standing.issue = root.key
 --       and standing.approved_version::text = queued.payload #>> '{catch_up,kept,approved}'
 --       and standing.latest_version::text = queued.payload #>> '{catch_up,kept,latest}'
---   where queued.kind = 'notice' and case when queued.payload #>> '{catch_up,generation}' ~ '^[0-9]+$'
+--   where queued.kind = 'none' and case when queued.payload #>> '{catch_up,generation}' ~ '^[0-9]+$'
 --     then (queued.payload #>> '{catch_up,generation}')::numeric
 --       < case when root.tree_generation > 0 then root.tree_generation else root.generation end end;
 --   if refused is not null then
