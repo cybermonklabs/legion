@@ -29,6 +29,7 @@ const checkScopeSeed = `
 const checkScopeWriter = `
 	grant select, insert, update, delete on all tables in schema public to dispatch_reader;
 	grant usage on all sequences in schema public to dispatch_reader;
+	grant execute on all functions in schema public to dispatch_reader;
 	alter table issues enable row level security;
 	create policy writer_reads on issues to dispatch_reader using (true);
 	create policy writer_sees_one_project on issues as restrictive to dispatch_reader using (project_key = 'SEEN')`
