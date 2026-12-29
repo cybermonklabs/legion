@@ -205,13 +205,14 @@ class MainCacheWorkflowTest(unittest.TestCase):
         bazel = cls.bin / "bazel"
         bazel.write_text(
             "#!/usr/bin/env bash\n"
-            'status=$BAZEL_BUILD_EXIT events=/dev/null small=\n[[ $1 == build ]] || status=$BAZEL_TEST_EXIT\n'
+            'status=$BAZEL_BUILD_EXIT events=/dev/null small= keep=default\n[[ $1 == build ]] || status=$BAZEL_TEST_EXIT\n'
             'started="{\\"id\\":{\\"started\\":{}},\\"started\\":{\\"command\\":\\"$1\\"}}"\n'
             'for arg in "$@"; do case $arg in\n'
             '--target_pattern_file=*) cp "${arg#*=}" "$BAZEL_SAW/$PART.$1" ;;\n'
             '--build_event_json_file=*) events=${arg#*=} ;;\n'
             '--jobs=*) jobs=${arg#*=} ;;\n--test_size_filters=*) small=${arg#*=} ;;\n'
-            'esac; done\necho "$1 $small $jobs" >> "$BAZEL_SAW/calls"\n'
+            '--keep_going=*) keep=${arg#*=} ;;\n'
+            'esac; done\necho "$1 $small $jobs keep_going=$keep" >> "$BAZEL_SAW/calls"\n'
             '[[ $1 != build || ! $small ]] || status=$BAZEL_TEST_BUILD_EXIT\n[[ $status != crashed ]] || exit 37\necho "$started" > "$events"\n'
             'saved=$RUNNER_TEMP/bazel-bep/ci-failed-targets.json\n'
             '[[ $1 != build || ! -f $saved ]] || cp "$saved" "$BAZEL_SAW/saved-before-build.json"\n'
@@ -327,15 +328,16 @@ class MainCacheWorkflowTest(unittest.TestCase):
     def test_a_pull_request_runs_its_small_tests_between_two_builds(self):
         selection, _ = self.select()
         for event, want in (
-            ("pull_request", ["build small 100", "test small 8", "build  100"]),
-            ("push", ["build  100", "test small 8"]),
-            (None, ["build  100", "test small 8"]),
+            ("pull_request", ["build small 100 keep_going=0", "test small 8 keep_going=default", "build  100 keep_going=0"]),
+            ("push", ["build  100 keep_going=1", "test small 8 keep_going=default"]),
+            (None, ["build  100 keep_going=1", "test small 8 keep_going=default"]),
         ):
             with self.subTest(event=event):
                 _, machine = self.take(selection, "rest", event=event)
                 self.assertEqual(self.step("main-cache", "Build and test", machine).returncode, 0)
-                self.assertEqual((self.saw / "calls").read_text().splitlines(), want)
+                calls = (self.saw / "calls").read_text().splitlines()
                 (self.saw / "calls").unlink()
+                self.assertEqual(calls, want)
 
     def test_the_step_fails_with_either_phase_and_each_phase_keeps_its_record(self):
         selection, _ = self.select()
@@ -397,13 +399,22 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 saved.unlink(missing_ok=True)
 
     def test_a_first_build_that_fails_once_is_named_in_the_tests_record(self):
-        selection, _ = self.select()
+        selection, _ = self.select("//:small", "//bazel/go:check_go_work_sum", "//:link")
         for first, kept in ((1, True), (0, False)):
             with self.subTest(first=first):
                 _, machine = self.take(selection, "rest", event="pull_request", test_build_exit=first)
-                self.assertEqual(self.step("main-cache", "Build and test", machine).returncode, first)
+                ran = self.step("main-cache", "Build and test", machine)
+                calls = (self.saw / "calls").read_text().splitlines()
+                (self.saw / "calls").unlink()
+                self.assertEqual(ran.returncode, first, ran.stderr)
+                self.assertEqual("::error::The first build of the small tests failed" in ran.stderr, kept)
+                self.assertEqual(calls, [
+                    "build small 100 keep_going=0", "test small 8 keep_going=default",
+                    "build  100 keep_going=0",
+                ])
                 self.assertEqual(self.step("main-cache", "Record failed targets and how Bazel ended", machine).returncode, 0)
                 records = Path(machine["RUNNER_TEMP"], "bazel-bep")
+                self.assertFalse((records / "go-work-sum-bep.json").exists())
                 self.assertEqual((records / "test-build.json").exists(), kept)
                 record = json.loads((records / "ci-failed-targets.json").read_text())
                 self.assertEqual((record["command"], record["termination"], record["exit_code"]), ("test", "exited", 0))

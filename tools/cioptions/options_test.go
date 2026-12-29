@@ -565,12 +565,11 @@ func TestConditionalBuildOptionsAreCompared(t *testing.T) {
 	const start = `ci_bazel_phase=test-build bazel build "${bazel_flags[@]}"`
 	const end = `--build_event_json_file="$BEP_DIR/test-build.json" || status=$?`
 	text := files[workflow]
-	flags := regexp.MustCompile(`(?s)\n +bazel_flags=\((.*?)\)\n`).FindStringSubmatch(text)
-	if len(flags) != 2 || strings.Count(text, start) != 1 || strings.Count(text, end) != 1 {
-		t.Fatal("could not find the shared flags and test prebuild in the workflow")
+	if strings.Count(text, start) != 1 || strings.Count(text, end) != 1 {
+		t.Fatal("could not find the test prebuild in the workflow")
 	}
 	for _, extra := range []string{"", " --action_env=FIXTURE=1"} {
-		conditional := `if ci_bazel_phase=test-build bazel build ` + strings.Join(strings.Fields(flags[1]), " ") + extra
+		conditional := "if " + start + extra
 		changed := strings.Replace(text, start, conditional, 1)
 		files[workflow] = strings.Replace(changed, end,
 			`--build_event_json_file="$BEP_DIR/test-build.json"; then :; else status=$?; fi`, 1)
@@ -620,6 +619,9 @@ func TestCIsBuildStepTakesOnlyTheLineThatSetupBazelWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	written := string(out)
+	if strings.Contains(written, "--sandbox_base") {
+		t.Fatal("keep build and test sandboxes on disk under the output base: bazel test also builds cold dependencies")
+	}
 	line := regexp.MustCompile(`(?m)^.*LEGION_TEST_SANDBOX.*\n`).FindString(written)
 	files := readCIFiles(t)
 	for _, workflow := range ciWorkflows {

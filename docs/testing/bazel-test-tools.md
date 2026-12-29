@@ -88,7 +88,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
   The proxy action and the checksum test declare the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
   `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
-  Pull-request CI runs it with the other selected small tests when the affected-target selection includes it.
+  The required pull-request job runs this small test for changes to the root `go.work` or `go.work.sum`, any `go.mod` or `go.sum`, or `packages/daemon/docker/worker.Dockerfile`.
+  It also runs when a changed file belongs to the `bazel/go` package.
   An edit below a file's imports does not invalidate its result.
   A target names one source for Go modules.
 
