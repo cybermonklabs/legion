@@ -21,14 +21,14 @@ import {
 } from "@legion/contracts/launcher";
 import { type DispatchCliIo, runDispatchCli, startTask } from "../dispatch-cli";
 import {
-  type PullRequestMeta,
-  type QueryPullRequest,
   checkCommitPushed,
   isAgentCommand,
   isDeclareWaitCommand,
   isReportCommand,
   isStartTaskCommand,
   launcherIdentity,
+  type PullRequestMeta,
+  type QueryPullRequest,
   runAgentCommand,
   runDeclareWaitCommand,
   runReportCommand,
@@ -5096,7 +5096,6 @@ describe("report resilience across failures", () => {
     expect(code).toBe(0);
     expect(putCount).toBe(1);
 
-    // The saved request file must exist and preserve the original body
     const savedFiles = readdirSync(dir).filter(
       (f) => f.endsWith(".json") && !f.endsWith(".answer.json") && !f.endsWith(".lock")
     );
@@ -5106,11 +5105,9 @@ describe("report resilience across failures", () => {
     expect(recoveredBody.outcome).toBe("completed");
     expect(recoveredBody.summary).toBe("run passed");
 
-    // The original DISPATCH_TOKEN must not appear in the saved file
     const rawBytes = readFileSync(join(dir, savedFiles[0]), "utf8");
     expect(rawBytes).not.toContain("tok");
 
-    // stdout says saved
     expect(stdout.join("")).toMatch(/saved/i);
   });
 
@@ -5118,7 +5115,6 @@ describe("report resilience across failures", () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
-    // First: a report body that pushes the saved request past 983040 bytes
     const bigBody = JSON.stringify({ outcome: "completed", padding: "x".repeat(983000) });
     const { io: io1, stderr: stderr1 } = collectIo();
     io1.fetchImpl = Object.assign(
@@ -5138,13 +5134,11 @@ describe("report resilience across failures", () => {
     );
     expect(code1).toBe(1);
     expect(stderr1.join("")).toContain("983040");
-    // No saved file from the oversized request
     const savedAfterBig = readdirSync(dir).filter(
       (f) => f.endsWith(".json") && !f.endsWith(".answer.json")
     );
     expect(savedAfterBig).toHaveLength(0);
 
-    // Second: a small report body that fits
     const { io: io2, stdout: stdout2 } = collectIo();
     io2.fetchImpl = Object.assign(
       async (_input: RequestInfo | URL, init?: RequestInit) =>
@@ -5586,11 +5580,6 @@ describe("ghQueryPull via offline gh stubs", () => {
     return sha;
   }
 
-  /**
-   * Create a stub `gh` executable that writes `stdoutText` to stdout,
-   * `stderrText` to stderr, and exits with `exitCode`.
-   * Returns the directory to prepend to PATH.
-   */
   function makeGhStub(exitCode: number, stdoutText: string, stderrText: string): string {
     const binDir = join(tempDir(), "bin");
     mkdirSync(binDir, { recursive: true });
@@ -5603,12 +5592,6 @@ describe("ghQueryPull via offline gh stubs", () => {
     return binDir;
   }
 
-  /**
-   * Call checkCommitPushed WITHOUT an injected queryPull, so it uses the real
-   * ghQueryPull code path. The stub gh on PATH controls the response.
-   * We must also set PATH in the current process so execFile("gh", ...) finds
-   * our stub. ghQueryPull reads process.env.PATH internally, so we save/restore.
-   */
   async function callWithGhStub(
     bare: string,
     repository: string,
@@ -5678,12 +5661,6 @@ describe("ghQueryPull via offline gh stubs", () => {
 });
 
 describe("push check argument shape boundaries", () => {
-  /**
-   * Regression tests proving the argument shapes to execFile cannot be steered
-   * by a tool argument. Each test sends a report body through runReportCommand
-   * with an attack pattern and verifies the check is skipped (no refusal, no
-   * process start) or the validated string is bounded.
-   */
   function reportWithBody(
     body: Record<string, unknown>
   ): [readonly string[], Record<string, string | undefined>] {
@@ -5931,14 +5908,6 @@ describe("push check argument shape boundaries", () => {
 });
 
 describe("push check PATH-stub integration (no injected lookups)", () => {
-  /**
-   * Create stub executables for git and gh in a temp directory.
-   * Each stub writes its argv and selected env vars to JSON files,
-   * then produces the specified stdout/stderr/exit code.
-   *
-   * The git stub also needs to produce branch-tip output so
-   * checkCommitPushed can parse it.
-   */
   function makeStubBin(opts: {
     gitStdout: string;
     gitExit: number;
@@ -6165,7 +6134,6 @@ describe("push check PATH-stub integration (no injected lookups)", () => {
     expect(allStderr).not.toContain(SYNTH_GH_CONFIG_DIR);
     expect(allStderr).not.toContain(SYNTH_XDG_CONFIG_HOME);
 
-    // gh stub was actually called (not just skipped)
     expect(readCapture(captureDir, "gh-argv.txt")).not.toBe("");
   });
 
@@ -6193,7 +6161,6 @@ describe("push check PATH-stub integration (no injected lookups)", () => {
       }
     );
 
-    // commit is pushed (branch tip match), so the report should be saved
     expect(code).not.toBe(1);
     const savedFiles = readdirSync(savedDir).filter((f) => f.endsWith(".json"));
     expect(savedFiles.length).toBeGreaterThan(0);

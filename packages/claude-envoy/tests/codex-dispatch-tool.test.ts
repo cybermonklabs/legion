@@ -342,13 +342,6 @@ describe("Codex dispatch tool subcommand classification", () => {
     "exec",
   ]
 
-  /**
-   * Scan bundle text for process-start call sites.  Discovers aliased
-   * child_process imports (e.g. `execFile as execFile2`) and extends the
-   * detection regex accordingly.  Returns site strings with aliases
-   * normalized back to their canonical imported name so reviewed-site
-   * keys remain stable across bundler renumberings.
-   */
   function scanBundle(text: string): {
     sites: string[]
     execCalls: string[]
@@ -357,7 +350,6 @@ describe("Codex dispatch tool subcommand classification", () => {
   } {
     const lines = text.split("\n")
 
-    // Discover aliased imports: import { execFile as execFile2 } from "child_process"
     const aliasToOriginal = new Map<string, string>()
     for (const line of lines) {
       if (/from "(?:node:)?child_process"/.test(line)) {
@@ -375,7 +367,6 @@ describe("Codex dispatch tool subcommand classification", () => {
       }
     }
 
-    // Build the process-start regex including discovered aliases
     const basePattern =
       /\bBun\.spawn(?:Sync)?\(|\b(?:execFile|execFileSync|execFileAsync|execSync|spawnSync)\(|(?<![.\w])(?:spawn|exec)\(/
     let processStart: RegExp
@@ -387,8 +378,6 @@ describe("Codex dispatch tool subcommand classification", () => {
     } else {
       processStart = basePattern
     }
-
-    // Build a normalizer that replaces aliased call sites back to canonical names
     let normalizeAlias: (s: string) => string
     if (aliasToOriginal.size > 0) {
       const aliasCallRe = new RegExp(
@@ -425,8 +414,6 @@ describe("Codex dispatch tool subcommand classification", () => {
 
   // If this test fails because it is brittle, delete it.
   test("the bundled dispatch.js starts processes only at reviewed fixed helpers that no tool argument reaches", async () => {
-    // Reviewed sites use canonical (pre-alias) names; the scanner normalizes
-    // bundler aliases back to the imported identifier before comparison.
     const reviewedSites: Readonly<Record<string, string>> = {
       "../envoy-client/src/process-group.ts: const child = Bun.spawn(groupWatchedBy(argv), {":
         "spawnWatched, whose one caller runs a `!` token command of the session's own envoy.json (the file ENVOY_CONFIG_FILE names, which this server sets) under /bin/sh in that file's directory; a checkout's `!` token is refused (dispatch-config.ts)",
@@ -481,22 +468,19 @@ describe("Codex dispatch tool subcommand classification", () => {
     const bundleText = await readFile(dispatchBundle, "utf8")
     const baseline = scanBundle(bundleText)
 
-    // Find the actual compiled identifier used at the ghChild call site.
     const ghCallMatch = /const ghChild = (\w+)\(/.exec(bundleText)
-    expect(ghCallMatch).not.toBeNull()
-    const compiledId = ghCallMatch![1]!
+    if (ghCallMatch === null || ghCallMatch[1] === undefined) {
+      throw new Error("ghChild call site not found in bundle")
+    }
+    const compiledId = ghCallMatch[1]
 
-    // If the bundler aliased execFile, use that alias; otherwise create
-    // a realistic fixture with a distinct alias import and call.
     let injectedBundle: string
     if (compiledId !== "execFile") {
       const injectedLine = `    const injectedChild = ${compiledId}("node", ["--version"], {`
-      const eol = bundleText.indexOf("\n", ghCallMatch!.index)
+      const eol = bundleText.indexOf("\n", ghCallMatch.index)
       injectedBundle =
         bundleText.slice(0, eol + 1) + injectedLine + "\n" + bundleText.slice(eol + 1)
     } else {
-      // No alias exists; add a child_process import with a synthetic
-      // alias and a matching call in the launcher-cli module section.
       const syntheticAlias = "execFile_control"
       const importLine = `import { execFile as ${syntheticAlias} } from "child_process";`
       const callLine = `    const injectedChild = ${syntheticAlias}("node", ["--version"], {`

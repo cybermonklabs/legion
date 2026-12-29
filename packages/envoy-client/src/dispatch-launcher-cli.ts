@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import {
   answerNotKept,
   IDEMPOTENCY_KEY_HEADER,
@@ -5,7 +6,6 @@ import {
   retriesUnderKey,
 } from "@legion/contracts/dispatch-api-constants";
 import { LauncherWaitBodySchema } from "@legion/contracts/launcher";
-import { execFile } from "node:child_process";
 import type { RequestCredential } from "./bearer";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import {
