@@ -58,7 +58,7 @@ func CheckStateSubjects(ctx context.Context, q Queryer, heads []delivery.Attribu
 	for _, head := range heads {
 		if head.Open {
 			branch, rowRepo := head.ApplicabilityBranch(), head.RowRepo()
-			add(head.Repo, head.HeadSHA, checkStatePullRequest{Number: head.Number, Branch: branch, RowRepo: rowRepo, WholeRead: head.CIReadWholeSHA})
+			add(head.Repo, head.HeadSHA, checkStatePullRequest{Number: head.Number, Branch: branch, RowRepo: rowRepo, WholeRead: head.CIReadWholeSHA, WholeAsks: head.CIReadWholeAsks})
 			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
 			branches, rowRepos = append(branches, branch), append(rowRepos, rowRepo)
 		}

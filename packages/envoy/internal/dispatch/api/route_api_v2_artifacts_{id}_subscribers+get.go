@@ -15,7 +15,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"request on the document that Envoy still knows, newest heartbeat first, for every " +
 			"authenticated caller that sees the document's project: unsubscribe_requested true only for a session with " +
 			"such a request, removable false where only a broader topic matches and no such request is open, and via the " +
-			"broader topic where no topic of the document's own matches. limit 1 to 200 (default 50) and offset. " +
+			"first broader topic that matches, also beside one of the document's own. A session the caller may not see " +
+			"has no title and no state, is not live, and has as last_seen the time of its newest such request, else 0. " +
+			"limit 1 to 200 (default 50) and offset. " +
 			"An issue's document is 400 ARTIFACT_LINKED, a conversation's file 400 ARTIFACT_AGENT_OWNED; 503 " +
 			"ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ARTIFACT_NOT_FOUND for a " +
 			"document that does not exist or is of a project the caller does not see.",

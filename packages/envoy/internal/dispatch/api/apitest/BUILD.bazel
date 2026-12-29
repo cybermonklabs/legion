@@ -16,6 +16,7 @@ go_library(
         "agent_dismissed_root_race.go",
         "agent_interrupts.go",
         "agent_message_repeat.go",
+        "agent_messages_access.go",
         "agent_pods.go",
         "agent_state.go",
         "agent_states.go",

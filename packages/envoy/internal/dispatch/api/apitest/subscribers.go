@@ -5,6 +5,7 @@ package apitest
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -22,8 +23,6 @@ type FakeListener struct {
 	HandedOver      map[string]bool
 	Calls           []UnsubscribeCall
 	Attempts        int
-	InterestReads   int
-	RegistryReads   []string
 	FailUnsubscribe bool
 	Filters         bool
 	Requests        []string
@@ -51,6 +50,17 @@ func (f *FakeListener) RequestLines() []string {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
 	return slices.Clone(f.Requests)
+}
+
+func (f *FakeListener) IDsReadUnder(route string) []string {
+	var ids []string
+	for _, line := range f.RequestLines() {
+		target, found := strings.CutPrefix(line, "GET "+route)
+		if id, _, _ := strings.Cut(target, "?"); found && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (f *FakeListener) UnsubscribeCalls() []UnsubscribeCall {

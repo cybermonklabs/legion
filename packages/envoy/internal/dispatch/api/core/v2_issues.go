@@ -146,7 +146,22 @@ type IssueFiltersV2 struct {
 	Include      []string   `query:"include,comma" enum:"billing_owner_email,steps" renders:"steps"`
 }
 
-func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters IssueFiltersV2) {
+func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects []string, ref *string, filters IssueFiltersV2) {
+	steps := slices.Contains(filters.Include, "steps")
+	var refKeys []string
+	if ref != nil && !steps {
+		named, err := s.IssueRefKeys(r.Context(), *ref)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		refKeys, ref = named, nil
+	} else if ref != nil {
+		if err := validateIssueRef(*ref); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	billingOwner := slices.Contains(filters.Include, "billing_owner_email")
 	q, fits := filters.Text()
 	if !fits {
@@ -174,7 +189,6 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		WriteError(w, r, apicode.InvalidQuery, "changed_after reads its page in the order of last_event_id, which takes no other sort")
 		return
 	}
-	steps := slices.Contains(filters.Include, "steps")
 	if filters.ChangedAfter != nil && steps {
 		WriteError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps")
 		return
@@ -244,13 +258,15 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		keySet = intersectKeySlices(dedupeTrimmedKeys(filters.Key), refKeys)
 	case filters.Key != nil:
 		filterSet.Key = true
-		keySet = dedupeTrimmedKeys(filters.Key)
+		keySet = append([]string{}, dedupeTrimmedKeys(filters.Key)...)
 	case refKeys != nil:
 		filterSet.Key = true
 		keySet = refKeys
+	case ref != nil:
+		filterSet.Key = true
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
-	if filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
+	if !steps && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
 		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
 		return
 	}
@@ -273,7 +289,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	if filterSet.hasFilter() {
 		read := v2IssueListRead{
 			filters: filterSet, order: order, common: common,
-			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
+			anchor: anchor, keys: keySet, ref: ref, projects: projects, viewer: viewerArg,
 			moved: filters.Moved, pinned: filters.Pinned, login: login,
 			routeStatus: routeStatus, page: filters.PageQuery, noProjectSeen: noProjectSeen,
 			known: claimRoster, billingOwner: billingOwner,
@@ -287,7 +303,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 
-	if len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+	if !steps && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
 		projects = slices.Clone(viewer.Sees)
 		common[0] = projects
 	}

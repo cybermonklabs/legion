@@ -38,6 +38,7 @@ type checkStatePullRequest struct {
 	IsFormer  bool   `json:"-" dispatch:"private"`
 	RowRepo   string `json:"-" dispatch:"private"`
 	WholeRead string `json:"-" dispatch:"private"`
+	WholeAsks int64  `json:"-" dispatch:"private"`
 }
 
 type CheckStateCI struct {

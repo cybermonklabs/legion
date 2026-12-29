@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -831,17 +832,109 @@ func (f *senderTest) logout(sessions *peoplestore.PgSessionStore, generation int
 func TestEndedMembershipDeletesSubscriptions(t *testing.T) {
 	t.Parallel()
 	f := newSenderTest(t)
-	f.device(canonical, 0)
-	f.device(canonical, 0)
+	sessions := peoplestore.NewPgSessionStore(f.db)
+	first, err := sessions.EnsureSession(f.ctx, subscriberLogin)
+	checkTest(t, err)
+	f.device(canonical, first)
+	f.device(canonical, first)
 	f.pass()
 	cfg := f.config()
-	cfg.ConfirmMembership = func(context.Context, string) error { return ErrMembershipEnded }
+	cfg.ConfirmMembership = func(ctx context.Context, login string) error {
+		checkTest(t, sessions.RevokeSessions(ctx, login))
+		return ErrMembershipEnded
+	}
 	f.sender = NewSender(cfg)
 	f.ask("Membership has lapsed?")
 	f.pass()
 	f.requests(0)
 	if n := f.number(`select count(*) from push_subscriptions`); n != 0 {
 		t.Fatalf("ended membership subscriptions left = %d", n)
+	}
+}
+
+// A person can sign in again between the end of a sign-in and the delete of its subscriptions: the
+// device stored under the new sign-in stays and gets its push once that sign-in is confirmed.
+func TestASignInMadeAfterTheEndedOneKeepsItsDevice(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	sessions := peoplestore.NewPgSessionStore(f.db)
+	first, err := sessions.EnsureSession(f.ctx, subscriberLogin)
+	checkTest(t, err)
+	device := f.device(canonical, first)
+	f.device(canonical, first)
+	f.pass()
+	cfg := f.config()
+	confirmations := 0
+	cfg.ConfirmMembership = func(ctx context.Context, login string) error {
+		if confirmations++; confirmations > 1 {
+			return nil
+		}
+		checkTest(t, sessions.RevokeSessions(ctx, login))
+		current, _, err := sessions.CurrentSessionGeneration(ctx, login)
+		checkTest(t, err)
+		device.SessionGeneration = current
+		checkTest(t, f.storeDevice(ctx, device))
+		return ErrMembershipEnded
+	}
+	f.sender = NewSender(cfg)
+	f.ask("Does the new sign-in keep its device?")
+	f.pass()
+	f.requests(0)
+	if all, kept := f.number(`select count(*) from push_subscriptions`),
+		f.number(`select count(*) from push_subscriptions where endpoint = $1`, device.Endpoint); all != 1 || kept != 1 {
+		t.Fatalf("%d subscriptions left, %d of them the new sign-in's; want that one alone", all, kept)
+	}
+	f.clock.Advance(time.Second)
+	f.pass()
+	if got := f.requests(1)[0].Endpoint; got != device.Endpoint {
+		t.Fatalf("the push went to %q, want the new sign-in's device %q", got, device.Endpoint)
+	}
+}
+
+type duringSend struct {
+	http.RoundTripper
+	run func()
+}
+
+func (d duringSend) RoundTrip(r *http.Request) (*http.Response, error) {
+	d.run()
+	return d.RoundTripper.RoundTrip(r)
+}
+
+// The answer to a push whose wait ended while it was sent says nothing about the delivery of the
+// ask's next wait.
+func TestALateResultOfAPushLeavesTheNextWaitsDelivery(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusCreated, http.StatusBadRequest, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			t.Parallel()
+			f := newSenderTest(t)
+			f.device(canonical, 0)
+			f.pass()
+			id := f.ask("Does this ask wait two times?")
+			f.reconcile()
+			f.service.SetStatus(status)
+			waiting := f.waiting
+			cfg := f.config()
+			client := *cfg.Client
+			client.Transport = duringSend{client.Transport, sync.OnceFunc(func() {
+				f.answer(id)
+				f.reconcile()
+				f.clock.Advance(time.Second)
+				f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+				f.reconcile()
+			})}
+			cfg.Client = &client
+			_, err := NewSender(cfg).sendDue(f.ctx, waiting)
+			checkTest(t, err)
+			f.requests(1)
+			if n := f.number(`select count(*) from push_deliveries where sent_at is null and attempts = 0 and next_attempt_at = found_at`); n != 1 {
+				t.Fatalf("%d deliveries of the second wait are due and untouched after the first one's late %d, want 1", n, status)
+			}
+			f.service.SetStatus(http.StatusCreated)
+			f.send()
+			f.requests(2)
+		})
 	}
 }
 

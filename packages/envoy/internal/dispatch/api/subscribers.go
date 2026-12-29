@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 
 	"net/http"
@@ -29,13 +30,20 @@ func documentSubscriberBase(project, slug string) string {
 	return "notifications.dispatch.document." + project + "." + slug
 }
 
+func (s *server) ownerSubscribers(w http.ResponseWriter, r *http.Request, own core.Owner, bases ...string) ([]core.Subscriber, bool) {
+	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
+		visibility, err := s.agentRosterVisibility(ctx, ids, false)
+		return visibility.seen, err
+	}, bases...)
+}
+
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	project, ok := s.RequireSeenIssue(w, r, key)
 	if !ok {
 		return
 	}
-	subscribers, ok := s.OwnerSubscribers(w, r, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, core.IssueOwner(key), issueSubscriberBases(project, key)...)
 	if !ok {
 		return
 	}
@@ -47,7 +55,7 @@ func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	subscribers, ok := s.OwnerSubscribers(w, r, core.DocumentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+	subscribers, ok := s.ownerSubscribers(w, r, core.DocumentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
 	if !ok {
 		return
 	}
