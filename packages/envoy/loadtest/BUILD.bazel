@@ -179,6 +179,7 @@ go_library(
         "copy_scrub.go",
         "copy_search_items.go",
         "copy_steps.go",
+        "copy_parallel.go",
         "copy_texts.go",
         "copy_title_check.go",
         "copy_version_forms.go",

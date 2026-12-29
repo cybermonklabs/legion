@@ -47,7 +47,14 @@ type copyTableRule struct {
 	PKCols            []string
 	Why               string
 	KeptBy            string
+	FromSource        bool
 	OwnTimes          bool
+}
+
+// replicated says that the copy writes a table's replicas from its source rows, whether or not a
+// trigger keeps the table on a server (FromSource).
+func (rule copyTableRule) replicated() bool {
+	return rule.Table == copyRuleReplicate && (rule.KeptBy == "" || rule.FromSource)
 }
 
 type copyKeptField struct {
@@ -1261,6 +1268,7 @@ var copyRules = map[string]copyTableRule{
 		KeptBy:       "search_coverage_issues_rows",
 	},
 	"comment_watermarks": {
+		FromSource:    true,
 		Table:         copyRuleReplicate,
 		IssueKeyCol:   "issue_key",
 		KeyCols:       []string{"issue_key"},
@@ -1280,6 +1288,7 @@ var copyRules = map[string]copyTableRule{
 		NoEventIDCols: map[string]string{"last_event_at_seq": "issues.last_event_at_seq of the member issue, an issue's event seq, which the triggers copy from the issue"},
 	},
 	"issue_sessions": {
+		FromSource:  true,
 		Table:       copyRuleReplicate,
 		IssueKeyCol: "issue_key",
 		KeyCols:     []string{"issue_key"},
@@ -1296,6 +1305,7 @@ var copyRules = map[string]copyTableRule{
 		KeptBy:      "issues_issue_resolved_insert, issue_components_issue_resolved",
 	},
 	"issue_last_event": {
+		FromSource:    true,
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project_key",
 		IssueKeyCol:   "key",
@@ -1321,14 +1331,16 @@ var copyRules = map[string]copyTableRule{
 		KeptBy:      "issues_never_appended_insert",
 	},
 	"question_document_revisions": {
-		Table:    copyRuleReplicate,
-		UUIDCols: []string{"artifact_id"},
+		FromSource: true,
+		Table:      copyRuleReplicate,
+		UUIDCols:   []string{"artifact_id"},
 		KeptBy: "artifact_versions_question_revisions_written, asks_question_revisions_written, " +
 			"document_blocks_question_revisions_inserted, graph_nodes_question_revisions_inserted, " +
 			"graph_tuples_question_revisions_inserted",
 		NoEventIDCols: map[string]string{"weight": "one write's share of the key's revision, which sums its rows' weights"},
 	},
 	"question_owner_revisions": {
+		FromSource:    true,
 		Table:         copyRuleReplicate,
 		IssueKeyCol:   "issue_key",
 		KeyCols:       []string{"issue_key"},
@@ -1337,6 +1349,7 @@ var copyRules = map[string]copyTableRule{
 		NoEventIDCols: map[string]string{"weight": "one write's share of the key's revision, which sums its rows' weights"},
 	},
 	"question_version_revisions": {
+		FromSource:    true,
 		Table:         copyRuleReplicate,
 		UUIDCols:      []string{"artifact_id"},
 		KeptBy:        "artifact_versions_question_revisions_written",
@@ -2347,6 +2360,7 @@ var copyRules = map[string]copyTableRule{
 		NoEventIDCols: map[string]string{"delete_count": "how many times the document was deleted, a count"},
 	},
 	"comment_list_marks": {
+		FromSource:    true,
 		Table:         copyRuleReplicate,
 		IssueKeyCol:   "issue_key",
 		KeyCols:       []string{"issue_key"},
@@ -2708,7 +2722,7 @@ var copyRules = map[string]copyTableRule{
 		VectorCols:    []string{"embedding"},
 		Why: "a replica holds its source's meaning vectors and no others, since production holds a vector for only some of its embeddings: the " +
 			"multiply writes them from the source's rows, each with its replica's vector, while the embeddings triggers that would write one for " +
-			"every replica's embedding are paused (copyPausedTriggers); the partitions, the default one among them, take this rule, and each row " +
+			"every replica's embedding are paused (copyQuietTables); the partitions, the default one among them, take this rule, and each row " +
 			"routes to its project's partition",
 	},
 	"meaning_vectors_fill": {

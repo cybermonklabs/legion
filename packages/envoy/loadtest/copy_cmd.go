@@ -50,6 +50,7 @@ type copyOptions struct {
 	StopAfterSteps   int
 	SearchShardRows  int
 	TextShardBlocks  int64
+	RowShardBlocks   int64
 	TitleCheckAccept []string
 	EndBy            time.Time
 	IndexAllowance   time.Duration

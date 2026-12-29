@@ -1250,9 +1250,8 @@ func pauseTriggers(ctx context.Context, tx pgx.Tx, names, tables []string) (func
 	if err != nil {
 		return nil, fmt.Errorf("read the triggers that keep rows: %w", err)
 	}
-	type trigger struct{ table, name, enabled string }
-	var paused []trigger
-	var tr trigger
+	var paused []pausedTrigger
+	var tr pausedTrigger
 	if _, err := pgx.ForEachRow(rows, []any{&tr.table, &tr.name, &tr.enabled}, func() error {
 		paused = append(paused, tr)
 		return nil
@@ -1260,22 +1259,35 @@ func pauseTriggers(ctx context.Context, tx pgx.Tx, names, tables []string) (func
 		return nil, fmt.Errorf("read the triggers that keep rows: %w", err)
 	}
 	for _, p := range paused {
-		if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s disable trigger %s", quoteIdent(p.table), quoteIdent(p.name))); err != nil {
+		if err := p.alter(ctx, tx, "disable"); err != nil {
 			return nil, err
 		}
 	}
 	return func() error {
 		for _, p := range paused {
-			mode := map[string]string{"A": "enable always", "R": "enable replica"}[p.enabled]
-			if mode == "" {
-				mode = "enable"
-			}
-			if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s %s trigger %s", quoteIdent(p.table), mode, quoteIdent(p.name))); err != nil {
+			if err := p.alter(ctx, tx, p.mode()); err != nil {
 				return err
 			}
 		}
 		return nil
 	}, nil
+}
+
+type pausedTrigger struct{ table, name, enabled string }
+
+func (p pausedTrigger) mode() string {
+	switch p.enabled {
+	case "A":
+		return "enable always"
+	case "R":
+		return "enable replica"
+	}
+	return "enable"
+}
+
+func (p pausedTrigger) alter(ctx context.Context, tx pgx.Tx, mode string) error {
+	_, err := tx.Exec(ctx, fmt.Sprintf("alter table %s %s trigger %s", quoteIdent(p.table), mode, quoteIdent(p.name)))
+	return err
 }
 
 func dropOldKeyRows(ctx context.Context, tx pgx.Tx, renames []copyRename) error {

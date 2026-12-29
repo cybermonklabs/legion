@@ -18,28 +18,24 @@ const copyRemapCandidate = `[A-Z][A-Z0-9]{1,9}-[0-9]|dispatch://|https?://|agent
 const (
 	copyTextWorkers     = 16
 	copyTextShardBlocks = 25
-	copyTextShards      = copyScratchSchema + ".text_shards"
 )
 
 func copyTextsTable(table string) string { return copyScratchSchema + "." + quoteIdent("texts_"+table) }
 
-// copyStoredRows names, by table, the source rows a replica takes as they are stored, with the
-// table's row triggers off and no reference rewritten. Of a document's versions only the newest
-// with a text and the newest without one leave anything that a later version's triggers do not
-// write over, and the server parses the text of the newest alone. All versions together hold about
-// 40 times the text of the newest, and each of those triggers rewrites its document's rows.
-var copyStoredRows = map[string]struct{ where, rewritten, then string }{
+// copyStoredTexts names, by table, the source rows whose texts a replica takes as they are stored,
+// and those of them it does not. All of a document's versions hold about 40 times the text of its
+// newest, which is the one the server parses, searches and embeds, and a check's result is compared
+// with the words of its check at the version it names.
+var copyStoredTexts = map[string]struct{ where, rewritten string }{
 	"artifact_versions": {
-		where: `exists (select from artifact_versions l where l.artifact_id = t.artifact_id and l.number > t.number and (l.markdown is null) = (t.markdown is null))`,
-		// A result is compared with the words of its check at the version it names.
+		where:     `exists (select from artifact_versions l where l.artifact_id = t.artifact_id and l.number > t.number and (l.markdown is null) = (t.markdown is null))`,
 		rewritten: `exists (select from check_results c where c.check_artifact_id = t.artifact_id and c.check_version = t.number)`,
-		then:      `insert into question_version_revisions (artifact_id, number, weight) select loadtest_copy.uid(t.artifact_id, $1), t.number, 1`,
 	},
 }
 
 // copyTextVectors names, by table, the search vector the copy computes beside the text it rewrites,
-// in place of the row trigger named: a vector takes longer than its row, and the triggers of one
-// insert run on one core.
+// in place of the row trigger named, which would compute it again for each version whose text is
+// its source's.
 var copyTextVectors = map[string]struct{ column, of, sql, trigger string }{
 	"artifact_versions": {column: "search", of: "markdown", sql: "search_vector('', search_document_text(%s))", trigger: "artifact_versions_search"},
 }
@@ -57,12 +53,6 @@ func copyTextColumns(meta *copyTableMeta, rule copyTableRule) []copyColumn {
 	return columns
 }
 
-type copyTextShard struct {
-	table      string
-	number     int
-	from, upto int64
-}
-
 // writeTexts reads each text a replica names its own rows in once, and writes it as every replica
 // holds it, so that a parse serves them all and runs on as many cores as there are.
 func (mp *copyMultiplier) writeTexts(ctx context.Context, logger *log.Logger, opts copyOptions, tables []string) error {
@@ -72,10 +62,7 @@ func (mp *copyMultiplier) writeTexts(ctx context.Context, logger *log.Logger, op
 	if err := mp.loadRemapper(ctx); err != nil {
 		return err
 	}
-	if _, err := mp.db.Pool.Exec(ctx, "create table if not exists "+copyTextShards+" (table_name text, number integer, from_block bigint, upto_block bigint)"); err != nil {
-		return err
-	}
-	var shards []copyTextShard
+	var shards []copyShard
 	for _, table := range tables {
 		cut, err := mp.cutTexts(ctx, opts, table)
 		if err != nil {
@@ -88,7 +75,7 @@ func (mp *copyMultiplier) writeTexts(ctx context.Context, logger *log.Logger, op
 	logger.Printf("%s: rewriting the texts of %d shards for %d replicas with %d workers", copyStepTexts, len(shards), mp.rec.Multiple-1, workers)
 	var lock sync.Mutex
 	took := map[string]time.Duration{}
-	if err := inParallel(ctx, workers, shards, func(ctx context.Context, shard copyTextShard) error {
+	if err := inParallel(ctx, workers, shards, func(ctx context.Context, shard copyShard) error {
 		at := time.Now()
 		if err := mp.writeTextShard(ctx, shard); err != nil {
 			return fmt.Errorf("rewrite shard %d of the texts of %s: %w", shard.number, shard.table, err)
@@ -118,7 +105,7 @@ func (mp *copyMultiplier) writeTexts(ctx context.Context, logger *log.Logger, op
 	return err
 }
 
-func (mp *copyMultiplier) cutTexts(ctx context.Context, opts copyOptions, table string) ([]copyTextShard, error) {
+func (mp *copyMultiplier) cutTexts(ctx context.Context, opts copyOptions, table string) ([]copyShard, error) {
 	columns := copyTextColumns(mp.meta[table], copyRules[table])
 	if len(columns) == 0 {
 		return nil, nil
@@ -148,56 +135,33 @@ func (mp *copyMultiplier) cutTexts(ctx context.Context, opts copyOptions, table 
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `insert into `+copyTextShards+` select $1, n, n * $2::bigint, (n + 1) * $2::bigint
-			from generate_series(0, (pg_relation_size($3::regclass) / current_setting('block_size')::bigint - 1) / $2::bigint) n
-			where pg_relation_size($3::regclass) > 0`, table, blocks, mp.meta[table].sourceList())
-		return err
+		return mp.cutShards(ctx, tx, copyStepTexts, table, blocks)
 	}); err != nil {
 		return nil, err
 	}
-	rows, err := mp.db.Pool.Query(ctx, `select k.number, k.from_block, k.upto_block from `+copyTextShards+` k where k.table_name = $3
-		and not exists (select from public.loadtest_copy_progress p where p.copy_id = $1 and p.step = $2 and p.table_name = k.table_name and p.replica = k.number + 1)
-		order by k.number`, mp.progress.copyID, copyStepTexts, table)
-	if err != nil {
-		return nil, err
-	}
-	var shards []copyTextShard
-	shard := copyTextShard{table: table}
-	_, err = pgx.ForEachRow(rows, []any{&shard.number, &shard.from, &shard.upto}, func() error {
-		shards = append(shards, shard)
-		return nil
-	})
-	return shards, err
+	return mp.shards(ctx, copyStepTexts, table)
 }
 
-func (meta *copyTableMeta) sourceList() string {
-	if meta.Name == "events" {
-		return "public.events"
-	}
-	return copyScratchSchema + "." + quoteIdent("src_"+meta.Name)
-}
-
-func (s copyTextShard) read(meta *copyTableMeta, columns []copyColumn) string {
+func (s copyShard) readTexts(meta *copyTableMeta, columns []copyColumn) string {
 	selects, candidates := []string{meta.sourceKey() + "::text"}, []string{}
 	for _, c := range columns {
 		selects = append(selects, "t."+quoteIdent(c.Name))
 		candidates = append(candidates, "t."+quoteIdent(c.Name)+"::text ~ $1")
 	}
 	where := strings.Join(candidates, " or ")
-	if stored, ok := copyStoredRows[s.table]; ok {
+	if stored, ok := copyStoredTexts[s.table]; ok {
 		// A case, since the planner would test the pattern on every text before it reads another table.
 		where = fmt.Sprintf("case when not (%s) or %s then %s else false end", stored.where, stored.rewritten, where)
 	}
-	from, list := quoteIdent(meta.Name)+" t", "t"
-	if source := meta.sourceList(); meta.Name != "events" {
+	from := quoteIdent(meta.Name) + " t"
+	if meta.listAlias() == "s" {
 		on := make([]string, len(meta.PK))
 		for i, pk := range meta.PK {
 			on[i] = fmt.Sprintf("s.%s = t.%s", quoteIdent(pk), quoteIdent(pk))
 		}
-		from, list = fmt.Sprintf("%s s join %s on %s", source, from, strings.Join(on, " and ")), "s"
+		from = fmt.Sprintf("%s s join %s on %s", meta.sourceList(), from, strings.Join(on, " and "))
 	}
-	return fmt.Sprintf("select %s from %s where %s.ctid >= '(%d,0)'::tid and %s.ctid < '(%d,0)'::tid and (%s)",
-		strings.Join(selects, ", "), from, list, s.from, list, s.upto, where)
+	return fmt.Sprintf("select %s from %s where %s and (%s)", strings.Join(selects, ", "), from, s.where(meta.listAlias()), where)
 }
 
 type copyText struct {
@@ -205,11 +169,11 @@ type copyText struct {
 	values []any
 }
 
-func (mp *copyMultiplier) writeTextShard(ctx context.Context, shard copyTextShard) error {
+func (mp *copyMultiplier) writeTextShard(ctx context.Context, shard copyShard) error {
 	meta := mp.meta[shard.table]
 	columns := copyTextColumns(meta, copyRules[shard.table])
 	_, err := mp.runStep(ctx, copyStepTexts, shard.table, shard.number+1, func(tx pgx.Tx) error {
-		read := shard.read(meta, columns)
+		read := shard.readTexts(meta, columns)
 		rows, err := tx.Query(ctx, read, copyRemapCandidate)
 		if err != nil {
 			return fmt.Errorf("%w\n%s", err, read)
@@ -305,31 +269,4 @@ func (mp *copyMultiplier) replicaTexts(text copyText) [][]any {
 		}
 	}
 	return kept
-}
-
-// inParallel runs do on each item with that many workers, and stops at the first error.
-func inParallel[T any](ctx context.Context, workers int, items []T, do func(context.Context, T) error) error {
-	ctx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
-	queue := make(chan T)
-	var running sync.WaitGroup
-	for range workers {
-		running.Go(func() {
-			for item := range queue {
-				if err := do(ctx, item); err != nil {
-					stop(err)
-					return
-				}
-			}
-		})
-	}
-	for _, item := range items {
-		select {
-		case queue <- item:
-		case <-ctx.Done():
-		}
-	}
-	close(queue)
-	running.Wait()
-	return context.Cause(ctx)
 }

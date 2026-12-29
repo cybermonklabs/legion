@@ -49,7 +49,10 @@ const (
 	copyStepTitleCheck = "title-check"
 	copyStepDropIndex  = "dropindex"
 	copyStepTexts      = "texts"
+	copyStepPause      = "pause triggers"
+	copyStepResume     = "resume triggers"
 	copyStepReplicate  = "replicate"
+	copyStepBulk       = "bulk"
 	copyStepRooms      = "rooms"
 	copyStepRoomShard  = "rooms shard"
 	copyStepBuildIndex = "buildindex"
@@ -338,13 +341,10 @@ var copyWrittenAfter = map[string][]string{
 	"check_state_serials":           {"artifact_reviews"},
 }
 
-// copyPausedTriggers names, by table, the triggers whose writes of that table would write rows of a
-// table the copy writes from its own source rows: the multiply disables them while it writes the
-// table's replicas, an upsert over the rows other triggers wrote first among them, and the rename of
-// private keys while it renames, so a replica holds its source's rows and no others. The scope
-// marks tell a reader who kept a comment list that a row beside a comment changed: nobody reads the
-// copy while it is written, comments_watermark marks each comment, and a call for each row takes
-// longer than the rows.
+// copyPausedTriggers names, by table, the triggers that the rename of private keys pauses beside
+// those that keep a table (KeptBy): the rename writes the rows of each table they write itself. The
+// scope marks tell a reader who kept a comment list that a row beside a comment changed, and nobody
+// reads the copy while it is written.
 var copyPausedTriggers = map[string][]string{
 	"artifacts":   {"artifacts_scope_marks"},
 	"asks":        {"asks_scope_marks"},
@@ -357,7 +357,7 @@ var copyPausedTriggers = map[string][]string{
 func copyReplicatedTables(meta map[string]*copyTableMeta) (order []string, deferred map[string][]string) {
 	var tables []string
 	for name, rule := range copyRules {
-		if rule.Table == copyRuleReplicate && rule.KeptBy == "" && meta[name] != nil {
+		if rule.replicated() && meta[name] != nil {
 			tables = append(tables, name)
 		}
 	}
@@ -735,10 +735,18 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if indexesBuilt {
 		indexAllowance = 0
 	}
+	if mp.rec.Multiple > 1 {
+		if err := mp.cutReplicas(ctx, opts, tables); err != nil {
+			return err
+		}
+		if err := mp.pauseQuietTriggers(ctx); err != nil {
+			return err
+		}
+	}
 	for r := 1; r < mp.rec.Multiple; r++ {
 		began := time.Now()
 		for _, table := range tables {
-			if err := mp.replicate(ctx, table, r); err != nil {
+			if err := mp.replicate(ctx, logger, table, r); err != nil {
 				return fmt.Errorf("replicate %s replica %d: %w", table, r, err)
 			}
 		}
@@ -747,10 +755,18 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 				return fmt.Errorf("deferred columns of %s replica %d: %w", table, r, err)
 			}
 		}
+		if err := mp.writeBulk(ctx, logger, r); err != nil {
+			return fmt.Errorf("replica %d: %w", r, err)
+		}
 		if err := mp.rooms(ctx, r); err != nil {
 			return fmt.Errorf("seed rooms of replica %d: %w", r, err)
 		}
 		if err := copyReplicaEndCheck(logger, r, time.Since(began), mp.rec.Multiple-1-r, indexAllowance, time.Now(), opts.EndBy); err != nil {
+			return err
+		}
+	}
+	if mp.rec.Multiple > 1 {
+		if err := mp.resumeQuietTriggers(ctx); err != nil {
 			return err
 		}
 	}
@@ -823,6 +839,7 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 			`create table loadtest_copy.project_docs as
 			select distinct project_key, slug from artifacts where issue_key is null and project_key is not null`,
 			`create table loadtest_copy.uuid_set (id uuid primary key)`,
+			`create table ` + copyShardList + ` (use text, table_name text, number integer, from_block bigint, upto_block bigint)`,
 		}
 		if err := dropUnvalidatedChecks(ctx, tx); err != nil {
 			return err
@@ -1113,7 +1130,7 @@ func (meta *copyTableMeta) column(name string) copyColumn {
 }
 
 func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
-	if c.Generated {
+	if c.Generated || c.UDT == "xid8" {
 		return "", false
 	}
 	col := "t." + quoteIdent(c.Name)
@@ -1319,7 +1336,7 @@ func (mp *copyMultiplier) writeDeferred(ctx context.Context, table string, r int
 	if len(meta.PK) == 0 {
 		return fmt.Errorf("table %s has a deferred foreign key and no primary key", table)
 	}
-	var selects, conds, sets []string
+	var selects, conds, sets, held []string
 	for i, pk := range meta.PK {
 		expr, _ := columnExpr(table, rule, meta.column(pk))
 		selects = append(selects, fmt.Sprintf("%s as k%d", expr, i))
@@ -1329,9 +1346,10 @@ func (mp *copyMultiplier) writeDeferred(ctx context.Context, table string, r int
 		expr, _ := columnExpr(table, rule, meta.column(col))
 		selects = append(selects, fmt.Sprintf("%s as c%d", expr, i))
 		sets = append(sets, fmt.Sprintf("%s = sub.c%d", quoteIdent(col), i))
+		held = append(held, fmt.Sprintf("t.%s is not null", quoteIdent(col)))
 	}
-	stmt := fmt.Sprintf("update %s x set %s from (select %s %s where $1::integer > 0) sub where %s",
-		quoteIdent(table), strings.Join(sets, ", "), strings.Join(selects, ", "), meta.replicaFrom(), strings.Join(conds, " and "))
+	stmt := fmt.Sprintf("update %s x set %s from (select %s %s where $1::integer > 0 and (%s)) sub where %s",
+		quoteIdent(table), strings.Join(sets, ", "), strings.Join(selects, ", "), meta.replicaFrom(), strings.Join(held, " or "), strings.Join(conds, " and "))
 	_, err := mp.runStep(ctx, copyStepReplicate, step, r, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, stmt, r); err != nil {
 			return fmt.Errorf("%w\n%s", err, stmt)
@@ -1347,66 +1365,6 @@ func (meta *copyTableMeta) sourceKey() string {
 		parts[i] = "t." + quoteIdent(pk)
 	}
 	return "jsonb_build_array(" + strings.Join(parts, ", ") + ")"
-}
-
-func (mp *copyMultiplier) replicate(ctx context.Context, table string, r int) error {
-	meta := mp.meta[table]
-	rule := copyRules[table]
-	ran, err := mp.runStep(ctx, copyStepReplicate, table, r, func(tx pgx.Tx) error {
-		if table == "issue_role_holders" || table == "issue_role_session_holders" {
-			if _, err := tx.Exec(ctx, `set local legion.role_holders_by_session = 'on'`); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, "set local work_mem = '1GB'"); err != nil {
-			return err
-		}
-		insert := func(rows string) string {
-			return meta.replicaInsertSQL(rule, copyTextColumns(meta, rule), mp.deferred[table], copyShiftLiteral(mp.rec.TimeShiftSeconds), rows)
-		}
-		live, paused := "", copyPausedTriggers[table]
-		if stored, ok := copyStoredRows[table]; ok {
-			var names []string
-			if err := tx.QueryRow(ctx, `select coalesce(array_agg(tgname::text), '{}') from pg_trigger
-				where tgrelid = $1::regclass and not tgisinternal and tgtype & 1 = 1`, quoteIdent(table)).Scan(&names); err != nil {
-				return err
-			}
-			if err := writePaused(ctx, tx, names, r, insert(stored.where), fmt.Sprintf("%s %s where $1::integer > 0 and %s", stored.then, meta.replicaFrom(), stored.where)); err != nil {
-				return err
-			}
-			live = "not " + stored.where
-		}
-		if v, ok := copyTextVectors[table]; ok {
-			paused = append(slices.Clone(paused), v.trigger)
-		}
-		return writePaused(ctx, tx, paused, r, insert(live))
-	})
-	if err != nil {
-		return err
-	}
-	if !ran {
-		return nil
-	}
-	return mp.stopper.step()
-}
-
-// writePaused writes one replica's rows with the triggers named off.
-func writePaused(ctx context.Context, tx pgx.Tx, triggers []string, r int, statements ...string) error {
-	restore, err := pauseTriggers(ctx, tx, triggers, nil)
-	if err != nil {
-		return err
-	}
-	for _, statement := range statements {
-		if _, err := tx.Exec(ctx, statement, r); err != nil {
-			return fmt.Errorf("%w\n%s", err, statement)
-		}
-	}
-	if len(triggers) > 0 {
-		if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
-			return fmt.Errorf("run the deferred triggers, which Postgres wants done before a trigger is enabled: %w", err)
-		}
-	}
-	return restore()
 }
 
 const copyRoomShards = 256

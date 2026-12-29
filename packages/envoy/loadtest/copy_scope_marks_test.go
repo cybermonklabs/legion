@@ -120,18 +120,17 @@ func TestEachReplicaKeepsItsCommentScopeMarks(t *testing.T) {
 	marked := func(list commentList) int64 {
 		t.Helper()
 		var watermark, mark int64
-		var sameWrite bool
 		if err := database.Pool.QueryRow(ctx, `
-			select w.seq, m.seq, w.xmin = m.xmin
+			select w.seq, m.seq
 			from comment_watermarks w join comment_list_marks m
 			  on m.issue_key is not distinct from w.issue_key
 			 and m.artifact_id is not distinct from w.artifact_id
 			where coalesce(w.issue_key, w.artifact_id::text) = $1 and m.comment_id = $2
-		`, list.owner, list.comment).Scan(&watermark, &mark, &sameWrite); err != nil {
+		`, list.owner, list.comment).Scan(&watermark, &mark); err != nil {
 			t.Fatalf("read %s's copied mark: %v", list.owner, err)
 		}
-		if watermark <= 0 || mark != watermark || !sameWrite {
-			t.Fatalf("%s: watermark %d, comment mark %d, same transaction %t; want a positive watermark and matching mark from one transaction", list.owner, watermark, mark, sameWrite)
+		if watermark <= 0 || mark != watermark {
+			t.Fatalf("%s: watermark %d, comment mark %d; want a positive watermark and a matching mark", list.owner, watermark, mark)
 		}
 		return watermark
 	}

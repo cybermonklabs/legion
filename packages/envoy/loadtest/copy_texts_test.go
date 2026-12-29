@@ -46,7 +46,7 @@ func TestTheTextsStepWritesEachReplicasTextsOnce(t *testing.T) {
 			t.Fatalf("%s run: %v", run, err)
 		}
 		var shards, labels int
-		if err := database.Pool.QueryRow(ctx, `select (select count(*) from loadtest_copy.text_shards where table_name = 'comments'),
+		if err := database.Pool.QueryRow(ctx, `select (select count(*) from loadtest_copy.shards where use = 'texts' and table_name = 'comments'),
 			(select count(*) from loadtest_copy.texts_issues x join loadtest_copy.issue_map m on m.r = x.r and m.old_key = 'TXT-2' where x.c1 = array['plain', 'after ' || m.new_key])`).Scan(&shards, &labels); err != nil {
 			t.Fatal(err)
 		}
@@ -72,10 +72,10 @@ func TestTheTextsStepWritesEachReplicasTextsOnce(t *testing.T) {
 
 // TestAReplicaTakesOldVersionsAsTheyAreStored copies at multiple 3 a spec of five versions that
 // each name an issue, one with a check result. Each replica's newest version and the one the
-// result names say the replica's issue, the others their source's. The rows the version triggers
+// result names say the replica's issue, the others their source's. The rows the paused triggers
 // keep are the ones they would write: the document's search row and its issue's search vector, each
-// version's own vector and revision, the version count and the issue's coverage. The triggers are on
-// again after it.
+// version's own vector and revision, and the issue's coverage. The triggers are on again after it.
+// Each table is written in shards of one block.
 func TestAReplicaTakesOldVersionsAsTheyAreStored(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -103,7 +103,7 @@ func TestAReplicaTakesOldVersionsAsTheyAreStored(t *testing.T) {
 	}
 	before := triggers()
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+		CopyID: "old", Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), RowShardBlocks: 1,
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
@@ -112,7 +112,8 @@ func TestAReplicaTakesOldVersionsAsTheyAreStored(t *testing.T) {
 	}
 	for r := 1; r < 3; r++ {
 		rows, err := database.Pool.Query(ctx, `select v.number, v.markdown like '%waits for ' || m.new_key || ',%', v.markdown = s.markdown, v.summary = 'after ' || m.new_key,
-				v.search = search_vector('', search_document_text(v.markdown)), exists (select from question_version_revisions q where q.artifact_id = v.artifact_id and q.number = v.number)
+				v.search = search_vector('', search_document_text(v.markdown)), (select sum(q.weight) from question_version_revisions q where q.artifact_id = v.artifact_id and q.number = v.number)
+					is not distinct from (select sum(q.weight) from question_version_revisions q where q.artifact_id = s.artifact_id and q.number = s.number)
 			from artifacts a join artifact_versions s on s.artifact_id = a.id join artifact_versions v on v.id = md5(s.id::text || ':' || $1::integer)::uuid
 			join issues i on i.key = 'OLD-2' join lateral (select 'OLD-' || (i.number + $1::integer * 2) as new_key) m on true
 			where a.issue_key = 'OLD-1' and a.is_primary and s.number > 1 order by v.number`, r)
@@ -130,7 +131,7 @@ func TestAReplicaTakesOldVersionsAsTheyAreStored(t *testing.T) {
 				t.Errorf("replica %d, version %d: names its replica's issue %t, in its summary %t, is its source's text %t, want rewritten %t", r, number, own, summary, stored, rewritten)
 			}
 			if !vector || !revised {
-				t.Errorf("replica %d, version %d: its search vector is its text's %t, it has a revision %t, want both", r, number, vector, revised)
+				t.Errorf("replica %d, version %d: its search vector is its text's %t, its revision is its source's %t, want both", r, number, vector, revised)
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -140,16 +141,23 @@ func TestAReplicaTakesOldVersionsAsTheyAreStored(t *testing.T) {
 			t.Errorf("replica %d holds %d of the 4 written versions", r, seen)
 		}
 	}
+	var sharded int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from loadtest_copy_progress where copy_id = 'old' and step = 'replicate shard'`).Scan(&sharded); err != nil {
+		t.Fatal(err)
+	}
+	if sharded == 0 {
+		t.Error("no table was written in more than one shard, so the test shows nothing of the shards")
+	}
 	var document, issue, count, coverage bool
 	if err := database.Pool.QueryRow(ctx, `select
 		(select bool_and(d.number = v.number and d.search = v.search and d.created_at = v.created_at) from artifacts a join document_search d on d.artifact_id = a.id
 			join lateral (select * from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true),
 		(select bool_and(search = issue_search_vector(key, title, issue_embedding_spec(key))) from issues),
-		(select bool_and(c.version_count = (select count(*) from artifact_versions v where v.artifact_id = a.id)) from artifacts a left join artifact_version_counts c on c.artifact_id = a.id),
+		(select count(*) = 3 * count(*) filter (where a.issue_key in ('OLD-1', 'OLD-2')) from artifacts a),
 		(select count(*) = (select count(*) from issues) from search_coverage_issues)`).Scan(&document, &issue, &count, &coverage); err != nil {
 		t.Fatal(err)
 	}
 	if !document || !issue || !count || !coverage {
-		t.Errorf("the rows the triggers keep: each document's search row is its newest version's %t, each issue's vector holds its spec %t, each version count is right %t, each issue has a coverage row %t; want all", document, issue, count, coverage)
+		t.Errorf("the rows the triggers keep: each document's search row is its newest version's %t, each issue's vector holds its spec %t, each document has its 2 replicas %t, each issue has a coverage row %t; want all", document, issue, count, coverage)
 	}
 }
