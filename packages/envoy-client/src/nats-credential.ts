@@ -124,9 +124,11 @@ export interface NatsTokenFunctions {
   readonly held: (session: string) => NatsToken | undefined;
   readonly drop: (token: NatsToken) => void;
   readonly tradeBeforeRedial?: boolean | undefined;
+  readonly admitted?: ((token: NatsToken) => void) | undefined;
 }
 
-function sharedTokenFunctions(
+/** @internal */
+export function sharedTokenFunctions(
   env: BrokerEnvironment,
   session: BrokerSessionName | undefined
 ): NatsTokenFunctions {
@@ -149,7 +151,7 @@ export function brokerNatsCredential(
   }
   let held: NatsToken | undefined;
   let generation = 0;
-  let presented: string | undefined;
+  let presented: NatsToken | undefined;
   let presentedAdmitted = false;
   let waitingFor: string | undefined;
   let switched = new AbortController();
@@ -208,10 +210,11 @@ export function brokerNatsCredential(
   const expiresAt = (): Date => held?.token.expiresAt ?? new Date(0);
   const renewsAt = (): Date | undefined =>
     held?.renewsAt === undefined ? undefined : new Date(held.renewsAt);
+  const presentsHeld = (): boolean => presented?.token.accessToken === held?.token.accessToken;
   const needsReconnect = (): boolean =>
-    presented !== undefined && held !== undefined && presented !== held.token.accessToken;
+    presented !== undefined && held !== undefined && !presentsHeld();
   const awaitsAdmission = (): boolean =>
-    presented !== undefined && !(presentedAdmitted && presented === held?.token.accessToken);
+    presented !== undefined && !(presentedAdmitted && presentsHeld());
   const drop = (): void => {
     const dropped = held;
     held = undefined;
@@ -246,13 +249,7 @@ export function brokerNatsCredential(
     renew,
     authenticator(nonce?: string): Auth {
       if (nonce === undefined || nonce === "") throw new LoggableError(noAuthService(source));
-      if (
-        tokens.tradeBeforeRedial === true &&
-        presentedAdmitted &&
-        held?.token.accessToken === presented
-      ) {
-        drop();
-      }
+      if (tokens.tradeBeforeRedial === true && presentedAdmitted && presentsHeld()) drop();
       if (!live() || asksAgain()) adopt();
       const snapshot = held;
       if (snapshot === undefined || !live()) {
@@ -273,8 +270,8 @@ export function brokerNatsCredential(
       } catch {
         return undefined;
       }
-      if (presented !== accessToken) presentedAdmitted = false;
-      presented = accessToken;
+      if (presented?.token.accessToken !== accessToken) presentedAdmitted = false;
+      presented = snapshot;
       return auth;
     },
     expiresAt,
@@ -289,6 +286,7 @@ export function brokerNatsCredential(
       admissions = { count: admissions.count + 1, dialedAt };
       presentedAdmitted = true;
       refusals.reset();
+      if (presented !== undefined) tokens.admitted?.(presented);
     },
     admissions: () => admissions,
   };

@@ -28,11 +28,21 @@ def load(db, paths, through):
             if identity in seen:
                 raise ValueError(f"duplicate trace for {identity} in {path}")
             seen.add(identity)
-            if meta["scope"] != "shared":
+            scope = meta.get("scope")
+            if scope == "scratch":
                 counts["excluded_scope"] += 1
                 continue
+            if scope != "shared":
+                counts["invalid_scope_files"] += 1
+                continue
             counts["shared_files"] += 1
-            counts["partial_files"] += bool(meta["queue_pending"] or meta["truncated"])
+            counts["partial_files"] += bool(
+                meta.get("truncated") is not False
+                or any(type(meta.get(counter)) is not int or meta[counter] != 0
+                       for counter in ("queue_pending", "dropped_uploads", "failed_uploads"))
+                or meta.get("action_upload_accounting_ambiguous") is not False
+                or meta.get("upload_quiescence_confirmed") is not True
+            )
             for line in trace:
                 at, op, key, size = json.loads(line)
                 if not isinstance(at, int) or not isinstance(key, str) or not HASH.fullmatch(key) or op not in OPERATIONS:
@@ -47,63 +57,55 @@ def load(db, paths, through):
     return counts
 
 
-def fraction(num, den):
-    return num / den if den else None
+def unknown_interval(population):
+    return [0.0, 1.0] if population else [None, None]
 
 
 def report(db, start, through, counts, coverage_complete):
+    """Classify each upload independently and each key by its strongest observation."""
     end = start + DAY
-    invalid = db.execute("SELECT key FROM events GROUP BY key HAVING min(bytes) <> max(bytes) LIMIT 1").fetchone()
+    invalid = db.execute("""
+        SELECT key FROM events WHERE op='size' GROUP BY key HAVING min(bytes) <> max(bytes) LIMIT 1
+    """).fetchone()
     if invalid:
         raise ValueError(f"conflicting logical sizes for {invalid[0]}")
     rows = db.execute("""
-        WITH writes AS (
-          SELECT key, min(at) AS first_write, count(*) AS uploads
-          FROM events WHERE op='put' AND at>=:start AND at<:end GROUP BY key
-        ), sizes AS (
-          SELECT key, max(bytes) AS bytes FROM events WHERE bytes IS NOT NULL GROUP BY key
-        ), reuse AS (
-          SELECT w.key, w.uploads, s.bytes, CASE WHEN EXISTS (
-            SELECT 1 FROM events AS r WHERE r.key=w.key AND r.op='read'
-              AND r.at>w.first_write AND r.at<=w.first_write+:followup
-              AND NOT EXISTS (SELECT 1 FROM events AS p WHERE p.key=w.key AND p.op='put'
-                AND p.at=w.first_write AND (p.run,p.job)=(r.run,r.job))
-          ) THEN 'read' WHEN EXISTS (
+        WITH sizes AS (
+          SELECT key, max(bytes) AS bytes FROM events WHERE op='size' GROUP BY key
+        ), uploads AS (
+          SELECT w.key, s.bytes, EXISTS (
             SELECT 1 FROM events AS r WHERE r.key=w.key AND r.op IN ('read','get')
-              AND r.at>=w.first_write AND r.at<=w.first_write+:followup
-              AND EXISTS (SELECT 1 FROM events AS p WHERE p.key=w.key AND p.op='put'
-                AND p.at=w.first_write AND (p.run,p.job)<>(r.run,r.job))
-          ) THEN 'possible' ELSE 'unread' END AS readership
-          FROM writes AS w LEFT JOIN sizes AS s ON s.key=w.key
+              AND r.run<>w.run AND r.at>w.at AND r.at<=w.at+:followup
+              AND (r.bytes IS NULL OR s.bytes IS NULL OR r.bytes=s.bytes)
+          ) AS possible
+          FROM events AS w LEFT JOIN sizes AS s ON s.key=w.key
+          WHERE w.op='put' AND w.at>=:start AND w.at<:end
+        ), key_readership AS (
+          SELECT max(possible) AS possible, max(bytes) AS bytes FROM uploads GROUP BY key
+        ), key_counts AS (
+          SELECT possible, count(*) AS keys, sum(bytes) AS known_bytes, count(*)-count(bytes) AS unknown_sizes
+          FROM key_readership GROUP BY possible
         )
-        SELECT readership, count(*), sum(uploads), coalesce(sum(bytes),0), count(*)-count(bytes)
-        FROM reuse GROUP BY readership
+        SELECT CASE WHEN u.possible THEN 'possible' ELSE 'unobserved' END,
+               coalesce(k.keys,0), count(*), coalesce(k.known_bytes,0), coalesce(k.unknown_sizes,0)
+        FROM uploads AS u LEFT JOIN key_counts AS k USING (possible)
+        GROUP BY u.possible, k.keys, k.known_bytes, k.unknown_sizes
     """, {"start": start, "end": end, "followup": LOOKAHEAD}).fetchall()
     groups = {kind: {"keys": keys, "uploads": uploads, "known_bytes": total, "unknown_size_keys": unknown}
               for kind, keys, uploads, total, unknown in rows}
 
-    def group(kind, field):
-        return groups.get(kind, {}).get(field, 0)
-
     keys = sum(row[1] for row in rows)
     known = sum(row[3] for row in rows)
     unknown = sum(row[4] for row in rows)
-    unread = group("unread", "known_bytes")
-    maybe_unread = unread + group("possible", "known_bytes")
-    min_extra = 4 * 1024**2 * (unknown - group("unread", "unknown_size_keys"))
-    max_extra = 4 * 1024**2 * (unknown - group("read", "unknown_size_keys"))
-    known_interval = [fraction(unread, known), fraction(maybe_unread, known)]
-    coverage = coverage_complete and counts["shared_files"] > 0 and not counts["missing_files"] and not counts["partial_files"]
+    known_interval = unknown_interval(known)
+    coverage = (
+        coverage_complete and counts["shared_files"] > 0
+        and not (counts["missing_files"] or counts["partial_files"] or counts["invalid_scope_files"])
+    )
     mature = coverage and through >= end + LOOKAHEAD
-    decision = "UNKNOWN"
-    if mature and known and not unknown:
-        if known_interval[1] < 0.2:
-            decision = "PASS"
-        elif known_interval[0] >= 0.2:
-            decision = "FAIL"
     largest = db.execute("""
         WITH sizes AS (
-          SELECT key,max(bytes) AS bytes FROM events WHERE bytes IS NOT NULL GROUP BY key
+          SELECT key,max(bytes) AS bytes FROM events WHERE op='size' GROUP BY key
         )
         SELECT p.run,count(*),coalesce(sum(s.bytes),0),count(*)-count(s.bytes)
         FROM events p LEFT JOIN sizes s ON s.key=p.key
@@ -114,8 +116,10 @@ def report(db, start, through, counts, coverage_complete):
         "scope": "github_ci_only",
         "cohort_start_utc": datetime.fromtimestamp(start, timezone.utc).isoformat(),
         "observed_through_utc": datetime.fromtimestamp(through, timezone.utc).isoformat(),
-        "complete_and_mature": mature,
-        "decision": decision,
+        "trace_inventory_complete_and_mature": mature,
+        "complete_and_mature": False,
+        "client_read_coverage": "UNKNOWN",
+        "decision": "UNKNOWN",
         "coverage": dict(counts),
         "observed_event_counts": dict(db.execute("SELECT op,count(*) FROM events GROUP BY op")),
         "cohort_ac_uploads": db.execute("SELECT count(*) FROM events WHERE op='ac_put' AND at>=? AND at<?", (start,end)).fetchone()[0],
@@ -128,15 +132,17 @@ def report(db, start, through, counts, coverage_complete):
         "logical_size_known_bytes": known,
         "logical_size_unknown_keys": unknown,
         "readership": groups,
-        "observed_unread_key_share_interval": [fraction(group("unread", "keys"), keys), fraction(keys-group("read", "keys"), keys)],
+        "observed_unread_key_share_interval": unknown_interval(keys),
         "observed_unread_known_logical_byte_share_interval": known_interval,
         "observed_all_logical_byte_share_interval": known_interval if not unknown else [None, None],
-        "sensitivity_unread_logical_byte_share_if_unknown_keys_at_most_4_mib": [fraction(unread, known+min_extra), fraction(maybe_unread+max_extra, known+max_extra)],
+        "sensitivity_unread_logical_byte_share_if_unknown_keys_at_most_4_mib": unknown_interval(keys),
     }
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Join Bazel cache trace keys to later reads of the same content.")
+    parser = argparse.ArgumentParser(
+        description="Summarize Bazel cache uploads and later proxy read observations. "
+                    "These traces cannot confirm complete client reads.")
     parser.add_argument("--day", type=date.fromisoformat, required=True, help="UTC write cohort date")
     parser.add_argument("--observed-through", type=datetime.fromisoformat, required=True)
     parser.add_argument("--complete", action="store_true", help="the independently enumerated GitHub CI job list has complete coverage through the cutoff")

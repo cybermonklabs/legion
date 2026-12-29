@@ -31,7 +31,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			name, maxAge = "expired copy", 100*time.Millisecond
 		}
 		t.Run(name, func(t *testing.T) {
-			rig := newRelayRig(t)
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 			ctx := testwait.Context(t)
 			js := rig.harness.client.JS()
 			if _, err := js.AddStream(&natsgo.StreamConfig{
@@ -82,6 +82,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
 			other := startSessionStandIn(t, rig.url, wildcard, answerDone)
 			rig.subscribe(t, consumerRegistration(wildcard, "resume", contracts.LegacyAgentSubject(wildcard), "notifications.github.acme.widgets.>"))
+			rig.relays.setOwned(true)
 			initial := client.receive(t, 1)[0]
 			isReceipt := func(got relayedFrame) bool {
 				return got.seq == receiptSeq && got.item.Topic == receipt.Topic && got.item.Source == receipt.Source &&
@@ -219,7 +220,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			}
 			handler := webhook.GitHubHandler(ciLaneSecret, "@legion", "", rig.harness.client, nil,
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-				webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, js) }, func(context.Context) {}),
+				webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, js) }, func(context.Context) (int64, error) { return testCopyEpoch(t, js), nil }),
 				webhook.WithCISessionFollowers(registered))
 			self := contracts.LegacyAgentSubject(session)
 			registerFollowedSession(t, rig.sessionConsumerRig, session, "before-webhook", self, filter)

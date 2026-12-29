@@ -90,7 +90,7 @@ func JSONObject(doc []byte) (map[string]json.RawMessage, error) {
 			prototype = true
 			return
 		}
-		fold := foldedKey(name)
+		fold := FoldedKey(name)
 		if folded[fold] {
 			ambiguous = true
 			return
@@ -108,7 +108,8 @@ func JSONObject(doc []byte) (map[string]json.RawMessage, error) {
 	return fields, nil
 }
 
-func foldedKey(key string) string {
+// FoldedKey returns the text that key shares with every key that strings.EqualFold holds equal to it.
+func FoldedKey(key string) string {
 	return strings.Map(func(r rune) rune {
 		least := r
 		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {

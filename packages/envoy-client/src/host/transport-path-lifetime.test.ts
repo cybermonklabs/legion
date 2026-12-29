@@ -1,12 +1,19 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
+import { decodeSignInAuthority } from "@legion/contracts/envoy-native";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { fakeConnection } from "../__tests__/nats-keeper-stand-ins";
-import { brokerNatsCredential, keepNatsCredential, type NatsToken } from "../nats-credential";
+import {
+  type BrokerNatsCredential,
+  brokerNatsCredential,
+  keepNatsCredential,
+  type NatsToken,
+} from "../nats-credential";
 import {
   createTransportPath,
   type NativePathCapabilities,
+  type PathNotice,
   type TransportFactoryInput,
 } from "./transport-path";
 
@@ -20,14 +27,19 @@ const capabilities: NativePathCapabilities = {
   listenerSocket: false,
   codexTakeBackApproved: false,
 };
-const authority: NonNullable<BrokerToken["authority"]> = {
-  scope: "",
-  read_only: false,
-  approve_only: false,
-  projects: [],
-  binding_generation: 0,
-  on_behalf_of: "service:example",
-};
+const authority: BrokerToken["authority"] =
+  decodeSignInAuthority(
+    JSON.stringify({
+      authority: {
+        scope: "named",
+        read_only: false,
+        approve_only: false,
+        projects: [],
+        binding_generation: 0,
+        on_behalf_of: "service:example",
+      },
+    })
+  ) ?? null;
 function snapshot(number: number, path: string, renewsAt = Date.now() + 3_600_000): NatsToken {
   return {
     key,
@@ -113,6 +125,69 @@ test("a live native renewal with no path cannot trigger the credential keeper's 
   await controller.close();
 });
 
+test("a native outage in which the broker answers no redial is left to the library", async () => {
+  jest.useFakeTimers();
+  let held: NatsToken | undefined = snapshot(1, "native");
+  let away = false;
+  let input: TransportFactoryInput<object> | undefined;
+  let credential: BrokerNatsCredential | undefined;
+  const notices: PathNotice[] = [];
+  const errors: unknown[] = [];
+  const controller = createTransportPath({
+    context: {},
+    capabilities,
+    firstConnectionStands: false,
+    deliveryModes: { kind: "known", takes: ["aside"] },
+    broker: {
+      trade: async () => {
+        if (away) throw new Error("broker away");
+        held ??= snapshot(2, "native");
+        return held;
+      },
+      held: () => held,
+      drop: (dropped) => {
+        if (held === dropped) held = undefined;
+      },
+      admitted: () => {},
+    },
+    startRelay: async () => {
+      throw new Error("no answer selects relay");
+    },
+    startNative: async (given) => {
+      input = given;
+      credential = brokerNatsCredential({}, "ses_current", undefined, undefined, given.tokens);
+      await credential.ready();
+      credential.authenticator("first");
+      credential.admitted();
+      given.connection(true);
+      return {
+        close: async () => {},
+        sendFrame: () => true,
+        onOrder: () => {},
+      };
+    },
+    tell: (notice) => notices.push(notice),
+    onError: (error) => errors.push(error),
+  });
+  await controller.start();
+  away = true;
+  input?.connection(false);
+  for (let redial = 0; redial < 18; redial++) {
+    expect(credential?.authenticator("redial")).toBeUndefined();
+    jest.advanceTimersByTime(10_000);
+    await turn();
+  }
+  expect(errors).toHaveLength(18);
+  expect(notices).toEqual([]);
+  away = false;
+  credential?.authenticator("redial");
+  await turn();
+  expect(credential?.authenticator("redial")).toBeDefined();
+  input?.connection(true);
+  expect(notices).toEqual([]);
+  await controller.close();
+});
+
 test("a path change aborts an open token trade before waiting for the connection's close", async () => {
   let held = snapshot(1, "legacy");
   let tradeEnded = false;
@@ -169,4 +244,167 @@ test("a path change aborts an open token trade before waiting for the connection
   expect(paths).toEqual(["relay", "native"]);
   expect(controller.status()).toEqual({ kind: "connected", path: "native" });
   await controller.close();
+});
+
+test("a start that fails ends the token trade that it left open", async () => {
+  let signal: AbortSignal | undefined;
+  let trade: Promise<string> | undefined;
+  const errors: unknown[] = [];
+  const failure = new Error("no library");
+  const controller = createTransportPath({
+    context: {},
+    capabilities,
+    firstConnectionStands: false,
+    deliveryModes: { kind: "known", takes: [] },
+    broker: {
+      trade: async (given) => {
+        if (signal === undefined) return snapshot(1, "native");
+        const { promise, reject } = Promise.withResolvers<NatsToken>();
+        given?.addEventListener("abort", () => reject(new Error("the trade was ended")));
+        return promise;
+      },
+      held: () => undefined,
+      drop: () => {},
+      admitted: () => {},
+    },
+    startRelay: async () => {
+      throw new Error("no answer selects relay");
+    },
+    startNative: async (input) => {
+      signal = input.signal;
+      trade = input.tokens?.trade().then(
+        () => "answered",
+        () => "ended"
+      );
+      throw failure;
+    },
+    tell: () => {},
+    onError: (error) => errors.push(error),
+  });
+  await controller.start();
+  expect(signal?.aborted).toBe(true);
+  expect(await trade).toBe("ended");
+  expect(errors).toEqual([failure]);
+  await controller.close();
+});
+
+async function nativeHost(...answers: readonly NatsToken[]) {
+  const left = [...answers];
+  const paths: string[] = [];
+  const shown: string[] = [];
+  let held: NatsToken | undefined;
+  let isRenewalDue = false;
+  let input: TransportFactoryInput<object> | undefined;
+  let first: BrokerNatsCredential | undefined;
+  const show = (credential: BrokerNatsCredential | undefined): boolean => {
+    const auth = credential?.authenticator("nonce");
+    if (auth === undefined || !("auth_token" in auth)) return false;
+    shown.push(auth.auth_token);
+    return true;
+  };
+  const signIn = async (): Promise<BrokerNatsCredential> => {
+    const credential = brokerNatsCredential({}, "ses_current", undefined, undefined, input?.tokens);
+    await credential.ready();
+    show(credential);
+    credential.admitted();
+    return credential;
+  };
+  const connection = { close: async () => {}, sendFrame: () => true, onOrder: () => {} };
+  const controller = createTransportPath({
+    context: {},
+    capabilities,
+    firstConnectionStands: false,
+    deliveryModes: { kind: "known", takes: [] },
+    broker: {
+      trade: async () => {
+        if (held !== undefined && !isRenewalDue) return held;
+        isRenewalDue = false;
+        held = left.shift();
+        if (held === undefined) throw new Error("no token answer");
+        return held;
+      },
+      held: () => held,
+      drop: (dropped) => {
+        if (held === dropped) held = undefined;
+      },
+      admitted: () => {},
+    },
+    startRelay: async (given) => {
+      paths.push("relay");
+      given.connection(true);
+      return connection;
+    },
+    startNative: async (given) => {
+      paths.push("native");
+      input = given;
+      first = await signIn();
+      given.connection(true);
+      return connection;
+    },
+    tell: () => {},
+    onError: (error) => {
+      throw error;
+    },
+  });
+  await controller.start();
+  return {
+    controller,
+    paths,
+    shown,
+    show,
+    signIn,
+    first,
+    drops: () => input?.connection(false),
+    makesRenewalDue: () => {
+      isRenewalDue = true;
+    },
+  };
+}
+
+test("a redial of the same credential shows a new token", async () => {
+  const host = await nativeHost(snapshot(1, "native"), snapshot(2, "native"));
+  host.drops();
+  expect(host.show(host.first)).toBe(false);
+  await turn();
+  expect(host.show(host.first)).toBe(true);
+  expect(host.shown).toEqual(["token-1", "token-2"]);
+  await host.controller.close();
+});
+
+test("a new sign-in after the connection ended finds the session's new path", async () => {
+  const host = await nativeHost(snapshot(1, "native"), snapshot(2, "legacy"));
+  host.drops();
+  await expect(host.signIn()).rejects.toThrow();
+  await turn();
+  expect(host.shown).toEqual(["token-1"]);
+  expect(host.paths).toEqual(["native", "relay"]);
+  await host.controller.close();
+});
+
+test("a new sign-in shows a renewal that no connection has shown yet", async () => {
+  const host = await nativeHost(
+    snapshot(1, "native"),
+    snapshot(2, "native"),
+    snapshot(3, "native")
+  );
+  host.makesRenewalDue();
+  await host.first?.renew();
+  host.drops();
+  await host.signIn();
+  expect(host.shown).toEqual(["token-1", "token-2"]);
+  await host.controller.close();
+});
+
+test("a new sign-in never repeats the token of a sign-in that took over while the connection was up", async () => {
+  const host = await nativeHost(
+    snapshot(1, "native"),
+    snapshot(2, "native"),
+    snapshot(3, "native")
+  );
+  host.makesRenewalDue();
+  await host.signIn();
+  host.drops();
+  await host.signIn();
+  expect(host.shown).toEqual(["token-1", "token-2", "token-3"]);
+  await host.controller.close();
 });

@@ -504,9 +504,11 @@ describe("a broker credential on a token client of the host's own", () => {
       session: "ses_path",
     });
     const functions = tokenFunctionsOf(client, "ses_path");
+    const admitted: string[] = [];
     const credential = brokerNatsCredential({}, "ses_path", undefined, undefined, {
       ...functions,
       tradeBeforeRedial: true,
+      admitted: (traded) => admitted.push(traded.token.accessToken),
     });
     try {
       await credential.ready();
@@ -528,6 +530,12 @@ describe("a broker credential on a token client of the host's own", () => {
       await credential.renew();
       const renewed = client.inHand();
       expect(renewed?.accessToken).not.toBe(second?.accessToken);
+      credential.admitted();
+      expect(admitted).toEqual([
+        first?.accessToken ?? "",
+        second?.accessToken ?? "",
+        second?.accessToken ?? "",
+      ]);
       expect(credential.authenticator("planned-reconnect")).toMatchObject({
         auth_token: renewed?.accessToken,
       });
