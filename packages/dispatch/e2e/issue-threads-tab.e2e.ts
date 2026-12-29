@@ -891,6 +891,31 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
   }
 });
 
+// SLOW(>=2s): it seeds an issue and loads its Threads tab.
+test("Shift+S that folds the focused filter chip away moves the focus to +1 more @webkit @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CHIP", name: "Chip" });
+  const issue = await createIssue({ project: "CHIP", title: "A bar with room for one chip" });
+  await createAsk(issue.key, { question: "Which window does the mirror replay?" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.addInitScript(() => localStorage.setItem("dispatch.shell.sidebar:alice", "hidden"));
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.goto(`/issues/${issue.key}/threads?threads=1&type=question`);
+    const chip = page.getByRole("button", { name: "Remove Type: Question filter" });
+    await chip.focus();
+    await expect(chip).toBeFocused();
+
+    await page.keyboard.press("Shift+S");
+    await expect(chip).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "1 more filter" })).toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
 const IMPLEMENTER = {
   id: "e2e-threads-implementer",
   kind: "session" as const,

@@ -322,8 +322,11 @@ export function ControlRow<TData = unknown>({
   const [open, setOpen] = useState(false);
   const focusedAction = useRef<Element | null>(null);
   const focusedDisplay = useRef<Element | null>(null);
+  const focusedChip = useRef<Element | null>(null);
+  const focusedChipKey = useRef<string | undefined>(undefined);
+  const foldedByReader = useRef(false);
 
-  const [narrowBar, narrowedByReader] = useNarrowBar(rowRef);
+  const [narrowBar, narrowedByReader, byReader] = useNarrowBar(rowRef);
   const inPhone = phone !== undefined;
   const narrowControls = !inPhone && narrowBar;
 
@@ -384,15 +387,18 @@ export function ControlRow<TData = unknown>({
     if (inPhone) return;
     const box = boxRef.current;
     if (box === null) return;
-    const stopBox = observeStrip(box, () => measure.current(), { childList: true });
+    const read = () => {
+      foldedByReader.current = byReader.current();
+      measure.current();
+    };
+    const stopBox = observeStrip(box, read, { childList: true });
     const row = searchGivesWay ? rowRef.current : null;
-    const stopRow =
-      row === null ? undefined : observeStrip(row, () => measure.current(), { childList: true });
+    const stopRow = row === null ? undefined : observeStrip(row, read, { childList: true });
     return () => {
       stopBox();
       stopRow?.();
     };
-  }, [inPhone, searchGivesWay]);
+  }, [byReader, inPhone, searchGivesWay]);
   useLayoutEffect(() => {
     const pending = handOff.held();
     if (pending === undefined || pending.from.isConnected) return;
@@ -410,6 +416,15 @@ export function ControlRow<TData = unknown>({
     if (next !== null) landWhole(next);
   });
   const wasNarrow = useRef(narrowBar);
+  useLayoutEffect(() => {
+    const held = focusedChip.current;
+    if (held === null || held.isConnected) return;
+    focusedChip.current = null;
+    const narrowed = narrowBar && !wasNarrow.current;
+    const byTheReader = narrowed ? narrowedByReader.current : foldedByReader.current;
+    const stillOn = chips?.some(({ key, label }) => (key ?? label) === focusedChipKey.current);
+    if (byTheReader && stillOn && focusOnDocument()) (moreRef.current ?? triggerNow())?.focus();
+  });
   useLayoutEffect(() => {
     const narrowed = narrowBar && !wasNarrow.current;
     wasNarrow.current = narrowBar;
@@ -447,10 +462,15 @@ export function ControlRow<TData = unknown>({
     const target = event.target;
     focusedAction.current =
       target instanceof Element && target.closest("[data-bar-actions]") !== null ? target : null;
+    const strip = boxRef.current?.firstElementChild ?? null;
+    const place = strip === null ? null : chipHolding(strip, target);
+    focusedChip.current = place === null ? null : target;
+    focusedChipKey.current = place === null ? undefined : keys[place.index];
   };
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
     forgetOnBlur(focusedAction, event);
     forgetOnBlur(focusedDisplay, event);
+    forgetOnBlur(focusedChip, event);
   };
 
   const chipsBox = (

@@ -20,6 +20,7 @@ import { ColumnsMenu } from "../ColumnsMenu";
 import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
 import type { FilterChip } from "../filter-chips";
+import { armBarFor } from "../narrow-bar";
 import {
   ControlRow,
   type ControlRowProps,
@@ -1475,6 +1476,58 @@ test("a line that widens takes back the chips that now fit, and one that narrows
     sizes.resize();
     expect(lineChips()).toEqual(["Alpha", "Beta"]);
     expect(screen.getByRole("button", { name: "2 more filters" })).toHaveTextContent("+2 more");
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("a focused chip that folds into +N more hands the focus to +N more when the reader's key or window narrows the line, and to nothing when the line narrows by itself", async () => {
+  for (const [by, focus] of [
+    ["a key", "2 more filters"],
+    ["the window", "2 more filters"],
+    ["the line alone", "the page"],
+  ] as const) {
+    const sizes = installResizeObserver();
+    const room = { width: 440 };
+    const restore = layOutLine(room, FOUR);
+    const view = render(<ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} />);
+    let restoreWindow = () => {};
+    try {
+      act(() => chip("Delta").focus());
+      if (by === "a key") act(() => armBarFor(document.activeElement));
+      room.width = 300;
+      if (by === "the window") restoreWindow = resizeWindow(window.innerWidth - 140);
+      sizes.resize();
+      expect(lineChips()).toEqual(["Alpha", "Beta"]);
+      await afterFrameAndTasks();
+      const focused = document.activeElement;
+      expect([
+        by,
+        focused === document.body ? "the page" : focused?.getAttribute("aria-label"),
+      ]).toEqual([by, focus]);
+    } finally {
+      view.unmount();
+      restoreWindow();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("a focused chip hands the focus to Filter when the reader's key narrows the bar below 640 px", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 1280 };
+  const restore = layOutBar(bar);
+  const view = render(<Bar />);
+  try {
+    act(() => chip("Type: Question").focus());
+    act(() => armBarFor(document.activeElement));
+    bar.width = 390;
+    sizes.resize();
+    expect(queryChip("Type: Question")).toBeNull();
+    expect(within(row()).getByRole("button", { name: "Filter · 1" })).toHaveFocus();
   } finally {
     view.unmount();
     restore();
