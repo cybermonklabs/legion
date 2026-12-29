@@ -252,7 +252,7 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 			send.header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
 		}
 		made := w.privatize(t)
-		project := callerPathProject(send.target)
+		project := cmp.Or(callerPathProject(send.target), send.project)
 		if project == "" && len(made) > 0 {
 			project = made[len(made)-1]
 		}
@@ -415,10 +415,14 @@ func callerTourWrites() map[string]tourStep {
 func callerTourWrite(step tourStep, mount string) callerRequest {
 	method, pattern, _ := strings.Cut(mount, " ")
 	return func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+		fixtures := map[string]tourFixture{}
 		return w.writesBuild(m, func(t *testing.T) callerSend {
 			t.Helper()
-			request := step.Setup(t, w.tour)
+			request := w.tour.withStepFixtures(fixtures, func() tourRequest { return step.Setup(t, w.tour) })
 			send := callerSend{method: method, target: callerFilled(t, pattern, request.Path, request.Query), header: request.Header.Clone()}
+			for _, fixture := range fixtures {
+				send.project = fixture.project
+			}
 			if request.Key != "" {
 				if send.header == nil {
 					send.header = http.Header{}

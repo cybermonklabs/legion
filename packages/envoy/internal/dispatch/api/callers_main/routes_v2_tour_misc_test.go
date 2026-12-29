@@ -483,8 +483,8 @@ func testCommandSignInReplays(t *testing.T) {
 
 func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
 	t.Helper()
-	tour.issue(t)
-	response := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/search-results?q=toured+issue", nil, "alice")
+	tour.stepIssue(t, "/search-records")
+	response := dispatchRequest(t, tour.handler, http.MethodGet, touredIssueSearch, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("search the toured issues: %d %s", response.Code, response.Body.String())
 	}
@@ -495,6 +495,8 @@ func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	awaitBackgroundWrites(t, tour.served)
 	return answer.SearchID, answer.Items[0]
 }
+
+const touredIssueSearch = "/api/v2/search-results?q=toured+issue&kind=issue"
 
 const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"
 
