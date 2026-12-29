@@ -22,6 +22,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/platform/absent",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/pgmigrate",
@@ -43,6 +44,7 @@ go_test(
         "payload_shapes_test.go",
         "pool_rows_test.go",
         "request_abort_test.go",
+        "request_pool_test.go",
         "send_request_keys_test.go",
         "shadow_templates_test.go",
         "shadows_seed_test.go",

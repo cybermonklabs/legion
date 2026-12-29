@@ -177,7 +177,6 @@ The three share one module, which pins their dependency versions, and one image;
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
-  `internal/dispatch/app` composes the API from its module list.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
 
 - A write that changes a comment, a message, an ask or a check result answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
@@ -251,6 +250,14 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
+  No server runs a statement as `dispatch_app`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
+  `store.OpenRequestPool` opens a pool that runs as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside transactions carrying their viewer settings, and rejects a role that owns a relation, inherits an owner's privileges or can bypass row security, since non-`FORCE` row security cannot constrain an effective owner (`store/README.md`).
+  Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+
+- A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
+  No route lists one.
+
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
 
@@ -268,7 +275,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
   Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.
-  None of them grants `EXECUTE` to `PUBLIC`, so no other role calls one with its owner's rights.
+  None of them grants `EXECUTE` to `PUBLIC`.
+  `dispatch_app` alone may call two with their owner's rights: `priority_members_lock_shared`, which the trigger on `events` calls with the writer's rights, and `priority_members_recompute`.
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
 - No index of `priority_members` covers `last_seq`, `last_event_at` or `last_event_at_seq`, in its keys, its included columns or its predicate (`TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites`).
@@ -653,6 +661,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
+  No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
+  Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 
 - Migration runners, and the auto-deployer's `schema_applied`, poll their session advisory key rather than waiting in a blocking statement: a waiting statement keeps a snapshot that a concurrent index build under the key may need to outlive.
   The broker uses a separate session key for non-transactional builds so an older broker can finish its transaction-key wait without holding that build behind its snapshot.

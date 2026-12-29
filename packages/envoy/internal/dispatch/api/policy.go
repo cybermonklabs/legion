@@ -7,7 +7,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Policy is every fact of one route that the chain of layers around its handler reads and that is
@@ -20,6 +21,7 @@ type Policy struct {
 	Caller                  Caller
 	Authorities             []AuthorityRule
 	Sight                   SightClass
+	OwnerRules              []store.OwnerRule
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
@@ -40,6 +42,7 @@ type Policy struct {
 	DeploysScope            bool
 	Judge                   *JudgeAdmission
 	PublisherReads          bool
+	TargetsPathIssue        bool
 	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -72,7 +75,7 @@ type Policy struct {
 	AnswersLatency          bool
 	RefusesCut              bool
 	RefusesClosedOwner      bool
-	AbsentFields            []asof.AbsentField
+	AbsentFields            []absent.Field
 }
 
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.
@@ -85,7 +88,6 @@ type Deadline int
 // project-free credential calls only the GET routes that state one, and the limited-token gate
 // answers it 401 on every other route.
 type JudgeAdmission struct {
-	// Slug, when set, admits the judge only where the request's {slug} is Slug.
 	Slug string
 }
 
@@ -102,10 +104,10 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 }
 
 var operationOnlyFields = []string{
-	"Caller", "Sight", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
+	"Caller", "Sight", "OwnerRules", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"DeploysScope", "Judge", "PublisherReads",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey", "RequiresRequestKey", "NoWriteRecipients",
-	"Delegation", "DelegationState", "DelegationRead", "HidesRow",
+	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "HidesRow",
 }
 
 func defaultRefusals(module string, defaults Policy) []string {
@@ -120,14 +122,10 @@ func defaultRefusals(module string, defaults Policy) []string {
 }
 
 func (row routeRow) policy() Policy {
-	projectOf := row.ProjectOf
-	if projectOf == projectPathNone {
-		projectOf = projectPathOf(row.Pattern)
-	}
 	return Policy{
-		Caller: row.Caller, Sight: row.Sight, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
+		Caller: row.Caller, Sight: row.Sight, OwnerRules: row.OwnerRules, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
 		Authorities: row.Authorities, Read: row.Read,
-		Scope: row.Scope, ProjectOf: projectOf, SessionPath: row.SessionPath,
+		Scope: row.Scope, ProjectOf: projectPathOf(row.ProjectOf, row.Pattern), SessionPath: row.SessionPath,
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, HidesRow: row.HidesRow, CallerIntrospection: row.CallerIntrospection,
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
 		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
@@ -141,43 +139,18 @@ func (row routeRow) policy() Policy {
 		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
-		OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
+		TargetsPathIssue: row.TargetsPathIssue, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 	}
 }
 
-func (declaration routeDecl) policy() Policy {
-	policy := Policy{
-		Caller: declaration.Caller, Sight: declaration.Sight, Read: declaration.Read,
-		Scope: declaration.WriteClass, ProjectOf: projectPathOf(declaration.Pattern),
-		DocumentOwner: documentOwnerOf(declaration.Pattern), IDs: declaration.ID, HidesRow: declaration.HidesRow,
-		ApproveOnly: declaration.ApproveOnly, ApproveState: declaration.ApproveState,
-		ApproveApprovalAsks: declaration.ApproveApprovalAsks, ResultsScope: declaration.ResultsScope,
-		Delegation: declaration.Delegation, DelegationState: declaration.DelegationState,
-		CreatesCredential: declaration.CreatesCredential, VariesOnAsks: declaration.VariesOnAsks,
-		BodyLimit: declaration.bodyLimit(), Resumes: declaration.Resumes,
-		AnswerHoldsSecret: declaration.AnswerHoldsSecret, Freshness: declaration.Freshness,
-		Deadline: declaration.Deadline, StatusChangeForm: declaration.StatusChangeForm,
-		AnswersLatency: declaration.AnswersLatency, RefusesClosedOwner: declaration.RefusesClosedOwner,
-		AbsentFields: declaration.AbsentFields, DelegationRead: declaration.DelegationRead,
-		Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
-	}
-	if strings.Contains(declaration.Pattern, "{session_id}") {
-		policy.SessionPath = "session_id"
-	}
-	if declaration.ResolvesQueryIDPrefix {
-		policy.Refusals = []apicode.Refusal{refPrefixAmbiguousRefusal}
-	}
-	return policy
-}
-
-func (p Policy) admitsDelegation(method string) bool {
+func admitsDelegation(p Policy, method string) bool {
 	return p.CallerIntrospection || p.Delegation != "" || p.DelegationRead ||
 		(method == http.MethodGet && p.Read.Writes == ReadWritesNothing)
 }
 
 func routeFromPolicy(method, pattern string, p Policy, query any, body requestBody, out reflect.Type) apiRoute {
 	row := routeRow{
-		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, VariesOnAsks: p.VariesOnAsks,
+		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, OwnerRules: p.OwnerRules, VariesOnAsks: p.VariesOnAsks,
 		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
 		Query: query, Body: body, Refusals: p.Refusals, List: p.List,
@@ -192,7 +165,7 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope,
-		OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
+		TargetsPathIssue: p.TargetsPathIssue, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
 	}
 	if out != nil {
 		row.Shape.Response = reflect.New(out).Elem().Interface()
