@@ -740,8 +740,11 @@ func Extensions(p Policy, facts RouteFacts) map[string]any {
 	if facts.TestHook {
 		extensions["x-test-hook"] = true
 	}
-	if facts.V2 && facts.Decoded {
+	switch {
+	case facts.V2 && facts.Decoded:
 		maps.Copy(extensions, v2Extensions(p, facts))
+	case facts.V2 && facts.Method != http.MethodGet:
+		extensions["x-refusal-codes"] = map[string]any{apicode.WriteConflict.Name(): CodeStatus(apicode.WriteConflict)}
 	}
 	if facts.V2 {
 		switch {
@@ -868,7 +871,7 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 	tooLarge := p.BodyLimit.Code
 	if facts.Method != http.MethodGet {
 		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
-		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired, apicode.GoingRequestNotFound)
+		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired, apicode.GoingRequestNotFound, apicode.WriteConflict)
 		switch p.Scope {
 		case ScopeProject:
 			codes = append(codes, apicode.ProjectScope)

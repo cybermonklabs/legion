@@ -1421,7 +1421,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
 	if err = s.commitConsuming(ctx, tx.Commit, captures, ended); err != nil {
 		if advanced {
-			s.failRoom(room, fmt.Errorf("commit document updates and repairs: %w", err))
+			s.failRoomOf(ledger.attempt, room, fmt.Errorf("commit document updates and repairs: %w", err))
 		}
 		return advanced, err
 	}
@@ -2307,10 +2307,26 @@ func (s *Service) delayObserver() {
 	}
 }
 
-func (s *Service) failRoom(room string, cause error) {
+func (s *Service) failRoom(room string, cause error) { s.failRoomOf(nil, room, cause) }
+
+func (s *Service) failRoomOf(attempt *store.Attempt, room string, cause error) {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	s.failRoomLocked(room, state, cause)
+	if attempt == nil {
+		return
+	}
+	done := state.failedDone
+	attempt.AwaitRoom(store.RoomRecovery{
+		ArtifactID: room, Generation: state.roomGeneration, FailedAt: state.failedAt,
+	}, func(ctx context.Context) (time.Time, error) {
+		select {
+		case <-ctx.Done():
+			return time.Time{}, ctx.Err()
+		case <-done:
+		}
+		return time.Now(), s.roomFailure(room)
+	})
 }
 
 func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
@@ -2318,7 +2334,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		return
 	}
 	s.log().Warn("dispatch: a document room failed", "room", room, "error", roomFailureClass(cause), roomFailureSQLState(cause))
-	state.failed = cause
+	state.failed, state.failedAt = cause, time.Now()
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
 	done := state.failedDone
@@ -2336,6 +2352,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		if s.beforeFailedEviction != nil {
 			s.beforeFailedEviction(room)
 		}
+		s.hooks.awaitEvictionHold(room)
 		s.awaitCloseFrames(room, failed)
 		if err := s.evictFailed(room, state); err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)

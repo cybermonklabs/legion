@@ -137,7 +137,7 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	err = s.uploadRefusal(err)
-	closed := accesslog.ClosedByClient(w, err)
+	closed, conflicted := accesslog.ClosedByClient(w, err), AnswersConflict(r, err)
 	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
@@ -158,7 +158,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 			return
 		}
 		writeError(w, r, apiErr.code, apiErr.message)
-		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
+		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed && !conflicted {
 			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
@@ -392,7 +392,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
-	if !closed {
+	if !closed && !conflicted {
 		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
 }

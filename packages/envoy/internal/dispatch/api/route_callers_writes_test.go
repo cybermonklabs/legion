@@ -475,6 +475,11 @@ func callerWrites() map[string]callerRequest {
 	plain("POST /api/v1/live/_test/rotate", nil)
 	plain("POST /api/v1/settings/new-issue/_test", map[string]any{"label": "", "session": ""})
 	plain("POST /api/v1/writes/_test/slow", map[string]any{"method": "POST", "path": "/api/v1/issues", "delay_ms": 0})
+	plain("POST /api/v1/writes/_test/conflicts", map[string]any{"method": "POST", "path": "/api/v1/no-such-write", "sqlstate": "40001", "attempts": 1, "place": "commit"})
+	hook("DELETE /api/v1/writes/_test/conflicts/{id}", func(_ *testing.T, _ *routeTour, pattern string) callerSend {
+		return callerSend{target: strings.ReplaceAll(pattern, "{id}", "no-such-conflict")}
+	})
+	plain("POST /api/v1/artifacts/_test/recovery-holds", map[string]any{"artifact_id": "00000000-0000-4000-8000-000000000000", "delay_ms": 0})
 	pause := func(mount, first string, settled int) {
 		hook(mount, func(t *testing.T, tour *routeTour, pattern string) callerSend {
 			if answer := dispatchRequest(t, tour.handler, first, pattern, nil, "alice"); answer.Code != http.StatusOK && answer.Code != settled {

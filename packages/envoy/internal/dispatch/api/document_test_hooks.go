@@ -28,6 +28,7 @@ type documentTestHooks interface {
 	AwaitWriteParked(ctx context.Context, artifactID string, point docs.WritePausePoint) error
 	ReleaseWritePause(artifactID string, point docs.WritePausePoint) (bool, error)
 	PauseWrite(ctx context.Context, artifactID string, point docs.WritePausePoint)
+	HoldFailedEviction(artifactID string, hold func()) error
 	ReadTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
 	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)

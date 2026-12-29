@@ -31,6 +31,7 @@ type Ledger struct {
 	Asks            *asks.Unsent
 	writes          *writequeue.Writes
 	service         *Service
+	attempt         *store.Attempt
 	tx              pgx.Tx
 	ownTx           bool
 	events          []model.Event
@@ -581,7 +582,7 @@ type ledgerContextKey struct{}
 var errUnjoined = errors.New("docs: the operation needs a transaction joined with Service.Join")
 
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx}
+	ledger := &Ledger{service: s, tx: tx, attempt: store.RoomAttemptFrom(ctx)}
 	ledger.openQueue(tx, writequeue.Hooks{
 		LastWrites:   ledger.commitWrites,
 		AroundCommit: ledger.commitConsuming,
@@ -1092,7 +1093,7 @@ func (l *Ledger) publish() {
 func (l *Ledger) fail(cause error) {
 	for _, flush := range l.flushes {
 		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {
-			l.service.failRoom(flush.room, fmt.Errorf("commit flushed document updates: %w", cause))
+			l.service.failRoomOf(l.attempt, flush.room, fmt.Errorf("commit flushed document updates: %w", cause))
 		}
 	}
 	for _, artifactID := range l.order {
@@ -1101,7 +1102,7 @@ func (l *Ledger) fail(cause error) {
 			continue
 		}
 		if len(write.updates) > 0 {
-			l.service.failRoom(artifactID, fmt.Errorf("commit live document write: %w", cause))
+			l.service.failRoomOf(l.attempt, artifactID, fmt.Errorf("commit live document write: %w", cause))
 		}
 		l.service.finishLiveWrite(write)
 	}

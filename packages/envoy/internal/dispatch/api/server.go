@@ -804,6 +804,7 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		WrapWriteMount:            s.wrapWriteMount,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
@@ -839,8 +840,12 @@ type Background struct {
 	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
-	EventHorizon  func() *events.Horizon
-	RunRankOrders func(context.Context, <-chan struct{})
+	EventHorizon func() *events.Horizon
+	// WrapWriteMount serves handler as every write of the route table is served: it runs again after a
+	// conflict in Postgres that stored nothing (writeAttempts). A write mounted beside the table takes
+	// it, and says with AnswersConflict which error it answers.
+	WrapWriteMount func(method, pattern string, handler http.HandlerFunc) http.HandlerFunc
+	RunRankOrders  func(context.Context, <-chan struct{})
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
@@ -917,17 +922,27 @@ func (s *server) waitBackground() {
 // caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
 // nothing else from it.
 func detachedFrom(ctx context.Context) context.Context {
-	return accesslog.Detached(context.WithoutCancel(ctx))
+	return store.WithoutAttempt(accesslog.Detached(context.WithoutCancel(ctx)))
+}
+
+func (s *server) goDetached(ctx context.Context, work func()) {
+	store.AttemptFrom(ctx).RecordDurable("work that outlives the request started")
+	s.detached.Go(work)
 }
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
 // and starts the same goroutine without a counter.
-func (s *server) goReadWorker(work func()) {
+func (s *server) goReadWorker(ctx context.Context, work func()) {
+	ended := store.AttemptFrom(ctx).StartRead()
+	read := func() {
+		defer ended()
+		work()
+	}
 	if workers := s.readWorkers; workers != nil {
-		workers.Go(work)
+		workers.Go(read)
 		return
 	}
-	go work()
+	go read()
 }
 
 const meaningSearchLimit = 4
@@ -1146,6 +1161,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
+	registerWriteAttempts(s, deps)
 	routes := s.routes()
 	s.resultsRefusal = resultsOnlyRefusal(routes)
 	s.deploysRefusal = deploysOnlyRefusal(routes)
@@ -1297,6 +1313,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// spools every upload's: the handler reads the upload's declared fields and its file
 		// through the decoder (v2Body, v2Upload), and never r.FormValue.
 		handler = s.readV2Upload(decoder, handler)
+	}
+	if route.Method != http.MethodGet {
+		handler = s.writeAttempts(route.Method, route.Pattern, decoder, handler)
 	}
 	keyedWrite := keyedMethod(route)
 	if keyedWrite {

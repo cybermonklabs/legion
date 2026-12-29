@@ -132,7 +132,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
 		return outcome
 	}
-	ledger := &Ledger{service: s, ownTx: true}
+	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomAttemptFrom(parent)}
 	defer ledger.Discard()
 	settle.cursor = s.cursorOf(settle.doc)
 	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor))
@@ -242,7 +242,7 @@ func (st *settlement) abandon(err error) settleOutcome {
 		return st.endOnRefusedUpdate()
 	}
 	if len(st.slots) > 0 {
-		st.service.failRoom(st.room, err)
+		st.service.failRoomOf(st.ledger.attempt, st.room, err)
 		st.service.discardSuppressedPersistence(st.room, st.slots...)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}

@@ -21,7 +21,7 @@ A release before `legion-envoy-v51.5.9` also reads tables that migration `202612
 `legion-envoy-v51.5.9` is the first release that runs none of the ten one-time fills.
 Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order): cybermonklabs/legion#13801 (`993265ea`) makes a create take its project's rank lock before its project-owner locks.
 Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
-PostgreSQL then aborts one request with `40P01`, and that request answers 500.
+PostgreSQL then aborts one request with `40P01`, and a build that does not [run a conflicting write again](/legion/dispatch/server/keyed-writes/) answers that request 500.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
 

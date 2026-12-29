@@ -49,7 +49,12 @@ func (s *GitHubConnections) StartLink(ctx context.Context, nonce, person string,
 
 func (s *GitHubConnections) ClaimLink(ctx context.Context, nonce, person string, principal auth.Principal, lifetime time.Duration) (GitHubLinkClaim, error) {
 	claim := GitHubLinkClaim{Nonce: nonce, Principal: principal}
-	err := s.pool.QueryRow(ctx, `update github_pending_links set consumed_at = clock_timestamp()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return GitHubLinkClaim{}, fmt.Errorf("begin the take of the GitHub link flow: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	err = tx.QueryRow(ctx, `update github_pending_links set consumed_at = clock_timestamp()
 		where nonce = $1 and person = $2 and issuer = $3 and subject = $4 and consumed_at is null
 		and created_at > clock_timestamp() - make_interval(secs => $5)
 		returning connection_generation, consumed_at`,
@@ -59,6 +64,9 @@ func (s *GitHubConnections) ClaimLink(ctx context.Context, nonce, person string,
 	}
 	if err != nil {
 		return GitHubLinkClaim{}, fmt.Errorf("take the GitHub link flow: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return GitHubLinkClaim{}, fmt.Errorf("commit the take of the GitHub link flow: %w", err)
 	}
 	return claim, nil
 }

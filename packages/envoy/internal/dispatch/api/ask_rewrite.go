@@ -147,7 +147,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 	}
 	s.publish(ctx, event)
 	partialWriteRecipients(ctx)
-	s.detached.Go(func() { s.runAskRewrite(s.postContext(), run) })
+	s.goDetached(ctx, func() { s.runAskRewrite(s.postContext(), run) })
 	return askRewriteStart{askID: ask.ID, started: true, rewrite: rewrite}, project, true, nil
 }
 

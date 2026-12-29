@@ -82,10 +82,11 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // Its transactions take none of the request's steps. Such a write can commit before the request's
 // own: if it marked the request's key, a crash between the two would answer the repeat KEY_COMMITTED
 // for a write nobody made. A transaction that keeps the request's own books alone needs no such
-// context, since its record holds no write.
+// context, since its record holds no write. The write records nothing on the request's attempt, so a
+// new attempt can make it again; a document room that it fails still holds that attempt (AwaitRoom).
 func AsideFromRequest(ctx context.Context) context.Context {
 	ctx = context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
-	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
+	return asideFromAttempt(context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil)))
 }
 
 // RefusedMethodError is a way to send SQL past the record of a transaction, refused before

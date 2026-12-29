@@ -313,7 +313,7 @@ func (s *server) runRelatedCheck(
 	stagesStarted := clk.Now()
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
-	s.goReadWorker(func() {
+	s.goReadWorker(ctx, func() {
 		pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion, probeUnknownTerms)
 		close(pick.ready)
 		stage := relatedStage{err: pick.err}
@@ -356,7 +356,7 @@ func (s *server) runRelatedCheck(
 			crossRead = read
 		}
 		meaning = make(chan relatedStage, 1)
-		s.goReadWorker(func() {
+		s.goReadWorker(ctx, func() {
 			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, viewer, pick, excluded, input.trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
@@ -469,7 +469,7 @@ func (s *server) relatedMeaningStage(
 	var cross chan []displaymodel.SearchResult
 	if crossRead != nil {
 		cross = make(chan []displaymodel.SearchResult, 1)
-		s.goReadWorker(func() {
+		s.goReadWorker(ctx, func() {
 			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer)
 			if err != nil {
 				s.log().Warn("dispatch: the related-item check offers no answered question of another project",
@@ -816,11 +816,11 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
+	s.retryRecord(ctx, err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
 		"dispatch: related-item check not recorded", "rows", len(inserts))
 }
 
-func (s *server) retryRecord(err error, write func(context.Context) error, message string, attrs ...any) {
+func (s *server) retryRecord(ctx context.Context, err error, write func(context.Context) error, message string, attrs ...any) {
 	logged := func(err error) []any { return append(slices.Clip(attrs), "error", err) }
 	if !relatedRecordRetryable(err) {
 		s.log().Warn(message, logged(err)...)
@@ -831,7 +831,7 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 		s.log().Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
-	s.detached.Go(func() {
+	s.goDetached(ctx, func() {
 		defer s.relatedRecordRetrying.Add(-1)
 		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
 		defer cancel()

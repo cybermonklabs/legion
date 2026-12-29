@@ -365,6 +365,20 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, readCheckPassedKey{}, &readChecked)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
+		prepared.attempts = &keyedAttempts{
+			client: r.Context(),
+			begin: func() {
+				dropsAnswer.Store(false)
+				readChecked.Store(false)
+			},
+			refuse: func(w http.ResponseWriter, r *http.Request, err error) {
+				recovery, readErr := s.keptRecovery(r.Context(), route, login, key)
+				if readErr != nil {
+					slog.Error("dispatch: read the recovery point of a conflicting write", "error", readErr)
+				}
+				s.refuseKeyed(w, r, route, err, recovery)
+			},
+		}
 		if prepared.inspectErr != nil {
 			s.writeHandlerError(answer, r.WithContext(runs), prepared.inspectErr)
 		} else {
@@ -550,6 +564,7 @@ type preparedKeyedRequest struct {
 	err          error
 	inspectErr   error
 	stopCounting func()
+	attempts     *keyedAttempts
 }
 
 func (prepared *preparedKeyedRequest) close() {
@@ -1222,19 +1237,27 @@ func (s *server) writeKeyInFlight(w http.ResponseWriter, r *http.Request, route 
 }
 
 func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request, route keyedRoute, login, key string) {
-	var recovery json.RawMessage
-	if route.refuse != nil {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
-		defer cancel()
-		err := s.deps.Store.Pool.QueryRow(ctx, `
-			select `+recoveryPointRead+` from request_keys where login = $1 and idempotency_key = $2
-		`, login, key).Scan(&recovery)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			s.refuseKeyed(w, r, route, fmt.Errorf("read the recovery point of an idempotency key: %w", err), nil)
-			return
-		}
+	recovery, err := s.keptRecovery(r.Context(), route, login, key)
+	if err != nil {
+		s.refuseKeyed(w, r, route, err, nil)
+		return
 	}
 	s.writeKeyInFlight(w, r, route, key, recovery)
+}
+
+func (s *server) keptRecovery(ctx context.Context, route keyedRoute, login, key string) (recovery json.RawMessage, err error) {
+	if route.refuse == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
+	defer cancel()
+	err = s.deps.Store.Pool.QueryRow(ctx, `
+		select `+recoveryPointRead+` from request_keys where login = $1 and idempotency_key = $2
+	`, login, key).Scan(&recovery)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("read the recovery point of an idempotency key: %w", err)
+	}
+	return recovery, nil
 }
 
 func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route keyedRoute, key string, held heldRequestKey) {
@@ -1621,6 +1644,7 @@ type keyedAnswer struct {
 	body       bytes.Buffer
 	passed     bool
 	recipients *model.WriteRecipients
+	unkeyed    bool
 }
 
 func (a *keyedAnswer) Header() http.Header {
@@ -1662,6 +1686,13 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 }
 
 func (a *keyedAnswer) writeHeader() {
+	if a.unkeyed {
+		header := a.Header()
+		clear(a.w.Header())
+		maps.Copy(a.w.Header(), header)
+		a.w.WriteHeader(a.finalStatus())
+		return
+	}
 	for key, values := range a.header {
 		if strings.EqualFold(key, "Vary") {
 			mergeWriteVary(a.w.Header(), values)
@@ -1681,6 +1712,13 @@ func (a *keyedAnswer) finalStatus() int {
 
 func (a *keyedAnswer) deliver() {
 	if a.passed {
+		return
+	}
+	if a.unkeyed {
+		a.writeHeader()
+		if a.body.Len() > 0 {
+			_, _ = a.w.Write(a.body.Bytes())
+		}
 		return
 	}
 	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes(), a.recipients)

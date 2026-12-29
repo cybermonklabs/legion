@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type serverWriteState struct {
@@ -24,4 +25,8 @@ type serverWriteState struct {
 	slowWritesArming                                       sync.Mutex
 	newIssueOverride                                       atomic.Pointer[newIssueSettings]
 	loneCRCallers                                          auth.CallerLog
+	writeAttemptsRetried, writeConflicts                   *metrics.Counter
+	writeAttemptWait                                       func() time.Duration
+	writeConflicted                                        func(route string, err error)
+	conflictHook                                           *writeConflictHook
 }

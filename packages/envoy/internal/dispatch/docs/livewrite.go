@@ -363,7 +363,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 		if !blamesDocument(err) {
 			return nil, err
 		}
-		s.failRoom(write.artifactID, err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), write.artifactID, err)
 		if errors.Is(err, ErrDocumentUnloadable) {
 			return nil, err
 		}
@@ -380,7 +380,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 	fork, err := buildFork(write.clientID, loaded.Update)
 	loaded.Update = nil
 	if err != nil {
-		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
+		s.failRoomOf(store.RoomAttemptFrom(ctx), write.artifactID, fmt.Errorf("decode live document: %w", err))
 		return nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
 	write.clientID = fork.ClientID()

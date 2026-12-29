@@ -140,7 +140,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	stopShutdown := context.AfterFunc(s.lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
-	s.detached.Go(func() {
+	s.goDetached(r.Context(), func() {
 		defer endWindow()
 		defer stopShutdown()
 		defer cancel(nil)

@@ -100,6 +100,10 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `markRequestKeyCommitted` (`internal/dispatch/api/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.
     A statement on the pool itself marks no key.
 
+  - Work of a write route outside its own transactions and before its last commit, such as a call to another service or a write under `store.AsideFromRequest`: does the pull request say why a new attempt can do it again?
+    Compare `writeAttempts` (`internal/dispatch/api/write_attempts.go`).
+    Work that goes on after the request starts through `goDetached`, which ends the attempts.
+
   - Text that is cut and that Dispatch draws with its links: can the cut leave a part of a reference, such as an issue key, which then links to something else?
     Compare `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`).
 

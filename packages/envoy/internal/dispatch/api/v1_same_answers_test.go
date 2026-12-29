@@ -398,6 +398,7 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/repositories/{owner}/{repo}/snippet":            {"blob": "file at the link's commit", "from": "first line", "to": "last line"},
 	"/api/v1/ci-verification":                                {"number": "pull request of the stamp", "sha": "head the stamp names"},
 	"/api/v1/github/_test/authority":                         {"kind": "authority record kind"},
+	"/api/v1/writes/_test/attempts":                          {"method": "the write's method", "path": "the write's path"},
 }
 
 var v1AnswerLeftOut = map[string]string{

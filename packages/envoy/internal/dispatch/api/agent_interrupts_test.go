@@ -1457,3 +1457,22 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 		}
 	})
 }
+
+func TestAStopThatWasSentIsNotSentAgain(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
+		testHooks: true, agentStream: stream, envoyURL: withdrawalListenerURL(t),
+	})
+	setStopped(t, stream, interruptTestSession, sendWithdrawalMessage(t, handler, "", interruptTestSession).ID)
+	path := "/api/v1" + interruptTestPath
+	armConflict(t, handler, http.MethodPost, path, 1, store.CommitConflict, "")
+	response := postInterrupt(t, handler, "turn")
+	attempts := attemptsOf(t, handler, http.MethodPost, path)
+	if response.Code != http.StatusInternalServerError || len(attempts) != 1 || len(attempts[0].Refusals) != 1 {
+		t.Fatalf("the stop answered %d %s after %+v, want its record's failure from one attempt", response.Code, response.Body.String(), attempts)
+	}
+	if sent := stream.Interrupts(interruptTestSession); !slices.Equal(sent, []string{"turn"}) {
+		t.Fatalf("the session was asked to stop %v, want once", sent)
+	}
+}

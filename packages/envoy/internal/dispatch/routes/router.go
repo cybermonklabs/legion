@@ -453,11 +453,14 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	r.pageLogin = background.PageLogin
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
-	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares)))
-	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares)))
+	write := func(pattern string, handler http.HandlerFunc) http.HandlerFunc {
+		return background.TimeAuth(accesslog.HandlerFunc(pattern, background.WrapWriteMount(http.MethodPost, pattern, handler), shares))
+	}
+	authLogoutPath.HandleFunc(mux, write(authLogoutPath.Pattern(), r.authLogout))
+	githubLinkStartRoute.HandleFunc(mux, write(githubLinkStartRoute.Pattern(), r.authGitHubStart))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares)))
+	githubLinkCompleteRoute.HandleFunc(mux, r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete)))
 	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
 	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))
@@ -598,8 +601,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
 			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
-			slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "revoke session", codeSessionFailed)
+			failMount(w, req, err, "revoke session", codeSessionFailed, "dispatch: revoke sessions failed", "email", email)
 			return
 		}
 	}
@@ -610,6 +612,13 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func failMount(w http.ResponseWriter, req *http.Request, err error, message, code, logged string, args ...any) {
+	if !api.AnswersConflict(req, err) {
+		slog.Error(logged, append(args, "error", err)...)
+	}
+	writeCodeError(w, http.StatusInternalServerError, message, code)
 }
 
 type whoamiAnswer struct {

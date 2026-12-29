@@ -230,6 +230,9 @@ var (
 
 	//carry:part documents_codes.go
 	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
+	// WriteConflict is a write that another one met in Postgres (a serialization failure or a deadlock)
+	// at each of its attempts. It stored nothing, so the same request can be sent again.
+	WriteConflict = both("WRITE_CONFLICT", http.StatusServiceUnavailable)
 )
 
 var (

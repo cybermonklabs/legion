@@ -1247,6 +1247,13 @@ type RefusalHolder interface {
 	HoldRefusal(name string)
 }
 
+// ClientFollower is a writer that holds a request's answer back (api.keyedAnswer) and names the writer
+// it stands in for. follows is false where the work behind it runs on past its client: a failure of
+// that work is then never the client's close.
+type ClientFollower interface {
+	ClientWriter() (w http.ResponseWriter, follows bool)
+}
+
 func closedRecorder(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
@@ -1255,6 +1262,12 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 				return nil
 			}
 			return layer
+		case ClientFollower:
+			client, follows := layer.ClientWriter()
+			if !follows {
+				return nil
+			}
+			w = client
 		case interface{ Unwrap() http.ResponseWriter }:
 			w = layer.Unwrap()
 		default:
@@ -1283,8 +1296,8 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // own context, the server's lifetime - leaves it live. w is the writer a handler was given: the
 // walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
 // request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,
-// once its parts are done. A writer this package did not wrap, or one that hides what it wraps
-// (api.keyedAnswer, whose answer a key keeps), reports false. A route that ends the body it has
+// once its parts are done. A writer this package did not wrap, or one that holds the answer of
+// work that runs on past its client (ClientFollower), reports false. A route that ends the body it has
 // begun when its client closes (api's streamed issue listing) panics with http.ErrAbortHandler
 // after it marks the request closed, so net/http drops the connection and a client that only
 // half-closed does not read the cut body as whole; the line of a marked request reads 499 and
@@ -1304,6 +1317,12 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 			return layer
 		case Part:
 			return closedRecorder(layer.PartOf())
+		case ClientFollower:
+			client, follows := layer.ClientWriter()
+			if !follows {
+				return nil
+			}
+			w = client
 		case interface{ Unwrap() http.ResponseWriter }:
 			w = layer.Unwrap()
 		default:
@@ -1327,7 +1346,7 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // the close, is that failure and reports false; so does a cancel the client did not cause - a
 // handler's own context, the server's lifetime - which leaves the request's context live, a cancel
 // at or after the deadline a stream recorded (Stream.Deadline), which is the server's timeout, and
-// a writer that hides the request's (api.keyedAnswer). The debug line carries no part of err: its
+// a writer that holds the answer of work that runs on past its client (ClientFollower). The debug line carries no part of err: its
 // chain carries whatever the request wrapped it in, the caller's own identity among it, and the
 // request line already names the route and the caller (CodeQL go/clear-text-logging).
 func ClosedByClient(w http.ResponseWriter, err error) bool {

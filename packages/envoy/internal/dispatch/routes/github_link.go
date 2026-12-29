@@ -141,8 +141,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	if connections := r.ctx.apiDeps.GitHubConnections; connections != nil {
 		if err := connections.StartLink(req.Context(), nonce, email, principal, githubLinkTTL); err != nil {
-			slog.Error("dispatch: record a GitHub account link's start failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "pending link", codeGitHubLinkStartFailed)
+			failMount(w, req, err, "pending link", codeGitHubLinkStartFailed, "dispatch: record a GitHub account link's start failed", "email", email)
 			return
 		}
 	}
@@ -245,9 +244,15 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 	_, _ = io.WriteString(w, githubLinkRelayPage)
 }
 
+func (r *router) endingGitHubLinkFlow(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		setNoStoreNoReferrer(w.Header())
+		http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
+		next(w, req)
+	}
+}
+
 func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
-	setNoStoreNoReferrer(w.Header())
-	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
 		return
@@ -294,8 +299,8 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		slog.Error("dispatch: take a GitHub account link's pending flow failed", "email", email, "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "the pending link could not be read", codeGitHubLinkFailed)
+		failMount(w, req, err, "the pending link could not be read", codeGitHubLinkFailed,
+			"dispatch: take a GitHub account link's pending flow failed", "email", email)
 		return
 	}
 	work, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), githubLinkCompletionTimeout)
@@ -322,8 +327,8 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 			writeCodeError(w, http.StatusConflict, "the GitHub link was ended while it completed; start again in Settings", codeGitHubLinkEnded)
 			return
 		}
-		slog.Error("dispatch: record a GitHub account link failed", "email", email, "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "the link could not be recorded", codeGitHubLinkFailed)
+		failMount(w, req, err, "the link could not be recorded", codeGitHubLinkFailed,
+			"dispatch: record a GitHub account link failed", "email", email)
 		return
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)

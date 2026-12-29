@@ -53,7 +53,7 @@ func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTi
 	press := &pressTime{done: make(chan struct{})}
 	clock := s.clock()
 	read, cancel := clock.WithDeadline(poolguard.ForConcurrentWorker(detachedFrom(ctx)), deadline)
-	s.goReadWorker(func() {
+	s.goReadWorker(ctx, func() {
 		defer close(press.done)
 		defer cancel()
 		press.err = s.deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)
@@ -110,7 +110,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var recordError bool
 	defer func() {
 		logCtx := detachedFrom(ctx)
-		s.detached.Go(func() {
+		s.goDetached(ctx, func() {
 			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
@@ -171,7 +171,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	}
 	transport := make(chan result, 1)
 	answers := make(chan result)
-	s.detached.Go(func() {
+	s.goDetached(ctx, func() {
 		defer cancelReply()
 		var answer result
 		select {

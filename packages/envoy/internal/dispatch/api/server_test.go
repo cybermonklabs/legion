@@ -493,6 +493,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		registered.Notices = notices.hub
 	}
 	served := register(routeCounting{mux, options.routeRequests}, lifetime, registered)
+	failOnConflict(t, served)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	issuesTestServed(options.issuesTestOptions, served)
 	graphTestServed(options.graphTestOptions, served)

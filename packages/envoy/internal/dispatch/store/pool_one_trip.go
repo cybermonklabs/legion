@@ -26,7 +26,8 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 	if err := refuseBareBatch(batch); err != nil {
 		return errBatchResults{err: err}
 	}
-	return p.conn.SendBatchInOneTrip(ctx, batch)
+	attempt := AttemptFrom(ctx)
+	return attempt.results(p.conn.SendBatchInOneTrip(ctx, attempt.bareBatch(batch)))
 }
 
 func (c baseConn) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -73,7 +74,11 @@ func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.
 	if recorded.Len() == 0 {
 		return &unnamedResults{}
 	}
-	return refusingResults(sendUnnamed(ctx, recorded, c.p.batchTracer, opened.inner.Conn()))
+	watched, ok := opened.inner.(*attemptTx)
+	if !ok {
+		return refusingResults(sendUnnamed(ctx, recorded, c.p.batchTracer, opened.inner.Conn()))
+	}
+	return refusingResults(watched.attempt.results(sendUnnamed(ctx, watched.attempt.batch(recorded), c.p.batchTracer, opened.inner.Conn())))
 }
 
 type preparedResults struct {

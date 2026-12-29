@@ -825,6 +825,21 @@ func checkV2Body(body requestBody) error {
 	return nil
 }
 
+func (d *v2Decoder) decodeAgain(r *http.Request) (*http.Request, error) {
+	read, decoded := decodedV2(r)
+	again, err := d.readQuery(r)
+	if err != nil || !decoded {
+		return again, err
+	}
+	if read.delegated {
+		again = markedDelegated(again)
+	}
+	if !read.bodyRead {
+		return again, nil
+	}
+	return d.readBody(again)
+}
+
 func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
 	decoded := &v2Request{}
 	if read, ok := decodedV2(r); ok {

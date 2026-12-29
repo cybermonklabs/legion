@@ -250,7 +250,7 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 		return fmt.Errorf("claim a stopped Define: %w", err)
 	}
 	if !ended {
-		s.detached.Go(func() { s.runDefinition(run, nil, model.Actor{}) })
+		s.goDetached(ctx, func() { s.runDefinition(run, nil, model.Actor{}) })
 	}
 	return nil
 }

@@ -309,6 +309,7 @@ func oneConnectionServerOn(t *testing.T, deps Deps, config *pgxpool.Config) (*se
 	callDeps.Notices = nil
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), callDeps)
+	failOnConflict(t, served)
 	testcleanup.Add(t, served.background().Wait)
 	return served, mux, pid
 }

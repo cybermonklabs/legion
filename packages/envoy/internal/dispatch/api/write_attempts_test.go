@@ -1,0 +1,644 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+var conflictsExpected sync.Map
+
+func expectConflict(t testing.TB) {
+	conflictsExpected.Store(t, true)
+	testcleanup.Add(t, func() { conflictsExpected.Delete(t) })
+}
+
+func failOnConflict(t testing.TB, served *server) {
+	served.writeConflicted = func(route string, err error) {
+		if _, expected := conflictsExpected.Load(t); !expected {
+			t.Errorf("Postgres ended %s for another write (%v), and only its next attempt hides that: "+
+				"take the locks in one order, or call expectConflict in a test that wants the conflict", route, err)
+		}
+	}
+}
+
+func meetConflict(t *testing.T, r *http.Request, pool *store.Pool) error {
+	t.Helper()
+	const read = "select 7304"
+	if err := store.AttemptFrom(r.Context()).ArmConflict(store.ConflictFault{SQLState: "40001", Place: store.BeforeStatement, Statement: read}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := pool.Exec(r.Context(), read)
+	var conflict *pgconn.PgError
+	if !errors.As(err, &conflict) || conflict.Code != "40001" {
+		t.Fatalf("Postgres answered %v, want its serialization failure", err)
+	}
+	return err
+}
+
+func armConflict(t *testing.T, handler http.Handler, method, path string, attempts any, place store.ConflictPlace, statement string) {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/writes/_test/conflicts", map[string]any{
+		"method": method, "path": path, "sqlstate": "40001", "attempts": attempts, "place": place, "statement": statement,
+	}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("arm a conflict for %s %s: %d %s", method, path, response.Code, response.Body.String())
+	}
+}
+
+func attemptsOf(t *testing.T, handler http.Handler, method, path string) []writeAttemptTrace {
+	t.Helper()
+	query := url.Values{"method": {method}, "path": {path}}
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/writes/_test/attempts?"+query.Encode(), nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the attempts of %s %s: %d %s", method, path, response.Code, response.Body.String())
+	}
+	return decodeBody[writeAttemptsAnswer](t, response).Attempts
+}
+
+func requireWriteConflict(t *testing.T, response *httptest.ResponseRecorder, key string) {
+	t.Helper()
+	code, _ := refusalOf(t, response)
+	if response.Code != http.StatusServiceUnavailable || code != "WRITE_CONFLICT" || response.Header().Get("Retry-After") != "1" ||
+		response.Header().Get("Cache-Control") != "no-store" || response.Header().Get(contracts.IdempotencyKeyHeader) != key {
+		t.Fatalf("the write under key %q answered %d %s with %v, want 503 WRITE_CONFLICT, Retry-After: 1 and Cache-Control: no-store",
+			key, response.Code, response.Body.String(), response.Header())
+	}
+}
+
+func TestAConflictingWriteRunsAgainAndOnlyItsLastAnswerIsKept(t *testing.T) {
+	t.Parallel()
+	var rig *keyedRig
+	var deadlines []time.Time
+	rig = newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+		if claim := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); claim.attempt != 1 {
+			t.Errorf("run %d holds take-over %d of the key, want the request's one claim", run, claim.attempt)
+		}
+		deadline, _ := r.Context().Deadline()
+		deadlines = append(deadlines, deadline)
+		successorValue(r, "id", fmt.Sprint(run))
+		w.Header().Set("Location", fmt.Sprintf("/item/%d", run))
+		if run == 1 {
+			w.Header().Set("X-First-Attempt", "lost")
+			dropKeyedAnswer(r.Context())
+			if err := store.AttemptFrom(r.Context()).ArmConflict(store.ConflictFault{SQLState: "40P01", Place: store.CommitConflict}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := write(r.Context(), nil); err != nil {
+			rig.server.writeHandlerError(w, r, err)
+			return
+		}
+		answerRun(run, w, r)
+	})
+	rig.handler = linkSuccessor(apiRoute{Successor: successorIs(http.MethodGet, "/items/{id}")}, rig.handler.ServeHTTP)
+	for i := range 2 {
+		response := rig.send(t, "a", nil, "alice", "runs-again")
+		if response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), `"run":2`) || response.Header().Get("Location") != "/item/2" ||
+			response.Header().Get("X-First-Attempt") != "" || !strings.Contains(response.Header().Get("Link"), "/items/2") || replayed(response) != (i == 1) {
+			t.Fatalf("answer %d: %d %s %v, want the second attempt's alone", i+1, response.Code, response.Body.String(), response.Header())
+		}
+	}
+	if stored := rig.writes(t); !slices.Equal(stored, []int32{2}) || !committedAt(t, rig.database, "runs-again") || rig.runs.Load() != 2 {
+		t.Fatalf("%d runs stored %v, want the second attempt's one write and the key marked", rig.runs.Load(), stored)
+	}
+	if len(deadlines) != 2 || !deadlines[0].Equal(deadlines[1]) {
+		t.Fatalf("the attempts end at %v, want one limit for the request", deadlines)
+	}
+}
+
+func TestAWriteRunsAgainOnlyWhileItMadeNothingDurable(t *testing.T) {
+	t.Parallel()
+	for _, work := range []struct {
+		name  string
+		do    func(t *testing.T, rig *keyedRig, r *http.Request, write rigWrite) error
+		again bool
+	}{
+		{"nothing", func(*testing.T, *keyedRig, *http.Request, rigWrite) error { return nil }, true},
+		{"a write beside the request", func(_ *testing.T, _ *keyedRig, r *http.Request, write rigWrite) error {
+			return write(store.AsideFromRequest(r.Context()), nil)
+		}, true},
+		{"a write that committed", func(_ *testing.T, _ *keyedRig, r *http.Request, write rigWrite) error { return write(r.Context(), nil) }, false},
+		{"work that outlives the request", func(_ *testing.T, rig *keyedRig, r *http.Request, _ rigWrite) error {
+			rig.server.goDetached(r.Context(), func() {})
+			return nil
+		}, false},
+		{"a read that still runs", func(t *testing.T, rig *keyedRig, r *http.Request, _ rigWrite) error {
+			rig.server.goReadWorker(r.Context(), func() { <-t.Context().Done() })
+			return nil
+		}, false},
+		{"a write whose commit had no answer", func(t *testing.T, rig *keyedRig, r *http.Request, _ rigWrite) error {
+			fault := commitfaulttest.New()
+			fault.Arm(commitfaulttest.LostAnswer, "")
+			tx, err := storetest.Reopened(t, rig.database, func(config *pgxpool.Config) {
+				config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
+			}).Pool.Begin(r.Context())
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(r.Context(), `insert into keyed_rig_writes (run) values (1)`); err != nil {
+				return err
+			}
+			if err := tx.Commit(r.Context()); !store.CommitHadNoAnswer(err) {
+				return fmt.Errorf("the commit answered %v, want no answer", err)
+			}
+			return nil
+		}, false},
+	} {
+		for _, key := range []string{"", "durable"} {
+			t.Run(work.name+" key="+key, func(t *testing.T) {
+				t.Parallel()
+				var rig *keyedRig
+				rig = newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+					if run > 1 {
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
+					if err := work.do(t, rig, r, write); err != nil {
+						t.Error(err)
+					}
+					rig.server.writeHandlerError(w, r, meetConflict(t, r, rig.database.Pool))
+				})
+				response := rig.send(t, "a", nil, "alice", key)
+				status, runs := http.StatusInternalServerError, int32(1)
+				if work.again {
+					status, runs = http.StatusNoContent, 2
+				}
+				if response.Code != status || rig.runs.Load() != runs {
+					t.Fatalf("a write that conflicted after %s ran %d times and answered %d %s, want %d and %d",
+						work.name, rig.runs.Load(), response.Code, response.Body.String(), runs, status)
+				}
+			})
+		}
+	}
+}
+
+func TestOnlyAConflictOfItsOwnRunsAWriteAgain(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []struct {
+		name  string
+		err   func(conflict error) error
+		again bool
+	}{
+		{"its conflict, wrapped", func(conflict error) error { return fmt.Errorf("store the row: %w", conflict) }, true},
+		{"the same code from elsewhere", func(error) error { return &pgconn.PgError{Code: "40001"} }, false},
+		{"another failure", func(error) error { return errors.New("the disk is full") }, false},
+		{"a refusal that names its conflict", func(conflict error) error {
+			return fmt.Errorf("%w: %w", errorf(apicode.NotFound, "the row is gone"), conflict)
+		}, false},
+	} {
+		t.Run(answer.name, func(t *testing.T) {
+			t.Parallel()
+			var rig *keyedRig
+			rig = newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+				if run > 1 {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				rig.server.writeHandlerError(w, r, answer.err(meetConflict(t, r, rig.database.Pool)))
+			})
+			rig.send(t, "a", nil, "alice", "")
+			if again := rig.runs.Load() == 2; again != answer.again {
+				t.Errorf("a write that answered %s ran again = %v, want %v", answer.name, again, answer.again)
+			}
+		})
+	}
+	t.Run("an optional read's conflict that the claim goes on without", func(t *testing.T) {
+		t.Parallel()
+		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+		path := "/api/v1/issues/" + claimIssueKey(t, handler, "todo") + "/claim"
+		armConflict(t, handler, http.MethodPost, path, 1, store.BeforeStatement, legionManagedStatusSQL)
+		response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{}, "alice")
+		attempts := attemptsOf(t, handler, http.MethodPost, path)
+		if response.Code != http.StatusOK || len(attempts) != 1 || len(attempts[0].Refusals) != 1 {
+			t.Fatalf("the claim answered %d %s after %+v, want 200 from the attempt that met the conflict", response.Code, response.Body.String(), attempts)
+		}
+	})
+}
+
+func TestAWriteThatConflictsAtEachAttemptAnswersWriteConflict(t *testing.T) {
+	logged := captureLog(t)
+	var rig *keyedRig
+	rig = newKeyedRig(t, func(_ int32, w http.ResponseWriter, r *http.Request) {
+		rig.server.writeHandlerError(w, r, meetConflict(t, r, rig.database.Pool))
+	})
+	for _, key := range []string{"exhausted", ""} {
+		before, faults := rig.runs.Load(), len(errorLines(logged))
+		requireWriteConflict(t, rig.send(t, "a", nil, "alice", key), key)
+		if runs := rig.runs.Load() - before; runs != 3 || rig.rows(t) != 0 {
+			t.Errorf("under key %q the write ran %d times and left %d keys, want 3 and none", key, runs, rig.rows(t))
+		}
+		if lines := errorLines(logged)[faults:]; len(lines) != 1 || !strings.Contains(lines[0], "code=WRITE_CONFLICT") {
+			t.Errorf("under key %q the write logged the errors %q, want the one that its caller got", key, lines)
+		}
+	}
+}
+
+func TestAWriteConflictLeavesWhatAnEarlierHolderOfTheKeyCommitted(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	issue := createTestIssue(t, handler, "RCV", "A status change that another request began")
+	path := "/api/v1/issues/" + issue + "/status-change"
+	body := map[string]any{"status": "in_progress"}
+	armConflict(t, handler, http.MethodPost, path, "every", store.BeforeFirstWrite, "")
+	holdRequestKey(t, database, heldKey{
+		login: "alice", key: "began-before", request: jsonRequest(t, http.MethodPost, path, body, map[string]string{"key": issue}),
+		pattern: "/api/v1/issues/{key}/status-change", leasedAgo: 3 * time.Minute,
+		recovery: statusChangeRecovery{Changed: []statusChangeEntry{{Key: "OTHER-1", Status: "done"}}},
+	})
+	response := keyedRequest(t, handler, http.MethodPost, path, body, "alice", "began-before")
+	requireWriteConflict(t, response, "began-before")
+	if changed := decodeBody[statusChangeRefusal](t, response).Changed; len(changed) != 1 || changed[0].Key != "OTHER-1" {
+		t.Errorf("the refusal names the changes %+v, want OTHER-1, which the key's recovery point holds", changed)
+	}
+	if kept := countRows(t, database, `select count(*) from request_keys
+		where idempotency_key = 'began-before' and recovery is not null and status is null and leased_at is null`); kept != 1 {
+		t.Errorf("the key no longer holds its recovery point, free for a repeat")
+	}
+}
+
+func TestEachAttemptReadsTheRequestAsItArrived(t *testing.T) {
+	spools := testtmp.Dir(t, "attempt-spools")
+	t.Setenv("TMPDIR", spools)
+	var rig *keyedRig
+	var read func(run int32, r *http.Request)
+	rig = newKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(run int32, w http.ResponseWriter, r *http.Request) {
+		read(run, r)
+		if run%2 == 1 {
+			rig.server.writeHandlerError(w, r, meetConflict(t, r, rig.database.Pool))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	small, large := []byte(`{"body":"as it arrived"}`), bytes.Repeat([]byte("0123456789abcdef"), keyedBodyInMemory/16+1)
+	for _, body := range []struct {
+		name      string
+		sent      []byte
+		firstRead int64
+	}{
+		{"read whole", small, int64(len(small))},
+		{"read in part", small, 5},
+		{"past the memory's bound", large, int64(len(large))},
+		{"past the memory's bound, read in part", large, keyedBodyInMemory + 7},
+	} {
+		for _, key := range []string{"", "as-it-arrived"} {
+			t.Run(body.name+" key="+key, func(t *testing.T) {
+				read = func(run int32, r *http.Request) {
+					limit := int64(len(body.sent)) + 1
+					if run%2 == 1 {
+						limit = body.firstRead
+					}
+					got, err := io.ReadAll(io.LimitReader(r.Body, limit))
+					if want := body.sent[:min(limit, int64(len(body.sent)))]; err != nil || !bytes.Equal(got, want) {
+						t.Errorf("run %d read %d bytes (%v), want the first %d that arrived", run, len(got), err, len(want))
+					}
+				}
+				request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/TEST-1/artifacts", bytes.NewReader(body.sent))
+				request.Header.Set("X-Dispatch-User", "alice")
+				if key != "" {
+					request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("%s-%d", key, len(body.sent)+int(body.firstRead)))
+				}
+				response := httptest.NewRecorder()
+				before := rig.runs.Load()
+				rig.handler.ServeHTTP(response, request)
+				if response.Code != http.StatusNoContent || rig.runs.Load()-before != 2 {
+					t.Fatalf("%d runs answered %d %s, want 2 and 204", rig.runs.Load()-before, response.Code, response.Body.String())
+				}
+				if left, err := os.ReadDir(spools); err != nil || len(left) != 0 {
+					t.Errorf("the request left the files %v (%v)", left, err)
+				}
+			})
+		}
+	}
+	t.Run("decoded input that the first attempt changed", func(t *testing.T) {
+		decoder := mustV2Decoder(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/decoded",
+			Body: requestBody{Kind: bodyJSON, Type: commentInput{}}, BodyLimit: jsonBodyLimit}})
+		runs := 0
+		handler := rig.server.readV2Query(decoder, rig.server.readV2Body(decoder, rig.server.writeAttempts(http.MethodPost, "/decoded", decoder,
+			func(w http.ResponseWriter, r *http.Request) {
+				runs++
+				input := v2Body[commentInput](r)
+				if input.Suggestion == nil || input.Suggestion.ReplaceWith != "sent" {
+					t.Errorf("run %d decoded the suggestion %+v, want the one that was sent", runs, input.Suggestion)
+					return
+				}
+				input.Suggestion.ReplaceWith = "changed by run 1"
+				if runs == 1 {
+					rig.server.writeHandlerError(w, r, meetConflict(t, r, rig.database.Pool))
+				}
+			})))
+		request := httptest.NewRequest(http.MethodPost, "/decoded", strings.NewReader(`{"body":"b","suggestion":{"replace_with":"sent"}}`))
+		request.Header.Set("Content-Type", "application/json")
+		handler(httptest.NewRecorder(), request)
+		if runs != 2 {
+			t.Errorf("the write ran %d times, want 2", runs)
+		}
+	})
+}
+
+func TestAnUploadThatConflictsIsStoredOnceWithTheBytesThatWereSent(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	content := bytes.Repeat([]byte{0, 1, 3, 7}, keyedBodyInMemory/4+1)
+	project := 'A'
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, key := range []string{"", "upload"} {
+			t.Run(version+" key="+key, func(t *testing.T) {
+				issue := createTestIssue(t, handler, "UP"+string(project), "Holds an upload")
+				project++
+				path := version + "/issues/" + issue + "/artifacts"
+				armConflict(t, handler, http.MethodPost, path, 1, store.BeforeFirstWrite, "")
+				form, contentType, err := apitest.MultipartUpload(map[string]string{"name": "sent.bin"}, "sent.bin", "application/octet-stream", content)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := httptest.NewRequest(http.MethodPost, path, form)
+				request.Header.Set("X-Dispatch-User", "alice")
+				request.Header.Set("Content-Type", contentType)
+				if key != "" {
+					request.Header.Set(contracts.IdempotencyKeyHeader, key+strings.ReplaceAll(version, "/", "-"))
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				if attempts := attemptsOf(t, handler, http.MethodPost, path); response.Code != http.StatusCreated || len(attempts) != 2 {
+					t.Fatalf("the upload answered %d %s after %+v, want 201 from its second attempt", response.Code, response.Body.String(), attempts)
+				}
+				if stored := countRows(t, database, `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id
+					where a.issue_key = $1 and a.name = 'sent.bin' and v.content = $2`, issue, content); stored != 1 {
+					t.Fatalf("%d versions hold the bytes that were sent, want one", stored)
+				}
+			})
+		}
+	}
+}
+
+func TestAnAnswerThatReachedItsCallerStands(t *testing.T) {
+	t.Parallel()
+	var rig *keyedRig
+	sent := strings.Repeat("x", keyedAnswerKept+1)
+	rig = newKeyedRig(t, func(_ int32, w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, sent)
+		rig.server.writeHandlerError(w, r, meetConflict(t, r, rig.database.Pool))
+	})
+	for _, key := range []string{"", "sent"} {
+		before := rig.runs.Load()
+		response := rig.send(t, "a", nil, "alice", key)
+		if runs := rig.runs.Load() - before; runs != 1 || response.Code != http.StatusInternalServerError || !strings.HasPrefix(response.Body.String(), sent) {
+			t.Errorf("under key %q the write ran %d times and answered %d with %d bytes, want its first answer", key, runs, response.Code, response.Body.Len())
+		}
+	}
+}
+
+func TestAWriteKeepsTheHeadersSetBeforeItsHandler(t *testing.T) {
+	t.Parallel()
+	rig := newKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	for _, key := range []string{"", "headers"} {
+		request := httptest.NewRequest(http.MethodPost, "/test/a/writes", nil)
+		request.Header.Set("X-Dispatch-User", "alice")
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		response := httptest.NewRecorder()
+		response.Header().Set(tokenExpiresHeader, "never")
+		rig.handler.ServeHTTP(response, request)
+		if got := response.Result().Header.Get(tokenExpiresHeader); response.Code != http.StatusNoContent || got != "never" {
+			t.Errorf("under key %q the write answered %d with %s %q, want 204 and the value set before its handler ran", key, response.Code, tokenExpiresHeader, got)
+		}
+	}
+}
+
+func TestAWriteWhoseCallerLeftDoesNotRunAgain(t *testing.T) {
+	logged := captureLog(t)
+	for _, key := range []string{"", "left"} {
+		t.Run("key="+key, func(t *testing.T) {
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			var rig *keyedRig
+			rig = newKeyedRig(t, func(_ int32, w http.ResponseWriter, r *http.Request) {
+				store.AttemptFrom(r.Context()).AwaitRoom(store.RoomRecovery{ArtifactID: "held"}, func(wait context.Context) (time.Time, error) {
+					leave()
+					<-wait.Done()
+					return time.Time{}, wait.Err()
+				})
+				rig.server.writeHandlerError(w, r, meetConflict(t, r, rig.database.Pool))
+			})
+			faults, lines := len(errorLines(logged)), len(routeLines(t, logged, http.MethodPost, keyedRigPattern))
+			request := httptest.NewRequest(http.MethodPost, "/test/a/writes", nil).WithContext(ctx)
+			request.Header.Set("X-Dispatch-User", "alice")
+			if key != "" {
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			}
+			response := httptest.NewRecorder()
+			accesslog.Handler(keyedRigPattern, rig.handler, nil).ServeHTTP(response, request)
+			requireWriteConflict(t, response, key)
+			if rig.runs.Load() != 1 || rig.rows(t) != 0 {
+				t.Errorf("the write ran %d times and left %d keys, want 1 and none", rig.runs.Load(), rig.rows(t))
+			}
+			if left := routeLines(t, logged, http.MethodPost, keyedRigPattern)[lines:]; len(left) != 1 || !strings.Contains(left[0], `"status":499,`) {
+				t.Errorf("the access log says %q, want one line with status 499", left)
+			}
+			if errs := errorLines(logged)[faults:]; len(errs) != 0 {
+				t.Errorf("a write whose caller left logged the errors %q", errs)
+			}
+		})
+	}
+}
+
+func TestAWriteWhoseRoomDoesNotComeBackInTimeDoesNotRunAgain(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"", "no-room"} {
+		t.Run("key="+key, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(fakeClockEpoch)
+			waiting := make(chan struct{})
+			var rig *keyedRig
+			rig = newKeyedRigWith(t, testServerOptions{clock: fake}, keyedRigPattern, func(_ int32, w http.ResponseWriter, r *http.Request) {
+				store.AttemptFrom(r.Context()).AwaitRoom(store.RoomRecovery{ArtifactID: "gone"}, func(wait context.Context) (time.Time, error) {
+					close(waiting)
+					<-wait.Done()
+					return time.Time{}, wait.Err()
+				})
+				rig.server.writeHandlerError(w, r, meetConflict(t, r, rig.database.Pool))
+			})
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- rig.send(t, "a", nil, "alice", key) }()
+			testwait.Receive(t, "the write to wait for its room", waiting)
+			fake.Set(fakeClockEpoch.Add(contracts.IdempotencyRunLimit))
+			requireWriteConflict(t, testwait.Receive(t, "the write's answer at its limit", answered), key)
+			if rig.runs.Load() != 1 {
+				t.Errorf("the write ran %d times, want once", rig.runs.Load())
+			}
+		})
+	}
+}
+
+func TestTheKeysLeaseIsRenewedWhileAnAttemptWaits(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(fakeClockEpoch)
+	waiting := make(chan struct{})
+	release, letGo := heldUntilReleased(t)
+	var rig *keyedRig
+	rig = newKeyedRigWith(t, testServerOptions{clock: fake}, keyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
+		if run > 1 {
+			answerRun(run, w, r)
+			return
+		}
+		store.AttemptFrom(r.Context()).AwaitRoom(store.RoomRecovery{ArtifactID: "slow"}, func(context.Context) (time.Time, error) {
+			close(waiting)
+			<-release
+			return time.Now(), nil
+		})
+		rig.server.writeHandlerError(w, r, meetConflict(t, r, rig.database.Pool))
+	})
+	rig.server.writeAttemptWait = func() time.Duration { return 0 }
+	rig.server.requestKeyRenewal = time.Second
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.send(t, "a", nil, "alice", "renewed") }()
+	testwait.Receive(t, "the second attempt to wait for its room", waiting)
+	lapseRequestKeyLease(t, rig, "renewed")
+	fake.AwaitArmedAt(t, "the key's renewal", fakeClockEpoch.Add(time.Second))
+	fake.Set(fakeClockEpoch.Add(2 * time.Second))
+	testwait.Eventually(t, "the waiting write to renew its key", func() bool {
+		lease := requestKeyLeasedAt(t, t.Context(), rig, "renewed")
+		return lease != nil && time.Since(*lease) < time.Minute
+	})
+	if repeat := rig.send(t, "a", nil, "alice", "renewed"); repeat.Code != http.StatusConflict {
+		t.Errorf("a repeat while the write waits answered %d %s, want 409", repeat.Code, repeat.Body.String())
+	}
+	letGo()
+	if response := testwait.Receive(t, "the second attempt's answer", answered); response.Code != http.StatusCreated || rig.runs.Load() != 2 {
+		t.Errorf("%d runs answered %d %s, want 2 and 201", rig.runs.Load(), response.Code, response.Body.String())
+	}
+}
+
+func TestARefusedCreatesRecordDecidesWhetherItsConflictRunsAgain(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v1/issues"
+	const holdCommit = `
+		create function hold_near_copy_commit() returns trigger language plpgsql as $$
+		begin perform pg_advisory_xact_lock(7304, 1); return null; end $$;
+		create constraint trigger hold_near_copy_commit after insert on near_copy_checks
+			deferrable initially deferred for each row execute function hold_near_copy_commit()`
+	for _, record := range []struct {
+		name, prepare, hold string
+		await               func(t *testing.T, database *store.Store) func()
+		attempts, status    int
+	}{
+		{"it failed before its commit", `select 1`, `lock table near_copy_checks in access exclusive mode`,
+			func(t *testing.T, database *store.Store) func() {
+				waiting := awaitNearCopyInsert(t, database)
+				return func() { awaitNearCopyInsertCancelled(t, database, waiting) }
+			}, 2, http.StatusConflict},
+		{"its commit had no answer", holdCommit, `select pg_advisory_xact_lock(7304, 1)`,
+			func(t *testing.T, database *store.Store) func() {
+				testwait.Eventually(t, "the refusal record's commit to wait", func() bool {
+					return countRows(t, database, `select count(*) from pg_locks where locktype = 'advisory' and not granted
+						and database = (select oid from pg_database where datname = current_database())`) == 1
+				})
+				return func() {}
+			}, 1, http.StatusInternalServerError},
+	} {
+		t.Run(record.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(fakeClockEpoch)
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: fake, duplicateBound: nearCopyVerdictBound(t)})
+			served.writeAttemptWait = func() time.Duration { return 0 }
+			createDuplicateTestProject(t, handler, "TEST")
+			body := map[string]any{"project": "TEST", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe}
+			requireCreatedIssue(t, createIssueRequest(t, handler, body))
+			before := len(attemptsOf(t, handler, http.MethodPost, path))
+			if _, err := database.Pool.Exec(t.Context(), record.prepare); err != nil {
+				t.Fatal(err)
+			}
+			holder, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(context.Background())
+			if _, err := holder.Exec(t.Context(), record.hold); err != nil {
+				t.Fatal(err)
+			}
+			armConflict(t, handler, http.MethodPost, path, 1, store.BeforeFirstWrite, "")
+			answered := createIssueOnTheSide(t, handler, body)
+			ended := record.await(t, database)
+			end := fake.Now().Add(nearCopyRecordTimeout)
+			fake.AwaitArmedAt(t, "the refusal record's bound", end)
+			fake.Set(end)
+			ended()
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			response := testwait.Receive(t, "the create's answer", answered)
+			if attempts := attemptsOf(t, handler, http.MethodPost, path)[before:]; response.Code != record.status || len(attempts) != record.attempts {
+				t.Fatalf("the create answered %d %s after %+v, want %d after %d attempts",
+					response.Code, response.Body.String(), attempts, record.status, record.attempts)
+			}
+		})
+	}
+}
+
+func TestAConditionalEditThatConflictsIsMadeOnce(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{testHooks: true, settle: time.Hour})
+	document := createInteractionIssue(t, handler, "COND", "Holds a conditional edit", "before").PrimaryArtifactID
+	path := "/api/v1/artifacts/" + document + "/edits"
+	read := readDocumentPrecondition(t, handler, document)
+	armConflict(t, handler, http.MethodPost, path, 1, store.BeforeFirstWrite, "")
+	updates, versions, _ := documentMutationCounts(t, database, document)
+	response := keyedRequest(t, handler, http.MethodPost, path, map[string]any{
+		"precondition": map[string]string{"document": read.Token}, "ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
+	}, "alice", "conditional")
+	if attempts := attemptsOf(t, handler, http.MethodPost, path); response.Code != http.StatusOK || len(attempts) != 2 || len(attempts[0].Durable) != 0 {
+		t.Fatalf("the edit answered %d %s after %+v, want 200 from its second attempt", response.Code, response.Body.String(), attempts)
+	}
+	if u, v, _ := documentMutationCounts(t, database, document); u != updates+1 || v != versions+1 {
+		t.Fatalf("the edit stored %d updates and %d versions, want one of each", u-updates, v-versions)
+	}
+}
+
+func TestEachV2WriteDeclaresWriteConflict(t *testing.T) {
+	t.Parallel()
+	_, document := readOpenAPI(t, apiV2)
+	writes := 0
+	for path, operations := range document.Paths {
+		for method, operation := range operations {
+			if method == "get" {
+				continue
+			}
+			writes++
+			if status := operation.RefusalCodes["WRITE_CONFLICT"]; status != float64(http.StatusServiceUnavailable) {
+				t.Errorf("%s %s lists WRITE_CONFLICT at %v, want 503", strings.ToUpper(method), path, status)
+			}
+		}
+	}
+	if _, listed := document.Paths["/api/v2/projects/{key}/legion/daemon"]["put"]; !listed || writes == 0 {
+		t.Fatalf("the document lists %d writes, the Legion daemon's PUT among them = %v", writes, listed)
+	}
+}

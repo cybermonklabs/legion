@@ -159,6 +159,7 @@ func (w *writeRecipientWriter) WriteJSON(status int, body any) {
 	}
 	object := len(encoded) > 0 && encoded[0] == '{'
 	keyed, keepsAnswer := w.ResponseWriter.(*keyedAnswer)
+	keepsAnswer = keepsAnswer && !keyed.unkeyed
 	preferred := wantsWriteRecipients(w.request)
 	if !object && !keepsAnswer && !preferred {
 		mergeWriteVary(w.Header(), []string{"Prefer"})
