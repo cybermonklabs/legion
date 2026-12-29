@@ -522,7 +522,7 @@ class CredentialProof:
             re.fullmatch(r"dispatch_shared_v1_[0-9a-f]{16}_[0-9a-f]{12}", template),
             "PostgreSQL has no unique prepared Dispatch template",
         )
-        clone_source = template
+        clone_source = "template1"
         self.run(
             "creating run-owned databases",
             [*psql, "-c", 'CREATE DATABASE "' + broker_database + '"',
