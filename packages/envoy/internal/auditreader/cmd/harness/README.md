@@ -34,16 +34,20 @@ It also waits for the JetStream leader's statistics-backed online peer view to m
 2. As each of six identities it creates, updates, snapshots, deletes, restores and deletes a stream of that identity's own.
    Three are the callout's services `webhook-listener`, `dispatch` and `listener`, and three are the static users of `keys`.
    For the restore, each identity also opens a connection to each of the other two servers.
+   The `dispatch` service also asks for a consumer that its stream lacks, and deletes its stream once more after the last delete.
 
 3. As each drill, the control first, it sends that drill's delete.
-   Before the first stop, both reader files must contain each write event that the hub's independent observer read.
+
+4. As five of the six identities, all but the static user `envoy-hub`, it asks for the info of one stream that the hub lacks, and the `dispatch` service asks twice.
+   That service also asks for a consumer's create, a message and a consumer's info on that stream, and the `listener` service for the info of `missing-store-drill`, `missing-store-drill-x`, `x-missing-store-drill` and `MISSING-STORE-DRILL`.
+   Before the first stop, both reader files must contain each write event, and each answer "stream not found" but the one to the message, that the hub's independent observer read.
    A client receiving its answer is not proof that either reader received the event.
 
-4. It stops the server of the reader `a`, creates a stream as the `dispatch` service, and starts the server again.
+5. It stops the server of the reader `a`, creates a stream as the `dispatch` service, and starts the server again.
    Before that create, it waits for that peer view to exclude the stopped server and confirms the observer's subscription on a surviving server.
    It restarts the server only after reader `b` writes the successful create event that the independent observer read, matched by event ID.
 
-5. Once both readers are ready again, it stops all three servers for `--outage`, starts them, and runs on for `--after` (3 minutes each by default).
+6. Once both readers are ready again, it stops all three servers for `--outage`, starts them, and runs on for `--after` (3 minutes each by default).
 
 A stop shuts a server down with no lame-duck notice, since a reader leaves a server that gives one with no gap.
 One client sends the hub a JetStream request every 50 milliseconds throughout, but a server transition can interrupt its replies and leave a zero-read heartbeat.
@@ -51,7 +55,8 @@ One client sends the hub a JetStream request every 50 milliseconds throughout, b
 `--services` takes a deployment's `BROKER_NATS_SERVICES` or a part of it, one entry of each kind that the harness connects as: `webhook-listener`, `dispatch`, `listener`, `audit-read`, `audit-drill` and `audit-drill-control`.
 The callout then names each service as that deployment does.
 The default is example entries.
-The reader and the drills hold their release's grants, and each other identity may write only the harness's own streams.
+The reader and the drills hold their release's grants.
+Each other identity may write only the harness's own streams, send the requests of its `missing` steps, and ask for one consumer of its own stream, which only the `dispatch` service does.
 
 ## What it writes to `--out`
 
@@ -71,12 +76,14 @@ A stop is stamped before its server goes down, so a reader's gap starts after it
 | `key` | `production_user`, a static user of a deployment's hub; `key`, the test key that stands for it |
 | `connect` | `identity`, `client_name` (the name of the connection), `client_server` (the server it is on) |
 | `request` | `identity`, `verb` (`create`, `update`, `snapshot`, `delete` or `restore`), `stream`, `client_server`, `answer` (`success`, `error`, or `none` where no initial API answer came), `error` on a failure, and `error_code` where the server supplied an API error code |
+| `missing` | `identity`, `request` (its subject), `stream` (the one asked for), `client_server`, `answer` as in a `request` step, and `error_code` where it has one: 10059 where the hub lacks the stream, 10014 for the consumer that a present stream lacks, and 10008 from a server that sees no JetStream leader |
 | `ready` | `instances`, the reader that is ready; `server`, the server it reads on |
 | `stop` | `server`; `instances`, the readers on it, absent where there are none |
 | `start` | `server` |
 
 `identity` is the client's `client.user` as the hub gives it: the callout's name for a service, and the test key for a static user.
 So a write line and its request agree on `client.user` and `identity`, on `verb`, and on `stream_name` and `stream`.
+A `missing_stream` line and its `missing` step agree on `client.user` and `identity`, on `subject` and `request`, and on `stream_name` and `stream`.
 The harness asks again after an error or no answer to a snapshot or a restore, and after no answer to any other request, with a step for each time.
 An unsuccessful restore is followed by a cleanup delete before another attempt.
 Snapshot and restore failures after initial admission remain `error`, with their transfer phase and cause in `error`, not `none`.
