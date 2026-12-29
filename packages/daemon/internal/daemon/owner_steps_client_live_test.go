@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/hosttool"
 
@@ -24,6 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -65,6 +68,10 @@ Complete this work while its sibling is open.
 :::plan_task{#build role="implementer" merges="false"}
 Hold this work until its owner stops it.
 :::
+
+:::plan_task{#active role="implementer" merges="false"}
+Keep working while the owner stops build.
+:::
 `
 	artifact := r.document("plan.md", plan)
 	args := map[string]any{"issue": r.key, "artifactId": artifact, "version": 1}
@@ -73,14 +80,17 @@ Hold this work until its owner stops it.
 	registered := clients.call(r.d.base, previous, architect, "register_plan", args, nil)
 	var selected api.PlanRegisterResponse
 	if !registered.OK || json.Unmarshal(registered.Answer, &selected) != nil || selected.Plan.Version != 1 ||
-		len(selected.Plan.Tasks) != 2 || selected.Plan.Tasks[0].ID != "control" || selected.Plan.Tasks[1].ID != "build" {
+		len(selected.Plan.Tasks) != 3 || selected.Plan.Tasks[0].ID != "control" ||
+		selected.Plan.Tasks[1].ID != "build" || selected.Plan.Tasks[2].ID != "active" {
 		t.Fatalf("the earlier plugin could not select the native plan: %s", registered)
 	}
 	approveTypedPlan(r)
 	control := takeAttestationTask(r, client, "control", claim.RoleImplementer, "", 0)
 	work := takeAttestationTask(r, client, "build", claim.RoleImplementer, "", 0)
-	if control.saved.Session == work.saved.Session {
-		t.Fatal("the control and the task to stop must have different workers")
+	active := takeAttestationTask(r, client, "active", claim.RoleImplementer, "", 0)
+	if control.saved.Session == work.saved.Session || active.saved.Session == work.saved.Session ||
+		active.saved.Session == control.saved.Session || active.saved.Claim == work.saved.Claim {
+		t.Fatal("the completed sibling, stopped task and active sibling must have distinct workers")
 	}
 	head := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"owner-client.txt": "owner client fixture\n"}, "Write the fixture result")
 	facts := report.Facts{Summary: "Implemented the fixture change", Commit: head, Body: `{"change":"owner client fixture"}`}
@@ -138,10 +148,56 @@ Hold this work until its owner stops it.
 		}
 	}
 	requireSiblingStanding("before stopping build", before)
+	activeSlot := typedPlanSlot(t, before, "active")
+	activeLaunches := attestationAttempt(t, before, active.saved.Attempt).Launches
+	activeTurn := r.d.claim(active.saved.Claim).LastTurnStart
+	requireActiveSibling := func(stage string, view dispatch.WorkflowSnapshot) {
+		t.Helper()
+		slot := typedPlanSlot(t, view, "active")
+		attempt := attestationAttempt(t, view, active.saved.Attempt)
+		if !reflect.DeepEqual(slot, activeSlot) || slot.Attempt != active.saved.Attempt ||
+			slot.TeamRun != active.saved.TeamRun || slot.ClosedAt != nil || slot.Cancelled ||
+			!attempt.Current || attempt.Report != nil || !reflect.DeepEqual(attempt.Launches, activeLaunches) {
+			t.Fatalf("%s: the active sibling lost its original task custody or launch", stage)
+		}
+		saved := readOwnerClientLaunch(t, r, active.saved)
+		c := r.d.claim(active.saved.Claim)
+		observed, err := r.rt.Probe(t.Context(), *saved.ProcessLocator)
+		if err != nil || observed.Kind != runtime.Alive || saved.EndedAt != nil ||
+			!c.InTurn || activeTurn == nil || c.LastTurnStart == nil || !c.LastTurnStart.Equal(*activeTurn) ||
+			c.Generation != active.saved.ProcessGeneration || c.Session != active.saved.Session ||
+			!reflect.DeepEqual(c.Locator, active.saved.ProcessLocator) {
+			t.Fatalf("%s: the active sibling lost its original running process or turn (probe %v, error %v)", stage, observed.Kind, err)
+		}
+	}
+
+	db, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatal("connect to the isolated Dispatch database to read exact-launch receipts")
+	}
+	t.Cleanup(func() { _ = db.Close(testwait.Context(t)) })
+	requireTargetReceipts := func(stage string, want ...string) {
+		t.Helper()
+		var ids []string
+		err := db.QueryRow(t.Context(), `
+			select coalesce(array_agg(id::text order by seq), '{}'::text[])
+			from workflow_run_reports where issue_key = $1 and run_id = $2::uuid and launch = $3`,
+			r.key, work.saved.Attempt, int64(work.saved.Launch)).Scan(&ids)
+		if err != nil || !slices.Equal(ids, want) {
+			t.Fatalf("%s: stopped attempt %s launch %d has receipts %v, want %v (read error %v)",
+				stage, work.saved.Attempt, work.saved.Launch, ids, want, err)
+		}
+	}
 
 	missing := map[string]any{"issue": r.key, "artifactId": artifact, "version": revised.version + 1}
 	refuseWrite("missing plan version", previous, architect, "register_plan", missing, http.StatusConflict,
 		"VERSION_NOT_IN_DISPATCH", "give register_plan a version that Dispatch has")
+	requireActiveSibling("before stopping build", readWorkflow())
+	target := readOwnerClientLaunch(t, r, work.saved)
+	observed, err := r.rt.Probe(t.Context(), *target.ProcessLocator)
+	if err != nil || observed.Kind != runtime.Alive || target.EndedAt != nil {
+		t.Fatalf("before stopping build: its original process was not running (probe %v, error %v)", observed.Kind, err)
+	}
 
 	grant := work.worker.grant()
 	stopped := clients.call(r.d.base, current, architect, "stop_task", stop, nil)
@@ -157,27 +213,40 @@ Hold this work until its owner stops it.
 	}
 	t.Logf("Dispatch closed task %s attempt %s release %s", stoppedSlot.Key, stoppedSlot.Attempt, stoppedSlot.ReleaseID)
 	requireSiblingStanding("after stopping build", afterStop)
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the stopped build launch to record its process end", func() bool {
+		return readOwnerClientLaunch(t, r, work.saved).EndedAt != nil
+	})
+	observed, err = r.rt.Probe(t.Context(), *target.ProcessLocator)
+	if err != nil || observed.Kind != runtime.Gone {
+		t.Fatalf("stop did not end the original build process (probe %v, error %v)", observed.Kind, err)
+	}
+	requireActiveSibling("after the build process ended", readWorkflow())
+	t.Logf("the build process for attempt %s launch %d ended while the active sibling remained in its turn", work.saved.Attempt, work.saved.Launch)
 
 	beforeLegacy := readWorkflow()
+	requireTargetReceipts("before the refused legacy completion")
 	late := clients.call(r.d.base, previous, work.worker, "complete", map[string]any{"summary": facts.Summary, "grantId": grant},
 		map[string]any{"commit": facts.Commit, "report": facts.Body})
-	if late.Code == "GRANT_REVOKED" {
-		late.requireRefusal(t, http.StatusForbidden, "GRANT_REVOKED", "grant no longer belongs to an authenticated claim")
-	} else {
-		late.requireRefusal(t, http.StatusConflict, "HANDOFF_NO_RUN", "does not serve an imported launch")
-	}
+	late.requireRefusal(t, http.StatusForbidden, "GRANT_REVOKED", "grant no longer belongs to an authenticated claim")
+	requireTargetReceipts("after the refused legacy completion")
 	requireUnchanged("refused legacy completion", beforeLegacy)
 
-	wrong := report.Submission{Launch: work.saved.Launch, BindingID: work.saved.BindingID, Session: control.saved.Session, Facts: facts}
+	wrongFacts := facts
+	wrongFacts.Summary = "Report from the wrong worker session"
+	wrongFacts.Body = `{"change":"wrong worker session fixture"}`
+	wrong := report.Submission{Launch: work.saved.Launch, BindingID: work.saved.BindingID, Session: control.saved.Session, Facts: wrongFacts}
 	beforeWrongSession := readWorkflow()
-	_, err := client.SubmitRunReport(t.Context(), r.key, work.saved.Attempt, wrong)
+	requireTargetReceipts("before the refused native report")
+	_, err = client.SubmitRunReport(t.Context(), r.key, work.saved.Attempt, wrong)
 	requireAttestationRefusal(t, err, http.StatusForbidden, "RUN_REPORT_FORBIDDEN", "exact worker session")
+	requireTargetReceipts("after the refused native report")
 	requireUnchanged("refused native report from a different worker session", beforeWrongSession)
 	receipt, err := work.send(t, client, facts)
 	if err != nil || receipt.ID == "" || receipt.Status != report.Historical ||
 		!receipt.ForLaunch(r.key, work.saved.Attempt, work.saved.Launch, work.saved.Session) || !receipt.Facts.SameAs(facts) {
 		t.Fatalf("signed report on the stopped attempt = %+v, %v, want its own historical receipt only", receipt, err)
 	}
+	requireTargetReceipts("after the authorized native report", receipt.ID)
 	kept, err := client.RunReportReceipt(t.Context(), r.key, work.saved.Attempt, receipt.ID)
 	if err != nil || !reflect.DeepEqual(kept, receipt) {
 		t.Fatalf("read-back of the stopped attempt's historical receipt = %+v, %v, want %+v", kept, err, receipt)
@@ -196,8 +265,29 @@ Hold this work until its owner stops it.
 		t.Fatalf("the late reports became standing work on %s: %+v", work.saved.Attempt, standing.Report)
 	}
 	requireSiblingStanding("after the late reports", final)
+	requireActiveSibling("after the late reports", final)
+	activeFacts := facts
+	activeFacts.Summary = "Completed the active sibling's original turn"
+	activeReceipt := active.submit(t, client, activeFacts)
+	if activeReceipt.Status != report.Accepted {
+		t.Fatalf("the active sibling's original launch returned %s, want an accepted receipt", activeReceipt.Status)
+	}
+	requireAttestationResult(t, readWorkflow(), "active", activeReceipt)
+	active.worker.endTurn()
+	t.Logf("the active sibling's original launch accepted receipt %s", activeReceipt.ID)
 	clients.checkReads(r.d.base, architect, readArgs)
 	t.Logf("kept accepted receipt %s and historical receipt %s for distinct signed launches", accepted.ID, receipt.ID)
+}
+
+func readOwnerClientLaunch(t *testing.T, r *tasksRig, want store.SavedTaskLaunch) store.SavedTaskLaunch {
+	t.Helper()
+	got, err := r.st.ReadTaskLaunch(t.Context(), want.TaskLaunch, want.TeamRun)
+	if err != nil || got.TaskLaunch != want.TaskLaunch || got.TaskLaunchProof != want.TaskLaunchProof || got.Claim != want.Claim ||
+		got.Session != want.Session || got.ProcessGeneration != want.ProcessGeneration ||
+		got.ProcessLocator == nil || !reflect.DeepEqual(got.ProcessLocator, want.ProcessLocator) {
+		t.Fatalf("attempt %s launch %d lost its original saved binding or process (read error %v)", want.Attempt, want.Launch, err)
+	}
+	return got
 }
 
 type ownerStepsClient struct {
