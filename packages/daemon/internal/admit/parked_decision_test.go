@@ -537,28 +537,25 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 	}
 }
 
-type countedRuns struct{ runs int }
-
-func (c *countedRuns) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
-	c.runs++
-	return intake.Result{}, nil
-}
-
-// The start of the earlier run holds a decision and the approval of the root, and its confirmation comes while the root
-// is admitted again.
-func TestAReadmissionAndTheConfirmationOfAStartDoNotEndEachOther(t *testing.T) {
+// The start of the earlier run holds the approval of LEGION-ROOT, a decision of that tree and one whose issue has moved to
+// LEGION-900. One reconciliation admits both roots again while the start confirms its task.
+func TestAReconciliationOfTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := migratedPool(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
-	admission := New(record.NewStore(), engine, 1, testProject, nil)
+	admission := New(record.NewStore(), engine, 2, testProject, nil)
 	admission.now = func() time.Time { return fixedNow }
-	parkedRoot(t, pool)
-	kept := record.KeptDecisions{
-		Decisions: []record.DecisionMark{{Issue: "LEGION-ROOT", Ref: "dispatch://LEGION-ROOT/ask/ask-1", At: fixedNow,
-			Decision: record.DecisionAskAnswered, Actor: "user:alice"}},
-		KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-root", Approved: 3, Latest: 4},
+	parkRoot(t, pool, "LEGION-ROOT")
+	parkRoot(t, pool, "LEGION-900")
+	child := record.Issue{Key: "LEGION-301", Tree: "LEGION-ROOT", Project: testProject, Title: "child", Phase: phase.Done, Generation: 1, Status: "done",
+		Rank: "B", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	putIssue(t, pool, child)
+	kept := record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-root", Approved: 3, Latest: 4}}
+	for _, issue := range []string{"LEGION-ROOT", child.Key} {
+		kept.Decisions = append(kept.Decisions, record.DecisionMark{Issue: issue, Ref: "dispatch://" + issue + "/ask/ask-1", At: fixedNow,
+			Decision: record.DecisionAskAnswered, Actor: "user:alice"})
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -568,8 +565,10 @@ func TestAReadmissionAndTheConfirmationOfAStartDoNotEndEachOther(t *testing.T) {
 		if err := records.KeepReadmittedApproval(ctx, tx, "LEGION-ROOT", kept.KeptApproval); err != nil {
 			t.Fatalf("keep the approval: %v", err)
 		}
-		if err := records.AddParkedDecision(ctx, tx, kept.Decisions[0].Parked()); err != nil {
-			t.Fatalf("keep the decision: %v", err)
+		for _, decision := range kept.Decisions {
+			if err := records.AddParkedDecision(ctx, tx, decision.Parked()); err != nil {
+				t.Fatalf("keep the decision on %s: %v", decision.Issue, err)
+			}
 		}
 	})
 	claims, err := testpg.OpenStore(ctx, pool.Config().ConnString())
@@ -591,43 +590,53 @@ func TestAReadmissionAndTheConfirmationOfAStartDoNotEndEachOther(t *testing.T) {
 	if _, err := claims.PutClaimAndDelivery(ctx, architect, task); err != nil {
 		t.Fatalf("queue the start's task: %v", err)
 	}
-	task.DeliveredAt, task.ConfirmedAt = fixedNow, fixedNow
+	child.Tree = "LEGION-900"
+	putIssue(t, pool, child)
 
 	stop, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = stop.Rollback(ctx) }()
 	if _, err := stop.Exec(ctx, "select 1 from readmitted_approvals where issue = 'LEGION-ROOT' for update"); err != nil {
 		t.Fatalf("hold the approval: %v", err)
 	}
-	admitted := &countedRuns{}
-	done := make(chan error, 2)
-	for waiting, run := range []func() error{
-		func() error {
-			_, err := applyRankedFact(t, ctx, pool, "dispatch", "readmitted", intake.DispatchIssue{Key: "LEGION-ROOT", ResolvedRepo: "acme/widgets", Seq: 5,
-				Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true, StatusChanged: true}, admitted, engine, admission)
-			return err
-		},
-		func() error { return claims.PutDelivery(ctx, architect.Token, task) },
-	} {
-		go func() { done <- run() }()
-		testwait.Eventually(t, fmt.Sprintf("transaction %d of 2 to wait", waiting+1), func() bool {
-			var blocked int
-			err := claims.Pool().QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked)
-			return err == nil && blocked == waiting+1
-		})
-	}
-	if err := stop.Commit(ctx); err != nil {
-		t.Fatalf("let the approval go: %v", err)
-	}
-	for range 2 {
-		if err := testwait.Receive(t, "the re-admission and the confirmation to end", done); err != nil {
-			t.Error(err)
+	confirmed := make(chan error, 1)
+	go func() {
+		defer func() { _ = stop.Rollback(ctx) }()
+		waiting := func(want int) {
+			testwait.Eventually(t, fmt.Sprintf("%d of the reconciliation and the confirmation to wait", want), func() bool {
+				var blocked int
+				err := claims.Pool().QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked)
+				return err == nil && blocked == want
+			})
 		}
+		waiting(1)
+		done := make(chan error, 1)
+		go func() {
+			task.DeliveredAt, task.ConfirmedAt = fixedNow, fixedNow
+			_, err := claims.PutClaimAndDelivery(ctx, architect, task)
+			done <- err
+		}()
+		waiting(2)
+		if err := stop.Commit(ctx); err != nil {
+			confirmed <- err
+			return
+		}
+		confirmed <- <-done
+	}()
+	listed := make([]intake.DispatchIssue, 0, 2)
+	for i, key := range []string{"LEGION-ROOT", "LEGION-900"} {
+		listed = append(listed, provenListing(dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: "root", Status: "todo",
+			Rank: string(rune('A' + i)), HandedOver: handed, LastSeq: 5}, 5))
 	}
-	if admitted.runs != 1 {
-		t.Errorf("the re-admission ran %d times, want once: PostgreSQL ended it", admitted.runs)
+	reconcileListed(t, pool, admission, listed, 5, 5, true)
+	if err := testwait.Receive(t, "the confirmation to end", confirmed); err != nil {
+		t.Errorf("the confirmation of the start: %v", err)
+	}
+	for _, key := range []string{"LEGION-ROOT", "LEGION-900"} {
+		if admitted := issue(t, pool, key); admitted.Generation != 2 || admitted.Status != "in_progress" {
+			t.Errorf("%s is in generation %d with status %s, want its second run in progress", key, admitted.Generation, admitted.Status)
+		}
 	}
 }
 

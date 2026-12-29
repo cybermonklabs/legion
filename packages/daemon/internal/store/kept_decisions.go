@@ -46,9 +46,6 @@ func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 	if len(kept) == 0 {
 		return nil
 	}
-	if err := lockKeptDecisions(ctx, tx, token, kept); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, `update parked_decisions set held_by_delivery = $2
 		where held_by_claim = $1 and held_by_delivery is not null and held_by_delivery <> $2`,
 		string(token), delivery); err != nil {
@@ -81,19 +78,7 @@ func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 	return nil
 }
 
-func lockKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, kept []byte) error {
-	if _, err := tx.Exec(ctx, `select 1 from parked_decisions where held_by_claim = $1
-		or ref in (select named.ref from jsonb_to_recordset(coalesce($2::jsonb -> 'decisions', '[]'::jsonb)) as named (ref text))
-		order by issue, ref for update`, string(token), kept); err != nil {
-		return fmt.Errorf("lock the decisions that %s holds or is named: %w", token, err)
-	}
-	return nil
-}
-
 func tellKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) error {
-	if err := lockKeptDecisions(ctx, tx, token, nil); err != nil {
-		return err
-	}
 	for _, statement := range []string{
 		`delete from parked_decisions using claims holder, issues owner
 			where holder.token = $1 and owner.key = parked_decisions.issue and parked_decisions.held_by_claim = $1
@@ -110,9 +95,6 @@ func tellKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 }
 
 func releaseKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) error {
-	if err := lockKeptDecisions(ctx, tx, token, nil); err != nil {
-		return err
-	}
 	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
 		if _, err := tx.Exec(ctx, `update `+table+` set held_by_claim = null, held_by_delivery = null
 			where held_by_claim = $1 and held_by_delivery = $2`, string(token), delivery); err != nil {

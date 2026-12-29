@@ -1116,7 +1116,31 @@ func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervis
 }
 
 func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error { return putDelivery(ctx, tx, token, d) })
+	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error { return putDelivery(ctx, tx, token, d) })
+}
+
+// TransactTask runs write, which writes a task of the claim token, in one transaction. Where the task names what a
+// person decided (kept), or the claim holds some of it, the exclusive tree lock comes before every row: each other
+// transaction that writes the kept decisions and the kept approval runs under it, and a pass over several trees takes
+// them, and the claims, in an order that no claim write could follow.
+func (s *Store) TransactTask(ctx context.Context, token claim.Token, kept []byte, write func(context.Context, pgx.Tx) error) error {
+	if len(kept) == 0 {
+		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var holds bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from parked_decisions where held_by_claim = $1)
+				or exists (select 1 from readmitted_approvals where held_by_claim = $1)`, string(token)).Scan(&holds); err != nil {
+				return fmt.Errorf("read whether %s holds what a person decided: %w", token, err)
+			}
+			if holds {
+				return treelock.ErrNeedsExclusive
+			}
+			return write(ctx, tx)
+		})
+		if !errors.Is(err, treelock.ErrNeedsExclusive) {
+			return err
+		}
+	}
+	return TransactScoped(ctx, s.pool, "write a task that holds what a person decided", treelock.Exclusive(), write)
 }
 
 type storedTaskLaunch struct {
@@ -1245,7 +1269,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 
 func (s *Store) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var over bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+	err := s.TransactTask(ctx, c.Token, d.Kept, func(ctx context.Context, tx pgx.Tx) (err error) {
 		over, err = s.PutClaimAndDeliveryTx(ctx, tx, c, d)
 		return err
 	})
@@ -1268,7 +1292,7 @@ func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervis
 
 func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
 	var over bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := s.TransactTask(ctx, c.Token, nil, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockCompletionTarget(ctx, tx, &c); err != nil {
 			return err
 		}

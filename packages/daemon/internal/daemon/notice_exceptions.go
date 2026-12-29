@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -185,8 +185,7 @@ func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload
 			if err != nil {
 				return err
 			}
-			source := cmp.Or(payload.ResendOf, row.ID)
-			if err := r.records.ReleaseNoticeClaims(ctx, tx, row.Issue, source, *payload.CatchUp.Kept); err != nil || !first {
+			if _, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID); err != nil || !first {
 				return err
 			}
 			forgotten, err := r.forgottenFor(ctx, tx, row.Issue, key, *payload.CatchUp)
@@ -362,12 +361,17 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		}
 		return nil
 	}
-	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	requeue := func(ctx context.Context, tx pgx.Tx) error {
 		if goOn, err := markPublish(ctx, tx); err != nil || !goOn {
 			return err
 		}
 		return queue(ctx, tx)
-	})
+	}
+	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
+		err = store.TransactScoped(ctx, r.pool, "copy a catch-up with what it claims", treelock.Exclusive(), requeue)
+	} else {
+		err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, requeue)
+	}
 	if err != nil {
 		return err
 	}
