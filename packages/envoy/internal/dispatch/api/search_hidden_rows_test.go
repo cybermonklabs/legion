@@ -1442,14 +1442,22 @@ func searchReadPath(t *testing.T, database *store.Store, served *server, what st
 	if err := json.Unmarshal(raw, &steps); err != nil {
 		t.Fatalf("%s: decode the steps of its record %s: %v", what, raw, err)
 	}
-	path, reads := hiddenRowsNoRead, 0
+	path, reads, fallback := hiddenRowsNoRead, 0, false
 	for _, step := range steps {
 		if step.Name == searchStepBM25Read {
-			path, reads = step.Path, reads+1
+			if reads == 0 {
+				path = step.Path
+			}
+			reads++
 		}
+		fallback = fallback || step.Name == searchStepKeywordFallback
 	}
-	if reads > 1 {
-		t.Errorf("%s: its record holds %d bm25_read steps, want one at most: %s", what, reads, raw)
+	most := 1
+	if fallback {
+		most = 2
+	}
+	if reads > most {
+		t.Errorf("%s: its record holds %d bm25_read steps, want at most %d: %s", what, reads, most, raw)
 	}
 	return path
 }

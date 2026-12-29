@@ -1851,8 +1851,9 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 			keywordCtx, cancel := clock.WithDeadline(keywordRead, deadline)
 			cancelKeyword = cancel
 			go func() {
-				response, err := s.runKeywordSearch(withSearchTrace(keywordCtx, nil), parameters, bound)
-				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err)}
+				keywordTrace := &searchTrace{steps: make([]searchStep, 0, 3)}
+				response, err := s.runKeywordSearch(withSearchTrace(keywordCtx, keywordTrace), parameters, bound)
+				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err), steps: keywordTrace.steps}
 			}()
 		})
 	}
@@ -1885,6 +1886,9 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	trace.endStatement(ctx, searchFailed(ctx, err))
 	fallback := trace.start(searchStepKeywordFallback)
 	keyword := <-read
+	if trace != nil {
+		trace.steps = append(trace.steps, keyword.steps...)
+	}
 	fallback.end(keyword.outcome)
 	trace.noteMeaningTimeout()
 	if keyword.outcome == searchOutcomeFailed {
@@ -1902,6 +1906,7 @@ type hedgedKeywordRead struct {
 	response displaymodel.SearchResponse
 	err      error
 	outcome  string
+	steps    []searchStep
 }
 
 func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
@@ -1942,6 +1947,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	trace := searchTraceOf(ctx)
+	clock := parameters.boundClock()
+	outcome := func(err error) string { return searchOutcome(ctx, searchFailed(ctx, searchEndedAt(err, bound))) }
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
 	broadened := false
@@ -1952,19 +1960,28 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+		countStarted := clock.Now()
+		read, err = countBM25(ctx, tx, parameters, read)
+		if parameters.bm25Count() != "" {
+			trace.recordPart(searchStepCount, clock.Now().Sub(countStarted), outcome(err))
+		}
+		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 		arguments = searchBM25StatementArguments(arguments, read, s.deps.SearchAddedIssues)
 		broadened = read.broadened
 	}
+	pageStarted := clock.Now()
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
+		trace.recordPart(searchStepPage, clock.Now().Sub(pageStarted), outcome(err))
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer rows.Close()
 
 	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	rows.Close()
+	trace.recordPart(searchStepPage, clock.Now().Sub(pageStarted), outcome(err))
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2018,6 +2035,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	outcome := func(err error) string { return searchOutcome(ctx, searchFailed(ctx, searchEndedAt(err, bound))) }
 	identity := s.deps.Embedder.Identity()
 	var statement, shape string
 	var queue *meaningQueue
@@ -2070,7 +2088,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+		countStarted := boundClock.Now()
+		read, err = countBM25(ctx, tx, parameters, read)
+		if parameters.bm25Count() != "" {
+			searchTraceOf(ctx).recordPart(searchStepCount, boundClock.Now().Sub(countStarted), outcome(err))
+		}
+		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
@@ -2087,7 +2110,10 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		searchTraceOf(ctx).noteVectorSet(identity)
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
 		if queue != nil {
-			if err := queue.join(ctx, tx, vector); err != nil {
+			joined := boundClock.Now()
+			err := queue.join(ctx, tx, vector)
+			queue.recordRounds(searchTraceOf(ctx), joined, outcome(err))
+			if err != nil {
 				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 			}
 		}
@@ -2115,12 +2141,15 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
+	pageStarted := boundClock.Now()
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
+		searchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), outcome(err))
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	rows.Close()
+	searchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), outcome(err))
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
