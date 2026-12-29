@@ -10,6 +10,7 @@ const NODE_STATES: Readonly<Record<string, string>> = {
   proposed: "proposed",
   settled: "accepted",
   rejected: "rejected",
+  withdrawn: "withdrawn",
   gone: "deleted",
   overtaken: "overtaken",
 };
@@ -28,6 +29,10 @@ function writer(actor: Actor | undefined): string {
   if (act?.session) return `session ${act.session}`;
   if (actor.kind === "user" && !act?.agent) return `person ${actor.id}`;
   return actorText(actor);
+}
+
+function atTime(at: string | null | undefined): string {
+  return at == null ? "" : ` at ${at}`;
 }
 
 function stateOf(node: IssueTreeNode): string {
@@ -51,6 +56,13 @@ function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] 
     `${pad}- [${node.kind}${state === "" ? "" : `, ${state}`}] ${nodeAddress(issue, node.kind, node.id)} by ${writer(node.author[0])}${revision}`,
     ...wordLines(node.text, `${pad}  `),
   ];
+  if (node.state === "rejected" && node.rejected_by !== undefined) {
+    lines.push(`${pad}  rejected by ${writer(node.rejected_by)}${atTime(node.rejected_at)}`);
+  }
+  if (node.state === "withdrawn" && node.withdrawn_by !== undefined) {
+    lines.push(`${pad}  withdrawn by ${writer(node.withdrawn_by)}${atTime(node.withdrawn_at)}`);
+  }
+  if (node.under !== undefined) lines.push(`${pad}  under ${node.under}`);
   if (node.on?.quote !== undefined) {
     lines.push(`${pad}  on ${node.on.slug ?? "a document"}: ${JSON.stringify(node.on.quote)}`);
   }
@@ -119,7 +131,8 @@ export async function conversationViewRead(
   const nodes = pages.flatMap((page) => page.nodes);
   const lines = [
     `Conversation tree of ${issueKey}: ${nodes.length} node${nodes.length === 1 ? "" : "s"}, read in ${pages.length} page${pages.length === 1 ? "" : "s"}.`,
-    "Each node shows its kind, state, address and writer, and stands under the node it answers or is placed under. A proposed requirement or check waits for a person to accept it in the issue's Tree tab.",
+    "Each node shows its kind, state, address and writer, and stands under the node it answers or is placed under. A proposed requirement or check waits for a person to accept it in the issue's Tree tab; a rejected one names the person who turned it down, and a withdrawn one the writer who took it back.",
+    "`under` is the address a post was placed under.",
     ...(pages[0]?.may_write === false
       ? [
           "You may not write here: the issue is closed, or your credential may not write in its project.",

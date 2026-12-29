@@ -11,6 +11,7 @@ const CHECK = "01234567-0000-4000-8000-000000000003";
 const REJECTED = "01234567-0000-4000-8000-000000000004";
 const COMMENT = "01234567-0000-4000-8000-000000000005";
 const OPEN = "01234567-0000-4000-8000-000000000006";
+const WITHDRAWN = "01234567-0000-4000-8000-000000000007";
 const PERSON = { kind: "user", id: "u-person" };
 const SESSION = { kind: "user", id: "u-person", act: { session: "s-architect" } };
 
@@ -67,12 +68,25 @@ const SECOND_PAGE = [
     state: "rejected",
     revision: "43",
     text: "A reload keeps the rows of every reader.",
+    rejected_by: PERSON,
+    rejected_at: "2026-12-01T11:00:00Z",
   }),
   node("comment", COMMENT, ["requirement", REJECTED], {
     author: [PERSON],
     text: "Only the rows of the reader matter.",
   }),
-  node("ask", OPEN, ["issue", "DSP-1"], { text: "Which store keeps the rows?" }),
+  node("check", WITHDRAWN, ["requirement", REJECTED], {
+    state: "withdrawn",
+    revision: "44",
+    serves: [`dispatch://requirement/${REJECTED}`],
+    withdrawn_by: SESSION,
+    withdrawn_at: "2026-12-01T12:00:00Z",
+    text: "Count the rows of each reader.",
+  }),
+  node("ask", OPEN, ["issue", "DSP-1"], {
+    text: "Which store keeps the rows?",
+    under: "dispatch://DSP-1",
+  }),
 ];
 
 const OUTLINE = [
@@ -91,10 +105,16 @@ const OUTLINE = [
   "        when: on every pull request",
   `    - [requirement, rejected] dispatch://requirement/${REJECTED} by session s-architect · revision 43`,
   "      A reload keeps the rows of every reader.",
+  "      rejected by person u-person at 2026-12-01T11:00:00Z",
   `      - [comment] dispatch://DSP-1/comment/${COMMENT} by person u-person`,
   "        Only the rows of the reader matter.",
+  `      - [check, withdrawn] dispatch://check/${WITHDRAWN} by session s-architect · revision 44`,
+  "        Count the rows of each reader.",
+  "        withdrawn by session s-architect at 2026-12-01T12:00:00Z",
+  `        serves dispatch://requirement/${REJECTED}`,
   `  - [ask, open] dispatch://DSP-1/ask/${OPEN} by session s-architect`,
   "    Which store keeps the rows?",
+  "    under dispatch://DSP-1",
 ];
 
 type Page = (cursor: string | null, request: number) => Response;
@@ -185,7 +205,7 @@ test("dispatch read --view conversation prints every page as one outline of the 
   const run = await read(pages(() => false));
   expect(run.code, run.output).toBe(0);
   expect(run.sent).toEqual(["first", "page-2"]);
-  expect(run.output).toContain("Conversation tree of DSP-1: 6 nodes, read in 2 pages.");
+  expect(run.output).toContain("Conversation tree of DSP-1: 7 nodes, read in 2 pages.");
   expect(run.output).toContain(OUTLINE.join("\n"));
 });
 
