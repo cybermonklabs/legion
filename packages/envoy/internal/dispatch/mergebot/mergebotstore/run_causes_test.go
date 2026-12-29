@@ -49,9 +49,14 @@ func TestRunCausesInsertOncePerAttemptAndReadWindowInOrder(t *testing.T) {
 	if written, err := s.RecordRunCause(t.Context(), provisional); err != nil || !written {
 		t.Fatalf("a provisional cause = %t, %v; want true, nil", written, err)
 	}
+	// The correction carries a later time than the record it corrects. The row keeps the time it
+	// was first recorded at, since that time decides which audit window reads the row, so a
+	// rewrite of at would move a row out of the window that must read it.
 	corrected := mergebot.RunCause{Repo: repo, Run: 44, Attempt: 1, GroupSHA: "group-corrected",
-		At: provisional.At, Verdict: "splits", Named: []int{5}, BaseRuns: []mergebot.BaseRun{{Run: 21, Attempt: 3}},
+		At: to, Verdict: "splits", Named: []int{5}, BaseRuns: []mergebot.BaseRun{{Run: 21, Attempt: 3}},
 		ReportJob: "report", ReportConclusion: "failure"}
+	keptCause := corrected
+	keptCause.At = provisional.At
 	if written, err := s.RecordRunCause(t.Context(), corrected); err != nil || !written {
 		t.Fatalf("the judgment correcting it = %t, %v; want true, nil", written, err)
 	}
@@ -62,7 +67,7 @@ func TestRunCausesInsertOncePerAttemptAndReadWindowInOrder(t *testing.T) {
 	if written, err := s.RecordRunCause(t.Context(), erasing); err != nil || written {
 		t.Fatalf("a replay that explains less = %t, %v; want false, nil", written, err)
 	}
-	kept, err := s.RunCausesBetween(t.Context(), repo, corrected.At, corrected.At.Add(time.Microsecond))
+	kept, err := s.RunCausesBetween(t.Context(), repo, keptCause.At, keptCause.At.Add(time.Microsecond))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,14 +83,14 @@ func TestRunCausesInsertOncePerAttemptAndReadWindowInOrder(t *testing.T) {
 	if len(row.Named) == 0 {
 		row.Named = nil
 	}
-	if !reflect.DeepEqual(row, corrected) {
-		t.Fatalf("the corrected cause reads %+v; want %+v", row, corrected)
+	if !reflect.DeepEqual(row, keptCause) {
+		t.Fatalf("the corrected cause reads %+v; want %+v", row, keptCause)
 	}
 	got, err := s.RunCausesBetween(t.Context(), repo, from, to)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []mergebot.RunCause{first, causes[0], corrected}
+	want := []mergebot.RunCause{first, causes[0], keptCause}
 	_ = want
 	for i := range got {
 		got[i].At = got[i].At.UTC()
