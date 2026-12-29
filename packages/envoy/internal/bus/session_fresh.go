@@ -577,20 +577,24 @@ func (s *SessionConsumers) EndReplay(ctx context.Context, held func(name string)
 	return err
 }
 
-func (s *SessionConsumers) SessionConsumerSets(ctx context.Context) (map[string][]*jetstream.ConsumerInfo, error) {
+// SessionConsumerSets lists the session consumers the stream holds, by session. In the fresh mode
+// a session has each consumer its metadata names, current and retired alike, and in the fixed mode
+// its one consumer. complete has ListSessionConsumers' meaning: usable entries from an incomplete
+// scan cannot prove another consumer absent.
+func (s *SessionConsumers) SessionConsumerSets(ctx context.Context) (map[string][]*jetstream.ConsumerInfo, bool, error) {
 	if s.fresh == nil {
-		listed, err := s.ListSessionConsumers(ctx)
+		listed, complete, err := s.ListSessionConsumers(ctx)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		sets := make(map[string][]*jetstream.ConsumerInfo, len(listed))
 		for sessionID, info := range listed {
 			sets[sessionID] = []*jetstream.ConsumerInfo{info}
 		}
-		return sets, nil
+		return sets, complete, nil
 	}
 	sets := map[string][]*jetstream.ConsumerInfo{}
-	err := s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
+	complete, err := s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
 		if !strings.HasPrefix(info.Name, SessionConsumerNamePrefix+"~") {
 			return
 		}
@@ -599,17 +603,17 @@ func (s *SessionConsumers) SessionConsumerSets(ctx context.Context) (map[string]
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return sets, nil
+	return sets, complete, nil
 }
 
-func (s *SessionConsumers) freshList(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
-	sets, err := s.SessionConsumerSets(ctx)
+func (s *SessionConsumers) freshList(ctx context.Context) (map[string]*jetstream.ConsumerInfo, bool, error) {
+	sets, complete, err := s.SessionConsumerSets(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return NewestOfEach(sets), nil
+	return NewestOfEach(sets), complete, nil
 }
 
 func NewestOfEach(sets map[string][]*jetstream.ConsumerInfo) map[string]*jetstream.ConsumerInfo {

@@ -397,8 +397,8 @@ func (r *restartRig) registrationFails(t *testing.T) {
 
 func (r *restartRig) findsNone(t *testing.T) {
 	t.Helper()
-	if found := r.restart(t); found.pull != nil || found.outcome != relayEnded {
-		t.Fatalf("the plant did not take: the relay's start on no consumer = %+v, want it paused", found)
+	if found := r.restart(t); found.pull != nil || found.outcome != relayMissing {
+		t.Fatalf("the plant did not take: the relay's start on no consumer = %+v, want it to look again", found)
 	}
 }
 
@@ -565,7 +565,7 @@ func (r *restartRig) sweeps(t *testing.T, sweep *sessionConsumerSweep) {
 	r.vanishes(t)
 	interval := time.Minute
 	ctx, cancel := context.WithCancel(context.Background())
-	done := startSessionConsumerSweep(ctx, r.fake, r.deps.consumers, r.deps, sweep, r.harness.sessions, interval, 0)
+	done := startSessionConsumerSweep(ctx, r.fake, r.deps.consumers, r.deps, sweep, interval, 0)
 	defer func() {
 		cancel()
 		testwait.Receive(t, "the sweep's timer to stop", done)
@@ -750,11 +750,11 @@ func restartRows() []restartRow {
 			r.relays.looks.prune(r.fake.Now().Add(24 * time.Hour))
 		}},
 		{name: "a relay that ends before its first start writes the record of the last run", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) {
-			r.relays.runExited(r.run, relayCancelBindingLost)
+			r.relays.runExited(r.run, relayCancelTermEnded)
 			next := r.nextRun(t, false)
 			r.replacedElsewhere(t)
 			r.registers(t)
-			r.relays.runExited(next, relayCancelBindingLost)
+			r.relays.runExited(next, relayCancelTermEnded)
 			r.ends(t)
 			r.deletes(t)
 		}},
@@ -1271,12 +1271,12 @@ func TestARelaysOwnBoundaryIsInItsRecordsWhereTheNextRelayBeginsFirst(t *testing
 				if held := r.recreatedRecords()[r.wrote:]; len(held) != 0 {
 					t.Fatalf("the plant did not take: the relay log holds %v before the relay's end", held)
 				}
-				old.endedFor.Store(uint32(relayCancelBindingLost))
+				old.endedFor.Store(uint32(relayCancelTermEnded))
 				var next *relayRun
 				if !returned {
 					next = r.nextRun(t, false)
 				}
-				r.relays.runExited(old, relayCancelBindingLost)
+				r.relays.runExited(old, relayCancelTermEnded)
 				r.requireCounted(t, "at the old relay's end", want, r.readings(want))
 				if returned {
 					next = r.nextRun(t, false)
@@ -1297,7 +1297,7 @@ func TestTheListenersStopWritesTheRecordOfACountThatNoRelayOwes(t *testing.T) {
 		t.Run(fmt.Sprintf("names %s", mode), func(t *testing.T) {
 			t.Parallel()
 			r := newRestartRig(t, mode)
-			r.relays.runExited(r.run, relayCancelBindingLost)
+			r.relays.runExited(r.run, relayCancelTermEnded)
 			r.replacedElsewhere(t)
 			r.registers(t)
 			want := []countedRestart{{reason: metrics.Other, from: byRegistration}}

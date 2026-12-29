@@ -512,7 +512,7 @@ func TestARecreationARestartLeftUnfinishedIsReportedOnce(t *testing.T) {
 						t.Fatalf("clean the session's retired consumers: %v", err)
 					}
 				case listed:
-					all, err := consumers.ListSessionConsumers(testwait.Context(t))
+					all, _, err := consumers.ListSessionConsumers(testwait.Context(t))
 					if err != nil || all[landedCreateSession] == nil || all[landedCreateSession].Created.Equal(replaced.Created) {
 						t.Fatalf("the plant did not take: the listed consumer is %+v: %v", all[landedCreateSession], err)
 					}
@@ -607,8 +607,8 @@ func TestARecreationThatVanishedCountsOnce(t *testing.T) {
 				t.Fatalf("delete the created consumer: %v", err)
 			}
 			if !registers {
-				if ended := r.restart(t); ended.outcome != relayEnded {
-					t.Fatalf("the restart that found no consumer = %+v, want the relay paused", ended)
+				if looks := r.restart(t); looks.outcome != relayMissing {
+					t.Fatalf("the restart that found no consumer = %+v, want the relay to look again", looks)
 				}
 				r.requireRestarts(t, "after the restart that found no consumer", nil, 0)
 				requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerMissingMetric: 1})

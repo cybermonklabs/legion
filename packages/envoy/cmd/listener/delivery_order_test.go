@@ -149,6 +149,7 @@ type orderPull struct{}
 
 func (orderPull) Detach(context.Context) error         { return nil }
 func (orderPull) Release(context.Context) (int, error) { return 0, nil }
+func (orderPull) MayLeaveRequest() bool                { return false }
 
 func newOrderFixture() *orderFixture {
 	met := metrics.New()

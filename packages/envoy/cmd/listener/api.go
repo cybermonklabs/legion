@@ -179,6 +179,11 @@ func writeJSONError(w http.ResponseWriter, status int, message string, expected 
 	writeJSON(w, status, listenerwire.APIError{Error: message, Expected: expected})
 }
 
+func writeRoleClaimNotWritten(w http.ResponseWriter, message string) {
+	w.Header().Set("Retry-After", "1")
+	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: message, Code: listenerwire.CodeRoleClaimNotWritten})
+}
+
 const (
 	listRefillingCode       = "refilling"
 	listRefillingMessage    = "envoy: the agent list is refilling; try again in a moment"
@@ -1944,14 +1949,16 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // notice published once the claim is answered reaches the new holder alone. What stays open: a
 // notice published between the claim's write and that filter write still reaches the former
 // holder. Everything after the claim's write - the claimant's topic merged again, the old holder's
-// topic taken off its row, the record write, the wait for the former holder's session lock (which
-// a registration holds across its consumer call and its writes) and the fenced filter write - runs
-// inside this route's budget (sendRequestBudget), so that window ends, at the latest, 3.5 s after
-// the request arrived. A narrowing that did not land by then is logged at WARN naming the role,
-// the lane and both sessions, and the lane stays on the former holder's consumer until its next
-// registration (a heartbeat, at most 90 s) or its relay's restart. A stopped former holder has no
-// entry, so its record keeps the lane, which the publish count judges by the claim
-// (recipientCounts).
+// topic taken off its row, and the narrowing's round trips, up to seven in its first filter pass:
+// the row read and the record write (recordFollowedTopics), then, after the wait for the former
+// holder's session lock (which a registration holds across its consumer call and its writes), the
+// row read, a leader read of the lane's claim where the row still names the lane, the consumer's
+// read and its update, and the row read again (storedFilterWrite) - runs inside this route's
+// budget (sendRequestBudget), so that window ends, at the latest, 3.5 s after the request arrived.
+// A narrowing that did not land by then is logged at WARN naming the role, the lane and both
+// sessions, and the lane stays on the former holder's consumer until its next registration (a
+// heartbeat, at most 90 s) or its relay's restart. A stopped former holder has no entry, so its
+// record keeps the lane, which the publish count judges by the claim (recipientCounts).
 //
 // The refresh of the claimant's registration can make its session live again, as a registration
 // that returns a session does (subscribeHandler): a process that resumed a session claims its role
@@ -2244,9 +2251,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 						named = named && namedErr == nil
 					}
 				}
-				message := takeoverRefusalText(err, named)
-				w.Header().Set("Retry-After", "1")
-				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: message, Code: listenerwire.CodeRoleClaimNotWritten})
+				writeRoleClaimNotWritten(w, takeoverRefusalText(err, named))
 				return
 			}
 			var stale *store.ErrRoleClaimRevisionMismatch
@@ -2302,6 +2307,23 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					answer = roleHeldElsewhere(held.Role)
 				}
 				writeJSON(w, http.StatusConflict, answer)
+				return
+			}
+			if errors.Is(err, bus.ErrPublishDenied) {
+				writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
+				return
+			}
+			if errors.Is(err, bus.ErrRefused) {
+				status := http.StatusBadRequest
+				if errors.Is(err, bus.ErrTooLarge) {
+					status = http.StatusRequestEntityTooLarge
+				}
+				writeJSONError(w, status, err.Error())
+				return
+			}
+			var notApplied *bus.GuardedWriteNotAppliedError
+			if errors.As(err, &notApplied) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrNoLeaderAnswer) || errors.Is(err, bus.ErrWriteUnknown) {
+				writeRoleClaimNotWritten(w, fmt.Sprintf("%s: %s", busUnansweredPrefix, err))
 				return
 			}
 			if err != nil {

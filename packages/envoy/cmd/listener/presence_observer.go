@@ -62,6 +62,7 @@ func startPresenceObserver(ctx context.Context, relays *sessionRelays, reads pre
 	ticks := clock.NewTicker(clk, interval, false)
 	go func() {
 		defer close(ended)
+		defer observeBeforePresenceExit()
 		defer ticks.Stop()
 		for {
 			select {

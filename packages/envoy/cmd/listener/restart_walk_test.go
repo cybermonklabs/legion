@@ -278,7 +278,7 @@ func (w *walk) loopReads() []string {
 
 func (w *walk) loopHears(lists bool) []string {
 	if w.loses && w.live != nil {
-		w.stops(relayCancelBindingLost)
+		w.stops(relayCancelTermEnded)
 	}
 	w.loses, w.gains = false, false
 	if !w.relays() {

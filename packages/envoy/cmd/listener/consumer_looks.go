@@ -360,7 +360,7 @@ func (l *consumerLooks) changed(change session.Change, now func() time.Time) {
 		if seen.ended.IsZero() {
 			seen.ended = now()
 		}
-		if _, why, _ := l.relays(change.SessionID); why != relayCancelBindingLost {
+		if _, why, _ := l.relays(change.SessionID); why != relayCancelTermEnded {
 			l.mu.Unlock()
 			return
 		}

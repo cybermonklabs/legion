@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -22,13 +21,17 @@ import (
 // The normal build at the merge base is supplied by the person running the comparison; the test
 // builds both head children through cmdtest. It skips in CI, which supplies no merge-base binary.
 // Two main runs first establish a stable baseline. Both the ordinary lifecycle and its rebind
-// window count every message, including new messages, over the union of message names. Each restart
-// of the lifecycle finds an unconfirmed message: the first keeps the consumer, and the others make it
-// again, since another pull request waits on it (leavePullWaiting). The separate ownership row compares tagged head's coalesced loss and gain with unmodified main's
-// ordered loss: a per-link gate holds main's first durable re-creation on its original socket
-// until both empty-pull hand-overs finish. Head's rebind is never gated and finishes with its loop
-// held. Neither build may fail or retry the rebuild, merge whole and failed hand-over lines, or
-// write a relay log record with the setting off.
+// window, the loss and gain of the first listener's lease, count every message, including new messages,
+// over the union of message names. The durable reports a wake for each message that no session
+// completed, 9 s after it first held the message, so the ordinary window waits for all of them and
+// the next term finds none to report. Each restart of the lifecycle finds an unconfirmed message: the
+// first keeps the consumer, and the others make it again, since another pull request waits on it
+// (leavePullWaiting). The main build carries the lease too. The separate ownership row compares
+// tagged head's coalesced loss and gain of the lease with that build's ordered loss: another
+// holder's lease record stands at main until both empty-pull hand-overs finish, and at head it
+// comes and goes while the relay loop is held.
+// Neither build may start a rebuild, merge whole and failed hand-over lines, or write a relay log
+// record with the setting off.
 func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 	// Not parallel: each window counts every line inside one minute of the legacy-subjects
 	mainBinary := os.Getenv("ENVOY_LOG_VOLUME_MAIN_LISTENER")
@@ -63,6 +66,10 @@ type volumeLifecycle struct{ ordinary, rebind volumeCounts }
 
 // volumeCounts holds each listener's lines by message, in the order of the window's listeners.
 type volumeCounts []map[string]int
+
+// A term that must settle writes this line at its first read of the durable or a poll later, so a
+// window that holds such a term waits for it.
+const volumeSettleEnded = "settle hold ended; delivering the held messages in stream order"
 
 type volumeWindow struct {
 	listeners []*listenertest.Listener
@@ -196,6 +203,8 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 	const machineA, machineB = "volume-a", "volume-b"
 	a := startVolumeListener(t, binary, uri, machineA, false)
 	b := startVolumeListener(t, binary, uri, machineB, false)
+	a.WaitForOutput(t, `"msg":"durable receiving"`)
+	b.WaitForOutput(t, `"msg":"durable receiving"`)
 	window := openVolumeWindow(a, b)
 	sessions := []*splitSession{{id: "ses_volume_one"}, {id: "ses_volume_two"}}
 	for _, s := range sessions {
@@ -256,13 +265,15 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 			s.nextOf(t, s.first)
 		})
 	}
+	awaitVolumeLines(t, a, "listener agent wake reported", nil, 2*len(sessions))
 	ordinary := window.close(t)
 	window = openVolumeWindow(a, b)
-	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machineA), natsgo.Context(testwait.Context(t))); err != nil {
-		t.Fatal(err)
+	if err := volumeLeases(t, publisher).Delete(bus.ListenerLeaseKey(machineA)); err != nil {
+		t.Fatalf("end the first listener's lease term: %v", err)
 	}
 	awaitRelaying(t, a, []bool{true, false, true})
-	a.WaitForOutput(t, `"msg":"self-health recovered"`)
+	awaitVolumeLines(t, a, "durable receiving", nil, 2)
+	awaitVolumeLines(t, a, volumeSettleEnded, nil, 1)
 	const after = "ses_volume_after_rebind"
 	standIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), after, listenertest.Done)
 	registerAsTheClientDoes(t, a.Port, consumerRegistration(after, "epoch-1"))
@@ -279,18 +290,21 @@ func awaitVolumeSettled(t *testing.T, publisher *bus.Client, sessionID string) {
 	})
 }
 
+func volumeLeases(t *testing.T, publisher *bus.Client) natsgo.KeyValue {
+	t.Helper()
+	leases, err := publisher.JS().KeyValue(bus.ListenerStateBucket)
+	if err != nil {
+		t.Fatalf("open the leases' bucket: %v", err)
+	}
+	return leases
+}
+
 func runVolumeOwnership(t *testing.T, binary string, coalesced bool) volumeCounts {
 	uri := testnats.URL(t)
 	publisher := connectPublisher(t, uri)
 	const machine = "volume-ownership"
-	durable := bus.ListenerDurable(machine)
-	listenerURI := uri
-	var gate *volumeGate
-	if !coalesced {
-		gate = startVolumeGate(t, uri, durable)
-		listenerURI = gate.url
-	}
-	l := startVolumeListener(t, binary, listenerURI, machine, coalesced)
+	l := startVolumeListener(t, binary, uri, machine, coalesced)
+	l.WaitForOutput(t, `"msg":"durable receiving"`)
 	sessionIDs := []string{"ses_volume_empty_one", "ses_volume_empty_two"}
 	standIns := map[string]*listenertest.StandIn{}
 	for _, sessionID := range sessionIDs {
@@ -299,6 +313,7 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) volumeCount
 		requireFrameOf(t, standIns[sessionID], publisher, sessionID, "completed work before the binding is lost")
 		awaitVolumeSettled(t, publisher, sessionID)
 	}
+	leases := volumeLeases(t, publisher)
 	window := openVolumeWindow(l)
 	var drain listenertest.Hold
 	if coalesced {
@@ -307,60 +322,43 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) volumeCount
 	registerAsTheClientDoes(t, l.Port, consumerRegistration(sessionIDs[0], "epoch-1"))
 	if coalesced {
 		l.Control.AwaitReached(t, 0, drain)
-	} else {
-		gate.arm()
 	}
-	if err := publisher.JS().DeleteConsumer(bus.Stream, durable, natsgo.Context(testwait.Context(t))); err != nil {
-		t.Fatal(err)
+	whole, failed := relayHandOverLines(relayCancelTermEnded)
+	handedOver := func() {
+		for _, sessionID := range sessionIDs {
+			awaitVolumeLines(t, l, whole, map[string]any{"session_id": sessionID, "reason": relayCancelTermEnded.String()}, 1)
+		}
 	}
-	whole, failed := relayHandOverLines(relayCancelBindingLost)
+	if _, err := leases.Put(bus.ListenerLeaseKey(machine), []byte(`{"holder":"volume-other","boot":"00000000000000dd","acquisition_id":"d1"}`)); err != nil {
+		t.Fatalf("give the lease to another holder: %v", err)
+	}
+	awaitRelaying(t, l, []bool{true, false})
+	if !coalesced {
+		handedOver()
+	}
+	if err := leases.Delete(bus.ListenerLeaseKey(machine)); err != nil {
+		t.Fatalf("end the other holder's lease: %v", err)
+	}
+	awaitRelaying(t, l, []bool{true, false, true})
+	awaitVolumeLines(t, l, "durable receiving", nil, 2)
 	if coalesced {
-		awaitRelaying(t, l, []bool{true, false, true})
-		l.WaitForOutput(t, `"msg":"self-health recovered"`)
 		l.Control.Release(t, drain.ID)
-	} else {
-		testwait.Receive(t, "main's first durable re-creation to be held on its original link", gate.reached)
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
-		settled := false
-		for !settled && ctx.Err() == nil {
-			settled = len(linesIn(l.Output.String(), "session relays follow the durable binding", map[string]any{"relaying": false})) == 1 &&
-				len(linesIn(l.Output.String(), whole, map[string]any{"reason": relayCancelBindingLost.String()})) == len(sessionIDs)
-			if !settled {
-				select {
-				case <-ctx.Done():
-				case <-time.After(10 * time.Millisecond):
-				}
-			}
-		}
-		cancel()
-		gate.release()
-		if !settled {
-			t.Fatal("main's loss and both whole hand-overs did not finish within the original create request's budget; released its original bytes without replay")
-		}
-		awaitRelaying(t, l, []bool{true, false, true})
-		l.WaitForOutput(t, `"msg":"self-health recovered"`)
+		handedOver()
 	}
 	for _, sessionID := range sessionIDs {
-		awaitVolumeLines(t, l, whole, map[string]any{"session_id": sessionID, "reason": relayCancelBindingLost.String()}, 1)
-	}
-	for _, sessionID := range sessionIDs {
-		requireFrameOf(t, standIns[sessionID], publisher, sessionID, "completed work after the rebind")
+		requireFrameOf(t, standIns[sessionID], publisher, sessionID, "completed work after the next term began")
 		awaitVolumeSettled(t, publisher, sessionID)
 	}
+	awaitVolumeLines(t, l, volumeSettleEnded, nil, 1)
 	output := l.Output.String()[window.starts[0]:]
 	if bad := linesIn(output, failed, nil); len(bad) != 0 {
 		t.Errorf("empty-pull retirement wrote failed rather than whole hand-over lines: %v", bad)
 	}
-	if wholeLines := linesIn(output, whole, map[string]any{"reason": relayCancelBindingLost.String()}); len(wholeLines) != len(sessionIDs) {
+	if wholeLines := linesIn(output, whole, map[string]any{"reason": relayCancelTermEnded.String()}); len(wholeLines) != len(sessionIDs) {
 		t.Errorf("empty-pull retirement wrote %d whole hand-over lines, want %d: %v", len(wholeLines), len(sessionIDs), wholeLines)
 	}
-	if started := linesIn(output, "self-health rebuild started", nil); len(started) != 1 {
-		t.Errorf("the rebind wrote %d rebuild-started events, want one with no retry: %v", len(started), started)
-	}
-	for _, line := range []string{"self-health rebuild failed", "subscribe failed, retrying"} {
-		if strings.Contains(output, line) {
-			t.Errorf("the gate introduced a rebuild failure or retry: %s", output)
-		}
+	if started := linesIn(output, "self-health rebuild started", nil); len(started) != 0 {
+		t.Errorf("the lease's loss and gain wrote %d rebuild-started events, want none: %v", len(started), started)
 	}
 	return window.close(t)
 }

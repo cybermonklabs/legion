@@ -48,7 +48,7 @@ func newWalkProduct(w *walkWorld) *walkProduct {
 		case sessionID == walkStill:
 			return true, relayCancelUnknown, 0
 		case !w.bound:
-			return false, relayCancelBindingLost, 0
+			return false, relayCancelTermEnded, 0
 		case w.entry == walkEnded:
 			return false, relayCancelSessionGone, 0
 		case w.entry == walkElsewhere:
