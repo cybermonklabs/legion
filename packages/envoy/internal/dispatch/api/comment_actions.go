@@ -62,6 +62,9 @@ func (s *server) beginCommentCorrection(
 	var comment model.Comment
 	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		comment, err = s.lockedCommentAllowingClosed(ctx, tx, r.PathValue("id"))
+		if err == nil && verb == "delete" {
+			err = lockSuggestionPlanHolder(ctx, tx, comment)
+		}
 		return err
 	})
 	if err != nil {
@@ -502,6 +505,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		err := mutation.prepareIssueWrite(ctx, tx)
 		if err == nil {
 			comment, err = s.lockedComment(ctx, tx, r.PathValue("id"))
+		}
+		if err == nil && action != "resolve" {
+			err = lockSuggestionPlanHolder(ctx, tx, comment)
 		}
 		return err
 	})
