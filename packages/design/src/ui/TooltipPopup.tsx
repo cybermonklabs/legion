@@ -1,10 +1,11 @@
 import { Tooltip as BaseTooltip } from "@base-ui/react/tooltip";
-import type { PointerEventHandler } from "react";
+import type { PointerEventHandler, Ref } from "react";
 import { Kbd } from "./Kbd";
 import { usePopupLayer } from "./layers";
 
 export interface TooltipPopupProps {
   readonly anchor?: HTMLElement;
+  readonly popupRef?: Ref<HTMLDivElement>;
   readonly id: string;
   readonly label: string;
   readonly shortcut?: string | undefined;
@@ -14,6 +15,7 @@ export interface TooltipPopupProps {
 
 export function TooltipPopup({
   anchor,
+  popupRef,
   id,
   label,
   shortcut,
@@ -38,6 +40,7 @@ export function TooltipPopup({
         <BaseTooltip.Popup
           className="flex items-center gap-2 rounded-lg border border-border bg-surface px-2 py-1 text-xs text-text"
           id={id}
+          ref={popupRef}
           role="tooltip"
         >
           {label}
