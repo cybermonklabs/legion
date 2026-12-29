@@ -236,7 +236,7 @@ func packedRelease(t *testing.T, name string) string {
 	plugins := os.Getenv("LEGION_TEST_PLUGIN_RELEASES")
 	if plugins == "" {
 		t.Fatal("LEGION_TEST_PLUGIN_RELEASES names no directory of packed plugins: run //packages/daemon/internal/daemon:daemon_plugin_pack_test, " +
-			"which takes them from :daemon_plugin_releases, or set it to a directory holding pi-envoy.tgz and pi-legion.tgz")
+			"which takes them from :daemon_plugin_releases, or set it to a directory holding pi-envoy.tgz, pi-dispatch.tgz and pi-legion.tgz")
 	}
 	tarball := filepath.Join(os.Getenv("TEST_SRCDIR"), plugins, name+".tgz")
 	if _, err := os.Stat(tarball); err != nil {
