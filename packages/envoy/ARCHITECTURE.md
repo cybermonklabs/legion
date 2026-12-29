@@ -607,7 +607,7 @@ The three share one module, which pins their dependency versions, and one image;
   No statement of the broker changes a token's stored request, which holds these facts; one that did would keep the facts it replaces at once, not at the commit.
 
 - `sessions_before_token_facts` holds the sessions the broker knew when it began to keep facts, since a token of theirs can be gone without one.
-  Its sources are the ten tables with a column for a session's name and the three token tables, whose stored request holds one.
+  Its sources are the tables that had a column for a session's name when the migration ran, and the three token tables, whose stored request holds one.
   A pane session names each machine that held the name, where the registrar's row keeps only the first.
   An enrollment of a release before `carry_principal` names its account by its operator or its subject, and a request by the enrollment that made it.
   A pod session and an actor's binding name no account, so they only say that the broker knew the session.

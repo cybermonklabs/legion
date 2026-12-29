@@ -380,6 +380,23 @@ func TestTransactionsThatKeepTheSameFactsInOppositeOrderBothCommit(t *testing.T)
 	}
 }
 
+func TestNoFunctionOfTheBrokersSchemaRunsWhileFactsAreKept(t *testing.T) {
+	t.Parallel()
+	_, pool := newStore(t)
+	storeToken(t, pool, accessTokens, "beside-a-planted-function", `{"requestedAt":"2026-12-01T09:00:00Z","session":{"extra":{"session":"planted","person":"ada@example.com"}}}`)
+	for _, signature := range []string{"hashtextextended(text, integer) returns bigint", "jsonb_build_array(text, text, text, text, text, text[]) returns jsonb"} {
+		if _, err := pool.Exec(t.Context(), `create function `+signature+` language plpgsql as $$ begin raise exception 'a planted function ran'; end $$`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(t.Context(), `delete from oauth_access_tokens where signature = 'beside-a-planted-function'`); err != nil {
+		t.Fatalf("the deletion beside planted functions: %v", err)
+	}
+	if facts := factsOf(t, pool, "planted"); len(facts) != 1 {
+		t.Errorf("the deletion kept %q, want one fact", facts)
+	}
+}
+
 func TestARoleThatMayOnlyDeleteTokensKeepsTheirFacts(t *testing.T) {
 	t.Parallel()
 	_, pool := newStore(t)

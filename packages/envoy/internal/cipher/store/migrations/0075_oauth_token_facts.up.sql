@@ -1,3 +1,7 @@
+-- A revoke or a deletion of a token can lock the narrowed tokens first and the access tokens after them, so the migration
+-- takes both here in that order.
+lock table oauth_narrowed_access_tokens, oauth_access_tokens in share row exclusive mode;
+
 create table oauth_token_facts (
   facts_sha256 bytea primary key,
   session text not null,
@@ -24,13 +28,19 @@ create index sessions_before_token_facts_session on sessions_before_token_facts 
 comment on table sessions_before_token_facts is 'The sessions the broker knew when it began to keep oauth_token_facts, so tokens of theirs can be gone without a fact. One row for each principal that a source named for the session.';
 comment on column sessions_before_token_facts.principal is 'The identity as oauth_session_bindings spells it. Null: no source named one for the session.';
 
-create function keep_oauth_token_facts() returns trigger language plpgsql security definer as $$
+-- The function runs with its owner's rights. The broker's schema is not in its search path, because a function there whose
+-- arguments fit better than a built-in one's would run in its place.
+do $do$
+begin
+  execute format($create$
+create function %1$I.keep_oauth_token_facts() returns trigger
+  language plpgsql security definer set search_path = pg_catalog, pg_temp as $body$
 declare
   issued timestamptz := '-infinity';
   named text[];
 begin
   if tg_op = 'TRUNCATE' then
-    raise exception 'a row of % is the only record of what its token was issued for, and a truncate keeps none of it', tg_table_name
+    raise exception 'a row of %% is the only record of what its token was issued for, and a truncate keeps none of it', tg_table_name
       using errcode = 'check_violation';
   end if;
   begin
@@ -43,7 +53,7 @@ begin
       where project <> '' order by 1);
   end if;
   perform pg_advisory_xact_lock(hashtextextended('oauth token facts', 0));
-  insert into oauth_token_facts as kept (facts_sha256, session, person, service, held_for, project_scope, projects, first_token_at)
+  insert into %1$I.oauth_token_facts as kept (facts_sha256, session, person, service, held_for, project_scope, projects, first_token_at)
   select sha256(convert_to(jsonb_build_array(session, person, service, held_for, project_scope, projects)::text, 'UTF8')), facts.*, issued
   from (values (
     old.request #>> '{session,extra,session}',
@@ -56,12 +66,10 @@ begin
     set first_token_at = excluded.first_token_at where excluded.first_token_at < kept.first_token_at;
   return null;
 end
-$$;
-do $$
-begin
-  execute format('alter function %I.keep_oauth_token_facts() set search_path = pg_catalog, %I, pg_temp', current_schema(), current_schema());
+$body$
+$create$, current_schema());
 end
-$$;
+$do$;
 revoke execute on function keep_oauth_token_facts() from public;
 
 create constraint trigger oauth_access_tokens_facts after delete on oauth_access_tokens
@@ -94,6 +102,7 @@ with enrolled (id, session, principal) as (
     case kind when 'pod' then split_part(carry_principal, ' ', 1) else carry_principal end,
     case kind when 'pod' then 'account:' || subject end,
     'person:' || operator,
+    case when starts_with(runtime_id, subject || '@') then 'google:' || subject end,
     case when subject ~ '^[^#]+#' then 'google:' || regexp_replace(split_part(subject, '#', 1), '(.)@[^@]*/[^@]*$', '\1') end)
   from enrollments
 ), known (session, principal) as (
@@ -115,7 +124,7 @@ with enrolled (id, session, principal) as (
   union all
   select session, principal from enrolled
   union all
-  select asked.session_id, enrolled.principal from requests asked left join enrolled on enrolled.id = asked.enrollment_id
+  select asked.session_id, case when coalesce(enrolled.session, '') in ('', asked.session_id) then enrolled.principal end from requests asked left join enrolled on enrolled.id = asked.enrollment_id
   union all
   select request #>> '{session,extra,session}', nullif(request #>> '{session,username}', '') from oauth_access_tokens
   union all

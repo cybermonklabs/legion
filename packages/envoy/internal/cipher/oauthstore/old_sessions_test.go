@@ -1,6 +1,7 @@
 package oauthstore_test
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"slices"
@@ -13,7 +14,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const tokenFactsMigration = "../store/migrations/0075_oauth_token_facts.up.sql"
 
 func beforeTokenFacts(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
@@ -28,7 +33,7 @@ func beforeTokenFacts(t *testing.T, pool *pgxpool.Pool) {
 
 func applyTokenFacts(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	migration, err := os.ReadFile("../store/migrations/0075_oauth_token_facts.up.sql")
+	migration, err := os.ReadFile(tokenFactsMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +86,8 @@ func seedSessions(t *testing.T, pool *pgxpool.Pool, wideSession, widePrincipal s
 		"machine-without-carry": {kind: "session", session: "machine-without-carry", subject: strings.TrimPrefix(fleetMachine, "google:") + "#a-key"},
 		"instance-without-carry": {kind: "session", session: "instance-without-carry",
 			subject: strings.TrimPrefix(secondMachine, "google:") + "@example-project/us-west1-a/1234567890#a-key"},
+		strings.TrimPrefix(secondMachine, "google:") + "@example-project/us-west1-a/9876543210": {kind: "session", session: "machine-before-its-key",
+			subject: strings.TrimPrefix(secondMachine, "google:")},
 		"other-subject": {kind: "session", session: "subject-of-no-provider", subject: "a-subject-with-no-key"},
 		"no-session":    {kind: "pod", carry: accountPrincipal},
 	} {
@@ -90,7 +97,7 @@ func seedSessions(t *testing.T, pool *pgxpool.Pool, wideSession, widePrincipal s
 			t.Fatalf("seed the enrollment %s: %v", runtime, err)
 		}
 	}
-	for session, runtime := range map[string]string{"asked-for": "no-session", "asked-for-by-nobody": "by-nobody", "enrolled": "by-nobody"} {
+	for session, runtime := range map[string]string{"asked-for": "no-session", "asked-for-by-nobody": "by-nobody", "enrolled": "by-nobody", "pod-registered": "enrolled"} {
 		if _, err := pool.Exec(t.Context(), `insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds, session_id)
 			select gen_random_uuid(), id, 'a reason', 'cancelled', 'rules', 60, $1 from enrollments where runtime_id = $2`, session, runtime); err != nil {
 			t.Fatalf("seed the request for %s: %v", session, err)
@@ -152,6 +159,7 @@ func TestTheMigrationMarksEverySessionTheBrokerKnowsWithItsPrincipals(t *testing
 		"enrolled-by-nobody (none)",
 		"enrolled-for-a-person " + accountPrincipal,
 		"instance-without-carry " + secondMachine,
+		"machine-before-its-key " + secondMachine,
 		"machine-without-carry " + fleetMachine,
 		"moved " + accountPrincipal,
 		"moved " + otherPrincipal,
@@ -183,6 +191,42 @@ func TestTheMigrationMarksEverySessionTheBrokerKnowsWithItsPrincipals(t *testing
 	}
 	if marks := marksOf(t, pool); len(marks) != len(want) {
 		t.Errorf("a session of a later day was marked: %q", marks)
+	}
+}
+
+func TestTheMigrationWaitsForADeletionThatHoldsTheNarrowedTokens(t *testing.T) {
+	t.Parallel()
+	_, pool := newStore(t)
+	beforeTokenFacts(t, pool)
+	request := fmt.Sprintf(`{"session":{"username":%q,"extra":{"session":"ending"}}}`, accountPrincipal)
+	storeToken(t, pool, accessTokens, "ending", request)
+	storeToken(t, pool, narrowedTokens, "ending", request)
+	deletion, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deletion.Rollback(context.Background())
+	if _, err := deletion.Exec(t.Context(), `delete from oauth_narrowed_access_tokens where signature = 'ending'`); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := os.ReadFile(tokenFactsMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := make(chan error, 1)
+	go func() {
+		_, err := pool.Exec(t.Context(), string(migration))
+		applied <- err
+	}()
+	storetest.AwaitLockWaiters(t, pool, deletion, 1)
+	if _, err := deletion.Exec(t.Context(), `delete from oauth_access_tokens where signature = 'ending'`); err != nil {
+		t.Fatalf("the deletion's second table while the migration waits: %v", err)
+	}
+	if err := deletion.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the migration", applied); err != nil {
+		t.Fatalf("the migration after the deletion: %v", err)
 	}
 }
 

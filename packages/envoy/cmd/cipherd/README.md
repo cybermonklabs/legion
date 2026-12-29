@@ -162,8 +162,8 @@ facts"): all of them, those no source names a principal for, those of several pr
 kind of principal and, for service accounts, each account.
 A session of several principals counts under each of them, and no line names a session.
 Like `revoke-dispatch-signins`, it reads no broker setting but `BROKER_DATABASE_URL`, binds no
-listener and applies no migration; a usage error or an unset `BROKER_DATABASE_URL` exits 2, and one
-that does not parse or a database error 3.
+listener and applies no migration; a usage error or a `BROKER_DATABASE_URL`
+that `config.LoadDatabase` refuses exits 2, and any other failure to open or read the database 3.
 `envoy-broker issuer-keys add`, `envoy-broker issuer-keys activate <id>` and
 `envoy-broker issuer-keys list` stage, activate and list the keys that sign and verify the
 broker's opaque tokens and codes, in the operate page's "Rotating the token-signing key": add
