@@ -434,7 +434,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	}
 
 	seedExec(t, database, "the graphs that alice's search left out", `update search_records set steps = steps ||
-		'[{"name": "cold_dropped", "us": 0, "outcome": "", "dropped": {"count": 2, "sample": [["issue", "HIDDEN"], ["issue", "SEEN"]]}}]'
+		'[{"name": "cold_dropped", "us": 0, "outcome": "timed_out", "dropped": {"count": 2, "sample": [["issue", "HIDDEN"], ["issue", "SEEN"]]}}]'
 		where id = $1::uuid`, search)
 
 	shown := []string{"id", "kind", "owner", "rank", "ref", "title"}

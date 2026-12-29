@@ -696,7 +696,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("the full cold-budget drop sample takes %d JSON bytes", len(sampleJSON))
-	trace.steps = append(trace.steps, searchStep{Name: searchStepColdDropped, Dropped: &dropped})
+	trace.steps = append(trace.steps, searchStep{Name: searchStepColdDropped, Outcome: searchOutcomeTimedOut, Dropped: &dropped})
 	widest := slices.MaxFunc([]meaningFilteredOutcome{meaningFilteredComplete, meaningFilteredRowBound, meaningFilteredTimedOut, meaningFilteredIndexesMissing},
 		func(a, b meaningFilteredOutcome) int { return len(a.String()) - len(b.String()) })
 	passes := []searchStep{

@@ -51,7 +51,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"stored); the embed step holds calls besides (each HTTP call its query embedding sent to the " +
 			"model service, in the order they began, as deployment, us, outcome, taken, idle_us, and headers " +
 			"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
-			"record an older build stored); a cold_dropped step holds dropped {count, sample}, " +
+			"record an older build stored); a cold_dropped step, its outcome timed_out, holds dropped {count, sample}, " +
 			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
 			strconv.Itoa(searchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
 			"one for each kind whose count pass ended in a search filtered by status, author or a written time that " +

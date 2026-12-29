@@ -421,6 +421,9 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 	if at < 0 || record.Steps[at].Dropped == nil {
 		t.Fatalf("the record contains no cold-budget drops: %+v", record.Steps)
 	}
+	if outcome := record.Steps[at].Outcome; outcome != searchOutcomeTimedOut {
+		t.Errorf("the cold-budget drops have the outcome %q, want %s", outcome, searchOutcomeTimedOut)
+	}
 	got := record.Steps[at].Dropped
 	if got.Count != 13 || len(got.Sample) != 10 {
 		t.Fatalf("the record counts %d dropped items and samples %d, want 13 and 10", got.Count, len(got.Sample))

@@ -1269,7 +1269,7 @@ func (q *meaningQueue) recordColdDrops(trace *searchTrace) {
 	}
 	dropped := searchColdDrops{Count: q.coldDrops.Count, Sample: slices.Clone(q.coldDrops.Sample)}
 	q.mu.Unlock()
-	trace.steps = append(trace.steps, searchStep{Name: searchStepColdDropped, Dropped: &dropped})
+	trace.steps = append(trace.steps, searchStep{Name: searchStepColdDropped, Outcome: searchOutcomeTimedOut, Dropped: &dropped})
 }
 
 func (q *meaningQueue) recordFilteredPasses(trace *searchTrace) {
