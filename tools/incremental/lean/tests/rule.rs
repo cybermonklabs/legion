@@ -89,7 +89,7 @@ fn record(questions: &[Question], then: Option<&Module>) -> Vec<u8> {
 fn again(then: Option<&Module>, now: Option<&Module>) -> BTreeSet<&'static str> {
     let bytes = |module: Option<&Module>| module.map(Module::encode);
     let pairs = vec![rule::differs(bytes(then).as_deref(), bytes(now).as_deref()).ok()];
-    let between = Between { pairs, list: then.is_none() != now.is_none() };
+    let between = Between { pairs, list: then.is_none() != now.is_none(), ..Between::default() };
     let runs = |question: &Question| between.runs(&record(std::slice::from_ref(question), then));
     asks().into_iter().filter(|(_, question)| runs(question)).map(|(name, _)| name).collect()
 }
@@ -162,7 +162,7 @@ fn namespace_again(public: bool, private: bool, then: &Module, now: &Module) -> 
     let questions = [Question::new(kind::NAMESPACE, field::NONE, LOADED, "N")].into();
     let asked = Asked { questions, public: names(public), private: names(private), flags: Vec::new() };
     let pairs = vec![rule::differs(Some(&then.encode()), Some(&now.encode())).ok()];
-    Between { pairs, list: false }.runs(&asked.encode())
+    Between { pairs, ..Between::default() }.runs(&asked.encode())
 }
 
 #[test]
@@ -191,7 +191,8 @@ fn an_entry_that_was_not_there() {
         rows.entries.insert(("map".into(), "A.new".into()), (digest(1), None));
     });
     let question = |field| Question::new(kind::ENTRY, field, LOADED, "A.new").first("map");
-    let between = Between { pairs: vec![rule::differs(Some(&then.encode()), Some(&now.encode())).ok()], list: false };
+    let pairs = vec![rule::differs(Some(&then.encode()), Some(&now.encode())).ok()];
+    let between = Between { pairs, ..Between::default() };
     for field in [field::NONE, field::PROVIDERS, field::FIND, field::CONTAINS] {
         assert!(between.runs(&record(&[question(field)], Some(&then))), "field {field}");
     }
@@ -279,21 +280,6 @@ fn a_module_that_comes() {
     assert_eq!(again(None, Some(&now)), those(&[&of_x[..], &others, &entries, &OF_MODULE].concat()));
     let now = plain("A", |_| {});
     assert_eq!(again(None, Some(&now)), those(&OF_MODULE));
-}
-
-#[test]
-fn a_file_that_gets_or_loses_the_header() {
-    let (without, with) = (plain("A", some), with_header("A", some, some));
-    // All that it gives is under other rules now. What it does not give stays so.
-    let expected = {
-        let mut all = again(None, Some(&without));
-        // It is no other list of modules, but each of a list is told with what it loads.
-        all.insert("list of modules");
-        all
-    };
-    assert_eq!(again(Some(&without), Some(&with)), expected);
-    assert_eq!(again(Some(&with), Some(&without)), expected);
-    assert!(!expected.contains("who has new") && !expected.contains("nothing"));
 }
 
 #[test]
@@ -431,9 +417,12 @@ struct Tally {
 }
 
 impl Tally {
-    /// Asks each question alone in the two worlds.
-    fn add(&mut self, then: &World, now: &World, all: &[Question]) {
-        let between = between(then, now);
+    /// Asks each question alone in the two worlds. Says how many got another answer.
+    fn add(&mut self, then: &World, now: &World, all: &[Question]) -> usize {
+        let (between, mut count) = (between(then, now), 0);
+        // Each compile runs the initializers of its imports, whatever it asks.
+        let inits = Question::new(kind::INITS, field::NONE, through::IR, "");
+        let all_run = then.told(&inits) != now.told(&inits) || !now.told(&inits).is_vouched();
         for question in all {
             let asked = then.asked(std::slice::from_ref(question));
             let (told, tells) = (then.told(question), now.told(question));
@@ -447,9 +436,14 @@ impl Tally {
                 assert!(runs, "{question:?} was {told:?} and is {tells:?}, and the compile is kept");
             }
             let is_needed = then.told_first(question) != now.told_first(question) || !tells.is_vouched();
+            if all_run && !is_needed {
+                continue;
+            }
             let place = if is_needed { 0 } else { 1 + usize::from(!runs) };
             self.of_kind.entry((question.kind, question.field)).or_default()[place] += 1;
+            count += usize::from(is_needed);
         }
+        count
     }
 
     /// Each kind has to have had another answer, or nothing was found out about it.
@@ -486,6 +480,38 @@ fn at_random_what_changes_and_what_comes() {
         tally.add(&then, &now, &all);
     }
     tally.end(&all);
+}
+
+/// What several modules give under one key is put together in the order in which they are loaded. The engine counts two that
+/// changed places only where both give something under used keys of one name, so all that one question reads has one name.
+#[test]
+fn two_imports_that_change_places() {
+    let (all, mut tally) = (questions(), Tally::default());
+    let (mut other, count) = (0, 150);
+    for number in 0..count {
+        let (then, now) = World::swapped(&mut Chance(number));
+        other += usize::from(tally.add(&then, &now, &all) > 0);
+    }
+    println!("{count} swaps, {other} with another answer to some question, and each of these compiles ran");
+    println!("kind, field: another answer, run again without need, kept");
+    tally.of_kind.iter().for_each(|(kind, counts)| println!("{kind:?}: {counts:?}"));
+    // The order says nothing of one module by itself, or of whether there is one.
+    let without = [
+        (kind::NAMESPACE, field::NONE),
+        (kind::MODULE_ENTRIES, field::NONE),
+        (kind::HEADER, field::NONE),
+        (kind::EXTRA, field::NONE),
+        (kind::EXTRA, field::DECLARATION),
+        (kind::MODULE, field::IS_MODULE),
+        (kind::MODULES_UNDER, field::ANY),
+    ];
+    // These read all modules as one.
+    let of_all = [kind::TABLES, kind::ALL_CONSTS, kind::ALL_RESOLVED, kind::INITS, kind::MODULES];
+    let of_places = [kind::MODULE_PLACE, kind::MODULE_ORDER];
+    for (what, [another, _, kept]) in &tally.of_kind {
+        assert_eq!(*another == 0, without.contains(what), "{what:?} had another answer {another} times");
+        assert!(*kept > 0 || of_all.contains(&what.0) || of_places.contains(&what.0), "{what:?} is never kept");
+    }
 }
 
 #[test]
@@ -556,6 +582,21 @@ mod lost {
     fn what_a_module_had_that_is_gone() {
         let then = plain("A", some);
         assert_eq!(again(Some(&then), None), again(None, Some(&then)));
+    }
+
+    #[test]
+    fn a_file_that_gets_or_loses_the_header() {
+        let (without, with) = (plain("A", some), with_header("A", some, some));
+        // All that it gives is under other rules now. What it does not give stays so.
+        let expected = {
+            let mut all = again(None, Some(&without));
+            // It is no other list of modules, but each of a list is told with what it loads.
+            all.insert("list of modules");
+            all
+        };
+        assert_eq!(again(Some(&without), Some(&with)), expected);
+        assert_eq!(again(Some(&with), Some(&without)), expected);
+        assert!(!expected.contains("who has new") && !expected.contains("nothing"));
     }
 
     #[test]

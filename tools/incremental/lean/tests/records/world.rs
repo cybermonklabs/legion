@@ -2,8 +2,8 @@
 
 use super::{Asked, Constant, Init, Merge, Module, Question, Rows, digest, plain};
 use incremental::facts::Facts;
-use incremental::message::{Answer, Question as Named, Seen};
-use incremental::views::{Item, Keys, ViewNo, Views};
+use incremental::message::{Answer, Group, Question as Named, Seen};
+use incremental::views::{Item, Keys, Pair, ViewNo, Views};
 use leanplug::contrib::{ABSENT, UNVOUCHED, field, flag, kind, view};
 use leanplug::dec::Digest;
 use leanplug::graph::{Edge, Node};
@@ -175,6 +175,19 @@ impl World {
         }
         let imports = (0..=chance.below(3)).map(|_| line(MODULES.len(), chance)).collect();
         Self { modules, imports }
+    }
+
+    /// Two worlds in which the one import of the compile imports the same two modules, in one order and in the other.
+    pub fn swapped(chance: &mut Chance) -> (Self, Self) {
+        let mut then = Self::new(chance);
+        then.imports = vec![("E".to_owned(), 2)];
+        then.modules.get_mut("N.B").expect("it is there").imports.retain(|(name, _)| name != "N.A");
+        let mut line = |name: &str| (name.to_owned(), chance.of(&[2, 6]));
+        let lines = vec![line("N.A"), line("N.B")];
+        let mut now = then.clone();
+        then.modules.get_mut("E").expect("it is there").imports = lines.clone();
+        now.modules.get_mut("E").expect("it is there").imports = lines.into_iter().rev().collect();
+        (then, now)
     }
 
     /// Changes something in one module of the project. With `loses` it can also take something away.
@@ -393,10 +406,16 @@ impl World {
     }
 }
 
+/// Keys, where they are known.
+type Known = Option<Vec<Group>>;
+
 /// What the plug-in says of all that is another thing in the second world.
+#[derive(Default)]
 pub struct Between {
     /// Under which keys each two answers differ, where that is known.
-    pub pairs: Vec<Option<Vec<incremental::message::Group>>>,
+    pub pairs: Vec<Known>,
+    /// The same of each that moved, as if it came, and of those that it passed.
+    pub moved: Vec<(Known, Vec<Known>)>,
     /// Whether there is another list of modules.
     pub list: bool,
 }
@@ -406,8 +425,7 @@ pub fn between(then: &World, now: &World) -> Between {
     let (one, other) = (then.list(&mut facts, &mut views), now.list(&mut facts, &mut views));
     let set = views.changes(&facts, one, other);
     let changes = views.set(set);
-    let differs = |pair: &u32| {
-        let (one, other) = views.pair(*pair);
+    let differs = |(one, other): Pair| {
         let question = facts.question(one.or(other).expect("one of them has it"));
         let answer = |note: Option<u32>| note.map(|note| facts.notes.get(note).answer.clone());
         match question {
@@ -422,7 +440,11 @@ pub fn between(then: &World, now: &World) -> Between {
             other => panic!("{other:?}"),
         }
     };
-    Between { pairs: changes.pairs.iter().map(differs).collect(), list: changes.list }
+    let pairs = changes.pairs.iter().map(|pair| differs(views.pair(*pair))).collect();
+    let comes = |note: &u32| differs((None, Some(*note)));
+    let passed = |passed: u32| views.passed(passed).iter().map(comes).collect();
+    let moved = changes.moved.iter().map(|(note, others)| (comes(note), passed(*others))).collect();
+    Between { pairs, moved, list: changes.list }
 }
 
 impl Between {
@@ -433,7 +455,12 @@ impl Between {
         };
         let keys = Keys::new(used.keys);
         let meets = |pair: &Option<Vec<_>>| pair.as_ref().is_none_or(|groups| keys.first_of(groups).is_some());
-        used.list && self.list || self.pairs.iter().any(meets)
+        let moves = |(moved, passed): &(Known, Vec<Known>)| {
+            let Some(names) = moved.as_ref().map(|groups| keys.names_of(groups)) else { return true };
+            let has = |one: &Known| one.as_ref().is_none_or(|groups| keys.first_with(groups, &names).is_some());
+            !names.is_empty() && passed.iter().any(has)
+        };
+        used.list && self.list || self.pairs.iter().any(meets) || self.moved.iter().any(moves)
     }
 }
 
