@@ -116,9 +116,9 @@ function noticesOf(
   if (news.followsGone === true) add(FOLLOWS_GONE);
   const tellRefusal = (refusal: SessionNews["refused"][number]): void => {
     const about = `not-followed:${JSON.stringify(refusal.topic)}:`;
-    const change = [...native.changes.values()].reverse().find(
-      ({ id, topic }) => topic === refusal.topic && news.answered.includes(id)
-    );
+    const change = [...native.changes.values()]
+      .reverse()
+      .find(({ id, topic }) => topic === refusal.topic && news.answered.includes(id));
     if (saved !== undefined) add(refusedWords(refusal));
     else if (change !== undefined || ![...native.noticeIds].some((id) => id.startsWith(about)))
       add(refusedWords(refusal), `${about}${change?.id ?? ""}`);

@@ -308,6 +308,12 @@ const DURABLE: readonly Row[] = [
   },
 ];
 
+const endOf = (call: Promise<unknown>): Promise<string> =>
+  call.then(
+    () => "done",
+    (error: Error) => error.name
+  );
+
 async function tell(world: World, process: Process, { gives, saves }: Row): Promise<boolean> {
   if (gives !== undefined) return (await process.handle(gives)) !== undefined;
   process.mail.host.save(news(saves ?? {})).catch(() => undefined);
@@ -2033,9 +2039,10 @@ describe("what a start gives back", () => {
       const [end] = await process.mail.change([{ topic: "deploys", kind: "unfollow" }]);
       if (end === undefined) throw new Error("the end was not saved");
       world.kill = { at: world.writes + 1, when };
-      void process.mail.host.save(news({ list: list("alerts"), changes: [made] }));
+      const cut = endOf(process.mail.host.save(news({ list: list("alerts"), changes: [made] })));
       await world.settle();
       expect(process.isAlive).toBe(false);
+      expect(await cut).toBe("AbortError");
       const { host, options } = (await world.start()).mail;
       expect(options.changes).toEqual(when === "before" ? [end] : [made, end]);
       expect(await topicsOf(world)).toEqual(["alerts"]);
@@ -2135,12 +2142,10 @@ describe("what a start gives back", () => {
       const [waiting] = await process.mail.change([{ topic: "builds", kind: "follow" }]);
       if (waiting === undefined) throw new Error("the change was not saved");
       world.kill = { at: world.writes + 1, when };
-      let isGiven = false;
-      void process.mail.host.wholeList().then(() => {
-        isGiven = true;
-      });
+      const cut = endOf(process.mail.host.wholeList());
       await world.settle();
-      expect({ isAlive: process.isAlive, isGiven }).toEqual({ isAlive: false, isGiven: false });
+      expect(process.isAlive).toBe(false);
+      expect(await cut).toBe("AbortError");
 
       const { host, options } = (await world.start()).mail;
       expect(options.listWasAsked).toBe(when === "after");
@@ -2181,12 +2186,10 @@ describe("what a start gives back", () => {
       const world = new World(follows("alerts", "deploys"));
       const process = await world.start();
       world.kill = { at: world.writes + 1, when: "after" };
-      let isSaved = false;
-      void process.mail.host.save(news({ listWasAsked: true })).then(() => {
-        isSaved = true;
-      });
+      const cut = endOf(process.mail.host.save(news({ listWasAsked: true })));
       await world.settle();
-      expect({ isAlive: process.isAlive, isSaved }).toEqual({ isAlive: false, isSaved: false });
+      expect(process.isAlive).toBe(false);
+      expect(await cut).toBe("AbortError");
 
       const next = await world.start();
       expect(next.mail.options).toMatchObject({ listWasAsked: true, changes: [] });

@@ -107,7 +107,7 @@ class CommandLateError extends Error {
   override readonly name = "CommandLateError";
 }
 
-export interface HostLine {
+interface HostLine {
   readonly identity: HandledIdentity;
   readonly text: string;
 }
@@ -122,7 +122,7 @@ export interface HostMessage {
   readonly startsTurn: boolean;
 }
 
-export type TakenBack = "taken" | "seen" | "not-known";
+type TakenBack = "taken" | "seen" | "not-known";
 
 export interface Placed<Effect> extends DeliveryWork<Effect> {
   readonly takeBack: () => Promise<TakenBack>;
@@ -133,7 +133,7 @@ export type Acceptance =
   | { readonly kind: "card" }
   | { readonly kind: "ended"; readonly outcome: ConfirmedOutcome };
 
-export type PersonEnd =
+type PersonEnd =
   | { readonly kind: "conversation"; readonly effect: DurableEffect }
   | {
       readonly kind: "answered-side-question" | "answered-command";
@@ -187,7 +187,7 @@ export interface SessionMailHostSetup {
   readonly mailTimes?: (() => MailTimes) | undefined;
 }
 
-export interface StoppedMessage {
+interface StoppedMessage {
   readonly delivery: DispatchDelivery;
   readonly end: "not-run" | "not-known";
 }
@@ -794,16 +794,17 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     };
     const fail = (error: unknown): void => {
       const { person } = entry;
-      if (error instanceof NeverShownError) return end(refusedFor(error.message));
-      if (error instanceof CommandLateError && person !== undefined)
-        return end(saveAndSend(entry, person, NOT_IN_TIME));
-      if (error instanceof StartRefusedError && !entry.isLeaving) {
-        if (error.isTakenBack)
-          return end({ kind: "withdrawn", shown: false, reason: error.message });
-        if (person !== undefined) return end(recover(entry, person).effect);
+      if (error instanceof NeverShownError) end(refusedFor(error.message));
+      else if (error instanceof CommandLateError && person !== undefined)
+        end(saveAndSend(entry, person, NOT_IN_TIME));
+      else if (error instanceof StartRefusedError && !entry.isLeaving && error.isTakenBack)
+        end({ kind: "withdrawn", shown: false, reason: error.message });
+      else if (error instanceof StartRefusedError && !entry.isLeaving && person !== undefined)
+        end(recover(entry, person).effect);
+      else {
+        admitted.reject(error);
+        effect.reject(error);
       }
-      admitted.reject(error);
-      effect.reject(error);
     };
     entry.end = end;
     void (async () => {

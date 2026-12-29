@@ -94,7 +94,6 @@ export async function writeSessionHandoff(
   await writeAtomicStateFile(file, `${next}\n`)
 }
 
-/** The sessions of this process that `sessionId` was forked from, the newest first. */
 export async function readForkedFrom(file: string, sessionId: string): Promise<readonly string[]> {
   try {
     const [fork, ...sources] = (await readFile(forkedFromFile(file), "utf8")).trim().split("\n")
