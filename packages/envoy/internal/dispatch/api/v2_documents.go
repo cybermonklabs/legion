@@ -571,7 +571,7 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	subscribers, ok := s.OwnerSubscribers(w, r, core.DocumentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+	subscribers, ok := s.ownerSubscribers(w, r, core.DocumentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
 	if !ok {
 		return
 	}

@@ -1,7 +1,7 @@
 -- The absent population's registrations: each session that registered in the window.
 --
 -- Parameters: window_start and window_end, the window, which is the measured day of every other
--- number; entries, the copy (schemas.md).
+-- number; entries, the copy.
 -- Answers one row for each session with an accepted registration record (status 200, committed)
 -- whose own timestamp lies in the window: those registrations, and the first and last of them.
 -- This file reads the records alone. The measurement joins its rows by session id with its

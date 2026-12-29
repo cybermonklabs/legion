@@ -41,6 +41,7 @@ alias(
 
 bun_test(
     name = "bun_test",
+    size = "small",
     srcs = ["test/bundle.test.ts"],
     bun_args = ["./test/bundle.test.ts"],
     data = [":dispatch_cli_bundle"],

@@ -18,6 +18,28 @@ import (
 
 const Bm25CountsFillLeaseForTest = bm25CountsFillLease
 
+const SearchIndexCompactionIntervalForTest = searchIndexCompactionInterval
+
+const SearchIndexCompactionPauseForTest = searchIndexCompactionPause
+
+const SearchIndexCompactionPausedLineForTest = searchIndexCompactionPausedLine
+
+const SearchIndexCompactionReadLineForTest = searchIndexCompactionReadLine
+
+const SearchIndexStepBusyLineForTest = searchIndexStepBusyLine
+
+const SearchIndexStepCutLineForTest = searchIndexStepCutLine
+
+const SearchIndexStepFailedLineForTest = searchIndexStepFailedLine
+
+const SearchIndexStepLineForTest = searchIndexStepLine
+
+var NewSearchIndexCompactionForTest = newSearchIndexCompaction
+
+var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
+
+var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
+
 var DrainSearchItemsQueueForTest = drainSearchItemsQueue
 
 var MeaningVectorsPacingPauseForTest = MeaningVectorsPacing.pause

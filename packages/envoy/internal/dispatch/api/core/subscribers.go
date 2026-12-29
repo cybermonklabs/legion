@@ -29,6 +29,8 @@ type Subscriber struct {
 	Removable            bool     `json:"removable"`
 	Via                  string   `json:"via,omitempty"`
 	UnsubscribeRequested bool     `json:"unsubscribe_requested,omitempty"`
+
+	requestedAt int64
 }
 
 const subscriberSubjectSuffix = ".marker"
@@ -50,6 +52,12 @@ func exactTopics(topics []string, bases ...string) []string {
 		}
 	}
 	return exact
+}
+
+func topicUnder(topic string, bases []string) bool {
+	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
+		return slices.ContainsFunc(bases, func(base string) bool { return contracts.FilterCovers(base+".>", form) })
+	})
 }
 
 func (s *Server) RequireSeenIssue(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
@@ -112,18 +120,41 @@ func (s *Server) requireSeenProject(w http.ResponseWriter, r *http.Request, call
 	return false
 }
 
-func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own Owner, bases ...string) ([]Subscriber, bool) {
+func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own Owner, visibleSessions func(context.Context, []string) (map[string]bool, error), bases ...string) ([]Subscriber, bool) {
 	listed, ok := s.SubscribersOf(w, r, bases...)
 	if !ok {
 		return nil, false
 	}
 	subscribers, err := s.withUnsubscribeRequests(r.Context(), own, listed)
+	if err == nil {
+		err = bareUnseenSubscribers(r.Context(), subscribers, visibleSessions)
+	}
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
 		return nil, false
 	}
 	sortSubscribers(subscribers)
 	return subscribers, true
+}
+
+func bareUnseenSubscribers(ctx context.Context, subscribers []Subscriber, visibleSessions func(context.Context, []string) (map[string]bool, error)) error {
+	ids := make([]string, len(subscribers))
+	for index, row := range subscribers {
+		ids[index] = row.SessionID
+	}
+	visible, err := visibleSessions(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for index, row := range subscribers {
+		if !visible[row.SessionID] {
+			subscribers[index] = Subscriber{
+				SessionID: row.SessionID, Topics: row.Topics, Removable: row.Removable, Via: row.Via,
+				UnsubscribeRequested: row.UnsubscribeRequested, LastSeen: row.requestedAt,
+			}
+		}
+	}
+	return nil
 }
 
 func sortSubscribers(subscribers []Subscriber) {
@@ -186,9 +217,12 @@ func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		if interest.LastSeen > 0 {
 			entry.LastSeen = interest.LastSeen
 		}
-		if exact := exactTopics(interest.Topics, bases...); len(exact) > 0 {
-			entry.Removable = true
-		} else {
+		entry.Removable = len(exactTopics(interest.Topics, bases...)) > 0
+		wider := slices.IndexFunc(interest.Topics, func(topic string) bool { return !topicUnder(topic, bases) })
+		switch {
+		case wider >= 0:
+			entry.Via = interest.Topics[wider]
+		case !entry.Removable:
 			entry.Via = interest.Topics[0]
 		}
 		if session, ok := registered[id]; ok {
@@ -262,7 +296,7 @@ func SubscriptionOwnerColumn(own Owner) (column string, value any, err error) {
 	}
 }
 
-func (s *Server) listedTopics(ctx context.Context, sessionID string, bases ...string) ([]string, error) {
+func (s *Server) listedTopics(ctx context.Context, sessionID string, bases ...string) (exact []string, err error) {
 	if s.Deps.Envoy == nil {
 		return nil, Errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 	}
@@ -270,10 +304,10 @@ func (s *Server) listedTopics(ctx context.Context, sessionID string, bases ...st
 	for _, base := range bases {
 		interest, err := s.Deps.Envoy.Interest(ctx, sessionID, base+subscriberSubjectSuffix)
 		if errors.Is(err, envoy.ErrNotFound) {
-			return nil, Errorf(apicode.SubscriberNotFound, "session is not subscribed")
+			continue
 		}
 		if err != nil {
-			return nil, err
+			return exactTopics(matched, bases...), err
 		}
 		matched = mergedTopics(matched, interest.Topics)
 	}
@@ -281,7 +315,7 @@ func (s *Server) listedTopics(ctx context.Context, sessionID string, bases ...st
 		return nil, Errorf(apicode.SubscriberNotFound, "session is not subscribed")
 	}
 	slices.Sort(matched)
-	exact := exactTopics(matched, bases...)
+	exact = exactTopics(matched, bases...)
 	if len(exact) == 0 {
 		return nil, Errorf(apicode.NotRemovable,
 			"session is subscribed only via a broader topic (%s); removing it would affect every other issue and document", matched[0])

@@ -62,18 +62,12 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests": {
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
-		{Name: "a person's cookie", Change: func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-			request.As = testserver.TourPerson("alice")
-			return request
-		}, Code: apicode.SessionScope},
+		{Name: "a person's cookie", Change: refusalAsBob, Code: apicode.SessionScope},
 		{Name: "a credential proving a session, naming another in session=", Change: refusalQuery("session", "ses_other"), Code: apicode.ActorSessionMismatch},
 	},
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report": {
 		{Name: "a malformed event_id", Change: refusalPath("event_id", "dispatch-007"), Code: apicode.UnsubscribeRequestNotFound},
-		{Name: "a person's cookie", Change: func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-			request.As = testserver.TourPerson("alice")
-			return request
-		}, Code: apicode.SessionScope},
+		{Name: "a person's cookie", Change: refusalAsBob, Code: apicode.SessionScope},
 	},
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {
 		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild), Code: apicode.EarlierPageRefused},

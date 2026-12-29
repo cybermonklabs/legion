@@ -94,7 +94,6 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			core.WriteJSON(w, http.StatusOK, rows)
 			return
 		}
-		state.InterestReads++
 		if state.RefuseInterest != nil {
 			state.RefuseInterest(w)
 			return
@@ -136,7 +135,6 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 		state.Mu.Lock()
 		defer state.Mu.Unlock()
-		state.RegistryReads = append(state.RegistryReads, sessionID)
 		if state.RefuseRegistry {
 			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
 			return

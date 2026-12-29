@@ -3,15 +3,10 @@
 package conversations_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
-	"sync/atomic"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -216,28 +211,12 @@ func assertAgentMessagePage(t *testing.T, handler http.Handler, login, query str
 	}
 }
 
-type holdConversationStatement struct {
-	prefix string
-	before atomic.Pointer[func()]
-}
-
-func (h *holdConversationStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(data.SQL, h.prefix) {
-		if before := h.before.Swap(nil); before != nil {
-			(*before)()
-		}
-	}
-	return ctx
-}
-
-func (*holdConversationStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
 func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			database := storetest.Open(t)
-			probe := &holdConversationStatement{prefix: api.AgentConversationRootsCTEForTest}
+			probe := &apitest.HoldConversationStatement{Prefix: api.AgentConversationRootsCTEForTest}
 			handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				Store:    &store.Store{Pool: storetest.Traced(t, database.Pool, probe, nil)},
 				Identity: apitest.HeaderIdentity(database),
@@ -267,10 +246,10 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 					select message_id, 'late-request-key' from delivery
 				`, message.ID)
 			}
-			probe.before.Store(&before)
+			probe.Before.Store(&before)
 			path := "/api/" + version + "/agents/s1/messages"
 			answer := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
-			if probe.before.Load() != nil {
+			if probe.Before.Load() != nil {
 				t.Fatal("the read never reached the statement that releases the private write")
 			}
 			if answer.Code != http.StatusOK {

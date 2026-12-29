@@ -73,6 +73,7 @@ go_test(
         "search_embed_beside_read_test.go",
         "search_embed_wait_bound_test.go",
         "search_headline_test.go",
+        "search_index_compaction_test.go",
         "search_index_test.go",
         "search_indexes_test.go",
         "search_items_test.go",

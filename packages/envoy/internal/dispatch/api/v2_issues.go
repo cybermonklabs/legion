@@ -410,16 +410,7 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	for _, project := range query.Project {
 		projects = append(projects, strings.TrimSpace(project))
 	}
-	var refKeys []string
-	if query.Ref != nil {
-		named, err := s.IssueRefKeys(r.Context(), *query.Ref)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		refKeys = named
-	}
-	s.AnswerIssueListV2(w, r, viewer, projects, refKeys, query.IssueFiltersV2)
+	s.AnswerIssueListV2(w, r, viewer, projects, query.Ref, query.IssueFiltersV2)
 }
 
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
@@ -838,7 +829,7 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	subscribers, ok := s.OwnerSubscribers(w, r, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, core.IssueOwner(key), issueSubscriberBases(project, key)...)
 	if !ok {
 		return
 	}
