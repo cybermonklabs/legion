@@ -48,7 +48,7 @@ func delegationInventoryRead(route apiRoute) bool {
 }
 
 func delegationInventoryNeedsScope(route apiRoute) bool {
-	if len(route.Caller.scopes()) != 0 {
+	if len(callerRuleScopes(route.Caller)) != 0 {
 		return true
 	}
 	for _, rule := range route.Authorities {
@@ -149,7 +149,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 			switch route.Caller.Kind {
 			case callerBrowser, callerBrowserSignIn:
 				if admitted {
-					callerRefusal = route.Caller.refusalCode()
+					callerRefusal = callerRuleRefusalCode(route.Caller)
 				}
 			case callerProjectRepositoryReader, callerServiceAlone, callerUnscoped, callerExclusionRosterReader,
 				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession, callerProvenSession, callerPrivacyStore, callerReportSession, callerWorkflowWaitSession,
@@ -245,7 +245,7 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 			t.Fatalf("faults = %q; want none", faults)
 		}
 		for _, route := range table {
-			if !route.policy().admitsDelegation(route.Method) {
+			if !admitsDelegation(route.policy(), route.Method) {
 				t.Fatalf("%s %s is refused to a delegated token; want it admitted", route.Method, route.Pattern)
 			}
 		}
