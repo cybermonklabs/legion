@@ -140,7 +140,7 @@ import { name as packageName, version as packageVersion } from "../package.json"
 }
 import { CARD_HEAD, pluginWords } from "./agent-stream-claude"
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
-import { rememberBounded } from "./bounded-set"
+import { rememberBoundedEntry } from "./bounded-set"
 import {
   admittingMoves,
   channelReopener,
@@ -1159,12 +1159,15 @@ export async function userTurnDispatchClient(
 interface WaitingPersonDelivery {
   readonly recipient: string
   readonly messageId: string
+  readonly attempt: number
   readonly lifetime: ChannelDeliveryLifetime
   readonly result: PromiseWithResolvers<ChannelDeliveryResult>
+  readonly overflow: PromiseWithResolvers<void>
   admission?: Promise<"refused" | undefined>
   admitted: boolean
   marks?: Set<Promise<void>>
   withdrawn: boolean
+  full: boolean
 }
 
 function deliveredDispatchMessage(rendered: RenderInboundResult): string | undefined {
@@ -1184,7 +1187,7 @@ interface ChannelDeliveryInputOf<Notification, Routing, Take> {
   readonly taken?: (take: Take) => void
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly bridgeQueue?: boolean
-  readonly unreadPersonMessages?: () => Promise<readonly string[]>
+  readonly unreadPersonMessages?: (timeoutMs: number) => Promise<readonly string[]>
   readonly stderr: (line: string) => void
   readonly stopping?: () => boolean
 }
@@ -1275,12 +1278,36 @@ function installDeliveryQueue(input: ChannelDeliveryInput) {
   }
 }
 
+const UNREAD_READ_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const
+
+const STOP_WITHDRAWN_IDS_MAX = 1_000
+
+function rememberAttempt(
+  remembered: Map<string, number>,
+  id: string,
+  attempt: number,
+  max: number,
+): void {
+  const highest = Math.max(attempt, remembered.get(id) ?? attempt)
+  remembered.delete(id)
+  rememberBoundedEntry(remembered, id, highest, max)
+}
+
+function attemptAtMost(remembered: Map<string, number>, id: string, attempt: number): boolean {
+  return attempt <= (remembered.get(id) ?? 0)
+}
+
+const UNREAD_UNANSWERED_REFUSAL =
+  "Claude Code did not run this message: the session did not report its waiting messages for over a minute. Send it again to run it."
+
 function installPersonQueue() {
   const waiting = new Set<WaitingPersonDelivery>()
   const reservations = new Set<WaitingPersonDelivery>()
   const stopHolds = new Set<Promise<void>>()
   const stopsInFlight = new Set<Promise<void>>()
-  const namedByStops = new Set<string>()
+  const namedByStops = new Map<string, number>()
+  const withdrawnByStops = new Map<string, number>()
+  const attempts = new Map<string, number>()
   const releaseSlot = (entry: WaitingPersonDelivery): void => {
     reservations.delete(entry)
   }
@@ -1303,6 +1330,8 @@ function installPersonQueue() {
     stopHolds,
     stopsInFlight,
     namedByStops,
+    withdrawnByStops,
+    attempts,
     releaseSlot,
     whileQueued,
     turns,
@@ -1316,6 +1345,49 @@ function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePar
   let readingUnread:
     | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
     | undefined
+  const readUnread = (
+    recipient: string,
+    timeoutMs: number,
+    unread: (timeoutMs: number) => Promise<readonly string[]>,
+  ): Promise<readonly string[]> => {
+    if (readingUnread?.recipient === recipient) return readingUnread.promise
+    const promise = unread(timeoutMs).finally(() => {
+      if (readingUnread?.promise === promise) readingUnread = undefined
+    })
+    readingUnread = { recipient, promise }
+    return promise
+  }
+  const unreadFor = async (
+    entry: WaitingPersonDelivery,
+    unread: (timeoutMs: number) => Promise<readonly string[]>,
+  ): Promise<readonly string[] | "gone" | "unanswered"> => {
+    const withdrawn = Promise.race([entry.result.promise, entry.overflow.promise]).then(
+      () => "gone" as const,
+      () => "gone" as const,
+    )
+    const gone = (): boolean => entry.withdrawn || entry.full || !entry.lifetime.isOpen()
+    for (const timeoutMs of UNREAD_READ_MS) {
+      const began = Date.now()
+      const read = await Promise.race([
+        readUnread(entry.recipient, timeoutMs, unread).then(
+          (ids) => ({ ids }),
+          () => undefined,
+        ),
+        withdrawn,
+      ])
+      if (read === "gone" || gone()) return "gone"
+      if (read !== undefined) return read.ids
+      const wait = Promise.withResolvers<undefined>()
+      setTimeout(wait.resolve, Math.max(0, began + timeoutMs - Date.now())).unref()
+      if ((await Promise.race([wait.promise, withdrawn])) === "gone" || gone()) return "gone"
+    }
+    return "unanswered"
+  }
+  const afterStops = async (entry: WaitingPersonDelivery): Promise<void> => {
+    while (!entry.withdrawn && (entry.marks?.size ?? 0) > 0) {
+      await Promise.race(entry.marks ?? [])
+    }
+  }
   const passOverLateBtw = (rendered: RenderInboundResult): boolean => {
     if (rendered.delivery?.mode !== "btw") return false
     input.stderr(
@@ -1360,7 +1432,7 @@ function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePar
     reason: string,
   ): Promise<"withdrawn" | "refused"> => {
     if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
-    if (namedByStops.delete(delivery.id)) return "withdrawn"
+    if (attemptAtMost(namedByStops, delivery.id, delivery.attempt)) return "withdrawn"
     return await refuse(
       delivery,
       recipient,
@@ -1372,7 +1444,7 @@ function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePar
   const admitTerminal = async (
     entry: WaitingPersonDelivery,
     delivery: DispatchDelivery,
-    unread: () => Promise<readonly string[]>,
+    unread: (timeoutMs: number) => Promise<readonly string[]>,
   ): Promise<"refused" | undefined> => {
     if (stopHolds.size > 0) await Promise.all(stopHolds)
     if (!entry.lifetime.isOpen()) return undefined
@@ -1387,14 +1459,35 @@ function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePar
         held.add(other.messageId)
       }
     }
-    if (readingUnread?.recipient !== entry.recipient) {
-      const promise = unread().finally(() => {
-        if (readingUnread?.promise === promise) readingUnread = undefined
-      })
-      readingUnread = { recipient: entry.recipient, promise }
+    const unreadIds = await unreadFor(entry, unread)
+    if (unreadIds === "gone" && !entry.full) return undefined
+    await afterStops(entry)
+    if (entry.withdrawn || !entry.lifetime.isOpen()) return undefined
+    if (entry.full) {
+      waiting.delete(entry)
+      releaseSlot(entry)
+      entry.lifetime.started()
+      input.stderr(
+        `envoy-channel: refusing message ${entry.messageId}: a Stop withdrew ${WITHDRAWABLE_MESSAGE_LIMIT} messages and can name no more\n`,
+      )
+      return await refuseFull(delivery, entry.recipient)
     }
-    for (const id of await readingUnread.promise) held.add(id)
-    if (!entry.lifetime.isOpen()) return undefined
+    if (unreadIds === "gone") return undefined
+    if (unreadIds === "unanswered") {
+      waiting.delete(entry)
+      releaseSlot(entry)
+      entry.lifetime.started()
+      input.stderr(
+        `envoy-channel: refusing message ${entry.messageId}: the session did not report its waiting messages in ${UNREAD_READ_MS.length} reads\n`,
+      )
+      return await refuse(
+        delivery,
+        entry.recipient,
+        "state-read refusal",
+        UNREAD_UNANSWERED_REFUSAL,
+      )
+    }
+    for (const id of unreadIds) held.add(id)
     for (const other of reservations) {
       if (other.recipient === entry.recipient && other.lifetime.isOpen() && other.admitted) {
         held.add(other.messageId)
@@ -1504,13 +1597,22 @@ function refuseMalformedDelivery(context: MalformedDeliveryContext): Promise<boo
 
 type PersonDeliveryContext = Pick<
   PersonQueuePart,
-  "waiting" | "reservations" | "releaseSlot" | "whileQueued" | "turns"
+  | "waiting"
+  | "reservations"
+  | "withdrawnByStops"
+  | "attempts"
+  | "releaseSlot"
+  | "whileQueued"
+  | "turns"
 > &
   Pick<
     PersonRepliesPart,
     "refuseFull" | "admitTerminal" | "movedReply" | "settleReturnedCommand"
   > & {
-    readonly input: Pick<ChannelDeliveryInput, "routing" | "bridgeQueue" | "unreadPersonMessages">
+    readonly input: Pick<
+      ChannelDeliveryInput,
+      "routing" | "bridgeQueue" | "unreadPersonMessages" | "stderr"
+    >
     readonly rendered: RenderInboundResult
     readonly lifetime: ChannelDeliveryLifetime
     readonly recipient: string
@@ -1519,7 +1621,7 @@ type PersonDeliveryContext = Pick<
   }
 
 type StartedPersonDelivery =
-  | { readonly refused: Promise<"refused"> }
+  | { readonly early: Promise<"refused" | "withdrawn"> }
   | {
       readonly entry: WaitingPersonDelivery | undefined
       readonly prepared: Promise<PreparedChannelHandoff | undefined> | undefined
@@ -1533,6 +1635,8 @@ function startPersonDelivery(context: PersonDeliveryContext): StartedPersonDeliv
     turns,
     waiting,
     reservations,
+    withdrawnByStops,
+    attempts,
     releaseSlot,
     whileQueued,
     refuseFull,
@@ -1552,21 +1656,32 @@ function startPersonDelivery(context: PersonDeliveryContext): StartedPersonDeliv
       : undefined
   let entry: WaitingPersonDelivery | undefined
   if (candidate !== undefined) {
+    rememberAttempt(attempts, candidate.id, candidate.attempt, STOP_WITHDRAWN_IDS_MAX)
+    if (attemptAtMost(withdrawnByStops, candidate.id, candidate.attempt)) {
+      lifetime.started()
+      input.stderr(
+        `envoy-channel: passing over attempt ${candidate.attempt} of message ${candidate.id}: a Stop withdrew it\n`,
+      )
+      return { early: Promise.resolve("withdrawn") }
+    }
     let reserved = 0
     for (const other of reservations) {
       if (other.recipient === recipient && other.lifetime.isOpen()) reserved += 1
     }
     if (reserved >= WITHDRAWABLE_MESSAGE_LIMIT) {
       lifetime.started()
-      return { refused: refuseFull(candidate, recipient) }
+      return { early: refuseFull(candidate, recipient) }
     }
     entry = {
       recipient,
       messageId: candidate.id,
+      attempt: candidate.attempt,
       lifetime,
       result: Promise.withResolvers<ChannelDeliveryResult>(),
+      overflow: Promise.withResolvers<void>(),
       admitted: input.unreadPersonMessages === undefined,
       withdrawn: false,
+      full: false,
     }
     waiting.add(entry)
     reservations.add(entry)
@@ -1596,7 +1711,8 @@ function startPersonDelivery(context: PersonDeliveryContext): StartedPersonDeliv
           checkRecipient()
           if (entry?.admission !== undefined) {
             const outcome = await entry.admission
-            if (outcome !== undefined) return undefined
+            if (outcome !== undefined || entry.withdrawn) return undefined
+            checkRecipient()
           }
           if (entry?.withdrawn) return undefined
           if (!isUserTurnCandidate(rendered)) {
@@ -1767,14 +1883,30 @@ function reservedDeliveryResult(context: ReservedDeliveryContext): Promise<Chann
 
 type WaitingMarkContext = Pick<
   PersonQueuePart,
-  "waiting" | "stopHolds" | "stopsInFlight" | "namedByStops" | "releaseSlot"
+  | "waiting"
+  | "stopHolds"
+  | "stopsInFlight"
+  | "namedByStops"
+  | "withdrawnByStops"
+  | "attempts"
+  | "releaseSlot"
 > & {
   readonly input: Pick<ChannelDeliveryInput, "identity" | "unreadPersonMessages">
 }
 
 function markWaitingMessages(context: WaitingMarkContext): ChannelWaitingMark {
-  const { input, waiting, stopHolds, stopsInFlight, namedByStops, releaseSlot } = context
+  const {
+    input,
+    waiting,
+    stopHolds,
+    stopsInFlight,
+    namedByStops,
+    withdrawnByStops,
+    attempts,
+    releaseSlot,
+  } = context
   const captured: WaitingPersonDelivery[] = []
+  const attemptsAtPress = new Map(attempts)
   const hold = Promise.withResolvers<void>()
   for (const entry of waiting) {
     if (entry.recipient !== input.identity.id || !entry.lifetime.isOpen()) continue
@@ -1785,39 +1917,71 @@ function markWaitingMessages(context: WaitingMarkContext): ChannelWaitingMark {
   if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
   stopsInFlight.add(hold.promise)
   return {
-    async ids() {
-      await Promise.allSettled(captured.map((entry) => entry.admission))
-      return captured
-        .filter((entry) => entry.admitted && !entry.withdrawn && entry.lifetime.isOpen())
-        .map((entry) => entry.messageId)
+    ids() {
+      return Promise.resolve(
+        captured
+          .filter(
+            (entry) =>
+              entry.admitted && waiting.has(entry) && !entry.withdrawn && entry.lifetime.isOpen(),
+          )
+          .map((entry) => entry.messageId),
+      )
     },
     finish(stopped) {
-      const withdrawn: string[] = []
+      const open: WaitingPersonDelivery[] = []
       for (const entry of captured) {
         if (
           !entry.marks?.delete(hold.promise) ||
           stopped === undefined ||
-          !entry.admitted ||
           entry.withdrawn ||
+          entry.full ||
           !waiting.has(entry) ||
           !entry.lifetime.isOpen()
         ) {
           continue
         }
+        open.push(entry)
+      }
+      const named = new Set(stopped)
+      const taken: WaitingPersonDelivery[] = []
+      for (const entry of [
+        ...open.filter(({ admitted }) => admitted),
+        ...open.filter(({ admitted }) => !admitted),
+      ]) {
+        if (
+          !entry.admitted &&
+          !named.has(entry.messageId) &&
+          named.size >= WITHDRAWABLE_MESSAGE_LIMIT
+        ) {
+          entry.full = true
+          entry.overflow.resolve()
+          continue
+        }
+        named.add(entry.messageId)
         entry.withdrawn = true
         waiting.delete(entry)
         releaseSlot(entry)
         entry.lifetime.started()
         entry.result.resolve("withdrawn")
-        withdrawn.push(entry.messageId)
+        taken.push(entry)
       }
-      for (const id of stopped ?? []) {
-        rememberBounded(namedByStops, id, WITHDRAWABLE_MESSAGE_LIMIT)
+      const stoppedAttempts: [string, number][] = (stopped ?? []).flatMap((id) => {
+        const attempt = attemptsAtPress.get(id)
+        return attempt === undefined ? [] : [[id, attempt]]
+      })
+      for (const [id, attempt] of stoppedAttempts) {
+        rememberAttempt(namedByStops, id, attempt, WITHDRAWABLE_MESSAGE_LIMIT)
+      }
+      for (const [id, attempt] of [
+        ...stoppedAttempts,
+        ...taken.map(({ messageId, attempt }): [string, number] => [messageId, attempt]),
+      ]) {
+        rememberAttempt(withdrawnByStops, id, attempt, STOP_WITHDRAWN_IDS_MAX)
       }
       stopHolds.delete(hold.promise)
       stopsInFlight.delete(hold.promise)
       hold.resolve()
-      return withdrawn
+      return taken.map(({ messageId }) => messageId)
     },
   }
 }
@@ -1861,7 +2025,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
         frame,
         checkRecipient,
       })
-      if ("refused" in person) return person.refused
+      if ("early" in person) return person.early
       const { entry, prepared, startHandoff, guardWrite } = person
       const run = queued<ChannelDeliveryResult>(async () => {
         const turn = prepared === undefined ? undefined : await prepared
@@ -2172,7 +2336,10 @@ function personStopInput(
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
     ...(terminalMod === undefined
       ? {}
-      : { unreadPersonMessages: async () => (await terminalMod.stopState()).unread }),
+      : {
+          unreadPersonMessages: async (timeoutMs) =>
+            (await terminalMod.stopState(timeoutMs)).unread,
+        }),
   }
 }
 
