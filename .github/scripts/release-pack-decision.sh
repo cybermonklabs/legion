@@ -98,7 +98,10 @@ fi
 # hooks cannot mutate the checked-out working tree.  Uses cp -a (true
 # copy, no hardlinks) to prevent in-place writes reaching the
 # original.  Excludes .git and node_modules to keep the copy fast;
-# node_modules is symlinked back as a read-only input.
+# node_modules is installed from the lockfile so workspace symlinks
+# resolve within the isolated tree (symlinking the original tree's
+# node_modules back causes bun build to see workspace packages from
+# two distinct realpaths and duplicate their code in every bundle).
 isolated="$work/isolated"
 mkdir -p "$isolated"
 if [[ "$package_dir" = /* ]]; then
@@ -108,13 +111,11 @@ if [[ "$package_dir" = /* ]]; then
 else
   # Repository-relative path (CI): copy the repo, excluding heavy dirs.
   rsync -a --exclude='.git' --exclude='node_modules' "$root/" "$isolated/"
-  # Symlink node_modules from the original tree (read-only input).
-  find "$root" -maxdepth 3 -type d -name node_modules | while IFS= read -r nm; do
-    rel=${nm#"$root/"}
-    target_parent="$isolated/$(dirname "$rel")"
-    [ -d "$target_parent" ] || continue
-    ln -s "$nm" "$isolated/$rel"
-  done
+  # Install dependencies from the lockfile so workspace symlinks point
+  # inside the isolated tree.  --frozen-lockfile prevents resolution
+  # changes; --ignore-scripts prevents lifecycle hooks from running
+  # before the manifest is stamped.
+  (cd "$isolated" && bun install --frozen-lockfile --ignore-scripts) >&2
   iso_pkg="$isolated/$package_dir"
 fi
 
