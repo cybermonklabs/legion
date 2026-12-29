@@ -73,6 +73,7 @@ go_test(
     shards = 12,  # keep
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",

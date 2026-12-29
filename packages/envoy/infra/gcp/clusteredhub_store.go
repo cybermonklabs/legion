@@ -3,21 +3,10 @@ package gcp
 import (
 	"fmt"
 	"math/big"
-	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/topology"
-)
-
-// The held raise (spec R7) may lift ENVOY_NOTIFICATIONS' or ENVOY_MAILBOXES' byte limit by a
-// hold's W + P_src, and what it admitted stays stored above the declared limit until it ages out,
-// so each server keeps room for the n_r raising holds in 72 hours (R1) and for the barriers of
-// every other hold in that time, nats-server's reservation check counting one replica on each
-// server.
-const (
-	clusteredHubRaisingHolds    = 3
-	clusteredHubBarriersPerHold = 2
 )
 
 // While the table declares no KV_envoy_context_records row and no context source, P_src_max (the
@@ -40,7 +29,7 @@ var clusteredHubPSrcMax = func() *big.Rat {
 
 // clusteredHubTable is what the sizing reads from the topology table once: every declared byte
 // limit but ENVOY_NOTIFICATIONS', which depends on streamMaxBytes, and the last limit of each
-// retired stream, the barriers of the holds other than the raising ones, the owed terms of each, and
+// retired stream, the barriers of the scheduled holds, the owed terms of each, and
 // what the declared stores take of a server's memory.
 type clusteredHubTable struct {
 	others, otherHolds *big.Rat
@@ -81,14 +70,9 @@ var readClusteredHubTable = sync.OnceValues(func() (clusteredHubTable, error) {
 				table.owed = append(table.owed, owedLimit(name, limit, owners))
 			}
 		}
-		if name != topology.Stream && name != topology.MailboxStream {
-			continue
-		}
-		barriers, err := otherHoldsBarriers(store)
-		if err != nil {
-			return clusteredHubTable{}, err
-		}
-		table.otherHolds.Add(table.otherHolds, barriers)
+	}
+	for _, barrier := range topology.StreamBarriers() {
+		table.otherHolds.Add(table.otherHolds, big.NewRat(int64(barrier.RecordBytes()*topology.BarriersPerHold*topology.ScheduledHolds), 1))
 	}
 	for _, stream := range topology.Retired() {
 		table.others.Add(table.others, big.NewRat(stream.MaxBytes, 1))
@@ -136,30 +120,6 @@ func readClusteredHubTableMemory(stores []topology.Store) (clusteredHubTableMemo
 	return memory, nil
 }
 
-// otherHoldsBarriers is the W of every hold the stream's row counts in 72 hours but the lossy
-// recoveries, whose W the need takes at P_src_max: the barriers of each, at the row's barrier size.
-func otherHoldsBarriers(store topology.Store) (*big.Rat, error) {
-	var terms []topology.Term
-	if store.Sizing != nil {
-		terms = store.Sizing.Terms
-	}
-	for _, term := range terms {
-		if !strings.HasPrefix(term.What, "the hold barriers ") || term.Count == nil {
-			continue
-		}
-		size, err := strconv.ParseInt(term.Size.Value, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("the topology table's hold barrier size of %s, %q: %w", store.Name(), term.Size.Value, err)
-		}
-		count, err := strconv.ParseInt(term.Count.Value, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("the topology table's hold barrier count of %s, %q: %w", store.Name(), term.Count.Value, err)
-		}
-		return big.NewRat(size*(count-clusteredHubBarriersPerHold*clusteredHubRaisingHolds), 1), nil
-	}
-	return nil, fmt.Errorf("the topology table states no hold barriers for %s, whose held raise the hub's file store keeps room for", store.Name())
-}
-
 func owedLimit(name string, counted int64, owners []string) string {
 	return fmt.Sprintf("%s at %d B, the larger of its declared byte limit and the one its stated terms give, while its input is owed to %s", name, counted, strings.Join(owners, ", "))
 }
@@ -169,8 +129,11 @@ func owedLimit(name string, counted int64, owners []string) string {
 // listener made at streamMaxBytes keeps it until the held update applies the row; the last limit of
 // each retired stream (topology.Retired), which a hub can still hold; a tenth of their sum for the
 // Raft log; and the held raise's headroom, n_r × (the largest W + P_src_max) plus the W
-// of every other hold in 72 hours. Each owed term counts at the least the spec or the table states
-// and is named in owed, so the need is a lower bound while owed is not empty.
+// of every other hold in 72 hours. The held raise (spec R7) may lift ENVOY_NOTIFICATIONS' or
+// ENVOY_MAILBOXES' limit by a hold's W + P_src, what it admitted stays stored above the declared
+// limit until it ages out, and nats-server's reservation check counts one replica on each server.
+// Each owed term counts at the least the spec or the table states and is named in owed, so the need
+// is a lower bound while owed is not empty.
 func clusteredHubStoreNeed(streamMaxBytes *int) (need *big.Rat, owed []string, err error) {
 	table, err := readClusteredHubTable()
 	if err != nil {
@@ -184,7 +147,7 @@ func clusteredHubStoreNeed(streamMaxBytes *int) (need *big.Rat, owed []string, e
 	need = new(big.Rat).Mul(limits, clusteredHubRaftHeadroom)
 	need.Add(need, limits)
 	raise := new(big.Rat).Add(clusteredHubPSrcMax, clusteredHubPSrcMax)
-	need.Add(need, raise.Mul(raise, big.NewRat(clusteredHubRaisingHolds, 1)))
+	need.Add(need, raise.Mul(raise, big.NewRat(topology.RaisingHolds, 1)))
 	need.Add(need, table.otherHolds)
 	if len(table.notificationsOwed) > 0 {
 		owed = append(owed, owedLimit(topology.Stream, notifications, table.notificationsOwed))

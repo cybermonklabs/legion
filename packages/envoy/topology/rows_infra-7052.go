@@ -3,7 +3,6 @@ package topology
 import (
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -159,35 +158,9 @@ func legionTasksSizing() *Sizing {
 	}
 }
 
-// holdsIn72Hours is the writer holds that can run in 72 hours: the backup schedule's one every 30
-// minutes, 144, and R1's raising holds, n_r = 3.
-const holdsIn72Hours = 72*2 + 3
-
-func streamHoldBarriers(stream, subject string, header []string) Term {
-	headerBytes, headerText := 0, ""
-	if len(header) > 0 {
-		headerBytes = len("NATS/1.0\r\n") + len("\r\n")
-		for _, line := range header {
-			headerBytes += len(line) + len("\r\n")
-		}
-		headerText = ", with the header " + strings.Join(header, ", ")
-	}
-	return Term{
-		What: "the hold barriers " + subject,
-		Size: Number{
-			Value:  strconv.Itoa(StoredRecordBytes(len(subject), headerBytes, 22)),
-			Source: "the writer hold's barrier on " + stream + " (dispatch://INFRA-7052/spec, \"What each decision rests on\", the floor rule; internal/holdrecord Barrier): a put on " + subject + " of the 22-character nuid hold id" + headerText + ", in nats-server 2.15.3's file store record (StoredRecordBytes)",
-		},
-		Count: &Number{
-			Value:  strconv.Itoa(2 * holdsIn72Hours),
-			Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): the stream keeps at most two barrier messages of each hold for 72 hours, two for each hold the schedule and R7 can run in 72 hours: the backup every 30 minutes (R7), 144, and the n_r = 3 raising holds in 72 hours that R1's file-store headroom counts (INFRA-7055 v50 review, item 3)",
-		},
-	}
-}
-
 func notificationSizing() *Sizing {
 	return &Sizing{
-		Terms:  append(append(fanoutRowTerms(Stream), catchupOldPairTerms()...), streamHoldBarriers(Stream, notificationsBarrier, nil)),
+		Terms:  append(append(fanoutRowTerms(Stream), catchupOldPairTerms()...), notificationsHoldBarrier.term()),
 		Source: "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": catch-up's old pair, notifications.envoy.catchup.visibility and notifications.envoy.catchup.witness, at INFRA-8632's rates until the change that drops it, fan-out's parts at dispatch://INFRA-8633's rows (legion/INFRA-8633.storage-rows at 77eb8dfd), and the hold barriers (R1); the row's byte limit is its measured bytes' while a number of this input is owed",
 	}
 }
@@ -201,9 +174,7 @@ func controlSizing() *Sizing {
 
 func mailboxSizing() *Sizing {
 	return &Sizing{
-		Terms: append(fanoutRowTerms(MailboxStream),
-			streamHoldBarriers(MailboxStream, "notifications.envoy.mailbox.hold.barrier", []string{"Nats-TTL: " + (72 * time.Hour).String()}),
-		),
+		Terms:  append(fanoutRowTerms(MailboxStream), mailboxHoldBarrier.term()),
 		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): fan-out's sourced upper bound, its marker part 10 × (R_reg + R_ctx + R_rebuild + R_term + R_gap) × (6,843 + 65 × cap) bytes over 72 hours beside its session-copy part, at dispatch://INFRA-8633's rows (legion/INFRA-8633.storage-rows at 77eb8dfd), and the hold barriers; the role service's copies are no input of this stream; the row declares no byte limit while a count of it is owed, so no apply makes the stream",
 	}
 }
