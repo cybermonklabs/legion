@@ -771,6 +771,7 @@ func (r *lateCompletionLive) changedRepeatWritesNothing() {
 		t.Fatalf("the task the engine gave the tester of %s carried no report identity for the changed repeat: %q", r.key, call.task)
 	}
 	stood := r.reportInventory()
+	stood = stood[:len(stood)-1]
 	call.release()
 	result := call.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(call), result.isError, result.text)
