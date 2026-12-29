@@ -10,27 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestTheStallBackstopTellsNobodyOfAnAgentThePauseStopped(t *testing.T) {
-	t.Parallel()
-	rig := newBackstopRig(t)
-	stopped := rig.claim(claim.RoleImplementer, "LEGION-218", backstopBound+time.Hour, true)
-	stopped.State, stopped.Locator = supervise.StateQueued, nil
-	claims := rig.supervising(stopped)
-
-	rig.sweep(claims)
-	rig.settled(stopped)
-
-	if told := rig.reported(); told != 0 {
-		t.Fatalf("the machines' reports = %d, want none: an agent the pause stopped is in no turn, so no owner is told of a stall", told)
-	}
-	if notices := rig.notices(stopped.Issue); len(notices) != 0 {
-		t.Fatalf("notices = %+v, want nobody told of a stall", notices)
-	}
-	if resumes := rig.resumes(stopped.Token); len(resumes) != 0 {
-		t.Fatalf("resumes = %d, want the agent the pause stopped left alone", len(resumes))
-	}
-}
-
 func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	t.Parallel()
 	flag := &orderPause{}

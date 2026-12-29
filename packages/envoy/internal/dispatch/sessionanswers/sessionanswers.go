@@ -7,10 +7,11 @@
 // event that only other sessions' topics received, and no event that the session's topic
 // received before the window. Where the window holds far fewer of a person's events, the planner
 // can read them all through events_person_words_with_declines and keep the session's, which costs
-// fewer buffers there and is still bounded by the window (query). Dispatch's forms of the
-// session's copy are read in a statement of their own (formsProbeQuery), so the read of the
-// session's topic keeps its plan. An after read (Changes) answers what changed in that list since
-// an earlier read's position, rendering the items the events after it name as List renders them.
+// fewer buffers there and is still bounded by the window (query). The other forms of the
+// session's copy (subjectnames.OtherAgentForms, under the projects the store holds) are read in a
+// statement of their own (formsProbeQuery), so the read of the session's topic keeps its plan. An
+// after read (Changes) answers what changed in that list since an earlier read's position,
+// rendering the items the events after it name as List renders them.
 package sessionanswers
 
 import (
@@ -32,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // declinedResolution is the SQL predicate, on a resolution the events carry, that holds for an
@@ -73,17 +74,7 @@ func destinationPredicate(since, topic string) string {
 
 const projectKeysQuery = `select key from public.projects order by key`
 
-func dispatchForms(session string, projects []string) []string {
-	forms := []string{}
-	for _, project := range append([]string{contracts.NoProject}, projects...) {
-		if form, err := native.DispatchAgentSubject(project, session); err == nil {
-			forms = append(forms, form)
-		}
-	}
-	return forms
-}
-
-func readDispatchForms(ctx context.Context, q store.Queryer, session string) ([]string, error) {
+func readOtherForms(ctx context.Context, q store.Queryer, session string) ([]string, error) {
 	rows, err := q.Query(ctx, projectKeysQuery)
 	if err != nil {
 		return nil, fmt.Errorf("read the project keys: %w", err)
@@ -92,7 +83,7 @@ func readDispatchForms(ctx context.Context, q store.Queryer, session string) ([]
 	if err != nil {
 		return nil, fmt.Errorf("read the project keys: %w", err)
 	}
-	return dispatchForms(session, projects), nil
+	return subjectnames.OtherAgentForms(session, projects), nil
 }
 
 func onForms(forms string) string {
@@ -596,7 +587,7 @@ const Window = 72 * time.Hour
 // body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).
 // At a cut it first reads cutPublicationQuery, then cutFormsPublicationQuery. Where either answers
 // true, List answers ErrPublicationAtCutUnknown and reads no item; else it reads cutQuery.
-// Dispatch's forms of the session's copy (dispatchForms) are read apart from its topic: a probe of
+// The other forms of the session's copy (readOtherForms) are read apart from its topic: a probe of
 // the window's events on them (formsProbeQuery), and, only where it finds an item the read of the
 // topic did not list, a read of those events alone (formsQuery), whose items join the list in its
 // order. An item both reads list keeps the row of the read of the topic, which also reads the
@@ -622,7 +613,7 @@ const Window = 72 * time.Hour
 // document each deliver some of them to sessions that do not own the ask.
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
 	topic := contracts.LegacyAgentSubject(session)
-	forms, err := readDispatchForms(ctx, pool, session)
+	forms, err := readOtherForms(ctx, pool, session)
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
@@ -670,7 +661,7 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 		render, renderArguments = formsCutQuery, []any{session, since, forms, cut.Time(), seen}
 	}
 	if items, err = withFormsItems(ctx, pool, session, items, probe, probeArguments, render, renderArguments); err != nil {
-		return nil, fmt.Errorf("read session %q answers on Dispatch's forms: %w", session, err)
+		return nil, fmt.Errorf("read session %q answers on the other forms: %w", session, err)
 	}
 	if items == nil {
 		items = []model.SessionAnswer{}

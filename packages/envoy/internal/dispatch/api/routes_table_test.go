@@ -180,7 +180,7 @@ func routeProbePath(pattern string) string {
 
 func asTheRuleAdmits(route apiRoute) (header, value string) {
 	switch route.Caller.Kind {
-	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon:
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerIssuePlan:
 		return "Authorization", "Bearer agent-token"
 	}
 	return "X-Dispatch-User", "alice"
@@ -227,7 +227,7 @@ func authRefusal(response *httptest.ResponseRecorder, rule callerRule) (bool, st
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
-		if code := rule.refusalCode(); answersCode(body.Code, apicode.OAuthScopeRequired) ||
+		if code := callerRuleRefusalCode(rule); answersCode(body.Code, apicode.OAuthScopeRequired) ||
 			!code.IsZero() && answersCode(body.Code, code) ||
 			rule.Kind == callerOwnSession && answersCode(body.Code, apicode.SessionScope) {
 			return true, "403 " + body.Code

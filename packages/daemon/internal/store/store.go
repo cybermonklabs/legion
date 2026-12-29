@@ -18,14 +18,13 @@ import (
 )
 
 type Store struct {
-	pool                    *Pool
-	roleHoldersQueued       atomic.Pointer[func(issue string)]
-	controllerPublish       atomic.Pointer[controllerPublication]
-	leftSessionsQueued      atomic.Pointer[func(issue string)]
-	stateQueued             atomic.Pointer[statePublication]
-	workerEvents            atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
-	afterConfirmationClaims func(ctx context.Context)
-	releasing               sync.Map
+	pool               *Pool
+	roleHoldersQueued  atomic.Pointer[func(issue string)]
+	controllerPublish  atomic.Pointer[controllerPublication]
+	leftSessionsQueued atomic.Pointer[func(issue string)]
+	stateQueued        atomic.Pointer[statePublication]
+	workerEvents       atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
+	releasing          sync.Map
 }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {

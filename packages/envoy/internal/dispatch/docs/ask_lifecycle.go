@@ -179,7 +179,7 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 		}
 	}
 	rows, err := tx.Query(ctx, reopenOwedAskDocuments, issueKey, SettlementActor.Kind, SettlementActor.ID, SettlementRetractionReason,
-		restoredAsksOf(ctx, tx), authored)
+		unsentAsks(ctx, tx).Restored(), authored)
 	if err != nil {
 		return fmt.Errorf("list the issue's documents whose ask blocks wait for its reopen: %w", err)
 	}

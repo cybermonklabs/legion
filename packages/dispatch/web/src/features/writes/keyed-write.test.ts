@@ -38,11 +38,12 @@ test("a key with no mint time is never spent", () => {
 test("a key is spent for what went out under it, never for a key that carried nothing", () => {
   const spent = keyMinted(MINTED_AT);
   const now = MINTED_AT + IDEMPOTENCY_KEY_TTL_MS;
-  expect(keySpent("POST", spent, now)).toBe(true);
-  expect(keySpent("PATCH", spent, now)).toBe(true);
-  expect(keySpent("PUT", spent, now)).toBe(false);
-  expect(keySpent("DELETE", spent, now)).toBe(false);
-  expect(keySpent("POST", spent, now - 1)).toBe(false);
+  expect(keySpent({ method: "POST" }, spent, now)).toBe(true);
+  expect(keySpent({ method: "PATCH" }, spent, now)).toBe(true);
+  expect(keySpent({ method: "PUT" }, spent, now)).toBe(false);
+  expect(keySpent({ method: "DELETE" }, spent, now)).toBe(false);
+  expect(keySpent({ method: "DELETE", underKey: true }, spent, now)).toBe(true);
+  expect(keySpent({ method: "POST" }, spent, now - 1)).toBe(false);
   expect(keySpent(null, spent, now)).toBe(false);
 });
 
@@ -98,7 +99,8 @@ async function verdictAfter(
   try {
     let attempts = 0;
     const ended = writeUnderKey(
-      () => {
+      ({ sent }) => {
+        sent?.({ method: "PUT", path: "/api/v1/asks/ask-1/snooze" });
         const failure = failures[Math.min(attempts, failures.length - 1)];
         attempts += 1;
         return Promise.reject(failure);
