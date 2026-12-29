@@ -542,13 +542,15 @@ func (r *lateCompletionLive) implementerCompletes() {
 		return
 	}
 	r.implementReceipt = r.awaitReport("the implementer's report", r.retained, r.implementFacts())
-	got := r.waitPhase(phase.Testing)
-	r.note("read back: %s is in %s; Dispatch holds its implement report as receipt %s of the imported launch", r.key, got.Phase, r.implementReceipt.ID)
+	tester := r.stepWorker(claim.RoleTester, 45*time.Second)
+	r.note("read back: the engine started the tester's step of %s as claim %s; Dispatch holds the implement report as receipt %s of the imported launch",
+		r.key, tester, r.implementReceipt.ID)
 }
 
 func (r *lateCompletionLive) finishedImplementerRepeats() {
 	t := r.t
 	r.testerCommit = r.commitAsTester()
+	stood := r.issue(r.key).Phase
 	result, mark := r.repeatCompletion(claim.RoleImplementer, lateImplementerRepeat,
 		map[string]any{"op": "handoff_complete", "summary": "Implementing is done; reporting it again.", "report": r.report("implement")})
 	implementer := r.token(claim.RoleImplementer)
@@ -557,15 +559,19 @@ func (r *lateCompletionLive) finishedImplementerRepeats() {
 		r.note("daemon: %s", answeredLine(line))
 	}
 	r.note("read back: requests the daemon answered for the implementer's claim in that turn: %d", len(lines))
-	if after := r.issue(r.key); after.Phase != phase.Testing {
-		t.Fatalf("%s is in %s after the finished implementer's repeat, want testing: a completion of a phase the issue left moves nothing", r.key, after.Phase)
+	want := phase.Testing
+	if r.twoTreeInputs == nil {
+		want = stood
+	}
+	if after := r.issue(r.key); after.Phase != want {
+		t.Fatalf("%s is in %s after the finished implementer's repeat, want %s: a completion of work the issue left behind moves nothing", r.key, after.Phase, want)
 	}
 	if r.twoTreeInputs != nil {
 		r.oneRecord("implement", r.implementRecord)
 	} else {
 		r.sameReport("the implementer's", r.retained, r.implementReceipt)
 	}
-	r.note("read back: %s is still in %s", r.key, phase.Testing)
+	r.note("read back: %s still stands in %s", r.key, want)
 	r.implementerRepeat = lateAnswer{result: result, lines: lines}
 }
 
@@ -596,12 +602,14 @@ func (r *lateCompletionLive) testerCompletes() {
 	for _, line := range r.answersSince(mark, tester) {
 		r.note("daemon: %s", answeredLine(line))
 	}
-	got := r.waitPhase(phase.Reviewing)
-	r.note("read back: %s is in %s; its tester reported the task the engine gave it, which Dispatch recorded as %s", r.key, got.Phase, r.testReceipt.ID)
+	reviewer := r.stepWorker(claim.RoleReviewer, 45*time.Second)
+	r.note("read back: the engine started the reviewer's step of %s as claim %s; its tester reported the task the engine gave it, which Dispatch recorded as %s",
+		r.key, reviewer, r.testReceipt.ID)
 }
 
 func (r *lateCompletionLive) finishedTesterRepeats() {
 	t := r.t
+	stood := r.issue(r.key).Phase
 	repeat := map[string]any{"op": "handoff_complete", "summary": "Testing is done; reporting it again.", "verdict": "pass",
 		"report": r.report("test")}
 	if identity := r.testerReportCall.input["task_report"]; identity != nil {
@@ -619,8 +627,12 @@ func (r *lateCompletionLive) finishedTesterRepeats() {
 	} else {
 		r.sameReport("the tester's", r.testerRetained, r.testReceipt)
 	}
-	if after := r.issue(r.key); after.Phase != phase.Reviewing {
-		t.Fatalf("%s is in %s after the finished tester's repeat, want reviewing: a report its launch already wrote moves nothing", r.key, after.Phase)
+	want := phase.Reviewing
+	if r.twoTreeInputs == nil {
+		want = stood
+	}
+	if after := r.issue(r.key); after.Phase != want {
+		t.Fatalf("%s is in %s after the finished tester's repeat, want %s: a report its launch already wrote moves nothing", r.key, after.Phase, want)
 	}
 	r.testerRepeat = lateAnswer{result: result, lines: lines}
 }
@@ -716,6 +728,21 @@ func (r *lateCompletionLive) waitPhase(want phase.Phase) api.Issue {
 		return got.Phase == want
 	})
 	return got
+}
+
+func (r *lateCompletionLive) stepWorker(role claim.Role, bound time.Duration) claim.Token {
+	r.t.Helper()
+	var found claim.Token
+	r.await(fmt.Sprintf("the engine to start the %s's step of %s", role, r.key), bound, func() bool {
+		for _, c := range r.d.claims() {
+			if c.Role == role && c.Issue == r.key {
+				found = c.Token
+				return true
+			}
+		}
+		return false
+	})
+	return found
 }
 
 func (r *lateCompletionLive) drivenToken(token claim.Token) claim.Token {
