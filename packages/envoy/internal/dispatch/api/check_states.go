@@ -568,7 +568,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	placement := checkStatesPlacement{ownRepo: ownRepo, heads: heads}
+	placement := checkStatesPlacement{ownRepo: ownRepo, heads: heads, subjects: subjects}
 	for _, head := range heads {
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.CommitRepo()), head: head.HeadSHA})
 	}
@@ -900,9 +900,10 @@ type checkStateBasis struct {
 }
 
 type checkStatesPlacement struct {
-	ownRepo string
-	bases   []checkStateBasis
-	heads   []delivery.AttributedHead
+	ownRepo  string
+	bases    []checkStateBasis
+	heads    []delivery.AttributedHead
+	subjects []checkStateSubject
 }
 
 func (p checkStatesPlacement) resultRepo(result displaymodel.CheckResult) string {
@@ -922,9 +923,17 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 // linkedParentRecorded is whether result is recorded, under the issue's link, at the head of a
 // parent's pull request the issue links whose head is another repository's commit
 // (linkedParentHeadRecorded): main named that head by the parent and published the result there, so
-// the head's state takes it under a ci_repo that names the link, or under none.
+// the head's state takes it under a ci_repo that names the link, or under none. Where another
+// repository's current pull request holds that pull request's former head, the subject of the
+// commit is current and carries both rows (checkStateSubjects), so the open placement answers for
+// the former row too (review of 0b0561a4, blocker 3).
 func (p checkStatesPlacement) linkedParentRecorded(result displaymodel.CheckResult) bool {
-	return slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool { return linkedParentHeadRecorded(head, result) })
+	if slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool { return linkedParentHeadRecorded(head, result) }) {
+		return true
+	}
+	return slices.ContainsFunc(p.subjects, func(subject checkStateSubject) bool {
+		return subject.current && p.linkedParentFormerRecorded(result, &subject)
+	})
 }
 
 // linkedParentFormerRecorded is whether result is recorded, under the issue's link, at former, a
