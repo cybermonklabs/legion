@@ -530,6 +530,7 @@ If a different row holds focus, it keeps focus.
 - A picture in an Oh My Pi session's conversation shows in its turn.
   A picture in a message shows below the message's text.
   A picture that a tool read shows in the tool call's row when you open the row.
+  A picture in a shell command's output, an `@file` mention or an Envoy card shows in that row.
   Dispatch reads the picture from the session when it shows it, and does not store it.
   Dispatch shows a PNG, JPEG, GIF or WebP picture of up to 3,750,000 bytes.
   For any other picture, it shows the type and the size.
