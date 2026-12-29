@@ -260,6 +260,17 @@ impl Store {
         if Self::is_whole(dir)? { Self::open(dir).map(Some) } else { Ok(None) }
     }
 
+    /// Opens the store for a look that runs nothing, which leaves the project as it found it. Where no store is there, it
+    /// opens one of its own in a new directory of the system's temporary directory, which goes with what it gives beside the
+    /// store: a look writes no store where no run ever made one. Nothing is kept from it, and none of its records can serve.
+    pub fn open_for_look(dir: &Path) -> Result<(Self, Option<Apart>)> {
+        if Self::is_whole(dir)? {
+            return Ok((Self::open(dir)?, None));
+        }
+        let apart = Apart::new()?;
+        Ok((Self::open(&apart.0)?, Some(apart)))
+    }
+
     /// The newest record of a good run of this unit, to be carried to another machine. A directory that has this file below
     /// `records/`, these objects below `objects/`, and what was withdrawn below `withdrawals/`, which can be empty, is a store
     /// that [`Store::also_from`] reads. It is given also where it may not be used here, and then with the reason.
@@ -502,11 +513,13 @@ impl Store {
         }
     }
 
-    /// The time that the file system gives to a file that is written now. Where nothing can be written in the store, it is a
-    /// time before that: more counts as changed since then, and nothing that rests on it is kept, since nothing can be.
+    /// The time that the file system gives to a file that is written now: that of a file without a name, which leaves the
+    /// directory as it was, or, where the file system gives none, of a named file there for a moment ([`moment_in`]). Where
+    /// nothing can be written in the store, it is a time before that: more counts as changed since then, and nothing that
+    /// rests on it is kept, since nothing can be.
     pub fn moment(&self) -> Result<SystemTime> {
         let dir = self.clock_dir();
-        match moment_in(&dir) {
+        match unnamed_moment(&dir).or_else(|_| moment_in(&dir)) {
             Err(error) if is_shut(&error) => Ok(SystemTime::now() - Duration::from_secs(1)),
             moment => moment.on(dir.display()),
         }
@@ -555,8 +568,11 @@ impl Store {
     /// Where the store has a file with this content, if it has one that is as it was.
     pub fn file(&self, content: &str) -> Option<PathBuf> {
         let (kind, digest) = world::kind_of(content);
+        if matches!(kind, Kind::Tree | Kind::Link) {
+            return None;
+        }
         let object = self.object_of_any(digest);
-        if kind == Kind::Tree || !object.exists() {
+        if !object.exists() {
             return None;
         }
         if !self.checked.borrow().contains(digest) {
@@ -616,8 +632,14 @@ impl Store {
     }
 
     /// Copies what is at this path into the store, and looks in its bytes for the places. Gives its content as the engine
-    /// answers it, or `None` where nothing is there.
+    /// answers it, or `None` where nothing is there. A symbolic link is kept as the link, where it leads in its content: what
+    /// it leads to is no part of the output, and whoever reads through it asks for that.
     pub fn put(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
+        if fs::symlink_metadata(path).is_ok_and(|there| there.is_symlink()) {
+            let to = fs::read_link(path).on(path.display())?;
+            search.whole(to.as_os_str().as_bytes());
+            return Ok(Some(world::link_content(to.as_os_str().as_bytes())));
+        }
         match world::content(path, &mut |object| self.put_object(object, search)) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -672,9 +694,10 @@ impl Store {
         Ok(restored)
     }
 
-    /// Whether the store has the object of this content, without a look at what is in it.
+    /// Whether the store has the object of this content, without a look at what is in it. A link needs none.
     pub fn has_object(&self, content: &str) -> bool {
-        self.object_of_any(world::kind_of(content).1).exists()
+        let (kind, digest) = world::kind_of(content);
+        kind == Kind::Link || self.object_of_any(digest).exists()
     }
 
     /// What lies at the place of an output and below it once this content is put there, each by its path below it, the
@@ -685,6 +708,10 @@ impl Store {
     }
 
     fn entries_into(&self, content: &str, at: PathBuf, entries: &mut Vec<(PathBuf, Entry)>) -> io::Result<bool> {
+        if let Some(to) = world::link_target(content) {
+            entries.push((at, Entry::Link(to)));
+            return Ok(true);
+        }
         let (kind, digest) = world::kind_of(content);
         if kind != Kind::Tree {
             entries.push((at, Entry::File(content.to_owned())));
@@ -716,6 +743,9 @@ impl Store {
 
     fn has_whole(&self, content: &str) -> io::Result<bool> {
         let (kind, digest) = world::kind_of(content);
+        if kind == Kind::Link {
+            return Ok(true);
+        }
         let object = self.object_of_any(digest);
         if !object.exists() {
             return Ok(false);
@@ -827,7 +857,9 @@ impl Store {
         if !self.build(content, beside).map_err(named)? {
             return Ok(false);
         }
-        if fs::symlink_metadata(path).is_ok_and(|there| there.is_dir()) || beside.is_dir() {
+        // Not through a link: a link that is put back replaces what is at the path, and nothing where it leads.
+        let is_dir = |at: &Path| fs::symlink_metadata(at).is_ok_and(|there| there.is_dir());
+        if is_dir(path) || is_dir(beside) {
             remove_refused(path)?;
         }
         fs::rename(beside, path).map_err(|error| Refused::of(path, error))?;
@@ -835,6 +867,10 @@ impl Store {
     }
 
     fn build(&self, content: &str, path: &Path) -> std::result::Result<bool, Refused> {
+        if let Some(to) = world::link_target(content) {
+            std::os::unix::fs::symlink(OsStr::from_bytes(&to), path).map_err(|error| Refused::of(path, error))?;
+            return Ok(true);
+        }
         let (kind, digest) = world::kind_of(content);
         let object = self.object_of_any(digest);
         if !object.exists() {
@@ -1018,10 +1054,10 @@ impl Store {
         Ok(Collected { records, objects })
     }
 
-    /// Adds the digests that this content names.
+    /// Adds the digests that this content names. A link names none.
     fn name(&self, content: &str, named: &mut HashSet<String>) -> Result<()> {
         let (kind, digest) = world::kind_of(content);
-        if !named.insert(digest.to_owned()) || kind != Kind::Tree {
+        if kind == Kind::Link || !named.insert(digest.to_owned()) || kind != Kind::Tree {
             return Ok(());
         }
         let list = match fs::read(self.object(digest)) {
@@ -1089,15 +1125,28 @@ fn is_shut(error: &io::Error) -> bool {
     matches!(error.kind(), PermissionDenied | QuotaExceeded | ReadOnlyFilesystem | StorageFull)
 }
 
+/// The key of the store in this directory, where one is there: nothing is made.
+fn key_there(dir: &Path) -> Result<Option<hidden::Key>> {
+    let path = dir.join("key");
+    match fs::read(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        bytes => Ok(hidden::Key::new(&bytes.on(path.display())?)),
+    }
+}
+
+/// The key with which a look that runs nothing hides the values of variables, for a host that has none of its own: that of
+/// the store in this directory, or, where it has none, one that nobody has and that nothing keeps. Such a store holds no
+/// value hidden with a key there either, so nothing is compared otherwise than with the key that a run makes.
+pub fn key_for_look(dir: &Path) -> Result<hidden::Key> {
+    key_there(dir)?.map_or_else(hidden::Key::random, Ok)
+}
+
 /// The key with which the values of variables are hidden in the store in this directory, for a host that has none of its own
 /// ([`hidden`]). The first who asks makes it. Nobody else may read it, and a copy of the store that goes
 /// elsewhere is better made without it.
 pub fn key_in(dir: &Path) -> Result<hidden::Key> {
     let path = dir.join("key");
-    let read = || match fs::read(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        bytes => Ok(hidden::Key::new(&bytes.on(path.display())?)),
-    };
+    let read = || key_there(dir);
     if let Some(key) = read()? {
         return Ok(key);
     }
@@ -1133,6 +1182,36 @@ pub fn moment_in(dir: &Path) -> io::Result<SystemTime> {
     let time = fs::metadata(&path).and_then(|there| there.modified());
     fs::remove_file(&path)?;
     time
+}
+
+/// [`moment_in`] from a file without a name, which leaves the directory and its times as they were.
+fn unnamed_moment(dir: &Path) -> io::Result<SystemTime> {
+    let file = fs::OpenOptions::new().write(true).mode(0o600).custom_flags(libc::O_TMPFILE).open(dir)?;
+    file.metadata()?.modified()
+}
+
+/// A directory of the system's temporary directory that nobody else has, which goes with all that is in it when this goes
+/// ([`Store::open_for_look`]).
+#[derive(Debug)]
+pub struct Apart(PathBuf);
+
+impl Apart {
+    /// Where it is, until it goes.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn new() -> Result<Self> {
+        let path = scratch_in(&std::env::temp_dir().join("incremental-look"));
+        fs::create_dir_all(&path).on(path.display())?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Apart {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// [`Store::write_whole`] with the directory of the notes of halves of a store.
