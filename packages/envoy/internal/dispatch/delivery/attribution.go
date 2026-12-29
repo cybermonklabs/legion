@@ -432,18 +432,24 @@ var attributionRowColumns = attributionColumns{
 	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
 	PullID:       attributionStoredIdentity("h.pull_request_id"),
 	RepositoryID: attributionStoredIdentity("h.pull_repository_id"),
-	HeldRepositoryID: attributionStoredIdentity(`case
-		when h.head_repository_refused_id is not null then null
-		when lower(nullif(src.attribution_head_repo, '')) <> lower(h.repo)
-			or lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo)
-		then coalesce(h.held_repository_id, h.head_repo_id)
-		else coalesce(h.held_repository_id, h.pull_repository_id) end`),
+	HeldRepositoryID: `coalesce((select ` + storedHeldRepositoryID("h", "src.attribution_head_repo") + `
+		from pull_request_heads h where lower(h.repo) = lower(src.repo) and h.number = src.number
+		order by ` + spellingOrder("h.repo", "src.repo") + ` limit 1), 0)`,
+}
+
+func heldRepositoryIDSQL(head, attributionHead string) string {
+	return `pull_request_held_repository_id(` + head + `.repo,
+		nullif(pull_request_head_repository('', ` + head + `.head_repo, ` + head + `.read_via), ''),
+		` + attributionHead + `, ` + head + `.held_repository_id, ` + head + `.head_repo_id, ` + head + `.pull_repository_id)`
+}
+
+func storedHeldRepositoryID(head, attributionHead string) string {
+	return `coalesce(case when ` + head + `.head_repository_refused_id is null then ` + heldRepositoryIDSQL(head, attributionHead) + ` end, 0)`
 }
 
 // attributionStoredIdentity is the id a stored row's own head holds, of the expression column over
 // its head row h: a pass over stored rows has no incoming pull request, so it names again only the
-// binding credit a write gave the head by its ids. The pass uses the head repository's ID
-// for a fork even when only the delivery inputs identify the head as a fork.
+// binding credit a write gave the head by its ids.
 func attributionStoredIdentity(column string) string {
 	return `coalesce((select max(` + column + `) from pull_request_heads h
 		where lower(h.repo) = lower(src.repo) and h.number = src.number), 0)`
@@ -509,7 +515,8 @@ func attributionBatchQuery() string {
 		)
 		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
 			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
-			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, r.repo, r.issue_key
+			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, r.repo, r.issue_key,
+			` + attributionRowColumns.HeldRepositoryID + `
 		from batch src
 			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
 			left join passed f on f.pr_repo = src.repo and f.pr_number = src.number

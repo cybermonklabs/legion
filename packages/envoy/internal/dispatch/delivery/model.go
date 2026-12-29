@@ -94,6 +94,13 @@ type DeliveryPullRequest struct {
 	UpdatedAt         time.Time          `json:"updated_at"`
 	Attribution       *AttributionInputs `json:"-"`
 	Deploy            *PullRequestDeploy `json:"-"`
+	completionHead    completionHeadObservation
+}
+
+type completionHeadObservation struct {
+	repositoryID int64
+	eventAt      *time.Time
+	before       *storedHead
 }
 
 type DeliveryRunKind string

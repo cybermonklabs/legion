@@ -465,3 +465,40 @@ func TestHistoricalInstalledParentMovesLeaveWorkOwedAtTheCallLimit(t *testing.T)
 		t.Errorf("after one pass %d of %d historical moves are owed, want some settled and some still owed", len(got), rows)
 	}
 }
+
+// The first uniform pass of the new build claims the seed. The older build then serves again after an
+// image rollback: it settles the row it owes, as main does for an installed parent. The new build returns.
+func TestReviewAMoveTheOlderBuildSettledAfterTheSeedStillMoves(t *testing.T) {
+	t.Parallel()
+	for _, seeded := range []bool{false, true} {
+		name := "control: the older build settled it before the first uniform pass"
+		if seeded {
+			name = "the older build settled it after the first uniform pass"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newWriterRig(t, true)
+			reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
+			pass := func() {
+				if _, _, err := reconcile.moveParentPullRequests(r.ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if seeded {
+				pass()
+			}
+			p := r.serve(writerPull{repo: parentRepo, number: 545, headRepo: forkRepo, headID: writerForkID, headRef: "legion/work", title: "the work"})
+			storeForkKeyedRow(t, r.ctx, r.pool, p.number, parentURL(p.number), "open", r.issue, time.Now().Add(-time.Hour))
+			if tag, err := r.pool.Exec(r.ctx, `delete from pull_request_moves_owed where repo = $1 and number = $2`, forkRepo, p.number); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("control: the older build settled %d owed rows (%v), want 1", tag.RowsAffected(), err)
+			}
+			for range 3 {
+				pass()
+			}
+			if r.row(forkRepo, p.number).found || !r.row(parentRepo, p.number).found {
+				t.Errorf("after three passes the row is under the fork %v and under the parent %v, want the parent alone",
+					r.row(forkRepo, p.number).found, r.row(parentRepo, p.number).found)
+			}
+		})
+	}
+}

@@ -636,10 +636,10 @@ func branchReadReason(read delivery.RepositoryRead) string {
 }
 
 func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.CheckBlock) {
+	c.learnDocs(checks)
 	if c.at != noCommitNamed {
 		return
 	}
-	c.learnDocs(checks)
 	reads := c.prefetchCommitPulls(ctx, checks)
 	if c.server.resultsPrefetched != nil {
 		c.server.resultsPrefetched()

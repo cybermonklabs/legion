@@ -667,7 +667,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	var timelineErr error
 	if storesMerge {
 		var err error
-		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.pool, w.github, *settings, payload, number, messages)
+		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.pool, w.github, *settings, payload, number, messages, w.events)
 		timelineErr = deployTimelineRetry(err, repoFull, *settings)
 	}
 	if payload["action"] == "closed" && headStored {
@@ -681,7 +681,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	return wrote, errors.Join(owed, timelineErr)
 }
 
-func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
+func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string, broker *events.Broker) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
 	if containsString(settings.ExcludedRepos, repoFull) {
@@ -696,7 +696,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, err
 	}
 
-	fetched, fetchErr := FetchPullRequest(ctx, clock, github, owner, repo, number)
+	fetched, fetchErr := fetchCompletingPullRequest(ctx, clock, pool, github, owner, repo, repoFull, number)
 	if fetchErr != nil {
 		return false, fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr)
 	}
@@ -713,7 +713,8 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, DeletePullRequest(ctx, pool, repoFull, number)
 	}
 
-	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
+	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages,
+		envelopeEventTime(payload["updated_at"], receivedAt(ctx)), broker)
 }
 
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
@@ -728,7 +729,7 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 	return "", false
 }
 
-func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
+func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time, brokers ...*events.Broker) (bool, error) {
 	messages := read
 	if messages == nil {
 		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number)
@@ -751,7 +752,8 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
 		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
 		Attribution: &inputs, Partial: false,
-	}, mergeEventAt)
+		completionHead: completionHeadObservation{repositoryID: fetched.HeadRepoID, eventAt: fetched.UpdatedAt, before: fetched.headBefore},
+	}, mergeEventAt, brokers...)
 }
 
 func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {

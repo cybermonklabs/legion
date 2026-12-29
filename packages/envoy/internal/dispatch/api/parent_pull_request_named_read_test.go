@@ -151,3 +151,31 @@ func TestAParentScopedFallbackStandsAtTheResultsRoutesReadAtAFormerHeadAsAtTheHe
 		}
 	}
 }
+
+func TestReviewTheNamedReadTakesTheParentsFailureOverTheForksSuccess(t *testing.T) {
+	t.Parallel()
+	for _, scope := range []struct{ name, attributes string }{
+		{"ci_repo names the parent", ` ci_repo="` + matrixParent + `"`},
+		{"no ci_repo", ""},
+	} {
+		for _, holder := range matrixHolders[:2] {
+			t.Run(scope.name+"/"+holder.name, func(t *testing.T) {
+				t.Parallel()
+				r := newParentMatrixRig(t, checkStatesBlock("pa", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`+scope.attributes, "CI builds the server."))
+				r.seedParentHead(t, matrixShapes[0], holder)
+				r.ci.webhook(matrixParent, eachHeadH1, checkStatesJob, 901, "completed", "failure", ciRunCompletedAt)
+				r.ci.webhook(matrixFork, eachHeadH1, checkStatesJob, 902, "completed", "success", ciRunCompletedAt)
+				unnamed := checkOf(t, readResults(t, r.route, r.issue), "pa").PassStands
+				named := checkOf(t, readResultsAt(t, r.route, r.issue, eachHeadH1), "pa").PassStands
+				t.Logf("unnamed %+v", unnamed)
+				t.Logf("named   %+v", named)
+				if unnamed.Answer != model.PassStandsNo {
+					t.Errorf("control: the read naming no commit stands %q, want no on the parent's failed job", unnamed.Answer)
+				}
+				if named.Answer != model.PassStandsNo || slices.Contains(named.Roles, ciResultRole) {
+					t.Errorf("the read naming the head stands %q with roles %v, want no on the parent's failed job", named.Answer, named.Roles)
+				}
+			})
+		}
+	}
+}

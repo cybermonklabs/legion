@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ErrPullRequestNotFound is a 404 or 410 from GitHub fetching a specific pull request: the pull
@@ -30,6 +31,7 @@ type FetchedPullRequest struct {
 	Author         string
 	Labels         []string
 	CreatedAt      time.Time
+	UpdatedAt      *time.Time
 	MergedAt       *time.Time
 	MergeCommitSHA *string
 	Additions      *int
@@ -37,7 +39,9 @@ type FetchedPullRequest struct {
 	Body           string
 	HeadRef        string
 	HeadRepo       string
+	HeadRepoID     int64
 	FirstCommitAt  *time.Time
+	headBefore     *storedHead
 }
 
 type githubLabel struct {
@@ -136,6 +140,10 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 
 	additions := payload.Additions
 	deletions := payload.Deletions
+	var headRepoID int64
+	if payload.Head.Repo != nil {
+		headRepoID = payload.Head.Repo.ID
+	}
 	return FetchedPullRequest{
 		Number:         payload.Number,
 		Title:          payload.Title,
@@ -143,6 +151,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		Author:         payload.User.Login,
 		Labels:         labelNames(payload.Labels),
 		CreatedAt:      payload.CreatedAt,
+		UpdatedAt:      payload.UpdatedAt,
 		MergedAt:       payload.MergedAt,
 		MergeCommitSHA: payload.MergeCommitSHA,
 		Additions:      &additions,
@@ -150,8 +159,25 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		Body:           payload.Body,
 		HeadRef:        payload.Head.Ref,
 		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
+		HeadRepoID:     headRepoID,
 		FirstCommitAt:  &firstCommitAt,
 	}, nil
+}
+
+func fetchCompletingPullRequest(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, owner, repo, key string, number int) (FetchedPullRequest, error) {
+	var head storedHead
+	if err := pool.QueryRow(ctx, `
+		select pull_request_head_repository('', s.head_repo, s.read_via), coalesce(s.head_repo_id, 0),
+			coalesce(s.head_repository_refused_id, 0)
+		from (select $1::text as repo, $2::int as number) pr
+		`+followedHeadJoin("pr")+`
+		left join pull_request_heads s on s.repo = h.repo and s.number = pr.number`, key, number).
+		Scan(&head.name, &head.id, &head.refusedID); err != nil {
+		return FetchedPullRequest{}, fmt.Errorf("read the head of %s#%d before completion: %w", key, number, err)
+	}
+	fetched, err := FetchPullRequest(ctx, waits, client, owner, repo, number)
+	fetched.headBefore = &head
+	return fetched, err
 }
 
 // ReadPullIdentity reads the IDs from GitHub without attributing the pull or recording a head.

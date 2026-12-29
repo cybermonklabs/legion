@@ -367,11 +367,10 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 // RuleRaiseCallsPerPass is the most GitHub requests one reconcile pass sends reading the rows a
-// raised AttributionRuleVersion offers (ListStalePullRequestHeads' rule half) and guarding the
-// moves of rows whose parent the App is installed on (moveParentPullRequests), which share it
-// (ruleRaiseBudget). Every try of a page is a request, charged before it is sent (callMeter); an
-// installation's lookup and its token's mint, which the App asks with its own key rather than an
-// installation's token, are not. It bounds a pass, not a clock: each pass runs for one 4.5-minute
+// raised AttributionRuleVersion offers (ListStalePullRequestHeads' rule half) and checking
+// installed-parent moves and historical debt (moveParentPullRequests). Each attempted page counts
+// before it is sent. Historical moves also count installation lookups and token mints. It bounds
+// a pass, not a clock: each pass runs for one 4.5-minute
 // due bucket (duty.LeasePeriod of ReconcileInterval), so the passes due in one UTC clock hour, 14
 // buckets, send at most 14 x 60 = 840 requests, and those due in any 60 minutes, 15 buckets, at
 // most 900, across every installation, where each bucket is served once. A pass cut short by
@@ -633,7 +632,7 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 		slog.Warn("dispatch delivery: partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
-	fetched, err := FetchPullRequest(ctx, r.clock, r.github, owner, repo, pr.Number)
+	fetched, err := fetchCompletingPullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number)
 	if err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped completing partial pull request: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
@@ -652,7 +651,7 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 	if fetched.MergedAt == nil {
 		return nil
 	}
-	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil); err != nil {
+	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil, r.events); err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited

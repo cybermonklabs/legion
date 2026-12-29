@@ -3,6 +3,7 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -594,5 +595,43 @@ func TestTheBackfillStoresTheHeadRepository(t *testing.T) {
 	}
 	if creditedTo(headRepo) != "someone/gadgets" {
 		t.Fatalf("after the backfill #%d's head repository is %q, want someone/gadgets", number, creditedTo(headRepo))
+	}
+}
+
+func TestReviewATaskBindingOfALegacyForkIsHeldByTheForksIdAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, headRepo, source string }{
+		{"control: a fork credited by its branch", "someone/gadgets", string(sourceBranch)},
+		{"a fork credited by a task binding", "someone/gadgets", string(sourceTaskBinding)},
+		{"control: the repository's own head credited by a task binding", "acme/gadgets", string(sourceTaskBinding)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newEveryMove(t)
+			const number = 2133
+			issue := m.issues.own
+			pull := firstSourcePull{title: "Tidy", branch: "legion/" + strings.ToLower(issue), merged: true, headRepo: tc.headRepo, commits: []string{"Tidy"}}
+			at := firstSourceMerged
+			if err := UpsertPullRequestHead(m.ctx, m.pool, nil, PullRequestHead{
+				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
+				State: "merged", IssueKey: &issue, AttributionSource: tc.source, AttributionComplete: true, MergeCommitSHA: strings.Repeat("e", 40),
+				Title: pull.title, URL: firstSourceURL(number), MergedAt: &at, EventAt: &at, CheckedAt: &at,
+				PullRepositoryID: testRepositoryID("acme/gadgets"), PullRequestID: testPullRequestID("acme/gadgets", number),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set attribution_rule = 20 where repo = 'acme/gadgets' and number = $1`, number); err != nil {
+				t.Fatal(err)
+			}
+			storeFirstSourceDelivery(t, m.ctx, m.pool, number, pull, &issue)
+			m.stored()
+			want := ""
+			if tc.headRepo == "acme/gadgets" {
+				want = issue
+			}
+			if head := creditedTo(readHead(t, m.ctx, m.pool, "acme/gadgets", number).IssueKey); head != want {
+				t.Errorf("the head is credited to %q, want %q", head, want)
+			}
+		})
 	}
 }

@@ -41,7 +41,8 @@ func TestIndependentInstalledParentUnknownHeadWaitsUntilGitHubConfirmsDeletion(t
 	if err := r.event(p, false); err != nil {
 		t.Fatal(err)
 	}
-	r.check("an installed parent's event with no head or stored identity", p, writerWant{unread: true, commits: 0})
+	// A27 keeps the stored issue because an omitted head provides no new identity evidence.
+	r.check("an installed parent's event with no head or stored identity", p, writerWant{issue: r.issue, incomplete: true, commits: 0})
 	due, err := ListStalePullRequestHeads(r.ctx, r.pool, 1)
 	if err != nil || len(due) != 1 || due[0].Repo != p.repo || due[0].Number != p.number {
 		t.Fatalf("control: the unresolved event offers %+v, %v; want %s ready for a refresh", due, err, p.key())

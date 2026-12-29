@@ -171,12 +171,20 @@ const seedHistoricalMovesQuery = `
 	on conflict (repo, number) do nothing`
 
 const owedMovesQuery = `
+	with debts as (
+		select repo, number, revision, historical from pull_request_moves_owed
+		union all
+		select repo, number, revision, true as historical from pull_request_moves_retained
+	), owed as (
+		select repo, number, max(revision) as revision, bool_or(historical) as historical
+		from debts group by repo, number
+	)
 	select o.repo, o.number, o.revision, o.historical, pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via)
-	from pull_request_moves_owed o
+	from owed o
 	left join pull_request_heads h on h.repo = o.repo and h.number = o.number
 	order by o.repo, o.number`
 
-const settleMoveQuery = `delete from pull_request_moves_owed where repo = $1 and number = $2 and revision = $3`
+const settleMoveQuery = `select pull_request_move_settle($1, $2, $3)`
 
 type parentRowCandidate struct {
 	repo       string
@@ -387,12 +395,7 @@ func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, 
 func moveIdentity(oldKey, urlRepo string, payload pullRequestPayload, stored storedHead) identityOut {
 	in := payloadIdentity(oldKey, stored, payload)
 	in.pullRepo = urlRepo
-	return headIdentity(in)
-}
-
-func lockedHeadOf(ctx context.Context, tx pgx.Tx, repo string, number int) (storedHead, error) {
-	_, locked, _, err := headIssueBefore(ctx, tx, repo, number)
-	return locked, err
+	return observedHeadIdentity(in)
 }
 
 func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate, headRepo string, cause error) {
@@ -418,10 +421,12 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 		return false, failed(err)
 	}
-	for _, key := range []string{row.repo, row.urlRepo} {
-		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
-			return false, failed(err)
-		}
+	repos := []string{row.repo, row.urlRepo}
+	if err := lockRepositoryHeadWrites(ctx, tx, repos); err != nil {
+		return false, failed(err)
+	}
+	if err := lockStoredPullRequestHeads(ctx, tx, repos, []int{row.number, row.number}); err != nil {
+		return false, failed(err)
 	}
 	var urlRepo *string
 	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
@@ -445,53 +450,65 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 	if installed {
 		readVia = ""
 	}
-	var moves []model.Event
-	if survivor == "" {
-		locked, err := lockedHeadOf(ctx, tx, row.repo, row.number)
+	destination, storedRepo := row.urlRepo, row.repo
+	if survivor != "" {
+		destination, storedRepo = survivor, survivor
+	}
+	keptIssue, locked, _, err := headIssueBefore(ctx, tx, storedRepo, row.number)
+	if err != nil {
+		return false, failed(err)
+	}
+	var droppedIssue *string
+	if survivor != "" {
+		droppedIssue, _, _, err = headIssueBefore(ctx, tx, row.repo, row.number)
 		if err != nil {
 			return false, failed(err)
 		}
-		out := moveIdentity(row.repo, row.urlRepo, payload, locked)
+	}
+	out := moveIdentity(row.repo, row.urlRepo, payload, locked)
+	var moves []model.Event
+	if out.refusedID > 0 || out.refusedID != locked.refusedID {
+		moves, err = writeHeadRepositoryRefusal(ctx, tx, r.events, storedRepo,
+			PullRequestKey{Repo: destination, Number: row.number}, payload.HTMLURL, out.refusedID, keptIssue, droppedIssue)
+		if err != nil {
+			return false, failed(err)
+		}
+	}
+	if survivor == "" {
 		if _, err := tx.Exec(ctx, `
 			update pull_request_heads set repo = $3, read_via = nullif($4, ''),
 				head_repo = coalesce(nullif($5, ''), head_repo),
-				head_repo_id = case when $5 <> '' then nullif($6::bigint, 0) else head_repo_id end,
-				head_repository_refused_id = nullif($7::bigint, 0)
+				head_repo_id = case when $5 <> '' then nullif($6::bigint, 0) else head_repo_id end
 			where repo = $1 and number = $2`,
-			row.repo, row.number, row.urlRepo, readVia, out.writeName, out.writeID, out.refusedID); err != nil {
+			row.repo, row.number, row.urlRepo, readVia, out.writeName, out.writeID); err != nil {
 			return false, failed(err)
 		}
 	} else {
-		var survivorIssue, droppedIssue *string
-		if err := tx.QueryRow(ctx, `select (select issue_key from pull_request_heads where repo = $1 and number = $3),
-			(select issue_key from pull_request_heads where repo = $2 and number = $3)`,
-			survivor, row.repo, row.number).Scan(&survivorIssue, &droppedIssue); err != nil {
-			return false, failed(err)
-		}
-		leftUnread := survivorIssue == nil && droppedIssue != nil
+		leftUnread := out.refusedID == 0 && keptIssue == nil && droppedIssue != nil
 		broker := r.events
-		if leftUnread {
+		if leftUnread || out.refusedID > 0 {
 			broker = nil
 		}
-		if moves, err = rekeyAndDropHead(ctx, tx, broker, row.repo, survivor, row.number, survivorIssue); err != nil {
-			return false, failed(err)
-		}
-		locked, err := lockedHeadOf(ctx, tx, survivor, row.number)
+		dropped, err := rekeyAndDropHead(ctx, tx, broker, row.repo, survivor, row.number, keptIssue)
 		if err != nil {
 			return false, failed(err)
 		}
-		out := moveIdentity(row.repo, row.urlRepo, payload, locked)
+		moves = append(moves, dropped...)
 		if _, err := tx.Exec(ctx, `
 			update pull_request_heads set read_via = case when read_via is null then nullif($3, '') else read_via end,
 				head_repo = coalesce(nullif($4, ''), head_repo),
 				head_repo_id = case when $4 <> '' then nullif($5::bigint, 0) else head_repo_id end,
-				head_repository_refused_id = nullif($7::bigint, 0),
 				checked_at = case when $6 then null else checked_at end
 			where repo = $1 and number = $2
-		`, survivor, row.number, readVia, out.writeName, out.writeID, leftUnread, out.refusedID); err != nil {
+		`, survivor, row.number, readVia, out.writeName, out.writeID, leftUnread); err != nil {
 			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number); err != nil {
+			return false, failed(err)
+		}
+	}
+	if out.refusedID > 0 {
+		if _, err := tx.Exec(ctx, followHeadIssue, destination, row.number, nil); err != nil {
 			return false, failed(err)
 		}
 	}
