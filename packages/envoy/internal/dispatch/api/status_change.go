@@ -280,20 +280,11 @@ func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bo
 func (s *server) planStatusChange(
 	ctx context.Context, key string, change statusChange, writer issueWriter, resumed *statusChangeRecovery,
 ) (statusChangePlan, error) {
-	pool, err := s.readyPool()
-	if err != nil {
-		return statusChangePlan{}, err
-	}
-	read, err := readStatusChange(ctx, pool, key, change)
-	if err != nil {
-		return statusChangePlan{}, err
-	}
 	for range parentLockAttempts {
-		plan, moved, err := s.planStatusChangeUnderLocks(ctx, key, change, writer, read, resumed)
-		if err != nil || moved == nil {
+		plan, moved, err := s.planStatusChangeUnderLocks(ctx, key, change, writer, resumed)
+		if err != nil || !moved {
 			return plan, err
 		}
-		read = *moved
 	}
 	return statusChangePlan{}, errorf(apicode.ParentContended,
 		"the issues that the status change of %s writes changed at each of %d attempts while this request waited to lock them, so nothing was applied: read the issue and retry",
@@ -301,17 +292,21 @@ func (s *server) planStatusChange(
 }
 
 func (s *server) planStatusChangeUnderLocks(
-	ctx context.Context, key string, change statusChange, writer issueWriter, read statusChangeRead, resumed *statusChangeRecovery,
-) (statusChangePlan, *statusChangeRead, error) {
-	tx, err := s.begin(ctx)
+	ctx context.Context, key string, change statusChange, writer issueWriter, resumed *statusChangeRecovery,
+) (_ statusChangePlan, moved bool, _ error) {
+	var held []string
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		read, err := readStatusChange(ctx, tx, key, change)
+		if err != nil {
+			return err
+		}
+		held = issueWriteLocks(read.steps(change))
+		return lockIssueWriteOwners(ctx, tx, held)
+	})
 	if err != nil {
-		return statusChangePlan{}, nil, err
+		return statusChangePlan{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	held := issueWriteLocks(read.steps(change))
-	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
-		return statusChangePlan{}, nil, err
-	}
 	// The route's pre-handler check (withinProjectScope) read the project of the issue the path
 	callerProject := writer.callerProject
 	var credential access.Credential
@@ -319,41 +314,41 @@ func (s *server) planStatusChangeUnderLocks(
 		credential = listedCredential(ctx, callerProject)
 		project, private, err := issueProject(ctx, tx, key)
 		if err != nil {
-			return statusChangePlan{}, nil, err
+			return statusChangePlan{}, false, err
 		}
 		if project == "" || !access.CredentialCovers(credential, project, private) {
-			return statusChangePlan{}, nil, outsideProjectScopeError(callerProject)
+			return statusChangePlan{}, false, outsideProjectScopeError(callerProject)
 		}
 	}
 	named, err := s.loadIssue(ctx, tx, key)
 	if err != nil {
-		return statusChangePlan{}, nil, err
+		return statusChangePlan{}, false, err
 	}
 	if change.expectedSeq != nil {
 		if resumed != nil {
 			if err := resumed.fence(*change.expectedSeq).refuseForeignEvents(ctx, tx, key); err != nil {
-				return statusChangePlan{}, nil, err
+				return statusChangePlan{}, false, err
 			}
 		} else if *change.expectedSeq != int64(named.LastSeq) {
-			return statusChangePlan{}, nil, errIssueChanged()
+			return statusChangePlan{}, false, errIssueChanged()
 		}
 	}
 	if named.ClosedAt != nil && change.status == "done" && !resumed.holds(key) {
-		return statusChangePlan{}, nil, errorf(apicode.IssueClosed, "issue is closed")
+		return statusChangePlan{}, false, errorf(apicode.IssueClosed, "issue is closed")
 	}
-	again, err := readStatusChange(ctx, tx, key, change)
+	read, err := readStatusChange(ctx, tx, key, change)
 	if err != nil {
-		return statusChangePlan{}, nil, err
+		return statusChangePlan{}, false, err
 	}
-	steps := slices.DeleteFunc(again.steps(change), func(step statusChangeStep) bool { return resumed.holds(step.key) })
+	steps := slices.DeleteFunc(read.steps(change), func(step statusChangeStep) bool { return resumed.holds(step.key) })
 	if !locksHeld(held, steps) {
-		return statusChangePlan{}, &again, nil
+		return statusChangePlan{}, true, nil
 	}
 	viewer, _ := viewerFrom(ctx)
 	hides := viewerHidesRows(ctx)
 	var keys []string
 	if callerProject != "" || hides {
-		keys = again.walked()
+		keys = read.walked()
 	} else {
 		keys = make([]string, 0, len(steps))
 		for _, step := range steps {
@@ -362,11 +357,11 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	rows, err := readIssueWriteRows(ctx, tx, keys)
 	if err != nil {
-		return statusChangePlan{}, nil, err
+		return statusChangePlan{}, false, err
 	}
 	var leftOut map[string]bool
 	if callerProject != "" || hides {
-		leftOut = again.leftOut(func(key string) bool {
+		leftOut = read.leftOut(func(key string) bool {
 			row := rows[key]
 			return callerProject != "" && !access.CredentialCovers(credential, row.project, row.private) ||
 				hides && !slices.Contains(viewer.Sees, row.project)
@@ -386,7 +381,7 @@ func (s *server) planStatusChangeUnderLocks(
 	steps = planned
 	for _, write := range writes.steps {
 		if _, err := s.authorizeManagementWrite(ctx, tx, writer, write, rows[write.key].provenSessions, nil, false); err != nil {
-			return statusChangePlan{}, nil, err
+			return statusChangePlan{}, false, err
 		}
 	}
 	var holds func(string) bool
@@ -397,24 +392,24 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	conflict, err := parentStatusConflictOf(ctx, tx, writes, holds, writer.callerProject)
 	if err != nil {
-		return statusChangePlan{}, nil, err
+		return statusChangePlan{}, false, err
 	}
 	var reopens []statusChangeEntry
 	if rule := s.deps.ParentStatusRule; named.ClosedAt != nil && change.status != "done" && rule.On() && !resumed.holds(key) {
 		var above []string
 		if above, err = refs.IssueAncestors(ctx, tx, named.Key); err != nil {
-			return statusChangePlan{}, nil, err
+			return statusChangePlan{}, false, err
 		}
 		if err = rule.requireChildReopenAuthority(ctx, tx, writer, named, above); err != nil {
-			return statusChangePlan{}, nil, err
+			return statusChangePlan{}, false, err
 		}
 		if change.dryRun {
 			if reopens, err = previewReopenAbove(ctx, tx, writer, rule, above); err != nil {
-				return statusChangePlan{}, nil, err
+				return statusChangePlan{}, false, err
 			}
 		}
 	}
-	return statusChangePlan{named: named, steps: steps, reopens: reopens, conflict: conflict}, nil, nil
+	return statusChangePlan{named: named, steps: steps, reopens: reopens, conflict: conflict}, false, nil
 }
 
 type statusChangeRun struct {
@@ -594,21 +589,25 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 	if body == "" && !run.pointed {
 		return nil
 	}
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
 	if body == "" {
+		tx, err := s.begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
 		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
 	}
-	writes := writequeue.New(tx, writequeue.Hooks{})
-	if err := lockPatchOwners(ctx, tx, run.key); err != nil {
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return lockPatchOwners(ctx, tx, run.key)
+	})
+	if err != nil {
 		return err
 	}
+	defer tx.Rollback(ctx)
+	writes := writequeue.New(tx, writequeue.Hooks{})
 	commented, stored, err := s.queueIssueComment(ctx, tx, writes, issueOwner(run.key), parentStatusRuleActor, body)
 	if err != nil {
 		return err

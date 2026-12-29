@@ -668,8 +668,6 @@
 //     or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
 //     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
 //     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
-//   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
-//     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
 //     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
 //     locks of accessrule.RecordReachedProjects.
