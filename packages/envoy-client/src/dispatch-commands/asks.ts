@@ -38,6 +38,7 @@ import {
   type ToolArguments,
 } from "./context";
 import { anchor, resolveArtifact } from "./document-targets";
+import { refuseUnplacedAsk } from "./older-server";
 import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import { formatOpenAsksSummary, waitsOnPerson } from "./render-item";
 import {
@@ -348,6 +349,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     resolved?.owner.kind === "project"
       ? await client.artifactAsk(resolved.artifact.id, askInput)
       : await client.ask(issue(), askInput);
+  refuseUnplacedAsk(ask, under);
   const askOwner =
     ask.issue_key !== null
       ? issueTopic(ask.issue_key)

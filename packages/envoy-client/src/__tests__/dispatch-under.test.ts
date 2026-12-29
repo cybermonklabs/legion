@@ -21,9 +21,11 @@ interface Recorded {
 
 const requests: Recorded[] = [];
 let stateDir = "";
+let olderServer = false;
 
 beforeEach(() => {
   requests.length = 0;
+  olderServer = false;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -36,6 +38,7 @@ function keyed(answer: Response, request: Request): Response {
 
 function commentAnswer(under: unknown): Record<string, unknown> {
   const base = { id: "comment-1", issue_key: "DSP-1", advice: ADVICE };
+  if (olderServer) return base;
   if (under === `dispatch://DSP-1/ask/${ASK}`) {
     return { ...base, ask_id: ASK, ask_waiting_on: "human" };
   }
@@ -76,7 +79,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
           question: body?.question,
           urgency: "med",
           advice: ADVICE,
-          ...(typeof body?.under === "string" ? { under: body.under } : {}),
+          ...(typeof body?.under === "string" && !olderServer ? { under: body.under } : {}),
         },
         { status: 201 }
       ),
@@ -86,8 +89,11 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   return Response.json({ error: "not found", code: "NOT_FOUND" }, { status: 404 });
 }) as typeof fetch;
 
-async function run(argv: readonly string[]): Promise<{ code: number; stdout: string }> {
+async function run(
+  argv: readonly string[]
+): Promise<{ code: number; stdout: string; stderr: string }> {
   let stdout = "";
+  let stderr = "";
   const code = await runDispatchCli(
     argv,
     {
@@ -102,13 +108,15 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
       stdout: (text) => {
         stdout += text;
       },
-      stderr: () => {},
+      stderr: (text) => {
+        stderr += text;
+      },
       readText: (path) => readFileSync(path, "utf-8"),
       cwd: stateDir,
       fetchImpl: stubDispatch,
     }
   );
-  return { code, stdout };
+  return { code, stdout, stderr };
 }
 
 function posted(): Recorded[] {
@@ -212,21 +220,60 @@ describe("dispatch comment --under", () => {
     expect(posted().map((request) => request.path)).toEqual(["/api/v1/issues/DSP-1/comments"]);
   });
 
-  test("under a message takes no mentions, and sends nothing", async () => {
+  test("under a message takes no mentions, also in a dry run, and sends nothing", async () => {
+    for (const dryRun of [[], ["--dry-run"]]) {
+      const { code, stdout } = await run([
+        "comment",
+        ...dryRun,
+        "--issue",
+        "DSP-1",
+        "--under",
+        `dispatch://DSP-1/message/${MESSAGE}`,
+        "--mention",
+        "role:legion-acme-architect",
+        "--body",
+        "Seen.",
+      ]);
+      expect(code, stdout).toBe(2);
+      expect(stdout).toContain("a reply to a message takes no mentions");
+    }
+    expect(posted()).toEqual([]);
+  });
+
+  test("under an ask takes turn, as a reply to the ask does", async () => {
     const { code, stdout } = await run([
       "comment",
-      "--issue",
-      "DSP-1",
       "--under",
-      `dispatch://DSP-1/message/${MESSAGE}`,
-      "--mention",
-      "role:legion-acme-architect",
+      `dispatch://DSP-1/ask/${ASK}`,
+      "--turn",
+      "agent",
       "--body",
-      "Seen.",
+      "Still on it.",
+    ]);
+    expect(code, stdout).toBe(0);
+    expect(posted()[0]?.body).toMatchObject({ under: `dispatch://DSP-1/ask/${ASK}`, turn: "agent" });
+  });
+
+  test("under that names no issue, without --issue, says so", async () => {
+    const { code, stdout } = await run(["comment", "--under", "garbage text", "--body", "x"]);
+    expect(code, stdout).toBe(2);
+    expect(stdout).toContain('under "garbage text" names no issue');
+    expect(posted()).toEqual([]);
+  });
+
+  test("a server older than under is reported, not taken as placed", async () => {
+    olderServer = true;
+    const { code, stdout, stderr } = await run([
+      "comment",
+      "--under",
+      `dispatch://DSP-1/ask/${ASK}`,
+      "--body",
+      "Placed?",
     ]);
     expect(code, stdout).not.toBe(0);
-    expect(stdout).toContain("mentions");
-    expect(posted()).toEqual([]);
+    expect(`${stdout}${stderr}`).toContain(
+      `Dispatch posted comment comment-1 without its place under dispatch://DSP-1/ask/${ASK}: this Dispatch server predates under`
+    );
   });
 
   test("under beside reply_to is refused before anything is sent", async () => {
@@ -296,6 +343,16 @@ describe("dispatch ask --under", () => {
     const [ask] = posted();
     expect(ask?.path).toBe("/api/v1/issues/DSP-1/asks");
     expect(ask?.body).toMatchObject({ under });
+  });
+
+  test("a server older than under is reported, not taken as placed", async () => {
+    olderServer = true;
+    const under = `dispatch://DSP-1/comment/${COMMENT}`;
+    const { code, stdout, stderr } = await run(["ask", "--under", under, "--question", "Which?"]);
+    expect(code, stdout).not.toBe(0);
+    expect(`${stdout}${stderr}`).toContain(
+      `Dispatch opened ask ask-a without its place under ${under}: this Dispatch server predates under`
+    );
   });
 
   test("under a node of another issue than --issue names is refused before anything is sent", async () => {

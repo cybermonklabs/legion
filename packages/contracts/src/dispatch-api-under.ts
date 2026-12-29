@@ -1,33 +1,32 @@
 import type { CreateCommentInput, CreateMessageInput } from "./dispatch-api.generated";
-import { decodeBlockId, ISSUE_KEY_PATTERN } from "./dispatch-block-ref";
+import { ISSUE_KEY_PATTERN } from "./dispatch-block-ref";
 
-const UUID = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}";
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const MESSAGE_ADDRESS = new RegExp(
-  `^dispatch://(${ISSUE_KEY_PATTERN.source.slice(1, -1)})/message/(${UUID})(?:#b-(.*))?$`,
-  "s"
+  `^dispatch://(${ISSUE_KEY_PATTERN.source.slice(1, -1)})/message/(${UUID})$`
 );
+
+const ASK_ADDRESS = new RegExp(`^dispatch://${ISSUE_KEY_PATTERN.source.slice(1, -1)}/ask/${UUID}$`);
+
+export function underAsk(under: string): boolean {
+  return ASK_ADDRESS.test(under);
+}
 
 export interface UnderMessage {
   readonly issue: string;
   readonly id: string;
-  readonly block?: string;
 }
 
 export function underMessage(under: string): UnderMessage | undefined {
   const match = MESSAGE_ADDRESS.exec(under);
   if (match === null) return undefined;
-  const [, issue = "", id = "", fragment] = match;
-  if (fragment === undefined) return { issue, id: id.toLowerCase() };
-  const block = decodeBlockId(fragment);
-  return block === undefined ? undefined : { issue, id: id.toLowerCase(), block };
+  const [, issue = "", id = ""] = match;
+  return { issue, id };
 }
 
 export interface UnderWriter<Comment, Message> {
   comment(issue: string, input: Pick<CreateCommentInput, "body" | "under">): Promise<Comment>;
-  message(
-    issue: string,
-    input: Pick<CreateMessageInput, "body" | "in_reply_to" | "in_reply_to_block">
-  ): Promise<Message>;
+  message(issue: string, input: Pick<CreateMessageInput, "body" | "in_reply_to">): Promise<Message>;
 }
 
 export type UnderWritten<Comment, Message> =
@@ -44,10 +43,6 @@ export async function writeUnder<Comment, Message>(
   if (parent === undefined) {
     return { kind: "comment", comment: await writer.comment(issue, { body, under }) };
   }
-  const message = await writer.message(issue, {
-    body,
-    in_reply_to: parent.id,
-    ...(parent.block === undefined ? {} : { in_reply_to_block: parent.block }),
-  });
+  const message = await writer.message(issue, { body, in_reply_to: parent.id });
   return { kind: "message", message, inReplyTo: parent.id };
 }

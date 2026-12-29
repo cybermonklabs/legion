@@ -313,6 +313,10 @@ func TestUnderThatNamesNoNodeTheWriterMayStandUnderIsRefusedAlike(t *testing.T) 
 				{"of another project", f.privateCommentRef},
 				{"kept for its author alone", "dispatch://" + f.issue + "/comment/" + hidden},
 				{"no address", "a thought"},
+				{"a page of the issue", "dispatch://" + f.issue + "/log"},
+				{"the issue with a trailing space", "dispatch://" + f.issue + " "},
+				{"a block of a comment", f.commentRef + "#b-b2"},
+				{"a comment's id in capitals", "dispatch://" + f.issue + "/comment/" + strings.ToUpper(f.comment)},
 			} {
 				body := map[string]any{"under": target.under}
 				for key, value := range route.body {
@@ -603,6 +607,49 @@ func TestARepeatOfAWriteUnderItsIssueAnswersUnderAgain(t *testing.T) {
 				t.Errorf("the repeat answers under %v, want %q as the write did: %s", is.Under, under, again.Body.String())
 			}
 		})
+	}
+}
+
+func TestARepeatAfterALostAnswerOfACommentUnderItsIssueAnswersUnderAgain(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	ctx := context.Background()
+	if _, err := f.database.Pool.Exec(ctx, `create function lose_under_answer() returns trigger language plpgsql as $$ begin raise exception 'the test loses the answer'; end $$;
+		create trigger lose_under_answer before update on request_keys for each row when (new.idempotency_key like 'under-lost-%' and new.status is not null) execute function lose_under_answer()`); err != nil {
+		t.Fatal(err)
+	}
+	under := "dispatch://" + f.issue
+	writes := []struct {
+		name, path string
+		body       map[string]any
+	}{
+		{"a comment", "/api/v1/issues/" + f.issue + "/comments", map[string]any{"body": "Said once.", "under": under}},
+		{"a comment by v2", "/api/v2/issues/" + f.issue + "/comments", map[string]any{"body": "Said once more.", "under": under}},
+	}
+	keys, ids := map[string]string{}, map[string]string{}
+	for _, write := range writes {
+		keys[write.name] = "under-lost-" + uuid.NewString()
+		first := keyedRequest(t, f.handler, http.MethodPost, write.path, write.body, "alice", keys[write.name])
+		if first.Code != http.StatusCreated {
+			t.Fatalf("%s: status=%d body=%s, want 201", write.name, first.Code, first.Body.String())
+		}
+		ids[write.name] = decodeBody[writtenUnder](t, first).ID
+	}
+	if _, err := f.database.Pool.Exec(ctx, `drop trigger lose_under_answer on request_keys; update request_keys set leased_at=now()-interval '1 hour' where idempotency_key like 'under-lost-%'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, write := range writes {
+		again := keyedRequest(t, f.handler, http.MethodPost, write.path, write.body, "alice", keys[write.name])
+		if again.Code != http.StatusCreated {
+			t.Fatalf("%s repeated: status=%d body=%s, want 201", write.name, again.Code, again.Body.String())
+		}
+		is := decodeBody[writtenUnder](t, again)
+		if is.ID != ids[write.name] {
+			t.Errorf("%s: the repeat answers %s, not the %s it wrote", write.name, is.ID, ids[write.name])
+		}
+		if is.Under == nil || *is.Under != under {
+			t.Errorf("%s: the repeat after a lost answer answers under %v, want %q: %s", write.name, is.Under, under, again.Body.String())
+		}
 	}
 }
 
