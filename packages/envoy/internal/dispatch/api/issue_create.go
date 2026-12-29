@@ -125,10 +125,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	input.Title = create.title
-	waits, blockers, advances, assignee := create.waits, create.waits.targets, create.advances, create.assignee
-	parentKey, labels, priority := create.parentKey, create.labels, create.priority
-	components, componentsProvided, repo, dueDate := create.components, create.componentsProvided, create.repo, create.dueDate
-	callerProject, external := caller.callerProject, create.external
+	parentKey, external, repo := create.parentKey, create.external, create.repo
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
 	// create's record of what it went past must be the refusal an unforced create would have met,
 	// and two reads would drift. The gate bounds and logs its own read (duplicateGate), and a read
@@ -200,6 +197,28 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 
+	for {
+		err := s.createIssueAttempt(w, r, input, outage, caller, create, outcome, nearCopyRecord, recordInTx, opening)
+		waiting, err := waitRankWriteLocks(r.Context(), s.deps.Store.Pool, err)
+		if !waiting || err != nil {
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+			}
+			return
+		}
+	}
+}
+
+func (s *server) createIssueAttempt(
+	w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate,
+	caller issueWriter, create issueCreate, outcome nearCopyOutcome, nearCopyRecord nearCopyCheckRow,
+	recordInTx bool, opening *model.OpeningGitHubReference,
+) (contended error) {
+	actor := caller.actor
+	waits, blockers, advances, assignee := create.waits, create.waits.targets, create.advances, create.assignee
+	parentKey, labels, priority := create.parentKey, create.labels, create.priority
+	components, componentsProvided, repo, dueDate := create.components, create.componentsProvided, create.repo, create.dueDate
+	callerProject, external := caller.callerProject, create.external
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -267,13 +286,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	for _, project := range rankProjects {
 		projectOwners = append(projectOwners, store.ProjectOwner(project))
 	}
-	// Board moves take this lock before the project owners whose order they publish.
-	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// Take the project owner lock before authorizing against its controller row. A
-	// publication or clear takes these locks in the same order.
 	var number int
 	var artifactID string
 	if err := store.LockOwnersAndRead(r.Context(), tx, projectOwners, `
@@ -281,6 +293,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	`, []any{input.Project}, &number, &artifactID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if err := s.lockRankWriteOwners(r.Context(), tx, true,
+		issueOwner(fmt.Sprintf("%s-%d", input.Project, number)).event("", actor, nil)); err != nil {
+		return err
+	}
+	if err := boardrank.TryRankKeys(r.Context(), tx, []string{input.Project}); err != nil {
+		return err
 	}
 	rankOrdersBefore, err := readRankOrders(r.Context(), tx, rankProjects)
 	if err != nil {
@@ -622,6 +641,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &issue)
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
+	return
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project

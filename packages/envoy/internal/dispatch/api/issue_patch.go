@@ -600,11 +600,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			}
 		}
 		authorityChain = checkStatusRights || provenSessions || fold != nil
-		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
-			if err := boardrank.Lock(ctx, tx, project); err != nil {
-				return issueWriteResult{}, err
-			}
-		}
 	}
 
 	if call.outageEnd != nil {
@@ -702,8 +697,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	if rankPlan.Equal {
-		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
+	rankWrite := input.Rank != nil || restoreRank
+	if rankWrite {
+		projects := rankPlan.RankProjects
+		if restoreRank {
+			projects = []string{project}
+		}
+		if err := boardrank.TryRankKeys(ctx, tx, projects); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -1047,7 +1047,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		if err := s.deps.Events.LockOwners(ctx, tx, rankOrderOwners(projects, actor)...); err != nil {
+		if err := s.lockRankWriteOwners(ctx, tx, rankWrite, rankOrderOwners(projects, actor)...); err != nil {
 			return issueWriteResult{}, err
 		}
 		if rankOrdersBefore, err = readRankOrders(ctx, tx, projects); err != nil {
@@ -1199,7 +1199,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		addOwner(notice.IssueKey)
 	}
 	if len(owners) > 1 {
-		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
+		if err := s.lockRankWriteOwners(ctx, tx, rankWrite, owners...); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
