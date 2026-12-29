@@ -227,6 +227,22 @@ test("a kept line names the request alone while its run can still move on, and i
   }
 });
 
+test("the box names only what this server can do", async () => {
+  for (const [shape, words] of [
+    [{ asks: true, canChange: true }, "Search, ask, or say what to change"],
+    [{ asks: false, canAnswer: true, canChange: true }, "Search, or say what to change"],
+    [{ asks: false, canChange: false }, "Search"],
+  ] as const) {
+    const bar = openBar(shape);
+    try {
+      await flush();
+      expect(box().getAttribute("placeholder")).toBe(words);
+    } finally {
+      bar.restore();
+    }
+  }
+});
+
 test("a kept run is offered on every page of the tab", async () => {
   const bar = openBar();
   try {

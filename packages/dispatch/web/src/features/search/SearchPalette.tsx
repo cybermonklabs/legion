@@ -118,7 +118,11 @@ const PROJECTS_GROUP_ID = "search-group-projects";
 const RECENT_GROUP_ID = "search-group-recent";
 const RESULTS_ID = "search-results";
 const ALL_HITS_ID = "search-option-all-hits";
-const BOX_PLACEHOLDER = "Search, ask, or say what to change";
+function boxPlaceholder(asks: boolean, changes: boolean): string {
+  if (asks && changes) return "Search, ask, or say what to change";
+  if (changes) return "Search, or say what to change";
+  return asks ? "Search, or ask" : "Search";
+}
 const NEXT_STEP_ID = "search-next-step";
 const OPERATOR_WORDS = /"|(?:^|\s)-\S|\sOR\s/u;
 const ISSUE_KEY_LEAD = /^([A-Z][A-Z0-9]*-[1-9][0-9]*) (.+)$/u;
@@ -768,12 +772,13 @@ function PaletteDialog({
       };
     });
   const actionNamed = actionOptions.some((option) => option.leads);
+  const asks =
+    answersQuestions(capability) &&
+    capability?.can_change === true &&
+    configured === true &&
+    login !== undefined;
   const changeBar = usePlanBar({
-    asks:
-      answersQuestions(capability) &&
-      capability?.can_change === true &&
-      configured === true &&
-      login !== undefined,
+    asks,
     canChange: capability?.can_change === true,
     context: scope.context,
     inputRef,
@@ -1135,7 +1140,9 @@ function PaletteDialog({
               }
               onKeyDown={handleKeyDown}
               onStop={changeBar.stop}
-              placeholder={changeBar.box?.placeholder ?? BOX_PLACEHOLDER}
+              placeholder={
+                changeBar.box?.placeholder ?? boxPlaceholder(asks, capability?.can_change === true)
+              }
               scope={scope.chip}
               value={changeBar.box?.value ?? query}
             />
