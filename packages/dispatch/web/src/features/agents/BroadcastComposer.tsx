@@ -252,7 +252,7 @@ export function BroadcastComposer({
       {}
       <MentionField
         body={body}
-        className="text-sm narrow-or-short:mt-0 narrow-or-short:max-h-32 narrow-or-short:min-h-16! narrow-or-short:field-sizing-content short:max-h-16"
+        className="[--growing-limit:20dvh] narrow-or-short:mt-0 narrow-or-short:[--growing-limit:8rem] narrow-or-short:[--growing-start:4rem]! short:[--growing-limit:4rem]"
         fieldRef={fieldRef}
         held={held}
         issueKey={isBroadcast ? undefined : mode.issueKey}

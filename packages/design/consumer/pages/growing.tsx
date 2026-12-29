@@ -32,6 +32,12 @@ export function Page() {
       <div style={{ "--growing-limit": "96px" } as CSSProperties}>
         <GrowingTextarea label="Notes where there is little room" />
       </div>
+      <div style={{ "--growing-start": "96px" } as CSSProperties}>
+        <GrowingTextarea label="Notes that start taller" />
+      </div>
+      <div className="flex rounded-md border border-border p-2 text-lg focus-within:border-focus">
+        <GrowingTextarea focusShownBy="container" label="Notes in a line of its own look" />
+      </div>
       <div className="h-screen rounded-md bg-surface-hover" />
       <div className="flex flex-col gap-2">
         <label htmlFor="notes">Notes</label>

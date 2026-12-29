@@ -191,7 +191,6 @@ export function CreateIssueDialog({
           </label>
           <MentionField
             body={spec}
-            className="text-sm"
             fieldRef={specRef}
             held={held}
             label="Spec (optional)"

@@ -1,4 +1,5 @@
 import type { DispatchWritingBoxRow } from "@legion/contracts";
+import { GrowingTextarea, PaletteScope } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,
@@ -21,18 +22,8 @@ import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  focusBorder,
-  pageHairBorder,
-  pagePaperBg,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import {
-  inputClasses,
-  pageInkText,
-  pageMutedText,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { pageHairBorder, textPrimaryOnSurface } from "../../theme/classes";
+import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import {
@@ -51,127 +42,15 @@ import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
 
 const ON_PAGE = {
-  field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   label: pageMutedText,
   mentions: `${pageHairBorder} ${pageInkText}`,
 } as const;
 
-const LOOK_LINE_MAX = 150;
-
-function fitToText(
-  node: HTMLTextAreaElement,
-  minimumHeight = 0,
-  maximumHeight = LOOK_LINE_MAX,
-  grown = false
-): number {
-  if (minimumHeight > 0 && Number.parseFloat(node.style.height) > 0) {
-    const inner = node.clientHeight;
-    if (grown || inner <= minimumHeight) {
-      const needed = node.scrollHeight;
-      if (needed <= Math.max(inner, minimumHeight)) return minimumHeight;
-      if (grown) {
-        holdInnerHeight(node, needed, maximumHeight);
-        return minimumHeight;
-      }
-    }
-  }
-  setOverflowY(node, "hidden");
-  node.style.height = "auto";
-  const minimum = node.clientHeight;
-  holdInnerHeight(node, node.scrollHeight, maximumHeight);
-  return minimum;
-}
-
-function holdInnerHeight(node: HTMLTextAreaElement, inner: number, maximumHeight: number): void {
-  const style = getComputedStyle(node);
-  const px = (value: string) => Number.parseFloat(value) || 0;
-  const frame =
-    style.boxSizing === "border-box"
-      ? px(style.borderTopWidth) + px(style.borderBottomWidth)
-      : -(px(style.paddingTop) + px(style.paddingBottom));
-  const height = inner + frame;
-  node.style.height = `${Math.min(maximumHeight, height)}px`;
-  setOverflowY(node, height > maximumHeight ? "" : "hidden");
-}
-
-function setOverflowY(node: HTMLTextAreaElement, value: "" | "hidden"): void {
-  if (node.style.overflowY !== value) node.style.overflowY = value;
-}
-
-const fitsDue = new Map<HTMLTextAreaElement, () => void>();
-let fitFrame = 0;
-function fitNextFrame(node: HTMLTextAreaElement, fit: () => void): void {
-  fitsDue.set(node, fit);
-  if (fitFrame !== 0) return;
-  fitFrame = requestAnimationFrame(() => {
-    fitFrame = 0;
-    const due = [...fitsDue.values()];
-    fitsDue.clear();
-    for (const each of due) each();
-  });
-}
-
-interface FittedBox {
-  width: number;
-  readonly fit: () => void;
-}
-const fittedBoxes = new Map<HTMLTextAreaElement, FittedBox>();
-let watchedFonts: FontFaceSet | undefined;
-
-function fitResized(): void {
-  const resized: FittedBox[] = [];
-  for (const [node, box] of fittedBoxes) {
-    const width = node.offsetWidth;
-    if (width === box.width) continue;
-    box.width = width;
-    resized.push(box);
-  }
-  for (const box of resized) box.fit();
-}
-
-function fitInNewFace(): void {
-  for (const box of fittedBoxes.values()) box.fit();
-}
-
-function watchFit(node: HTMLTextAreaElement, fit: () => void): () => void {
-  const box: FittedBox = { fit, width: node.offsetWidth };
-  if (fittedBoxes.size === 0) {
-    window.addEventListener("resize", fitResized);
-    watchedFonts = document.fonts;
-    watchedFonts?.addEventListener("loadingdone", fitInNewFace);
-  }
-  fittedBoxes.set(node, box);
-  const sizes =
-    typeof ResizeObserver === "undefined"
-      ? undefined
-      : new ResizeObserver(() => {
-          const width = node.offsetWidth;
-          if (width === box.width) return;
-          box.width = width;
-          fitNextFrame(node, fit);
-        });
-  sizes?.observe(node, { box: "border-box" });
-  return () => {
-    sizes?.disconnect();
-    fitsDue.delete(node);
-    fittedBoxes.delete(node);
-    if (fittedBoxes.size > 0) return;
-    window.removeEventListener("resize", fitResized);
-    watchedFonts?.removeEventListener("loadingdone", fitInNewFace);
-    watchedFonts = undefined;
-  };
-}
-
-function onlyAdded(before: string, after: string): boolean {
-  const added = after.length - before.length;
-  if (added <= 0) return false;
-  let start = 0;
-  while (start < before.length && before.charCodeAt(start) === after.charCodeAt(start)) start += 1;
-  for (let at = start; at < before.length; at += 1) {
-    if (before.charCodeAt(at) !== after.charCodeAt(at + added)) return false;
-  }
-  return true;
-}
+const STARTS_BY_TOUCH = {
+  1: "touch-floor:[--growing-start:2.75rem]",
+  2: "touch-floor:[--growing-start:calc(2lh+1rem+2px)]",
+  3: "touch-floor:[--growing-start:calc(3lh+1rem+2px)]",
+} as const;
 
 export interface SharedDraft {
   readonly askId: string;
@@ -199,7 +78,6 @@ export function MentionField({
   className,
   describedBy,
   doors,
-  fieldClassName,
   fieldRef,
   held = false,
   inline = false,
@@ -231,7 +109,6 @@ export function MentionField({
   readonly className?: string;
   readonly describedBy?: readonly string[];
   readonly doors?: readonly RefPickerDoor[];
-  readonly fieldClassName?: string;
   readonly fieldRef?: Ref<MentionFieldHandle | null>;
   readonly held?: boolean;
   readonly inline?: boolean;
@@ -253,7 +130,7 @@ export function MentionField({
   readonly placeholder?: string;
   readonly project?: string;
   readonly readOnly?: boolean;
-  readonly rows?: number;
+  readonly rows?: keyof typeof STARTS_BY_TOUCH;
   readonly sharedDraft?: SharedDraft;
   readonly targets?: {
     readonly label: string;
@@ -262,26 +139,14 @@ export function MentionField({
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
   const tooltips = useTooltips();
-  const fieldLook =
-    fieldClassName ?? (tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field);
   const labelLook = tooltips ? textSecondaryOnSurface : ON_PAGE.label;
   const element = useRef<HTMLTextAreaElement | null>(null);
   const [caret, setCaret] = useState(0);
   const [focused, setFocused] = useState(false);
-  const [inlineHeight, setInlineHeight] = useState(0);
-  const inlineFit = useRef({ minimum: 0, text: "", width: 0 });
-  const fitInline = useCallback((node: HTMLTextAreaElement) => {
-    const last = inlineFit.current;
-    const width = node.offsetWidth;
-    const grown = width === last.width && onlyAdded(last.text, node.value);
-    last.minimum = fitToText(node, last.minimum, Number.POSITIVE_INFINITY, grown);
-    last.text = node.value;
-    last.width = width;
-    setInlineHeight(Number.parseFloat(node.style.height));
-  }, []);
   const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
     undefined
   );
+  const fieldId = useId();
   const listboxId = useId();
   const delivered = writing.delivers;
   const words = pickerWordsFor(pickerWords ?? REF_PICKER_DEFAULT_WORDS, writing);
@@ -386,85 +251,64 @@ export function MentionField({
     [attachHistory]
   );
 
-  const lookLineMinimum = useRef(0);
-  const lookLineText = useRef("");
+  const [height, setHeight] = useState(0);
   useLayoutEffect(() => {
-    lookLineMinimum.current = 0;
-    const node = element.current;
-    if ((look === undefined && !inline) || node === null) return;
-    return watchFit(node, () => {
-      if (look === undefined) fitInline(node);
-      else lookLineMinimum.current = fitToText(node);
-    });
-  }, [fitInline, inline, look]);
-
-  useLayoutEffect(() => {
-    const node = element.current;
-    if (look === undefined || node === null) return;
-    const grown = onlyAdded(lookLineText.current, node.value);
-    lookLineText.current = node.value;
-    lookLineMinimum.current = fitToText(node, lookLineMinimum.current, LOOK_LINE_MAX, grown);
-  }, [body, look]);
-
-  useLayoutEffect(() => {
-    const node = element.current;
-    if (!inline || look !== undefined || node === null) return;
-    if (inlineFit.current.minimum === 0 || node.value !== inlineFit.current.text) fitInline(node);
-  }, [body, fitInline, inline, look]);
+    if (open && element.current?.value === body) setHeight(element.current.offsetHeight);
+  }, [body, open]);
 
   return (
     <>
-      <label
+      <div
         className={
           labelClassName ??
           (look === undefined ? `block text-sm font-medium ${labelLook}` : "contents")
         }
       >
-        {labelHidden ? null : label}
-        <textarea
-          aria-activedescendant={picker.activeId}
-          aria-controls={open ? listboxId : undefined}
-          aria-describedby={describedBy?.join(" ") || undefined}
-          {...heldField(held)}
-          aria-label={label}
+        {labelHidden ? null : <label htmlFor={fieldId}>{label}</label>}
+        <div
           className={
-            look === undefined
-              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
-              : `${look} ${className ?? ""}`
+            look ??
+            `mt-1 ${inline ? "" : `[--growing-start:6rem] ${STARTS_BY_TOUCH[rows]}`} ${className ?? ""}`
           }
-          maxLength={maxLength}
-          onChange={(event) => changed(event.target.value, event.target.selectionStart)}
-          onDrop={onDrop}
-          onInput={
-            inline && look === undefined
-              ? (event: SyntheticEvent<HTMLTextAreaElement>) => fitInline(event.currentTarget)
-              : undefined
-          }
-          onBlur={() => {
-            setFocused(false);
-            onBlur?.();
-          }}
-          onFocus={(event: SyntheticEvent<HTMLTextAreaElement>) => {
-            setCaret(event.currentTarget.selectionStart);
-            setFocused(true);
-            onFocus?.();
-          }}
-          onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
-            onKeyDown?.(event);
-            textareaListNewline(event, event.currentTarget, newlineKey);
-          }}
-          onPaste={onPaste}
-          onSelect={(event: SyntheticEvent<HTMLTextAreaElement>) =>
-            setCaret(event.currentTarget.selectionStart)
-          }
-          placeholder={placeholder}
-          readOnly={readOnly || held}
-          ref={bodyFieldRef}
-          rows={rows}
-          value={body}
-          {...(askAnswer ? { "data-ask-answer": "" } : {})}
-        />
-      </label>
+        >
+          <PaletteScope name={tooltips ? null : "page"}>
+            <GrowingTextarea
+              id={fieldId}
+              label={label}
+              aria-activedescendant={picker.activeId}
+              aria-controls={open ? listboxId : undefined}
+              aria-describedby={describedBy?.join(" ") || undefined}
+              {...heldField(held)}
+              focusShownBy={look === undefined ? "outline" : "container"}
+              maxLength={maxLength}
+              onChange={(event) => changed(event.target.value, event.target.selectionStart)}
+              onDrop={onDrop}
+              onBlur={() => {
+                setFocused(false);
+                onBlur?.();
+              }}
+              onFocus={(event: SyntheticEvent<HTMLTextAreaElement>) => {
+                setCaret(event.currentTarget.selectionStart);
+                setFocused(true);
+                onFocus?.();
+              }}
+              onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+                onKeyDown?.(event);
+                textareaListNewline(event, event.currentTarget, newlineKey);
+              }}
+              onPaste={onPaste}
+              onSelect={(event: SyntheticEvent<HTMLTextAreaElement>) =>
+                setCaret(event.currentTarget.selectionStart)
+              }
+              placeholder={placeholder}
+              readOnly={readOnly || held}
+              ref={bodyFieldRef}
+              value={body}
+              {...(askAnswer ? { "data-ask-answer": "" } : {})}
+            />
+          </PaletteScope>
+        </div>
+      </div>
       {parties.length === 0 ? null : (
         <ul
           aria-label={targets?.label ?? "Mention targets"}
@@ -487,7 +331,7 @@ export function MentionField({
       {look === undefined ? (
         <RefPickerList
           id={listboxId}
-          layoutAbove={`${inlineHeight} ${parties.join(" ")}`}
+          layoutAbove={`${height} ${parties.join(" ")}`}
           onTake={takePick}
           picker={picker}
           words={words}

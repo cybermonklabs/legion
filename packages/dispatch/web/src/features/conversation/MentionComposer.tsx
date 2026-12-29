@@ -1960,7 +1960,7 @@ function ComposerControls({
       ) : null}
       <MentionField
         body={body}
-        fieldClassName={tones.field}
+        className={docked && !compact ? "mb-2" : undefined}
         fieldRef={field}
         held={sending}
         inline={inline}

@@ -252,11 +252,8 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
           .poll(() => pickerRows(layoutList))
           .toEqual(sessions.map((session) => `Agents: ${session.title}`));
         await expectPickerSelection(layoutField, layoutList, firstId, 0);
-        expect(typing.scrollReads).toBeGreaterThanOrEqual("icker".length);
         expect.soft(typing.optionLayouts, "unchanged prefix repeats no picker placement").toBe(0);
-        expect.soft(typing.autoWrites, "minimum-height typing needs no destructive reset").toBe(0);
         expect.soft(typing.heightWrites, "minimum-height typing writes no height").toBe(0);
-        expect.soft(typing.resetReads, "minimum-height typing reads at the held height").toBe(0);
         expect((await mentionFieldGeometry(layoutField)).height).toBe(minimum.height);
 
         await layoutField.press("ArrowDown");
@@ -288,11 +285,9 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
         const growth = await probe.read();
         const grown = await mentionFieldGeometry(layoutField);
         await expect(layoutField).toHaveValue(longDraft);
-        expect(grown.inlineHeight).toBe("150px");
         expect(grown.height).toBe(150);
         expect(grown.scrollHeight).toBeGreaterThan(grown.clientHeight);
-        expect(growth.autoWrites).toBeGreaterThan(0);
-        expect(growth.resetReads).toBeGreaterThan(0);
+        expect(growth.heightWrites, "a draft past the limit writes no height").toBe(0);
 
         await layoutField.press("ControlOrMeta+A");
         await layoutField.press("Backspace");
@@ -304,7 +299,6 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
         await nextFrames(page);
         const short = await probe.read();
         await expect(layoutField).toHaveValue("ok");
-        expect.soft(short.autoWrites, "typing after shrink needs no destructive reset").toBe(0);
         expect.soft(short.heightWrites, "typing after shrink writes no height").toBe(0);
         await layoutForm.getByRole("button", { exact: true, name: "Send" }).click();
         await expect(layoutField).toHaveValue("");

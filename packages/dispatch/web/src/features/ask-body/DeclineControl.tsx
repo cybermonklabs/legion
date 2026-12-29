@@ -12,7 +12,6 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
-  focusBorder,
   pageFailedText,
   pageHairBorder,
   pagePaperBg,
@@ -60,7 +59,6 @@ const TONES = {
     dialog: card,
     explained: textMutedOnSurface,
     failed: dangerText,
-    field: undefined,
     heading: textSecondaryOnSurface,
     label: undefined,
   },
@@ -72,7 +70,6 @@ const TONES = {
     dialog: `${pageHairBorder} ${pagePaperBg}`,
     explained: pageMutedText,
     failed: pageFailedText,
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
     heading: pageInkText,
     label: `block text-sm font-medium ${pageMutedText}`,
   },
@@ -145,9 +142,8 @@ function DeclineDialog({
           </p>
           <MentionField
             body={note}
-            className="text-sm"
+            className="[--growing-limit:20dvh]"
             describedBy={[countId]}
-            fieldClassName={tones.field}
             fieldRef={(handle) => {
               textareaRef.current = handle?.textarea() ?? null;
             }}

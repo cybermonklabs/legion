@@ -597,9 +597,6 @@ registerText(
   THEME_COLORS["selection-bar"]
 );
 
-export const growingField =
-  "field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!";
-
 registerText("rail primary text", THEME_COLORS["rail-ink"], THEME_COLORS.rail);
 registerText("rail secondary text", THEME_COLORS["rail-ink-secondary"], THEME_COLORS.rail);
 registerText("rail muted text", THEME_COLORS["rail-ink-muted"], THEME_COLORS.rail);
@@ -762,7 +759,7 @@ export const pageComposer = {
   },
   controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
   field:
-    "block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet max-[761px]:group-focus-within:basis-full",
+    "min-w-0 flex-1 text-[15px] leading-6 text-page-ink [--growing-limit:150px] max-[761px]:group-focus-within:basis-full",
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
   option:

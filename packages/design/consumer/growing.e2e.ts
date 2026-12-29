@@ -106,6 +106,43 @@ test("a growing text area in a place with little room stops at the lower limit o
   expect(await drawn(page, field)).toEqual({ height: 96, scrolls: true });
 });
 
+test("a growing text area starts at the height that its place sets, and grows from there", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const field = page.getByRole("textbox", { name: "Notes that start taller" });
+  expect(await drawn(page, field)).toEqual({ height: 96, scrolls: false });
+  await field.fill("1\n2\n3\n4\n5");
+  expect(await drawn(page, field)).toEqual({ height: 18 + 20 * 5, scrolls: false });
+});
+
+test("a growing text area whose container shows the focus draws no edge, face or outline, and takes the container's type", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const field = page.getByRole("textbox", { name: "Notes in a line of its own look" });
+  await field.focus();
+  const look = await field.evaluate((node) => {
+    const own = getComputedStyle(node);
+    const around = getComputedStyle(node.parentElement ?? node);
+    return {
+      background: own.backgroundColor,
+      border: own.borderTopWidth,
+      line: [own.fontSize === around.fontSize, own.lineHeight === around.lineHeight],
+      outline: own.outlineStyle,
+    };
+  });
+  expect(look).toEqual({
+    background: "rgba(0, 0, 0, 0)",
+    border: "0px",
+    line: [true, true],
+    outline: "none",
+  });
+  const one = (await drawn(page, field)).height;
+  await field.fill("1\n2\n3");
+  expect((await drawn(page, field)).height).toBe(one + 2 * (one - 2));
+});
+
 test("a growing text area grows for text that the page sets, and shrinks when it is deleted", async ({
   page,
 }) => {

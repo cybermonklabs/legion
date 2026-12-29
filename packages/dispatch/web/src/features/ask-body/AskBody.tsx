@@ -27,7 +27,6 @@ import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
   askQuestionProse,
-  growingField,
   inlineWarningText,
   pageKindBullet,
   pageKindTag,
@@ -452,7 +451,6 @@ export function AskBody({
             <MentionField
               {...props}
               askAnswer={true}
-              className={`font-normal ${growingField}`}
               fieldRef={answerFieldRef}
               held={refusing}
               issueKey={displayedAsk.issue_key ?? undefined}

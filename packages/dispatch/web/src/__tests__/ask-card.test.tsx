@@ -622,8 +622,7 @@ test("two AskCard instances for the same ask keep independently labeled answer f
     const fields = view.getAllByLabelText("Your answer");
     expect(fields).toHaveLength(2);
     expect(fields[0]).not.toBe(fields[1]);
-    expect(fields[0]?.closest("label")).not.toBe(fields[1]?.closest("label"));
-    expect(fields.every((field) => field.closest("label") !== null)).toBe(true);
+    for (const field of fields) expect(field).toHaveAccessibleName("Your answer");
   } finally {
     view.unmount();
   }
