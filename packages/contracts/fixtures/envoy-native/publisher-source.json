@@ -28,9 +28,15 @@
     },
     { "source": "dispatch", "origin_subject": "notifications.agent.INFRA.ses_a", "allowed": false },
     { "source": "dispatch", "origin_subject": "notifications.agent.ses_a", "allowed": false },
+    { "source": "dispatch", "origin_subject": "notifications.agent._.ses_a", "allowed": false },
     {
       "source": "dispatch",
       "origin_subject": "notifications.role.INFRA.reviewer",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "notifications.role.legion-infra-reviewer",
       "allowed": false
     },
     {
@@ -74,7 +80,13 @@
       "allowed": false
     },
     { "source": "github", "origin_subject": "notifications.agent.INFRA.ses_a", "allowed": false },
+    { "source": "github", "origin_subject": "notifications.agent._.ses_a", "allowed": false },
     { "source": "github", "origin_subject": "notifications.role.INFRA.reviewer", "allowed": false },
+    {
+      "source": "github",
+      "origin_subject": "notifications.role.legion-infra-reviewer",
+      "allowed": false
+    },
     { "source": "github", "origin_subject": "envoy.roles.v1.send.session.ses_a", "allowed": false },
     {
       "source": "agent",

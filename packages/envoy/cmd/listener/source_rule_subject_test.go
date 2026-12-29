@@ -66,40 +66,6 @@ func TestSourceRuleUsesExactLastJSONFields(t *testing.T) {
 	requireSourceRuleCount(t, rig.harness, "topic_mismatch", "agent", 4)
 }
 
-func TestSourceRuleRoleSubjectsRequireOneErrorFreeClaim(t *testing.T) {
-	t.Parallel()
-	for _, on := range []bool{false, true} {
-		t.Run(fmt.Sprint(on), func(t *testing.T) {
-			t.Parallel()
-			harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), on))
-			for _, row := range []struct{ subject, topic string }{
-				{"notifications.role.PP.writer", "notifications.role.PP.other"},
-				{"notifications.role.PP.writer", "notifications.agent.PP.ses_other"},
-				{"notifications.role.PP.writer", "notifications.team.somewhere"},
-				{"notifications.role.PP.legion-qq-qq-1-implementer", "notifications.role.legion-qq-qq-1-implementer"},
-				{"notifications.role.PP.reviewer", "notifications.role.reviewer"},
-			} {
-				item := listenerTestEnvelope(row.topic, "role-mismatch-"+id.New())
-				message := deliveryMessage{subject: row.subject, data: marshalListenerEnvelope(t, item), mode: coreDelivery}
-				if got := sourceDeliveryRefused(harness.config, message, nil); got != on {
-					t.Errorf("rule %t, %s topic %s: refused %t", on, row.subject, row.topic, got)
-				}
-			}
-			for _, topic := range []string{"notifications.role.PP.legion-pp-pp-1-implementer", "notifications.role.legion-pp-pp-1-implementer"} {
-				item := listenerTestEnvelope(topic, "role-equivalent-"+id.New())
-				if sourceDeliveryRefused(harness.config, deliveryMessage{subject: "notifications.role.PP.legion-pp-pp-1-implementer", data: marshalListenerEnvelope(t, item), mode: coreDelivery}, nil) {
-					t.Errorf("refused the same Legion claim on topic %s", topic)
-				}
-			}
-			want := int64(0)
-			if on {
-				want = 5
-			}
-			requireSourceRuleCount(t, harness, "topic_mismatch", "agent", want)
-		})
-	}
-}
-
 func TestSourceRuleTakesARoleOnlyFromItsStoredSubject(t *testing.T) {
 	t.Parallel()
 	rig := sourceRuleRig(t, true)
@@ -183,7 +149,7 @@ func TestSourceRuleDurableAcknowledgesBeforeAnyStoppedAgentEffect(t *testing.T) 
 					t.Fatal(err)
 				}
 				named := map[string]any{"event_id": item.EventID, "path": "durable", "publication_id": native.PositionPublicationID(streamID, run.seq).Text}
-				if lines := linesIn(harness.logs.String(), "listener refused a message before delivery: its claimed source or topic does not match its publication subject", named); len(lines) != 1 {
+				if lines := linesIn(harness.logs.String(), sourceRefusedLine, named); len(lines) != 1 {
 					t.Errorf("want one refusal line with %v, got %v", named, lines)
 				}
 			}

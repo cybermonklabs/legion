@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -40,6 +41,13 @@ func refuseWithoutList(w http.ResponseWriter, record *requestRecord) {
 	refusal := privateProjectsUnknownRefusal()
 	w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfter))
 	record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
+}
+
+func sendMsgID(item contracts.Envelope, body listenerwire.MessageBody) string {
+	if body.IdempotencyKey != "" {
+		return bus.KeyedMsgID(item, item.Topic)
+	}
+	return bus.StoredMsgID(item)
 }
 
 func optedOutOfHandoff(body listenerwire.MessageBody) bool {
@@ -651,10 +659,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		} else {
 			msgID := ""
 			if request.ConnectedOnly {
-				msgID = bus.StoredMsgID(item)
-				if body.IdempotencyKey != "" {
-					msgID = bus.KeyedMsgID(item, item.Topic)
-				}
+				msgID = sendMsgID(item, body)
 			}
 			if err := d.client.TooLargeToStore(item, msgID); err != nil {
 				record.refuseBusUnavailable(w, err)
@@ -782,8 +787,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					return
 				}
 			}
-			wakeOwed = true
+			forged := requestForged(d.client, item)
+			wakeOwed = !forged
 			if !sought.recorded {
+				if forged {
+					d.delivery.reportSourceRefusal(sourceRefusedSend, targetSession, "", item.Topic, sendMsgID(item, body), "", 0,
+						sourceJudgment{reason: native.ForgedSourceReason, source: item.Source, sender: item.SourceSession, event: item.EventID})
+				}
 				wake()
 				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, sought.refusal(d.sessions, targetSession, hold))
 				return

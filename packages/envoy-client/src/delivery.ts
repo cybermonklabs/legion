@@ -60,6 +60,10 @@ import { isDirectPost } from "./inbound-card";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
+const PUBLISHER_NAME = new RegExp(
+  `^[\\s\\u0085]*(?:${ENVELOPE_SOURCES.join("|")})[\\s\\u0085]*$`,
+  "iu"
+);
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
 const AskAuthorPayloadSchema = /* @__PURE__ */ lazySchema("AskAuthorPayloadSchema", () =>
   z.object({
@@ -482,8 +486,12 @@ export async function renderWithWholeBody(
   return whole === undefined ? rendered : render(whole);
 }
 
+export function senderName(envelope: Pick<InboundEnvelope, "source" | "source_session">): string {
+  return envelope.source_session ?? (envelope.source || "agent");
+}
+
 export function senderLabel(envelope: DeliveryEnvelope): string {
-  const sender = envelope.source_session ?? envelope.source ?? "unknown";
+  const sender = senderName(envelope);
   return envelope.sender?.title === undefined ? sender : `${sender} (${envelope.sender.title})`;
 }
 
@@ -1119,9 +1127,8 @@ export type InboundEnvelopeReading =
   | { readonly kind: "unrecognised"; readonly content: string };
 
 function withoutPublisherAsSession(envelope: Partial<InboundEnvelope>): InboundEnvelope {
-  const session = envelope.source_session?.trim().toLowerCase();
-  return session !== undefined && KNOWN_SOURCES.has(session)
-    ? { ...envelope, source: envelope.source || "agent", source_session: undefined }
+  return PUBLISHER_NAME.test(envelope.source_session ?? "")
+    ? { ...envelope, source: envelope.source ?? "", source_session: undefined }
     : { ...envelope, source: envelope.source ?? "unknown" };
 }
 
@@ -1667,7 +1674,7 @@ export function inboundCardRecord(
     ...(foreignSession === undefined
       ? {}
       : {
-          note: `body names session ${foreignSession}; the sender is ${envelope.source_session ?? envelope.source}`,
+          note: `body names session ${foreignSession}; the sender is ${senderName(envelope)}`,
         }),
     ...(unrecognised === undefined ? {} : { unrecognised }),
   };

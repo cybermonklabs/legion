@@ -4,6 +4,7 @@ package roleframe
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -385,6 +386,22 @@ func (f Frame) Envelope() contracts.Envelope {
 		}
 	}
 	return item
+}
+
+// DecodeEnvelope decodes data into item as encoding/json does, but reads source_session under its exact
+// key alone: the last of a repeated key, and empty where that is null or absent.
+func DecodeEnvelope(data []byte, item *contracts.Envelope) error {
+	exact := exactSender{Envelope: item}
+	err := json.Unmarshal(data, &exact)
+	sender, senderErr := FieldText("source_session", exact.Sender)
+	item.SourceSession = sender
+	return cmp.Or(err, senderErr)
+}
+
+type exactSender struct {
+	OtherSpelling json.RawMessage `json:"SOURCE_SESSION"`
+	Sender        json.RawMessage `json:"source_session"`
+	*contracts.Envelope
 }
 
 func wholeNumber(raw json.RawMessage) (int64, bool) {

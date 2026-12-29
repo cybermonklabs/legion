@@ -1,6 +1,6 @@
 import { describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
+import { ENVELOPE_SOURCES, type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";
@@ -30,6 +30,18 @@ const REPLY_TOKEN = fixtureSecret("dsp");
 const targetedDispatchPayload = readFileSync(
   new URL("../../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
   "utf8"
+);
+
+const sessionNames: {
+  readonly vectors: readonly {
+    readonly source_session: string;
+    readonly names_publisher: boolean;
+  }[];
+} = JSON.parse(
+  readFileSync(
+    new URL("../../../contracts/fixtures/envoy-native/source-session.json", import.meta.url),
+    "utf8"
+  )
 );
 
 const targetedMessageID = "11111111-1111-4111-8111-111111111111";
@@ -211,9 +223,27 @@ describe("inbound delivery policy", () => {
         expect(card["reply_with"]).toBeUndefined();
         expect(card["note"]).toBe(`body names session ${foreign}; the sender is ${from}`);
         expect(read?.source_session).toBeUndefined();
+        expect(read?.source).toBe(source ?? "");
       }
     }
   );
+
+  test("the session a message names is a publisher's name as the shared rows say", () => {
+    const read = sessionNames.vectors.map(({ source_session }) => {
+      const raw = JSON.stringify(envelope({ source_session }));
+      const names_publisher =
+        renderInbound(raw, reader).envelope?.source_session !== source_session;
+      return { source_session, names_publisher };
+    });
+    expect(read).toEqual([...sessionNames.vectors]);
+  });
+
+  test("each source of an envelope has a row that names it", () => {
+    const named = sessionNames.vectors.filter((row) => row.names_publisher);
+    expect(named.map((row) => row.source_session)).toEqual(
+      expect.arrayContaining([...ENVELOPE_SOURCES])
+    );
+  });
 
   test.each([
     ["agent", "legion-daemon:infra"],

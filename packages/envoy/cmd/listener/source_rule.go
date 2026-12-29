@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
@@ -20,24 +21,36 @@ import (
 
 const topicMismatchReason = "topic_mismatch"
 
+const sourceRefusedSend = "send"
+
+const sourceRefusedLine = "listener refused a message before delivery: its source may not publish on its subject, its source_session is a publisher's name, or its topic does not match its subject"
+
 var sourceRuleSources = listenerwire.EnvelopeSources()
 
 type sourceJudgment struct {
-	reason, source, topic, event, role string
-	missing                            bool
+	reason, source, sender, topic, event, role string
+	missing                                    bool
 }
 
 func newSourceRefusedCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter("envoy_source_messages_refused_total",
-		"Copies refused before delivery, forwarding or handover, by reason (forged_source or topic_mismatch), the claimed source, other for one outside the envelope's source list, and path, the reader that refused: relay, durable, lane, drain, takeover or handover. Each reader judges the copy it reads, so one message counts once for each reader of it. Each refusal has an INFO line, and a publisher copy missing its required origin header also has an ERROR line",
+		"Copies refused before delivery, forwarding or handover, by reason (forged_source or topic_mismatch), the claimed source, other for one outside the envelope's source list, and path, the reader that refused: relay, durable, lane, drain, takeover or handover, or send for a send that the route answered 404 with nothing stored for a reader. Each reader judges the copy it reads, so one message counts once for each reader of it. Each refusal has an INFO line, and a publisher copy missing its required origin header also has an ERROR line",
 		metrics.Label{Name: "reason", Values: []string{native.ForgedSourceReason, topicMismatchReason}},
 		metrics.Label{Name: "source", Values: sourceRuleSources},
-		metrics.Label{Name: "path", Values: []string{originCopyRelay, laneRefusedDurable, originCopyLane, originCopyDrain, originCopyTakeover, originCopyHandover}})
+		metrics.Label{Name: "path", Values: []string{originCopyRelay, laneRefusedDurable, originCopyLane, originCopyDrain, originCopyTakeover, originCopyHandover, sourceRefusedSend}})
 }
 
 func sourceSessionNamesPublisher(session string) bool {
-	session = strings.TrimSpace(session)
+	session = strings.TrimFunc(session, func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' })
 	return slices.ContainsFunc(sourceRuleSources, func(source string) bool { return strings.EqualFold(source, session) })
+}
+
+func sourceForged(source, sourceSession, subject string, sourceProven bool) bool {
+	return !sourceProven && !native.PublisherSourceAllowed(source, subject) || sourceSessionNamesPublisher(sourceSession)
+}
+
+func requestForged(client *bus.Client, item contracts.Envelope) bool {
+	return client.SourceCheckEnabled() && sourceForged(item.Source, item.SourceSession, item.Topic, item.Source == "dispatch")
 }
 
 func sourceTopicChecked(subject string) bool {
@@ -142,14 +155,10 @@ func judgeSource(cfg listenerDeliveryHandlerConfig, subject, origin string, data
 		claim, _ := contracts.RoleClaimOf(role)
 		judged.role = claim.Key
 	}
-	sourceSession, _ := roleframe.FieldText("source_session", sender)
+	judged.sender, _ = roleframe.FieldText("source_session", sender)
 	judged.missing = origin == subject && judged.source != "" && judged.source != "agent" && bus.OriginHeaderTrusted(subject)
 	switch {
-	case sourceAmbiguous:
-		judged.reason = native.ForgedSourceReason
-	case !native.PublisherSourceAllowed(judged.source, origin):
-		judged.reason = native.ForgedSourceReason
-	case sourceSessionNamesPublisher(sourceSession):
+	case sourceAmbiguous || sourceForged(judged.source, judged.sender, origin, false):
 		judged.reason = native.ForgedSourceReason
 	case sourceTopicChecked(subject) && topicAmbiguous:
 		judged.reason = topicMismatchReason
@@ -184,10 +193,10 @@ func (cfg listenerDeliveryHandlerConfig) reportSourceRefusal(path, session, role
 	}
 	attrs := []slog.Attr{
 		slog.String("session_id", session), slog.String("role", role), slog.String("subject", subject),
-		slog.String("source", judged.source), slog.String("publication_id", publication),
+		slog.String("source", judged.source), slog.String("source_session", noticeField(judged.sender)), slog.String("publication_id", publication),
 		slog.String("event_id", judged.event), slog.String("reason", judged.reason), slog.String("path", path),
 	}
-	cfg.logger.LogEvent(slog.LevelInfo, "listener refused a message before delivery: its claimed source or topic does not match its publication subject", attrs...)
+	cfg.logger.LogEvent(slog.LevelInfo, sourceRefusedLine, attrs...)
 	if judged.missing {
 		cfg.logger.LogEvent(slog.LevelError, "listener ended a copy with a claimed source and no publisher row on its stored subject: its Envoy-Origin-Subject header is missing, malformed or names that same subject", attrs...)
 	}

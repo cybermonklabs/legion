@@ -128,9 +128,9 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 	delivery := raw
 	delivery.Topic = alias
 	raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
-	store := func(item contracts.Envelope) *natsgo.RawStreamMsg {
+	store := func(item contracts.Envelope, add string) *natsgo.RawStreamMsg {
 		t.Helper()
-		ack, err := js.Publish(item.Topic, marshalListenerEnvelope(t, item), natsgo.Context(ctx))
+		ack, err := js.Publish(item.Topic, sourceRuleSenderBody(t, item, "", add), natsgo.Context(ctx))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,9 +140,9 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 		}
 		return held
 	}
-	copy := store(raw)
+	copy := store(raw, `,"Source_Session":"slack"`)
 	raw.Topic = "envoy.ci.copies.acme.third.workflow_job.completed"
-	third := store(raw)
+	third := store(raw, "")
 	for _, row := range []struct {
 		name, renames string
 		seq           uint64
@@ -163,7 +163,7 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ref := store(contracts.GitHubCICopyReference(delivery, receipt))
+			ref := store(contracts.GitHubCICopyReference(delivery, receipt), `,"source_session":"ses_reference"`)
 			got, ok, err := relays.resolveCICopy(ctx, "ses_test", bus.SessionMessage{Subject: ref.Subject, Data: ref.Data, StoredAt: ref.Time})
 			if err != nil || ok != row.ok {
 				t.Fatalf("resolved=%t err=%v, want resolved=%t", ok, err, row.ok)
@@ -172,7 +172,7 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 				return
 			}
 			var resolved contracts.Envelope
-			if err := json.Unmarshal(got.Data, &resolved); err != nil || resolved.Payload != body || resolved.Topic != alias {
+			if err := json.Unmarshal(got.Data, &resolved); err != nil || resolved.Payload != body || resolved.Topic != alias || resolved.SourceSession != "" {
 				t.Fatalf("resolved alias = %+v, %v", resolved, err)
 			}
 			now := ref.Time

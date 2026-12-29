@@ -489,11 +489,38 @@ is set exactly when `<l>.consumerNames` is, and a change to it rolls the pod the
 It enables the listener's publisher-source and stored-topic checks and rolls the pod when changed.
 The input is available at each clustered listener position, not on the one-machine hub or AWS components.
 Set it to `false` or remove it to turn both checks off; the update rolls the listener.
-Turn it on only when every writer publishes on a subject its source may stand on and 72 hours have passed since the last writer moved there.
+Turn it on only when every writer publishes on a subject its source may stand on and both waits below have ended on that stack.
+A message that a publisher sent before its move can still be unread until then, and the checks would refuse it.
+
+- **Messages to a role: 75 hours.**
+  The listener can keep a role message for 3 hours and then forward it, and the stream holds the forward for 72 hours.
+  Count from the latest of these three:
+
+  - the end of the last Dispatch process on the stack that stored role messages itself and did not send them through the role service;
+
+  - the last role message that the listener stored without its origin header under a publisher's source;
+
+  - the last request to a role under source `envoy`, which the `listener send` and `listener publish` lines show by `source` with `role` or `topic`.
+
+- **Messages to one session: 72 hours.**
+  Count from the latest of these three:
+
+  - the last message that a publisher, the listener with its own notices included, wrote on a session's agent subject, before or after its move;
+
+  - the last such message that the listener handed over to a successor, since the successor's copy is new: the INFO line `listener handed over a publisher's copy that was first published on an agent subject`;
+
+  - the last such message that the listener stored without its origin header under a publisher's source.
+
+The WARN line `listener sends a copy without the header that names the subject it was first published on, since only that header took it past the server's max payload` shows each copy stored without that header, with its `source` and `topic`.
+`envoy_origin_headers_dropped_total{path,source}` counts them.
+The listener writes that line before it sends the copy, so a wait that starts at one is one hour longer: 76 hours for a role, 73 hours for a session.
+
 The secrets broker is one of those writers: until `BROKER_ENVOY_WAKE_LANE=brokerwake` is on it sends its notices through the listener's send route under source `envoy`, which the route answers with 400 while the checks are on, so have that setting on for 72 hours first.
+Its INFO line for such a notice is `broker: a wake went out on its session's agent subject, through the listener`.
 The listener is another: it writes its letters to a session, such as the notice that a kept message ended, under source `envoy` on the session's agent subject, and refuses them while the checks are on.
 Each reader of a message counts its own refusal on `envoy_source_messages_refused_total{reason,source,path}`, so one message can count more than once: where you read the count to decide, ask only whether it is zero.
-The checks also refuse a message whose `source_session` is one of the envelope's source names, such as `slack`, in any letter case.
+The path `send` counts a refused send to a session that is not running and has no record, which the route answers with 404 and stores nowhere.
+The checks also refuse a message whose `source_session` is one of the envelope's source names, such as `slack`, in any letter case and with white space at its ends.
 Before you turn it off, close the grants that let sessions publish messages to NATS themselves, and wait 72 hours.
 `NATS_NKEY_SEED_FILE` names the mounted seed, or, with `<l>.natsAudience`, `NATS_SERVICE_TOKEN_FILE`
 names the projected token, `/var/run/secrets/envoy/nats-token`, in the same place among the

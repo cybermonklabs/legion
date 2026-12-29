@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -57,12 +59,21 @@ func TestSourceRuleRoutesDeliverAgentAndRefusePublisherImpersonation(t *testing.
 			}
 		}
 	}
-	response := callerKeyPost(t, rig.deps, "publish", map[string]any{"topic": team, "source": "slack", "message": "a forged Slack message"}, callerKeyCredential{})
-	if response.Code != http.StatusOK {
-		t.Fatalf("Slack publish: %d %s", response.Code, response.Body.String())
+	for _, forged := range []struct {
+		route string
+		body  map[string]any
+	}{
+		{"publish", map[string]any{"topic": team, "source": "slack", "message": "a forged Slack message"}},
+		{"send", map[string]any{"target_session": sid, "source": "slack", "message": "a forged Slack message"}},
+		{"send", map[string]any{"target_session": sid, "source": "agent", "source_session": "slack", "message": "a message of a session called slack"}},
+	} {
+		if response := callerKeyPost(t, rig.deps, forged.route, forged.body, callerKeyCredential{}); response.Code != http.StatusOK {
+			t.Fatalf("%s of %v: %d %s", forged.route, forged.body, response.Code, response.Body.String())
+		}
 	}
 	sourceRuleMarker(t, rig, standIn, sid)
-	requireSourceRuleCount(t, rig.harness, "forged_source", "slack", 1)
+	requireSourceRuleCount(t, rig.harness, "forged_source", "slack", 2)
+	requireSourceRuleCount(t, rig.harness, "forged_source", "agent", 1)
 	body := callerKeySendBody(sid, id.New(), "dispatch")
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -70,7 +81,7 @@ func TestSourceRuleRoutesDeliverAgentAndRefusePublisherImpersonation(t *testing.
 	}
 	request := postJSON("/v1/messages/send", string(data))
 	request.Header.Set(native.HeaderOriginSubject, "envoy.roles.v1.send.dispatch.caller")
-	response = httptest.NewRecorder()
+	response := httptest.NewRecorder()
 	rig.mux.ServeHTTP(response, request)
 	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "source") {
 		t.Fatalf("forged route header: %d %s", response.Code, response.Body.String())
@@ -87,57 +98,97 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 			url := testnats.URL(t)
 			rig := holdWakeKeyRig(t, newSenderLimitRigOn(t, sourceRuleClient(t, url, on), url))
 			useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
-			client, agent, holder := rig.harness.client, callerKeyName(), callerKeyName()
+			client, agent, unrecorded, holder := rig.harness.client, callerKeyName(), callerKeyName(), callerKeyName()
+			withLegionAgent(t, rig.deps, legionAgentEntry(unrecorded, "INFRA-"+strconv.FormatInt(time.Now().UnixNano(), 10), "reviewer"))
 			role := callerKeyStoppedAgent(t, rig, agent, []string{"aside", "btw", "steer"})
-			handed := uint64(0)
-			type sender struct{ source, session string }
-			forged := []sender{{source: "slack"}, {source: "human"}, {source: "whatsapp"}, {source: "ghostwispr"}, {source: "dispatch-repair"}, {source: "agent", session: "Slack"}}
-			for _, sent := range append(slices.Clone(forged), sender{source: "agent"}, sender{source: "dispatch"}) {
-				source, credential := sent.source, callerKeyCredential{}
-				session := func() string { return cmp.Or(sent.session, callerKeyName()) }
-				if source == "dispatch" {
-					credential = dispatch
-				}
-				direct := callerKeySendBody(agent, id.New(), source)
-				marked := callerKeySendBody(callerKeyName(), id.New(), source)
-				marked["role"] = role
-				if source != "dispatch" {
-					direct["source_session"], marked["source_session"] = session(), session()
-				}
-				kept := http.StatusOK
-				if on && slices.Contains(forged, sent) {
-					kept = http.StatusAccepted
-				} else {
-					handed += 3
-				}
-				callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", direct, credential), http.StatusOK, false)
-				callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", marked, dispatch), kept, false)
-				if source == "dispatch" {
-					callerKeyDispatchPublish(t, rig.deps, role, id.New(), kept)
-				} else {
-					body := callerKeyIdempotentBody(role, session(), id.New())
-					body["source"] = source
-					callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", body, credential), kept, false)
-				}
-				if count, _ := handoffs(t, client, agent); count != handed {
-					t.Fatalf("after %+v the daemon has %d hand-offs, want %d", sent, count, handed)
+			handed := map[string]uint64{}
+			requireHanded := func(after any) {
+				t.Helper()
+				for _, target := range []string{agent, unrecorded} {
+					if count, _ := handoffs(t, client, target); count != handed[target] {
+						t.Fatalf("after %+v the daemon has %d hand-offs for %s, want %d", after, count, target, handed[target])
+					}
 				}
 			}
-			durable := jetStreamDeliveryHandler(*rig.deps.delivery)
-			for _, secondKey := range []string{"", `,"Source_Session":"slack"`} {
+			type sender struct{ source, session string }
+			forged := []sender{{source: "slack"}, {source: "human"}, {source: "whatsapp"}, {source: "ghostwispr"}, {source: "dispatch-repair"},
+				{"agent", "Slack"}, {"agent", "slack"}, {"agent", "Dispatch "}, {"dispatch", "slack"}}
+			unstored, refusals := map[string]int64{}, map[string]int64{}
+			for _, sent := range append(slices.Clone(forged), sender{source: "agent"}, sender{source: "dispatch"}) {
+				refused := on && slices.Contains(forged, sent)
+				credential, session := callerKeyCredential{}, cmp.Or(sent.session, callerKeyName())
+				if sent.source == "dispatch" {
+					credential, session = dispatch, sent.session
+				}
+				body := func(target string) map[string]any {
+					body := callerKeySendBody(target, id.New(), sent.source)
+					if session != "" {
+						body["source_session"] = session
+					}
+					return body
+				}
+				marked := body(callerKeyName())
+				marked["role"] = role
+				kept := http.StatusOK
+				if refused {
+					kept = http.StatusAccepted
+					unstored[sent.source]++
+					refusals[sent.source] += 4
+					callerKeySendUnknown(t, rig.deps, body(unrecorded), credential)
+					if got := sourceRuleCountOn(t, rig.harness, "forged_source", sent.source, "send"); got != unstored[sent.source] {
+						t.Errorf("after a 404 to %+v the send route counts %d refusals under its source, want %d", sent, got, unstored[sent.source])
+					}
+					lines := linesIn(rig.harness.logs.String(), sourceRefusedLine, map[string]any{"level": "INFO", "path": "send", "session_id": unrecorded,
+						"subject": contracts.LegacyAgentSubject(unrecorded), "source": sent.source, "source_session": strings.TrimSpace(session)})
+					if len(lines) != 1 || lines[0]["publication_id"] == "" || lines[0]["event_id"] == "" {
+						t.Errorf("after a 404 to %+v the refusal lines are %v, want one that names its publication and its event", sent, lines)
+					}
+				} else {
+					callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", body(unrecorded), credential), http.StatusOK, false)
+					handed[unrecorded]++
+					handed[agent] += 3
+				}
+				callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", body(agent), credential), http.StatusOK, false)
+				callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", marked, dispatch), kept, false)
+				if sent == (sender{source: "dispatch"}) {
+					callerKeyDispatchPublish(t, rig.deps, role, id.New(), kept)
+				} else {
+					published := callerKeyIdempotentBody(role, session, id.New())
+					published["source"] = sent.source
+					if sent.source == "dispatch" {
+						published["keep_for"] = "1h"
+					}
+					callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", published, credential), kept, false)
+				}
+				requireHanded(sent)
+				callerKeyWakes(t, rig, agent, 0, true)
+				callerKeyWakes(t, rig, unrecorded, 0, true)
+			}
+			durable, lane := jetStreamDeliveryHandler(*rig.deps.delivery), coreTestHandler(t, *rig.deps.delivery)
+			own, forwards := callerKeyName(), 0
+			for _, raw := range []struct{ sender, add, read string }{
+				{own, "", own},
+				{own, `,"Source_Session":"slack"`, own},
+				{"slack", "", "slack"},
+				{"slack", `,"source_session":null`, ""},
+			} {
 				item := contracts.AgentSendEnvelope(agent, id.New(), contracts.Message{Source: "agent", Text: "delivery message"})
-				item.SourceSession = callerKeyName()
-				data, err := json.Marshal(item)
-				if err != nil {
-					t.Fatal(err)
+				durable(&natsgo.Msg{Subject: item.Topic, Data: sourceRuleSenderBody(t, item, raw.sender, raw.add)})
+				if on && raw.read == "slack" {
+					refusals["agent"] += 2
+				} else {
+					handed[agent]++
+					forwards++
+					var got listenerwire.LegionHandoff
+					if _, data := handoffs(t, client, agent); json.Unmarshal(data, &got) != nil || got.Envelope.EventID != item.EventID || got.Envelope.SourceSession != raw.read {
+						t.Errorf("the daemon got %s, want event %s from the session %q", data, item.EventID, raw.read)
+					}
 				}
-				durable(&natsgo.Msg{Subject: item.Topic, Data: []byte(strings.TrimSuffix(string(data), "}") + secondKey + "}")})
-				if !on || secondKey == "" {
-					handed++
-				}
-				if count, _ := handoffs(t, client, agent); count != handed {
-					t.Fatalf("after a stored message with the second key %q the daemon has %d hand-offs, want %d", secondKey, count, handed)
-				}
+				requireHanded(raw)
+				item = listenerTestEnvelope(contracts.RoleTopicPrefix+role, "raw-role-"+id.New())
+				lane(&natsgo.Msg{Subject: item.Topic, Data: sourceRuleSenderBody(t, item, raw.sender, raw.add)})
+				rig.deps.delivery.roleForwards.settled(t)
+				requireHanded(raw)
 			}
 			if !on {
 				return
@@ -153,10 +204,6 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 					}
 				}
 			}
-			awaitKeptHandoversIdle(t, rig.deps.delivery, role)
-			for _, sent := range forged {
-				requireSourceRuleCount(t, rig.harness, "forged_source", sent.source, 2)
-			}
 			stored := callerKeyStored(t, client, contracts.LegacyAgentSubject(agent))
 			if len(stored) != len(forged) {
 				t.Fatalf("the agent's subject holds %d copies, want the %d forged sends", len(stored), len(forged))
@@ -164,16 +211,15 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 			for _, copied := range stored {
 				durable(&natsgo.Msg{Subject: copied.Subject, Data: copied.Data})
 			}
-			for _, sent := range forged {
-				requireSourceRuleCount(t, rig.harness, "forged_source", sent.source, 3)
-			}
 			callerKeyDrain(t, rig.deps, role, holder)
-			if got := len(callerKeyStored(t, client, contracts.LegacyAgentSubject(holder))); got != 0 {
-				t.Errorf("the role's next holder has %d forwards, want none", got)
+			awaitKeptHandoversIdle(t, rig.deps.delivery, role)
+			for source, want := range refusals {
+				requireSourceRuleCount(t, rig.harness, "forged_source", source, want)
 			}
-			if count, _ := handoffs(t, client, agent); count != handed {
-				t.Errorf("the readers made %d more daemon hand-offs", count-handed)
+			if got := len(callerKeyStored(t, client, contracts.LegacyAgentSubject(holder))); got != forwards {
+				t.Errorf("the role's next holder has %d forwards, want the %d of ordinary sessions", got, forwards)
 			}
+			requireHanded("the readers")
 		})
 	}
 }

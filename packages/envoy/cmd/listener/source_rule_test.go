@@ -71,7 +71,7 @@ func sourceRuleMarker(t *testing.T, rig *relayRig, standIn *sessionStandIn, sid 
 func requireSourceRuleCount(t *testing.T, harness listenerDeliveryHarness, reason, source string, want int64) {
 	t.Helper()
 	got := int64(0)
-	for _, path := range []string{"relay", "durable", "lane", "drain", "takeover", "handover"} {
+	for _, path := range []string{"relay", "durable", "lane", "drain", "takeover", "handover", "send"} {
 		got += sourceRuleCountOn(t, harness, reason, source, path)
 	}
 	if got != want {
@@ -226,57 +226,21 @@ func TestSourceRuleLeavesTheListenersOwnWakeReportsUnjudged(t *testing.T) {
 	}
 }
 
-func TestSourceRuleComparesTopicsWithoutRedirectingRoleMarks(t *testing.T) {
+func TestSourceRuleOffLeavesEnvoyToTheRoutes(t *testing.T) {
 	t.Parallel()
-	rig := sourceRuleRig(t, true)
-	const sid, team = "ses_source_topics", "notifications.team.source-topics"
-	standIn := startSessionStandIn(t, rig.url, sid, answerDone)
-	rig.register(t, sid, map[string]any{"topics": []string{team}})
-	for _, subject := range []string{"notifications.agent.PP." + sid, "notifications.agent._." + sid, team} {
-		for _, topic := range []string{"notifications.role.PP.other", "notifications.agent.PP.ses_somebody_else", "notifications.team.somewhere-else"} {
-			sourceRuleStore(t, rig.harness.client, subject, listenerTestEnvelope(topic, "topic-rule-"+id.New()), "")
+	harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), false))
+	d := harness.publishDeps(t)
+	for _, row := range []struct {
+		route string
+		body  map[string]any
+	}{
+		{"send", callerKeySendBody("ses_source_route", id.New(), "envoy")},
+		{"publish", map[string]any{"topic": "notifications.role.source-route", "source": "envoy", "source_session": "ses_sender", "message": "a route message"}},
+		{"publish", map[string]any{"topic": "notifications.team.source-route", "source": "envoy", "message": "a route message"}},
+	} {
+		if response := callerKeyPost(t, d, row.route, row.body, callerKeyCredential{}); response.Code == http.StatusBadRequest {
+			t.Errorf("%s = %d %s", row.route, response.Code, response.Body.String())
 		}
-	}
-	sourceRuleStore(t, rig.harness.client, "notifications.agent.PP."+sid, listenerTestEnvelope("notifications.agent._."+sid, "project-mismatch-"+id.New()), "")
-	for _, subject := range []string{"notifications.agent.PP." + sid, "notifications.agent._." + sid, team} {
-		item := listenerTestEnvelope(subject, "role-mark-"+id.New())
-		item.Role = "PP.held-elsewhere"
-		sourceRuleStore(t, rig.harness.client, subject, item, "")
-		requireFrames(t, standIn.collect(t, 1, 10*time.Second), item)
-	}
-	for _, subject := range []string{"notifications.agent.PP." + sid, "notifications.agent._." + sid} {
-		item := listenerTestEnvelope(contracts.LegacyAgentSubject(sid), "old-topic-"+id.New())
-		sourceRuleStore(t, rig.harness.client, subject, item, "")
-		requireFrames(t, standIn.collect(t, 1, 10*time.Second), item)
-	}
-	sourceRuleMarker(t, rig, standIn, sid)
-	requireSourceRuleCount(t, rig.harness, "topic_mismatch", "agent", 10)
-}
-
-func TestSourceRuleRoutesRefuseEnvoyButKeepAgentMessages(t *testing.T) {
-	t.Parallel()
-	for _, on := range []bool{false, true} {
-		t.Run(fmt.Sprint(on), func(t *testing.T) {
-			t.Parallel()
-			harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), on))
-			d := harness.publishDeps(t)
-			for _, row := range []struct {
-				route string
-				body  map[string]any
-			}{
-				{"send", callerKeySendBody("ses_source_route", id.New(), "envoy")},
-				{"publish", map[string]any{"topic": "notifications.role.source-route", "source": "envoy", "source_session": "ses_sender", "message": "a route message"}},
-				{"publish", map[string]any{"topic": "notifications.team.source-route", "source": "envoy", "message": "a route message"}},
-			} {
-				response := callerKeyPost(t, d, row.route, row.body, callerKeyCredential{})
-				if on && (response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "envoy")) {
-					t.Errorf("%s = %d %s, want 400 naming envoy", row.route, response.Code, response.Body.String())
-				}
-				if !on && response.Code == http.StatusBadRequest {
-					t.Errorf("rule off: %s = %d %s", row.route, response.Code, response.Body.String())
-				}
-			}
-		})
 	}
 }
 

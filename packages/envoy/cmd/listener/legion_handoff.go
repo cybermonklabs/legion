@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -157,7 +156,6 @@ func (e *handoffFailed) Unwrap() error { return e.err }
 
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 	return h != nil && !target.optedOut && target.envelope.Source != "envoy" &&
-		(!h.client.SourceCheckEnabled() || !sourceSessionNamesPublisher(target.envelope.SourceSession)) &&
 		(target.roleToken == "" || workflowRoleToken(target.roleToken))
 }
 
@@ -171,7 +169,7 @@ func workflowRoleToken(token string) bool {
 
 func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
 	target.envelope = *item
-	if h != nil && h.client.SourceCheckEnabled() && item.Source != "dispatch" && !native.PublisherSourceAllowed(item.Source, item.Topic) {
+	if h != nil && requestForged(h.client, *item) {
 		target.optedOut = true
 	}
 	handed, err = h.handOffToLegion(ctx, target)
