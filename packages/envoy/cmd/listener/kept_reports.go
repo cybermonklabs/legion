@@ -93,7 +93,9 @@ func keptFailure(err error) string {
 	if len(text) <= keptFailureBytes {
 		return strings.Clone(text)
 	}
-	return strings.ToValidUTF8(text[:keptFailureBytes/2]+"…"+text[len(text)-keptFailureBytes/2:], "")
+	const cut = "…"
+	half := (keptFailureBytes - len(cut)) / 2
+	return strings.ToValidUTF8(text[:half]+cut+text[len(text)-half:], "")
 }
 
 type reportKeeper struct {

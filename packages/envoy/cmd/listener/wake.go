@@ -411,7 +411,7 @@ func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, 
 	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, key), project, d.wakesWithoutProject)
 }
 
-var errListenerStopping = errors.New("the listener is stopping, so nothing was stored; send the message again")
+var errListenerStopping = errors.New("the listener is stopping")
 
 func admitReports(w http.ResponseWriter, d *listenerDeps, record *requestRecord) (ended func(), admitted bool) {
 	if d.delivery == nil || d.delivery.reports == nil {

@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 	"weak"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -41,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func newTestReportKeeper(t testing.TB, clk clock.Clock) *reportKeeper {
@@ -1410,12 +1412,38 @@ func TestTheListenersStopWaitsForARequestThatOwesAReport(t *testing.T) {
 			late.keeper.raising.CloseAdmission()
 			answer := httptest.NewRecorder()
 			asDispatch(deps, row.route(deps, late.cfg.logger)).ServeHTTP(answer, postJSON("/v1/messages/"+row.name, row.body(role+"-late")))
-			if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), "nothing was stored") {
-				t.Errorf("a request after the stop's last wait began, of a sender with no message left: status %d, body %s; want 503 before its charge, saying that nothing was stored", answer.Code, answer.Body.String())
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
+				t.Fatalf("decode the answer %s: %v", answer.Body.String(), err)
+			}
+			want := contracts.MessageNotSentPrefix + ": " + errListenerStopping.Error()
+			if retry := answer.Header().Get("Retry-After"); answer.Code != http.StatusServiceUnavailable || refusal.Error != want || refusal.Code != "" || retry != "1" {
+				t.Errorf("a request after the stop's last wait began, of a sender with no message left, is answered %d %+v, Retry-After %q; want 503 %q without a code before its charge, Retry-After 1", answer.Code, refusal, retry, want)
+			}
+			if records := linesIn(late.logs.String(), "listener "+row.name, map[string]any{"outcome": string(outcomeListenerStopping)}); len(records) != 1 {
+				t.Errorf("the request log holds %d records of the late %s with the outcome %s, want one:\n%s", len(records), row.name, outcomeListenerStopping, late.logs.String())
 			}
 			assertNothingKept(t, late.client, role+"-late")
 			requireDropped(t, late.keeper, map[string]int64{})
 		})
+	}
+}
+
+func TestAKeptFailureHoldsNoMoreThanItsBound(t *testing.T) {
+	t.Parallel()
+	for name, text := range map[string]string{
+		"a short one":                "envoy: refused",
+		"one at the bound":           strings.Repeat("a", keptFailureBytes),
+		"a long one":                 "opens " + strings.Repeat("m", 4<<10) + " ends",
+		"a long one of wide letters": "opens " + strings.Repeat("ä", 4<<10) + " ends",
+	} {
+		kept := keptFailure(errors.New(text))
+		if len(text) <= keptFailureBytes && kept != text {
+			t.Errorf("%s is kept as %q, want it whole", name, kept)
+		}
+		if len(kept) > keptFailureBytes || !utf8.ValidString(kept) || kept[:5] != text[:5] || kept[len(kept)-4:] != text[len(text)-4:] {
+			t.Errorf("%s is kept in %d bytes as %q, want at most %d with its beginning and its end", name, len(kept), kept, keptFailureBytes)
+		}
 	}
 }
 
