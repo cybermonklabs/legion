@@ -401,6 +401,115 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 // times its pause (the row is not applied once the clock has moved on by one pause; fails).
 func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourOld(t *testing.T) {
 	t.Parallel()
+	t.Run("main", func(t *testing.T) {
+		t.Parallel()
+		lockConflictParkMainBody(t)
+	})
+	t.Run("head", func(t *testing.T) {
+		t.Parallel()
+		lockConflictParkHeadBody(t)
+	})
+}
+
+func lockConflictParkMainBody(t *testing.T) {
+	const parkAge = time.Hour
+	var conflicting atomic.Bool
+	conflicting.Store(true)
+	var mu sync.Mutex
+	var offsets []int64
+	var r *ciRig
+	calls := &recordingCI{}
+	r = newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+		if msg.ID != "delivery-7" || !conflicting.Load() {
+			return nil
+		}
+		mu.Lock()
+		offsets = append(offsets, r.tuning.offset.Load())
+		mu.Unlock()
+		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+		return err
+	}), ciRigOptions{})
+	r.rowsTable()
+	appliesAt := func(offset time.Duration) int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, at := range offsets {
+			if at == int64(offset) {
+				n++
+			}
+		}
+		return n
+	}
+	last := r.publishDeliveries(ciTestKind, 10)
+	epoch := r.streamEpoch()
+	r.start()
+	for _, step := range []struct {
+		name    string
+		offset  time.Duration
+		applies int
+	}{
+		{"at the stream's own time, past its fifth delivery", 0, 7},
+		{"at 59 minutes", parkAge - time.Minute, 3},
+	} {
+		r.tuning.offset.Store(int64(step.offset))
+		testwait.Until(t, fmt.Sprintf("%d failed applies of message 7 %s", step.applies, step.name), func() (int, bool) {
+			if _, ok := r.parked(epoch, 7); ok {
+				return 0, true
+			}
+			n := appliesAt(step.offset)
+			return n, n >= step.applies
+		})
+		if parked, ok := r.parked(epoch, 7); ok {
+			t.Fatalf("message 7 a deadlock ends every time is parked %s as %+v, want it handed back", step.name, parked)
+		}
+		if info := r.consumer(); info.AckFloor.Stream >= 7 {
+			t.Fatalf("%s, the durable's ack floor is %d, want below 7: message 7 is still unacknowledged", step.name, info.AckFloor.Stream)
+		}
+		if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, 7); err != nil {
+			t.Fatalf("%s, the broker holds no message 7 (%v), want it unacknowledged", step.name, err)
+		}
+	}
+	r.tuning.offset.Store(int64(parkAge))
+	testwait.Until(t, "message 7 to be parked, or handed back three times, an hour after the stream stored it", func() (int, bool) {
+		if _, ok := r.parked(epoch, 7); ok {
+			return 0, true
+		}
+		n := appliesAt(parkAge)
+		return n, n >= 3
+	})
+	parked, ok := r.parked(epoch, 7)
+	if !ok {
+		t.Fatalf("message 7 is not parked after %d applies alone that the deadlock ended an hour after the stream stored it, want it parked by the second: only the first can have read the clock before the hour",
+			appliesAt(parkAge))
+	}
+	if parked.reason != cievents.ParkedLockConflict || !strings.Contains(parked.errText, "the injected 40P01") {
+		t.Errorf("message 7 is parked as %+v, want reason %s with the deadlock's text", parked, cievents.ParkedLockConflict)
+	}
+	r.awaitAckFloor(last)
+	conflicting.Store(false)
+	// A replay that failed while the conflict lasted tries again no sooner than its pause.
+	r.tuning.offset.Add(int64(ciReplayRetryPause))
+	testwait.Until(t, "the replayer to apply message 7's lock_conflict row", func() (ciParked, bool) {
+		row, ok := r.parked(epoch, 7)
+		return row, !ok
+	})
+	stored := map[string]int{}
+	rows := r.rows()
+	for _, row := range rows {
+		stored[row.delivery]++
+	}
+	for i := range int(last) {
+		if id := fmt.Sprintf("delivery-%d", i+1); stored[id] != 1 {
+			t.Errorf("%s stored %d rows, want 1: %v", id, stored[id], stored)
+		}
+	}
+	if len(rows) != int(last) {
+		t.Errorf("%d rows stored, want one per published message, %d", len(rows), last)
+	}
+}
+
+func lockConflictParkHeadBody(t *testing.T) {
 	const parkAge = time.Hour
 	var conflicting atomic.Bool
 	conflicting.Store(true)

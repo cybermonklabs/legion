@@ -491,7 +491,7 @@ func (c *CIIntake) replayBatch(ctx context.Context) {
 	outcome, err := c.replayer.Batch(ctx, c.pool, c.tuning.now())
 	if err != nil {
 		if ctx.Err() == nil {
-			c.replayAfter = c.tuning.now().Add(c.tuning.replayRetryPause)
+			c.replayAfter = c.tuning.now().Add(10 * c.tuning.replayRetryPause)
 			c.tuning.log.Error("dispatch ci intake: replay parked rows", "error", err, "next_try_after", c.replayAfter)
 		}
 		return
