@@ -540,6 +540,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The one exception is the daemon's scoped read (`packages/daemon/internal/intake/scoped_read.go`): its probe acknowledges nothing, and it fails that one read on a message of another consumer.
   Nor may a header of a stored message end such a reader or make it publish.
   nats.go's `NextMsg` and `Fetch` take an empty stored message with `Status: 503` for the server's answer, and `Fetch` takes one with `Status: 100` for a heartbeat and publishes to the subject that its `Nats-Consumer-Stalled` header names, so a reader takes its messages from its inbox as they come (`bus.PullOwn`, `bus.SessionPull`).
+  The listener's durable and Dispatch's push intakes read from a delivery address of their own instead (`bus.Client.Subscribe`), by the same rule and on a plain subscription: nats.go's JetStream subscription keeps an empty stored message with `Status: 100` from the handler, and answers what its headers ask for.
+  Such a reader answers the server's flow control itself, and only for a message that its consumer did not deliver, on a `$JS.FC.` subject.
   nats.go's `Consume` ends after a message with a `Nats-Pin-Id` header, so the daemon's readers go on with a new handle of the consumer then, and only then.
 
 - The auth service ends each login it admits after at most 15 minutes, so that a withdrawn right does not outlive it, and a connection it ends publishes and receives nothing until it is back.
