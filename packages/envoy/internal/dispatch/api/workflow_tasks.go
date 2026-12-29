@@ -565,9 +565,12 @@ func requireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target runReport
 			select id, seq, true from events where issue_key = $4 and
 				(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled')
 		)
-		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle order by seq desc limit 1), true))
+		select ((team.closed_at is not null or coalesce((select not stops_work from lifecycle order by seq desc limit 1), true))
 			and (l.launch is null or (l.team_lifecycle_event_id is not null
-				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)))
+				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id))))
+			or (team.key = $1 and team.status in ('backlog', 'icebox') and exists (
+				select from workflow_task_slots s where s.issue_key = team.key and s.cancelled
+					and s.fixes_defect is not null and s.cancel_reason is not null))
 		from issues team left join workflow_run_launches l on l.issue_key = $1 and l.run_id = $2 and l.launch = $3
 		where team.key = $4`,
 		target.issue, target.run, number, teamIssue).Scan(&eligible)
