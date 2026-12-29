@@ -538,13 +538,14 @@ $f$;`
 }
 
 type copyMultiplier struct {
-	db       *store.Store
-	progress copyProgress
-	rec      *copyRecord
-	meta     map[string]*copyTableMeta
-	stopper  *copyStopper
-	remap    *copyRemapper
-	deferred map[string][]string
+	db            *store.Store
+	progress      copyProgress
+	rec           *copyRecord
+	meta          map[string]*copyTableMeta
+	stopper       *copyStopper
+	remap         *copyRemapper
+	deferred      map[string][]string
+	imageMigrated bool
 }
 
 type copyStopper struct{ left int }
@@ -565,7 +566,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err != nil {
 		return err
 	}
-	mp := &copyMultiplier{db: database, progress: progress, rec: rec, meta: meta}
+	mp := &copyMultiplier{db: database, progress: progress, rec: rec, meta: meta, imageMigrated: opts.ImageMigrated}
 	if opts.StopAfterSteps > 0 {
 		mp.stopper = &copyStopper{left: opts.StopAfterSteps}
 	}
@@ -1490,10 +1491,12 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 		where id = 1`); err != nil {
 			return fmt.Errorf("move search_text_versions_fill cursor: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `
-		update search_items_fill
-		set kind = '', id = '', done = false, completed_at = null`); err != nil {
-			return fmt.Errorf("reset search_items_fill cursor: %w", err)
+		if !mp.imageMigrated {
+			if _, err := tx.Exec(ctx, `
+			update search_items_fill
+			set kind = '', id = '', done = false, completed_at = null`); err != nil {
+				return fmt.Errorf("reset search_items_fill cursor: %w", err)
+			}
 		}
 		if _, err := tx.Exec(ctx, `update suggestion_outcome_cursor set event_id = null`); err != nil {
 			return fmt.Errorf("move the suggestion outcome cursor to the start of a pass: %w", err)
