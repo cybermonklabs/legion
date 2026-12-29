@@ -305,6 +305,14 @@ func TestListMyAnswersCollapsesRestoredAnswerEvents(t *testing.T) {
 	if len(alice.Rows) != 1 || alice.Rows[0].AskID != askID || !alice.Rows[0].Current {
 		t.Fatalf("restored answer rows = %#v, want Alice's one current answer", alice.Rows)
 	}
+	var answeredAt time.Time
+	if err := database.Pool.QueryRow(t.Context(), `
+		select created_at from events where type = 'ask.answered' and payload->>'id' = $1 order by id limit 1`, askID).Scan(&answeredAt); err != nil {
+		t.Fatalf("read when alice answered: %v", err)
+	}
+	if at, err := time.Parse(time.RFC3339Nano, alice.Rows[0].At); err != nil || !at.Equal(answeredAt) {
+		t.Errorf("the restored answer is listed at %s, %v, want the time of the answer itself, %s", alice.Rows[0].At, err, answeredAt)
+	}
 }
 
 func TestListMyAnswersMarksAChangedAnswerAsNoLongerCurrent(t *testing.T) {
