@@ -167,6 +167,43 @@ describe("whether the window's tool time and model cost are read", () => {
       reason: "fixture refresh failed",
     });
   });
+
+  test("comparison periods between millisecond ticks include the correct hour and clip the tool", () => {
+    using model = experimentModel();
+    model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+    prepared(model, experimentSurface, "g", day.to);
+    model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+    const next = day.from + hour;
+    model.db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, ?)", [
+      ...measured,
+      next,
+      "[[0,7],[1,11]]",
+    ]);
+    model.db.run("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'shell', ?)", [
+      ...measured,
+      next,
+      "[[0,2,1]]",
+    ]);
+    const from = next - 0.25;
+    const to = next + 0.25;
+    const result = withSelection(model, selection, (selected) =>
+      experimentRead.readExperiment(
+        model.db,
+        {
+          ...selected,
+          from,
+          to,
+          bindings: { ...selected.bindings, from, to },
+        },
+        { project: fixtureProject }
+      )
+    );
+    expect(result.cost).toMatchObject({ usd: 7, unpriced: 0, usdReason: null });
+    expect(result.tools).toEqual({
+      state: "costed",
+      classes: [{ class: "shell", ms: 0.25, calls: 1, byRole: { prover: 0.25 } }],
+    });
+  });
 });
 
 describe("the agents' work and model cost for each delivered proof", () => {

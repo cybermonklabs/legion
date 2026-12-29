@@ -5,8 +5,8 @@ type Start = "$from" | "$costFrom";
 const wholeHours = (lower: Start) => `hour >= ${lower} AND hour < $to AND hour + ${hourMs} <= $to`;
 
 const edgeHours = (lower: Start) =>
-  `hour IN ((${lower} / ${hourMs}) * ${hourMs}, (($to - 1) / ${hourMs}) * ${hourMs})
-   AND (hour < ${lower} OR hour + ${hourMs} > $to)`;
+  `hour IN (floor(${lower} * 1.0 / ${hourMs}) * ${hourMs}, floor($to * 1.0 / ${hourMs}) * ${hourMs})
+   AND hour < $to AND (hour < ${lower} OR hour + ${hourMs} > $to)`;
 
 /** Model calls in the window, or in its one-hour lookback when checking for a missing call. */
 export function costRowsSql(lower: Start) {
