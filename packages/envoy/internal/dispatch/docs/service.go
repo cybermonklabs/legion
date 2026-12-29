@@ -604,6 +604,10 @@ func New(deps Deps) *Service {
 	if blockIndexBound <= 0 {
 		blockIndexBound = deferBlockIndexBlocks
 	}
+	readsBehind := int32(store.DocumentChecksPoolSize)
+	if deps.Store != nil {
+		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
+	}
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
 	processID := uuid.NewString()
 	persist := deps.Persistence
@@ -638,7 +642,7 @@ func New(deps Deps) *Service {
 		markingRule:       refs.BlockIndexMarkingRule,
 		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
-		readsBehind:       make(chan struct{}, deps.Store.Pool.Sizes().DocumentChecks),
+		readsBehind:       make(chan struct{}, readsBehind),
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
