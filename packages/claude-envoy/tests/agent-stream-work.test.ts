@@ -16,7 +16,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import type { ChildFollower } from "../src/child-followers"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import type { CodexChildOptions } from "../src/codex/codex-child-rollouts"
+import { type CodexChildOptions, followCodexChild } from "../src/codex/codex-child-rollouts"
 import { followRollout } from "../src/codex/codex-history"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import {
@@ -959,8 +959,21 @@ test("a Codex child's own rollout ends its row while the host runs, runs it agai
     `rollout-2026-12-28T00-00-00-${LATE}.jsonl`,
   )
   const nats = new FakeNats()
+  const turnsRead: number[] = []
+  let childOptions: CodexChildOptions | undefined
+  const watchedChild = (options: CodexChildOptions): CodexChildOptions => ({
+    ...options,
+    turn: (id, event) => {
+      if (event.kind === "turn-started") turnsRead.push(event.at)
+      options.turn(id, event)
+    },
+  })
   const stream = startCodexAgentStream({
     connection: nats,
+    followChild: (id, options) => {
+      childOptions = watchedChild(options)
+      return followCodexChild(id, childOptions)
+    },
     now: () => Date.parse("2026-12-29T00:00:00.000Z"),
     sessionId: CODEX_SESSION,
   })
@@ -990,7 +1003,14 @@ test("a Codex child's own rollout ends its row while the host runs, runs it agai
     const third = JSON.parse(child[0] ?? "{}") as { timestamp: string }
     third.timestamp = "2026-12-29T00:13:00.000Z"
     await appendFile(childPath, `${JSON.stringify(third)}\n`)
-    await Bun.sleep(700)
+    const again = followCodexChild(LATE, { ...(childOptions as CodexChildOptions), pollMs: 20 })
+    try {
+      await until("the third task read from the child's rollout", () =>
+        turnsRead.includes(Date.parse(third.timestamp)),
+      )
+    } finally {
+      again.stop()
+    }
     expect(states()).toEqual(["running", "failed", "running", "completed"])
   } finally {
     follower.stop()
@@ -1046,8 +1066,9 @@ test("a Codex rollout empty at the first read, or replaced by a file without the
         JSON.stringify(replayRequest),
         "_INBOX.second",
       )
-      await until("the replay after the read from the start", () =>
-        nats.repliesOn("_INBOX.second")[0],
+      await until(
+        "the replay after the read from the start",
+        () => nats.repliesOn("_INBOX.second")[0],
       )
       const read = workBeforeReply(nats, CODEX_SESSION, "_INBOX.second", before)
       expect(read.map(({ kind }) => kind)).toEqual(["subagents"])
