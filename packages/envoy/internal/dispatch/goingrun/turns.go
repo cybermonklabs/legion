@@ -10,9 +10,10 @@ import (
 )
 
 // EarlierTurn is one run that a run continues, directly or through others: the words asked, what
-// the bar replied, whether what it asked for stands, and whether the person dropped its plan, by
-// rejecting it or by undoing all that it changed. A plan that made some of its changes and no new
-// issue, and failed at others, does not count as standing: planning it again finds the rest.
+// the bar replied, whether the person approved its plan and did not undo it all, and whether the
+// person dropped its plan, by rejecting it or by undoing all that it changed. An approved plan
+// counts as changed even when some of its rows failed or were never written: a follow-up never
+// plans the earlier request again.
 type EarlierTurn struct {
 	Words, Reply     string
 	Changed, Dropped bool
@@ -45,9 +46,9 @@ func EarlierTurns(ctx context.Context, q store.Queryer, id, login string, limit 
 		select r.words,
 		  coalesce((select e.data->>'text' from going_run_events e
 		    where e.run_id = r.id and e.name = 'reply' order by e.sequence desc limit 1), ''),
-		  exists (select from going_plan_landings l where l.run_id = r.id and l.effect is not null and l.reversal is null
-		    and (l.effect->>'kind' = 'create' or not exists (select from going_plan_rows p
-		      where p.run_id = r.id and p.plan = l.plan and p.state in ('failed', 'approved')))),
+		  coalesce((select p.state in ('approved', 'done') from going_plans p where p.run_id = r.id order by p.plan desc limit 1), false)
+		    and not (exists (select from going_plan_landings l where l.run_id = r.id and l.reversal is not null)
+		      and not exists (select from going_plan_landings l where l.run_id = r.id and l.effect is not null and l.reversal is null)),
 		  coalesce((select p.state = 'rejected' from going_plans p where p.run_id = r.id order by p.plan desc limit 1), false)
 		    or (exists (select from going_plan_landings l where l.run_id = r.id and l.reversal is not null)
 		      and not exists (select from going_plan_landings l where l.run_id = r.id and l.effect is not null and l.reversal is null))
