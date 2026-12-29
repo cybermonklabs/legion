@@ -21,6 +21,8 @@ const TEXT_LINK = `${CONTROL_TARGET} cursor-pointer select-none items-center tex
 
 const LINK_FITS = "inline-flex shrink-0 justify-center whitespace-nowrap";
 
+const WRAPS =
+  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
 const LINK_WRAPS = "inline-flex min-w-0 text-left wrap-anywhere";
 
 const LINK_TONE: Readonly<Record<LinkVariant, string>> = {
@@ -43,7 +45,7 @@ function isLink(variant: ButtonVariant | TextVariant): variant is LinkVariant {
 }
 
 function pressLook(variant: ButtonVariant | TextVariant, square: boolean, wrap: boolean): string {
-  if (isStandard(variant)) return buttonLook(variant, square);
+  if (isStandard(variant)) return `${buttonLook(variant, square)}${wrap ? ` ${WRAPS}` : ""}`;
   if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
   return OWN_LOOK[variant];
 }

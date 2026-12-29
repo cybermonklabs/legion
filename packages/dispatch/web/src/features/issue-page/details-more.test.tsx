@@ -1364,6 +1364,22 @@ test("a focused question's facts draw its edit history, its recipients and its c
     await userEvent.click(asker);
     expect(asker.getAttribute("aria-expanded")).toBe("true");
     expect(drawnHandles()).toEqual(handles);
+    expect(
+      handles.map((name) => {
+        const copy = within(facts).getByRole("button", { name });
+        const words = copy.querySelector("span");
+        return {
+          author: words?.matches("[data-author-text]"),
+          chrome: words?.matches("[data-page-chrome]"),
+          palette: copy.getAttribute("data-palette"),
+          text: copy.textContent,
+        };
+      })
+    ).toEqual([
+      { author: false, chrome: true, palette: "page", text: "Session ID" },
+      { author: false, chrome: true, palette: "page", text: "Session title" },
+      { author: true, chrome: false, palette: "page", text: "legion:4" },
+    ]);
 
     expect(
       getAsk,

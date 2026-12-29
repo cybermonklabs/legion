@@ -1,5 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button } from "@legion/design/ui";
+import { Button, CopyWordsButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -26,7 +26,6 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
-import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
@@ -712,14 +711,18 @@ function AgentRow({
             sessionId={agent.session_id}
             storedTitle={agent.title}
           />
-          <span className="flex items-center gap-x-2">
-            <CopyButton value={agent.session_id} what="session ID">
-              ID
-            </CopyButton>
+          <span className="flex items-center gap-x-2 xl:any-pointer-coarse:min-h-11">
+            <CopyWordsButton
+              label={`Copy session ID ${agent.session_id}`}
+              text={agent.session_id}
+              words="ID"
+            />
             {agent.title.trim() === "" ? null : (
-              <CopyButton value={agent.title} what="session title">
-                title
-              </CopyButton>
+              <CopyWordsButton
+                label={`Copy session title ${agent.title}`}
+                text={agent.title}
+                words="title"
+              />
             )}
           </span>
         </span>
