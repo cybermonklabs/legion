@@ -23,7 +23,7 @@ In a pod run NATS, the listener and Dispatch get a forward each on `HOST_RECORDS
 The helper atomically publishes service URLs, private DSN file paths, executable paths and broker/monitor locations in `<work>/rig.json`.
 Only the owner can read that file, because it also holds the run's agent token.
 The session and Dispatch DSN files contain `postgres://` URLs, which the TypeScript readers, Oh My Pi and pod launcher parse as URLs.
-The helper derives each database with `run_database_url_env`, reads its fields with `host_and_keywords` from the [loopback DSN helper](loopback-dsn.md), and serializes the URL.
+The helper derives each database with `run_database_url_env`, reads its fields with `host_and_keywords` from the [loopback DSN helper](../../lib/loopback-dsn.py), and serializes the URL.
 
 Stdin accepts `stop` or JSON commands with an `id` and `operation`.
 Operations are `snapshot`, `restore-head`, `restore-base`, `listener-stop`, `listener-start`, `listeners-pause` and `listeners-resume`.
