@@ -35,6 +35,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A host answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
   The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.
 
+- A frame that tells of a gap or a replaced stream moves the session's saved place at once only where the host answers that it stored the notice.
+  A place saved before the notice would lose it at a kill, so a host that only holds the notice in memory, or cannot tell, answers nothing, and the place moves with the next message that it writes.
+
 - A host with durable records makes the effect durable, commits its completion record, then answers the relay `done`.
   A conversation effect names its original session, journal incarnation and exact saved entry or byte range.
   A side question or command names the confirmed Dispatch answer instead.
