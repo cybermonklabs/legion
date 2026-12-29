@@ -509,7 +509,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Errorf("%d answers of B, C and D differed from A's, the first ten above", mismatches)
 	}
 
-	narrowed, latest, returned := 0, 0, map[string]bool{}
+	narrowed, latest, returned, answeredBy := 0, 0, map[string]bool{}, map[string]map[string]bool{}
 	for index, at := range cuts {
 		if answered[0][index].refused != nil {
 			continue
@@ -522,6 +522,12 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 			items := answered[0][index].answers[q].items
 			for _, item := range items {
 				returned[versionAt[item]] = true
+				if version := versionAt[item]; version != "" {
+					if answeredBy[version] == nil {
+						answeredBy[version] = map[string]bool{}
+					}
+					answeredBy[version][query.text] = true
+				}
 			}
 			if slices.ContainsFunc(items, func(item string) bool { return narrowedAt[item] }) {
 				narrowed++
@@ -538,6 +544,12 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	if missed := r3IssueVersionsNotIn(t, a, returned); len(missed) > 0 {
 		t.Errorf("no answer of A holds the issue versions %s, want each one the keyword table holds in an answer", strings.Join(missed, ", "))
 	}
+	coverage := make([]string, 0, len(answeredBy))
+	for version, texts := range answeredBy {
+		coverage = append(coverage, fmt.Sprintf("%s by %d: %s", version, len(texts), strings.Join(slices.Sorted(maps.Keys(texts)), " | ")))
+	}
+	slices.Sort(coverage)
+	t.Logf("each issue version of A and the queries whose answer at a cut holds it: %s", strings.Join(coverage, "; "))
 
 	routeCuts := []int{0, len(cuts) / 2, len(cuts) - 1}
 	routesFrom := time.Now()
