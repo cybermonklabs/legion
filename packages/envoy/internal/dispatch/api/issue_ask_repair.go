@@ -170,100 +170,111 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 
 func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return repair, err
-	}
-	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
-	var closed, owesSettlement bool
-	var open, withdrawn int
-	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
-		select closed_at is not null from issues where key = $1
-	`, []any{issueKey}, &closed); err != nil {
-		return repair, fmt.Errorf("lock the issue: %w", err)
-	}
-	if err := tx.QueryRow(ctx, `
-		select
-			count(*) filter (where a.state = 'open'),
-			count(*) filter (where `+restorableAsk+`),
-			exists (
-				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
-				where d.issue_key = $1 and d.kind = 'doc'
-					and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)
-			)
-		from asks a where a.issue_key = $1
-	`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {
-		return repair, fmt.Errorf("read the issue's asks: %w", err)
-	}
+	var closed, committed bool
 	var events []*model.Event
 	var restored []string
-	switch {
-	case closed && (open > 0 || owesSettlement):
-		closer, found, err := latestIssueEventActor(ctx, tx, `
-			select actor from events where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1
-		`, issueKey)
-		if err != nil {
-			return repair, fmt.Errorf("read the issue's closer: %w", err)
-		}
-		if !found {
-			s.log().Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
-				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
-			return repair, nil
-		}
-		openAsks, withdrawing, err := s.readOpenIssueAsks(documentCtx, tx, issueKey)
-		if err != nil {
-			return repair, err
-		}
-		unindexed, err := s.sweepIssueAskBlocksTx(documentCtx, tx, issueKey, nil, withdrawing, closer)
-		if err != nil {
-			return repair, err
-		}
-		// kept for one release: roll-window-attributes
-		repair.Swept = len(unindexed)
-		planned, err := planWithdrawal(documentCtx, tx, issueKey, openAsks, closer)
-		if err != nil {
-			return repair, err
-		}
-		var asks []model.Ask
-		asks, events, err = s.recordWithdrawnAsksTx(ledger, issueKey, planned, closer)
-		if err != nil {
-			return repair, err
-		}
-		repair.Withdrawn = len(asks)
-	case !closed && withdrawn > 0:
-		reopener, found, err := latestIssueEventActor(ctx, tx, `
-			select e.actor from events e
-			where e.issue_key = $1 and e.type = 'issue.updated' and e.payload->>'status' is distinct from 'done'
-				and e.seq > (select max(c.seq) from events c where c.issue_key = $1 and c.type = 'issue.closed')
-			order by e.seq limit 1
-		`, issueKey)
-		if err != nil {
-			return repair, fmt.Errorf("read the issue's reopener: %w", err)
-		}
-		if !found {
-			s.log().Warn("dispatch: leave the withdrawn asks of an open issue with no event reopening it as they are",
-				"issue", issueKey, "withdrawn_asks", withdrawn)
-			return repair, nil
-		}
-		restore, err := s.prepareRestoration(documentCtx, tx, issueKey, reopener)
-		if err != nil {
-			return repair, err
-		}
-		if events, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, issueKey, restore, reopener); err != nil {
-			return repair, err
-		}
-		repair.Restored = len(restore.restored)
-		repair.LeftResolved = len(restore.leftResolved)
-		if opened != nil {
-			restored = scopedAskIDs(restore.restored)
-		}
-	default:
-		return repair, nil
-	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := s.deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "ask-repair", Subject: issueKey,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
+				select closed_at is not null from issues where key = $1
+			`, []any{issueKey}, &closed); err != nil {
+				return fmt.Errorf("lock the issue: %w", err)
+			}
+			return nil
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+			defer ledger.Discard()
+			var owesSettlement bool
+			var open, withdrawn int
+			if err := tx.QueryRow(ctx, `
+				select
+					count(*) filter (where a.state = 'open'),
+					count(*) filter (where `+restorableAsk+`),
+					exists (
+						select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
+						where d.issue_key = $1 and d.kind = 'doc'
+							and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)
+					)
+				from asks a where a.issue_key = $1
+			`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {
+				return fmt.Errorf("read the issue's asks: %w", err)
+			}
+			switch {
+			case closed && (open > 0 || owesSettlement):
+				closer, found, err := latestIssueEventActor(ctx, tx, `
+					select actor from events where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1
+				`, issueKey)
+				if err != nil {
+					return fmt.Errorf("read the issue's closer: %w", err)
+				}
+				if !found {
+					s.log().Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
+						"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
+					return tx.Rollback(ctx)
+				}
+				openAsks, withdrawing, err := s.readOpenIssueAsks(documentCtx, tx, issueKey)
+				if err != nil {
+					return err
+				}
+				unindexed, err := s.sweepIssueAskBlocksTx(documentCtx, tx, issueKey, nil, withdrawing, closer)
+				if err != nil {
+					return err
+				}
+				// kept for one release: roll-window-attributes
+				repair.Swept = len(unindexed)
+				planned, err := planWithdrawal(documentCtx, tx, issueKey, openAsks, closer)
+				if err != nil {
+					return err
+				}
+				var asks []model.Ask
+				asks, events, err = s.recordWithdrawnAsksTx(ledger, issueKey, planned, closer)
+				if err != nil {
+					return err
+				}
+				repair.Withdrawn = len(asks)
+			case !closed && withdrawn > 0:
+				reopener, found, err := latestIssueEventActor(ctx, tx, `
+					select e.actor from events e
+					where e.issue_key = $1 and e.type = 'issue.updated' and e.payload->>'status' is distinct from 'done'
+						and e.seq > (select max(c.seq) from events c where c.issue_key = $1 and c.type = 'issue.closed')
+					order by e.seq limit 1
+				`, issueKey)
+				if err != nil {
+					return fmt.Errorf("read the issue's reopener: %w", err)
+				}
+				if !found {
+					s.log().Warn("dispatch: leave the withdrawn asks of an open issue with no event reopening it as they are",
+						"issue", issueKey, "withdrawn_asks", withdrawn)
+					return tx.Rollback(ctx)
+				}
+				restore, err := s.prepareRestoration(documentCtx, tx, issueKey, reopener)
+				if err != nil {
+					return err
+				}
+				if events, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, issueKey, restore, reopener); err != nil {
+					return err
+				}
+				repair.Restored = len(restore.restored)
+				repair.LeftResolved = len(restore.leftResolved)
+				if opened != nil {
+					restored = scopedAskIDs(restore.restored)
+				}
+			default:
+				return tx.Rollback(ctx)
+			}
+			if err := ledger.Commit(ctx); err != nil {
+				return err
+			}
+			committed = true
+			return nil
+		},
+	}); err != nil {
 		return IssueAskRepair{}, err
+	}
+	if !committed {
+		return repair, nil
 	}
 	s.publish(ctx, appendedEvents(events...)...)
 	if opened != nil {

@@ -154,7 +154,6 @@ type Service struct {
 	blockIndexBound             int
 	blockBatchSize              int
 	blockPassRun                time.Duration
-	lockedReadBound             time.Duration
 	blockPasses                 blockPasses
 	horizonOnce                 sync.Once
 	eventHorizon                *events.Horizon
@@ -191,7 +190,7 @@ type Service struct {
 	afterSettleReconcile        func(room string)
 	afterSettleVersionRead      func(room string)
 	afterSettleVersionWrite     func(room string) error
-	afterBlockIndexWrite        func(artifactID string, writes int) error
+	afterBlockIndexWrite        func(artifactID string, writes int, last bool) error
 	afterBlockBatch             func(artifactID string, last bool) error
 	afterExcerptRead            func(artifactID string)
 	afterExcerptLock            func(artifactID string)
@@ -276,6 +275,7 @@ type Service struct {
 	warmingAppends              atomic.Bool
 	hooks                       *testHooks
 	safeDeleteHooks             *safedeletehooks.Switches
+	roomCloses                  roomCloses
 	storeDelivery               time.Duration
 	compactions                 *compactionQueue
 	processID                   string
@@ -346,6 +346,34 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	}
 	ledger.holdOwner(artifactID, owner, open)
 	return owner, open, nil
+}
+
+// underDocumentLock runs work as one background step that holds the lock of the document's owner,
+// and commits when work answers that it is done with the document. A document that is gone has no
+// work.
+func (s *Service) underDocumentLock(ctx context.Context, step, artifactID string, work func(ctx context.Context, tx pgx.Tx, owner artifactOwner, open bool) (done bool, err error)) error {
+	var owner artifactOwner
+	var open, done bool
+	return s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: step, Subject: artifactID,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			owner, open, err = lockArtifactOwner(ctx, tx, artifactID)
+			if done = errors.Is(err, pgx.ErrNoRows); done {
+				return nil
+			}
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if done {
+				return tx.Rollback(ctx)
+			}
+			if done, err = work(ctx, tx, owner, open); err != nil || done {
+				return err
+			}
+			return tx.Rollback(ctx)
+		},
+		Completes: func() bool { return done },
+	})
 }
 
 type suppressSlot struct {
@@ -626,7 +654,6 @@ func New(deps Deps) *Service {
 		settle:            settle,
 		blockBatchSize:    defaultBlockBatchSize,
 		blockPassRun:      defaultBlockPassRun,
-		lockedReadBound:   defaultLockedReadBound,
 		resumePeriod:      deps.SettlementResumePeriod,
 		markWait:          markWait,
 		now:               time.Now,
@@ -1866,8 +1893,16 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 }
 
 func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
-	if err := s.CloseDeletedRoom(ctx, artifactID); err != nil && ctx.Err() == nil {
-		s.log().Error("dispatch: close the editor room of a removed document", "artifact", artifactID, "error", err)
+	err := s.CloseDeletedRoom(ctx, artifactID)
+	if err != nil && ctx.Err() == nil {
+		s.log().Error("dispatch: close the editor room of a removed document; it is tried again", "artifact", artifactID, "error", err)
+	}
+	s.roomCloses.tried(artifactID, err, s.now().Add(roomCloseRetry))
+}
+
+func (s *Service) closeOwedRooms(ctx context.Context) {
+	for _, artifactID := range s.roomCloses.due(s.now()) {
+		s.documentRemoved(ctx, artifactID)
 	}
 }
 
@@ -1881,20 +1916,19 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 	if !s.roomHeld(artifactID) {
 		return nil
 	}
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin the close of a deleted document's room: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
+	gone := true
+	// The room closes under the lock, so that a restore of the document waits for it.
+	if err := s.underDocumentLock(ctx, "deleted-room", artifactID, func(ctx context.Context, _ pgx.Tx, owner artifactOwner, _ bool) (bool, error) {
+		gone = false
+		if owner.Removed {
+			s.closeDeletedRoomSockets(artifactID)
+		}
+		if !owner.Removed && !owner.Retired {
+			return true, nil
+		}
+		return true, s.Evict(ctx, artifactID)
+	}); err != nil || !gone {
 		return err
-	case !owner.Removed && !owner.Retired:
-		return nil
-	case owner.Removed:
-		s.closeDeletedRoomSockets(artifactID)
 	}
 	return s.Evict(ctx, artifactID)
 }

@@ -126,6 +126,10 @@ var lockBatches = lockBatchSizes{
 	set:   func(*Service, int) {},
 }
 
+// stepsStopped counts the steps of a service that ended at the limit of their hold. A server without that limit
+// stops none.
+var stepsStopped = func(*testing.T, *Service) (count func() int) { return func() int { return 0 } }
+
 func lockHoldsAsked(t *testing.T) (copies int, rows []lockRow, repeats int) {
 	t.Helper()
 	asked, set := os.LookupEnv("LOCK_HOLDS_COPIES")
@@ -165,6 +169,7 @@ type lockHolds struct {
 	lockKey  int32
 
 	deadlocksCounted int64
+	stopped          func() int
 
 	size     int
 	broken   []string
@@ -191,6 +196,7 @@ type lockMeasurement struct {
 	holds, edits []storetest.AdvisoryHold
 	writer       []madeEdit
 	deadlocks    int64
+	stopped      int
 	index        string
 }
 
@@ -224,6 +230,9 @@ func (m *lockMeasurement) faults() []string {
 	if m.deadlocks > 0 {
 		faults = append(faults, fmt.Sprintf("Postgres reported %d deadlocks", m.deadlocks))
 	}
+	if m.stopped > 0 {
+		faults = append(faults, fmt.Sprintf("%d of its steps ended at the limit of their hold", m.stopped))
+	}
 	if m.index != "" && m.index != indexEqual {
 		faults = append(faults, "it left another index than a pass alone: "+m.index)
 	}
@@ -238,6 +247,7 @@ func openLockHolds(t *testing.T, copies int, rows []lockRow) *lockHolds {
 	t.Helper()
 	h := &lockHolds{database: storetest.Open(t)}
 	h.service = blockIndexServiceOn(t, storetest.SecondProcess(t, h.database))
+	h.stopped = stepsStopped(t, h.service)
 	if err := h.database.Pool.QueryRow(context.Background(), `select hashtext($1)`,
 		store.IssueOwner(lockHoldsIssue).LockKey()).Scan(&h.lockKey); err != nil {
 		t.Fatalf("read the key of the lock of %s: %v", lockHoldsIssue, err)
@@ -481,6 +491,7 @@ func (h *lockHolds) measure(t *testing.T, made lockMeasurement, within time.Dura
 	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
 	stop, stopped := make(chan struct{}), make(chan []madeEdit, 1)
+	stoppedBefore := h.stopped()
 	started := time.Now()
 	go func() {
 		if beside == nil {
@@ -508,6 +519,7 @@ func (h *lockHolds) measure(t *testing.T, made lockMeasurement, within time.Dura
 	testwait.Span(t, statsReportBusy, "a backend that is at work reports its counts at most once a second")
 	counted := h.deadlocks(t)
 	made.deadlocks, h.deadlocksCounted = counted-h.deadlocksCounted, counted
+	made.stopped = h.stopped() - stoppedBefore
 	h.measured = append(h.measured, &made)
 	made.print()
 	if err != nil {
@@ -517,7 +529,8 @@ func (h *lockHolds) measure(t *testing.T, made lockMeasurement, within time.Dura
 }
 
 func (m *lockMeasurement) print() {
-	say("ROW %s: ended %t in %s, %d holds of the server, deadlocks %d", m.name(), m.ended, rounded(m.took), len(m.holds), m.deadlocks)
+	say("ROW %s: ended %t in %s, %d holds of the server, %d stopped at the limit, deadlocks %d", m.name(), m.ended, rounded(m.took),
+		len(m.holds), m.stopped, m.deadlocks)
 	for index, hold := range m.holds {
 		say("HOLD %s, %d: %s, its last statement %.120q", m.name(), index+1, rounded(hold.Held()), squeeze(hold.Query))
 	}

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -73,8 +72,6 @@ type restoredWording struct {
 	author     model.Actor
 }
 
-const decidedWordingRollbackTimeout = 5 * time.Second
-
 // RestoreDecidedWordings gives every decided ask a task of an earlier release reworded its
 // decided wording back (decidedWordingRestore): the previous wording of the first ask.edited after
 // its latest ask.answered or ask.resolved, without an intervening ask.opened
@@ -135,35 +132,29 @@ func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies 
 }
 
 func (s *Service) restoreDecidedWording(ctx context.Context, id string, owner store.Owner) (restored, copies int, err error) {
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return 0, 0, fmt.Errorf("begin restoring decided asks' wordings: %w", err)
-	}
-	defer func() {
-		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), decidedWordingRollbackTimeout)
-		defer cancel()
-		_ = tx.Rollback(rollbackCtx)
-	}()
-	if err := store.LockOwner(ctx, tx, owner); err != nil {
-		return 0, 0, fmt.Errorf("lock the owner of ask %s: %w", id, err)
-	}
-	queued, ledger := queueWrites(ctx, tx)
-	wordings, err := s.restoreWordings(queued, tx, []string{id})
-	if err != nil {
-		return 0, 0, err
+	var wordings []restoredWording
+	var owed []string
+	if err := s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "decided-wording", Subject: id,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error { return store.LockOwner(ctx, tx, owner) },
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			queued, ledger := queueWrites(ctx, tx)
+			if wordings, err = s.restoreWordings(queued, tx, []string{id}); err != nil {
+				return err
+			}
+			if len(wordings) == 0 {
+				return tx.Rollback(ctx)
+			}
+			if owed, copies, err = owedSettlementsOfRestored(queued, tx, wordings[0]); err != nil {
+				return err
+			}
+			return ledger.writes.Send(ctx)
+		},
+	}); err != nil {
+		return 0, 0, fmt.Errorf("restore the wording of decided ask %s: %w", id, err)
 	}
 	if len(wordings) == 0 {
 		return 0, 0, nil
-	}
-	owed, copies, err := owedSettlementsOfRestored(queued, tx, wordings[0])
-	if err != nil {
-		return 0, 0, err
-	}
-	if err := ledger.writes.Send(ctx); err != nil {
-		return 0, 0, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, 0, fmt.Errorf("commit restoring decided asks' wordings: %w", err)
 	}
 	logRestoredWordings(s.logger, wordings)
 	for _, document := range owed {

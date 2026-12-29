@@ -332,51 +332,56 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 	if err != nil {
 		return false, err
 	}
-	tx, err := s.beginDeliverySettlement(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	if err := s.deps.Events.LockOwners(ctx, tx, commentDeliveryReceipt(comment, comment.Author,
-		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt})); err != nil {
-		return false, err
-	}
-	failed, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
-		where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
-		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
-		returning `+inboxsql.CommentDeliveryColumns,
-		comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	receipt, err := s.appendEvent(ctx, tx, commentDeliveryReceipt(comment, comment.Author, failed))
-	if err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+	var receipt model.Event
+	done := false
+	if err := s.settleInBackground(ctx, comment.ID, func(ctx context.Context, tx pgx.Tx) error {
+		failed, err := scanCommentDelivery(tx.QueryRow(ctx, `
+			update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
+			where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
+			  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
+			returning `+inboxsql.CommentDeliveryColumns,
+			comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		receipt, err = s.appendEvent(ctx, tx, commentDeliveryReceipt(comment, comment.Author, failed))
+		if err != nil {
+			return err
+		}
+		done = true
+		return tx.Commit(ctx)
+	}, commentDeliveryReceipt(comment, comment.Author,
+		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt})); err != nil || !done {
 		return false, err
 	}
 	s.publish(ctx, receipt)
 	return true, nil
 }
 
-func (s *server) beginDeliverySettlement(ctx context.Context) (pgx.Tx, error) {
+// settleInBackground settles one delivery attempt of a post for a loop of the server, under the lock
+// of each owner of owned. In a sweep pass, no statement of settle runs past the cutoff.
+func (s *server) settleInBackground(
+	ctx context.Context, postID string, settle func(ctx context.Context, tx pgx.Tx) error, owned ...model.Event,
+) error {
 	cutoff := sweepCutoffFrom(ctx)
-	if cutoff.clock == nil {
-		return s.begin(ctx)
-	}
-	if sweepStopped(ctx) {
-		return nil, errSweepCutoff
-	}
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &settlementTx{Tx: tx, cutoff: cutoff}, nil
+	return s.deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "delivery", Subject: postID,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if cutoff.clock != nil && sweepStopped(ctx) {
+				return errSweepCutoff
+			}
+			return s.deps.Events.LockOwners(ctx, tx, owned...)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if cutoff.clock != nil {
+				tx = &settlementTx{Tx: tx, cutoff: cutoff}
+			}
+			return settle(ctx, tx)
+		},
+	})
 }
 
 func settlementBoundHit(ctx context.Context, err error) bool {
@@ -394,6 +399,9 @@ type settlementTx struct {
 	pgx.Tx
 	cutoff sweepCutoff
 }
+
+// Unwrap lets the store find the turn of the transaction (store.HoldTurn).
+func (t *settlementTx) Unwrap() pgx.Tx { return t.Tx }
 
 func (t *settlementTx) before(ctx context.Context) error {
 	left := t.cutoff.at.Sub(t.cutoff.clock.Now())

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -36,7 +35,7 @@ func (u *ownerLockTracer) sent(conn *pgx.Conn, statements ...string) {
 			}
 		case locked:
 			u.open[conn] = append(held, statement)
-		case strings.Contains(statement, store.OwnerLockStatement):
+		case strings.Contains(statement, "public.owner_lock("):
 			if u.open == nil {
 				u.open = map[*pgx.Conn][]string{}
 			}

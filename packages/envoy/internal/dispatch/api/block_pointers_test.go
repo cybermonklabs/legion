@@ -41,39 +41,6 @@ func claimMarkdown(id, serves string) string {
 	return ":::claim{#" + id + " serves=\"" + serves + "\"}\nIt holds.\n:::\n"
 }
 
-func uploadChecks(t *testing.T, handler http.Handler, issueKey, content string) *httptest.ResponseRecorder {
-	t.Helper()
-	owner := "/api/v1/issues/" + issueKey + "/artifacts"
-	return dispatchRequest(t, handler, http.MethodPost, owner, map[string]any{
-		"name": "checks.md", "content": content,
-		"precondition": uploadBaseNamed(t, handler, owner, "checks.md"),
-	}, "alice")
-}
-
-type checksState struct {
-	ID       string
-	Versions int
-	Links    []blockRefRow
-}
-
-func readChecks(t *testing.T, database *store.Store, issueKey string) checksState {
-	t.Helper()
-	var state checksState
-	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce((select id::text from artifacts where issue_key = $1 and slug = 'checks-md'), '')
-	`, issueKey).Scan(&state.ID); err != nil {
-		t.Fatalf("read checks.md: %v", err)
-	}
-	if state.ID == "" {
-		return state
-	}
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from artifact_versions where artifact_id = $1`, state.ID).Scan(&state.Versions); err != nil {
-		t.Fatalf("count the versions of checks.md: %v", err)
-	}
-	state.Links = readBlockRefs(t, database, state.ID)
-	return state
-}
-
 func testAWriteRefusesABlockPointerToADisallowedType(t *testing.T) {
 	handler, database := blockIndexHandler(t)
 	issue, paragraph := pointerSpec(t, handler)

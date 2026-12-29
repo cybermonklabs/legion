@@ -269,76 +269,81 @@ type settledAttempt struct {
 func (s *server) settleRelayIntent(
 	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, in relaySettle, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return model.IntentOutcome{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
 	var receipt *settledAttempt
-	var wrote bool
-	intentState, lastError := in.intentState, in.failure
-	if in.updateAttempt {
-		if err := s.deps.Events.LockOwners(ctx, tx, attempt.ownerEvent()); err != nil {
-			return model.IntentOutcome{}, err
-		}
-		if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent.Target, in); err != nil {
-			return model.IntentOutcome{}, err
-		}
-		intentState, lastError = in.intentState, in.failure
-		row, err := settledAttempt{}, pgx.ErrNoRows
-		if !in.answeredOnly {
-			row, err = attempt.settleRow(ctx, tx, in)
-		}
-		switch {
-		case err == nil:
-			wrote, receipt = true, &row
-		case errors.Is(err, pgx.ErrNoRows):
-			existing, mine, readErr := attempt.readRow(ctx, tx, in.claim)
-			if readErr != nil {
-				return model.IntentOutcome{}, readErr
-			}
-			if existing.state == model.DeliveryStatePending {
-				return model.IntentOutcome{}, nil
-			}
-			intentState, lastError = attemptStateToIntentState(existing.state), existing.error
-			if mine && existing.replied {
-				receipt = &existing
-			}
-		default:
-			return model.IntentOutcome{}, err
-		}
-	}
-
 	var event model.Event
-	if receipt != nil {
-		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			if err := s.deps.Events.QueueAppend(b, receipt.receipt, func(written model.Event) { event = written }); err != nil {
+	var intentState string
+	settled := false
+	settle := func(ctx context.Context, tx pgx.Tx) (err error) {
+		var wrote bool
+		var lastError *string
+		intentState, lastError = in.intentState, in.failure
+		if in.updateAttempt {
+			if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent.Target, in); err != nil {
 				return err
 			}
-			if wrote && receipt.reached {
-				if err := graphstore.QueueReached(b, receipt.state, receipt.sessionID, receipt.receipt.Actor, receipt.createdAt, graphstore.LatestEvent); err != nil {
+			intentState, lastError = in.intentState, in.failure
+			row, err := settledAttempt{}, pgx.ErrNoRows
+			if !in.answeredOnly {
+				row, err = attempt.settleRow(ctx, tx, in)
+			}
+			switch {
+			case err == nil:
+				wrote, receipt = true, &row
+			case errors.Is(err, pgx.ErrNoRows):
+				existing, mine, readErr := attempt.readRow(ctx, tx, in.claim)
+				if readErr != nil {
+					return readErr
+				}
+				if existing.state == model.DeliveryStatePending {
+					return nil
+				}
+				intentState, lastError = attemptStateToIntentState(existing.state), existing.error
+				if mine && existing.replied {
+					receipt = &existing
+				}
+			default:
+				return err
+			}
+		}
+
+		if receipt != nil {
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				if err := s.deps.Events.QueueAppend(b, receipt.receipt, func(written model.Event) { event = written }); err != nil {
 					return err
 				}
+				if wrote && receipt.reached {
+					if err := graphstore.QueueReached(b, receipt.state, receipt.sessionID, receipt.receipt.Actor, receipt.createdAt, graphstore.LatestEvent); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return err
 			}
-			return nil
-		}); err != nil {
-			return model.IntentOutcome{}, err
 		}
-	}
-	var receiptID *int64
-	if receipt != nil {
-		receiptID = &event.ID
-	}
-	var comment model.CommitComment
-	if wrote && in.undelivered != nil {
-		if comment, err = s.queueUndelivered(ctx, tx, rolesend.End{
-			Role: routeRole(intent.Target), Known: *in.undelivered, Post: attempt.post(), Attempts: []int{intent.Attempt},
-		}); err != nil {
-			return model.IntentOutcome{}, err
+		var receiptID *int64
+		if receipt != nil {
+			receiptID = &event.ID
 		}
+		var comment model.CommitComment
+		if wrote && in.undelivered != nil {
+			if comment, err = s.queueUndelivered(ctx, tx, rolesend.End{
+				Role: routeRole(intent.Target), Known: *in.undelivered, Post: attempt.post(), Attempts: []int{intent.Attempt},
+			}); err != nil {
+				return err
+			}
+		}
+		if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment); err != nil {
+			return err
+		}
+		settled = true
+		return nil
 	}
-	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment); err != nil {
+	var owned []model.Event
+	if in.updateAttempt {
+		owned = append(owned, attempt.ownerEvent())
+	}
+	if err := s.settleInBackground(ctx, intent.PostID, settle, owned...); err != nil || !settled {
 		return model.IntentOutcome{}, err
 	}
 	if receipt != nil {

@@ -170,6 +170,7 @@ func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, 
 	t.Helper()
 	ctx := t.Context()
 	call := storetest.SingleConnection(t, database)
+	storetest.StandInLineAtOnce(call)
 	var pid uint32
 	if err := call.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the backend %s runs on: %v", pass, err)

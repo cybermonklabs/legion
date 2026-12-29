@@ -99,6 +99,8 @@ const (
 	docsSettlementFenceStatement = "select 1 from document_block_versions where artifact_id = $1 for no key update"
 	docsNodeStatement            = "insert into graph_nodes ("
 	docsBlockRowStatement        = "insert into document_blocks ("
+	docsTieRowStatement          = "insert into block_refs ("
+	docsTieRowDropStatement      = "with p as materialized ( select $1::uuid as artifact_id, named.*"
 	docsAskRowStatement          = "insert into asks ("
 	docsEventStatement           = "with appended as ( insert into events ("
 	docsTupleStatement           = "with written as ("
