@@ -1891,7 +1891,7 @@ impl World {
         let mut spans = state.spans.shared_with(target).0;
         spans.push(target);
         // Its directory can have another name too, by a link.
-        let files: Vec<(&[u8], &[u8], Option<Vec<u8>>)> = files
+        let files: Vec<_> = files
             .iter()
             .map(|file| split(file.as_os_str().as_encoded_bytes()))
             .map(|(dir, name)| (dir, name, mem::realpath(dir)))
