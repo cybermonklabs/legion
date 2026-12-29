@@ -27,7 +27,7 @@ func (s *server) mayQueueForUnknownSession(
 
 func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
-	wanted contracts.ExpectsReply, failure string, beforePublish func(context.Context) error,
+	wanted contracts.ExpectsReply, failure string,
 ) (sendOutcome, error) {
 	frame, err := s.sessionAudienceFrame(ctx, pending.frame, "")
 	if err != nil {
@@ -40,22 +40,20 @@ func (s *server) queueForUnknownSession(
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	if beforePublish != nil {
-		if err := beforePublish(ctx); err != nil {
-			return sendOutcome{beforeSendErr: err}, nil
-		}
-	}
 	duplicate, err := s.publishQueuedMessage(ctx, envelope)
 	if err != nil {
-		if errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit) {
+		if errors.Is(err, errQueuedPublishNotStartedAtExit) {
 			return sendOutcome{}, err
 		}
-		return sendOutcome{failure: queueFailure(failure, err)}, nil
+		if errors.Is(err, errQueuedPublishWaitAtExit) {
+			return sendOutcome{sendMade: true}, err
+		}
+		return sendOutcome{failure: queueFailure(failure, err), sendMade: true}, nil
 	}
 	if duplicate {
-		return sendOutcome{duplicate: true, queued: true, destination: "session"}, nil
+		return sendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true}, nil
 	}
-	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session"}, nil
+	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", sendMade: true}, nil
 }
 
 var (

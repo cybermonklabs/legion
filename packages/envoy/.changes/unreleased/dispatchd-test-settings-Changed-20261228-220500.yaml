@@ -5,6 +5,10 @@ body: |-
   included, and names it, so it mounts no test hook. The server built with `-tags testhooks`
   (`dispatchd-test`) takes them all without `DISPATCH_TEST_HOOKS=1`, which it accepts and ignores.
   `dispatchd-test settings` lists them after the table that `envoy-dispatch settings` prints.
+<<<<<<< 7e88b86073e3345cd42889689480e4c545a67dc1
+=======
+  `DISPATCH_TEST_GOING_FROZEN_SEARCH` is now `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE`.
+>>>>>>> d13d4984341f11b79e952beb5146c1363e478625
 time: 2026-12-28T22:05:00Z
 custom:
   Issue: dispatchd-test-settings

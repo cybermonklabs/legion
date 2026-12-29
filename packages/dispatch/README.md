@@ -1,337 +1,6 @@
 # Dispatch
 
-Dispatch is the React single-page application for the native Dispatch workspace. A
-workspace issue holds its status, primary specification, open asks, comments and
-suggestions, artifacts, and durable event history. The Go server in
-`packages/envoy/cmd/dispatch` serves the production build from `web/dist`.
-
-## Application shape
-
-`AuthGate` requests `GET /auth/whoami` and sends unauthenticated visitors to the
-Google sign-in flow. All application requests are same-origin. React Router serves
-the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
-settings page at `/settings`; TanStack Query and the live socket's events
-feed keep the issue, Inbox, documents, and sidebar current.
-
-The project's Documents tab reads every v2 project-artifacts page with `issue=none`.
-It keeps server order and shows size, Updated and approval from each summary without a detail read per row.
-The deleted project-document view reads every 200-row page with `issue=none&include_deleted=true` and keeps the deletion attribution.
-
-The issue outline keeps held content when a source refresh fails.
-A source read that fails before its first answer shows its own Retry.
-
-The Inbox keeps a row under the reader's focus or pointer when another read removes it from the list.
-This includes a priority change that puts the row outside the current filter.
-The row stays in its previous group until the reader moves away.
-A hand-on is made with Hand this question to, in the card's More actions menu.
-A successful Assign to me or hand-on removes the row only if it leaves the reader's list.
-A change the reader makes to the list's own filters, section, agent or view removes the row at once only if the new list excludes it, as typing in the search box does.
-These rules do not depend on whether another row shares the group.
-While a reading view hides the list, a pointer left over the old list row does not keep that row or view open.
-
-Expanded earlier replies in the Inbox show their text before they need to read reference previews.
-As replies come into view, their reference reads share requests; resolving a link does not replace unchanged tables.
-
-The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
-Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
-conversation and the Activity tab holds the issue's whole event history. The Spec document
-renders and edits through `@legion/proof-editor`, with Yjs presence and margin-linked marks. The
-margin holds Comments and Pinned. Each issue-owned anchored comment thread is one card with flat
-replies, inline reply and author-edit controls, mark-aligned cross-hover, and resolved history
-behind `Resolved (N)`. Project-document thread replies are handled by the margin-by-owner
-surface. Below the `xl` breakpoint, navigation is a drawer and the margin is a bottom sheet;
-opening a thread uses a full-height view with a bottom-pinned composer. Below the `xl` breakpoint
-(1280 px at a 16 px default font), controls have a default minimum target of 44 px if any pointer
-is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
-by its own classes.
-
-The issue page's Plan view uses `plan-filter/GanttChart.tsx` for its time chart; `gantt-keys.ts` holds its keys and `GanttTimeMarks.tsx` its axis words and time marks.
-`gantt-rows.ts` reads task estimates from the plan blocks and actual times from Legion's step records.
-`plan-order.ts` orders the rows and computes their bars and dependencies; `gantt-time.ts` lays out their shared time axis in the reader's time zone.
-The chart marks now and the issue's due date in the reader's time zone, with cards at phone widths.
-The due mark keeps its date label on phone cards.
-A retro runs independently of the merge: it neither ends a task nor reopens it.
-Only a work step started after a passed merge reopens the task.
-Once a stopped default run is replaced by an owner's plan, its old times no longer schedule the new plan's unstarted tasks.
-
-Ticks stand 1, 3, 6 or 12 hours, 1 or 7 days, or a whole multiple of 28 days apart.
-The axis draws at most one tick for each 48 px, and never more than 12.
-Long spans use the smallest 28-day multiple that fits this bound.
-The bound holds for every accepted due date, from year 1 through year 9999.
-A day starts at its first instant: where the clock skips midnight, the due mark and that day's dated tick stand where the jump ends.
-On the hour axes, a day start that falls on a whole local hour has a dated tick at every step, also where a clock change of part of an hour moves the hour grid off it; a day start off the whole hour, such as Kathmandu's 00:15 on 1 January 1986, has none.
-
-In the agent live view, a scrolled-back reader's line stays in place while rows above it arrive or change.
-Such rows include the ones a session writes above a waiting Send.
-The view turns off the browser's scroll anchoring and moves the scroll itself.
-It moves the scroll no later than the microtask after a row or text update, before any later task or paint.
-It answers a size change with no DOM change, such as a picture that loads, in the `ResizeObserver` callback.
-It never undoes a scroll of the reader's own.
-
-Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
-Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
-After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
-
-While a decision card stays mounted, Dashboard's Waiting list keeps the nodes of its heading and text when the decisions read answers that decision unchanged, even when the names read changes.
-A table's sideways scroll, a selection and a link's focus in that text survive such a redraw while the card's nodes stay in place in the page, with no removal and reinsertion; the page does not promise to keep them through a redraw that moves those nodes.
-A decision whose text changed is drawn with its new text.
-
-The Send change action on a decision's kept Change keeps keyboard focus while it rereads the decision's anchor.
-It says `Sending…` and refuses another press until that read ends.
-When the replacement write removes that action, the shared focus hand-off keeps focus in its region rather than dropping it to the page body.
-
-A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
-Its accessible name does not wait for the remaining document blocks to finish building.
-
-An agent conversation's empty message box keeps a one-row height at every width.
-Its ordinary hint starts with the delivery mode, including while a phone's keyboard hides the footer.
-A pending session switch keeps its waiting hint instead.
-The session name may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
-The ordinary hint names only the delivery mode and recipient; the box carries no writing instructions and has no help control.
-The keyboard shortcuts that `?` opens list the box's keys under **Writing**; the [Keyboard](../../docs/site/src/content/docs/dispatch/keyboard.md) and [Agents](../../docs/site/src/content/docs/dispatch/agents.md) help pages explain them.
-A nonempty draft still grows to fit multiple lines.
-A redraw of the box while a keystroke is still being stored, such as a width change, keeps the reader's text and caret where they put them, also inside an open composition.
-With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
-This uses an additional controls row instead of cutting off the delivery mode.
-
-An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
-It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
-That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
-Every attempt of one press sends that one token, because the idempotency key covers the whole request body.
-A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
-Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
-
-## Document editing
-
-Move a paragraph, heading or list item with Cmd+Shift+Up/Down on macOS.
-Use Alt+Shift+Up/Down on other systems.
-Ctrl+Shift+Up/Down still selects text.
-A text selection moves every block or item it touches, with each item's descendants.
-A heading moves with its whole section, whether folded or unfolded.
-You can also drag the left-gutter handle to the destination line.
-Each move is one undo step.
-Mod+Z undoes your own document edits without undoing another reader's changes.
-Mod+Shift+Z redoes them.
-Undo and Redo also work while the document's remaining blocks load.
-Moving the caret adds no Undo step and preserves Redo, including when the editor updates list numbering.
-In an issue-page row editor, a move or a drop that would change anything outside the row's block does nothing, and Undo stays inside that block.
-Undo and Redo there follow that editor's own history alone, and do nothing once it has nothing left to undo or redo.
-So an Undo of a move in a row editor can lose words another reader typed in the moved item after the move.
-
-Formatting shortcuts such as Mod+B use the text selected by Shift+Home or Shift+Arrow, even when pressed immediately after the selection key.
-
-One 24 px-wide control sits inside the page column's left margin without moving or narrowing text.
-Click its arrow to fold or unfold a block.
-Drag the same control to move it.
-Blocks that cannot fold show a Move block handle instead.
-A mouse or trackpad shows the control for the block under it, also on a device with a touch screen.
-Touch input shows the control only for the caret's block.
-On a device with a coarse pointer the control is 44 px tall.
-Its center aligns with the block's first rendered line, even when the text wraps.
-An empty text block shows no control.
-Read-only documents allow local folding, but the control cannot be dragged.
-
-A move cuts and pastes the moved unit in the shared document.
-Passed blocks retain their identity and peer edits.
-Later peer edits in the moved unit survive Undo and Redo.
-An edit made inside the moved unit before that peer receives the move can be lost.
-The mover's earlier Undo steps inside that unit need not reach past the move.
-
-Use the gutter arrow or Mod+Alt+F to fold or unfold a heading or list item.
-`Mod` means Cmd on macOS and Ctrl elsewhere.
-A heading folds its section up to, but not including, the next heading of equal or higher level.
-Your own move keeps your folds, and a folded heading you move stays folded over the same section.
-A fold hides only the blocks its section held when you folded it, so a block you add, move or drop there later stays visible.
-While a long document is still loading, the blocks that arrive inside a folded section are hidden with it, and the fold stays closed.
-Another reader's change that takes away a folded heading, or adds or takes away a block anywhere inside a folded section or list item, opens that fold whole.
-Their move, deletion or Enter there opens it, even inside a nested list, but their typing inside a hidden block keeps it closed.
-A drop lands where its line shows, never among a fold's hidden blocks.
-Moving a block up past a fold's hidden blocks puts it before the visible block above them.
-A heading moved up instead crosses the preceding section of its own level.
-Moving a block down past a fold's hidden blocks puts it after the next visible block and its section.
-With no visible block below them, the block stays where it is.
-A list item folds the blocks after its first paragraph.
-Folds affect only your view, not the shared document or undo history.
-Browser Find can reveal folded text.
-Margin placements for blocks and marks inside a fold use the position of their outermost hidden block.
-Define's answer to a selection that starts or ends inside a fold stands beside the fold, not beside the folded text.
-Selecting a margin card whose text a fold hides opens that fold.
-Folding it again keeps it folded: the scroll corrections that follow as late content draws do not reopen it.
-The block-placement pass reads each hidden block's box once, without laying out its hidden descendants.
-A selection that starts outside a fold can end inside it without opening it.
-Keyboard scrolling places a hidden selection end at its fold.
-Formatting Markdown inside a fold does not move the page.
-Place-keeping resumes when the fold opens.
-
-Open the insert menu on an empty editor line with one of these controls:
-
-- The `+` beside the line.
-
-- `/` typed at the start of the line.
-
-- Ctrl+/ (Cmd+/ on a Mac).
-
-In a table, Ctrl+/ opens the table menu instead.
-
-The insert menu offers these items where the line permits them:
-
-- Table
-
-- Image
-
-- Bullet list
-
-- Numbered list
-
-- Task list
-
-- Heading 1, Heading 2 and Heading 3
-
-- Quote
-
-- Code block
-
-- Divider
-
-- Link
-
-Select an item with the pointer.
-Or type the start of its name to filter the list.
-Press Enter to select the filtered item.
-A letter typed into a menu opened with `+` or Ctrl+/ starts that query after `/`.
-Escape closes the menu.
-A `/` typed as text stays text.
-
-Each of these blocks replaces the empty line as typing its Markdown marker there would:
-
-- Bullet list: `- `
-
-- Numbered list: `1. `
-
-- Task list: `- [ ] `
-
-- Heading 1, Heading 2 and Heading 3: `# ` through `### `
-
-- Quote: `> `
-
-- Code block: three backticks and a space
-
-- Divider: `---`
-
-The stored Markdown is the same as typed content.
-Other readers see the block.
-Undo restores the document in one step.
-The caret is in the new block's text.
-
-Link opens the address box on the empty line.
-Press Enter to write a link whose text is the address.
-Press Escape to close the box.
-
-Select editable text and press Mod+K to enter a link address.
-The address box shows the existing link's address.
-Apply writes the link, and Escape or Cancel returns to the selected text without a change.
-With no editable selection, Mod+K still opens Dispatch search.
-
-A peer's edit keeps the address box open unless it removes or rewrites the selected text or the menu's empty line.
-This applies to Mod+K and the insert menu's Link action.
-The typed address stays in the open box.
-The link's place moves with the document text.
-
-Pasting a URL over selected text links those words instead of replacing them.
-
-Type `[ ] ` at the start of an existing list item to make a task.
-The same conversion happens when plain Enter follows `[ ]` there.
-Press Mod+Enter in a task's text to toggle its checkbox.
-Read-only and comment-only access permit local folds but no content changes through these actions.
-
-The editor marks each person's typed words with their authorship (`proofAuthored`).
-The document's Yjs state stores those marks.
-The editor draws them as `<span data-proof="authored" data-by="human:<login>">`.
-The server's Markdown writes no such span.
-
-Typing a Markdown marker on an empty line turns the line into that block.
-Examples are `## `, three backticks and a space, and `> `.
-Block conversion adds no author mark.
-The text around it keeps its authorship.
-Text typed into the new block carries the typist's mark.
-
-## Code in Markdown
-
-Documents, comments, asks, messages, agent turns and compact previews share one syntax highlighter.
-Fenced blocks support Lean 4, C, C++, Rust, Go, Python, TypeScript, JavaScript, JSON, YAML, TOML, Bash, diff, SQL, Markdown and Coq.
-Common aliases include `lean`, `py`, `ts`, `js`, `sh` and `yml`.
-Unmarked blocks and unknown languages stay plain code.
-Mermaid keeps its diagram renderer.
-Inline code keeps its formatting in every paragraph.
-
-Dispatch's `web/src/features/refs/code-highlighting.ts` owns the worker queue, successful token cache and read-only DOM colouring.
-Its language table accepts known languages before creating a worker.
-The worker uses Shiki and loads its engine, two palettes and each grammar on demand.
-The first draw does not wait for the worker.
-Highlighting waits through slow engine, palette and grammar chunk loads rather than expiring.
-Matching language and text share one job and successful result across surfaces.
-One job runs at a time, and cancelled readers and replaced editor blocks release their queued requests.
-An abandoned running job finishes, but queued snapshots with no readers are removed.
-Failures are not cached, so later passes can retry a failed request or create a replacement worker.
-Each editor block redraws independently when its tokens arrive.
-Blocks use one dark token palette in both themes, without changing their backgrounds.
-Compact previews keep their inline-code surface and use a light or dark token palette to match it.
-The editor takes the host's optional `highlightCode` callback and applies token ranges as ProseMirror decorations.
-Without that callback it adds no colours, and highlighting writes no document text or collaboration updates.
-Existing editor colours stay mapped through edits until fresh tokens arrive.
-When colours arrive after a key moved the caret and before the editor read that move, the editor reads the move first, so the next character goes where the key put the caret.
-Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
-A read-only block keeps the keyboard focus it holds, its sideways scroll and the reader's selection when its colours arrive.
-Only the block's `code` element is replaced by a coloured copy.
-The `pre`, which scrolls and holds the block's Tab stop, stays the same element, so a key's scroll that is still animating when the colours arrive goes on.
-Read-only code tokens inside search hits inherit the search mark's foreground colour.
-Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
-
-## GitHub line snippets
-
-A link to lines of a file on GitHub (`https://github.com/OWNER/REPO/blob/REF/PATH#La-Lb`, or one line `#La`) that is all its paragraph holds, alone or under bold, italic or strikethrough, draws those lines under a header, as GitHub draws such a link.
-The header names the repository, the path, the lines and the commit, and it is the link, which still opens GitHub.
-The lines are a code block of the file's language, coloured by the highlighter above.
-A link inside a sentence stays a link, and so does every link in a compact preview, which draws one run of inline text and no paragraph.
-A comment, an ask, a message, an agent turn and every other block body draw the snippet in place of the paragraph; the document editor, a past version's included, draws it under the paragraph, which stays the editable link, and hides it while the paragraph is hidden, as a folded outline hides it.
-A paragraph at any depth draws one, in a quote or a list item, loose or tight, a task item's and one before a nested list among them; in a tight item, whose paragraph a body draws unwrapped into the item, the snippet takes the place of the link and its emphasis, and the item, its box and its list stay as they were.
-
-The lines come from `GET /api/v1/repositories/{owner}/{repo}/snippet` (`web/src/features/refs/github-snippets.ts`).
-The server checks the project filter and GitHub authority before it returns source.
-Private source also needs a verified browser principal, a linked GitHub account and a current reader proof.
-The route resolves branches, including names that contain `/`, and returns the resolved commit.
-Unavailable source stays a plain link without a page error.
-
-The client reads the repository id and remaining authority from the response headers.
-It measures that interval from request start, not response arrival.
-A late answer or missing or invalid metadata draws no source and supplies no reusable authority.
-The cache partitions source by the signed-in person, `principal_key`, GitHub user id and connection generation.
-The person is part of the key because the projects a person sees decide which repositories answer.
-A failed account read partitions as unlinked, so public source still draws.
-Commit answers expire with their authority.
-Branch answers and null answers also expire after one minute.
-Null answers can then recover from a temporary failure or a changed permission.
-
-A reader or connection change withdraws retained and in-flight source.
-Repository invalidation events withdraw matching source.
-An event with no repository ids, or an incomplete event replay, withdraws all source.
-Rendered bodies restore their original links.
-Proof widgets clear their owned contents without changing document nodes or editable DOM.
-Withdrawal does not send another snippet request.
-A later mount or paint can request source again.
-Tabs share account-change hints through `BroadcastChannel` and confirm the account state through Dispatch.
-
-### GitHub account in Settings
-
-Settings shows the linked login and Connect GitHub, Reconnect GitHub or Disconnect GitHub as the account state requires.
-Connect and Reconnect submit an ordinary form to `/auth/github/start` at the page's current origin.
-A browser without `principal_key` receives the verified sign-in link, `/auth/start?next=%2Fsettings`.
-Disconnect uses the keyed `DELETE /api/v2/me/github-account` path.
-It ends only that principal's connection, proofs and link flows in progress, and the server revokes that connection's access token alone at GitHub.
-It does not replace Dispatch sign-in.
-GitHub sends the browser back to the one registered callback, which relays the code in the address's fragment to `/auth/github/complete` at the origin where Connect was pressed.
-That relay page removes the fragment from the address and posts the code to the same origin, which proves the flow cookie, the PKCE verifier and the same verified person before it exchanges the code; a completed link returns the browser to Settings.
-The server refreshes an expired token pair on demand, one replica at a time, and a refresh GitHub refuses or whose answer is lost shows Reconnect GitHub.
+The Go server in `packages/envoy/cmd/dispatch` serves the production build from `web/dist`.
 
 ## Development
 
@@ -359,41 +28,8 @@ The Inbox and its send-order tests have separate targets (`bun_test_web_inbox` a
 `bun_test_web_inbox_send`). Run the sign-out case separately with
 `//packages/dispatch:bun_test_web_sign_out`.
 
-`bun run typecheck` cleans the outputs of the package's four TypeScript programs with
-`tsgo -b --clean`, then builds them with `tsgo -b` over `tsconfig.json`: the app
-(`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`), the scripts and build
-checks (`web/tsconfig.scripts.json`) and the browser tests (`e2e/tsconfig.json`). Each writes
-declarations only, under the ignored `.tsbuild/`, and an import of another program's source file
-that no reference allows fails. The clean comes first so that every run checks every file:
-`tsgo -b` leaves behind the declarations it wrote for a source file that was later deleted or
-renamed, and an import of that file keeps resolving through them, so a build over an earlier
-run's outputs passes a removal unchecked.
-
-CI checks the same four programs as four Bazel targets that run at once
-(`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and
-`:typecheck_e2e`). A program that references others reads their declarations, which
-`bun run typecheck:declarations` writes under `.tsbuild/` with `tsgo -b --noCheck`
-over `web/tsconfig.test.json`, which references the app and the scripts. The
-Bazel declaration build uses the generated API files from
-`//packages/contracts:api_generated` and runs only `typecheck:declarations:emit`.
-To check one program locally, run `bun run typecheck:declarations`, then
-`bun x --no-install tsgo -p e2e/tsconfig.json --noEmit` (or use the config for
-the program you changed).
-
-Shared list marks import no issue-page vocabulary.
-Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.
-The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
-
-The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the repository's `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md`.
+The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet).
 For the current coverage launcher, required build-farm inputs and historical replay prerequisites, see [Browser coverage](e2e/tools/browser-cover/README.md).
-
-A person runs these tools by hand:
-
-- `bun run lint` runs Biome over `web/src` and `e2e` (`bunx biome check web/src e2e`).
-- To time search on a deployment, run `bun scripts/search-speed.ts --base <origin>` from this package.
-  Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
-  Set `DISPATCH_EXPECTED_COMMIT` to the build to measure and use `DISPATCH_TOKEN_FILE` or the session's Dispatch token.
-  The command checks `/healthz` before it sends queries and reports separate keyword and whole-search timings.
 
 ## Local instance
 
@@ -408,45 +44,15 @@ HTTP that a cookie from the dev sign-in route reads `/auth/whoami`, the Inbox, t
 the agents, and prints:
 
 - the URL that opens the dashboard signed in as `alice` (and one for `bob`),
-- the seeded broadcast's page,
-- the agent bearer (`e2e-token`) a local Oh My Pi session reaches this instance with,
-- the database, the fake Envoy's session list and its reseed endpoint,
 - the command that runs a spec against it, with the ports it serves on.
 
 Open exactly the printed `127.0.0.1` origin: `localhost` is another `Host`, and the server refuses
 it (`421 HOST_MISMATCH`). Ctrl-C stops every process it started, and so does a failure at any
 step; the database's container stays.
 
-Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it must be a single
-`postgres://` URL whose host (its `host` query parameter when it has one, as for libpq) is
-`127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
-every start.
-A URL that names several hosts, or holds a query key the command does not know, such as `hostaddr` or `service`, is refused.
-Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates, starts or reuses the `dispatch-pg` container, or refuses one whose image, shared memory size or
-server settings are incompatible ([Local Postgres](../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
-The command then creates database `dispatch_local` in it once.
-That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
-PostgreSQL 18 is the version Dispatch's tests and dev databases run.
-Dispatch needs PostgreSQL 17 or later, with `vector` and `btree_gin` (a contrib extension that PostgreSQL includes), which its migrations create.
-Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Search](../../docs/site/src/content/docs/dispatch/server/search.md#ranking-without-pg_textsearch)).
-On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
-With `pg_textsearch` below 1.6.0, also set `pg_textsearch.compress_segments` to `off` before starting Dispatch.
-The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump its databases and restore them into a new container on the pinned image, quoted so they paste as they read.
-The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
-unset, the OS chooses each, so two instances never collide.
-Set, the port is used as given, and an occupied one fails with `address already in use`.
-The command drops `PGHOSTADDR`, `PGSERVICE`, `PGSERVICEFILE` and `DISPATCH_E2E_PG_RELAY_PORT` and sets `PGPORT` to 5432 where it is unset, so everything it starts connects to the URL's host, and to one port where the URL names none.
-A Ctrl-C ends a psql in flight too.
-
-`DISPATCH_E2E_SPEC_ROOTS` names the roots of The Spec for the server, which `e2e/run-server.sh`
-passes on as `DISPATCH_SPEC_ROOTS`.
-Unset, the root is `STE-1`, which the seeded workspace does not hold.
-Empty, the server names no root.
-To try the refusal of an approval request here, set it to the key of an issue that you make.
-Then give a child of that issue a spec.
-
 A spec runs against the instance with the printed command, which sets
-`DISPATCH_E2E_REUSE_SERVERS=1`, the five ports and the same `DATABASE_URL`; each spec empties the
+`DISPATCH_E2E_REUSE_SERVERS=1`, the five ports, the same `DATABASE_URL` and, where you gave that
+URL, `PGPORT`; each spec empties the
 database and the
 fake Envoy, so restart the command to reseed it. `bun run build:web` while it runs refreshes the
 SPA, which the server reads from `web/dist` on each request. `docker rm -f -v dispatch-pg` removes
@@ -456,23 +62,11 @@ the container, its anonymous data volume and every database in it.
 
 The `dispatch.acceptance.compose.yml` Compose file builds the `dispatchd-test` stage of
 `packages/envoy/docker/Dockerfile` from this tree and runs it for Playwright with its own Postgres
-volume and database. It builds the server with `-tags testhooks` and the web app with
-`DISPATCH_TEST_HOOKS=1`, so browser rows can read the page's query activity. The release image sets
-neither. It signs `alice` and `bob` in through the dev sign-in route, as the local harness does. It
-also uses an acceptance-only agent token, disabled NATS, and a private loopback fake Envoy with no
-token. `FAKE_ENVOY_PORT` and
+volume and database.
+`FAKE_ENVOY_PORT` and
 `ENVOY_IMAGE_TAG` are its only required inputs: the acceptance service derives its `ENVOY_URL`
 from `FAKE_ENVOY_PORT`, so it is the one harness port this recipe sets, and `e2e:deployed` starts
-the fake listener on it. Before any row runs,
-`e2e:deployed` puts a session in that fake and requires the server's `GET /api/v1/agents` to list
-it, so a server reading another Envoy listener refuses the run instead of answering it from the
-wrong sessions (`e2e/global-setup.ts`). With `PLAYWRIGHT_BASE_URL` set that hook starts only the
-fake Envoy and the plain-HTTP proxy, the latter on a
-port the OS chooses. The fake Envoy makes subscriber, Agents-page, and fixture-hook rows exercise
-the deployed server instead of a real session. Fake GitHub rows still skip because the acceptance
-service does not configure that listener. Its Postgres is PostgreSQL 18 on the volume
-`dispatch-acceptance-pg18`; a volume `dispatch-acceptance-pg` left from before holds PostgreSQL 16
-data no longer used, and `docker volume rm <project>_dispatch-acceptance-pg` removes it.
+the fake listener on it.
 
 ```bash
 cd packages/envoy/deploy/compose
@@ -512,12 +106,6 @@ comparisons and any newly captured baselines under its test outputs.
 wide widths, and that resizing an open Inbox approval raises no browser error. The machine
 sign-in spec checks its real page for columns that exceed the available room.
 
-Point 5 of the [layout rule](ARCHITECTURE.md#layout) sends a header's other properties into Details,
-removes one the page already shows at every width outside a closed disclosure, and leaves a
-property that seems to serve no reader in place until that page's owner decides otherwise and the
-decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the
-marks they show, because a reader chooses an item by them.
-
 ## Phone check
 
 Browser emulation covers responsive layout. A phone acceptance check runs against
@@ -526,6 +114,7 @@ host's Tailscale IPv4 address (`tailscale ip -4`), use that tailnet address and
 `DISPATCH_PORT`, open the Inbox from the phone, and answer an open ask. Set
 `DISPATCH_INSECURE_COOKIE=1` only for HTTP; HTTPS keeps the normal secure cookie
 setting.
+<<<<<<< 7e88b86073e3345cd42889689480e4c545a67dc1
 
 ## Expert-path timing report
 
@@ -1127,3 +716,5 @@ the same file you validated:
 dispatch artifact --issue "$RECORD_ISSUE" --name "$NEW_REPORT_NAME" --content-file "$RENDERED_RECORD" --dry-run &&
   dispatch artifact --issue "$RECORD_ISSUE" --name "$NEW_REPORT_NAME" --content-file "$RENDERED_RECORD"
 ```
+=======
+>>>>>>> d13d4984341f11b79e952beb5146c1363e478625

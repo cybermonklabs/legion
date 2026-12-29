@@ -755,7 +755,9 @@ func TestRunReportRejectsNewDecisionBlocksAndReplaysStoredSummary(t *testing.T) 
 	requireWrites(0)
 
 	accepted := decodeBody[report.Receipt](t, wantStatus(t, "accept an ordinary summary", submit("Ready for review"), http.StatusOK))
-	// Model a receipt committed by a build that accepted an ask block in its summary.
+	// Model a receipt committed by a build that accepted an ask block in its summary. That build kept
+	// no acceptance, so a retry is answered from the receipt itself.
+	seedExec(t, rig.database, "forget the acceptance", `delete from workflow_run_report_acceptances where receipt_id = $1`, accepted.ID)
 	tag, err := rig.database.Pool.Exec(t.Context(), `update workflow_run_reports set summary = $2 where id = $1`,
 		accepted.ID, theDecisionBlock)
 	if err != nil || tag.RowsAffected() != 1 {

@@ -41,6 +41,7 @@ var testSettingConfigCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE":               {"invalid-secret", nil},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":                {"invalid-secret", nil},
 	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":            {"invalid-secret", nil},
+	"DISPATCH_TEST_VERSION_PASS_INTERVAL":              {"invalid-secret", nil},
 	"DISPATCH_TEST_REDELIVERY_INTERVAL":                {"invalid-secret", nil},
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":        {"invalid-secret", nil},
 	"DISPATCH_TEST_LEASE_INTERVAL":                     {"invalid-secret", nil},

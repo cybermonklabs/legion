@@ -1634,7 +1634,11 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"ci_heads_whole", number}, member{"ci_heads_not_whole", number},
 		member{"ci_heads_unknown", number}, member{"ci_heads_failed", number},
 		member{"cut", text}, member{"web_build", text}, member{"log_id", text},
+<<<<<<< 7e88b86073e3345cd42889689480e4c545a67dc1
 		member{"aborted", truth},
+=======
+		member{"code", text}, member{"aborted", truth}, member{"request_started_at", text},
+>>>>>>> d13d4984341f11b79e952beb5146c1363e478625
 	)
 	answered := append(slices.Clip(every),
 		member{"request_id", text}, member{"upload_source", text}, member{"artifact_id", text},
@@ -1710,6 +1714,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				LogID(r.Context())
 				NoteCut(r.Context(), CutFromAsOf)
 				TimingOf(r.Context()).AddDatabase(3*time.Millisecond, 2)
+				NoteRefusal(w, "NOT_FOUND")
 				_, _ = w.Write([]byte("partial"))
 				panic(http.ErrAbortHandler)
 			}), nil).ServeHTTP(httptest.NewRecorder(), request)

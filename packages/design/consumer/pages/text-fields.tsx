@@ -1,4 +1,11 @@
-import { Button, CONTROL_ROW, Field, InlineTextarea, Input } from "@legion/design/ui";
+import {
+  Button,
+  CONTROL_ROW,
+  Field,
+  GrowingTextarea,
+  InlineTextarea,
+  Input,
+} from "@legion/design/ui";
 import { useState } from "react";
 
 export const title = "Text fields";
@@ -106,6 +113,10 @@ export function Page() {
       <WordsFromOutside />
       <div className="w-40 text-sm">
         <WordsOfItsOwn />
+      </div>
+      <div className="flex max-w-sm flex-col gap-2">
+        <label htmlFor="report-notes">Notes on the report</label>
+        <GrowingTextarea id="report-notes" />
       </div>
       <div className="max-w-sm" data-testid="hidden-label">
         <Field label="Search the reports" labelHidden>

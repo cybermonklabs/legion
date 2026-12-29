@@ -34,7 +34,11 @@ go_test(
         "github_calls_test.go",
         "lines_test.go",
         "metrics_test.go",
+<<<<<<< 7e88b86073e3345cd42889689480e4c545a67dc1
         "request_start_hooks_test.go",
+=======
+        "refusal_code_test.go",
+>>>>>>> d13d4984341f11b79e952beb5146c1363e478625
         "sample_line_test.go",
         "shares_hooks_test.go",
         "shares_test.go",
