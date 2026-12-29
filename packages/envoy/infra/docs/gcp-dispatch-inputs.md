@@ -928,8 +928,12 @@ Remove any `parentStatusRule` input and any nonempty `DISPATCH_PARENT_STATUS_RUL
 Removing a Legion issue's `legion` label needs a person or the project's proven controller in
 every project, and in a listed project a Legion child's status write and a Legion root's move to
 Backlog need the authority that [Statuses](../../../../docs/site/src/content/docs/dispatch/issues-and-projects.md#statuses)
-describes. Dispatch takes a Legion issue's other status writes and its move out from under every
-labelled issue from every credential that may write the project.
+describes. Where the project's proven sessions are on, taking work away from Legion needs a person
+or the controller too, with the exceptions that
+[Statuses](../../../../docs/site/src/content/docs/dispatch/issues-and-projects.md#statuses) names. These rules limit no
+other status write or parent change of a Legion issue. A parent change that makes work P0
+also needs the authority that [Priority](../../../../docs/site/src/content/docs/dispatch/issues-and-projects.md#priority)
+describes.
 
 `issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
 It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.
