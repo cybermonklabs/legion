@@ -8,7 +8,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_WEB_DIST", Default: "the `packages/dispatch/web/dist` directory found from the binary's location", Required: "no",
 			Description: "Directory of the built dashboard the server serves."},
 		{Name: "DISPATCH_RUM_APPLICATION_ID", Required: "when enabling browser RUM",
-			Description: "Application ID for Datadog Browser RUM. Set all four `DISPATCH_RUM_*` settings to enable RUM. Dispatch warns at startup and disables RUM if the set is incomplete or the site is unsupported. Leave all four settings and the test override empty to disable RUM without a warning."},
+			Description: "Application ID for Datadog Browser RUM. Set all four `DISPATCH_RUM_*` settings to enable RUM. Dispatch warns at startup and disables RUM if the set is incomplete or the site is unsupported. Leave all four settings empty to disable RUM without a warning."},
 		{Name: "DISPATCH_RUM_CLIENT_TOKEN", Required: "when enabling browser RUM",
 			Description: "Browser client token for the RUM application, served only in the dashboard shell. Do not use a Datadog API or application key here."},
 		{Name: "DISPATCH_RUM_SITE", Required: "when enabling browser RUM",
