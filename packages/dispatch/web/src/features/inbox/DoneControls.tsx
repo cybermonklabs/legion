@@ -114,7 +114,10 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
     target: (press) => `agreement:${press.askId}`,
   });
   const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
-  const agreed = write.isPending && write.variables !== undefined ? write.variables.agreed : stood;
+  const agreed =
+    write.isPending && write.variables?.eventId === answer.event_id
+      ? write.variables.agreed
+      : stood;
   const press = heldPress(write.isPending || view?.marks.known === false, () =>
     write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id })
   );

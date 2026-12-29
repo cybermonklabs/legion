@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { seedChunk } from "../../__tests__/registry-states";
 import { answerAgreements } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
+import type { Result } from "../../api/paths";
 import { myAgreementsQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { MyAgreementRow, MyAnswerRow } from "../../api/types";
@@ -196,6 +197,46 @@ test("a mark on a replaced answer draws no mark on the answer that replaced it",
   expect(agree).toHaveAttribute("aria-pressed", "false");
   expect(agree?.textContent).toBe("Agree");
   expect(document.querySelector('[data-done-agree="101"]')).toBeNull();
+});
+
+test("an Agree still being saved for one answer draws no mark on the answer that replaced it", async () => {
+  const user = userEvent.setup();
+  const first = answeredAsk([answerEntry({ event_id: 101 })]);
+  const replaced = answeredAsk([
+    answerEntry({ at: "2026-10-08T05:00:00Z", event_id: 105 }),
+    answerEntry({ current: false, event_id: 101 }),
+  ]);
+  const held = Promise.withResolvers<Result<"/api/v1/asks/{id}/agreement", "put">>();
+  const agreements = answerAgreements().mockReturnValue(held.promise);
+  const queryClient = client();
+  const done = view().done;
+  const line = (answered: AnsweredAsk) => (
+    <QueryClientProvider client={queryClient}>
+      <DoneViewContext value={done}>
+        <DoneActLine answered={answered} />
+      </DoneViewContext>
+    </QueryClientProvider>
+  );
+  const rendered = render(line(first));
+  try {
+    const pressed = document.querySelector('[data-done-agree="101"]') as HTMLElement;
+    await user.click(pressed);
+    await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
+    expect(pressed.textContent).toBe("✓Agreed");
+    rendered.rerender(line(replaced));
+    const replacement = document.querySelector('[data-done-agree="105"]');
+    expect(replacement).toHaveAttribute("aria-pressed", "false");
+    expect(replacement?.textContent).toBe("Agree");
+  } finally {
+    held.resolve({
+      agreed: true,
+      agreed_at: "2026-10-08T07:00:00Z",
+      answer_event_id: 101,
+      ask_id: "ask-1",
+    });
+    rendered.unmount();
+    queryClient.clear();
+  }
 });
 
 test.each<[string, Partial<MyAnswerRow>]>([
