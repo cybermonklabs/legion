@@ -433,7 +433,9 @@ Use `BackendPID`, `TxStatus` and `ConnClosed` for what a caller reads from the c
 The rows of a batch still give their connection, and so do the rows that a `pgx.RowScanner` gets from `Scan` or from the row of a `QueryRow`.
 A statement on the pool itself, or on a connection that `Acquire` or a separate pool gives, reaches no record and marks no key.
 
-To hold the record to the database, set `DISPATCH_TEST_WRITE_ORACLE=on` for a test run: each commit whose record holds no write then asks `pg_locks` for a table that it wrote, and fails where it finds one.
+The tests hold the record to the database: under the write oracle (`storetest.UnderWriteOracle`), each commit whose record holds no write asks `pg_locks` for a table that it wrote, and a test program that finds one names the transaction's statements and fails.
+`DISPATCH_TEST_WRITE_ORACLE=off` turns the oracle off.
+A write in a function that the test itself creates is a miss too, since the record knows the functions of the migrations alone: run such a call on a connection from `Acquire`.
 
 ## Statement bounds
 

@@ -119,6 +119,7 @@ type transactionState struct {
 	release      func()
 	releaseConn  func()
 	savepoints   int
+	statements   []RecordedStatement
 }
 
 var _ pgx.Tx = (*classedTx)(nil)
@@ -126,7 +127,13 @@ var _ pgx.Tx = (*classedTx)(nil)
 // A comment or a quote in the first statement can hide where it ends.
 var plainBegin = regexp.MustCompile(`^begin[a-z ]*$`)
 
-var writeOracle func(ctx context.Context, conn *pgx.Conn, recorded bool) error
+// RecordedStatement is a statement that a transaction sent, with the class that its record took.
+type RecordedStatement struct {
+	SQL   string
+	Class Class
+}
+
+var writeOracle func(ctx context.Context, conn *pgx.Conn, recorded bool, statements []RecordedStatement) error
 
 func newClassedTx(ctx context.Context, inner pgx.Tx, wrote bool, releaseConn func()) *classedTx {
 	state := &transactionState{beforeCommit: beforeCommitOf(ctx), release: poolguard.Hold(ctx), releaseConn: releaseConn}
@@ -144,7 +151,7 @@ func beginWrites(query string) (bool, error) {
 	if after.control != "" {
 		return false, &TransactionControlError{Command: after.control}
 	}
-	return !plainBegin.MatchString(begin) || after.writes(), nil
+	return !plainBegin.MatchString(begin) || writesRows(after.class), nil
 }
 
 func (s *transactionState) holdsWrite() bool {
@@ -192,7 +199,7 @@ func (t *classedTx) Commit(ctx context.Context) error {
 	// still ends the transaction and gives its connection back.
 	wrote := t.state.holdsWrite()
 	if writeOracle != nil {
-		if err := writeOracle(ctx, t.inner.Conn(), wrote); err != nil {
+		if err := writeOracle(ctx, t.inner.Conn(), wrote, t.state.statements); err != nil {
 			_ = t.Rollback(ctx)
 			return err
 		}
@@ -270,13 +277,11 @@ func (t *classedTx) record(sql string, args []any) error {
 	if t.closed {
 		return pgx.ErrTxClosed
 	}
-	writes, err := writesRows(sql, args)
+	class, err := admittedClass(sql, args)
 	if err != nil {
 		return err
 	}
-	if writes {
-		t.state.active.wrote = true
-	}
+	t.state.record(sql, class)
 	return nil
 }
 
@@ -284,31 +289,39 @@ func (t *classedTx) recordBatch(batch *pgx.Batch) error {
 	if t.closed {
 		return pgx.ErrTxClosed
 	}
-	wrote := false
 	for _, item := range batch.QueuedQueries {
-		writes, err := writesRows(item.SQL, item.Arguments)
-		if err != nil {
+		if _, err := admittedClass(item.SQL, item.Arguments); err != nil {
 			return err
 		}
-		wrote = wrote || writes
 	}
-	if wrote {
-		t.state.active.wrote = true
+	for _, item := range batch.QueuedQueries {
+		t.state.record(item.SQL, statementClasses.of(item.SQL).class)
 	}
 	return nil
 }
 
-func writesRows(sql string, args []any) (bool, error) {
+func writesRows(class Class) bool { return class == Write || class == Copy }
+
+func (s *transactionState) record(sql string, class Class) {
+	if writesRows(class) {
+		s.active.wrote = true
+	}
+	if writeOracle != nil {
+		s.statements = append(s.statements, RecordedStatement{SQL: sql, Class: class})
+	}
+}
+
+func admittedClass(sql string, args []any) (Class, error) {
 	class := statementClasses.of(sql)
 	if class.control != "" {
-		return false, &TransactionControlError{Command: class.control}
+		return class.class, &TransactionControlError{Command: class.control}
 	}
 	for _, arg := range args {
 		if _, rewrites := arg.(pgx.QueryRewriter); rewrites {
-			return false, &RefusedMethodError{Method: "a pgx.QueryRewriter"}
+			return class.class, &RefusedMethodError{Method: "a pgx.QueryRewriter"}
 		}
 	}
-	return class.writes(), nil
+	return class.class, nil
 }
 
 func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -344,7 +357,7 @@ func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns 
 	if t.closed {
 		return 0, pgx.ErrTxClosed
 	}
-	t.state.active.wrote = true
+	t.state.record("copy", Copy)
 	return t.inner.CopyFrom(ctx, table, columns, source)
 }
 

@@ -32,8 +32,9 @@ func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.R
 // What a test sends there reaches no record of the transaction.
 func ConnForTest(tx pgx.Tx) *pgx.Conn { return pgxConnOf(tx) }
 
-// SetWriteOracleForTest has each transaction of a Pool ask oracle before it commits: conn is its
-// connection, and recorded is whether its record holds a write. An error rolls the transaction back.
-func SetWriteOracleForTest(oracle func(ctx context.Context, conn *pgx.Conn, recorded bool) error) {
+// SetWriteOracleForTest has each transaction of a Pool ask oracle before it commits, ahead of its
+// steps: conn is its connection, recorded is whether its record holds a write, and statements is what
+// it sent. An error rolls the transaction back.
+func SetWriteOracleForTest(oracle func(ctx context.Context, conn *pgx.Conn, recorded bool, statements []RecordedStatement) error) {
 	writeOracle = oracle
 }

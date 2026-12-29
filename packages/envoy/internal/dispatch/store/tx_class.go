@@ -12,8 +12,6 @@ type statementClass struct {
 	control string
 }
 
-func (c statementClass) writes() bool { return c.class == Write || c.class == Copy }
-
 const (
 	classedTextKept  = 16 << 20
 	classedTextEntry = 64

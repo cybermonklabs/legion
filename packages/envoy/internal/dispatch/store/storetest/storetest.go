@@ -1459,6 +1459,8 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 // with no Dispatch processes; RunProcesses takes them for a package that runs some). Where
 // MainSlots refuses the run it answers 1 and runs neither run nor the template setup.
 //
+// The tests run under the write oracle (UnderWriteOracle).
+//
 // Before run it finds or makes Open's template on the server DISPATCH_TEST_DATABASE_URL names
 // (resolveOpen), so no test pays for it, and writes one line to stderr, naming the server by the
 // URL's host and port alone: `storetest: Open's template <name> on <host:port> found in <d>`,
@@ -1622,7 +1624,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 	shared.dropMu.Lock()
 	shared.teardownEnd = testdb.TeardownDeadline(started)
 	shared.dropMu.Unlock()
-	code := run(processes)
+	code := UnderWriteOracle(func() int { return run(processes) })
 	clones.print(os.Stderr, time.Since(started))
 	bound := testdb.TeardownDeadline(started)
 	ended := true

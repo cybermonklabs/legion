@@ -18,6 +18,7 @@ func TestAKeyedCommitCostsTheSameWhileAnotherSessionHoldsFiveThousandLocks(t *te
 	if os.Getenv("DISPATCH_MARK_COST_MEASURE") != "1" {
 		t.Skip("set DISPATCH_MARK_COST_MEASURE=1 to measure what a keyed commit costs")
 	}
+	storetest.WithoutWriteOracle(t)
 	const locks, samples, blockSize = 5000, 200, 20
 	ctx := t.Context()
 	database := storetest.Open(t)
