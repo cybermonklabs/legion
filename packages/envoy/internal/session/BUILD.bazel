@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
 
@@ -7,6 +7,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 go_library(
     name = "session",
     srcs = [
+        "bucket_wrap_nohooks.go",
+        "bucket_wrap_testhooks.go",
         "claim.go",
         "delete.go",
         "expiry.go",
@@ -18,6 +20,7 @@ go_library(
         "known_jetstream.go",
         "known_open.go",
         "known_principal.go",
+        "nohooks.go",
         "reaper.go",
         "registry.go",
         "session.go",
@@ -143,4 +146,22 @@ go_test(
     race = "off",  # keep
     tags = ["cpu:2"],
     deps = ["//packages/envoy/internal/kvwatch"],
+)
+
+# session_test compiles with testhooks, so only this target runs what the package compiles without it
+# (nohooks.go, bucket_wrap_nohooks.go).
+# keep
+go_test_part(
+    name = "session_untagged_test",
+    size = "small",
+    of = "session_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence",
+            "TestPutClearingGapDecidesFromEachPassRecord",
+        ]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
 )
