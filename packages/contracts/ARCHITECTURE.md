@@ -19,7 +19,7 @@ The side that defines a shape holds its source; the other side is generated from
 
 - Written twice by hand in the same way: a session's heartbeat to the read service, its answer, and that service's record of itself, in `src/envoy-native-heartbeat.ts` and in `heartbeat.go`.
 
-- `fixtures/envoy-native/role-mail-runs.json` holds fault runs for role mail that a client library in either language can play on a runner of its own: the scripts, the faults, how the role service and the host behave, and, in `statements`, what each runner's judge refuses.
+- `fixtures/envoy-native/role-mail-runs.json` holds fault runs for role mail that a client library in either language can play on a runner of its own: the scripts, the faults, how the role service and the host behave, in `statements` what each runner's judge refuses, and in `words` how a runner makes every order of the host's words.
   A runner judges its library from outside alone, so one file serves both languages.
   Go's runner is `packages/envoy/internal/rolemailruns`.
 
@@ -59,6 +59,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   A viewer counts a frame of a kind it does not know as an unreadable record when a replay holds it, and drops it when it arrives live.
   So a replay never holds a `plan` or `subagents` frame: a session must send both live, an empty list too, after each replay it answers and each time a watch starts again.
   A subagent is `incomplete` when it was stopped or when no end was recorded for it.
+  A subagent's `transcriptCursor` goes out as a history request's `before`, and the answer is a history page that names the parent session, so the relay and the server pass it as they pass any page.
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 

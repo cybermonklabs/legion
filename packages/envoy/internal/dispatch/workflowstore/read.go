@@ -305,11 +305,12 @@ func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int6
 
 // ProjectPlans answers the finished issues of project that filter keeps, an issue whose status is
 // done and whose closed_at is set, newest close first, its close within window ([Since, Until),
-// each nil for no bound, each rounded up to the microsecond). Each issue carries its newest plan,
-// every recorded selection, the ratings of its retros in run order, the time range of recorded work,
-// and the attempts, failed steps and fixes it recorded. Its newest runs determine its experiment
-// and variant.
-// It also carries the counts of its runs that
+// each nil for no bound, each rounded up to the microsecond). Each issue carries its plan (the node
+// of its newest generation, nil where it has none), every recorded selection, the rating of each
+// retro in the order the retros ran, the earliest start and the latest end its runs hold (nil where
+// none holds one), its count of failed legacy steps, its count of distinct runs or task attempts
+// that name a fix_check, and the experiment and variant the legacy runs of its newest
+// generation name (nil where none of them names one). It also carries the counts of its runs that
 // name an agent against their set model (SetModelSteps). A finished issue Legion never ran is
 // listed with none of these. Beside the issues it counts every one the window and PlannedOrRated
 // keep, and every finished issue of the window.
@@ -350,9 +351,20 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			from kept k
 			order by k.closed_at desc, k.key
 			limit $5::int offset $6::bigint
+		), native_fixes as (
+			select a.issue_key, count(*) as fixes
+			from listed l join workflow_task_attempts a on a.issue_key = l.key
+			where a.fix_check <> '' and not exists (
+				select 1
+				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+				where `+partOf+` and t.to_id = a.issue_key
+					and t.from_kind = '`+KindStep+`' and n.id = a.id::text
+					and n.attributes->>'`+AttributeFixCheck+`' <> ''
+			)
+			group by a.issue_key
 		)
 		select (select count(*) from kept), (select count(*) from finished),
-			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at,
+			l.key, l.title, l.closed_at, coalesce(f.fixes, 0), n.kind, n.id, n.attributes, n.made_by, n.made_at,
 			case when n.kind = '`+KindPlan+`' then (
 				select json_agg(json_build_object('kind', v.kind, 'value', v.to_id) order by v.seq)
 				from workflow_tuples v
@@ -361,6 +373,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			) end
 		from (values (1)) as answer (one)
 		left join (listed l
+			left join native_fixes f on f.issue_key = l.key
 			left join (workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id)
 				on `+partOf+` and t.to_id = l.key and t.from_kind in ('`+KindStep+`', '`+KindPlan+`'))
 			on true
@@ -386,14 +399,15 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		var key, title, kind, id *string
 		var closed, made *time.Time
 		var attributes, madeBy, selectionTuples []byte
-		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id, &attributes, &madeBy, &made, &selectionTuples); err != nil {
+		var fixes int
+		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &fixes, &kind, &id, &attributes, &madeBy, &made, &selectionTuples); err != nil {
 			return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 		}
 		if key == nil {
 			continue
 		}
 		if len(issues) == 0 || issues[len(issues)-1].issue.Issue != *key {
-			issues = append(issues, gathering{issue: IssuePlan{Issue: *key, Title: *title, ClosedAt: closed.UTC()}})
+			issues = append(issues, gathering{issue: IssuePlan{Issue: *key, Title: *title, ClosedAt: closed.UTC(), Fixes: fixes}})
 		}
 		last := &issues[len(issues)-1]
 		switch {
