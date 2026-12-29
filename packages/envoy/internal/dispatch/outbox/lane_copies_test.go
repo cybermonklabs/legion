@@ -3,6 +3,7 @@ package outbox
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -136,6 +138,14 @@ func (s *laneScene) singlesOn(since laneMark, subject string) []string {
 		}
 	}
 	return ids
+}
+
+func eventNumbers(written []model.Event) []int64 {
+	numbers := make([]int64, len(written))
+	for index, event := range written {
+		numbers[index] = event.ID
+	}
+	return numbers
 }
 
 func laneEventIDs(written []model.Event) []string {
@@ -281,4 +291,102 @@ func TestAWakeWhoseAnswerWasLostGoesAgainAlone(t *testing.T) {
 		t.Fatalf("the wakes %v went again alone, want %v first and in order", got, want)
 	}
 	scene.assertStoredOn(t, append(written, fresh...), append(wakes.topics, wakes.subject)...)
+}
+
+// A session's sends share one chain: its plain copies go in runs, and between them the forward of a
+// role it holds and the copy of a comment that also mentions it go their own way. The mention gave the
+// session that comment, so its copy is not sent.
+func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
+	t.Parallel()
+	const role, comment = "lane-reviewer", "00000000-0000-0000-0009-000000000009"
+	scene := newLaneScene(t)
+	scene.routeToReader(t)
+	rig := newRoleRigOn(t, scene.url, scene.client, scene.conn)
+	rig.claim(t, role, laneReader, session.SessionEntry{SelfSubscribed: true})
+	roleDeps := rig.deps()
+	scene.outbox.deps.RoleClaims, scene.outbox.deps.Sessions = roleDeps.RoleClaims, roleDeps.Sessions
+
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	lane := make([]model.Event, 10)
+	for index := range lane {
+		lane[index] = model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: alice,
+			Payload: model.Message{ID: fmt.Sprintf("lane-message-%03d", index+1), IssueKey: new("T-1"), Body: "copied"}}
+	}
+	const forwarded, mentioned = 4, 5
+	lane[forwarded] = model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
+		Payload: map[string]any{"id": "00000000-0000-0000-000a-000000000005", "named_targets": []any{"role:" + role}}}
+	lane[mentioned] = model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
+		"id": comment, "mentions": []any{map[string]any{"target": "session:" + laneReader, "delivery": "steer", "session_id": nil}},
+	}}
+	written := appendEvents(t, scene.database, scene.broker, lane...)
+	seedDelivery(t, scene.database, comment, "session:"+laneReader, laneReader, "sent")
+	seedIntents(t, scene.database, written[mentioned], comment)
+
+	scene.scanToTheCopies(t, laneReads(), written, func() {}).await(t)
+
+	ids := laneEventIDs(written)
+	var runs [][]string
+	calls, singles := scene.publisher.snapshot()
+	for _, call := range calls {
+		if call.items[0].Topic != laneReaderSubject() {
+			continue
+		}
+		var run []string
+		for _, item := range call.items {
+			run = append(run, item.SourceEventID)
+		}
+		runs = append(runs, run)
+	}
+	if want := [][]string{ids[1:4], ids[6:]}; !reflect.DeepEqual(runs, want) {
+		t.Errorf("the session's runs hold the events %v, want %v: neither the forward %s nor the mentioned comment %s", runs, want, ids[forwarded], ids[mentioned])
+	}
+	if len(scene.publisher.requests) != 1 || scene.publisher.requests[0].SourceEventID != ids[forwarded] || slices.ContainsFunc(singles, func(item contracts.Envelope) bool {
+		return item.Topic == laneReaderSubject() && item.SourceEventID != ids[0]
+	}) {
+		t.Errorf("the forwards are %+v and the publishes made alone %+v, want event %s forwarded and event %s alone", scene.publisher.requests, singles, ids[forwarded], ids[0])
+	}
+	want := slices.Delete(eventNumbers(written), mentioned, mentioned+1)
+	if bySubject, _ := streamOrder(t, scene.conn); !slices.Equal(bySubject[laneReaderSubject()], want) {
+		t.Errorf("the session's subject holds events %v, want each but the comment its mention delivered, once and in order: %v", bySubject[laneReaderSubject()], want)
+	}
+	scene.assertPublishedWithoutAttempts(t, written)
+}
+
+// An event whose wake went while its own topic publish never left the process may be on the stream, so
+// the next pass sends it alone, and the events behind it as a run.
+func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
+		t.Fatalf("the read of the events before the take ended %q", end)
+	}
+	wakes := laneWakes()
+	written := wakes.append(scene, t, 6)
+	const stuck = 2
+	id := fmt.Sprint(written[stuck].ID)
+	scene.publisher.neverWritten = func(item contracts.Envelope) bool {
+		return item.SourceEventID == id && item.Topic != wakes.subject
+	}
+	scene.scan(t).await(t)
+	bySubject, _ := streamOrder(t, scene.conn)
+	if want := eventNumbers(written[:stuck+1]); !slices.Equal(bySubject[wakes.subject], want) || !slices.Equal(bySubject[wakes.topics[0]], want[:stuck]) {
+		t.Fatalf("setup: the stream holds %v, want the wakes of events %v and the topics of all but the last", bySubject, want)
+	}
+	scene.publisher.neverWritten = nil
+	scene.makeDue(t)
+	before := scene.mark()
+	scene.scan(t).await(t)
+	calls, _ := scene.publisher.snapshot()
+	batched := map[string][]string{}
+	for _, call := range calls[before.calls:] {
+		for _, item := range call.items {
+			batched[item.Topic] = append(batched[item.Topic], item.SourceEventID)
+		}
+	}
+	for _, topic := range wakes.topics {
+		if alone := scene.singlesOn(before, topic); !slices.Equal(alone, []string{id}) || !slices.Equal(batched[topic], laneEventIDs(written[stuck+1:])) {
+			t.Errorf("%s got events %v alone and %v in a run, want event %s, whose wake is stored, alone and the rest in a run", topic, alone, batched[topic], id)
+		}
+	}
+	scene.assertStoredOn(t, written, append(wakes.topics, wakes.subject)...)
 }
