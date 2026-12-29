@@ -10,7 +10,11 @@ import "testing"
 // at the same cut.
 func TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "ASMO", "Chart the reef", "The reef survey.")
+	withMeaningVectorArms(t, aPastTimeMeaningSearchSkipsAWindowOfAnotherModel)
+}
+
+func aPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T, options testServerOptions) {
+	w := newSearchAtCutWorldWith(t, options, "ASMO", "Chart the reef", "The reef survey.")
 	own := w.message(t, "The buoy line needs new floats.")
 	foreign := w.message(t, "The anchor chain needs fresh shackles.")
 	w.embedPost(t, "message", own, angledVector(0.85, 2))

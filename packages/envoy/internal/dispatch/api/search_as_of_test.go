@@ -316,7 +316,11 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 
 func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "ASME", "Rig the schooner", "The rigging plan.")
+	withMeaningVectorArms(t, aPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut)
+}
+
+func aPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T, options testServerOptions) {
+	w := newSearchAtCutWorldWith(t, options, "ASME", "Rig the schooner", "The rigging plan.")
 	w.embedder.vectors["rope"] = queryVector()
 	unchanged := w.message(t, "The keel needs fresh varnish.")
 	changed := w.message(t, "The mast needs new rope.")
@@ -536,7 +540,11 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 
 func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "ASDL", "Count the shorebirds", "The count's notes.")
+	withMeaningVectorArms(t, aPastTimeSearchFindsNoPostDeletedAfterTheCut)
+}
+
+func aPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T, options testServerOptions) {
+	w := newSearchAtCutWorldWith(t, options, "ASDL", "Count the shorebirds", "The count's notes.")
 	comment := w.comment(t, "A note on the zebrafinch survey.")
 	message := w.message(t, "The kingfisher count is due.")
 	w.embedPost(t, "comment", comment, angledVector(0.9, 2))
