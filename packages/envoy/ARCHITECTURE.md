@@ -333,7 +333,7 @@ The three share one module, which pins their dependency versions, and one image;
   The server gives that answer earlier if the time for the request ends first, a document room that an attempt failed does not come back, or the client leaves.
   The whole handler runs again, not one transaction, because what a handler read before its transaction can be stale too.
   It runs again only before it made anything durable or sent a byte of its answer, so no repeat stores a write twice.
-  The attempts of one request share the claim of its `Idempotency-Key`.
+  The attempts of one request share the claim of its `Idempotency-Key` and the facts of its admission, and nothing that a handler or a callback sets.
 
 - A commit that fails or gets no answer fails each document room that it wrote or flushed, and gives back the room's writer slot.
   A rollback before the commit gives the slots back and fails no room.

@@ -316,8 +316,8 @@ func beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOptions, sta
 		conn.Release()
 		return nil, err
 	}
-	state.releaseConn = conn.Release
-	return newClassedTx(AttemptFrom(ctx).transaction(inner, state), state), nil
+	state.attempt, state.releaseConn = AttemptFrom(ctx), conn.Release
+	return newClassedTx(inner, state), nil
 }
 
 func beginText(options pgx.TxOptions) string {
@@ -2038,7 +2038,7 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, er
 		attempt.refused(err, AtStatement)
 		return nil, err
 	}
-	rows = attempt.rows(rows)
+	rows = reader{attempt: attempt}.rows(rows)
 	if !poolguard.Tracked(ctx) {
 		return rows, nil
 	}
@@ -2093,7 +2093,7 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	}
 	attempt := AttemptFrom(ctx)
 	sql, args = attempt.bareStatement(sql, args)
-	return attempt.row(p.conn.QueryRow(ctx, sql, args...))
+	return reader{attempt: attempt}.row(p.conn.QueryRow(ctx, sql, args...))
 }
 
 // Exec runs a statement on a pooled connection.
@@ -2163,7 +2163,7 @@ func (p *Pool) CopyFrom(
 	}
 	defer conn.Release()
 	attempt := AttemptFrom(ctx)
-	attempt.bareCopy()
+	attempt.RecordDurable("a copy on the pool itself wrote")
 	count, err := conn.CopyFrom(ctx, table, columns, source)
 	attempt.refused(err, AtStatement)
 	return count, err
@@ -2180,7 +2180,8 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 		return errBatchResults{err: err}
 	}
 	attempt := AttemptFrom(ctx)
-	return attempt.results(p.conn.SendBatch(ctx, batchOver(attempt.bareBatch(batch), func(results pgx.BatchResults) pgx.BatchResults { return results })))
+	reads := reader{attempt: attempt}
+	return reads.results(p.conn.SendBatch(ctx, reads.batch(attempt.bareBatch(batch))))
 }
 
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone

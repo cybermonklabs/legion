@@ -345,6 +345,51 @@ func (a *Attempt) strike(place ConflictPlace, transaction int, sql string) (sqls
 	return fault.SQLState
 }
 
+func (a *Attempt) faulted(sql string, args []any) (string, []any) {
+	if sqlstate := a.strike(BeforeStatement, 0, sql); sqlstate != "" {
+		return raiseConflict(sqlstate), nil
+	}
+	return sql, args
+}
+
+func (a *Attempt) faultedBatch(batch *pgx.Batch) *pgx.Batch {
+	if a == nil || a.fault.Load() == nil {
+		return batch
+	}
+	for i, item := range batch.QueuedQueries {
+		if sqlstate := a.strike(BeforeStatement, 0, item.SQL); sqlstate != "" {
+			return conflictingBatch(batch, i, sqlstate)
+		}
+	}
+	return batch
+}
+
+func (a *Attempt) bareStatement(sql string, args []any) (string, []any) {
+	if a == nil {
+		return sql, args
+	}
+	if writesRows(statementClasses.of(sql).class) {
+		a.RecordDurable("a statement on the pool itself wrote")
+	}
+	return a.faulted(sql, args)
+}
+
+func (a *Attempt) bareBatch(batch *pgx.Batch) *pgx.Batch {
+	if a == nil {
+		return batch
+	}
+	if slices.ContainsFunc(batch.QueuedQueries, func(item *pgx.QueuedQuery) bool { return writesRows(statementClasses.of(item.SQL).class) }) {
+		a.RecordDurable("a batch on the pool itself wrote")
+	}
+	return a.faultedBatch(batch)
+}
+
+func conflictingBatch(batch *pgx.Batch, at int, sqlstate string) *pgx.Batch {
+	items := slices.Clone(batch.QueuedQueries)
+	items[at] = &pgx.QueuedQuery{SQL: raiseConflict(sqlstate), Fn: items[at].Fn}
+	return &pgx.Batch{QueuedQueries: items}
+}
+
 const conflictHookComment = "/* dispatch conflict hook */ "
 
 func raiseConflict(sqlstate string) string {

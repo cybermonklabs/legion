@@ -55,6 +55,13 @@ func queryMode(conn *pgx.Conn) pgx.QueryExecMode {
 	return mode
 }
 
+func refuseBatchBegin(batch *pgx.Batch) error {
+	if pgx.FailedBatchResults(batch, nil).Tx() == nil {
+		return nil
+	}
+	return &RefusedMethodError{Method: "Batch.BeginTx"}
+}
+
 func refuseBatchMode(conn *pgx.Conn, batch *pgx.Batch) error {
 	mode := queryMode(conn)
 	if mode == pgx.QueryExecModeCacheStatement || batch.Len() == 0 {
