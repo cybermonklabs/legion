@@ -1623,6 +1623,10 @@ test("retention_gap status at tell time; gapDisplayed at turn-start; restart aft
     expect(held.written[0]?.content).toContain("72 hours")
     expect(held.written[0]?.status).toBe(true)
 
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted after tell")
     const afterTell = await readReplayState(replayStateFile(directory, SESSION))
     expect(afterTell.consumer?.gap_pending).toBe(true)
 
@@ -1831,8 +1835,10 @@ test("failed status preserves gap_pending; restart retells and clears at turn-st
     await waitFor(async () => held.written.length >= 1, "gap status written at tell time")
 
     held.pending[0]?.reject(new Error("host failed"))
-    await settled()
-
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted after reject")
     const afterReject = await readReplayState(replayStateFile(directory, SESSION))
     expect(afterReject.consumer?.gap_pending).toBe(true)
     expect(afterReject.consumer?.gap_floor).toBeUndefined()
@@ -1967,8 +1973,10 @@ test("rejected showStatus leaves gap_pending for retell on restart", async () =>
     expect(held.written[0]?.status).toBe(true)
 
     held.pending[0]?.reject(new Error("host failed"))
-    await settled()
-
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted after reject")
     const afterReject = await readReplayState(replayStateFile(directory, SESSION))
     expect(afterReject.consumer?.gap_pending).toBe(true)
   } finally {
@@ -2094,6 +2102,10 @@ test("retention gap: rising floor writes two status calls with floor-scoped even
     expect(held.written[0]?.status).toBe(true)
     expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted after tell")
     const afterTell = await readReplayState(replayStateFile(directory, SESSION))
     expect(afterTell.consumer?.gap_pending).toBe(true)
 
@@ -2409,8 +2421,10 @@ test("retention gap: rejected tell-time write defers to enqueue, deferredGapStat
 
     // Reject the notification — simulates host failure.
     held.pending[0]?.reject(new Error("host refused the write"))
-    await settled()
-
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted after reject")
     // gap_pending stays true: the gap was not acked.
     const afterReject = await readReplayState(replayStateFile(directory, SESSION))
     expect(afterReject.consumer?.gap_pending).toBe(true)
