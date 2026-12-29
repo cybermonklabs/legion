@@ -1,6 +1,6 @@
 import { graphAskLine } from "../../lib/ask-marker.ts";
 import { ArgsError, type Flags, parseFlags, shellArg, TRACKED_BY } from "./args.ts";
-import { answer, EXIT, type GraphCliDeps, usage } from "./cli.ts";
+import { answer, EXIT, type GraphCliDeps, usage } from "./cli-io.ts";
 import { recordFacts } from "./frontmatter.ts";
 import type { RecordChange } from "./record-edit.ts";
 import { runWrite, type ShownRecord, showRecord, type WriteResult } from "./writer.ts";

@@ -10,7 +10,7 @@ import {
   stringOf,
   stringsOf,
   VERDICTS,
-} from "./entry.ts";
+} from "./entry-fields.ts";
 
 export function evidenceOf(value: unknown): Evidence {
   const raw = objectOf(value, "act.evidence");

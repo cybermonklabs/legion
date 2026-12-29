@@ -1,45 +1,10 @@
-import type { DispatchGet } from "../../lib/commands.ts";
-import type { GraphConfig, Mode } from "../../lib/graph-config.ts";
 import { ArgsError, parseFlags } from "./args.ts";
+import { answer, EXIT, type GraphCliDeps, usage } from "./cli-io.ts";
 import { settleCommand } from "./cli-settle.ts";
 import { readCommand, writeCommand } from "./cli-write.ts";
-import { CoverageUnreadable, type GhGet, type PullRequest, reviewCoverage } from "./coverage.ts";
-import type { RunCtx } from "./ctx.ts";
-import type { GraphEntry } from "./entry.ts";
+import { CoverageUnreadable, type PullRequest, reviewCoverage } from "./coverage.ts";
 
-export interface GraphCliDeps {
-  run: RunCtx;
-  readConfig: (path?: string) => Promise<GraphConfig>;
-  readEntry: (id: string) => Promise<GraphEntry[]>;
-  appendEntry: (entry: GraphEntry) => Promise<void>;
-  now: () => Date;
-  gh: GhGet;
-  dispatchGet: DispatchGet;
-  modeOf: (owner: string, repo: string) => Promise<{ mode: Mode; project: string | null }>;
-  orgs: readonly string[];
-  teams: readonly string[];
-}
-
-export const EXIT: Record<string, number> = {
-  written: 0,
-  unchanged: 0,
-  confirmed: 0,
-  requeued: 0,
-  usage: 2,
-  stale: 3,
-  refused: 4,
-  not_written: 5,
-  unknown: 6,
-};
-
-export function answer(out: Record<string, unknown>, code: number): number {
-  console.log(JSON.stringify(out));
-  return code;
-}
-
-export function usage(error: string): number {
-  return answer({ result: "usage", error }, EXIT.usage as number);
-}
+export { answer, EXIT, type GraphCliDeps, usage } from "./cli-io.ts";
 
 const PR = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)$/;
 

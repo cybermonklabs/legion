@@ -1,12 +1,11 @@
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { graphAskLine } from "../../lib/ask-marker.ts";
-import { type DispatchGet, Unreadable } from "../../lib/commands.ts";
+import { Unreadable } from "../../lib/commands.ts";
 import { field, stringField } from "../../lib/json.ts";
-import type { Coverage, GhGet, PullRequest } from "./coverage.ts";
-import type { RunCtx } from "./ctx.ts";
 import { type RecordFacts, RecordTextError, recordFacts } from "./frontmatter.ts";
 import type { GraphWorkItem } from "./listing.ts";
+import { type PacketDeps, PacketUnreadable } from "./packet-deps.ts";
 import { readArchitectures, readGithubItems, readOpenAsks } from "./packet-reads.ts";
 import {
   ISSUE_BYTES,
@@ -18,20 +17,7 @@ import {
 import { itemProjectOf } from "./projects.ts";
 import { type ShownRecord, showRecord } from "./source.ts";
 
-export type DispatchRead = (key: string) => Promise<{ ok: boolean; text: string }>;
-
-export interface PacketDeps {
-  run: RunCtx;
-  dispatchRead: DispatchRead;
-  dispatchGet: DispatchGet;
-  gh: GhGet;
-  coverage: (pr: PullRequest) => Promise<Coverage>;
-  projects: ReadonlySet<string>;
-  repoProjects: ReadonlyMap<string, string>;
-  recordsProject: string;
-  owner: { person: string; email: string; github: string };
-  alwaysAsk: readonly string[];
-}
+export { type DispatchRead, type PacketDeps, PacketUnreadable } from "./packet-deps.ts";
 
 export interface Packet {
   dir: string;
@@ -39,8 +25,6 @@ export interface Packet {
   skipped: string[];
   cut: string[];
 }
-
-export class PacketUnreadable extends Error {}
 
 const MAX_THREADS = 12;
 const MAX_ISSUES = 10;

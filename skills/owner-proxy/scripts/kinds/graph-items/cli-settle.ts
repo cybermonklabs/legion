@@ -1,6 +1,6 @@
 import { isDispatchAct, PARKED } from "./act.ts";
 import { ArgsError, parseFlags, TRACKED_BY } from "./args.ts";
-import { answer, EXIT, type GraphCliDeps, usage } from "./cli.ts";
+import { answer, EXIT, type GraphCliDeps, usage } from "./cli-io.ts";
 import type { GraphAct } from "./entry.ts";
 import { showRecord } from "./writer.ts";
 

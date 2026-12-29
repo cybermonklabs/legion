@@ -1,32 +1,26 @@
 import { codeSpan, markedEntry } from "../../lib/entry-format.ts";
-import { asObject, isStrings } from "../../lib/json.ts";
 import { judgedOf, parseJudgedAct } from "./entry-act.ts";
+import {
+  fail,
+  type GraphAct,
+  type GraphVerdict,
+  hashOf,
+  nullableOf,
+  objectOf,
+  oneOf,
+  stringOf,
+  stringsOf,
+} from "./entry-fields.ts";
+
+export {
+  type Evidence,
+  type GraphAct,
+  GraphEntryError,
+  type GraphVerdict,
+} from "./entry-fields.ts";
 
 export type Role = "owner" | "waiting_on";
-export type GraphVerdict = "close" | "link" | "hand_on" | "ask";
-type CloseStatus = "completed" | "answered" | "decided" | "closed";
 export type EntryState = "in_progress" | "final" | "retry" | "unknown" | "reversed";
-
-export interface Evidence {
-  source: string;
-  quote: string;
-  tier: 1 | 2 | 3;
-}
-
-export type GraphAct =
-  | { type: "close"; status: CloseStatus; evidence: Evidence }
-  | { type: "link"; urls: string[] }
-  | { type: "hand_on"; via: "comment" | "issue"; url: string; to: string; tracked_by: string }
-  | {
-      type: "ask";
-      ask_id: string | null;
-      project: string;
-      reused: boolean;
-      tracked_by: string | null;
-      question: string;
-      options: { label: string; description: string }[];
-      drafts: string[];
-    };
 
 export interface GraphEntry {
   kind: "graph_items";
@@ -47,55 +41,12 @@ export interface GraphEntry {
   reverse: string | null;
 }
 
-export class GraphEntryError extends Error {}
-
 const ROLES: readonly Role[] = ["owner", "waiting_on"];
-export const VERDICTS: readonly GraphVerdict[] = ["close", "link", "hand_on", "ask"];
-export const CLOSE_STATUSES: readonly CloseStatus[] = [
-  "completed",
-  "answered",
-  "decided",
-  "closed",
-];
 const STATES: readonly EntryState[] = ["in_progress", "final", "retry", "unknown", "reversed"];
-const HASH = /^[0-9a-f]{64}$/;
 export const MAX_ID = 100;
 const ID = new RegExp(`^[A-Za-z0-9._:-]{1,${MAX_ID}}$`);
 const ID_FORM = `1 to ${MAX_ID} ASCII letters, digits, '.', '_', ':' or '-'`;
 const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-
-export function fail(message: string): never {
-  throw new GraphEntryError(message);
-}
-
-export function objectOf(value: unknown, what: string): Record<string, unknown> {
-  return asObject(value) ?? fail(`${what} must be an object`);
-}
-
-export function stringOf(value: unknown, what: string): string {
-  if (typeof value !== "string") fail(`${what} must be a string`);
-  return value;
-}
-
-export function nullableOf<T>(value: unknown, read: (v: unknown) => T): T | null {
-  return value === null || value === undefined ? null : read(value);
-}
-
-export function stringsOf(value: unknown, what: string): string[] {
-  if (!isStrings(value)) fail(`${what} must be a list of strings`);
-  return value;
-}
-
-export function oneOf<T extends string>(value: unknown, allowed: readonly T[], what: string): T {
-  if (!allowed.includes(value as T)) fail(`${what} must be one of ${allowed.join(", ")}`);
-  return value as T;
-}
-
-export function hashOf(value: unknown, what: string): string {
-  const text = stringOf(value, what);
-  if (!HASH.test(text)) fail(`${what} must be 64 lowercase hex characters`);
-  return text;
-}
 
 export function parseGraphEntry(value: unknown): GraphEntry {
   const raw = objectOf(value, "entry");

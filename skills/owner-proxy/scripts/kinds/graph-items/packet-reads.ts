@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { listOk, Unreadable } from "../../lib/commands.ts";
 import { asObject, field, listField, stringField } from "../../lib/json.ts";
 import { askRef, type Coverage, type PullRequest } from "./coverage.ts";
-import { type PacketDeps, PacketUnreadable } from "./packet.ts";
+import { type PacketDeps, PacketUnreadable } from "./packet-deps.ts";
 
 const MAX_ARCHITECTURES = 3;
 const GITHUB_BODY = 2_000;
