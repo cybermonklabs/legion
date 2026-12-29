@@ -193,7 +193,8 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	var kept *time.Time
 	var total int
-	items := make([]agentResponse, 0, query.Limit)
+	sessions := make([]envoy.Session, 0, query.Limit)
+	activities := make([]agentActivity, 0, query.Limit)
 	for rows.Next() {
 		var session []byte
 		var state string
@@ -211,7 +212,8 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		listed.State = state
-		items = append(items, agentAnswerRow(listed, activity))
+		sessions = append(sessions, listed)
+		activities = append(activities, activity)
 	}
 	if err := rows.Err(); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read a page of agent_roster: %w", err))
@@ -223,6 +225,14 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		refusal.retryAfter = agentRosterNotStoredRetryAfter
 		s.writeHandlerError(w, r, refusal)
 		return
+	}
+	if sessions, err = s.withoutHiddenRoles(r.Context(), sessions); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	items := make([]agentResponse, len(sessions))
+	for index, session := range sessions {
+		items[index] = agentAnswerRow(session, activities[index])
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }
