@@ -10,9 +10,9 @@ body: |-
   of `natsMemory` less 2,271 MiB, the most memory measured outside its heap, in place of 80%, so
   its resident memory stays at or under 70% of the container's limit, and the floor counts by the
   same rule: its need plus 2,271 MiB, over 0.7. Without `streamMaxBytes` it stays at 80%. At
-  today's table and INFRA-546's `streamMaxBytes` the floor is 84.71 GiB, above the 32 GiB servers,
+  today's table and INFRA-546's `streamMaxBytes` the floor is 84.74 GiB, above the 32 GiB servers,
   so `natsMemory` 5Gi is refused and the default is 85Gi, which Autopilot runs only with `natsCpu`
-  of at least `13006m`; the store need is 2,291.28 GiB.
+  of at least `13006m`; the store need is 2,291.42 GiB.
 time: 2026-12-24T18:30:00Z
 custom:
   Issue: INFRA-7052

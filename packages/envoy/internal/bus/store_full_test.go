@@ -204,7 +204,7 @@ func TestABucketAtItsByteLimitRefusesEachWriteAsAFullStoreNamingIt(t *testing.T)
 		limit  = 4 << 10
 		most   = 1 << 10
 	)
-	client := sharedServerClient(t)
+	client := testServerClient(t)
 	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, MaxBytes: limit, Storage: nats.FileStorage})
 	if err != nil {
 		t.Fatalf("make the bucket %s: %v", bucket, err)

@@ -157,6 +157,26 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, 72*time.Hour, got.Duplicates, "duplicate window")
 			require.Equal(t, ciEventsBytes, got.MaxBytes, "byte limit declared at the head")
 		},
+		"KV_envoy_merge_state": func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_merge_state.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age limit")
+			require.EqualValues(t, 67<<20, got.MaxBytes, "byte limit")
+		},
+		"KV_envoy_webhook_redelivery": func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_webhook_redelivery.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age")
+			require.EqualValues(t, 115<<20, got.MaxBytes, "byte limit")
+		},
+		"KV_envoy_presence": func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_presence.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, time.Hour, got.MaxAge, "age")
+			require.False(t, got.AllowRollup, "rollup headers")
+			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject delete marker")
+			require.EqualValues(t, 64<<20, got.MaxBytes, "byte limit")
+		},
 		intakeStream: func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy.intake.deliveries.github.>", "envoy.intake.deliveries.slack.>", "envoy.intake.deliveries.fence"}, got.Subjects)
 			require.Equal(t, nats.InterestPolicy, got.Retention)

@@ -6,8 +6,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/nats-io/nats.go"
-
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -20,7 +18,7 @@ type denyCheckRun struct {
 	configMap      func(configMapName) configMaps
 }
 
-func (r denyCheckRun) run(ctx context.Context, conn *nats.Conn) int {
+func (r denyCheckRun) run(ctx context.Context, conn reconcile.Requester) int {
 	added, err := reconcile.AddedCaptures(ctx, conn, r.stores, reconcile.Options{Hold: r.pod.hold, BeforeCut: r.pod.expect == preCut})
 	if err != nil {
 		printErrors(r.stderr, r.program, requestError(ctx, err))

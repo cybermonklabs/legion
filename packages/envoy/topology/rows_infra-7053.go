@@ -6,9 +6,13 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const knownSessionRetention = 30 * 24 * time.Hour
+
+const presenceRetention = time.Hour
 
 // TransfersFixedSettings declares envoy_transfers without byte or value-size capacity. It stays
 // outside Declared and DeclaredFor until its owner supplies capacity in a row derived from it.
@@ -83,6 +87,22 @@ func rowsINFRA7053(inputs Inputs) []Store {
 			Sizing:    knownSessionSizing(),
 			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes over testdata/measured-2026-12-10.json; the age is internal/bus.KnownSessionBucketMaxAge",
 		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   PresenceBucket,
+				History:  1,
+				TTL:      presenceRetention,
+				MaxBytes: floorMaxBytes,
+				Storage:  nats.FileStorage,
+				Replicas: Replicas,
+			},
+			NoRollup:  true,
+			Owner:     "INFRA-7053",
+			Writer:    "no program of this build; INFRA-7053's session delivery writes it",
+			WriteRule: "one key <sid>.<instance> per session instance holding its presence (listenerwire/native.PresenceKey), removed at the one-hour gone horizon by the bucket's age",
+			Source:    `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370; the byte limit is Sizing's 64 MiB floor while its count is owed`,
+			Sizing:    presenceSizing(),
+		},
 	}
 }
 
@@ -132,5 +152,19 @@ func knownSessionSizing() *Sizing {
 			},
 		},
 		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): the measured known-session term at ten times, ÷ 0.5, rounded up to a MiB",
+	}
+}
+
+func presenceSizing() *Sizing {
+	return &Sizing{
+		Terms: []Term{
+			{
+				What:    "presence records",
+				Size:    Number{Value: strconv.Itoa(native.PresenceMaxBytes), Source: "listenerwire/native.PresenceMaxBytes, the largest presence's encoding, by which native.PresenceBucketBytes sizes the bucket"},
+				Count:   &Number{Owed: "INFRA-7053: ten times the live sessions × the connections of each, the two inputs of listenerwire/native.PresenceBucketBytes"},
+				History: oneRecordPerKey(),
+			},
+		},
+		Source: "listenerwire/native.PresenceBucketBytes over dispatch://INFRA-7052/spec#b-storage-bytes (R1): 10 × live sessions × connections per session × the largest presence, ÷ 0.5, rounded up to a MiB, and the 64 MiB floor while a number of it is owed",
 	}
 }

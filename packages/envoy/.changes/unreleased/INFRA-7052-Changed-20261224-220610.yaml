@@ -6,9 +6,14 @@ body: |-
   raises: `ENVOY_NOTIFICATIONS` 104,854 MiB, `envoy_dpop_proofs` 31 MiB (510 writes a second ×
   181 s × 172 B, read 2026-12-24T00:00Z), `envoy_interests` 90 MiB, `envoy_sessions` 45 MiB,
   `envoy_known_sessions` 290 MiB, `envoy_roles` 118 MiB, `envoy_ci_state` 22,723 MiB,
-  `envoy_webhook_redelivery` 115 MiB, `ENVOY_INTAKE_DELIVERIES` 38,570 MiB, `envoy_intake_bodies`
-  4,453 MiB and `envoy_ci_evidence` 198,676 MiB. `gcp:ClusteredNatsHub`'s store need at today's
-  table is now 2,291.28 GiB and its memory floor at INFRA-546's `streamMaxBytes` 84.71 GiB.
+  `envoy_webhook_redelivery` 115 MiB, `envoy_merge_state` 67 MiB, `ENVOY_INTAKE_DELIVERIES`
+  38,570 MiB, `envoy_intake_bodies` 4,453 MiB and `envoy_ci_evidence` 198,676 MiB.
+  `envoy_presence` takes the 64 MiB floor while its count is owed. `gcp:ClusteredNatsHub`'s store
+  need at today's table is now 2,291.42 GiB and its memory floor at INFRA-546's `streamMaxBytes`
+  84.74 GiB. The rows of `envoy_webhook_redelivery` (its owner is now INFRA-7056), `envoy_merge_state`
+  and `envoy_presence` (now a row in the bucket form, with rollup headers still refused) gain these
+  limits, so `envoy-infra topology apply` over a bucket its program made without one refuses that
+  first limit and applies the row's other settings.
 time: 2026-12-24T22:06:10Z
 custom:
   Issue: INFRA-7052

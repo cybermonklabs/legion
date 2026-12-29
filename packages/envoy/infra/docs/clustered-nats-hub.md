@@ -109,7 +109,7 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `namespace` | required | The existing namespace every child is created in, a DNS label. The component never creates it. |
 | `name` | required | The chart's release name and `fullnameOverride`, so the StatefulSet's name and every child's: a DNS-1035 label of at most 43 bytes, a letter first. The chart renders the Service `<n>-headless` and the component the Service `<n>-listener`, which Kubernetes holds to that shape, and `<n>-listener`, the longest name the hub derives, stays within the 52 bytes a StatefulSet's or Deployment's name may have. |
 | `serviceName` | required | The in-cluster client Service's name, a DNS-1035 label (a letter first, at most 63 characters). Clients in `clientNamespaces` reach the hub at `nats://<serviceName>.<namespace>.svc.cluster.local:4222`. |
-| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default. The `gcp` `natslive` tests run the chart's configuration on that reloader and exporter and on nats-server 2.15.4, and the `core` `natslive` tests run the rendered authorization on `nats:2.15.4-alpine` (`testnats.HubImage`); pin `natsImage` to a 2.15.4 or later release, since 2.15.1 to 2.15.3 can drop the answer to a JetStream request sent while a new server makes its reply subscription ([nats-io/nats-server#8823](https://github.com/nats-io/nats-server/issues/8823)). Pin each image's digest. |
+| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default. The `gcp` `natslive` tests run the chart's configuration on that reloader and exporter and on nats-server 2.15.4, and the `core` `natslive` tests run the rendered authorization on the nats-server 2.15.4 that `packages/envoy/infra/go.mod` links; pin `natsImage` to a 2.15.4 or later release, since 2.15.1 to 2.15.3 can drop the answer to a JetStream request sent while a new server makes its reply subscription ([nats-io/nats-server#8823](https://github.com/nats-io/nats-server/issues/8823)). Pin each image's digest. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
 | `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` and, as `maxFileStoreGb` does, selects the rule for `GOMEMLIMIT` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
 | `notificationsRetention` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NOTIFICATIONS_RETENTION`, the retention of the listener's notification stream, `limits` or `interest` exactly as written. `limits` leaves the stream's retention as deployed. `interest` makes the listener switch `ENVOY_NOTIFICATIONS` to interest retention once its retention durable exists. Set `interest` only after every consumer of the stream runs a build that supports it, and in production only once the hub runs, pinned by digest, a nats-server build in which a consumer delete on an interest stream checks only the deleted consumer's messages, and a server start, a leader change and the switch to interest each read the stream once for all consumers, and the production-shaped load test passes at that build against limits retention: with consumers deleted, interest retention keeps limits retention's publish rate, a server restart and a leader change recover within production's grace, and the switch itself completes. On nats-server 2.15.4 each consumer delete held every publish for up to 16 seconds; a server restart or leader change, which checks every stored message against every consumer, was not healthy 30 minutes after a clean stop; and the switch itself checks the stream against every consumer (see [`ENVOY_NOTIFICATIONS_RETENTION`](../../deploy/README.md#listener-settings)). Unset, the variable is unset and the listener keeps the deployed retention. |
@@ -705,7 +705,7 @@ hold counts at the limit those terms give (`topology.Store.StatedLimit`: their b
 `ENVOY_MAILBOXES` at 1,048,576 B; and P_src_max and a raising hold's W count at 15,931,738,800 B,
 8 × 21,690 heads × 91,815 B (4,608 B of each the `Nats-Stream-Source` header), while the table
 holds no `KV_envoy_context_records` row. N is then a lower bound, and a hub that holds it has not
-shown that it fits. At today's table N is 2,291.28 GiB.
+shown that it fits. At today's table N is 2,291.42 GiB.
 
 - An explicit `maxFileStoreGb` below N is refused, with or without `streamMaxBytes`; nothing above
   N is refused.
@@ -733,7 +733,7 @@ for a new store, its byte limit ÷ the mean size of the messages its Sizing coun
 (`KV_envoy_ci_evidence`, 15,099,203). A row whose input is owed counts the messages its stated
 terms count where its byte limit is a placeholder below them (`KV_envoy_fanout`, 151,001,859),
 else its byte limit ÷ their mean size, and is named owed. At today's table the stores hold
-174,023,207 subjects, five of the counts owed.
+174,098,267 subjects, six of the counts owed.
 
 - `natsMemory` holds F = (L ÷ the mean message size × 261.57 bytes + the subject counts × 320.11
   bytes + the idle memory + 2,271 MiB) ÷ 0.7, where 2,271 MiB is the most memory measured outside
@@ -743,13 +743,13 @@ else its byte limit ÷ their mean size, and is named owed. At today's table the 
 For `streamMaxBytes: 44023414784` (41 GiB), below `ENVOY_NOTIFICATIONS`' declared 109,947,387,904 B,
 `maxFileStoreGb` is ⌈N⌉ = 2292 and `diskSizeGb` ⌈2292 / 0.9⌉ = 2547. The stream holds about 21.17
 million messages at that limit, whose ids take about 5.16 GiB, and the subject index takes about
-51.88 GiB, so with the idle memory and the 2,271 MiB, over 0.7, F is 84.71 GiB, rounded up.
+51.90 GiB, so with the idle memory and the 2,271 MiB, over 0.7, F is 84.74 GiB, rounded up.
 `natsMemory` is `85Gi` by default, and Autopilot runs that only with `natsCpu` of at least
 `13006m`, 14 in whole CPUs. F is above the 32 GiB each server of the clustered hub runs with
 ([R9](dispatch://INFRA-7052/spec#b-storage-headroom)), so production's inputs today,
-`natsMemory: 5Gi` on 1 CPU, are refused: `natsMemory "5Gi" is below the 84.71 GiB that
+`natsMemory: 5Gi` on 1 CPU, are refused: `natsMemory "5Gi" is below the 84.74 GiB that
 streamMaxBytes 44023414784 and the topology table need`, with the costs, the 32 GiB servers and
-the five owed counts.
+the six owed counts.
 
 With neither `streamMaxBytes` nor `maxFileStoreGb`, nats-server runs with `GOMEMLIMIT` at ⌊80%⌋ of
 `natsMemory`, in whole MiB, as the chart's README recommends: `1638MiB` for `2Gi`. With either, it

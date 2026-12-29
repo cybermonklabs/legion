@@ -25,7 +25,7 @@ func probeRefusal(err error) bool {
 	return ok && subject == probeSubject && errors.Is(err, nats.ErrPermissionViolation)
 }
 
-func probe(ctx context.Context, conn *nats.Conn, refused <-chan error) (grant, string, error) {
+func probe(ctx context.Context, conn reconcile.Requester, refused <-chan error) (grant, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, probeWait)
 	defer cancel()
 	type answer struct {

@@ -23,7 +23,7 @@ var ErrConflict = errConflict
 
 var ListingJSON = listingJSON
 
-func CommandWithClock(ctx context.Context, args []string, stdout, stderr io.Writer, c waitClock) int {
+func CommandWithClock(ctx context.Context, args []string, stdout, stderr io.Writer, c admissionClock) int {
 	return run(ctx, args, stdout, stderr, surroundings{clock: c, configMap: inClusterConfigMap})
 }
 

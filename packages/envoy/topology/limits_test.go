@@ -166,7 +166,7 @@ func added(got, base []string) []string {
 
 var keyedBuckets = []string{
 	topology.ListenerStateBucket, topology.LastSeenBucket, topology.SessionConsumersBucket, topology.PrivateProjectsBucket, "legion_tasks",
-	topology.FanoutStateBucket, topology.FanoutLivenessBucket,
+	topology.FanoutStateBucket, topology.FanoutLivenessBucket, topology.MergeStateBucket, topology.PresenceBucket,
 }
 
 func keyed(store topology.Store) bool {

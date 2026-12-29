@@ -22,6 +22,7 @@ go_library(
         "rows_infra-7053.go",
         "rows_infra-7056.go",
         "rows_infra-8376.go",
+        "rows_infra-8494.go",
         "rows_infra-8633.go",
         "rows_infra-9386.go",
         "stored_record_bytes.go",

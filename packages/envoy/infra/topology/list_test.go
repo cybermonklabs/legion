@@ -89,6 +89,22 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Positive(t, ci.MaxBytes)
 	require.NotEmpty(t, ci.Owner)
 	require.Equal(t, []string{"clickhouse-ci"}, ci.Consumers)
+	type row struct {
+		Name, Kind, Owner, MaxAge string
+		MaxBytes                  int64
+		Replicas                  int
+		Consumers                 []string
+	}
+	var made []row
+	for _, name := range []string{"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence"} {
+		store := listed.store(t, name)
+		made = append(made, row{store.Name, store.Kind, store.Owner, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
+	}
+	require.Equal(t, []row{
+		{"KV_envoy_merge_state", "bucket", "INFRA-8494", "0s", 67 << 20, 3, []string{}},
+		{"KV_envoy_webhook_redelivery", "bucket", "INFRA-7056", "72h0m0s", 115 << 20, 3, []string{}},
+		{"KV_envoy_presence", "bucket", "INFRA-7053", "1h0m0s", 64 << 20, 3, []string{}},
+	}, made)
 	copies := listed.store(t, "ENVOY_CI_COPIES")
 	require.Equal(t, "stream", copies.Kind)
 	require.Equal(t, "12h0m0s", copies.MaxAge)
@@ -224,7 +240,7 @@ func TestTopologyListPrintsTheCIEventsRowAtHalfItsInputsLimit(t *testing.T) {
 			row.Stream.MaxBytes = 0
 		}
 	}
-	require.Equal(t, int64(328_465_593_139), listed.FileStore-reconcile.FileStore(without))
+	require.InDelta(t, 328_465_593_139, listed.FileStore-reconcile.FileStore(without), 1, "each side rounds its own tenth up to a byte")
 }
 
 func TestTopologyListRequiresJSON(t *testing.T) {

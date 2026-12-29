@@ -2,8 +2,10 @@
 // and object store, with its declared consumers, its owner, its writer and write rule, whether the
 // backup takes it, its measured size or stated sizing input, and the source of its settings
 // (Declared, DeclaredFor). Each owner's rows sit in a file of their own, rows_<owner key in lower
-// case>.go, intake's in intake.go. Each call to Declared returns fresh values that callers may
-// change.
+// case>.go, intake's in intake.go. A serving program makes three of these stores for itself where
+// the hub lacks them and its ENVOY_STREAMS_OPERATOR_MADE is unset: the webhook listener the CI
+// events stream with ClickHouse's durable and the merge-state bucket, and Dispatch the webhook
+// redelivery bucket. Each call to Declared returns fresh values that callers may change.
 //
 // Each byte limit is at least twice its stock at ten times today's load, so that ten times that
 // stock fills at most half of it (dispatch://INFRA-7052/spec#b-storage-bytes, R1): a row
@@ -87,15 +89,20 @@ const (
 	// DPoPProofBucket holds one record per RFC 9449 proof a listener has already spent
 	// (cmd/listener/brokerauth.go).
 	DPoPProofBucket = "envoy_dpop_proofs"
-	// WebhookRedeliveryBucket holds the cursor and records of the sweep of the GitHub App
-	// webhook's failed deliveries (internal/dispatch/redeliver).
+	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
+	// (internal/mergestate). It has no age: its records must outlive the expiring CI observations.
+	MergeStateBucket = "envoy_merge_state"
+	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
+	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// LastSeenBucket holds each session's last-seen record (internal/bus.LastSeenPrefix).
 	LastSeenBucket = "envoy_last_seen"
 	// SessionConsumersBucket records each listener session's consumer name on Stream
 	// (consumernames.SessionBucket), whose input SessionConsumersInput keeps beside the table.
 	SessionConsumersBucket = "envoy_session_consumers"
-	// PresenceBucket holds each session's presence (listenerwire/native.PresenceBucket).
+	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>
+	// (listenerwire/native.PresenceBucket), removed at the one-hour gone horizon by the bucket's
+	// age.
 	PresenceBucket = "envoy_presence"
 	// FanoutStateBucket holds fan-out's partition state.
 	FanoutStateBucket = "envoy_fanout"
@@ -125,7 +132,7 @@ const (
 // Version is the version of the table's rules, which every store's rendered configuration carries
 // under VersionMetadataKey. Each change of a row takes a new version and a new pinned rendering,
 // testdata/version-<Version>.json.
-const Version = "2"
+const Version = "3"
 
 // Replicas is the copies the table keeps of every store, on file storage.
 const Replicas = 3
@@ -327,6 +334,7 @@ func DeclaredFor(inputs Inputs) []Store {
 		rowsINFRA557(),
 		rowsINFRA9386(),
 		rowsINFRA8376(),
+		rowsINFRA8494(),
 		rowsINFRA8633(),
 	)
 	for i := range stores {

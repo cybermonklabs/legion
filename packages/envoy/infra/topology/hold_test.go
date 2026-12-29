@@ -552,7 +552,7 @@ func TestTopologyApplyExitsWithoutActingWhenItsProbeShowsNoGrant(t *testing.T) {
 //
 //nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyAndDenyCheckOnOneHub(t *testing.T) {
-	h := startHub(t, calloutBinary(t), false)
+	h := startHub(t, calloutBinary(t), false, "")
 	t.Run("apply holds the reserved rows", func(t *testing.T) { applyHoldsTheReservedRows(t, h) })
 	for _, row := range []struct {
 		name string

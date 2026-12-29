@@ -31,6 +31,7 @@ func TestEachStoreTakesItsR2SubjectCount(t *testing.T) {
 		"KV_" + topology.InterestBucket:          {"150790", "ten times", false},
 		"KV_" + topology.SessionBucket:           {"31550", "ten times", false},
 		"KV_" + topology.KnownSessionBucket:      {"354130", "ten times", false},
+		"KV_" + topology.PresenceBucket:          {"0", "byte limit ÷ the mean size", true},
 		"KV_" + topology.RoleClaimBucket:         {"360670", "ten times", false},
 		"KV_" + topology.CIStateBucket:           {"1057160", "ten times", false},
 		"KV_" + topology.WebhookRedeliveryBucket: {"188890", "ten times", false},
@@ -40,6 +41,7 @@ func TestEachStoreTakesItsR2SubjectCount(t *testing.T) {
 		"KV_" + topology.LastSeenBucket:          {"319569", "byte limit ÷ the mean size", false},
 		"KV_" + topology.PrivateProjectsBucket:   {"418248", "byte limit ÷ the mean size", false},
 		"KV_" + topology.CIEvidenceBucket:        {"15099203", "byte limit ÷ the mean size", false},
+		"KV_" + topology.MergeStateBucket:        {"75060", "at ten times", false},
 		"KV_" + topology.FanoutStateBucket:       {"151001859", "stated terms count", true},
 		"KV_" + topology.FanoutLivenessBucket:    {"156190", "byte limit ÷ the mean size", false},
 	}

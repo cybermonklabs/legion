@@ -250,9 +250,11 @@ func TestEveryBucketRowNamesItsOwnerWriterRuleTTLsAndLimit(t *testing.T) {
 		topology.InterestBucket:          {"INFRA-7053", 0, 90 * mib, true},
 		topology.SessionBucket:           {"INFRA-7053", bus.SessionBucketMaxAge, 45 * mib, true},
 		topology.KnownSessionBucket:      {"INFRA-7053", bus.KnownSessionBucketMaxAge, 290 * mib, true},
+		topology.PresenceBucket:          {"INFRA-7053", time.Hour, 64 * mib, false},
 		topology.RoleClaimBucket:         {"INFRA-7051", 0, 118 * mib, true},
 		topology.CIStateBucket:           {"INFRA-7056", bus.CIStateBucketMaxAge, 22_723 * mib, true},
 		topology.CIEvidenceBucket:        {"INFRA-8376", 192 * time.Hour, 198_676 * mib, true},
+		topology.MergeStateBucket:        {"INFRA-8494", 0, 67 * mib, false},
 		topology.WebhookRedeliveryBucket: {"INFRA-7056", 72 * time.Hour, 115 * mib, true},
 		topology.ListenerStateBucket:     {"INFRA-557", 20 * time.Minute, 64 * mib, false},
 		topology.LastSeenBucket:          {"INFRA-557", 4*time.Hour + 15*time.Minute, 64 * mib, false},
@@ -313,6 +315,7 @@ func TestTheTableNamesTheStoresItsProgramsOpen(t *testing.T) {
 		{topology.CIEvidenceBucket, cievidence.EvidenceBucketName},
 		{topology.LegionAgentBucket, bus.LegionAgentBucket},
 		{topology.DPoPProofBucket, bus.DPoPProofBucket},
+		{topology.MergeStateBucket, bus.MergeStateBucket},
 		{topology.WebhookRedeliveryBucket, bus.WebhookRedeliveryBucket},
 		{topology.LastSeenBucket, bus.LastSeenBucket},
 		{topology.SessionConsumersBucket, consumernames.SessionBucket},
@@ -866,8 +869,7 @@ func TestFanoutReadersArePullDurablesOfEveryPartition(t *testing.T) {
 func TestOnlyThePresenceBucketAndTheNotificationStreamCarryAStreamID(t *testing.T) {
 	t.Parallel()
 	var carrying []string
-	stores := append(topology.Declared(), topology.Store{Bucket: &nats.KeyValueConfig{Bucket: topology.PresenceBucket}})
-	for _, store := range stores {
+	for _, store := range topology.Declared() {
 		if store.CarriesStreamID() {
 			carrying = append(carrying, store.Name())
 		}
@@ -1334,5 +1336,50 @@ func TestABucketRowCanRefuseRollups(t *testing.T) {
 	plain.AllowRollup = false
 	if !reflect.DeepEqual(plain, rendered) {
 		t.Fatalf("NoRollup changes another bucket setting: got %+v, want %+v", rendered, plain)
+	}
+}
+
+// The presence row holds its owner's settings: a bucket named envoy_presence of history 1, an age
+// of one hour, file storage and 3 replicas, at the 64 MiB floor, with rollup headers refused, which
+// a bucket row allows by default, and no subject delete marker.
+func TestThePresenceRowHoldsItsOwnersSpec(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, "KV_envoy_presence")
+	if row.Bucket == nil || row.Stream != nil {
+		t.Fatalf("the presence row sets a stream (%t) and a bucket (%t), want the bucket form alone", row.Stream != nil, row.Bucket != nil)
+	}
+	got := row.Config()
+	want := topology.Store{Bucket: &nats.KeyValueConfig{
+		Bucket: "envoy_presence", History: 1, TTL: time.Hour, MaxBytes: 64 * mib, Storage: nats.FileStorage, Replicas: 3,
+	}}.Config()
+	want.AllowRollup = false
+	want.Metadata = got.Metadata
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the presence row renders\n%+v\nwant the bucket's stream with rollup headers refused\n%+v", got, want)
+	}
+}
+
+func TestTheOwningCodeBucketsKeepTheirStorageAndHistory(t *testing.T) {
+	t.Parallel()
+	for _, want := range []nats.KeyValueConfig{
+		{Bucket: "envoy_merge_state", Storage: nats.FileStorage, History: 1, Replicas: 3},
+		{Bucket: "envoy_webhook_redelivery", Storage: nats.FileStorage, History: 1, Replicas: 3, TTL: 72 * time.Hour},
+	} {
+		t.Run(want.Bucket, func(t *testing.T) {
+			row := rowNamed(t, "KV_"+want.Bucket)
+			if row.Bucket == nil || row.Stream != nil || row.Object != nil {
+				t.Fatal("the owning code's store must be a bucket row")
+			}
+			got := row.Bucket
+			if got.Storage != want.Storage || got.History != want.History || got.Replicas != want.Replicas || got.TTL != want.TTL {
+				t.Errorf("bucket settings = %+v; want storage %v, history %d, replicas %d, age %s",
+					*got, want.Storage, want.History, want.Replicas, want.TTL)
+			}
+			cfg := row.Config()
+			if cfg.Storage != nats.FileStorage || cfg.MaxMsgsPerSubject != 1 {
+				t.Errorf("stream storage = %v, history = %d; want file storage and one value per key",
+					cfg.Storage, cfg.MaxMsgsPerSubject)
+			}
+		})
 	}
 }
