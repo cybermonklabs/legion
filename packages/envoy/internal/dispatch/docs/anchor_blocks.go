@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -88,20 +89,31 @@ func (s *Service) anchorBlockCandidates(ctx context.Context, table string) ([]st
 	return candidates, nil
 }
 
-func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind refs.ItemKind, id string) (bool, bool, error) {
-	tx, err := s.store.Pool.Begin(ctx)
+func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind refs.ItemKind, id string) (updated, skipped bool, err error) {
+	var found bool
+	err = s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "anchor-block-backfill", Subject: id, Hold: -1, OutsidePlaces: true,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if found, err = refs.LockItemOwner(ctx, tx, kind, id); err != nil {
+				return fmt.Errorf("lock the owner of %s anchor %s: %w", table, id, err)
+			}
+			return nil
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if !found {
+				return tx.Rollback(ctx)
+			}
+			updated, skipped, err = s.pinAnchorBlock(ctx, tx, table, id)
+			return err
+		},
+	})
 	if err != nil {
-		return false, false, fmt.Errorf("begin the %s anchor %s backfill: %w", table, id, err)
+		return false, false, err
 	}
-	defer tx.Rollback(ctx)
+	return updated, skipped, nil
+}
 
-	switch found, err := refs.LockItemOwner(ctx, tx, kind, id); {
-	case err != nil:
-		return false, false, fmt.Errorf("lock the owner of %s anchor %s: %w", table, id, err)
-	case !found:
-		return false, false, nil
-	}
-
+func (s *Service) pinAnchorBlock(ctx context.Context, tx pgx.Tx, table, id string) (updated, skipped bool, err error) {
 	var encoded []byte
 	switch err := tx.QueryRow(ctx, fmt.Sprintf(`
 		select anchor
@@ -124,11 +136,11 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind re
 	var ambiguous *pmdoc.ErrTargetAmbiguous
 	switch {
 	case errors.Is(err, pmdoc.ErrTargetNotFound), errors.As(err, &ambiguous):
-		return false, true, nil
+		return false, true, tx.Rollback(ctx)
 	case err != nil:
 		return false, false, fmt.Errorf("resolve %s anchor %s: %w", table, id, err)
 	case blockID == "":
-		return false, true, nil
+		return false, true, tx.Rollback(ctx)
 	}
 
 	command, err := tx.Exec(ctx, fmt.Sprintf(`
