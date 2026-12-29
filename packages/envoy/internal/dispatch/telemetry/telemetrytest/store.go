@@ -48,11 +48,6 @@ type Options struct {
 	WithoutCI, KeepSchema bool
 	NotificationLanes     []string
 	Replicas              int
-	// Restore names a prebuilt store (a directory of startup.json and backup, as cmd/storestate
-	// writes them) that Start restores held (RestoreStoreIn) in place of the store its server
-	// restored when it started, on each lease. The server must hold its refreshable views from its
-	// start and allow backups from the directory (run-clickhouse.sh's CLICKHOUSE_EXTRA_STATE).
-	Restore string
 
 	replicaNative [2]string
 	prebuilt      bool
@@ -156,16 +151,6 @@ func Start(t testing.TB, options Options) *Store {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
-	restoreIn := func() {
-		if !options.holdsViews || replicated {
-			t.Fatalf("Options.Restore needs one server that holds its refreshable views from its start (TELEMETRY_CLICKHOUSE_HOLDS_VIEWS)")
-		}
-		started := time.Now()
-		if err := RestoreStoreIn(ctx, servers[0], options.Restore); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("restored the prebuilt store in %s on %s in %s (refreshable views held)", options.Restore, servers[0].Name, time.Since(started))
-	}
 	if first := !prebuiltLeased.Swap(true); options.prebuilt && first {
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
 			ready, err := PrebuiltStoreReady(ctx, admin)
@@ -175,11 +160,6 @@ func Start(t testing.TB, options Options) *Store {
 			return fmt.Sprint(ready), ready
 		})
 		t.Logf("took the prebuilt store that %s restored when it started", servers[0].Name)
-		if options.Restore != "" {
-			restoreIn()
-		}
-	} else if options.Restore != "" {
-		restoreIn()
 	} else if options.prebuilt && options.KeepSchema {
 		if err := emptyStore(ctx, admin); err != nil {
 			t.Fatal(err)
@@ -289,19 +269,6 @@ func RestoreStore(ctx context.Context, server Server, backup string, holdViews b
 	return nil
 }
 
-// RestoreStoreIn clears the store on server as RestoreStore does, then restores the prebuilt store
-// in dir from the backup in dir itself (RestoreHeldFixtureIn), on a server that holds its
-// refreshable views from its start.
-func RestoreStoreIn(ctx context.Context, server Server, dir string) error {
-	if err := clearStore(ctx, telemetry.NewClient(server.URL, Admin), []Server{server}); err != nil {
-		return err
-	}
-	if err := RestoreHeldFixtureIn(ctx, server.URL, dir); err != nil {
-		return fmt.Errorf("restore the prebuilt store in %s on %s: %w", dir, server.Name, err)
-	}
-	return nil
-}
-
 // HoldsViews reports whether the store's server holds its refreshable views from its start
 // (TELEMETRY_CLICKHOUSE_HOLDS_VIEWS, bazel/clickhouse/run-clickhouse.sh's CLICKHOUSE_HOLD_VIEWS):
 // its restore starts none of them, and a case starts each view it refreshes (StartAtRefresh).
@@ -331,8 +298,9 @@ func (s *Store) TakeStart(view string) bool {
 
 // Continue gives the store to t, a test that goes on from the store an earlier test left: it
 // changes nothing in the store, connects to its NATS for t, and starts its reader for t, as
-// Migrate did for the earlier test. The earlier test's cleanups closed its connection and stopped
-// its reader.
+// Migrate did for the earlier test. The earlier test's cleanups closed its connection, stopped its
+// reader and removed its temporary directory, which held the reader's log, so the reader writes
+// its log in t's.
 func (s *Store) Continue(t testing.TB) {
 	t.Helper()
 	if s.running != nil {
@@ -348,6 +316,7 @@ func (s *Store) Continue(t testing.TB) {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	s.JS = js
+	s.reader.log = filepath.Join(t.TempDir(), "reader.log")
 	s.StartReader(t)
 }
 

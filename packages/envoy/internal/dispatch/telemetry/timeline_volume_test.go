@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/timelinefixture"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -209,7 +208,7 @@ func (v *readsOneIssue) storesEveryIssue() {
 	if stale := staleIssues(t, store); stale != 0 {
 		t.Fatalf("%d issues still stale after 50 refreshes", stale)
 	}
-	v.fill = checkTimelineVolumeFill(t, store, v.refreshes, v.refreshed).ReadRows
+	v.fill = checkTimelineVolumeFill(t, store, v.refreshes, v.refreshed)
 }
 
 // refreshWhileStale refreshes the timeline while an issue is stale, at most limit times, and
@@ -252,7 +251,7 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	restore()
 
 	f := newTimelineFixture(t)
-	f.Event = 95000
+	f.event = 95000
 	f.comment("TL-1", "2026-12-10T14:25:00Z", farm, "A note.")
 	f.send(store)
 	refreshTimeline(t, store)
@@ -275,8 +274,8 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	}
 }
 
-// readsIssueViews adds the read controls' extra rows, then runs the issue_timeline reads, TL-1's and
-// TL-2's reads of the other views and the key controls.
+// readsIssueViews adds the read controls' extra rows, then runs the issue_timeline reads, TL-1's
+// reads of the other views and the key controls.
 func (v *readsOneIssue) readsIssueViews() {
 	t, store := v.t, v.store
 	clock := startPhases(t)
@@ -309,31 +308,21 @@ func (v *readsOneIssue) readsIssueViews() {
 	clock.done("the issue_timeline reads (3 issues, each 3 times, alone)")
 	// The other reads bound rows and bytes, not time: run them at once, and check them in order.
 	tl1Reads := map[string]func() read{}
-	var otherIssueReads []func() read
-	for _, issue := range []string{"TL-1", "TL-2"} {
-		for _, view := range timelineIssueViews[1:] {
-			if issue != "TL-1" {
-				otherIssueReads = append(otherIssueReads, startRead(t, store, telemetrytest.DispatchReader, timelineIssueQuery(view, issue), false))
-				continue
-			}
-			tl1Reads[view] = startRead(t, store, telemetrytest.DispatchReader, timelineIssueQuery(view, issue), true)
-		}
+	for _, view := range timelineIssueViews[1:] {
+		tl1Reads[view] = startRead(t, store, telemetrytest.DispatchReader, timelineIssueQuery(view, "TL-1"), true)
 	}
 	wholeReads := map[string]func() read{}
 	for _, view := range timelineIssueViews {
 		wholeReads[view] = startRead(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+" WHERE concat(project, '/', issue_key) = 'TL/TL-1'", true)
 	}
 	var rowBoundSlots, keySlots time.Duration
-	for _, wait := range otherIssueReads {
-		rowBoundSlots += wait().took
-	}
 	for _, view := range timelineIssueViews[1:] {
 		pruned := tl1Reads[view]()
 		rowBoundSlots += pruned.took
 		t.Logf("events.%s of TL-1: median %d ms, %d rows and %d bytes read", view, pruned.median, pruned.rows, pruned.bytes)
 		prunedTL1[view] = pruned
 	}
-	clock.done(fmt.Sprintf("TL-1's and TL-2's row-bound view reads (%d, %s in their read slots)", len(otherIssueReads)+len(tl1Reads), rowBoundSlots))
+	clock.done(fmt.Sprintf("TL-1's row-bound view reads (%d, %s in their read slots)", len(tl1Reads), rowBoundSlots))
 	for _, view := range timelineIssueViews {
 		pruned := prunedTL1[view]
 		whole := wholeReads[view]()
@@ -349,24 +338,28 @@ func (v *readsOneIssue) readsIssueViews() {
 	t.Logf("checking reads and scan controls took %s", time.Since(readStarted))
 }
 
-// readsWindowsAndPulls runs TL-9000's reads of the issue views (no check compares them with another
-// read; they run here to even the parts' times), the 30-day figures and the pull-request reads.
+// readsWindowsAndPulls runs TL-2's and TL-9000's reads of the issue views (no check compares them
+// with another read; they run here to even the parts' times), the 30-day figures and the
+// pull-request reads.
 func (v *readsOneIssue) readsWindowsAndPulls() {
 	t, store := v.t, v.store
 	clock := startPhases(t)
 	admin := store.Client(telemetrytest.Admin)
 	readStarted := time.Now()
 	readsBegan := store.Query(t, telemetrytest.Admin, "SELECT toString(now64(6, 'UTC'))")
-	// TL-9000's row-bound view reads, at once as in the issue views part, before the timed reads.
-	var tl9000Reads []func() read
-	for _, view := range timelineIssueViews[1:] {
-		tl9000Reads = append(tl9000Reads, startRead(t, store, telemetrytest.DispatchReader, timelineIssueQuery(view, "TL-9000"), false))
+	// TL-2's and TL-9000's row-bound view reads, at once as in the issue views part, before the
+	// timed reads.
+	var otherIssueReads []func() read
+	for _, issue := range []string{"TL-2", "TL-9000"} {
+		for _, view := range timelineIssueViews[1:] {
+			otherIssueReads = append(otherIssueReads, startRead(t, store, telemetrytest.DispatchReader, timelineIssueQuery(view, issue), false))
+		}
 	}
 	var rowBoundSlots time.Duration
-	for _, wait := range tl9000Reads {
+	for _, wait := range otherIssueReads {
 		rowBoundSlots += wait().took
 	}
-	clock.done(fmt.Sprintf("TL-9000's row-bound view reads (%d, %s in their read slots)", len(tl9000Reads), rowBoundSlots))
+	clock.done(fmt.Sprintf("TL-2's and TL-9000's row-bound view reads (%d, %s in their read slots)", len(otherIssueReads), rowBoundSlots))
 
 	const window = "issues = 'TL-%', since = '2026-11-20 00:00:00', until = '2026-12-20 00:00:00'"
 	readWindow := func(view string) read {
@@ -468,23 +461,126 @@ func logSlowestReaderRead(t *testing.T, store *telemetrytest.Store, began string
 	t.Logf("the slowest reader read took %s ms (the reader's limit is 5,000 ms): %s", duration, query)
 }
 
-// The volume fill is timelinefixture's.
-var (
-	seedTimelineVolume         = timelinefixture.SeedTimelineVolume
-	firstTimelineVolumeRefresh = timelinefixture.FirstTimelineVolumeRefresh
-	checkTimelineVolumeFill    = timelinefixture.CheckTimelineVolumeFill
-	logMemoryAtFailure         = timelinefixture.LogMemoryAtFailure
-	refreshReads               = timelinefixture.RefreshReads
-	refreshPeak                = timelinefixture.RefreshPeak
-	fillTimelineVolume         = timelinefixture.FillTimelineVolume
-)
+func seedTimelineVolume(t *testing.T) *telemetrytest.Store {
+	t.Helper()
+	setupStarted := time.Now()
+	store := migratedStoreWith(t, telemetrytest.EnvOptions())
+	t.Logf("setting up the migrated store and reader took %s", time.Since(setupStarted))
+	holdTimelineRefreshes(t, store)
+	needViews(t, store, timelineRefresh)
+	timelineIssues(t).send(store)
+	admin := store.Client(telemetrytest.Admin)
+	if err := admin.Exec(t.Context(), `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload)
+SELECT 9900000 + number, 'issue.created', if(number = 0, 'P1', 'CH') AS p,
+    concat(p, '-', toString(9900 + number)), toDateTime64('2026-12-15 09:00:00', 3, 'UTC'),
+    concat('{"labels":[],"parent":"', if(number = 32, '', concat('CH-', toString(9901 + number))), '"}')
+FROM numbers(33)`); err != nil {
+		t.Fatal(err)
+	}
+	fillStarted := time.Now()
+	fillTimelineVolume(t, admin, timelineVolume...)
+	fillTimelineVolume(t, admin, timelineProjectNoise)
+	t.Logf("inserting the volume fixture took %s", time.Since(fillStarted))
+	if got := count(t, store, "SELECT count() FROM events.dispatch_events"); got < volumeDispatchRows {
+		t.Fatalf("events.dispatch_events holds %d rows, want at least %d", got, volumeDispatchRows)
+	}
+	if got := count(t, store, "SELECT count() FROM events.dispatch_events WHERE project = 'TL' AND issue_key = 'TL-9000'"); got != volumeLongIssueEvents {
+		t.Fatalf("TL-9000 holds %d Dispatch events, want %d", got, volumeLongIssueEvents)
+	}
+	return store
+}
 
-const (
-	refreshPeakBound      = timelinefixture.RefreshPeakBound
-	volumeRootIssues      = timelinefixture.VolumeRootIssues
-	volumeZNCommentIssues = timelinefixture.VolumeZNCommentIssues
-	volumeTLCommentIssues = timelinefixture.VolumeTLCommentIssues
-)
+const refreshPeakBound = 687_194_767
+
+const volumeStoredRows = "SELECT count() FROM events.issue_timeline_rows FINAL"
+
+func firstTimelineVolumeRefresh(t *testing.T, store *telemetrytest.Store) (peak int) {
+	t.Helper()
+	if got := count(t, store, "SELECT uniqExact(project, issue_key) FROM events.timeline_changes"); got != volumeChangedIssues {
+		t.Fatalf("the fill changed %d distinct issues, want %d", got, volumeChangedIssues)
+	}
+	if got := count(t, store, volumeStoredRows); got != 0 {
+		t.Fatalf("the store holds %d timeline rows before the first refresh, want none", got)
+	}
+	testwait.Until(t, "the newest change past the refresh's 10-second margin", func() (string, bool) {
+		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(changed_at) + INTERVAL 10 SECOND FROM events.timeline_changes")
+		return got, got == "1"
+	})
+	t.Logf("the server's memory before the fill's refreshes: %s", storeMemory(t, store))
+	refreshReads(t, store)
+	refreshTimeline(t, store)
+	stored := count(t, store, volumeStoredRows)
+	if stale := staleIssues(t, store); stored == 0 || stale == 0 || stored+stale != volumeChangedIssues {
+		t.Fatalf("the first refresh stored %d distinct issues and left %d stale, want a batch stored and the rest of the %d stale", stored, stale, volumeChangedIssues)
+	}
+	peak = refreshPeak(t, store)
+	t.Logf("the first refresh's batch of %d issues peaked at %d bytes", stored, peak)
+	return peak
+}
+
+// checkTimelineVolumeFill checks the store after the fill's refreshes (the first, by
+// firstTimelineVolumeRefresh, and the rest until no issue was stale, which took elapsed): every
+// changed issue stored, the query log's count of the refreshes, and their peak memory.
+func checkTimelineVolumeFill(t *testing.T, store *telemetrytest.Store, refreshes int, elapsed time.Duration) (readRows int) {
+	t.Helper()
+	if got := count(t, store, volumeStoredRows); got != volumeChangedIssues {
+		t.Fatalf("%d refreshes stored %d distinct issues, want all %d", refreshes, got, volumeChangedIssues)
+	}
+	if got := count(t, store, "SELECT uniqExact(project, issue_key) FROM events.timeline_changes "+
+		"WHERE (project, issue_key) NOT IN (SELECT project, issue_key FROM events.issue_timeline_rows FINAL)"); got != 0 {
+		t.Fatalf("%d refreshes left %d changed issues without a stored row", refreshes, got)
+	}
+	peak := refreshPeak(t, store)
+	if got := count(t, store, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark); got != refreshes || peak <= 0 {
+		t.Fatalf("the query log holds %d refresh inserts with a peak of %d bytes, want %d and a measured peak", got, peak, refreshes)
+	}
+	fill := refreshReads(t, store)
+	t.Logf("the stored rows filled in %d refreshes, the %d after the first in %s; they read %d rows and a refresh's peak memory was %d bytes", refreshes, refreshes-1, elapsed, fill, peak)
+	if peak > refreshPeakBound {
+		t.Errorf("a refresh of the fill used %d bytes at its peak, want at most %d", peak, refreshPeakBound)
+	}
+	return fill
+}
+
+func logMemoryAtFailure(t *testing.T, store *telemetrytest.Store) {
+	if t.Failed() {
+		t.Logf("the server's memory at the failure: %s; the refreshes' peak since the last read: %d bytes", storeMemory(t, store), refreshPeak(t, store))
+	}
+}
+
+const volumeFixtureLogComment = "timeline-volume-fixture"
+
+const refreshLogSinceMark = "AND query_kind = 'Insert' AND query LIKE 'INSERT INTO events.issue_timeline_rows%' " +
+	"AND log_comment != '" + volumeFixtureLogComment + "' " +
+	"AND event_time_microseconds > (SELECT ifNull(max(event_time_microseconds), toDateTime64(0, 6)) " +
+	"FROM system.query_log WHERE query LIKE 'SELECT ''refresh mark''%' AND type = 'QueryFinish')"
+
+func refreshReads(t *testing.T, store *telemetrytest.Store) int {
+	t.Helper()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatal(err)
+	}
+	rows := count(t, store, "SELECT sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark)
+	store.Query(t, telemetrytest.Admin, "SELECT 'refresh mark'")
+	return rows
+}
+
+func refreshPeak(t *testing.T, store *telemetrytest.Store) int {
+	t.Helper()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatal(err)
+	}
+	return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing') "+refreshLogSinceMark)
+}
+
+func storeMemory(t *testing.T, store *telemetrytest.Store) string {
+	t.Helper()
+	return store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arrayConcat("+
+		"(SELECT groupArray(concat(metric, ' ', formatReadableSize(value))) FROM system.metrics WHERE metric IN ('MemoryTracking', 'MergesMutationsMemoryTracking')), "+
+		"(SELECT groupArray(concat(metric, ' ', formatReadableSize(value))) FROM (SELECT metric, value FROM system.asynchronous_metrics "+
+		"WHERE (metric = 'MemoryResident' OR metric LIKE '%CacheBytes' OR metric LIKE 'jemalloc.%allocated' OR metric = 'jemalloc.resident') AND value > 0 ORDER BY value DESC)), "+
+		"[concat('primary keys ', formatReadableSize((SELECT sum(primary_key_bytes_in_memory_allocated) FROM system.parts WHERE active)))]), '; ')")
+}
 
 type read struct {
 	median, rows, bytes int
@@ -612,6 +708,38 @@ func startRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	}
 }
 
+func fillTimelineVolume(t *testing.T, admin *telemetry.Client, statements ...string) {
+	t.Helper()
+	const settings = "\nSETTINGS max_block_size = 16384, max_insert_block_size = 16384, min_insert_block_size_rows = 16384, max_threads = 1, " +
+		"log_comment = '" + volumeFixtureLogComment + "'"
+	for i, statement := range statements {
+		if err := admin.Exec(t.Context(), statement+settings); err != nil {
+			firstLine, _, _ := strings.Cut(statement, "\n")
+			t.Fatalf("fill the store: statement %d of %d (%s): %v", i+1, len(statements), firstLine, err)
+		}
+	}
+}
+
+const (
+	volumeRootIssues       = 1250
+	volumeZNCommentIssues  = 583
+	volumeTLCommentIssues  = 128
+	volumeCommentsPerIssue = 128
+	volumeLongIssueEvents  = 4000
+	volumeP1ZNComments     = (volumeRootIssues + volumeZNCommentIssues) * volumeCommentsPerIssue
+	volumeTLComments       = volumeTLCommentIssues * volumeCommentsPerIssue
+	volumeChangedIssues    = 2001
+	// Issue-less Dispatch rows make the whole-input control read past its
+	// bound without adding work to the refresh's 2,001 changed issues.
+	volumeProjectEvents = 16_384
+	volumeDispatchRows  = volumeRootIssues + volumeP1ZNComments + volumeTLComments + volumeLongIssueEvents + volumeProjectEvents
+)
+
+var timelineProjectNoise = fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT 1000000 + number, 'project.updated', 'BULK', '', '', 'session', 'legion-daemon',
+    toDateTime64('2026-11-01 00:00:00', 3, 'UTC'), '{"key":"BULK","name":"Volume controls"}', '', 'BULK', '', [], now64(3)
+FROM numbers(%d)`, volumeProjectEvents)
+
 // Give the bulk issues varied Dispatch histories. The named controls keep
 // their fixed histories, including the 4,000 Dispatch events on TL-9000.
 var volumeLoadKeys = fmt.Sprintf(`(
@@ -656,6 +784,43 @@ SELECT 'volume-load', p, 'volume-run', toString(issue_no * 10 + number), 0,
     toDateTime64('2026-10-25 00:00:00', 3, 'UTC') + toIntervalSecond(number * 4),
     '{"delivery":"d","send":"s","outcome":"sent","model":"m","start":"fresh"}', p, now64(3)
 FROM ` + volumeChangedKeys + ` AS issues CROSS JOIN numbers(10) AS offsets`,
+}
+
+var timelineVolume = []string{
+	fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT 4000000 + number, 'issue.created', 'P1', concat('P1-', toString(1000 + 2 * number)), '', 'user', 'farm@example.com',
+    toDateTime64('2026-11-01 00:00:00', 3, 'UTC'),
+    '{"status":"in_progress","labels":["type:proof"],"blocked_by":[],"assignee":"","title":"t","created_at":"2026-11-01T00:00:00Z"}',
+    '', 'P1', '', [], now64(3)
+FROM numbers(%d)`, volumeRootIssues),
+	fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT 5000000 + number, 'comment.created', if(i < %[1]d, 'P1', 'ZN') AS p,
+    concat(p, '-', toString(if(i < %[1]d, 1000 + 2 * i, 1000 + i - %[1]d))), '', 'user', 'farm@example.com',
+    toDateTime64('2026-11-01 00:01:00', 3, 'UTC') + toIntervalMillisecond(number),
+    concat('{"id":"', toString(number), '","body":"A note."}'), '', p, '', [], now64(3)
+FROM (SELECT number, intDiv(number, %[2]d) AS i FROM numbers(%[3]d))`, volumeRootIssues, volumeCommentsPerIssue, volumeP1ZNComments),
+	// The live TL project query reads these note bodies, but they add no stage visits.
+	fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT 7000000 + number, 'comment.created', 'TL', concat('TL-', toString(1000 + intDiv(number, %d))), '', 'user', 'farm@example.com',
+    toDateTime64('2026-11-20 00:00:00', 3, 'UTC') + toIntervalMillisecond(number),
+    concat('{"id":"', toString(number), '","body":"Note ', toString(number), ' ', repeat('of the proof work ', 33), '"}'),
+    '', 'TL', '', [], now64(3)
+FROM numbers(%d)`, volumeCommentsPerIssue, volumeTLComments),
+	`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT 6000000 + number,
+    multiIf(number = 1, 'issue.pull_request_attribution_changed',
+        number % 10 < 6, 'comment.created', number % 10 = 6, 'issue.updated', number % 10 = 7, 'handoff.recorded', number % 10 = 8, 'ask.opened', 'result.recorded'),
+    'TL', 'TL-9000', '', 'session', concat('ses_9000_', toString(number % 40)),
+    toDateTime64('2026-11-20 00:00:00', 3, 'UTC') + toIntervalSecond(number * 600),
+    multiIf(number = 1, '{"repo":"example/proofs-0","number":400,"to":"TL-9000"}',
+        number % 10 = 6, '{"status":"in_progress","labels":["type:proof"],"blocked_by":[],"assignee":"ann@example.com","title":"t","created_at":"2026-11-20T00:00:00Z"}',
+        number % 10 = 7, concat('{"handoff_id":"h', toString(number), '","phase":"implement","version":1}'),
+        number % 10 = 8, concat('{"id":"a', toString(number % 50), '","kind":"question","state":"', if(number % 20 = 8, 'open', 'answered'), '","asked_of":""}'),
+        number % 40 = 0, concat('{"id":"', toString(number), '","body":"Stage started: implementer tl-9000-implementer-', toString(number), '\\nSession: ses_9000_', toString(number % 40), '\\nModel: m"}'),
+        number % 40 = 20, concat('{"id":"', toString(number), '","body":"Stage ended: tl-9000-implementer-', toString(number - 20), ', exit 0"}'),
+        concat('{"id":"', toString(number), '","body":"Note ', toString(number), ' ', repeat('of the proof work ', 33), '"}')),
+    '', 'TL', '', [], now64(3)
+FROM numbers(` + strconv.Itoa(volumeLongIssueEvents) + `)`,
 }
 
 var timelineReadNoise = []string{

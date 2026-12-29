@@ -77,7 +77,7 @@ func eachVisitNamesItsWorkflowVersion(t *testing.T, store *telemetrytest.Store) 
 		t.Errorf("legion_reader reading events.stage_visit_versions = %v, want ACCESS_DENIED", err)
 	}
 	f = newTimelineFixture(t)
-	f.Event = 90000
+	f.event = 90000
 	f.dispatch("", "project.access_changed", d("12:00"), person, map[string]any{"visibility": "public"})
 	f.send(store)
 	if got := store.Query(t, telemetrytest.Reader, public); got != "6" {

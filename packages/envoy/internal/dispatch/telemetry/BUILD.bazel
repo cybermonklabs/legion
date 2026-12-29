@@ -131,6 +131,9 @@ CONTAINER_PARTS = {
         "TestTheTimelineReadsOneIssueInUnderASecondReadsIssueViews",
         "TestTheTimelineReadsOneIssueInUnderASecondReadsWindowsAndPulls",
         "TestTheTimelineReadsOneIssueInUnderASecondRefreshes",
+        "TestTheTimelineReadsOneIssueInUnderASecondSeeds",
+        "TestTheTimelineReadsOneIssueInUnderASecondStoresEveryIssue",
+        "TestTheTimelineReadsOneIssueInUnderASecondStoresTheFirstBatches",
         "TestTimelineRefreshKeepsFullBatchMemoryBounded",
     ],
     "telemetry_containers_timeline_unknown_test": [
@@ -531,10 +534,6 @@ _TIMELINE_CLICKHOUSE = ("clickhouse_volume_timeline", 2500)
 # and start each view they refresh (telemetrytest.RestoreHeldFixture).
 _TIMELINE_HELD_CLICKHOUSE = ("clickhouse_volume_timeline_held", 2500)
 
-# The volume cases' server holds its views too, and also serves the store the volume case's fill
-# made in a build action (//bazel/clickhouse:state_volume_timeline), which its parts restore.
-_TIMELINE_FILLED_CLICKHOUSE = ("clickhouse_volume_timeline_filled", 2500)
-
 _CLICKHOUSE_SERVICE = {
     "telemetry_containers_10_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_11_test": _MIGRATED_CLICKHOUSE,
@@ -641,7 +640,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_timeline_refresh_test": _TIMELINE_HELD_CLICKHOUSE,
     "telemetry_containers_timeline_reopen_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_unknown_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_timeline_volume_test": _TIMELINE_FILLED_CLICKHOUSE,
+    "telemetry_containers_timeline_volume_test": _TIMELINE_HELD_CLICKHOUSE,
     "telemetry_containers_tree_facts_cache_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_tree_facts_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_unknown_interval_test": _MIGRATED_CLICKHOUSE,
@@ -757,8 +756,8 @@ go_test(
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
-        "//packages/envoy/internal/dispatch/telemetry/telemetrytest/timelinefixture",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",

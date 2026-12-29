@@ -158,7 +158,7 @@ func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 	f := startingStates(t)
 	f.whole("TL-41", "issue.updated", "2026-12-19T01:45:50Z", "2026-11-02T09:00:00Z", "done", "2026-11-05T10:00:00Z")
 	f.whole("TL-42", "issue.updated", "2026-12-19T02:00:00Z", "2026-11-03T09:00:00Z", "done", "")
-	insertBusIn(t, store, f.Publish...)
+	insertBusIn(t, store, f.publish...)
 	backdateTimelineChanges(t, store)
 	exec("SYSTEM START VIEW events." + timelineRefresh)
 	holdRefreshes(t, store, timelineRefresh)

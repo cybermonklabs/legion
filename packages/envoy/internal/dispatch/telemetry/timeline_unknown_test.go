@@ -113,7 +113,7 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 func TestAnUnknownIntervalChangesOnlyTheTimeItCovers(t *testing.T) {
 	store := fixtureStore(t)
 	f := newTimelineFixture(t)
-	f.Event, f.Seq, f.Outbox = 90000, 900, 900
+	f.event, f.seq, f.outbox = 90000, 900, 900
 	filed := "2026-12-13T10:00:00Z"
 	f.issue("TL-9", "issue.created", filed, filed, "todo", []string{"type:proof"}, []string{}, "")
 	f.state("TL-9", filed, change("phase", nil, "implementing"), change("slot", nil, nil))
@@ -156,7 +156,7 @@ func TestAnUnknownIntervalChangesOnlyTheTimeItCovers(t *testing.T) {
 func TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone(t *testing.T) {
 	store := fixtureStore(t)
 	f := newTimelineFixture(t)
-	f.Event, f.Seq, f.Outbox = 91000, 950, 950
+	f.event, f.seq, f.outbox = 91000, 950, 950
 	d := func(hm string) string { return "2026-12-15T" + hm + ":00Z" }
 	f.issue("TL-10", "issue.created", d("10:00"), d("10:00"), "todo", []string{"type:proof"}, []string{}, "")
 	f.state("TL-10", d("10:00"), change("phase", nil, "implementing"), change("slot", nil, nil))

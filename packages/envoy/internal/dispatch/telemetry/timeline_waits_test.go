@@ -14,15 +14,15 @@ import (
 // handoff write gives its handoff.recorded (model.HandoffRecordedEventPayload, its waits_for read
 // from the body by model.HandoffWaitsFor), and answers its id.
 func (f *timelineFixture) handoffOf(issue, when, worker, phase, body string) string {
-	f.T.Helper()
+	f.t.Helper()
 	id := uuid.NewString()
 	data, err := json.Marshal(model.HandoffRecordedEventPayload{HandoffID: id, Phase: phase, Version: 1, WaitsFor: model.HandoffWaitsFor(body)})
 	if err != nil {
-		f.T.Fatal(err)
+		f.t.Fatal(err)
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(data, &payload); err != nil {
-		f.T.Fatal(err)
+		f.t.Fatal(err)
 	}
 	f.dispatch(issue, "handoff.recorded", when, session(worker), payload)
 	return id
