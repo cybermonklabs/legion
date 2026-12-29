@@ -866,6 +866,71 @@ func TestBatchTransportRefusesMissingObservationTokens(t *testing.T) {
 	}
 }
 
+func TestTheReportFailsAWarmUpWithARefusalAndRenewalsWithoutADelay(t *testing.T) {
+	t.Parallel()
+	const warmUp, renewals = "tenfold.warmup", "tenfold.normal.batch.renewals"
+	for name, row := range map[string]struct {
+		refused, notHeld int
+		fails            string
+	}{
+		"every-check-admitted-and-seven-of-eight-answers-held": {refused: 0, notHeld: 1},
+		"one-check-of-the-warm-up-refused":                     {refused: 1, notHeld: 0, fails: warmUp},
+		"no-answer-held":                                       {refused: 0, notHeld: 8, fails: renewals},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "rows.jsonl")
+			rep, err := newReport("tenfold", "", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			begins := time.Now()
+			world := &tenfoldWorld{o: options{scalarCycle: 6 * time.Second}, rep: rep, unheldAt: map[string]int{"normal": 0}}
+			for i := range world.verifiers {
+				transport := newHolderTransport()
+				transport.measure = newTransportMeasure()
+				world.transports = append(world.transports, transport)
+				if world.verifiers[i], err = newVerifier("http://broker.example", "account", transport, tenfoldValidation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, phase := range []string{"warm-up", "normal", "failover"} {
+				world.stats = append(world.stats, &phaseStats{name: phase, start: begins.Add(time.Duration(i) * checkSteady), end: begins.Add(time.Duration(i+1) * checkSteady)})
+			}
+			world.stats[0].offered.Store(checkPopulation)
+			world.stats[0].succeeded.Store(int64(checkPopulation - row.refused))
+			for i := range 32 {
+				held := i%4 == 3
+				world.calls = append(world.calls, renewalCall{phase: 1, heldBelow: held, renewOutcome: renewOutcome{
+					sent: world.stats[1].start.Add(time.Second), status: http.StatusOK, positions: checkPopulation / 2, live: checkPopulation / 2,
+					holdPassed: held && i/4 < row.notHeld}})
+			}
+			world.report(map[string][2]map[int]int{}, 0, 0, make([][2]*sample, 2), 0, 0, 0, 0, 0, nil)
+			rep.close()
+			written, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			passes := map[string]bool{}
+			for line := range strings.Lines(string(written)) {
+				var got struct {
+					Row  string `json:"row"`
+					Pass bool   `json:"pass"`
+				}
+				if err := json.Unmarshal([]byte(line), &got); err != nil {
+					t.Fatal(err)
+				}
+				passes[got.Row] = got.Pass
+			}
+			for _, id := range []string{warmUp, renewals} {
+				if pass, reported := passes[id]; !reported || pass != (id != row.fails) {
+					t.Errorf("the row %s passes: %t (reported %t), want %t", id, pass, reported, id != row.fails)
+				}
+			}
+		})
+	}
+}
+
 func TestEachIntervalSchedulesTheValidationsThatTheReportAsksFor(t *testing.T) {
 	for cycle, inAPhase := range checkScheduled {
 		if warm := scheduledBefore(cycle, cycle); warm != checkPopulation {

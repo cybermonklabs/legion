@@ -40,6 +40,7 @@ production() {
     [ -n "${!name:-}" ] || refuse "set $name for production mode"
   done
   [ -z "${REVOCATION_CHECK_CONTROL:-}" ] || refuse "production mode takes no negative control"
+  [ -z "${REVOCATION_CHECK_SCALAR_SECONDS:-}" ] || refuse "REVOCATION_CHECK_SCALAR_SECONDS is an input of tenfold mode alone"
   [ -n "${REVOCATION_CHECK_SUMMARY:-}" ] || refuse "set REVOCATION_CHECK_SUMMARY"
   [ ! -s "$REVOCATION_CHECK_SUMMARY" ] || refuse "REVOCATION_CHECK_SUMMARY already holds rows"
   [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] || refuse "set TMPDIR to a directory for the build"

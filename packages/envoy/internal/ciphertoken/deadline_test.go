@@ -944,7 +944,7 @@ func TestOldAndNewIntrospectionAnswersRollOutInEitherOrder(t *testing.T) {
 		r := newDeadlineRig(t)
 		caller := newSigner(t)
 		const token = "a-token-the-new-broker-answers"
-		answer := answerFor(caller.jkt, 8)
+		answer := answerFor(caller.jkt, int64(oauthwire.MaxValidFor/time.Second))
 		r.broker.Says(token, answer)
 		if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
 			t.Fatalf("Verify of the new broker's answer: %v", err)

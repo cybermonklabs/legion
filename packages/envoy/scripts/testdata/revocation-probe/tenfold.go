@@ -976,8 +976,8 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 	bulkStatus, bulkResults, bulkLive, bulkSession int, bulkTook time.Duration, bulkErr error) {
 	steadyLength := time.Duration(tenfoldSteadySeconds) * time.Second
 	warm := w.stats[0]
-	w.rep.check("tenfold.warmup", warm.offered.Load() == tenfoldPopulation,
-		fmt.Sprintf("one complete %g s cycle of every token's validation runs before the steady phases", w.o.scalarCycle.Seconds()),
+	w.rep.check("tenfold.warmup", warm.offered.Load() == tenfoldPopulation && warm.succeeded.Load() == tenfoldPopulation,
+		fmt.Sprintf("one complete %g s cycle of every token's validation runs before the steady phases, and each is admitted", w.o.scalarCycle.Seconds()),
 		fmt.Sprintf("the warm-up offered %d validations, %d succeeded", warm.offered.Load(), warm.succeeded.Load()), nil)
 	phaseRows := map[string]any{}
 	// attributed is the lapses the phases' renewals rows counted, by their calls' send times.
@@ -1090,8 +1090,8 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 		}
 		w.rep.check("tenfold."+name+".batch.renewals",
 			calls == wantCalls && positions == tenfoldPopulation*tenfoldSteadySeconds/tenfoldRenewSeconds && live == positions && failures == 0 &&
-				latePositions == 0 && unheldRead && unheld == 0,
-			"the renewers make every scheduled call (32 then 16, 347,200 positions each phase), every position live; no position of a renewal call sent in the phase arrives at or after the deadline its token's previous answer installed (each such lapse counts under the phase whose interval holds its call's send), and at the phase's end every one of the 21,700 tokens is held by a live answer; every fourth call's answer is held until 1 s below the earliest deadline its positions' previous answers installed and never past that point (held 0 where its round trip alone passed it)",
+				latePositions == 0 && unheldRead && unheld == 0 && heldZero < heldCalls,
+			"the renewers make every scheduled call (32 then 16, 347,200 positions each phase), every position live; no position of a renewal call sent in the phase arrives at or after the deadline its token's previous answer installed (each such lapse counts under the phase whose interval holds its call's send), and at the phase's end every one of the 21,700 tokens is held by a live answer; every fourth call's answer is held until 1 s below the earliest deadline its positions' previous answers installed and never past that point (held 0 where its round trip alone passed it, which not every held call's may)",
 			fmt.Sprintf("%d calls, %d positions, %d live, %d failed; %d held until 1 s below their earliest deadline, %d of them held 0 because the round trip passed the hold point; round trips %s; arrival before the earliest deadline, held calls %s, others %s; %d calls sent in the phase arrived at or after their deadline at %d positions (the phase's lapses), the latest position of each %s past its deadline; %s",
 				calls, positions, live, failures, heldCalls, heldZero, spreadWords(callTrips), spreadWords(heldMargins), spreadWords(unheldMargins),
 				len(lateness), latePositions, spreadWords(lateness), unheldWords),

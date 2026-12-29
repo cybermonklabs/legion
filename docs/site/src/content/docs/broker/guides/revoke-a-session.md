@@ -382,7 +382,6 @@ within seconds; and the machine login that sign-in held, so every session it enr
 [ending a session](#end-a-session) does. Dispatch serves a revoked access token for up to six
 seconds: it asks the broker whether a token is live and reuses that answer for
 `min(valid_for, 6 seconds)`, rather than asking once per request.
-It accepts an older broker's eight-second answer but still reuses it for at most six.
 Those six seconds start when Dispatch sent the question, on its own clock, so an answer that took long to
 arrive is kept that much less. A live socket (`/ws/live`) or a document socket
 (`/ws/doc/{room}`) the token already opened is checked every second (`defaultCredentialCheck`,

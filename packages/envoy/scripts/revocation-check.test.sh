@@ -220,6 +220,11 @@ check "7 seconds: revocation-check.sh exits 2" "$(is "$status" 2)"
 check "7 seconds: the refusal names the two intervals" "$(contains "$out" "refused: REVOCATION_CHECK_SCALAR_SECONDS must be 8 or 6, not '7'")"
 run_with_interval airlock 6
 check "airlock mode: the interval is refused" "$(contains "$out" "refused: REVOCATION_CHECK_SCALAR_SECONDS is an input of tenfold mode alone")"
+production_inputs=(CIPHER_CHECK_API_URL CIPHER_CHECK_PROXY_URL CIPHER_CHECK_SESSION_DIR CIPHER_CHECK_SECRET CIPHER_MONITORING_PROJECT CIPHER_MONITORING_FILTER)
+for input in "${production_inputs[@]}"; do export "$input=example"; done
+run_with_interval production 6
+unset "${production_inputs[@]}"
+check "production mode: the interval is refused" "$(contains "$out" "refused: REVOCATION_CHECK_SCALAR_SECONDS is an input of tenfold mode alone")"
 for interval in 6 8 ""; do
   run_with_interval tenfold "$interval"
   check "interval '$interval': the check passes to the next input's refusal" "$(contains "$out" "refused: set CIPHER_BINARY")"
