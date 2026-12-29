@@ -275,22 +275,27 @@ func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
 		applied <- outcome{result, err}
 	}()
 	var waiters []backendTransaction
+	var readErr error
 	if !testwait.Holds(testpg.BarrierWaitBound, testwait.Poll, func() bool {
 		rows, err := r.pool.Query(ctx, `select distinct a.pid, a.xact_start from pg_locks l join pg_stat_activity a on a.pid = l.pid
 			where not l.granted and $1::int = any(pg_blocking_pids(l.pid))`, holderPID)
 		if err != nil {
-			return false
+			readErr = err
+			return true
 		}
-		found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (backendTransaction, error) {
+		waiters, readErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (backendTransaction, error) {
 			var waiter backendTransaction
-			return waiter, row.Scan(&waiter.pid, &waiter.began)
+			err := row.Scan(&waiter.pid, &waiter.began)
+			return waiter, err
 		})
-		waiters = found
-		return err == nil && len(found) > 0
+		return readErr != nil || len(waiters) > 0
 	}) {
 		_ = holder.Rollback(context.Background())
 		got := <-applied
 		t.Fatalf("the pull request's opening did not wait behind the project barrier the test holds; it answered %+v, %v", got.result.Refusal, got.err)
+	}
+	if readErr != nil {
+		t.Fatalf("read the transactions waiting behind the project barrier: %v", readErr)
 	}
 	var released time.Time
 	if err := holder.QueryRow(ctx, `select clock_timestamp() from pg_sleep(1)`).Scan(&released); err != nil {
