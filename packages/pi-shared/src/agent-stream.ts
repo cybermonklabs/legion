@@ -661,7 +661,7 @@ function frameFor(
         output: capAgentStreamText(contentText(content), AGENT_STREAM_LIMITS.toolChars),
         toolCallId: message.toolCallId,
         toolName: message.toolName ?? "tool",
-        ...listImages(rowImages(content, message.host.details), historyTie(entry), images),
+        ...listImages(rowImages(message.host, content), historyTie(entry), images),
       },
       seq: entry.seq,
       ...(conversationSeq !== undefined && { conversationSeq }),
@@ -669,7 +669,10 @@ function frameFor(
     };
   }
   let bodyRead: { value: unknown } | undefined;
-  const eventContent = (): unknown => (bodyRead ??= { value: message.host.content }).value;
+  const eventContent = (): unknown => {
+    bodyRead ??= { value: message.host.content };
+    return bodyRead.value;
+  };
   const blocks = message.role === "custom" ? splitCardBlocks(eventContent()) : undefined;
   const card = blocks?.first === undefined ? undefined : agentStreamCard(blocks.first);
   const cardMessageId =
@@ -2016,7 +2019,7 @@ export class AgentStreamPublisher {
     const read: ImageRead | undefined =
       held === undefined
         ? await history.readImage(place)
-        : { data: imageData(rowImages(held.message.host.content, held.message.host.details), place) };
+        : { data: imageData(rowImages(held.message.host, held.message.host.content), place) };
     if (read?.data === undefined || this.#attachedHistory() !== history || !this.watched) {
       return undefined;
     }
@@ -2050,7 +2053,7 @@ export class AgentStreamPublisher {
     return transcript.withMessageBodies(async (materialize) => {
       const body: unknown = await materialize(raw);
       return typeof body === "object" && body !== null && "content" in body
-        ? imageData(rowImages(body.content, "details" in body ? body.details : undefined), place)
+        ? imageData(rowImages(body, body.content), place)
         : undefined;
     });
   }

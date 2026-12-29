@@ -130,6 +130,7 @@ function dataOf(raw: unknown, digest: string): string | undefined {
 }
 
 const detailParts = new WeakMap<readonly unknown[], readonly unknown[]>();
+const rowParts = new WeakMap<object, readonly unknown[] | undefined>();
 
 function payloadPart(raw: unknown): unknown {
   if (isImagePart(raw) || typeof raw !== "object" || raw === null) return raw;
@@ -164,8 +165,16 @@ function detailImages(details: unknown): readonly unknown[] | undefined {
   return parts;
 }
 
-export function rowImages(content: unknown, details: unknown): unknown {
-  const made = detailImages(details);
+function madeImages(host: object): readonly unknown[] | undefined {
+  if (rowParts.has(host)) return rowParts.get(host);
+  const made = detailImages("details" in host ? host.details : undefined);
+  rowParts.set(host, made);
+  return made;
+}
+
+export function rowImages(host: unknown, content: unknown): unknown {
+  if (typeof host !== "object" || host === null) return content;
+  const made = madeImages(host);
   if (made === undefined) return content;
   return Array.isArray(content) ? [...content, ...made] : [...made];
 }
