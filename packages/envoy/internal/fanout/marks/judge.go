@@ -188,6 +188,9 @@ func (w *work) judges(ctx context.Context) error {
 	}
 	notWritten := w.writes(ctx)
 	w.isDone = isReady && notJudged == nil && notWritten == nil && !w.isStale
+	if w.isDone {
+		w.next.judged = w.stores
+	}
 	if w.next.answer = w.answer; w.answer.ID == "" {
 		w.next.revision = 0
 	}
@@ -270,7 +273,7 @@ func (w *work) waitsAnyway() bool {
 	case w.isSpoiled:
 		return w.hasSpoken || w.isAnswered()
 	case w.isForeign():
-		return w.isLost
+		return w.isLost || w.known.answer.ID == w.answer.ID && w.known.judged != w.stores
 	default:
 		return w.isAnswered() && !w.isNoneIn(w.stores)
 	}

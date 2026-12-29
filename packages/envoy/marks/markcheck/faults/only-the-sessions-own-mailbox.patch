@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -333,7 +333,7 @@
+@@ -336,7 +336,7 @@
  		return true, nil
  	case noRecord != nil && isNew:
  		return true, noRecord

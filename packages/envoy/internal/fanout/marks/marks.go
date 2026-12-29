@@ -78,7 +78,9 @@ type mark struct {
 	revision uint64
 	// endedID is a mark that has ended by an end that names it, and whose answer could not be removed. That stays true
 	// however long the removal fails, and the end can go by its age meanwhile.
-	endedID     string
+	endedID string
+	// judged are the stores under which the answer was judged last.
+	judged      Stores
 	asks, asked uint64
 	waitsFor    Position
 	hasPassed   bool

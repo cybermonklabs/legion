@@ -761,8 +761,9 @@ func TestWhatIsLeftUnderAnAnswersKeyKeepsTheAgentAwake(t *testing.T) {
 		left     string
 		isFrozen bool
 	}{
-		"nobody can decode it": {`{"state":"later"}`, false},
-		"it names no mark":     {`{"id":"` + native.UndecodableMarkID + `","state":"none"}`, true},
+		"nobody can decode it":                      {`{"state":"later"}`, false},
+		"it names no mark":                          {`{"id":"` + native.UndecodableMarkID + `","state":"none"}`, true},
+		"a later release has answered another mark": {`{"id":"` + older + `","state":"later"}`, true},
 	} {
 		begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
 			r.freezesByLooks()

@@ -210,7 +210,7 @@ func (h *hub) brings(key native.MarkKeyName, found marks.Found) {
 func (h *hub) clears(of native.MarkKeyName, id string) {
 	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
 		of.Kind = kind
-		if answer, err := native.DecodeAnswer(h.values[of].Data); err == nil && answer.ID == id {
+		if marks.AnswerID(h.values[of].Data) == id {
 			h.revision++
 			h.values[of] = marks.Found{Revision: h.revision}
 			h.brings(of, h.values[of])

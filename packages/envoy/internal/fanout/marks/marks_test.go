@@ -785,6 +785,26 @@ func TestAnAnswerThatNobodyCanDecode(t *testing.T) {
 		r.works()
 		require.Equal(r, r.waits(first), r.answer(), "nobody knows what a later release had said")
 	})
+	for name, happens := range map[string]func(*rig){
+		"the mailbox is lost": func(r *rig) {
+			r.slice.stores.Mailbox, r.slice.record.Place = "mailbox-2", rules.Copy{}
+			r.marks.Started()
+		},
+		"its list is missing": func(r *rig) { r.slice.list = marks.List{}; r.marks.ListChanged(session) },
+	} {
+		bubble(t, func(r *rig) {
+			r.frozen()
+			r.stores(mailOf(session), later)
+			r.marks.MarkChanged(owner, session)
+			r.failsWith(bus.ErrUnreadableSubject)
+			require.Equal(r, string(later), string(r.slice.values[mailOf(session)].Data))
+			r.slice.mu.Lock()
+			happens(r)
+			r.slice.mu.Unlock()
+			r.works()
+			require.Equal(r, r.waits(first), r.answer(), name)
+		})
+	}
 }
 
 func TestAWaitStaysKnownWhereTheEndOfAListIsLostBeforeItsAnswerGoes(t *testing.T) {
