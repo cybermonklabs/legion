@@ -87,8 +87,6 @@ import {
 import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
 
-export type AskReplyBody = (comment: CommentWithTrees, words: ReactNode) => ReactNode;
-
 export type ReplyActions = (reply: CommentWithTrees) => ReactNode;
 
 const AskReply = memo(function AskReply({
@@ -97,7 +95,6 @@ const AskReply = memo(function AskReply({
   framed = false,
   markRef,
   owner,
-  replyBody,
   threadOn,
   turnActions,
 }: {
@@ -106,7 +103,6 @@ const AskReply = memo(function AskReply({
   framed?: boolean;
   markRef?: DwellRef;
   owner?: DocumentOwner;
-  replyBody?: AskReplyBody;
   threadOn?: OpenAskOwner | null;
   turnActions?: ReplyActions;
 }): ReactNode {
@@ -154,7 +150,7 @@ const AskReply = memo(function AskReply({
           )}
         </p>
         <div className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : pageInkText}`}>
-          {replyBody === undefined ? words : replyBody(comment, words)}
+          {words}
         </div>
       </li>
     );
@@ -166,9 +162,7 @@ const AskReply = memo(function AskReply({
       data-reply=""
       ref={markRef}
     >
-      <div className={textPrimaryOnSurfaceMuted}>
-        {replyBody === undefined ? words : replyBody(comment, words)}
-      </div>
+      <div className={textPrimaryOnSurfaceMuted}>{words}</div>
       <p
         className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
       >
@@ -506,9 +500,7 @@ export interface AskThreadProps {
   quote?: { readonly key: MutationKey; readonly ref: QuoteRef };
   unread?: ReadonlySet<string>;
   repliesWhileOpen?: boolean;
-  replyBody?: AskReplyBody;
   framed?: boolean;
-  replyIds?: ReadonlySet<string>;
   threadOn?: OpenAskOwner | null;
   turnActions?: ReplyActions;
 }
@@ -527,16 +519,12 @@ export function AskThread({
   unread,
   repliesWhileOpen = false,
   threadOn,
-  replyBody,
   framed = false,
-  replyIds,
   turnActions,
 }: AskThreadProps): ReactNode {
   const [, setOrder] = useThreadOrder();
   const held = usePaneHoldsFoot() && framed;
-  const replies = (thread.data?.replies ?? []).filter(
-    (reply) => replyIds === undefined || replyIds.has(reply.id)
-  );
+  const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, ask.id, {
     collapse: true,
@@ -558,7 +546,6 @@ export function AskThread({
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
-            replyBody={replyBody}
             threadOn={threadOn}
             turnActions={turnActions}
           />
@@ -580,7 +567,6 @@ export function AskThread({
               framed={framed}
               key={comment.id}
               owner={owner}
-              replyBody={replyBody}
               threadOn={threadOn}
               turnActions={turnActions}
             />

@@ -311,7 +311,6 @@ function AnsweredAsk({
   onChangeAnswer,
   owner,
   palette,
-  questionTestId,
   quoteRef,
   renderText,
 }: {
@@ -329,7 +328,6 @@ function AnsweredAsk({
   onChangeAnswer?: () => void;
   owner: DocumentOwner | undefined;
   palette: AskPalette;
-  questionTestId?: string;
   quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
 }): ReactNode {
@@ -400,7 +398,6 @@ function AnsweredAsk({
           {inBlock || documentPanel !== undefined ? null : (
             <div
               className={`font-medium ${framed ? tones.ink : tones.answeredInk}`}
-              data-testid={questionTestId}
             >
               {renderText({
                 markdown: ask.question,
@@ -483,7 +480,6 @@ function ResolvedAsk({
   framed,
   owner,
   palette,
-  questionTestId,
   quoteRef,
   renderText,
 }: {
@@ -497,7 +493,6 @@ function ResolvedAsk({
   framed: boolean;
   owner: DocumentOwner | undefined;
   palette: AskPalette;
-  questionTestId?: string;
   quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
 }): ReactNode {
@@ -551,7 +546,7 @@ function ResolvedAsk({
           }
         >
           {inBlock || documentPanel !== undefined ? null : (
-            <div className={`font-medium ${tones.ink}`} data-testid={questionTestId}>
+            <div className={`font-medium ${tones.ink}`}>
               {renderText({
                 markdown: ask.question,
                 source,
@@ -604,7 +599,6 @@ interface AskCompletionCardProps {
   owner?: DocumentOwner;
   palette?: AskPalette;
   quoteRef?: QuoteRef;
-  questionTestId?: string;
   renderText?: AskTextRenderer;
 }
 
@@ -624,7 +618,6 @@ export function AskCompletionCard({
   owner,
   palette = "main",
   quoteRef,
-  questionTestId,
   renderText = markdownText,
 }: AskCompletionCardProps): ReactNode {
   if (ask.state === "resolved") {
@@ -645,7 +638,6 @@ export function AskCompletionCard({
           owner={owner}
           palette={palette}
           quoteRef={quoteRef}
-          questionTestId={questionTestId}
           renderText={renderText}
         />
       </FramedAskHeaderContext.Provider>
@@ -668,7 +660,6 @@ export function AskCompletionCard({
         onChangeAnswer={onChangeAnswer}
         owner={owner}
         palette={palette}
-        questionTestId={questionTestId}
         quoteRef={quoteRef}
         renderText={renderText}
       />

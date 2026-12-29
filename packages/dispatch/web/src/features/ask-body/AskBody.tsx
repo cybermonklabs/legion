@@ -142,81 +142,18 @@ function AnswerBox({
 
 const BYLINE_BADGE_BOX = "ml-1 flex h-(--byline-box) shrink-0 items-center";
 
-function BylineWriteStatus({ status }: { status: AskBodyStatusLine }): ReactNode {
-  const [open, setOpen] = useState(false);
-  const description = useId();
-  if (status.state === "pending" || status.state === "rewriting") {
-    return (
-      <span
-        aria-label={status.message ?? (status.state === "pending" ? "Pending" : "Rewriting")}
-        className="min-w-0 truncate"
-        role="status"
-        title={status.message}
-      >
-        {status.message ?? (status.state === "pending" ? "Pending…" : "Rewriting…")}
-      </span>
-    );
-  }
-  if (status.state === "failed") {
-    const reason = status.message ?? "The write failed.";
-    return (
-      <span className="relative">
-        <button
-          aria-describedby={description}
-          aria-expanded={open}
-          className={`rounded-full border px-2 py-px text-xs leading-4 font-medium ${badgeBlocking.bg} ${badgeBlocking.text}`}
-          onClick={() => setOpen(!open)}
-          title={reason}
-          type="button"
-        >
-          Write failed
-        </button>
-        <span
-          aria-live="polite"
-          className={
-            open
-              ? `absolute top-full right-0 z-50 block w-64 rounded-lg border p-3 whitespace-normal shadow-lg ${card}`
-              : "sr-only"
-          }
-          id={description}
-        >
-          {reason}
-          {open && status.onRetry !== undefined ? (
-            <button className="ml-2 font-medium underline" onClick={status.onRetry} type="button">
-              Retry
-            </button>
-          ) : null}
-        </span>
-      </span>
-    );
-  }
-  if (status.onToggle === undefined) {
-    return <span>{status.state === "original" ? "Original" : "Rewritten"}</span>;
-  }
-  return (
-    <RewriteBadge
-      onToggle={status.onToggle}
-      rewrite={{ state: "rewritten" }}
-      showingOriginal={status.state === "original"}
-      toggleKey="w"
-    />
-  );
-}
-
 function AskByline({
   agentNames,
   author,
   at,
   marks,
   rewrite,
-  status,
 }: {
   agentNames: AgentNames;
   author: Ask["author"];
   at: string;
   marks?: TextMarks;
   rewrite?: ComponentProps<typeof RewriteBadge>;
-  status?: AskBodyStatusLine;
 }): ReactNode {
   const tooltips = useTooltips();
   const agentText = useAgentText(author);
@@ -275,18 +212,14 @@ function AskByline({
               <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
             </span>
           </span>
-          {status === undefined && rewrite === undefined ? null : (
+          {rewrite === undefined ? null : (
             <span className="relative grid w-max" data-byline-badge-room="">
               <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
               <span
                 className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden max-md:ml-0 @max-[24rem]/ask-body:ml-0`}
                 data-byline-badge=""
               >
-                {status !== undefined ? (
-                  <BylineWriteStatus status={status} />
-                ) : rewrite === undefined ? null : (
-                  <RewriteBadge {...rewrite} />
-                )}
+                <RewriteBadge {...rewrite} />
               </span>
             </span>
           )}
@@ -301,7 +234,6 @@ export interface AskBodyProps {
   answerFirst?: boolean;
   artifactSlug?: string;
   ask: OwnedAsk;
-  bylineIn?: HTMLElement | null;
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
   documentPanel?: ReactNode;
@@ -309,11 +241,7 @@ export interface AskBodyProps {
   approvalFoot?: (foot: { held: boolean; note: () => string }) => ReactNode;
   holdsFoot?: boolean;
   framed?: boolean;
-  questionTestId?: string;
   snoozedUntil?: string | null;
-  statusLine?: AskBodyStatusLine;
-  who?: { author: Ask["author"] };
-  time?: { createdAt: string };
 
   documentLink: boolean;
   form: AskAnswerForm;
@@ -331,13 +259,6 @@ export interface AskBodyProps {
   thread?: ReactNode;
 }
 
-export interface AskBodyStatusLine {
-  state: "rewriting" | "rewritten" | "original" | "failed" | "pending";
-  message?: string;
-  onToggle?: () => void;
-  onRetry?: () => void;
-}
-
 export function AskBody({
   agentNames,
   approvalAwaits = true,
@@ -345,7 +266,6 @@ export function AskBody({
   answerFirst = false,
   artifactSlug,
   ask,
-  bylineIn,
   documentPanel,
   documents,
   approvalFoot,
@@ -364,13 +284,9 @@ export function AskBody({
   palette = "main",
   quote,
   renderText,
-  questionTestId,
   rewrite,
   snoozedUntil,
-  statusLine,
   thread,
-  time,
-  who,
 }: AskBodyProps): ReactNode {
   const {
     answerFailure,
@@ -868,22 +784,15 @@ export function AskBody({
       />
     );
 
-  const sourceLine = framed ? (
+  const byline = framed ? (
     <AskByline
       agentNames={agentNames}
-      at={time?.createdAt ?? displayedAsk.created_at}
-      author={who?.author ?? displayedAsk.author}
+      at={displayedAsk.created_at}
+      author={displayedAsk.author}
       marks={marks}
       rewrite={isApproval ? undefined : rewriting.badge}
-      status={statusLine}
     />
   ) : null;
-  const byline =
-    bylineIn === undefined
-      ? sourceLine
-      : bylineIn === null
-        ? null
-        : createPortal(sourceLine, bylineIn);
   const snoozeLine =
     framed && snoozedUntil != null ? (
       <div
@@ -921,7 +830,6 @@ export function AskBody({
           onChangeAnswer={canChangeAnswer ? startChanging : undefined}
           owner={askOwner}
           palette={palette}
-          questionTestId={questionTestId}
           quoteRef={quote?.record}
           renderText={renderText}
         />
@@ -1147,7 +1055,6 @@ export function AskBody({
         data-ask-card-words={inBlock ? undefined : ""}
         data-ask-header={framed && !inBlock ? "" : undefined}
         data-ask-question=""
-        data-testid={questionTestId}
       >
         {renderText({
           markdown: ownWording ?? blockQuestion ?? displayedAsk.question,

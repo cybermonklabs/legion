@@ -14,12 +14,11 @@ import {
 } from "../../components/design-controls";
 import { firstFocusableIn } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
-import { PriorityControl, type PriorityUrgentMark } from "../../components/list/priority";
+import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
 import { UrgencyHeadWord } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { walkMenuItems } from "../../components/MoreMenu";
-import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { RefusalHost } from "../../components/refusal-host";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -61,22 +60,8 @@ export interface AskCardHead {
     title?: string;
     status?: string;
     elementTiming?: string;
-    placement?: "head" | "phone-strip" | "host";
   };
-  priority?: Pick<InboxRow, "priority" | "priority_from" | "resolved_priority"> & {
-    urgentMark?: PriorityUrgentMark;
-  };
-  urgency?: Ask["urgency"];
-  status?: { issue?: string; state?: string; word?: string; version?: number };
-  who?: { author: Ask["author"] };
-  time?: { createdAt: string };
-  kindMark?: { kind: AskKind };
-  statusLine?: {
-    state: "rewriting" | "rewritten" | "original" | "failed" | "pending";
-    message?: string;
-    onToggle?: () => void;
-    onRetry?: () => void;
-  };
+  priority?: Pick<InboxRow, "priority" | "priority_from" | "resolved_priority">;
   actions?: {
     viewer?: string;
     assigns?: boolean;
@@ -88,7 +73,6 @@ export interface AskCardHead {
     onSkipToAnswer?: () => void;
     oneQuestion?: boolean;
   };
-  hostTrail?: { pinned: boolean; onToggle: () => void };
   mark?: { marked: boolean; onMark: (id: string, range: boolean) => void };
   ordinal?: AskOrdinal;
   replied?: { agentName: string };
@@ -243,15 +227,11 @@ export function IssueUnit({
   className = "",
   elementTiming,
   issueKey,
-  onStrip = false,
-  status,
   title,
 }: {
   className?: string;
   elementTiming?: string | undefined;
   issueKey: string;
-  onStrip?: boolean;
-  status?: string | undefined;
   title: string;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -265,15 +245,8 @@ export function IssueUnit({
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
       <span className="flex w-full min-w-0 items-center overflow-hidden">
-        {status === undefined ? null : (
-          <span
-            className={onStrip ? "mr-2 flex min-w-0 shrink-[999] overflow-hidden" : "mr-2 shrink-0"}
-          >
-            <StatusGlyph status={status} />
-          </span>
-        )}
         <span
-          className={`shrink-0 whitespace-nowrap ${onStrip ? "max-w-full truncate text-xs" : ""} ${pageMutedText}`}
+          className={`shrink-0 whitespace-nowrap ${pageMutedText}`}
           data-ask-issue-key=""
           {...{ elementtiming: elementTiming }}
         >
@@ -608,7 +581,7 @@ export function AskFrameHead({
   ).data;
   const documentName = ask.document?.name ?? projectDocument?.name;
   const hasRowPriority = "priority" in row || "resolved_priority" in row;
-  const rowStatus = head.status?.issue ?? head.issue?.status ?? row.issue?.status ?? undefined;
+  const rowStatus = head.issue?.status ?? row.issue?.status ?? undefined;
   const needsIssue =
     issueKey !== null &&
     ((head.priority === undefined && !hasRowPriority) ||
@@ -619,16 +592,16 @@ export function AskFrameHead({
   const issueStatus = rowStatus ?? issue?.status;
   const facts = head.priority ?? (hasRowPriority ? row : issue);
   const priority = issueKey === null || facts === undefined ? undefined : issuePriority(facts);
-  const kind = head.kindMark?.kind ?? askKind(ask);
+  const kind = askKind(ask);
   const { name: label, reads } = useControlName(ask, head.ordinal);
   const markBox =
     head.mark === undefined ? null : (
       <MarkCheckbox id={ask.id} marked={head.mark.marked} name={label} onMark={head.mark.onMark} />
     );
-  const state = head.status?.state ?? ask.state;
+  const state = ask.state;
   const settled = askSettledState(ask);
-  const word = head.status?.word ?? (state === "open" ? undefined : settled.word);
-  const version = head.status?.version ?? settled.version;
+  const word = state === "open" ? undefined : settled.word;
+  const version = settled.version;
   const actions = head.actions;
   const assign: AssignFacts | undefined =
     issueKey !== null && actions?.assigns === true && actions.viewer !== undefined
@@ -642,8 +615,7 @@ export function AskFrameHead({
       : undefined;
   const snoozeUntil = snoozeState.state === "ready" ? snoozeState.until : null;
   const snoozedUntil = isSnoozed({ snoozed_until: snoozeUntil }) ? snoozeUntil : null;
-  const placement = head.issue?.placement ?? (inReadingView ? "phone-strip" : "head");
-  const showIssue = placement === "head" && (issueKey !== null || documentOwner !== undefined);
+  const showIssue = !inReadingView && (issueKey !== null || documentOwner !== undefined);
   const headAssign =
     assign === undefined || assignInMenu ? null : (
       <span className="ml-auto flex shrink-0 items-center gap-2 empty:hidden" data-head-assign="">
@@ -720,7 +692,6 @@ export function AskFrameHead({
   }, [
     actions?.snoozes,
     assign !== undefined,
-    head.hostTrail?.pinned,
     head.replied?.agentName,
     inReadingView,
     issueStatus,
@@ -792,14 +763,13 @@ export function AskFrameHead({
                   compact
                   issueKey={issueKey}
                   priority={priority}
-                  urgentMark={head.priority?.urgentMark}
                   variant="design"
                 />
               </RefusalHost.Provider>
             </span>
           )}
           {state === "open" ? (
-            <UrgencyHeadWord urgency={askUrgency(head.urgency ?? ask.urgency)} />
+            <UrgencyHeadWord urgency={askUrgency(ask.urgency)} />
           ) : null}
           {issueStatus === undefined && word === undefined ? null : (
             <span
@@ -865,16 +835,8 @@ export function AskFrameHead({
                   : undefined
               }
               refusalIn={refusalHost}
-              sessionAuthor={sessionHandles(head.who?.author ?? ask.author)}
+              sessionAuthor={sessionHandles(ask.author)}
             />
-            {head.hostTrail === undefined ? null : (
-              <PinButton
-                label={head.hostTrail.pinned ? "Unpin" : "Pin"}
-                onClick={head.hostTrail.onToggle}
-                pinned={head.hostTrail.pinned}
-                quiet
-              />
-            )}
           </span>
         </span>
         <span

@@ -9,7 +9,6 @@ import {
   useMemo,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
@@ -23,15 +22,9 @@ import { card } from "../../theme/shell-classes";
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_APPROVAL_WORDS, ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
-import {
-  type AskPalette,
-  type AskTextRenderer,
-  markdownText,
-  type TextMarks,
-} from "../ask-body/ask-text";
+import { markdownText } from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { usePaneHoldsFoot } from "../ask-body/held-foot";
-import type { AgentNames } from "../conversation/CachedAuthor";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
@@ -40,7 +33,7 @@ import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { type AskCardHead, AskFrameHead } from "./AskFrameHead";
-import { type AskReplyBody, AskThread, askUploadOwner, type ReplyActions } from "./AskThread";
+import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
@@ -63,13 +56,7 @@ export interface AskCardProps {
   thread?: "inline" | "collapsed";
   variant?: "compact" | "full";
   frame?: AskFrame;
-  bylineIn?: HTMLElement | null;
-  headIn?: HTMLElement | null;
   head?: AskCardHead;
-  marks?: TextMarks;
-  palette?: AskPalette;
-  agentNames?: AgentNames;
-  renderText?: AskTextRenderer;
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
   documentPanel?: ReactNode;
@@ -77,7 +64,6 @@ export interface AskCardProps {
   documents?: ReactNode;
   approvalFoot?: (foot: { held: boolean; note: () => string }) => ReactNode;
   changesRefusal?: string | null;
-  questionTestId?: string;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
@@ -91,9 +77,6 @@ export interface AskCardProps {
   unread?: ReadonlySet<string>;
   currentReplyId?: string;
   threadOn?: OpenAskOwner | null;
-  replyBody?: AskReplyBody;
-  replyIds?: ReadonlySet<string>;
-  turnActions?: ReplyActions;
 }
 
 export const AskCard = memo(function AskCard({
@@ -103,13 +86,7 @@ export const AskCard = memo(function AskCard({
   thread = "inline",
   variant = "full",
   frame = "card",
-  bylineIn,
-  headIn,
   head,
-  marks,
-  palette = "main",
-  agentNames = "live",
-  renderText = markdownText,
   approvalState,
   approvalAwaits,
   documentPanel,
@@ -117,7 +94,6 @@ export const AskCard = memo(function AskCard({
   documents,
   approvalFoot,
   changesRefusal,
-  questionTestId,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -131,9 +107,6 @@ export const AskCard = memo(function AskCard({
   unread,
   currentReplyId,
   threadOn,
-  replyBody,
-  replyIds,
-  turnActions,
 }: AskCardProps): ReactNode {
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
@@ -260,10 +233,7 @@ export const AskCard = memo(function AskCard({
         order={threadOrder}
         owner={askOwner}
         quote={threadQuote}
-        replyBody={replyBody}
-        replyIds={replyIds}
         thread={threadQuery}
-        turnActions={turnActions}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
       />
@@ -276,12 +246,9 @@ export const AskCard = memo(function AskCard({
         order={threadOrder}
         owner={askOwner}
         quote={threadQuote}
-        replyBody={replyBody}
         framed={head !== undefined}
-        replyIds={replyIds}
         thread={threadQuery}
         threadOn={threadOn}
-        turnActions={turnActions}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
       />
@@ -289,13 +256,12 @@ export const AskCard = memo(function AskCard({
   // jscpd:ignore-end
   const body = (
     <AskBody
-      agentNames={agentNames}
+      agentNames="live"
       answerFirst={answerFirst}
       artifactSlug={artifactSlug}
       ask={ask}
       approvalAwaits={approvalAwaits}
       approvalState={approvalState}
-      bylineIn={bylineIn}
       documentPanel={documentPanel}
       documents={documents}
       approvalFoot={approvalFoot}
@@ -311,20 +277,14 @@ export const AskCard = memo(function AskCard({
       framed={head !== undefined}
       kindWords={false}
       markRecord={answerIsNewest ? markNewest : undefined}
-      marks={marks}
       onAnswered={onAnswered}
       owner={askOwner}
-      palette={palette}
-      questionTestId={questionTestId}
       quote={{ answer: answerQuoteKey, record: settledRef }}
-      renderText={renderText}
+      renderText={markdownText}
       rewrite={rewriteAsk}
       snoozedUntil={isSnoozed({ snoozed_until: snoozedUntil }) ? snoozedUntil : null}
       showHighUrgency={showHighUrgency}
-      statusLine={head?.statusLine}
       thread={completed === null ? threadNode : undefined}
-      time={head?.time}
-      who={head?.who}
     />
   );
   const readNotice =
@@ -367,7 +327,7 @@ export const AskCard = memo(function AskCard({
           {body}
           {readNotice}
           {displayedAsk.rewrite?.state === "rewritten" ? null : (
-            <AskEditHistory ask={displayedAsk} edits={edits} renderText={renderText} />
+            <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
           )}
           {referencedByNode}
         </article>
@@ -384,7 +344,7 @@ export const AskCard = memo(function AskCard({
       {body}
       {readNotice}
       {completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={renderText} />
+        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
       ) : null}
       {completed !== null ? threadNode : null}
       {referencedByNode}
@@ -435,21 +395,7 @@ export const AskCard = memo(function AskCard({
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
       >
         {inBlock ? (
-          <>
-            {headIn == null
-              ? null
-              : createPortal(
-                  <AskFrameHead
-                    ask={{ ...ask, ...currentAsk }}
-                    head={head}
-                    owner={askOwner}
-                    reference={reference}
-                    snoozeState={snoozeState}
-                  />,
-                  headIn
-                )}
-            {content}
-          </>
+          content
         ) : inset ? (
           content
         ) : scrolls && pane !== null ? (
