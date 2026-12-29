@@ -32,6 +32,7 @@ const (
 	jobGitHubCallReceipts
 	jobCallerShares
 	jobGitHubRatePublisher
+	jobPrivateProjects
 	jobDatabaseSampler
 	jobSignIn
 	jobServiceTokens
@@ -94,7 +95,6 @@ const (
 	jobDeferredIndexMigrations
 	jobBootRepairs
 	jobCIIntake
-	jobPrivateProjects
 )
 
 const (
@@ -118,6 +118,7 @@ var jobs = [...]struct {
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobGitHubRatePublisher:            {"GitHub rate publisher", roles.All, nil, nil},
+	jobPrivateProjects:                {"private projects", roles.All, nil, nil},
 	jobDatabaseSampler:                {"database sampler", roles.All, nil, nil},
 	jobSignIn:                         {"sign-in discovery", apiRole, nil, nil},
 	jobServiceTokens:                  {"service token discovery", apiRole, nil, nil},
@@ -180,7 +181,6 @@ var jobs = [...]struct {
 	jobDeferredIndexMigrations:        {"deferred index migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
-	jobPrivateProjects:                {"private projects", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {
