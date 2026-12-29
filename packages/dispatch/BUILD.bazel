@@ -277,7 +277,6 @@ _RELEASE_SMOKE_ADMISSION = "(schema|precondition|read-only|writable|socket recei
             "e2e/psql.ts",
             "e2e/release-smoke.fixture.ts",
             "e2e/schema-admission.ts",
-            "web/src/features/doc/schema-creatable.ts",
             "//:.github/scripts/repo-paths.sh",
             "//packages/envoy/scripts:reads_dispatch",
             "//packages/test-fixtures:srcs",
@@ -318,7 +317,6 @@ bun_test(
     bun_args = ["e2e/schema-admission.test.ts"],
     data = _SCHEMA_ADMISSION_FIXTURES + [
         "e2e/schema-admission.ts",
-        "web/src/features/doc/schema-creatable.ts",
         "//packages/contracts:schemas/block-schema.schema.json",
         "//packages/test-fixtures:srcs",
     ],
@@ -789,7 +787,6 @@ filegroup(
         "scripts/dispatch-log-line.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
-        "web/src/features/doc/schema-creatable.ts",
         "web/src/lib/issue-key.ts",
     ] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
     visibility = ["//docs/site:__pkg__"],
