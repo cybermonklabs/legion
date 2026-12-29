@@ -30,39 +30,86 @@ When model-lane workers stop before any has loaded, the start answers `/healthz`
 At start the service listens at once and reads the read model file in order before it starts read workers, because a read of the all-projects day from a cold disk takes longer than the request deadline.
 While it does, `/healthz` answers 503 `warming` with its progress, and data requests answer 503 `warming` with `Retry-After`; assets and `/api/preview` are served.
 On an empty read model, such as after a reboot of a host that keeps it in memory, the writer then builds the first generation, which takes minutes.
-Until it publishes, a read worker answers a data request 503 `model_building`, and the main process turns a ready `/healthz` answer and that answer into 503 `warming` with the writer's last stage (`Step 3 of 18: reading issues`), the time since the writer started and `Retry-After: 10`; the page shows these words in a banner while its reads wait.
+Until it publishes, a read worker answers a data request 503 `model_building`, and the main process turns a ready `/healthz` answer and that answer into 503 `warming` with the writer's last stage (`Step 4 of 20: reading issues`), the time since the writer started and `Retry-After: 10`; the page shows these words in a banner while its reads wait.
 If a refresh fails before the first generation, the read worker answers 503 `model_unavailable`, and `/healthz` answers 503 `unavailable` and data requests 503 `model_unavailable`, each with the failure's reason and when the next try runs, or that it runs now, so nothing waits on a build that failed.
 The main process does this after the request's own answer, so caller identity is checked first; it reads only the read model's generation row, never its activity points, and if that read fails the request's own answer stands. Once it sees a generation it stops reading.
 A deployment keeps the read model on a memory-backed path (such as `/dev/shm`): the kernel does not drop its pages as it drops a disk file's page cache for the whole node while the pod is far below its own limit; such pages leave memory only to swap.
-After each publish the writer truncates the WAL, which otherwise keeps the whole generation's pages (about 1.2 GB) in memory.
-Measured on the eight-day production model with two read workers: 2.8 GiB at rest, 3.1 GiB after a publish, and a peak of 6.0 GiB during one (the WAL, the writer's temporary files and its own memory).
+After each publish the writer truncates the write-ahead log (WAL), which otherwise retains the whole generation's pages in memory.
+During a publish, memory must also hold the writer's temporary files and the worker processes.
+For the publish transaction only, the writer raises its SQLite page cache to `publishCacheKiB` (1 GiB, `server/model/index.ts`) and restores the resting size after commit or rollback.
 A worker handler keeps no in-memory state that another request needs, because each worker has its own memory.
 It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
 A deadline kill rolls back the worker's open write transaction.
 A surface's `mainRoutes` handlers run in the main process and may keep state between requests, such as a job.
-They get no read model, sources or store, because a read on the main event loop delays every request.
+Their read-only model lookup reads the generation, current issue projects, and saved withdrawal scope.
 A main route starts its surface's child process with `spawnSurface` to read or to work longer than a request, and the service kills its children when it stops.
-One writer publishes a generation only after its core and surface updates succeed.
+One writer publishes the core generation and the surface writes it keeps in one transaction.
 The writer runs in a child process because a synchronous SQLite publish can block the HTTP event loop.
+Before it publishes, the writer stages the rows of its reads in TEMP tables, in transactions of up to `stageBatchRows` (10,000) writes, because each commit of a TEMP write writes a TEMP journal file of about 10 KB and discards it, so a commit for each row makes a read of millions of rows wait on the disk.
+No transaction is open while a read waits for its next row: the writes left at the end of a read run when the read ends or fails.
+When a read fails, the rows it gave before the failure are staged, so a refresh that handles that failure keeps them; a failure to stage them is thrown in its place, with the read's failure as its cause.
+When the code that handles a read's rows throws, the refresh fails, and the writes left do not run.
 The service starts the writer, its read workers and surface children by running its own entry again with a mode (`--refresh`, `--read <lane>`, `--surface <name>`), through `selfCommand` in `server/self-command.ts`: in an executable from `bun build --compile` the entry is inside Bun's embedded file system and Bun passes it to the child itself, so the command leaves it out.
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
-Every read-model connection waits up to 5 s for a lock.
+Read workers, surface children and the writer wait up to 5 s for a SQLite lock. The main process's visibility lookup has zero busy timeout.
 When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 That rule holds for the core's own reads.
-The store keeps one row per session, so while a session's newest batch loads, the store shows no row for it at the cut, and the membership reads miss it.
-A session that the last generation had as a member in the window, and that a membership row of this refresh lacks, is therefore checked with one small read of the store's rows for those sessions only.
-When the store shows no row for it, the refresh keeps all its last data (memberships, claims, experiment memberships, activity, markers, spans and work), reads none of it again, and the coverage says for each host how many sessions were loading and of when their data is.
-In the third refresh in a row without a row, or an hour after the first, the session leaves, and the writer's log names it; a session the store shows that is no member any more leaves at once.
-The next refresh reads a held session as usual once its batch is in `loads`, because that batch's load time falls in the next change window.
+When a source withdraws visibility proof, the writer records a withdrawal for each affected project separately from the publication.
+Timeline withholds saved stage visits and pull openings from those projects and reports unknown coverage for the affected issue or scope.
+For an issue that moved projects, the reader checks both its saved project and the project that supplied each certified mark.
+The last certified checkpoint stays available for recovery.
+The writer clears a project's hold when a successful refresh rebuilds or certifies its event history.
+Before replacing a generation with an active legacy hold, the writer records a hold for each project in that generation.
+A certified publication that excludes a held project lets readers use the remaining evidence while retaining the withdrawal identifier for saved answers.
+A missing or stale receipt leaves the saved generation readable when the source has given no evidence of a visibility withdrawal.
+The observation cut includes loads committed before it.
+Each refresh samples the readable backing tables' replication status before reading source rows, and accepts answers only from the backend that answered the checks.
+A readable source with replica lag or a response from another backend leaves the saved data, its age and its read checkpoint in place.
+Sources whose status is hidden or ambiguous can keep reading changes, with an incomplete-results notice and no verified replica stamp.
+The first refresh after a writer without these checks rebuilds each retained read from the store before it reuses that read's checkpoint.
+The [source reader guide](server/sources/README.md#replica-lag) describes the counters and the limits of the check.
+A present session row from one of those batches proves the session existed at the cut.
+The session batch index records touches, including resets and writes to messages and calls, so it can help identify a replaced row but cannot establish existence or membership.
+When the store cannot prove the membership of a previous member, the writer keeps that member's preceding data, including when a partial merge leaves only an older committed row that cannot prove whether the member still belongs.
+Coverage groups those sessions by host and reason, gives the age of the held data, and reports a host's affected sessions as unknown when no earlier data is available.
+After three consecutive refreshes or an hour without proving membership, the session leaves and the writer logs its name.
+A session whose exact committed row no longer meets the membership rule leaves at once.
+The change read names held sessions as their batches commit so the writer can read them again.
 A refresh reads each new member's whole window, so a refresh that reads only what changed adds at most `newMemberRefreshLimit` (3,000) sessions that were no members of the last generation, those with the newest work first.
-The others are no members of that generation: nothing of them is read or kept, the coverage says how many are being added, and the next refreshes add them.
-A session that waits this way is not a held session: a held one was a member of the last generation and keeps its data, while a waiting one has none yet.
+The others are no members of that generation: the writer keeps the membership rows this refresh read for them (`waiting_memberships`, `waiting_membership_claims` and `waiting_experiment_memberships`, stamped with `waiting_rows_generation_id`) and reads nothing else of them; the coverage says how many are being added, and the next refreshes add them.
+A session that waits this way is not a held session: a held one was a member of the last generation and keeps its data, while a waiting one has only its membership rows.
 A one-off jump of new members is added at the limit less the new members of each later refresh, so the waiting sessions drain while the inflow stays below the limit.
 An inflow that stays at or above the limit would keep the oldest waiting sessions out, because each refresh fills the limit with newer work.
 While that coverage line is there, the Timeline says "Partial coverage", because its totals count no work of a waiting session (`sessionsBeingAddedSource` in `shared/contract.ts`).
-A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
-Surfaces prepare at the same time, and each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
+A full refresh reads every experiment member of the window.
+A refresh can reuse the last generation's Experiment membership only when that writer kept its experiment keys, unresolved candidates and waiting rows, and the membership source has the same definition.
+That refresh reads the sessions the change read names, the held ones and sessions with unresolved membership or span notes.
+Every other member of that generation, and every waiting session, keeps its row while its stored start and end overlap the window, because a member's row changes only with a new batch.
+That read splits named sessions into parts whose form fields fit the store's limit, and each membership source reads only its own hosts.
+Past `experimentKeyedSessions` (10,240), the refresh reads every member.
+A source that states no definition is read whole on every refresh, and a writer that restarts with another definition refreshes at once instead of waiting for its next refresh.
+A full refresh reads every issue link of the window.
+A refresh after a generation whose writer kept its links, the links it rejected and the transcript ends of the sessions it read by name (`rejected_links` and `transcript_ends`, stamped with `link_rows_generation_id`), its waiting sessions' rows and its claims, reads the links of these sessions only: those the change read names, the held ones, and those with a kept link that gained a claim, that the writer could not read, or whose stored span left the window while it knows no transcript end that decides it.
+Every other kept link, a waiting session's and a rejected one too, stays while its stored span or its kept transcript end overlaps the window, and leaves when both are out, because a link's row changes only with a write to it and its transcript end only with a new batch, which the change read names.
+That read goes in parts whose form fields fit the store's limit; past `memberKeyedSessions` (6,000) sessions the refresh reads every link instead.
+The writer gives the coverage read the window's rejected-link counts and link hosts from the links it read and kept.
+The change read takes the store's writes from `storeVisibilityMarginMs` (15 minutes) before the last window's end, not from its observation, and has no upper bound: it names a session that started after that end and loaded before that observation (a session loads after it starts), a write the store's replica showed late, and a batch that committed after this refresh's observation and before the change read ran.
+It also names a session whose newest batch is loading, so such a member is read, missed and held as above.
+The activity read goes through the cut guard (`server/sources/cut-guard.ts`), which proves for each host and session of the read that the store's answer is the one it had at the cut.
+When the only problem is an open host load, the guard checks again at the same cut until that load commits, the cut is 30 minutes old, or the read ends.
+It checks again at most three times for successive open loads and reports waits in the refresh log.
+When the guard refuses a host, the refresh fails and its receipt names the refused hosts and their reasons.
+When it refuses sessions, the refresh discards their points of this read and keeps their points of the last generation in the window, with the time of that data: an earlier refusal's, or the last generation's observation (`cut_held_sessions`); a first refresh has none of them to keep.
+The coverage says for each host how many sessions changed in the store after the cut, and of when the activity the page shows of them is, or that it is unknown when the writer has none of it.
+The next refresh reads such a session again, whatever the change read names.
+A failed surface preparation or write leaves that surface's last good preparation in place and the next refresh tries again.
+The same applies when the surface spends more than its budget (`surfaceStepBudgetMs`, 60 s from the start of the surface phase).
+A changed or unidentified store replica fails the refresh even when the surface handled that failure.
+Foreground steps prepare at the same time and read staged core data through `context.generation`.
+Each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
+Overview prepares deployment placement from the Pulls credits for the same refresh.
+When both steps run, the writer keeps that placement only if it keeps the Pulls write.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
 `surface_preparations` keeps, for each surface, the generation of its last kept write, the exact time from which its data is complete, and its last failure.
 A first fill larger than the budget goes in parts, newest first.
@@ -70,13 +117,17 @@ So does a write whose own cost no longer fits the budget, such as the Timeline's
 Surfaces with a history step fill older data during the writer's wait, leaving 20 seconds before the next refresh.
 The partial surface whose last full turn was oldest fills first and keeps the wait until it completes or stops making progress.
 A completion can leave time for the next surface.
-History reads in short statements against the committed cut.
-Its short write and the earlier checkpoint commit together while the generation and previous checkpoint still match.
+History reads in short statements against the committed cut and reads published core data through `context.generation`.
+Experiment and Pulls history check their own backend before and after fetching each part.
+The publisher commits the surface write, the checkpoint and any replica coverage together while the generation and previous checkpoint still match.
+When a part reports unavailable sources, the publisher records them as unknown and clears the verified replica stamp.
 History failure keeps current data and its age.
 Coverage shows the last history error after three full turns without a part.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time, in parts of 32 of that project's issues, and a project whose read fails publishes without its stage marks.
-The store's view reaches its stored rows through the project and the issue, and it builds every visit of an issue with its checks before the window filter, so its memory grows with the issues in the part: one read of a project of 1,966 issues was refused at the store's 1.40 GiB limit, and so was a read of 64 of them.
-A part the store stops at its time or memory limit is halved, down to one issue, because each half is disjoint and a part yields nothing before it is whole.
+The store finds stage visits by project and issue.
+It builds every visit and its checks before applying the window filter, so bounding the number of issues limits work per query.
+If the store stops a part at its time or memory limit, the reader halves it, down to one issue.
+The halves cover the same issues without overlap. A part yields marks only when its read completes.
 One issue the store still refuses for memory is too big for that limit, so the read leaves it unread and names it; one it stopped at its time limit is tried twice more.
 A read that names the issues it has no marks for publishes the marks of every other issue of the project, because those are whole; any other failure stops after an unknown part of the project, so none of its marks are published.
 The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
@@ -87,6 +138,14 @@ The reader retries only an unavailable store, so a read the store refuses costs 
 A missing measure would make numbers wrong, so every other core read keeps the rule above.
 The writer repeats a store read that the store's door refused with 502, 503 or 504, or whose connection closed, before it returned a row: for the core's reads, five tries over about two minutes, at the same pinned cut; for a surface step's reads, four tries over 17 s at most, so a refusal fails only that surface inside its budget.
 A read worker makes one try, so a request still answers inside its deadline; when the door refuses that read or its connection fails before a row, the request answers 503 `unavailable` with `Retry-After`, and the browser tries it again.
+Issues are all of Dispatch's public history, which the window does not bound, so the writer keeps where each issue's newest event and newest snapshot stand in the order of its events (`issue_events`).
+A refresh after a generation whose writer kept them reads only the events that generation did not: those the store wrote since its observation and those issued since its window's end.
+Each issue it reads keeps the newer of its kept and new answers, for its project and for its snapshot apart, and every other issue keeps its rows; a writer from before that table publishes without it, so the next refresh reads every issue's events.
+A link gets the word `claim` when a claim event of its issue by its session falls in its span, so the writer also keeps every such claim (`issue_claims`): reading a claim's session reads the event's payload, which the store's view reads for every event, so a refresh after a generation whose writer kept the claims reads only those written or issued since, the same way.
+The marks of Dispatch events go the same way: a refresh after a generation reads the marks of the events written or issued since, each with all its rows in the window, and keeps the generation's other Dispatch marks in the window; pull request marks are read whole on every refresh.
+Every Dispatch view of the store keeps a row by its project's visibility at the time of the read, and a visibility change writes no row, so a read of what was written since cannot see one.
+The writer rebuilds `visible_projects` on every refresh using the [project visibility reads](server/sources/README.md).
+A change-only read of issues, claims and Dispatch marks requires the same visible projects and the same saved issue in each. If either changes, the writer reads those records again so the next successful publication drops newly private projects and includes older records for newly public ones.
 The service reports the selected window, generation, and source coverage together.
 The age of a generation is not the import age of its sources.
 The Timeline indexes hold packed activity timestamps.
@@ -143,17 +202,34 @@ The writer keeps experiment membership separate from issue links.
 Both populations use the same host-qualified activity and interval facts.
 Modern experiment IDs come from transcript paths on the experiment host.
 Legacy trial IDs come from the configured host and working directory.
+Path, folder, title and parent metadata that decide membership or visibility come from committed rows.
+When the store cannot prove that the retained row is the one at the cut, membership uses the newest surviving committed row and marks its metadata approximate.
+Transcript spans use the newest available values clipped to the observation in that case, with their own approximate label.
+An issue link needs a committed session row at the cut before it can add a member with values.
+A link without such a row holds the previously published member's values at their original age, or reports the link and missing session row as unknown for its host.
+The writer publishes the session labels with the same generation as its rows.
+Experiment and Timeline show the labels beside affected sessions and report the affected hosts in coverage beside the totals.
+The Experiment chooser reports candidates the Experiment membership read could not verify, including candidates whose session also has an issue link.
 Lack of an issue link does not exclude a session from an experiment.
 A bucket counts sessions with recorded activity, not agents simultaneously at work.
 The source preserves counts per minute and the first and last event times in each minute.
+When an unchanged session's stored points straddle the new window start within one minute, the writer rereads only the rest of that minute and replaces those points.
+Filtering the previous first and last points alone can hide the new first point or change its count.
 Windows shorter than a minute do not show activity density because the source can omit interior events.
 State totals retain the classifier's labels.
 The read model keeps no raw intervals.
 For each session, state and UTC hour it stores the elapsed milliseconds and the changes inside that hour.
 A read sums the whole hours in a window and decodes only the two edge hours, so any window is exact.
 The writer derives time outside the classifier from each session's transcript span before it discards the intervals.
+The span read classifies the session row as exact, approximate, replaced or rowless using the source rule in `server/sources/README.md`.
 A gap at a window edge counts as residual when the classifier's whole result covers time beyond that edge.
 The writer checks each session's classifier revision against the committed transcript inputs and active classifier epoch.
+A full refresh, and one after a new classifier epoch, reads every member's revision; a refresh after a generation whose writer kept the read's answers (`revision_answers`) reads only the members a store write moved since: those with a new batch, load, reset or invalidation (`changed_sessions`), those the classifier change read names, and those with no kept answer.
+The classifier change read runs just before the revision read, so a write between the session-change read and the revision read is named too.
+It names a batch loaded, still loading or invalidated since the last observation less the visibility margin, and a classifier result of a run the replica may have shown after the last read: a revision is the run that wrote the result, and a run's cut never moves back as the run number grows, so it finds the newest run at or below the kept ones whose cut predates the cut in effect at that bound, which started before the bound; the classifier runs one at a time, so every earlier run ended before it, and the read names that run and every later one.
+When it finds no such run within `revisionFloorRuns` runs, the writer reads every member's revision.
+A session that only a run names is read when that run is newer than its kept answer; every other member keeps its answer.
+A read of a session's intervals takes the one stored version it needs by its key, because the store keeps the whole interval array of every classifier run until it merges them.
 The writer counts new work when the intervals match the certified revision.
 An unchanged session can extend its certificate without an interval read when it already reached the previous host frontier and that frontier was inside the saved window.
 A changed member can reuse its certificate when the same revision covers the requested time within its saved measurement.
@@ -184,7 +260,8 @@ Before publishing, the writer compares working hours on each closed UTC day for 
 The Timeline reports a warning when project hours fall by more than 0.1% or when a session loses all of its recorded hours for that day.
 The writer records the losing sessions and still publishes.
 The Timeline shows the transcript cutoff once as the time activity is measured through.
-A host whose newest record and import time are both more than 12 hours before the window's end leaves "measured through": its imports run and find nothing newer, and the store keeps no record of an import that loaded nothing, so this is inferred.
+A host whose newest record and import time are both more than half a day before the window's end leaves "measured through".
+The store records imports that load data, so it infers that this host's newer imports found no records.
 A host whose import time is recent still imports and is not idle, even when none of its new records is linked to an issue.
 When every host of a scope is idle, none bounds "measured through": it is the window's end, so the page states no lag and shades nothing.
 An idle host's transcript line in the coverage panel says since when it has no new records.
@@ -195,6 +272,8 @@ The browser plots pull request and alert marks above each lane's activity bar, n
 Issues and experiments are ordered by their active effort in the window.
 At each publish, the writer stores every issue's and experiment's effort for the last day and the last 7 days (`timeline_target_ranks`; each window is stamped with the generation in `timeline_rank_windows`), so a page of those rolling windows ranks its rows without reading every target's work; another window ranks them from the work sums.
 It stores each of those windows with the part that first covers it, so a window that a fill has not reached yet ranks its rows from the work sums until it does.
+An opened row's roles are ordered by their active effort in the window, then by name, and come one page at a time with the number of roles, because an experiment can have thousands of roles and most of them hold little of its effort.
+For an experiment's last day and last 7 days, the Timeline publishes each role's active effort with the part that first covers the window. The roles read uses those ranks only when the generation and window bounds match. Otherwise it ranks roles from the current work sums. Each listed role and the issue's hours cover all of their sessions.
 A pointer can open the events near a mark without overlapping click targets.
 On a narrow screen, the inspector opens as a dialog so the selected issue stays in place.
 A session's inspector starts reading the first transcript page when it opens, and the Transcript tab shows that same read.
@@ -245,17 +324,21 @@ A session's inspector starts reading the first transcript page when it opens, an
    Return the steps that prepare the surface data, each with the surface's name as `surface`.
    Use the injected store reader in the asynchronous `prepare(cut, signal, context)` phase.
    Pass the supplied abort signal to each read, and let its abort throw: it also aborts when the step passes the budget.
-   `context.last` is the surface's last good preparation: an incremental step reads changes since it, not since the core's previous generation, so a failed refresh loses nothing.
-   `context.db` is the read model, read only while steps prepare.
+   An incremental step reads changes since its own last kept read, not since the core's previous generation: the read recorded in `context.last` (the surface's last good preparation), or a cutoff the step keeps in its own tables with its kept write, so a failed refresh loses nothing.
+   A step that keeps Dispatch rows also keeps, with its kept write, the projects `context.generation.visibleProjects()` named, and reads all again when they differ (`keepsRecordedVisibility` in `server/sources/visibility.ts`); a step that keeps GitHub or CI rows does the same for the repositories `visibleRepositories` finds.
+   Use `context.db` to read the surface's own tables during preparation.
+   Read the core's data for the cut through `context.generation`, which uses the staged generation for `prepare` and the published generation for `prepareHistory`.
    Return a synchronous function to write the prepared records to SQLite, or `{ write, completeFrom }` for one part of a fill.
    The writer runs that function in the transaction that publishes the core generation, in a savepoint of its own; write only the surface's own tables.
-   The new core data and its generation stamps are visible to the surface steps inside that transaction.
+   The new core data and its generation stamps are visible to the synchronous writes inside that transaction.
    Do not call a source or retain the writer connection in that function; change state outside the database only in the step's `published(generation)`, which runs after the commit when the write was kept.
    A surface with `prepareHistory` uses its foreground step to refresh current and already recorded data.
    A foreground write keeps the earlier known checkpoint while history is incomplete.
    A partial write can move it later by returning `invalidates: true` when it withholds previously prepared data.
    Register at most one history step per surface.
    The step receives the current published cut and makes one checkpoint of earlier work or returns `null` when no part is ready.
+   The history callback writes only its own tables.
+   Return `unavailableReplicaSources` with the write and checkpoint when replica status could not be verified, using `completeFrom: null` for a completed fill.
    Pass the supplied abort signal to each history read, and keep each synchronous history write within a few seconds.
    Pass the surface name to `withPage` so the reader checks the checkpoint and generation together before reading the next page.
    Cache partial pages by the checkpoint as well as the generation.
@@ -265,7 +348,7 @@ A session's inspector starts reading the first transcript page when it opens, an
 
 5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
    The service builds them once, in its main process, and calls `routes(deps)` only in read workers.
-   `deps` holds `dispatchOrigin` and `spawnSurface`, and no read model, sources or store.
+   `deps` holds `dispatchOrigin`, `spawnSurface` and the issue visibility metadata lookup.
 
 6. Export `surfaceProcess` (`{ name, run(deps, channel) }`) from the server surface entry for a main route's reads and for work that outlives a request.
    A main route starts it with `deps.spawnSurface(name, receive)`, which returns a `SurfaceChild`.
@@ -301,10 +384,32 @@ On a generation conflict, restart the list rather than joining pages from differ
 ## Ask
 
 Ask runs each question as a job.
-`POST /api/ask`, `/api/ask/status` and `/api/ask/cancel` are Ask's `mainRoutes`: they hold the job table and read nothing.
-`POST /api/ask` refuses a period or an all-projects request with 409, starts one Ask `surfaceProcess` per question, and answers at once.
+`POST /api/ask`, `/api/ask/status` and `/api/ask/cancel` keep the job table in the main process.
+`POST /api/ask` refuses a question that conflicts with the selected period or scope with HTTP 409.
+For a valid question it starts one Ask `surfaceProcess` and returns the job immediately.
 The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
 Each of its read model reads uses one generation in one transaction, and a newer generation restarts that read once.
+When Ask reads issue events or verified Dispatch events, the child saves the keys and projects named by the request alongside the resolved issue and project dependencies.
+An absent named key remains in the scope used for holds.
+An all-projects request remains unbounded unless the server parsed a deterministic issue focus.
+In that same transaction, the child checks for holds before reading event payloads, then records the identities and field digest of the events, project witnesses and the withdrawal position.
+The Dispatch proof covers every event included in the count, including rows beyond the display limit.
+The answer byte limit applies only to the result.
+At withdrawal, the writer records the affected issue keys and exact committed origin identities in the same transaction as the project hold.
+Publication also records issue keys and committed origin identities that become covered by a hold that is still active.
+Each project and identity keeps its latest record, including after restoration.
+The writer advances the sequence in the same transaction as these records and retains them so the sequence can only advance.
+Ask checks holds on the recorded projects and the committed current projects of named and selected issues.
+It also checks every archived issue membership for those keys against the active withdrawal for its project, even when the issue now belongs to a public project or the archive predates the read.
+Only certified restoration clears that hold.
+A fresh read of a certified publication can use the remaining public selection after an exclusion when none of its keys match an active archived issue membership.
+Replay also checks withdrawals that first applied after the read, including a hold on a project with no matched rows.
+The separate replay scan over newer archive entries checks copied event origins and also tracks changes to the saved evidence.
+A held project returns 503 `source_unavailable`.
+An Ask child revalidates the original witnesses and the digest of the original rows against one committed read-only snapshot.
+The main process checks holds before admitting the verifier and checks them again with the current snapshot after it replies.
+An answer with no identifiable scope returns 409 `answer_scope_unverified`.
+Missing or changed restoration proof returns 409 `answer_visibility_unverified`.
 The name checks and the answer's reads are separate reads, so a publish between them can change the generation the answer reports.
 Model-written SQL runs in the child on an in-memory copy of the tables that SQLite's plan for it opens.
 `admit` in `server/surfaces/ask/read.ts` accepts it only when it compiles as a subquery and its plan uses only read opcodes; `readModel` admits it again before it runs.

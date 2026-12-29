@@ -4,6 +4,7 @@ import {
   issueKeySchema,
   pageSchema,
   receiptSchema,
+  sessionCutCoverageSchema,
   timestampSchema,
 } from "./contract";
 
@@ -200,6 +201,7 @@ export const sessionRowSchema = z.strictObject({
   ...measures,
   partialWorkSessions: count.max(1),
   workBeingMeasuredAgain: z.literal(true).optional(),
+  cutCoverage: sessionCutCoverageSchema.optional(),
 });
 /** A marker label holds at most this many characters (Unicode code points). */
 export const markerLabelCharacters = 600;
@@ -284,17 +286,26 @@ const issueHoursSchema = z
 
 export type IssueHours = z.infer<typeof issueHoursSchema>;
 
-export const rolesSchema = z.strictObject({
-  receipt: receiptSchema,
-  roles: z.array(roleRowSchema),
-  issueHours: issueHoursSchema.optional(),
-});
+/**
+ * One page of a row's roles, by active effort in the window, highest first, then by name; `total`
+ * counts every role of the row in the window. Each role row and `issueHours` measure all of their
+ * sessions, on every page.
+ */
+export const rolesSchema = z
+  .strictObject({
+    receipt: receiptSchema,
+    roles: pageSchema(roleRowSchema),
+    total: count,
+    issueHours: issueHoursSchema.optional(),
+  })
+  .refine(({ roles, total }) => roles.rows.length <= total);
 export const sessionsSchema = z.strictObject({
   receipt: receiptSchema,
   sessions: pageSchema(sessionRowSchema),
 });
 export const markersSchema = z.strictObject({
   receipt: receiptSchema,
+  visibilityRevision: z.string().optional(),
   markers: pageSchema(markerSchema),
 });
 export const transcriptSchema = z.strictObject({

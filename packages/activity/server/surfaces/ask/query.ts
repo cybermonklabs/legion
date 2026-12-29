@@ -57,6 +57,7 @@ import {
   admit,
   admitSessions,
   type ExploreTable,
+  type IssueEventsProof,
   ReaderError,
   type ReadRequest,
   type ReadResult,
@@ -155,6 +156,7 @@ export type QueryRun = {
   signal: AbortSignal;
   onReading: () => void;
   onPlanRefusal?: (reason: string) => void;
+  onIssueEventsRead?: (proof: IssueEventsProof) => void;
 };
 
 type Reader = (model: ReadModel, request: ReadRequest) => ReadResult;
@@ -430,6 +432,7 @@ export function createQuery({
     if (!all) throw new Error("The read built no statements.");
     const built = all;
     const results = result.results;
+    if (result.issueEventsProof) run.onIssueEventsRead?.(result.issueEventsProof);
     const ctx: StoreContext = {
       read,
       store: run.store,
@@ -769,7 +772,7 @@ export function createQuery({
         copied = [...stored, ...copiedTime];
         timeTable = built[0]?.name;
         run.signal.throwIfAborted();
-        explored = reader(run.deps.model, {
+        const readResult = reader(run.deps.model, {
           generation: read.receipt.generation,
           statements: [],
           explore: {
@@ -783,8 +786,10 @@ export function createQuery({
                 ? { sql: sessionsPlan?.sql, read: readCoverage }
                 : undefined,
           },
-        }).explore;
+        });
+        explored = readResult.explore;
         if (!explored) throw new Error("The exploratory read returned no result.");
+        if (readResult.issueEventsProof) run.onIssueEventsRead?.(readResult.issueEventsProof);
       } catch (cause) {
         // A publish during the model call or the pull request read replaces the snapshot that
         // the copy must come from; read the new one once instead of failing the question.

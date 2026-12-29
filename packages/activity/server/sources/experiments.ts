@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { experimentIdRule } from "../../shared/experiment-label";
-import { latestVisibleSessions, memberRows } from "./queries";
-import type { Params, StoreReader } from "./store";
-import type { ReadCut, SessionKey } from "./types";
+import { memberRows, sessionRowsAtCut } from "./queries";
+import { type Params, partsWithinFieldLimit, type StoreReader } from "./store";
+import type { ReadCut, SessionKey, SessionRowNote } from "./types";
 
 export interface ExperimentMembership extends SessionKey {
   experimentId: string;
@@ -11,6 +12,7 @@ export interface ExperimentMembership extends SessionKey {
   startedAt: number;
   endedAt: number | null;
   evidence: "experiment_path" | "trial_folder" | "issue_label";
+  approximate?: true;
 }
 
 export interface LegacyExperimentConfig {
@@ -47,45 +49,103 @@ const inWindow = `started_at < ${upper} AND (ended_at IS NULL OR ended_at >= ${l
 
 // Without an end timestamp, the fixed experiment population uses the recorded start as its only time evidence.
 const overlap = `started_at < ${upper} AND coalesce(ended_at, started_at) >= ${lower}`;
+const named = (hosts: string) =>
+  `(host, session_id) IN (SELECT tupleElement(key, 1) AS host, tupleElement(key, 2) AS session_id
+      FROM (SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)})) AS key)
+      WHERE ${hosts})`;
 
+/**
+ * The most sessions the writer reads by key. The store reads whole blocks of 8,192 rows of its
+ * session table, so a read by key costs far more for each session than its rows, and past this
+ * number the writer reads every member instead.
+ */
+export const experimentKeyedSessions = 10_240;
+
+/**
+ * What decides the experiment read's answer besides the store's rows: the legacy trial source and
+ * the read's SQL. A writer keeps experiment rows only from a read of the same definition.
+ */
+export function experimentSourceDefinition(legacy: LegacyExperimentConfig | undefined): string {
+  const { sql } = experimentMembershipQuery({ from: 0, to: 1, previous: null }, legacy);
+  return JSON.stringify({
+    legacy: legacy === undefined ? null : { host: legacy.host, root: legacy.root },
+    sql: createHash("sha256").update(sql).digest("hex"),
+  });
+}
+
+/**
+ * The experiment memberships of the window: of every session, or with `cut.sessions` of those
+ * sessions only, each from the same newest row a whole read takes.
+ */
 export function experimentMembershipQuery(
   cut: ReadCut,
   legacy: LegacyExperimentConfig | undefined
 ) {
-  const { from, to, observedAt = to } = cut;
+  const { from, to, observedAt = to, sessions } = cut;
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from >= to) {
     throw new RangeError("Use a nonempty source window with integer UTC milliseconds.");
   }
   if (!Number.isSafeInteger(observedAt))
     throw new RangeError("Use an integer source observation time.");
+  const keyed = (hosts: string, filter: string) =>
+    sessions === undefined ? filter : `${named(hosts)} AND ${filter}`;
+
+  const committed = (
+    fields: readonly string[],
+    hosts: string,
+    filter: string,
+    touching = false
+  ) => {
+    const committedTouches = touching
+      ? ` UNION DISTINCT SELECT host, session_id FROM events.session_batches
+          WHERE ${keyed(hosts, hosts)} AND (host, batch) IN (
+            SELECT host, batch FROM transcripts.loads FINAL
+            WHERE ${hosts} AND loaded_at >= ${lower}
+              AND loaded_at < fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')
+          )`
+      : "";
+    return sessionRowsAtCut(
+      fields,
+      `(SELECT DISTINCT host, session_id FROM transcripts.sessions
+        WHERE ${keyed(hosts, filter)}${committedTouches})`,
+      true
+    );
+  };
 
   const sql = `WITH candidates AS (
     SELECT host, session_id, title, role, started_at, ended_at,
-      extract(ifNull(path, ''), '${modernPath}') AS experiment_id, 'experiment_path' AS evidence
-    FROM (${latestVisibleSessions(["title", "role", "path", "started_at", "ended_at"], `${modernHost} AND ${inWindow}`, modernHost)})
-    WHERE ${overlap}
+      if(${overlap}, extract(ifNull(path, ''), '${modernPath}'), '') AS experiment_id,
+      'experiment_path' AS evidence, row_state
+    FROM (${committed(["title", "role", "path", "started_at", "ended_at"], modernHost, `${modernHost} AND ${inWindow}`, true)})
     ${
       legacy === undefined
         ? ""
         : `UNION ALL
     SELECT host, session_id, title, role, started_at, ended_at,
-      extract(substring(ifNull(cwd, ''), length(${legacyPrefix}) + 1), '${legacyTrial}') AS experiment_id,
-      'trial_folder' AS evidence
-    FROM (${latestVisibleSessions(["title", "role", "cwd", "started_at", "ended_at"], legacyHost, legacyHost)})
-    WHERE ${overlap} AND startsWith(ifNull(cwd, ''), ${legacyPrefix})
-      AND experiment_id != 'trials'`
+      if(${overlap} AND startsWith(ifNull(cwd, ''), ${legacyPrefix}),
+        extract(substring(ifNull(cwd, ''), length(${legacyPrefix}) + 1), '${legacyTrial}'), '') AS experiment_id,
+      'trial_folder' AS evidence, row_state
+    FROM (${committed(["title", "role", "cwd", "started_at", "ended_at"], legacyHost, legacyHost, true)})`
     }
   )
-  SELECT experiment_id AS experimentId, toString(host) AS host, session_id AS sessionId,
+  SELECT if(evidence = 'trial_folder' AND experiment_id = 'trials', '', experiment_id) AS experimentId,
+    toString(host) AS host, session_id AS sessionId,
     nullIf(title, '') AS title, nullIf(toString(role), '') AS role,
-    toUnixTimestamp64Milli(assumeNotNull(started_at)) AS startedAt,
-    toUnixTimestamp64Milli(ended_at) AS endedAt, evidence
+    toUnixTimestamp64Milli(started_at) AS startedAt,
+    toUnixTimestamp64Milli(ended_at) AS endedAt, evidence, row_state AS state
   FROM candidates
-  WHERE experiment_id != ''`;
+  WHERE experimentId != '' OR row_state != 'exact'`;
+  const keys: Params =
+    sessions === undefined
+      ? {}
+      : {
+          hosts: sessions.map(({ host }) => host),
+          sessions: sessions.map(({ sessionId }) => sessionId),
+        };
   const params: Params =
     legacy === undefined
-      ? { from, to, observedAt }
-      : { from, to, observedAt, legacyHost: legacy.host, legacyRoot: legacy.root };
+      ? { from, to, observedAt, ...keys }
+      : { from, to, observedAt, legacyHost: legacy.host, legacyRoot: legacy.root, ...keys };
   return { sql, params };
 }
 
@@ -107,23 +167,56 @@ const membership = z.object({
   startedAt: integer,
   endedAt: integer.nullable(),
   evidence: z.enum(["experiment_path", "trial_folder", "issue_label"]),
+  state: z.enum(["exact", "approximate"]),
 });
 
-function decodeMembership(raw: unknown): ExperimentMembership {
+const unprovenMembership = z.object({
+  experimentId: z.literal(""),
+  host: z.string().min(1),
+  sessionId: z.string().min(1),
+  state: z.enum(["approximate", "replaced", "rowless"]),
+});
+
+function decodeMembership(
+  raw: unknown
+): { member: ExperimentMembership } | { note: SessionRowNote } {
+  const unproven = unprovenMembership.safeParse(raw);
+  if (unproven.success) {
+    const { host, sessionId, state } = unproven.data;
+    return { note: { host, sessionId, state } };
+  }
   const decoded = membership.safeParse(raw);
   if (!decoded.success)
     throw new Error("The activity store returned an invalid experiment membership row.");
-  return decoded.data;
+  const { state, ...row } = decoded.data;
+  return { member: state === "approximate" ? { ...row, approximate: true } : row };
 }
 
-export function readExperimentMemberships(
+/**
+ * The experiment memberships of the window, with `cut.sessions` in parts whose form fields fit the
+ * store's limit (`partsWithinFieldLimit`).
+ */
+export async function* readExperimentMemberships(
   store: StoreReader,
   cut: ReadCut,
   legacy: LegacyExperimentConfig | undefined,
-  signal: AbortSignal
+  signal: AbortSignal,
+  onSessionRow?: (row: SessionRowNote) => void
 ): AsyncIterable<ExperimentMembership> {
-  const { sql, params } = experimentMembershipQuery(cut, legacy);
-  return store(sql, params, decodeMembership, signal);
+  const parts =
+    cut.sessions === undefined
+      ? [cut]
+      : Array.from(
+          partsWithinFieldLimit(cut.sessions, ({ host, sessionId }) => [host, sessionId]),
+          (sessions) => ({ ...cut, sessions })
+        );
+  for (const part of parts) {
+    const { sql, params } = experimentMembershipQuery(part, legacy);
+    for await (const result of store(sql, params, decodeMembership, signal)) {
+      if ("note" in result) onSessionRow?.(result.note);
+      else yield result.member;
+    }
+  }
 }
 
 const observed = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
@@ -178,11 +271,22 @@ export function labelMembershipQuery(cut: ReadCut) {
   return { sql, params: { from, to, observedAt, issueKeys: [] } satisfies Params };
 }
 
+// A label row comes from a tie the store already proved, not from a session row read at the cut,
+// so it carries no row state.
+const labelMembership = membership.omit({ state: true });
+
+function decodeLabelMembership(raw: unknown): ExperimentMembership {
+  const decoded = labelMembership.safeParse(raw);
+  if (!decoded.success)
+    throw new Error("The activity store returned an invalid experiment membership row.");
+  return decoded.data;
+}
+
 export function readLabelMemberships(
   store: StoreReader,
   cut: ReadCut,
   signal: AbortSignal
 ): AsyncIterable<ExperimentMembership> {
   const { sql, params } = labelMembershipQuery(cut);
-  return store(sql, params, decodeMembership, signal);
+  return store(sql, params, decodeLabelMembership, signal);
 }

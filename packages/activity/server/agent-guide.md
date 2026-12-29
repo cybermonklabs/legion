@@ -31,11 +31,14 @@ If a page has a `next` value, send it as `cursor` with the same selection. A 409
 
 For one issue's detail, call these with the issue key, the first response's `generation` and the window from its receipt:
 
-1. `GET /api/timeline/roles`: the roles that worked on the issue.
+1. `GET /api/timeline/roles`: the roles that worked on the issue, by active effort in the window, highest first, page by page with `cursor`; `total` counts them all.
 2. `GET /api/timeline/sessions` with a `role` from step 1: that role's sessions.
 3. `GET /api/timeline/transcript` with a session's `host` and `session`: its entries, page by page with `cursor`.
 
-`GET /api/timeline/markers` needs only the issue key (host and session are optional), so call it at any time.
+Send the same issue key, generation and window to `GET /api/timeline/markers`.
+Supply both `host` and `session` to read one session's events.
+Send `visibilityRevision=1` to receive the issue's opaque marker visibility revision.
+If a later page has a different revision, discard the earlier pages and start over at the same generation.
 
 A row's `status` is the status in the issue's latest snapshot before the generation's data cut. It is not the status at the end of the selected window.
 
@@ -44,7 +47,7 @@ All durations are in milliseconds. The experiment routes under `/api/v2` send ea
 - `model`: the model producing a reply. `tool_work`: a tool call doing work.
 - `poll_loop`: inside a running poll tool. `message_wait`: inside a running wait-for-message tool. `parked`: between turns.
 - `stalled`: a background launch that stalled. `interrupted`: an interrupted turn.
-- `outside_classifier`: inside the session's transcript span, before its first or after its last classified interval. It is not work. The span ends at the newest entry of the session's source, kept or not; for Legion sessions that entry comes 420 s after the last message (6,393 of 6,984 legion-vlx sessions started 2026-12-26 19:09Z to 2026-12-27 01:09Z), so this state is mostly that tail.
+- `outside_classifier`: time within the session's transcript span before its first classified interval or after its last. Work totals exclude this state. The span ends at the newest source entry, including entries that were discarded. That entry can follow the last classified message.
 - `residual_gap`: inside the classifier's span, but in no counted interval.
 
 `timeByPart` groups them: work is `model` plus `tool_work`; waiting is `poll_loop`, `message_wait` and `parked`; stalled, interrupted, outside classifier and residual gap stand alone; unknown is time from another classifier version or an unknown state. `density[i]` is the number of distinct sessions with recorded activity in bucket i, which covers `[window.from + i × bucketMs, window.from + (i + 1) × bucketMs)`. A row's `buckets` hold the same count for that row's sessions.
@@ -67,7 +70,7 @@ curl --fail-with-body "$ACTIVITY_URL/api/ask?root=DEMO-17&related=DEMO-25&from=2
 
 The URL selection is the only scope and window. Ask refuses a question that asks for a different one, before any model call:
 
-- All projects ("across all projects", "fleet-wide", "globally"), or a project named in any case ("in the LINUX project", "LINUX issues") unless the selection is that whole project: `scope_conflict`.
+- All projects ("across all projects", "fleet-wide", "globally"), or a project named in any case ("in the FIXTURE project", "FIXTURE issues") unless the selection is that whole project: `scope_conflict`.
 - A word that widens the question beyond the selection, unless the selection is all projects: for example "overall", "total", "the rest", "other", "another", "whole", "entire", "company", "team", "team-wide", "in Dispatch", "outside", "beyond", "store" or "database". Ask checks a fixed list of these words, so it also refuses some questions that mean only the selection: `scope_conflict`.
 - An issue outside the selection, or an issue key used in any way other than after "on", "under", "below", "beneath", "within", "in", "for", "about", "of", "to", "regarding", "concerning", "investigate" or "investigating" in a clause with no other condition, unless the key is a selected root and the question names every selected root and no other issue. For example, "without X", "not counting X", "compare X", "X plus Y", "the epic of X" and "X has no pull request" return `scope_conflict`. Ask reads "DEMO 17", "DEMO17" and "demo_17" as DEMO-17. It refuses other wordings that may name an issue: a word shaped like an issue key whose project the snapshot lacks ("ENG-12", also "UTF-8"), an unknown prefix and a number ("ENG 12", "ENG12"), "issue 16" and "#16" (except after "pull request"): `scope_conflict`.
 - A period that is not the selected window, for example "today", "yesterday", "this week", "this month", "on Monday", "in 2025", "since December 1", "two days ago", "the last 7 days" or "the weekend": `window_conflict`. Ask also refuses any word from a fixed list of time words that it cannot place, such as "before", "after", "recently", "ever", "so far", "history", "weekly", "morning", "release" or a month name. A part of the selected window ("the last hour of the window") and "in this window" are allowed. A unit such as "hours" is an amount, not a period, in "how many hours", "the number of hours", "hours of work", "per hour" and "in hours" at the end of a clause. A threshold such as "more than 2 hours" returns `window_conflict`.
@@ -117,10 +120,26 @@ To ask a follow-up, send the new `question` and `previous` (the ID of the last c
 A transcript link (`/api/ask/transcript?...&host=...&session=...`) reads the first 20 entries of that session on the current snapshot, with `truncated` when more exist.
 The response gives the issue the session belongs to in `issue`; for an experiment selection, `issue` is `null` and `experiment` gives the experiment.
 The link stays valid after a new snapshot while the session still belongs to the selection during the window.
-If the transcript store refuses the read, the link returns 503 `unavailable` with `Retry-After`. Try again after that many seconds.
-To read the rest, page through `GET /api/timeline/transcript` with its cursor.
+If the store is unavailable, the Ask transcript link returns 503 `unavailable` with `Retry-After`. Try again after that many seconds.
+To read the rest, page through `GET /api/timeline/transcript` with its cursor. When its replica check holds the read, it returns 503 `unavailable` with the reason. For transient replication lag, it also sends `Retry-After`. The browser uses this delay when retrying a Timeline transcript read.
+Skills, subagent, and workflow-session reads check the same store replica before and after reading.
+When the replica check holds a read, the routes return 503 `skills_replica_held` with the reason.
+Direct callers can use `Retry-After` when transient lag delays the read.
+The Skills panel shows the refusal with a Retry button.
 
 To stop a question, send `POST /api/ask/cancel?id=<id>` with `Content-Type: application/json`. You can read or cancel only your own questions. Each caller can run two questions at a time, and the service runs at most eight; a start beyond either limit returns 429 `ask_busy`. Questions are temporary and are lost when the service restarts. If a question is no longer available (404 `ask_not_found`), ask it again.
+
+Status, cancel and follow-up return 503 `source_unavailable` while a hold covers the saved query's scope or a copied event's certified origin. A count of zero has the same scope as a count with matches.
+This applies to exploratory issue events and verified Dispatch events.
+A root or related issue named in the request still counts if the snapshot has no row for it.
+A new event read or a saved answer returns `source_unavailable` when a named or selected issue has an archived placement that still matches an active withdrawal.
+That hold continues if the issue moves to a public project.
+An all-projects read with server-parsed issue focus checks the focused issues.
+A filter chosen by the model leaves the all-projects scope in force.
+A fresh all-projects answer can use a certified snapshot of the remaining public projects when its selected issues have no matching active withdrawal.
+After a certified restoration, the original answer is available when its original project witnesses match, any new project has a witness and all copied issue events are visible again.
+A 409 `answer_scope_unverified` means Activity could not identify what the saved answer covered. A 409 `answer_visibility_unverified` means Activity could not verify the saved evidence.
+Ask again without `previous`.
 
 Any Ask request can return 503 `busy`, `warming`, `model_building` or `unavailable` with `Retry-After` while the service is loading or under load: wait that many seconds and send it again. A `POST /api/ask` that returns 503 gave you no question to read, so send it again.
 

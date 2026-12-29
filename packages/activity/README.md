@@ -2,7 +2,7 @@
 
 Activity shows recorded agent activity across issue trees, a project, all projects visible to the store reader, or a set of experiments.
 Open Timeline to scan activity by issue or experiment.
-Expand a row to see its roles and expand a role to see its sessions.
+Expand a row to see its roles, 50 at a time by active effort, and expand a role to see its sessions.
 Open Ask from the header, with Cmd/Ctrl+K, or from a row in the Timeline inspector.
 Authenticated Activity responses carry `Activity-Revision`, and the app prompts you to reload when the revision changes.
 
@@ -17,10 +17,13 @@ bun run build
 bun run build:server -- ./dist/server
 ```
 
+To run the package's tests (`bun test` in `packages/activity`), install the whole workspace with `bun install --frozen-lockfile --ignore-scripts` instead: the design tests read Dispatch's styles, which need Dispatch's own packages.
+
 Run `bun ./dist/server/activity-server.js` with the following environment:
 
 - `ACTIVITY_WEB_DIST`: absolute path to the generated `web/dist` directory.
-- `ACTIVITY_DB_PATH`: path to a SQLite database in a directory private to the service. Put it on a memory-backed path, such as a directory in `/dev/shm`: reads need its pages in memory, and the kernel can evict a disk file's pages. A box restart empties such a path; the service then creates the file again, and its writer fills it on the first refresh. Change effect keeps its Git mirrors in `change-effect-mirrors/` in the same directory; make that a link to a directory on disk, so the mirrors use no memory and are kept, and make the link again before each start, since a box restart removes it too.
+- `ACTIVITY_DB_PATH`: path to a SQLite database in a directory private to the service. Put it on a memory-backed path, such as a directory in `/dev/shm`: reads need its pages in memory, and the kernel can evict a disk file's pages. Do not put it on a network filesystem such as virtiofs: there each page SQLite reads is a round trip, so a publish can run many times longer than on a local disk. A box restart empties a memory-backed path; the service then creates the file again, and its writer fills it on the first refresh. Change effect keeps its Git mirrors in `change-effect-mirrors/` in the same directory; make that a link to a directory on disk, so the mirrors use no memory and are kept, and make the link again before each start, since a box restart removes it too.
+- `ACTIVITY_TRANSCRIPT_STORE_URL`: URL of the read-only store endpoint. The service also accepts the deployment's `TRANSCRIPT_STORE_URL`.
 - Pair `ACTIVITY_TRANSCRIPT_STORE_URL` with `ACTIVITY_TRANSCRIPT_STORE_TOKEN_FILE` or `ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL`.
 - Pair the deployment’s `TRANSCRIPT_STORE_URL` with `TRANSCRIPT_STORE_TOKEN_FILE` or `TRANSCRIPT_STORE_IDENTITY_URL`.
   A token file holds the credential. An identity URL obtains it from Google metadata.
@@ -109,11 +112,13 @@ The receipt lists the classifier versions for hosts in the selected population.
 It includes sessions with no certified time and sessions whose available earlier measurement does not cover their work in the selected window.
 A session may also be incomplete when its last record is within an hour of its certified frontier and the window extends past that frontier.
 The import's lag alone marks no session. `activityThrough` reports it.
-A host is idle when its newest record and import time are both more than 12 hours before the window's end.
+A host is idle when its newest record and import time are both more than half a day before the window's end.
 An idle host does not bound `activityThrough`. Its `transcripts` coverage line says when it received its last record.
 When every host is idle, `activityThrough` is the window's end.
 A row's `marks` hold at most one event per bucket, with a pull request event taking priority over an alert for a compaction, a failure or a request for changes.
-`/api/timeline/markers` lists every event.
+`/api/timeline/markers` lists the events Activity can show for the selection.
+If a project loses visibility proof, the receipt reports `visibility_proof_lost` for affected selections and the response withholds that project's stage and pull marks until a certified refresh restores them.
+The receipt reports a missing coverage record as `no_coverage_record` and a missing clock bound for the observation as `utc_unbound`.
 The receipt reports hours that still use an earlier measurement and how many sessions contribute those hours.
 On a session row, `workBeingMeasuredAgain` marks work that may change when the store measures the session again.
 A project receipt compares sessions in both refreshes on each closed UTC day.

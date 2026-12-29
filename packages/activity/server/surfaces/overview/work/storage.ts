@@ -1,12 +1,16 @@
 import type { Migration, RefreshStep } from "../../../model";
-import type { StoreReader } from "../../../sources/store";
+import { partsWithinFieldLimit, type StoreReader, visibleSince } from "../../../sources/store";
+import { keepsRecordedVisibility, recordVisibleProjects } from "../../../sources/visibility";
 import {
   decodeEstimateComment,
   decodeLife,
   decodeSnapshot,
   type Life,
+  workCommentChangesSql,
   workCommentsSql,
+  workLivesKeyedSql,
   workLivesSql,
+  workSnapshotChangesSql,
   workSnapshotsSql,
 } from "./source";
 
@@ -52,6 +56,18 @@ export const workMigrations: readonly Migration[] = [
     ALTER TABLE overview_work_snapshot ADD COLUMN resolved_priority INTEGER;
     ALTER TABLE overview_work_snapshot ADD COLUMN claimed INTEGER CHECK (claimed IN (0, 1));
   `,
+  },
+  {
+    id: "overview.work.004",
+    sql: `
+    CREATE TABLE overview_work_publication (
+      observed INTEGER NOT NULL, cut_to INTEGER NOT NULL
+    ) STRICT;
+  `,
+  },
+  {
+    id: "overview.work.005",
+    sql: "ALTER TABLE overview_work_publication ADD COLUMN visible TEXT;",
   },
 ];
 
@@ -109,27 +125,128 @@ function lifeSnapshots(life: Life) {
  * a life has no receipt time. A life carries no priority and no claim, so a life snapshot leaves
  * all three null, and an issue known only from its life has no known priority.
  * Each Dispatch snapshot has the source `dispatch`.
+ *
+ * After a read the work tables hold (`overview_work_publication`, written with the step's kept
+ * preparation, `context.last`), a refresh reads only the snapshots and comment versions that read
+ * does not hold (`workSnapshotChangesSql`, `workCommentChangesSql`, which names the kept estimate
+ * comments in parts under the store's form-field limit) and adds them to the kept rows. A part's
+ * read also takes every version of a changed estimate comment that another part names, which the
+ * kept rows already hold, so the parts together hold every row of the read in one request; nothing
+ * is kept until every part answered. It reads everything again when it has no such read, when its
+ * window end is before that read's, or when
+ * the projects whose Dispatch rows the store shows are not those it showed to that read
+ * (`keepsRecordedVisibility`): a visibility change writes no row, so a read of what changed would
+ * keep a hidden project's rows and miss the older rows of one shown since.
+ * A life has no write time in the store, so each refresh reads every life and replaces the life
+ * rows. The life read leaves out the issues with a Dispatch snapshot by their keys, the kept ones
+ * and those read now (`workLivesKeyedSql`), so the store scans no snapshot for it; when that list
+ * would pass the store's form-field limit, or is empty, it scans the snapshots instead
+ * (`workLivesSql`).
  */
 export function workRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
     {
       surface: "overview",
-      async prepare(cut, signal) {
+      async prepare(cut, signal, { db, last, generation }) {
         const observedAt = cut.observedAt ?? cut.to;
         const params = { to: cut.to, observedAt };
+        const visible = generation.visibleProjects?.() ?? null;
+        const kept = db
+          .query<{ observed: number; cut_to: number; visible: string | null }, []>(
+            "SELECT observed, cut_to, visible FROM overview_work_publication"
+          )
+          .get();
+        const changes =
+          last?.observedAt != null &&
+          kept?.observed === last.observedAt &&
+          kept.cut_to <= cut.to &&
+          keepsRecordedVisibility(kept.visible, visible)
+            ? {
+                ...params,
+                lower: visibleSince(last.observedAt),
+                previousTo: kept.cut_to,
+              }
+            : null;
+        const estimates =
+          changes === null
+            ? []
+            : db
+                .query<{ key: string; id: string }, []>(
+                  "SELECT DISTINCT issue_key AS key, id FROM overview_work_comment ORDER BY key, id"
+                )
+                .all();
+        const snapshotRead = Array.fromAsync(
+          changes === null
+            ? store(workSnapshotsSql, params, decodeSnapshot, signal)
+            : store(workSnapshotChangesSql, changes, decodeSnapshot, signal)
+        );
+        const keptSnapshotKeys =
+          changes === null
+            ? []
+            : db
+                .query<{ key: string }, []>(
+                  "SELECT DISTINCT issue_key AS key FROM overview_work_snapshot WHERE source = 'dispatch'"
+                )
+                .all()
+                .map(({ key }) => key);
+        const readLives = async (read: readonly { key: string }[]) => {
+          const snapshotKeys = [
+            ...new Set([...keptSnapshotKeys, ...read.map(({ key }) => key)]),
+          ].sort();
+          const oneField =
+            snapshotKeys.length > 0 &&
+            Array.from(partsWithinFieldLimit(snapshotKeys, (key) => [key])).length === 1;
+          return Array.fromAsync(
+            oneField
+              ? store(workLivesKeyedSql, { ...params, snapshotKeys }, decodeLife, signal)
+              : store(workLivesSql, params, decodeLife, signal)
+          );
+        };
         const [snapshots, comments, lives] = await Promise.all([
-          Array.fromAsync(store(workSnapshotsSql, params, decodeSnapshot, signal)),
-          Array.fromAsync(store(workCommentsSql, params, decodeEstimateComment, signal)),
-          Array.fromAsync(store(workLivesSql, params, decodeLife, signal)),
+          snapshotRead,
+          (async () => {
+            if (changes === null)
+              return Array.fromAsync(store(workCommentsSql, params, decodeEstimateComment, signal));
+            const parts =
+              estimates.length === 0
+                ? [estimates]
+                : Array.from(partsWithinFieldLimit(estimates, ({ key, id }) => [key, id]));
+            const rows = [];
+            for (const part of parts)
+              rows.push(
+                ...(await Array.fromAsync(
+                  store(
+                    workCommentChangesSql,
+                    {
+                      ...changes,
+                      keptKeys: part.map(({ key }) => key),
+                      keptIds: part.map(({ id }) => id),
+                    },
+                    decodeEstimateComment,
+                    signal
+                  )
+                ))
+              );
+            return rows;
+          })(),
+          snapshotRead.then(readLives),
         ]);
         return (db) => {
-          db.exec(`
-          DELETE FROM overview_work_key;
-          DELETE FROM overview_work_ancestor;
-          DELETE FROM overview_work_snapshot;
-          DELETE FROM overview_work_edge;
-          DELETE FROM overview_work_comment;
-        `);
+          if (changes === null)
+            db.exec(`
+            DELETE FROM overview_work_key;
+            DELETE FROM overview_work_ancestor;
+            DELETE FROM overview_work_snapshot;
+            DELETE FROM overview_work_edge;
+            DELETE FROM overview_work_comment;
+          `);
+          else
+            db.exec(`
+            DELETE FROM overview_work_edge WHERE event_id = 0;
+            DELETE FROM overview_work_snapshot WHERE source = 'life';
+            DELETE FROM overview_work_key
+              WHERE issue_key NOT IN (SELECT issue_key FROM overview_work_snapshot);
+          `);
           const key = db.query("INSERT OR IGNORE INTO overview_work_key VALUES (?, ?)");
           const snapshot = db.query(
             "INSERT OR IGNORE INTO overview_work_snapshot VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -160,9 +277,11 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
             for (const blocker of row.blockers)
               edge.run(row.key, row.at, row.event, row.observedAt, blocker);
           }
-          const recorded = new Set(snapshots.map((row) => row.key));
+          const recorded = db.query<unknown, [string]>(
+            "SELECT 1 FROM overview_work_snapshot WHERE issue_key = ? AND source = 'dispatch' LIMIT 1"
+          );
           for (const life of lives) {
-            if (recorded.has(life.key)) continue;
+            if (recorded.get(life.key) !== null) continue;
             key.run(life.key, life.project);
             const kind = life.labels.find((label) => label.startsWith("type:")) ?? null;
             for (const row of lifeSnapshots(life)) {
@@ -197,6 +316,11 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
                 : null;
             comment.run(row.key, row.id, row.at, row.event, row.observedAt, row.author, text);
           }
+          db.run("DELETE FROM overview_work_publication");
+          db.run(
+            "INSERT INTO overview_work_publication (observed, cut_to, visible) VALUES (?, ?, ?)",
+            [observedAt, cut.to, recordVisibleProjects(visible)]
+          );
           return undefined;
         };
       },

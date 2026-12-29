@@ -31,12 +31,77 @@ export const workNotMeasuredSource = "work not measured yet";
 /** The coverage line for the new members that a capped refresh holds back for a later one. */
 export const sessionsBeingAddedSource = "sessions being added";
 
+const sessionInvalidationTable = "events.session_invalidations";
+
+export const eventReplicaStatusSources: readonly string[] = [
+  "events.dispatch_events",
+  "events.github_deliveries",
+  "events.ci_runs",
+  "events.ci_jobs",
+  "events.ci_markers",
+  "events.issue_facts",
+  "events.issue_timeline_rows",
+  "events.project_visibility",
+  "events.project_visibility_ranked",
+  sessionInvalidationTable,
+  "events.tool_call_days",
+];
+
+export const replicaStatusUnavailable = "Replica status unavailable. Results may be incomplete.";
+
+export const issueTimelineVisibilitySource = "issue timeline visibility";
+export const observationUtcCoverageSource = "observation UTC";
+
+const sessionTranscriptTables = [
+  "transcripts.loads",
+  "transcripts.resets",
+  "transcripts.messages",
+  "transcripts.tool_calls",
+];
+const skillSessionTables = [
+  ...sessionTranscriptTables,
+  "transcripts.load_starts",
+  "transcripts.sessions",
+  "events.issue_sessions",
+  "events.session_batches",
+];
+const sessionInvalidationStatus = [sessionInvalidationTable];
+
+export const sessionReplicaProofTables = {
+  skillReads: { required: skillSessionTables, extra: sessionInvalidationStatus },
+  skillOffers: {
+    required: skillSessionTables,
+    extra: [...sessionInvalidationStatus, "transcripts.system_prompts"],
+  },
+  timelineTranscript: {
+    required: ["transcripts.load_starts", ...sessionTranscriptTables],
+    extra: sessionInvalidationStatus,
+  },
+};
+
+/** Receipt sources for approximate, held or unknown session rows at the cut. */
+export const sessionCutCoverageSources: readonly string[] = [
+  "approximate session rows",
+  "sessions unknown at the cut",
+  "sessions loading",
+  "sessions replaced after the cut",
+  "sessions with no session row",
+  "session membership uncertain at the cut",
+];
+
+/** Data at the cut for a session whose values are incomplete or from an earlier generation. */
+export const sessionCutCoverageSchema = z.strictObject({
+  state: z.enum(["approximate", "held", "unknown"]),
+  detail: z.string().min(1),
+});
+
 export const coverageSchema = z.strictObject({
   source: z.string().min(1),
   host: z.string().min(1).nullable(),
   through: timestampSchema.nullable(),
   state: z.enum(["complete", "partial", "unknown"]),
   detail: z.string().min(1).nullable(),
+  code: z.enum(["no_coverage_record", "utc_unbound", "visibility_proof_lost"]).optional(),
   classifierVersions: z.array(z.string().min(1)).optional(),
 });
 export const receiptSchema = selectionSchema.safeExtend({
@@ -87,6 +152,19 @@ export type Receipt = z.infer<typeof receiptSchema>;
 export type Coverage = z.infer<typeof coverageSchema>;
 export type ApiError = z.infer<typeof errorSchema>;
 export type Page<T> = { rows: T[]; next: string | null };
+
+export function replicaStatusCoverageFor(
+  coverage: readonly Coverage[],
+  proof: keyof typeof sessionReplicaProofTables
+) {
+  const { required, extra } = sessionReplicaProofTables[proof];
+  return coverage.filter(
+    ({ source, state, detail }) =>
+      state === "unknown" &&
+      detail === replicaStatusUnavailable &&
+      (required.includes(source) || extra.includes(source))
+  );
+}
 
 export class SelectionError extends Error {
   constructor(

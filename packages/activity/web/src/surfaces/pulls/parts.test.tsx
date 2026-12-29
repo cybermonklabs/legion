@@ -24,7 +24,7 @@ const quiet: PullRow = {
   title: "Example change",
   state: "open",
   decision: null,
-  updatedAt: "2026-12-23T16:10:15.000Z",
+  updatedAt: "2026-12-23T16:10:35.000Z",
   issues: ["DEMO-2"],
   counts: { reviews: 0, decisions: 0, attempts: 0, requests: 0, jobs: 0, unresolved: 0 },
   failedJobs: 0,
@@ -114,7 +114,7 @@ function event(kind: PullEvent["kind"], outcome: string, finding: boolean): Pull
     kind,
     label: "Example",
     outcome,
-    at: kind === "queue" ? null : "2026-12-23T16:10:15.000Z",
+    at: kind === "queue" ? null : "2026-12-23T16:10:35.000Z",
     receivedAt: "2026-12-23T21:01:00.000Z",
     revision: null,
     url: null,
@@ -167,16 +167,16 @@ test("a dismissal as the newest decision and no review at all read unknown, apar
 });
 
 test("a time shows the minute, and its title keeps the full time", () => {
-  const time = markup(<UtcTime value="2026-12-23T16:10:19.827Z" />);
-  expect(text(<UtcTime value="2026-12-23T16:10:19.827Z" />)).not.toContain("16:10:19");
-  expect(text(<UtcTime value="2026-12-23T16:10:19.827Z" />)).toContain("16:10");
-  expect(time).toMatch(/title="[^"]*16:10:19\.827/);
+  const time = markup(<UtcTime value="2026-12-23T16:10:39.827Z" />);
+  expect(text(<UtcTime value="2026-12-23T16:10:39.827Z" />)).not.toContain("16:10:39");
+  expect(text(<UtcTime value="2026-12-23T16:10:39.827Z" />)).toContain("16:10");
+  expect(time).toMatch(/title="[^"]*16:10:39\.827/);
 });
 
 test("an earlier cutoff is named to the minute, and the latest cutoff names nothing", () => {
-  const line = <CutoffLine cutoff="2026-12-23T16:10:19.826Z" />;
+  const line = <CutoffLine cutoff="2026-12-23T16:10:39.826Z" />;
   expect(text(line)).toBe("Cutoff at 23 December, 16:10 UTC");
-  expect(markup(line)).toMatch(/title="[^"]*16:10:19\.826/);
+  expect(markup(line)).toMatch(/title="[^"]*16:10:39\.826/);
   expect(markup(<CutoffLine cutoff={undefined} />)).toBe("");
 });
 

@@ -76,12 +76,16 @@ test("replaces changed sessions, removes withdrawals and prunes a rolling cut", 
   points(db, "east", "one", from + 2 * minute);
   points(db, "east", "removed", from + 2 * minute);
   points(db, "east", "expired", from + 2);
-  points(db, "west", "one", from + 1, from + 3 * minute);
+  points(db, "west", "one", from + 3 * minute);
   db.transaction(() => publishActivityIndex(db, true))();
 
   db.run(`CREATE TEMP TABLE changed_sessions (
     host TEXT, session_id TEXT, PRIMARY KEY (host, session_id)
   ) WITHOUT ROWID, STRICT;
+  CREATE TEMP TABLE stage_activity_boundary (
+    host TEXT, session_id TEXT, PRIMARY KEY (host, session_id)
+  ) WITHOUT ROWID, STRICT;
+  INSERT INTO stage_activity_boundary VALUES ('west', 'one');
   INSERT INTO changed_sessions VALUES ('east', 'one'), ('east', 'removed'), ('east', 'new');`);
   db.transaction(() => {
     db.run("DELETE FROM activity WHERE at < ?", [from + minute]);
@@ -90,12 +94,14 @@ test("replaces changed sessions, removes withdrawals and prunes a rolling cut", 
     );
     points(db, "east", "one", from + 3 * minute);
     points(db, "east", "new", from + 3 * minute + 1);
+    points(db, "west", "one", from + 2 * minute);
     publishActivityIndex(db, false);
   })();
 
   const bounds = { from, to: from + 4 * minute, bucket: minute, exclude: "missing" };
   expect(readIndexedActivity(db, issueRows, bounds)).toEqual([
     { rowKey: "A", bucket: 3, count: 2 },
+    { rowKey: "B", bucket: 2, count: 1 },
     { rowKey: "B", bucket: 3, count: 1 },
   ]);
   const rolledFrom = from + 2 * minute + 200;
