@@ -336,8 +336,8 @@ func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log 
 	command := exec.Command(s.reader.binary, "run", config)
 	// A kept reader outlives the test that started it, so the kernel, not a cleanup, is what
 	// ends it when the test binary dies without running TestMain's StopKeptReaders: a panic, a
-	// signal, or a kill.
-	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	// signal, or a kill (setParentDeathSignal, Linux only).
+	setParentDeathSignal(command)
 	command.Env = os.Environ()
 	for name, value := range s.readerEnv(t, address, clickHouse) {
 		command.Env = append(command.Env, name+"="+value)
