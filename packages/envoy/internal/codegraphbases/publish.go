@@ -35,16 +35,28 @@ func (s Store) PublishSources(ctx context.Context, bucket string, sources Source
 		return false, err
 	}
 	changed := false
+	highestRevision := int64(-1)
+	writeAttempted := false
 	err := retryStoreCAS(func() error {
 		current, generation, err := s.ReadSources(ctx, bucket)
 		switch {
 		case errors.Is(err, storage.ErrObjectNotExist):
+			if highestRevision >= 0 {
+				return fmt.Errorf("%w: source list unavailable after reading revision %d: %v", ErrObjectIntegrity, highestRevision, err)
+			}
+			if writeAttempted {
+				return fmt.Errorf("%w: source list unavailable after a conditional write: %v", ErrObjectIntegrity, err)
+			}
 			generation = 0
 		case err != nil:
 			return err
-		case sources.Revision <= current.Revision:
-			return nil
+		default:
+			highestRevision = max(highestRevision, current.Revision)
+			if sources.Revision <= highestRevision {
+				return nil
+			}
 		}
+		writeAttempted = true
 		err = s.writeStoreJSON(ctx, bucket, SourcesObjectName, generationCondition(generation), sources)
 		changed = err == nil
 		return err

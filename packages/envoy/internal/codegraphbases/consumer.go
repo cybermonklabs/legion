@@ -197,7 +197,10 @@ func (c Consumer) refreshSources(ctx context.Context, engine string, order []str
 			return Sources{}, fmt.Errorf("write shared configuration: %w", err)
 		}
 	}
-	return sources, readErr
+	if readErr != nil {
+		c.log("refresh sources: %v", readErr)
+	}
+	return sources, nil
 }
 
 func (c Consumer) installedSources() (Sources, string, error) {

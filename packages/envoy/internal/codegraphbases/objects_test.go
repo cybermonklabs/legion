@@ -66,6 +66,19 @@ func newObjectTestStore(t *testing.T) (*objectTestServer, Store) {
 	return fake, Store{Client: client}
 }
 
+func useUnknownTestRegion(t *testing.T) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/computeMetadata/v1/instance/zone" {
+			t.Errorf("unexpected metadata request %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Metadata-Flavor", "Google")
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("GCE_METADATA_HOST", server.Listener.Addr().String())
+}
+
 func (f *objectTestServer) put(name string, raw []byte) int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -562,7 +575,7 @@ func TestRunResultFetchProbeRecordsWholeJobFailure(t *testing.T) {
 func TestSourcesDistinguishesMalformedObjectResponseFromInitial404(t *testing.T) {
 	for _, state := range []string{"initial 404", "size limit", "oversized", "omitted generation"} {
 		t.Run(state, func(t *testing.T) {
-			t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+			useUnknownTestRegion(t)
 			const mirrorBucket = "example-bases-mirror"
 			fake, objects := newObjectTestStore(t)
 			mirror := publicationTimestampBucket(t, fake, mirrorBucket)

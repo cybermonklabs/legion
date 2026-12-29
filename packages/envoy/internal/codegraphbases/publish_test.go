@@ -377,6 +377,94 @@ func TestPublishSourcesChecksRevisionAgainAfterPrecondition(t *testing.T) {
 	}
 }
 
+func TestPublishSourcesKeepsInitializedRevisionOnReadLoss(t *testing.T) {
+	for _, name := range []string{"true_initial_absence", "readable_newer_winner", "newer_winner_disappears"} {
+		t.Run(name, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			var statuses []int
+			fake.handleRequest = func(w http.ResponseWriter, req *http.Request) bool {
+				response := httptest.NewRecorder()
+				fake.mu.Lock()
+				fake.serveLocked(response, req)
+				statuses = append(statuses, response.Code)
+				fake.mu.Unlock()
+				for header, values := range response.Header() {
+					w.Header()[header] = values
+				}
+				w.WriteHeader(response.Code)
+				_, _ = response.Body.WriteTo(w)
+				return true
+			}
+			object := SourcesObjectName
+			read := storageTestRequest{kind: "media", name: object}
+			create := storageTestRequest{kind: "upload", name: object, generation: "0"}
+			winner := []byte(`{"revision":5,"sources":[]}`)
+			var first, last int64
+			var wantRequests []storageTestRequest
+			var wantStatuses []int
+			if name == "true_initial_absence" {
+				wantRequests = []storageTestRequest{read, create}
+				wantStatuses = []int{http.StatusNotFound, http.StatusOK}
+			} else {
+				first = fake.put(object, []byte(`{"revision":3,"sources":[]}`))
+				fake.beforeUpload = func(key string) {
+					if key != object || fake.live[key] != first {
+						return
+					}
+					last = fake.putLocked(key, winner)
+					if name == "newer_winner_disappears" {
+						delete(fake.live, key)
+					}
+				}
+				wantRequests = []storageTestRequest{read, {kind: "upload", name: object, generation: strconv.FormatInt(first, 10)}, read}
+				wantStatuses = []int{http.StatusOK, http.StatusPreconditionFailed, http.StatusOK}
+				if name == "newer_winner_disappears" {
+					wantStatuses[2] = http.StatusNotFound
+				}
+			}
+
+			changed, err := store.PublishSources(t.Context(), objectTestBucket, Sources{Revision: 4})
+			fake.mu.Lock()
+			requests, actualStatuses := slices.Clone(fake.requests), slices.Clone(statuses)
+			live := fake.live[object]
+			liveBody, winnerBody := string(fake.objects[object][live]), string(fake.objects[object][last])
+			fake.mu.Unlock()
+			if len(requests) < len(wantRequests) || len(actualStatuses) < len(wantStatuses) ||
+				!slices.Equal(requests[:len(wantRequests)], wantRequests) || !slices.Equal(actualStatuses[:len(wantStatuses)], wantStatuses) {
+				t.Fatalf("fixture did not reach the expected source-list observation and write sequence: %v, statuses %v", requests, actualStatuses)
+			}
+			if name == "newer_winner_disappears" {
+				if last <= first || winnerBody != string(winner) {
+					t.Fatalf("fixture did not retain the newer published revision at its immutable version: old=%d newer=%d bytes=%q", first, last, winnerBody)
+				}
+				if live != 0 {
+					if len(requests) != 4 || len(actualStatuses) != 4 || requests[3] != create || actualStatuses[3] != http.StatusOK {
+						t.Fatalf("fixture saw an unexpected live version after supplier loss: live=%d requests=%v statuses=%v", live, requests, actualStatuses)
+					}
+					t.Errorf("PublishSources recreated an older list after the winning revision was unavailable: live=%d body=%q statuses=%v", live, liveBody, actualStatuses)
+				}
+				if !slices.Equal(requests, wantRequests) || !slices.Equal(actualStatuses, wantStatuses) {
+					t.Errorf("PublishSources continued past the unavailable list read: %v, statuses=%v", requests, actualStatuses)
+				}
+				if changed || err == nil || errors.Is(err, storage.ErrObjectNotExist) {
+					t.Errorf("PublishSources returned changed=%t, err=%v after losing an initialized list, want uncertainty", changed, err)
+				}
+				return
+			}
+			if !slices.Equal(requests, wantRequests) || !slices.Equal(actualStatuses, wantStatuses) || err != nil {
+				t.Fatalf("source-list control wrote unexpectedly: %v, statuses=%v, err=%v", requests, actualStatuses, err)
+			}
+			if name == "true_initial_absence" {
+				if !changed || live == 0 || liveBody != `{"revision":4,"sources":[]}` {
+					t.Errorf("first-open absence did not authorize revision four creation: changed=%t live=%d body=%q", changed, live, liveBody)
+				}
+			} else if changed || live != last || liveBody != string(winner) {
+				t.Errorf("delayed publication did not preserve the readable revision five winner: changed=%t live=%d body=%q", changed, live, liveBody)
+			}
+		})
+	}
+}
+
 func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing.T) {
 	fake, store := newObjectTestStore(t)
 	engine := objectTestEngine()

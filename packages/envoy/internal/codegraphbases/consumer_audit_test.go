@@ -140,7 +140,7 @@ func TestMarksAppliesTopLevelWithdrawalWithMisCasedEntryWithdrawn(t *testing.T) 
 
 func TestFetchRefusesWithdrawalFromAnotherBucket(t *testing.T) {
 	const otherBucket = "example-bases-other"
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+	useUnknownTestRegion(t)
 	for _, tc := range []struct {
 		name, offeringBucket string
 		withdraw             bool
@@ -230,7 +230,7 @@ func TestFetchDistinguishesDeniedIndexFromAbsentGeneration(t *testing.T) {
 func TestFetchRefusesWithdrawalFromMalformedIndexEntry(t *testing.T) {
 	const mirrorBucket = "example-bases-mirror"
 	const malformedTimestamp = "invalid-publication-time"
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+	useUnknownTestRegion(t)
 	for _, tc := range []struct {
 		name                string
 		missingIndex        bool
@@ -445,7 +445,7 @@ func TestFetchRechecksSupplierWithdrawalAfterDownload(t *testing.T) {
 
 func TestFetchKeepsWithdrawalWhenBucketUnavailable(t *testing.T) {
 	const mirrorBucket = "example-bases-mirror"
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+	useUnknownTestRegion(t)
 	withdrawing, objects := newObjectTestStore(t)
 	mirror := publicationTimestampBucket(t, withdrawing, mirrorBucket)
 	putConsumerAuditSources(withdrawing, 1, objectTestRepositoryID)
@@ -509,7 +509,7 @@ func TestFetchKeepsWithdrawalWhenBucketUnavailable(t *testing.T) {
 
 func TestFetchKeepsWithdrawalForInstalledBaseWithInvalidDatabaseMode(t *testing.T) {
 	const mirrorBucket = "example-bases-mirror"
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+	useUnknownTestRegion(t)
 	supplier, objects := newObjectTestStore(t)
 	mirror := publicationTimestampBucket(t, supplier, mirrorBucket)
 	fixture := seedObjectTestGeneration(t, supplier)
@@ -828,7 +828,7 @@ func TestReadyRejectsZeroRawSize(t *testing.T) {
 func TestFetchDoesNotRetryObservedWithdrawalWhenTombstoneWriteFails(t *testing.T) {
 	for _, denied := range []bool{false, true} {
 		t.Run(fmt.Sprintf("denied=%t", denied), func(t *testing.T) {
-			t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+			useUnknownTestRegion(t)
 			const mirrorBucket = "example-bases-mirror"
 			supplier, objects := newObjectTestStore(t)
 			mirror := publicationTimestampBucket(t, supplier, mirrorBucket)
@@ -932,7 +932,7 @@ func TestFetchRefusesUnknownInstalledSupplier(t *testing.T) {
 }
 
 func TestFetchRequiresInstalledSupplierIndex(t *testing.T) {
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+	useUnknownTestRegion(t)
 	const mirrorBucket, otherBucket = "example-mirror-bases", "example-other-bases"
 	for _, tc := range []struct {
 		name       string
@@ -1069,7 +1069,7 @@ func TestFetchRequiresInstalledSupplierIndex(t *testing.T) {
 func TestFetchRefusesCorruptNamedOfferBesideHealthyMirror(t *testing.T) {
 	for _, state := range []string{"initial 404", "wrong index engine", "wrong object version"} {
 		t.Run(state, func(t *testing.T) {
-			t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+			useUnknownTestRegion(t)
 			const mirrorBucket = "example-bases-mirror"
 			fake, store := newObjectTestStore(t)
 			mirror := publicationTimestampBucket(t, fake, mirrorBucket)
@@ -1288,7 +1288,7 @@ func auditFailStagingWrite(path string) error {
 func TestFetchDistinguishesMalformedCompressedDataFromDeniedMedia(t *testing.T) {
 	for _, state := range []string{"healthy primary", "denied media", "invalid zstd"} {
 		t.Run(state, func(t *testing.T) {
-			t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+			useUnknownTestRegion(t)
 			const mirrorBucket = "example-bases-mirror"
 			primary, store := newObjectTestStore(t)
 			mirror := publicationTimestampBucket(t, primary, mirrorBucket)

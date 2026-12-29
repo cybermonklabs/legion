@@ -203,7 +203,7 @@ func TestSourcesRefusesMalformedRegionalAuthority(t *testing.T) {
 			if tc.preferred != "" {
 				fake.put(SourcesObjectName, []byte(tc.preferred))
 			}
-			t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+			useUnknownTestRegion(t)
 			c := Consumer{Objects: objects, Buckets: BucketPair{"fixture-a": objectTestBucket, "fixture-b": mirrorBucket}}
 			sources, err := c.Sources(t.Context(), true)
 			if tc.preferred == "" {
@@ -248,7 +248,8 @@ func TestRefreshSourcesDoesNotCompareOrUseOtherBucketPairs(t *testing.T) {
 
 func TestRefreshSourcesUsesNewerMatchingImageListDuringOutage(t *testing.T) {
 	_, objects := newObjectTestStore(t)
-	consumer := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"test": objectTestBucket}}
+	var diagnostics bytes.Buffer
+	consumer := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"test": objectTestBucket}, Log: &diagnostics}
 	engine := strings.Repeat("a", 64)
 	path := filepath.Join(consumer.Root, "shared.json")
 	lifecycleWrite(t, path, `{"listRevision":4,"repositories":[],"buckets":{"test":"example-bases"}}`)
@@ -256,8 +257,12 @@ func TestRefreshSourcesUsesNewerMatchingImageListDuringOutage(t *testing.T) {
 	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", image)
 	lifecycleWrite(t, image, `{"revision":5,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"main"}],"buckets":{"test":"example-bases"}}`)
 	got, err := consumer.refreshSources(t.Context(), engine, []string{objectTestBucket})
-	if err == nil || got.Revision != 5 || len(got.Sources) != 1 || got.Sources[0].RepositoryID != 123456789 {
-		t.Fatalf("refresh during outage = %+v, %v, want the newer image list and the read failure", got, err)
+	if err != nil || got.Revision != 5 || len(got.Sources) != 1 || got.Sources[0].RepositoryID != 123456789 {
+		t.Fatalf("refresh during outage = %+v, %v, want the newer image list and success", got, err)
+	}
+	if log := diagnostics.String(); !strings.Contains(log, "read gs://example-bases/v1/sources.json") ||
+		!strings.Contains(log, storage.ErrObjectNotExist.Error()) {
+		t.Fatalf("refresh diagnostics = %q, want the remote read failure", log)
 	}
 	config, err := readJSONFile[sharedConfig](path)
 	if err != nil || config.ListRevision != 5 || config.Buckets["test"] != objectTestBucket {
@@ -575,8 +580,8 @@ func testPrepareNamedMedia404(t *testing.T, estimateManifest bool) {
 				wantRetries = 1
 			}
 			if opens.Load() == 0 || (arm != "healthy" && opens.Load() != 1) || retries.Load() != wantRetries {
-				t.Fatalf("fixture missed the offer or pinned media exchange: history=%v, opens=%d, retries=%d, want retries=%d for %s generation %s Range %s",
-					fake.history(), opens.Load(), retries.Load(), wantRetries, ref.Object, version, retryRange)
+				t.Fatalf("fixture missed the offer or pinned media exchange: history=%v, opens=%d, retries=%d, want retries=%d for %s generation %s Range %s\nPrepare = %+v, %v",
+					fake.history(), opens.Load(), retries.Load(), wantRetries, ref.Object, version, retryRange, result, err)
 			}
 			if arm == "healthy" {
 				assertPrepareLateAbsenceInstall(t, c.Root, checkout, fixture, result, err)

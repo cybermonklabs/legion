@@ -73,6 +73,7 @@ go_test(
         "prepare_integration_test.go",
         "prepare_rename_test.go",
         "prepare_test.go",
+        "publish_sources_scheduler_reset_test.go",
         "publish_test.go",
         "receipt_contract_test.go",
         "recovery_audit_test.go",

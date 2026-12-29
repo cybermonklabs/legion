@@ -537,9 +537,7 @@ func (c Consumer) Prepare(ctx context.Context, checkout string) (result Prepared
 			return Prepared{}, err
 		}
 		c.log("refresh sources: %v", err)
-		if sources.Sources == nil {
-			return Prepared{}, fmt.Errorf("no readable source list: %w", err)
-		}
+		return Prepared{}, fmt.Errorf("no readable source list: %w", err)
 	}
 	checkout, err = checkoutRoot(ctx, checkout)
 	if err != nil {
