@@ -1,10 +1,9 @@
 package refs
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -42,7 +41,7 @@ func boundOnce(bind func(any) string, argument []byte) func() string {
 	placeholder := ""
 	return func() string {
 		if placeholder == "" {
-			placeholder = bind(argument)
+			placeholder = bind(json.RawMessage(argument))
 		}
 		return placeholder
 	}
@@ -51,11 +50,7 @@ func boundOnce(bind func(any) string, argument []byte) func() string {
 func binder(args *[]any) func(any) string {
 	return func(value any) string {
 		*args = append(*args, value)
-		bound := len(*args)
-		if _, mode := (*args)[0].(pgx.QueryExecMode); mode {
-			bound--
-		}
-		return "$" + strconv.Itoa(bound)
+		return "$" + strconv.Itoa(len(*args))
 	}
 }
 
