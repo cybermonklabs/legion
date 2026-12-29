@@ -227,6 +227,9 @@ func TestAFindingForARoleIsRefusedBeforeAnySend(t *testing.T) {
 				post.ID, finding, row.addressee); err != nil {
 				t.Fatalf("make the message for %s the finding: %v", row.target, err)
 			}
+			if _, err := f.database.Pool.Exec(t.Context(), `update comments set author = '{"kind":"system","id":"dispatch-task-workflow"}' where id = $1`, post.ID); err != nil {
+				t.Fatalf("make the task workflow the author of the finding for %s: %v", row.target, err)
+			}
 			requireRelayed(t, relay, post.ID)
 			if intent := intentOfPost(t, f.database, post.ID); intent.State != row.state {
 				t.Errorf("the finding for %s ended %s (%s), want %s", row.target, intent.State, deref(intent.LastError), row.state)
@@ -309,58 +312,6 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 				}
 				requireKeys(t, rig.sender.requests(), post, "publish."+firstKey, "publish."+retryKey)
 			})
-		}
-	})
-}
-
-func TestAnAttemptOfALaterReleaseIsNotSentToTheRoleService(t *testing.T) {
-	t.Parallel()
-	rig := newRoleSendRig(t)
-	for name, age := range map[string]string{"due": "0 hours", "past its limit": "73 hours"} {
-		t.Run(name, func(t *testing.T) {
-			post := rig.seed(t, listenerwire.DispatchPostMessage)
-			rig.reads.set(holds("s-role-holder", "steer"))
-			rig.sender.tell()
-			if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_intents set created_at = now() - $2::interval where post_id = $1`, post.ID, age); err != nil {
-				t.Fatalf("age the message's intent: %v", err)
-			}
-			laterReleaseTakesTheAttempt(t, rig.database, post.ID)
-			own, err := readDeliveryIntents(t.Context(), rig.database.Pool, `post_id = $1::uuid and post_kind = 'message'`, post.ID)
-			if err != nil || len(own) != 1 {
-				t.Fatalf("the message's own intents are %+v (%v), want one", own, err)
-			}
-			if outcome, err := rig.server.relayIntent(t.Context(), own[0], nil, model.Fence{}); err != nil || !outcome.LeftToLaterRelease {
-				t.Errorf("the relay answered %+v (%v), want the attempt left to the later release", outcome, err)
-			}
-			if requests := rig.sender.requests(); len(requests) != 0 {
-				t.Errorf("the role service was asked %+v, want nothing", requests)
-			}
-			if state := attemptOfPost(t, rig.database, post, 1).state; state != model.DeliveryStatePending {
-				t.Errorf("the attempt is %s, want it pending", state)
-			}
-			if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
-				t.Errorf("the relay left the undelivered comments %q, want none", comments)
-			}
-		})
-	}
-	t.Run("taken immediately before the send", func(t *testing.T) {
-		stamp := storetest.NewStatementGate()
-		rig := newRoleSendRig(t, func(input *testServerOptions) { input.tracer = stamp })
-		post := rig.seed(t, listenerwire.DispatchPostMessage)
-		intent := intentOfPost(t, rig.database, post.ID)
-		stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
-			laterReleaseTakesTheAttempt(t, rig.database, post.ID)
-		})
-		if outcome, err := rig.server.relayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true}) {
-			t.Errorf("the relay answered %+v (%v), want the attempt left to the later release", outcome, err)
-		}
-		if requests := rig.sender.requests(); len(requests) != 0 {
-			t.Errorf("the role service took %d requests, want none", len(requests))
-		}
-		for _, held := range intentsOf(t, rig.database, post.ID) {
-			if held.FirstTriedAt != nil {
-				t.Errorf("the %s intent has first try %v, want none", held.PostKind, held.FirstTriedAt)
-			}
 		}
 	})
 }
@@ -471,9 +422,6 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 						t.Errorf("the relay reported deliveries to %q, want %q", delivered, told)
 					}
 					want := row.want
-					if kind == listenerwire.DispatchPostMessage {
-						want.resolveError = ""
-					}
 					if got := attemptOfPost(t, rig.database, post, 1); got != want {
 						t.Errorf("the attempt is\n%+v, want\n%+v", got, want)
 					}
@@ -512,7 +460,7 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 		t.Parallel()
 		rig := newRoleSendRig(t)
 		post := rig.seed(t, listenerwire.DispatchPostMessage)
-		if _, err := rig.database.Pool.Exec(t.Context(), `update message_deliveries set connected_only = $2 where message_id = $1`,
+		if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set connected_only = $2 where comment_id = $1`,
 			post.ID, model.ConnectedOnlyColumn(true)); err != nil {
 			t.Fatalf("mark the message for a running session alone: %v", err)
 		}

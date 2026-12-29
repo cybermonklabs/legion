@@ -15,9 +15,10 @@
 --   command_outcome_at         an accepted attempt holds one (20261203222217).
 --   queues_unknown_session     true on an attempt of a post that was or is sent as a message is:
 --                              one a message route wrote, one carried from message_deliveries,
---                              one to the recipient of a person's comment on an issue whose
---                              request gives that recipient alone in mentions, with a delivery,
---                              and each later attempt of the same mention. Dispatch queues such an
+--                              one to the recipient of a person's comment on an issue, with no
+--                              ask and no anchor, whose request gives that recipient alone in
+--                              mentions, with a delivery, and each later attempt of the same
+--                              mention. Dispatch queues such an
 --                              attempt for a session the listener holds no record of, and its
 --                              relay pins the session the attempt's session:<id> target names, as
 --                              it did for every message; any other mention of an issue's or a

@@ -42,7 +42,7 @@ func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 				post := rig.seed(t, kind)
 				if row.connectedOnly {
 					if _, err := rig.database.Pool.Exec(t.Context(),
-						`update message_deliveries set connected_only = $2 where message_id = $1`,
+						`update comment_deliveries set connected_only = $2 where comment_id = $1`,
 						post.ID, model.ConnectedOnlyColumn(true)); err != nil {
 						t.Fatalf("make the message only for a running session: %v", err)
 					}

@@ -376,21 +376,21 @@ func TestAForeignSessionDoesNotRevealAmbiguousDirectMessages(t *testing.T) {
 		"e0000002-0000-4000-8000-000000000002",
 	} {
 		seedExec(t, p.rig.database, "a direct message for alice's session", `
-			insert into messages (id, author, body, target)
-			values ($1, $2::jsonb, 'A private first line.', $3)
-		`, id, idPrefixAuthor, "session:"+brokerTestSession)
+			insert into comments (id, direct_session_id, author, body)
+			values ($1, $3, $2::jsonb, 'A private first line.')
+		`, id, idPrefixAuthor, brokerTestSession)
 	}
 	const issueMessage = "e0000004-0000-4000-8000-000000000001"
 	seedExec(t, p.rig.database, "an issue message", `
-		insert into messages (id, issue_key, author, body)
-		values ($1, $2, $3::jsonb, 'A message on the issue.')
+		insert into comments (id, issue_key, author, body, moved)
+		values ($1, $2, $3::jsonb, 'A message on the issue.', true)
 	`, issueMessage, p.key, idPrefixAuthor)
 	bob, alice := p.tokens(t, []string{})
 	// A token with the person scope reads any direct conversation, by a whole id or a short one,
 	// so the session= it sends names no reader and is not judged (readableThreadAs).
 	bobPerson := mintPersonalToken(t, p.rig.handler, sessionPersonOther, "bobs person token", []string{model.ScopePerson})
-	for _, version := range []string{"v1", "v2"} {
-		read := "/api/" + version + "/messages/e0000002?session=" + brokerTestSession
+	for _, posts := range []string{"/api/v1/messages/", "/api/v2/messages/", "/api/v1/comments/", "/api/v2/comments/"} {
+		read := posts + "e0000002?session=" + brokerTestSession
 		own := agentRequest(t, p.rig.handler, http.MethodGet, read, nil, alice.Token)
 		if responseCode(t, own) != "ID_AMBIGUOUS" || !strings.Contains(own.Body.String(), "A private first line.") {
 			t.Fatalf("alice's token should see the two candidates' first lines: status=%d body=%s", own.Code, own.Body.String())
@@ -402,7 +402,7 @@ func TestAForeignSessionDoesNotRevealAmbiguousDirectMessages(t *testing.T) {
 		}
 		for _, id := range []string{issueMessage, issueMessage[:8]} {
 			wantStatus(t, "bob reads an issue message with an unused session parameter",
-				agentRequest(t, p.rig.handler, http.MethodGet, "/api/"+version+"/messages/"+id+"?session="+brokerTestSession, nil, bob.Token),
+				agentRequest(t, p.rig.handler, http.MethodGet, posts+id+"?session="+brokerTestSession, nil, bob.Token),
 				http.StatusOK)
 		}
 	}
@@ -414,9 +414,9 @@ func TestARefusedDirectReadDoesNotStoreDisplayTrees(t *testing.T) {
 	const id = "e0000003-0000-4000-8000-000000000001"
 	const body = "A **private** direct message for the display tree test."
 	seedExec(t, p.rig.database, "a direct message for alice's session", `
-		insert into messages (id, author, body, target)
-		values ($1, $2::jsonb, $3, $4)
-	`, id, idPrefixAuthor, body, "session:"+brokerTestSession)
+		insert into comments (id, direct_session_id, author, body)
+		values ($1, $4, $2::jsonb, $3)
+	`, id, idPrefixAuthor, body, brokerTestSession)
 	sum := sha256.Sum256([]byte(body))
 	checkStored := func(want bool) {
 		t.Helper()
@@ -545,7 +545,7 @@ func TestABrokerTokenReadsTheDirectEventsItsOwnSessionTookPartIn(t *testing.T) {
 		written.check(t, bobsSession.name+" on "+route+", before his session took part", false, read, events)
 	}
 	seedExec(t, p.rig.database, "bob's session took the delivery of alice's message",
-		`update message_deliveries set state = 'sent', session_id = $2 where message_id = $1`, written.message, sessionPersonOtherSession)
+		`update comment_deliveries set state = 'sent', session_id = $2 where comment_id = $1`, written.message, sessionPersonOtherSession)
 	for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
 		read, events := written.readLog(t, p, bobsSession, route, 0)
 		if !strings.Contains(read, written.note) || strings.Contains(read, written.reply) {
@@ -693,22 +693,21 @@ func (w sessionPersonDirectThread) isMarker(event sessionPersonFeedEvent) bool {
 }
 
 // sessionPersonConversationEvents counts the events of a direct conversation with brokerTestSession: a
-// message event on no issue whose payload names the session as its target or its thread's.
+// comment event on no issue whose payload names the session.
 func sessionPersonConversationEvents(t *testing.T, events []sessionPersonFeedEvent) int {
 	t.Helper()
 	count := 0
 	for _, event := range events {
-		if !strings.HasPrefix(event.Type, "message.") || event.IssueKey != nil {
+		if !strings.HasPrefix(event.Type, "comment.") || event.IssueKey != nil {
 			continue
 		}
 		var named struct {
-			Target       *string `json:"target"`
-			ThreadTarget string  `json:"thread_target"`
+			DirectSessionID *string `json:"direct_session_id"`
 		}
 		if err := json.Unmarshal(event.Payload, &named); err != nil {
 			t.Fatalf("decode the payload of a %s event: %v", event.Type, err)
 		}
-		if named.ThreadTarget == "session:"+brokerTestSession || named.Target != nil && *named.Target == "session:"+brokerTestSession {
+		if named.DirectSessionID != nil && *named.DirectSessionID == brokerTestSession {
 			count++
 		}
 	}
@@ -726,7 +725,7 @@ func (w sessionPersonDirectThread) check(t *testing.T, what string, sees bool, r
 	}
 	switch count := sessionPersonConversationEvents(t, events); {
 	case sees && count < 2:
-		t.Errorf("%s reads %d events of the conversation, want its message.created and message.answered: %s", what, count, read)
+		t.Errorf("%s reads %d events of the conversation, want one comment.created for each post: %s", what, count, read)
 	case !sees && count != 0:
 		t.Errorf("%s reads %d events of the conversation, want none: %s", what, count, read)
 	}

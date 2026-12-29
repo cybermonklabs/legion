@@ -569,7 +569,7 @@ func TestACopyThatStandsInForAFailedRetryCarriesTheRetrysKey(t *testing.T) {
 			if skip, key, err := decidePostIntentCopy(t.Context(), deps, comment, event, session, []string{target}); err != nil || skip || key != want {
 				t.Errorf("the session's copy is decided skip %t under %q (%v), want it sent under %q", skip, key, err, want)
 			}
-			skip, keys, err := decideKeptIntentCopy(t.Context(), deps, comment, event, "reviewer", []string{target})
+			skip, keys, err := decideRoleIntentCopy(t.Context(), deps, comment, event, "reviewer", "", []string{target})
 			if wantKeys := map[string]string{session: want}; err != nil || skip || !maps.Equal(keys, wantKeys) {
 				t.Errorf("the kept copy is decided skip %t with the mention keys %v (%v), want it kept with %v", skip, keys, err, wantKeys)
 			}
@@ -601,7 +601,7 @@ func TestADeliveredMentionDecidesACopyBeforeAFailedOneOfALowerTarget(t *testing.
 	want := map[string]string{
 		session: contracts.AgentSendDedupeKey(session, model.CommentMentionIdempotencyKey(comment, delivered, "steer", 1)),
 	}
-	if skip, keys, err := decideKeptIntentCopy(t.Context(), deps, comment, event, "another-role", targets); err != nil || skip || !maps.Equal(keys, want) {
+	if skip, keys, err := decideRoleIntentCopy(t.Context(), deps, comment, event, "another-role", "", targets); err != nil || skip || !maps.Equal(keys, want) {
 		t.Errorf("the kept copy is decided skip %t with the mention keys %v (%v), want it kept with %v", skip, keys, err, want)
 	}
 }

@@ -11,7 +11,8 @@ body: |-
 
   A person's comment on an issue whose request gives one recipient in `mentions` and a `delivery`,
   as "New thread" and a reply in an agent's thread do, goes to that recipient as a message did: it
-  waits for a session that the listener does not know yet. In the web app a reply that names nobody
+  waits for a session that the listener does not know yet. A reply on a question and a comment on a
+  passage do not. In the web app a reply that names nobody
   goes to the `addressed_to` of its thread's first post, in the mode of the newest delivery between
   the two, and to nobody where there is none.
 

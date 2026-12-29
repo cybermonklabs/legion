@@ -363,6 +363,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A post is a comment whose owner is an issue, a document or one session (`comments_one_owner_or_session`); a post owned by a session is a direct post of that session's conversation (`comments.direct_session_id`).
   Every stored message is the comment of the same id, and the message routes are adapters over comments, so an older caller loses no write.
+  A post sent as a message is has that stored on its attempts (`comment_deliveries.queues_unknown_session`): every post of a message route, and a person's comment on an issue, with no ask and no anchor, whose request gave one recipient in `mentions` and a `delivery`.
+  The mark decides three things: the attempt waits for a session that the listener does not know yet, the message lists hold the post, and a reply that names nobody goes to its recipient (`addressed_to`).
+  The request decides it, not the text, since the text of a post to one agent can name another.
   While the build before this one, which writes messages, may still serve on the database, triggers carry each act of it from a message to the comment.
   Only a delete and an attempt at the message's own target go from the comment to the message.
   An attempt has one number, whichever build opened it.

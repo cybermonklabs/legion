@@ -2,7 +2,7 @@
   "additionalProperties": false,
   "properties": {
     "addressed_to": {
-      "description": "The one session or role that the comment was sent to as a message is: one a message route wrote or carried, or a person's comment on an issue with one entry in mentions and a delivery. A reply that names nobody goes there. Left out where there is none.",
+      "description": "The one session or role that the comment was sent to as a message is: one a message route wrote or carried, or a person's comment on an issue, with no ask and no anchor, whose request gave one entry in mentions and a delivery. A reply that names nobody goes there. Left out where there is none.",
       "type": "string"
     },
     "anchor": {

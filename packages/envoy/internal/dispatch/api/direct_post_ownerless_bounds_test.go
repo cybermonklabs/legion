@@ -317,7 +317,9 @@ func requireBaseShapedNode(t *testing.T, rig *directPostRig, post string) {
 // successor also as the shared agent token names them, and the person also through a token of theirs
 // that holds the person scope, one that proves T among them; T is refused 403 THREAD_FORBIDDEN and a
 // credential without the person scope that names no session, a person's own among them, 400
-// SESSION_REQUIRED, each refusal holding none of the conversation's text. By reference it resolves
+// SESSION_REQUIRED, and bob's credential that names S, which alice's token proved, 403
+// ACTOR_SESSION_MISMATCH where alice's is taken, each refusal holding none of the conversation's
+// text. By reference it resolves
 // for the person and those tokens, S, W and the successor, and for neither T nor a credential
 // without the person scope that proves no session. Where a prefix S's post shares with another post
 // is ambiguous, the answer names the post's first line to the same readers, and not to T, nor to the
@@ -410,6 +412,14 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 		return rig.asSession(t, agentToken, http.MethodGet, path, nil)
 	}}
 	unscoped := sightReader{"alice's personal token without the person scope", byPersonalToken("direct-post-settings", []string{model.ScopeSettings})}
+	namingS := func(login string) func(t *testing.T, path string) *httptest.ResponseRecorder {
+		token := mintPersonalToken(t, rig.handler, login, "direct-post-naming-s", []string{model.ScopeSettings}).Token
+		return func(t *testing.T, path string) *httptest.ResponseRecorder {
+			return bearerTokenRequest(t, rig.handler, http.MethodGet, path+"?session="+directSession, token, nil)
+		}
+	}
+	aliceAsS := sightReader{"alice's personal token without the person scope that names S, her session", namingS("alice")}
+	bobAsS := sightReader{"bob's personal token without the person scope that names S, alice's session", namingS("bob")}
 	referenceReaders := []sightReader{alice, bob, aliceToken, aliceAgent, unscoped, s, w, successor, outside, shared}
 
 	reads := directPostReads(post, text, reply, replyText)
@@ -476,6 +486,8 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 			{outside, directAnswer{http.StatusForbidden, "THREAD_FORBIDDEN"}},
 			{outsideShared, directAnswer{http.StatusForbidden, "THREAD_FORBIDDEN"}},
 			{shared, directAnswer{http.StatusBadRequest, "SESSION_REQUIRED"}},
+			{aliceAsS, ok},
+			{bobAsS, directAnswer{http.StatusForbidden, "ACTOR_SESSION_MISMATCH"}},
 		} {
 			t.Run("by id/"+row.reader.name, func(t *testing.T) {
 				requireDirectPostReads(t, row.reader, reads, row.want, text, replyText)
