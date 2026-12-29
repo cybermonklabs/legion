@@ -2476,9 +2476,7 @@ func payloadSummary(event model.Event, slug string) string {
 		return contracts.DispatchPayloadSummary(event.Project, event.Type, first)
 	}
 	detail := ""
-	_, undecoded := event.Payload.(model.UndecodedEventPayload)
 	switch {
-	case undecoded:
 	case event.Type == "ask.answered":
 		// The answer, not the question: it is the first thing the asker should read.
 		detail = text.HeadRunes(askAnswerText(event.Payload), 120)

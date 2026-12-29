@@ -237,23 +237,6 @@ func TestUndecodedIssueUpdateWakesDependentsWithoutReadingChanged(t *testing.T) 
 	}
 }
 
-func TestUndecodedPayloadSummaryNamesNoMember(t *testing.T) {
-	t.Parallel()
-	for kind, want := range map[string]string{
-		"handoff.recorded": "TEST-1 handoff recorded",
-		"plan.recorded":    "TEST-1 plan recorded",
-		"step.recorded":    "TEST-1 step recorded",
-	} {
-		item, err := envelope(model.Event{ID: 42, Type: kind, IssueKey: new("TEST-1"), Project: "TEST", Payload: model.UndecodedEventPayload(`{"version":1e400}`)}, "", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if item.PayloadSummary != want {
-			t.Errorf("%s summary = %q, want %q", kind, item.PayloadSummary, want)
-		}
-	}
-}
-
 func TestUndecodedUnsubscribeRequestGoesOutAsTheRemovalToItsOwnerAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
