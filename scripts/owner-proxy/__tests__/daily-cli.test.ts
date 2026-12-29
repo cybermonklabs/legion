@@ -7,6 +7,7 @@ import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
+const feedbackAsk = "01930000-0000-7000-8000-000000000021";
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "test-owner-proxy-daily-"));
@@ -26,6 +27,19 @@ if (command === 'artifact') {
   state.markdown = await Bun.stdin.text();
   save();
   print({id:'review-document'});
+} else if (command === 'comment' && flag('--ref') === 'dispatch://TEST-7') {
+  state.comments.push({id:'failure-comment', body:await Bun.stdin.text()});
+  save();
+  print({id:'failure-comment'});
+} else if (path.startsWith('/api/v2/asks/${feedbackAsk}/my-answers?') &&
+           flag('--expect-owner') === 'owner@example.test') {
+  state.feedbackReads = (state.feedbackReads ?? 0) + 1;
+  save();
+  console.error('fixture exact-ask source unavailable');
+  process.exit(1);
+} else if (path.startsWith('/api/v1/me/agreements?') &&
+           new URLSearchParams(path.split('?')[1]).get('ask') === '${feedbackAsk}') {
+  print({offset:0, total:0, limit:200, rows:[]});
 } else if (path.startsWith('/api/v1/issues/TEST-7/artifacts/')) {
   if (!state.markdown) { console.log('ARTIFACT_NOT_FOUND: no document'); process.exit(1); }
   print({id:'review-document',kind:'doc'});
@@ -43,6 +57,12 @@ if (command === 'artifact') {
   if (!write) print(rows);
   else {
     const input = JSON.parse(await Bun.stdin.text());
+    if (state.failDailyReport && input.body?.includes('<!-- owner-proxy:daily-report-')) {
+      state.failDailyReport = false;
+      save();
+      console.error('fixture daily report delivery unavailable');
+      process.exit(1);
+    }
     if (path.endsWith('/asks') && input.asked_of !== 'owner@example.test') process.exit(74);
     const row = {id:'row-'+rows.length, author:{kind:'session',id:process.env.OMP_SESSION_ID}, ...input};
     rows.push(row);
@@ -73,6 +93,7 @@ review_at: 00:00Z
         ...process.env,
         PATH: `${directory}:${process.env.PATH}`,
         OWNER_PROXY_TEST_DISPATCH: statePath,
+        DISPATCH_URL: "http://127.0.0.1:1",
         OMP_SESSION_ID: "local-review-parent",
       },
     });
@@ -164,6 +185,9 @@ test("the daily CLI publishes a review and report once, and writes no review on 
   expect(emptyOut.asks).toHaveLength(0);
   expect(emptyOut.markdown).toBeUndefined();
   expect(emptyOut.comments[0].body).toContain("No daily review was written.");
+  expect(emptyOut.comments[0].body).toContain("0 agreements, 0 disagreements.");
+  expect(emptyOut.feedbackReads).toBeUndefined();
+  expect((await empty.ledger.readDays()).filter((row) => row.type === "report")).toHaveLength(0);
 }, 20_000);
 
 test.each(["review", "report"])("%s rejects the ledger staged for a switch", async (command) => {
@@ -217,3 +241,61 @@ test("the credentialed correction subprocess rejects the staged ledger", async (
   expect(result.code).toBe(1);
   expect(result.stderr).toMatch(/switch-ledger/);
 });
+
+test("daily report records an unreadable Inbox source and still reports confirmed acts", async () => {
+  const f = await fixture();
+  await writeFile(
+    join(f.directory, "agent-secrets"),
+    '#!/bin/sh\n[ "$1" = "TEST_READ=DISPATCH_TOKEN" ] || exit 74\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n',
+    { mode: 0o700 }
+  );
+  await writeFile(join(f.directory, "envoy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  const day = new Date().toISOString().slice(0, 10);
+  const actAt = new Date(Date.parse(`${day}T00:00:00Z`) - 60_000).toISOString();
+  await f.ledger.append(
+    newEntry({
+      type: "daily_review",
+      kind: "proxy",
+      day,
+      state: "empty",
+      session: "local-review-parent",
+      actor: "agent:local-review-parent",
+    })
+  );
+  await f.ledger.append(
+    newEntry({
+      type: "confirmed",
+      kind: "questions",
+      project: "TEST",
+      item: `dispatch://TEST-7/ask/${feedbackAsk}`,
+      revision: null,
+      mode: "decide",
+      acted_at: actAt,
+      at: actAt,
+      judge_session: "fixture-judge",
+      token_id: "fixture-token-id",
+      source_event_id: 743,
+      session: "fixture-judge",
+      actor: "agent:fixture-judge",
+    })
+  );
+  await writeFile(f.statePath, JSON.stringify({ asks: [], comments: [], failDailyReport: true }));
+  await expect(f.invoke("report")).rejects.toThrow(/Cannot confirm the report on TEST-7/);
+  const sent = await f.invoke("report");
+  expect(sent.acts).toBe(1);
+  expect(await f.invoke("report")).toEqual(sent);
+  const source = JSON.parse(await readFile(f.statePath, "utf-8"));
+  expect(source.feedbackReads).toBe(2);
+  expect(source.comments).toHaveLength(2);
+  expect(source.comments[0].body).toContain("could not read scoped Inbox feedback");
+  expect(source.comments[0].body).not.toContain("fixture exact-ask source unavailable");
+  expect(source.comments[1].body).toContain("Inbox feedback counts were unavailable.");
+  const ledger = await f.ledger.readDays();
+  expect(ledger.filter((row) => row.type === "report")).toMatchObject([
+    {
+      failure_type: "source_unreadable",
+      failure_key: `daily-inbox-read:${day}`,
+      state: "reported",
+    },
+  ]);
+}, 20_000);

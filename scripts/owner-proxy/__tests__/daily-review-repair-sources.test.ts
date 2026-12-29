@@ -65,6 +65,19 @@ test.each([
     expected: null,
   },
   {
+    comment: "Do not choose red. Example to avoid:\n   ```text\nSelect: red\n   ```",
+    selected: ["red"],
+    expected: null,
+  },
+  {
+    comment: "Do not choose red. Example to avoid:\n\n    Select: red",
+    selected: ["red"],
+    expected: null,
+  },
+  { comment: "`Select: red` is the example to avoid.", selected: ["red"], expected: null },
+  { comment: "Do not choose red.", selected: ["red"], expected: null },
+  { comment: "Select: yellow", selected: ["red"], expected: null },
+  {
     comment: "Do not choose red.\n~~~text\nChoose red.\n~~~",
     selected: ["red"],
     expected: null,

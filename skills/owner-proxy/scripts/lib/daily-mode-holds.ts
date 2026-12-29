@@ -81,6 +81,9 @@ export async function reconcileModeHolds({
         hold = await append("mode_hold", {
           scope,
           state: "shadow",
+          reason: corrections.some(({ scope }) => !scope.known)
+            ? "A confirmed act lacks a usable scope for its qualifying round."
+            : undefined,
           overturn_ids: corrections.map(({ act }) => act.id),
           correction_ids: corrections.map(({ answer }) => answer.id),
         });

@@ -7,20 +7,10 @@ import { asObject } from "./json.ts";
 
 const WEEK = 7 * 24 * 60 * 60_000;
 
-function scopeProject(act: ProxyEntry, records: readonly ProxyEntry[]) {
-  if (act.mode_scope === "owner" || !act.project) return;
-  if (act.mode_scope === "project") return act.project;
-  const acted = Date.parse(actTime(act));
-  if (
-    records.some(
-      (row) =>
-        row.type === "round" &&
-        row.kind === act.kind &&
-        row.project === act.project &&
-        Date.parse(row.at) <= acted
-    )
-  )
-    return act.project;
+function recordedRoundScope(act: ProxyEntry) {
+  if (act.mode_scope === "owner") return { known: true };
+  if (act.mode_scope === "project" && act.project) return { known: true, project: act.project };
+  return { known: false };
 }
 
 export function scopedOverturns(
@@ -36,7 +26,12 @@ export function scopedOverturns(
       )
       .map((entry) => [entry.id, entry])
   );
-  const pairs: Array<{ act: ProxyEntry; answer: ProxyEntry; time: number }> = [];
+  const pairs: Array<{
+    act: ProxyEntry;
+    answer: ProxyEntry;
+    time: number;
+    scope: ReturnType<typeof recordedRoundScope>;
+  }> = [];
   const actor = `person:${owner.toLowerCase()}`;
   for (const answer of records) {
     if (
@@ -63,12 +58,12 @@ export function scopedOverturns(
     }
     const time = Date.parse(answer.answered_at);
     if (time >= now - WEEK && time <= now && time >= Date.parse(actTime(act)))
-      pairs.push({ act, answer, time });
+      pairs.push({ act, answer, time, scope: recordedRoundScope(act) });
   }
   pairs.sort((a, b) => a.time - b.time || a.act.id.localeCompare(b.act.id));
   const byScope = new Map<string | undefined, typeof pairs>();
   for (const pair of pairs) {
-    const project = scopeProject(pair.act, records);
+    const { project } = pair.scope;
     const scoped = byScope.get(project) ?? [];
     scoped.push(pair);
     byScope.set(project, scoped);

@@ -259,50 +259,58 @@ test("an overturned shadow verdict and a confirmed act cannot make a mode hold",
   expect((await f.ledger.readDays()).filter((row) => row.type === "mode_hold")).toHaveLength(0);
 });
 
-test("two later answers on unlisted acts hold only their measured project", async () => {
-  const f = await fixture();
-  for (const project of [undefined, "OTHER"]) {
-    const round = await f.append({
-      type: "round",
-      kind: "questions",
-      project,
-      state: "met",
-      owner_answers: 25,
-      at: "2026-11-01T03:00:00Z",
-    });
+test.each([
+  { measuredScope: "project" as const, holdScope: "project", siblingMode: "decide" },
+  { measuredScope: "owner" as const, holdScope: "owner", siblingMode: "shadow" },
+  { measuredScope: undefined, holdScope: "owner", siblingMode: "shadow" },
+])(
+  "two later corrections in a project hold $holdScope from recorded scope $measuredScope",
+  async ({ measuredScope, holdScope, siblingMode }) => {
+    const f = await fixture();
+    for (const project of [undefined, "OTHER"]) {
+      const round = await f.append({
+        type: "round",
+        kind: "questions",
+        project,
+        state: "met",
+        owner_answers: 25,
+        at: "2026-11-01T03:00:00Z",
+      });
+      await f.append({
+        type: "shadow_report",
+        kind: "questions",
+        project,
+        round_id: round.id,
+        answered_at: "2026-11-02T03:00:00Z",
+        at: "2026-11-02T03:00:00Z",
+      });
+    }
+    const listed = await f.confirmed(1, "TEST", "owner");
+    const first = await f.confirmed(2, "OTHER", measuredScope);
+    const second = await f.confirmed(3, "OTHER", measuredScope);
     await f.append({
-      type: "shadow_report",
-      kind: "questions",
-      project,
-      round_id: round.id,
-      answered_at: "2026-11-02T03:00:00Z",
-      at: "2026-11-02T03:00:00Z",
+      type: "daily_review",
+      kind: "proxy",
+      state: "sent",
+      entry_ids: [listed.id],
+      at: "2026-11-04T03:00:00Z",
     });
+    await f.correction(first, "2026-11-05T03:00:00Z", "event-unlisted-first");
+    await f.correction(second, "2026-11-06T03:00:00Z", "event-unlisted-second");
+    await reconcileModeHolds({
+      config: f.config,
+      ledger: f.ledger,
+      session: "example-proxy",
+      now,
+      delivery: f.delivery,
+    });
+    const history = await f.ledger.readDays();
+    const holds = history.filter((row) => row.type === "mode_hold");
+    expect(holds).toMatchObject([{ scope: holdScope, overturn_ids: [first.id, second.id] }]);
+    expect(holds[0]?.project).toBe(measuredScope === "project" ? "OTHER" : undefined);
+    if (!measuredScope) expect(holds[0]?.reason).toMatch(/qualifying round/);
+    expect(effectiveMode(f.config, history, "questions", "OTHER")).toBe("shadow");
+    expect(effectiveMode(f.config, history, "questions", "TEST")).toBe(siblingMode);
+    expect(effectiveMode(f.config, history, "questions", "QUIET")).toBe("off");
   }
-  const listed = await f.confirmed(1, "TEST", "owner");
-  const first = await f.confirmed(2, "OTHER", "project");
-  const second = await f.confirmed(3, "OTHER", "project");
-  await f.append({
-    type: "daily_review",
-    kind: "proxy",
-    state: "sent",
-    entry_ids: [listed.id],
-    at: "2026-11-04T03:00:00Z",
-  });
-  await f.correction(first, "2026-11-05T03:00:00Z", "event-unlisted-first");
-  await f.correction(second, "2026-11-06T03:00:00Z", "event-unlisted-second");
-  await reconcileModeHolds({
-    config: f.config,
-    ledger: f.ledger,
-    session: "example-proxy",
-    now,
-    delivery: f.delivery,
-  });
-  const history = await f.ledger.readDays();
-  expect(history.filter((row) => row.type === "mode_hold")).toMatchObject([
-    { scope: "project", project: "OTHER", overturn_ids: [first.id, second.id] },
-  ]);
-  expect(effectiveMode(f.config, history, "questions", "OTHER")).toBe("shadow");
-  expect(effectiveMode(f.config, history, "questions", "TEST")).toBe("decide");
-  expect(effectiveMode(f.config, history, "questions", "QUIET")).toBe("off");
-});
+);

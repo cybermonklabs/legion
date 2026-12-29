@@ -3,7 +3,7 @@ import { loadConfig } from "./config.ts";
 import { type FeedbackInput, recordDailyFeedback } from "./daily-feedback.ts";
 import { dailyFeedbackCounts } from "./daily-inbox-feedback.ts";
 import { reconcileModeHolds } from "./daily-mode-holds.ts";
-import { costByKind, renderDailyReport } from "./daily-report.ts";
+import { costByKind, type FeedbackCounts, renderDailyReport } from "./daily-report.ts";
 import { dailyReviewDispatch } from "./daily-review-dispatch.ts";
 import { dailyReviewRepairDelivery } from "./daily-review-repair.ts";
 import { renderDailyReview, selectDailyReview } from "./daily-review-selection.ts";
@@ -123,7 +123,7 @@ export async function dailyReviewCommand(args: string[], configPath?: string) {
 }
 
 export async function dailyReportCommand(args: string[], configPath?: string) {
-  const { config, window, ledger, session } = dailyCommand("report", args, configPath);
+  const { config, now, window, ledger, session } = dailyCommand("report", args, configPath);
   if (!window) return { due: false };
   const { day, from, to } = window;
   const records = await ledger.readDays();
@@ -135,12 +135,34 @@ export async function dailyReportCommand(args: string[], configPath?: string) {
   if (!session) throw new Error("The owner proxy has no parent session ID");
   const review = records.findLast((entry) => entry.type === "daily_review" && entry.day === day);
   if (!review) throw new Error("Run today's owner-proxy review before reporting it");
+  let feedbackCounts: FeedbackCounts | undefined;
+  try {
+    feedbackCounts = await dailyFeedbackCounts(config, records, from, to);
+  } catch {
+    const history = await ledger.readDays();
+    if (stopIsCurrent(history)) return { stopped: true };
+    const key = `daily-inbox-read:${day}`;
+    if (!history.some((entry) => entry.type === "report" && entry.attempted_key === key)) {
+      await reportUsingLedger(
+        config,
+        {
+          key,
+          type: "source_unreadable",
+          message: "The daily report could not read scoped Inbox feedback from Dispatch.",
+          at: now.toISOString(),
+          session,
+        },
+        session,
+        ledger
+      );
+    }
+  }
   const { body, acts } = await renderDailyReport({
     records,
     config,
     from,
     to,
-    feedbackCounts: await dailyFeedbackCounts(config, records, from, to).catch(() => undefined),
+    feedbackCounts,
     reviewWritten: review.state === "sent",
   });
   if (stopIsCurrent(await ledger.readDays())) return { stopped: true };
