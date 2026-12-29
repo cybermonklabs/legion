@@ -122,6 +122,8 @@ go_library(
         "served_schema.go",
         "settle_derived.go",
         "source_lines.go",
+        "sparse.go",
+        "sparse_document.go",
         "splice.go",
         "table.go",
         "task_form_comments.go",
