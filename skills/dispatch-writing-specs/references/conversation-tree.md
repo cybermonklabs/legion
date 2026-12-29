@@ -14,7 +14,7 @@ Pass the node you respond to as `--under`: `dispatch://KEY` for the top of the t
 | Ask | `dispatch ask --issue KEY --under REF --question Q [--option "<label>: <description>"]...` |
 | Reply | `dispatch comment --issue KEY --under REF --body B` |
 | Propose a requirement | `dispatch requirement --issue KEY --under REF --text T [--informed-by REF]...` |
-| Propose a check | `dispatch check --issue KEY --serves REF [--under REF] --text T --run R --surface S --negative-control T [--when W]` |
+| Propose a check | `dispatch check --issue KEY --serves REF [--under REF] --text T (--run R \| --ci-check JOB) --surface S --negative-control T [--when W]` |
 | Change your requirement or check, or take back one that still waits for the person | `dispatch requirement --issue KEY --node REF --revision N` with the new `--text`, `--informed-by` list or `--under`, or with `--delete`; `dispatch check` the same way, also with a new field such as `--negative-control`. Any change but a new `--informed-by` list puts an accepted one back to waiting for the person |
 | Close your own open question | `dispatch resolve-ask --ask <id> --kind resolved --reason R` |
 | Reword your own open question | `dispatch edit-ask --ask <id> --question Q [--option "<label>: <description>"]...`; the options you give replace all the old ones. Dispatch refuses it on an answered or closed question with 409 `ASK_NOT_OPEN` |
