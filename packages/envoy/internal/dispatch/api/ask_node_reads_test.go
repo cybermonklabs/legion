@@ -82,6 +82,22 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	one := readBlockAsk(t, handler, askID)
 	nodes("one ask (GET /api/v1/asks/{id}, askReadColumns)", one.State, one.Answer)
 
+	const workflow = "the asks of the issue's workflow (GET /api/v2/issues/{key}/workflow, workflowAsksOf)"
+	snapshot := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, "alice")
+	if snapshot.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s", workflow, snapshot.Code, snapshot.Body.String())
+	}
+	shown := false
+	for _, ask := range decodeBody[peopleSnapshotRead](t, snapshot).Asks {
+		if ask.ID == askID {
+			shown = true
+			nodes(workflow, ask.State, ask.Answer)
+		}
+	}
+	if !shown {
+		t.Errorf("%s hold no ask %s", workflow, askID)
+	}
+
 	const questions = "the spec's open questions (GET /api/v1/issues/{key}/decisions open_questions, specOpenQuestions)"
 	decided := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
 	if decided.Code != http.StatusOK {
