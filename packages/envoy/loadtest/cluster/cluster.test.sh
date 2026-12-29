@@ -1213,13 +1213,13 @@ case $verb in
       # starts is credential_reader, in place of the loadgen command the start line names.
       # FAKE_RUNNER_EXEC_FAIL_AT_START: the pod goes away once the job runs in it, so the start is
       # the last exec of the runner that answers, and a step has nothing left but its wait.
-      # Under FAKE_PG_LOG_FOLLOW_DIES a window starts once the run's follower has let go of its
-      # postgres.log: the fake window lasts a second, less than a busy machine takes to end one.
+      # Under FAKE_PG_LOG_FOLLOW_DIES a job starts once the run's follower has let go of its log:
+      # a fake stage lasts a second, less than a busy machine takes to end one.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
-        if [ -n "${FAKE_PG_LOG_FOLLOW_DIES:-}" ] && [[ ${cmd[4]} == replay-mix-* ]]; then
+        if [ -n "${FAKE_PG_LOG_FOLLOW_DIES:-}" ]; then
           until=$((SECONDS + 60))
-          while ((SECONDS < until)) && find /proc/[0-9]*/fd -maxdepth 1 -lname '*/postgres.log' 2>/dev/null | grep -q .; do sleep 0.2; done
+          while ((SECONDS < until)) && find /proc/[0-9]*/fd -maxdepth 1 \( -lname '*/postgres.log' -o -lname '*/postgres-seed.log' -o -lname '*/postgres-copy.log' \) 2>/dev/null | grep -q .; do sleep 0.2; done
         fi
         if [ "${cmd[4]}" = restore-finish ] && [ "${FAKE_RC_FAIL_JOB:-}" != restore-finish ]; then
           mv -- "$FAKE_DIR/restore-loaded" "$FAKE_DIR/restore-source"
