@@ -357,7 +357,7 @@ func (s *server) sessionOrPerson(w http.ResponseWriter, r *http.Request, supplie
 	named := ""
 	if actsAsPerson(r) {
 		named = requestSession(r)
-		if named != "" && caller.Credential.Session == "" {
+		if named != "" && caller.Credential.TokenID != "" && caller.Credential.Session == "" {
 			person, _ := personLogin(caller)
 			if err := s.refuseSessionOfAnotherPerson(r.Context(), &person, named); err != nil {
 				s.writeHandlerError(w, r, err)

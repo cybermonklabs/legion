@@ -876,6 +876,12 @@ func TestAPersonalTokenRefusedAnotherPersonsSessionKeepsItsCharge(t *testing.T) 
 	}, nil)
 	request.Header.Set("Authorization", "Bearer "+alice.Token)
 	measured.send(t, request, brokerTestSession)
+	browser := measureCharges(p.rig.handler, logged, charged, "person", http.StatusOK)
+	request = jsonRequest(t, http.MethodPost, "/api/v1/asks/"+asked+"/resolve?session="+brokerTestSession, map[string]any{
+		"kind": "resolved", "reason": "The signed-in person closes the ask.",
+	}, nil)
+	request.Header.Set("X-Dispatch-User", sessionPersonOther)
+	browser.send(t, request, sessionPersonOther)
 }
 
 func requireChargedToTheActingSession(t *testing.T, what string, rig *delegationAPIRig, charged *chargeLog, lines []string) {
