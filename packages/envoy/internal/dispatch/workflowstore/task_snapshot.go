@@ -1613,7 +1613,7 @@ func (w *TaskWorkflow) InputsCurrent(a *TaskAttempt) bool {
 	}
 	for _, edge := range a.Inputs {
 		input := w.Attempt(edge.Attempt)
-		if input == nil || !w.inputStillStands(input) || !w.InputsCurrent(input) {
+		if input == nil || !w.InputsCurrent(input) {
 			return false
 		}
 	}
