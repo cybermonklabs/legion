@@ -1,12 +1,17 @@
 package admit
 
 import (
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -68,6 +73,52 @@ func TestQuietTreeStillTellsTheRegisteredController(t *testing.T) {
 	if count, _ := notices(); count != 0 {
 		t.Fatalf("the same stall queued %d more controller notices, want zero", count)
 	}
+}
+
+func TestQuietTreeNoticeReasonStaysWithinItsBudget(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-401"
+	const reasonBudget = 8 << 10
+	ctx := t.Context()
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	seedSlottedInPhase(t, pool, testProject, root, "A", phase.Implementing, nil)
+	member := issue(t, pool, root)
+	repo := "acme/" + strings.Repeat("w", 95)
+	var notice record.ControllerNotice
+	inTx(t, pool, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `with seeded as (
+			insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+				failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state)
+			select $1, $2, n, 'review/' || n, 'head', now(), '[]', 0, 0, '[]', 1, '', '', 'closed'
+			from generate_series(1000, 1143) as pr(n)
+			returning issue, repo, number
+		)
+		insert into pull_request_links (issue, repo, number) select issue, repo, number from seeded`, root, repo)
+		if err != nil {
+			t.Fatalf("seed linked pull requests: %v", err)
+		}
+		notice, err = admission.stalledTreeNoticeFor(ctx, tx, root, record.TreeQuiet{Quiet: 7 * time.Hour}, []record.Issue{member})
+		if err != nil {
+			t.Fatalf("format the quiet-tree notice: %v", err)
+		}
+	})
+	if got := len(notice.Reason); got > reasonBudget {
+		t.Fatalf("quiet-tree reason is %d bytes, want at most %d", got, reasonBudget)
+	}
+	if !strings.HasPrefix(notice.Reason, root+" has stopped.") ||
+		!strings.HasSuffix(notice.Reason, "Read the tree and decide what it needs. You can ask a role what it waits on. You can park the tree.") {
+		t.Fatal("quiet-tree notice lost the root or the instructions for the controller")
+	}
+	omission := regexp.MustCompile(`\b([1-9][0-9]*) details? omitted\b`).FindStringSubmatch(notice.Reason)
+	if omission == nil {
+		t.Fatal("quiet-tree notice has no positive count of omitted details")
+	}
+	shown := strings.Count(notice.Reason, "Pull request "+repo+"#")
+	if shown == 0 || omission[1] != strconv.Itoa(144-shown) {
+		t.Fatalf("quiet-tree notice shows %d pull requests and omits %s, want 144 total", shown, omission[1])
+	}
+	t.Logf("the quiet-tree reason contains %d bytes within its %d-byte budget", len(notice.Reason), reasonBudget)
 }
 
 func TestQuietTreeNoticeRecoversAfterTheTimerMigration(t *testing.T) {

@@ -3,7 +3,15 @@
 -- the notice was delivered or that the migration deleted it. Reconsider each
 -- affected quiet tree once so admission can tell its controller if it is still quiet.
 --
--- This migration carries no way back.
+-- Drop pending quiet-tree notices before returning to a daemon that cannot read them.
+-- Clear their markers so admission can reconsider them after a roll forward.
+--
+-- with dropped as (
+--   delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'tree-stalled'
+--   returning project, issue
+-- )
+-- update issues i set tree_stalled_told_at = null
+--   where exists (select 1 from dropped d where d.project = i.project and d.issue = i.key);
 
 update issues i
    set tree_stalled_told_at = null

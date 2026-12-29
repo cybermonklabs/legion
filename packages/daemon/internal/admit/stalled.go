@@ -268,6 +268,8 @@ func (a *Admission) stalledLineCanMove(judged *passJudgement, holds stalledLine,
 	return false
 }
 
+const stalledTreeNoticeReasonBytes = 8 << 10
+
 func (a *Admission) stalledTreeNoticeFor(ctx context.Context, tx pgx.Tx, root string, measure record.TreeQuiet, members []record.Issue) (record.ControllerNotice, error) {
 	keys := make([]string, 0, len(members))
 	for _, issue := range members {
@@ -277,10 +279,22 @@ func (a *Admission) stalledTreeNoticeFor(ctx context.Context, tx pgx.Tx, root st
 	if err != nil {
 		return record.ControllerNotice{}, err
 	}
+	const action = "\nRead the tree and decide what it needs. You can ask a role what it waits on. You can park the tree."
+	const omissionSpace = len("\n18446744073709551615 details omitted.")
 	var reason strings.Builder
 	fmt.Fprintf(&reason, "%s has stopped. The tree has been quiet for %.1f hours. No agent of the tree is at work.", root, measure.Quiet.Hours())
+	omitted := 0
+	appendDetail := func(detail string) bool {
+		if reason.Len()+len(detail)+omissionSpace+len(action) > stalledTreeNoticeReasonBytes {
+			omitted++
+			return false
+		}
+		reason.WriteString(detail)
+		return true
+	}
 	for _, issue := range members {
-		fmt.Fprintf(&reason, "\n%s is in %s. ", issue.Key, issue.Phase)
+		var description strings.Builder
+		fmt.Fprintf(&description, "\n%s is in %s. ", issue.Key, issue.Phase)
 		var roles []claim.Role
 		for _, step := range issue.Running {
 			if !slices.Contains(roles, step.Role) {
@@ -295,21 +309,26 @@ func (a *Admission) stalledTreeNoticeFor(ctx context.Context, tx pgx.Tx, root st
 			roles = append(roles, stopped.Role)
 		}
 		if len(roles) == 0 {
-			reason.WriteString("No role works this phase. ")
+			description.WriteString("No role works this phase. ")
 		}
 		for _, role := range roles {
-			fmt.Fprintf(&reason, "The %s has the turn. ", role)
+			fmt.Fprintf(&description, "The %s has the turn. ", role)
 		}
-		if len(requests[issue.Key]) == 0 {
-			reason.WriteString("The record holds no pull request.")
+		pullRequests := requests[issue.Key]
+		if len(pullRequests) == 0 {
+			description.WriteString("The record holds no pull request.")
 		}
-		for i, pr := range requests[issue.Key] {
-			if i > 0 {
-				reason.WriteByte(' ')
-			}
-			fmt.Fprintf(&reason, "Pull request %s#%d is %s.", pr.Repo, pr.Number, pr.State)
+		if !appendDetail(description.String()) {
+			omitted += len(pullRequests)
+			continue
+		}
+		for _, pr := range pullRequests {
+			appendDetail(fmt.Sprintf("Pull request %s#%d is %s. ", pr.Repo, pr.Number, pr.State))
 		}
 	}
-	reason.WriteString("\nRead the tree and decide what it needs. You can ask a role what it waits on. You can park the tree.")
+	if omitted > 0 {
+		fmt.Fprintf(&reason, "\n%d details omitted.", omitted)
+	}
+	reason.WriteString(action)
 	return record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: reason.String()}, nil
 }

@@ -70,3 +70,107 @@ func TestMigrationDropsTheAdmissionTimersNoticesAndTheTicksLists(t *testing.T) {
 		t.Fatalf("outbox after the roll forward = %v, want %v", got, want)
 	}
 }
+
+const quietTreeNoticeRecoveryVersion = 20261229215009
+
+func TestDirectUpgradePreservesThePendingQuietTreeNotice(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	migrateThrough(t, store, admissionTimerNoticesDroppedVersion-1)
+	execAll(t, store,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, moved_at, tree_stalled_told_at)
+		 values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'admitted', 1, 'todo', 'A', 1, now(), now() - interval '8 hours')`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error, first_publish)
+		 values ('controller_notice', 'LEGION-208', '{"kind":"tree-stalled","reason":"LEGION-208 was quiet before its latest move"}',
+		         1, now(), 'controller unavailable',
+		         '{"message":"tree-stalled on LEGION-208","payload":"{\"kind\":\"tree-stalled\",\"reason\":\"LEGION-208 was quiet before its latest move\"}","dedupe_key":"original-notice"}')`)
+
+	versions := func() []string {
+		t.Helper()
+		return rowsAsText(t, store, `select version::text from schema_version where version in ($1, $2) order by version`,
+			admissionTimerNoticesDroppedVersion, quietTreeNoticeRecoveryVersion)
+	}
+	notice := func() []string {
+		t.Helper()
+		return rowsAsText(t, store, `select to_jsonb(outbox)::text from outbox
+			where project = 'LEGION' and issue = 'LEGION-208' and kind = 'controller_notice' and payload->>'kind' = 'tree-stalled' order by id`)
+	}
+	marker := func() []string {
+		t.Helper()
+		return rowsAsText(t, store, `select tree_stalled_told_at::text from issues
+			where project = 'LEGION' and key = 'LEGION-208' and key = tree and tree_stalled_told_at < moved_at`)
+	}
+	if got := versions(); len(got) != 0 {
+		t.Fatalf("retirement and recovery were already recorded before the upgrade: %v", got)
+	}
+	originalNotice := notice()
+	if len(originalNotice) != 1 {
+		t.Fatalf("before the upgrade, found %v, want one pending tree-stalled controller notice", originalNotice)
+	}
+	originalMarker := marker()
+	if len(originalMarker) != 1 {
+		t.Fatalf("before the upgrade, found %v, want a quiet-tree marker older than the root's current movement", originalMarker)
+	}
+
+	applied, err := store.Migrate(t.Context())
+	if err != nil {
+		t.Fatalf("run the direct upgrade: %v", err)
+	}
+	if got := versions(); applied < 2 || len(got) != 2 {
+		t.Fatalf("the direct upgrade applied %d migrations and recorded %v for retirement and recovery, want both versions", applied, got)
+	}
+	if got := notice(); !reflect.DeepEqual(got, originalNotice) {
+		t.Errorf("pending quiet-tree outbox row after the direct upgrade = %v, want %v", got, originalNotice)
+	}
+	if got := marker(); !reflect.DeepEqual(got, originalMarker) {
+		t.Errorf("quiet-tree marker after the direct upgrade = %v, want %v", got, originalMarker)
+	}
+}
+
+func TestQuietTreeNoticeWayBackClearsOnlyThePendingNoticesMarker(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	if _, err := store.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate the store before rollback: %v", err)
+	}
+	execAll(t, store,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, moved_at, tree_stalled_told_at)
+		 values ('LEGION-208', 'LEGION-208', 'LEGION', 'pending', 'admitted', 1, 'todo', 'A', 1, now() - interval '8 hours', now() - interval '8 hours'),
+		        ('LEGION-209', 'LEGION-209', 'LEGION', 'delivered', 'admitted', 1, 'todo', 'B', 2, now() - interval '9 hours', now() - interval '9 hours')`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		 values ('controller_notice', 'LEGION-208', '{"kind":"tree-stalled","reason":"LEGION-208 has stopped"}', 0, now(), ''),
+		        ('controller_notice', 'LEGION-208', '{"kind":"tick","held":[]}', 0, now(), '')`)
+
+	const outbox = `select id::text || ': ' || issue || ': ' || kind || ': ' || payload::text from outbox`
+	pending := rowsAsText(t, store, outbox+` where issue = 'LEGION-208' and kind = 'controller_notice' and payload->>'kind' = 'tree-stalled'`)
+	unrelated := rowsAsText(t, store, outbox+` where issue = 'LEGION-208' and kind = 'controller_notice' and payload->>'kind' = 'tick'`)
+	if all := rowsAsText(t, store, outbox+` order by id`); len(pending) != 1 || len(unrelated) != 1 || len(all) != 2 {
+		t.Fatalf("before the way back, found %v, want exactly one pending quiet-tree notice and one unrelated controller notice", all)
+	}
+	marker := func(root string) []string {
+		t.Helper()
+		return rowsAsText(t, store, `select coalesce(tree_stalled_told_at::text, 'null') from issues
+			where project = 'LEGION' and key = $1 and key = tree`, root)
+	}
+	pendingMarker, deliveredMarker := marker("LEGION-208"), marker("LEGION-209")
+	if len(pendingMarker) != 1 || pendingMarker[0] == "null" || len(deliveredMarker) != 1 || deliveredMarker[0] == "null" {
+		t.Fatalf("before the way back, pending marker = %v and delivered marker = %v, want both set", pendingMarker, deliveredMarker)
+	}
+
+	block, err := migrations.WayBack(quietTreeNoticeRecoveryVersion)
+	if err != nil {
+		t.Fatalf("read the quiet-tree recovery migration's way back: %v", err)
+	}
+	if err := runWayBack(t, store, block); err != nil {
+		t.Fatalf("run the quiet-tree recovery migration's way back: %v", err)
+	}
+	if got := rowsAsText(t, store, outbox+` order by id`); !reflect.DeepEqual(got, unrelated) {
+		t.Errorf("outbox after the way back = %v, want only the original unrelated notice %v", got, unrelated)
+	}
+	if got := marker("LEGION-208"); !reflect.DeepEqual(got, []string{"null"}) {
+		t.Errorf("marker for the pending notice after the way back = %v, want null", got)
+	}
+	if got := marker("LEGION-209"); !reflect.DeepEqual(got, deliveredMarker) {
+		t.Errorf("marker for the delivered notice after the way back = %v, want %v", got, deliveredMarker)
+	}
+}

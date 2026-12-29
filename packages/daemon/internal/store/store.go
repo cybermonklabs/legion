@@ -54,8 +54,30 @@ func (s *Store) Migrate(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	for i := range all {
+		if all[i].Version == 20261228153529 {
+			all[i].SQL = preserveQuietTreeNoticesBeforeRetirement + all[i].SQL + restoreQuietTreeNoticesAfterRetirement
+			break
+		}
+	}
 	return s.pool.pg.Migrate(ctx, all)
 }
+
+const preserveQuietTreeNoticesBeforeRetirement = `
+lock table outbox in share row exclusive mode;
+create temporary table preserved_quiet_tree_notices on commit drop as
+  with hidden as (
+    update outbox set payload = payload - 'kind'
+      where kind = 'controller_notice' and payload->>'kind' = 'tree-stalled'
+      returning id
+  )
+  select id from hidden;
+`
+
+const restoreQuietTreeNoticesAfterRetirement = `
+update outbox o set payload = o.payload || '{"kind":"tree-stalled"}'::jsonb
+  from pg_temp.preserved_quiet_tree_notices p where o.id = p.id;
+`
 
 func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 	return ReadOnly(ctx, s.pool, "read schema_version", schemaVersion)
