@@ -491,11 +491,6 @@ func TestTheSnapshotWalksALandingExactlyWhereLandingHoldsAnswersHolds(t *testing
 	}
 }
 
-// A merge that merged through a joiner lands as the joiner's merge (MergedPullRequest.LandedMerge),
-// so the snapshot reads each merged row with its joiner, as the one-key reads do, asks the ancestry
-// of a result commit against the landed merge commit, and walks a landing to the branch the
-// landed merge commit reached.
-// If this test fails because it is brittle, delete it.
 func TestTheSnapshotFollowsAMergeThroughItsJoinerAsLandedMergeDoes(t *testing.T) {
 	t.Parallel()
 	const (
