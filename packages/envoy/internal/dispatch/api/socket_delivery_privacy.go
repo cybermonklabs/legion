@@ -5,10 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
-
-	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -26,14 +25,21 @@ func liveReaderKey(reader model.Actor) string {
 	return string(viewer) + access.CallerKey(reader)
 }
 
-// readerContext resolves the view's reader again for each read, and answers the key of what that reader sees. Creating a
-// project ends no access epoch, so the viewer of the subscription would hide a new public project from an open page.
+// readerContext answers the context that a view is read in, and the key of what its reader sees. It reads the reader's
+// access again for each read, except for a view of every row while nothing is restricted.
 func (h *deliveryHub) readerContext(ctx context.Context, spec deliveryLiveSpec) (context.Context, string, error) {
 	reader := *spec.reader
 	if reader.Credential != nil {
-		viewer, err := h.server.eventReaderViewer(ctx, reader)
-		if err != nil {
-			return nil, "", err
+		var viewer model.Viewer
+		kept := false
+		if spec.shared() {
+			viewer, kept = h.server.keptViewer(reader)
+		}
+		if !kept {
+			var err error
+			if viewer, err = h.server.resolveSocketViewer(ctx, reader); err != nil {
+				return nil, "", err
+			}
 		}
 		reader.Viewer = &viewer
 	}
@@ -43,10 +49,13 @@ func (h *deliveryHub) readerContext(ctx context.Context, spec deliveryLiveSpec) 
 	return h.server.requestContext(socketReaderContext(ctx, reader)), liveReaderKey(reader), nil
 }
 
-// missedAccessChange reports whether a page on a view that people share may see less than the one the view was just read
-// for, though no notice has told it. It then ends the access epoch as that notice would, so each page is given a view of
-// its own before it is sent anything more. While nothing is restricted it sends no statement (eventReaderViewer).
+// missedAccessChange reports whether a page on a view that people share may see less than the one it was just read for,
+// though no notice has told it. It then ends the access epoch as that notice would, so each page is given a view of its
+// own before it is sent anything more. While nothing is restricted it sends no statement.
 func (h *deliveryHub) missedAccessChange(ctx context.Context, view *deliveryView, spec deliveryLiveSpec) (bool, error) {
+	if h.server.nothingRestricted() {
+		return false, nil
+	}
 	h.mu.Lock()
 	callers := make([]model.Actor, 0, len(view.subs))
 	for sub := range view.subs {
@@ -57,21 +66,23 @@ func (h *deliveryHub) missedAccessChange(ctx context.Context, view *deliveryView
 	}
 	h.mu.Unlock()
 	for _, caller := range callers {
-		viewer, err := h.server.eventReaderViewer(ctx, caller)
+		viewer, err := h.server.readSocketViewer(ctx, caller)
 		if err != nil {
 			return false, fmt.Errorf("read what a shared view's subscriber sees: %w", err)
 		}
 		if !spec.answers(caller, viewer) {
-			h.server.hearAccessChange("")
+			h.server.socketAccess.Invalidate()
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
-	epoch, now := h.server.socketAccess.Epoch(), h.clock.Now()
+func (h *deliveryHub) refreshSocketReaders(g *hubGeneration, kept map[*deliverySub]struct{}) {
+	epoch := h.server.socketAccess.Epoch()
+	now := h.clock.Now()
 	h.mu.Lock()
+	maps.DeleteFunc(kept, func(sub *deliverySub, _ struct{}) bool { return g.conns[sub.conn][sub.id] != sub })
 	var pending []*deliverySub
 	for _, subs := range g.conns {
 		for _, sub := range subs {
@@ -81,41 +92,31 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 		}
 	}
 	h.mu.Unlock()
-	failed := false
 	for _, sub := range pending {
-		epoch, kept := epoch, sub.caller.Viewer
-		var viewer model.Viewer
-		var current <-chan struct{}
-		keeps := false
-		if failed {
-			// One failed read answers for each reader who may go on without one: a wait for each one's own would hold up
-			// every view.
-			current, keeps = h.server.keepSocketAccess(kept)
+		check, cancel := h.server.socketReadContext(g.readContext())
+		viewer, unread, err := h.server.socketViewer(check, sub.caller, epoch)
+		cancel()
+		if err != nil {
+			h.rereadLater(g, sub, err)
+			continue
 		}
-		if !keeps {
-			check, cancel := h.server.socketReadContext(g.readContext())
-			var err error
-			viewer, err = h.server.socketViewer(check, sub.caller, epoch)
-			cancel()
-			if err == nil && epochEnded(epoch) {
-				return
-			}
-			if err != nil {
-				failed = true
-				if current, keeps = h.server.keepSocketAccess(kept); !keeps {
-					h.rereadLater(g, sub, err)
-					continue
-				}
-			}
-		}
-		if keeps {
-			viewer, epoch = *kept, current
+		if epochEnded(epoch) {
+			return
 		}
 		h.mu.Lock()
+		sub.rereadAt = time.Time{}
+		if unread {
+			sub.keptEpoch = epoch
+			h.mu.Unlock()
+			kept[sub] = struct{}{}
+			continue
+		}
 		if g.conns[sub.conn][sub.id] != sub {
 			h.mu.Unlock()
 			continue
 		}
+		delete(kept, sub)
+		earlier := sub.caller.Viewer
 		reader := sub.caller
 		reader.Viewer = &viewer
 		spec := sub.view.spec
@@ -135,10 +136,10 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 			}
 		}
 		spec.forReader(reader)
-		sub.caller, sub.readerEpoch, sub.rereadAt = reader, epoch, time.Time{}
+		sub.caller, sub.readerEpoch = reader, epoch
 		if view := sub.view; spec.key == view.spec.key {
 			switch {
-			case kept != nil && !slices.Equal(kept.Sees, viewer.Sees):
+			case earlier != nil && !slices.Equal(earlier.Sees, viewer.Sees):
 				h.markDirtyLocked(g, view, h.clock.Now(), deliveryCauseSubscribe)
 			case view.body != nil && (sub.needsSnapshot || view.bodyReader != view.spec.readerKey()):
 				h.answerOwedLocked(g, sub)
@@ -238,14 +239,15 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 		return socket.writeFrame(ctx, frame.wire)
 	}
 	server := frame.hub.server
-	worker := poolguard.ForConcurrentWorker(ctx)
-	check, cancel := server.socketReadContext(worker)
+	if server.nothingRestricted() {
+		return socket.writeOpenDeliveryFrame(ctx, frame)
+	}
+	check, cancel := server.socketReadContext(poolguard.ForConcurrentWorker(ctx))
 	defer cancel()
 	for {
-		reader, epoch, err := server.liveSocketReader(worker, socket)
+		reader, epoch, err := server.liveSocketReader(check, socket)
 		if err != nil || reader.Viewer == nil {
-			socket.close(gws.CloseTryAgainLater, "")
-			return false
+			return socket.writeUnreadDeliveryFrame(ctx, frame)
 		}
 		if freshness && reader.Viewer.Restricted {
 			return true
@@ -254,7 +256,7 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 			if epoch == frame.epoch && !epochEnded(epoch) {
 				// The hub has read a change of access that no notice told. This socket would refuse each frame made for the
 				// present access until one did, and the hub counts those frames as sent.
-				server.hearAccessChange("")
+				server.socketAccess.Invalidate()
 			}
 			if socket.deliveryDiscard == nil {
 				socket.deliveryDiscard = map[string]bool{}
@@ -265,13 +267,11 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 		}
 		projected, err := server.projectDeliveryFrame(server.requestContext(socketReaderContext(check, reader)), frame)
 		if err != nil {
-			socket.close(gws.CloseTryAgainLater, "")
-			return false
+			return socket.writeUnreadDeliveryFrame(ctx, frame)
 		}
 		if epochEnded(epoch) {
-			if check.Err() != nil && !server.keepsSocketAccess(reader.Viewer) {
-				socket.close(gws.CloseTryAgainLater, "")
-				return false
+			if check.Err() != nil {
+				return socket.writeUnreadDeliveryFrame(ctx, frame)
 			}
 			continue
 		}
@@ -280,6 +280,21 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 		}
 		return socket.writeFrame(ctx, projected)
 	}
+}
+
+func (socket *liveSocket) writeUnreadDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) bool {
+	if frame.hub.server.nothingRestricted() {
+		return socket.writeOpenDeliveryFrame(ctx, frame)
+	}
+	socket.closeUnread(ctx)
+	return false
+}
+
+func (socket *liveSocket) writeOpenDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) bool {
+	if _, freshness := frame.wire.(DeliveryLiveFreshness); !freshness {
+		delete(socket.deliveryDiscard, frame.sub)
+	}
+	return socket.writeFrame(ctx, frame.wire)
 }
 
 func (s *server) projectDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) (any, error) {

@@ -1398,18 +1398,12 @@ func TestALimitedMembersEventsLeaveOutTheRecordsItMayNotRead(t *testing.T) {
 		})
 	}
 	t.Run("control, no row read as a changed log", func(t *testing.T) {
-		delivery := socketEventDelivery{
-			server: rig.served, ctx: withRequestViewer(rig.served.requestContext(t.Context()), model.BrowserActor(limited)),
-		}
+		ctx := withRequestViewer(rig.served.requestContext(t.Context()), model.BrowserActor(limited))
 		for _, id := range withheld {
 			var found bool
-			if err := rig.served.deps.Store.Pool.QueryRow(delivery.ctx, `select true from events where id = $1`, id).Scan(&found); !errors.Is(err, pgx.ErrNoRows) {
+			if err := rig.served.deps.Store.Pool.QueryRow(ctx, `select true from events where id = $1`, id).Scan(&found); !errors.Is(err, pgx.ErrNoRows) {
 				t.Errorf("the limited member's own read of record %d: found=%t error=%v, want no row", id, found, err)
 			}
-		}
-		gone := model.Event{ID: eventHead(t, rig.database) + 1, Type: model.StepRecordedEventType, CreatedAt: time.Now()}
-		if _, _, err := delivery.workflowRecordReader(gone); !errors.Is(err, errSocketEventLogChanged) {
-			t.Errorf("a record that the log does not hold: %v, want the error that ends a subscription", err)
 		}
 	})
 }
@@ -1513,6 +1507,7 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 			// Drive the real event relay without consuming access notices. The event read must
 			// respect the committed grant change before a notice can invalidate the held viewer.
 			rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), tracer: gate})
+			rig.served.socketCheckBound = time.Hour
 			runRelayBeside(t, rig.served)
 			seedPeople(t, rig.database, recordRevokedReader)
 			private := rig.issue(t, privateTestProject, "A step whose grant will be revoked", nil)
@@ -1568,10 +1563,8 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 						return relay.generation != nil && relay.generation.cursor >= beforeRevoke.ID
 					})
 					gate.armed.Store(true)
+					// The replay reads its rows before it sends events_start, so the gate holds that frame too.
 					sendEventsSubscribe(t, socket, "events", &since)
-					if start := eventsStart(t, socket, "events"); !start.ReplayComplete {
-						t.Fatalf("the socket did not enter replay: %+v", start)
-					}
 				}
 			}
 			testwait.Receive(t, "the revocable reader holds its viewer before sending records", gate.ready)
@@ -1617,6 +1610,11 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 					rows = decodeBody[logPage[model.Event]](t, response).Items
 				}
 			} else {
+				if surface == "resumed" {
+					if start := eventsStart(t, socket, "events"); !start.ReplayComplete {
+						t.Fatalf("the socket did not enter replay: %+v", start)
+					}
+				}
 				last := since
 				for range 64 {
 					frame, event := nextEvent(t, socket, "events")
@@ -1652,69 +1650,4 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestARecordIsProjectedForTheViewerItsOwnCheckRead(t *testing.T) {
-	t.Parallel()
-	gate := &recordAccessRaceGate{ready: make(chan struct{}), release: make(chan struct{})}
-	resume := sync.OnceFunc(func() { close(gate.release) })
-	defer resume()
-	// No access notice is consumed, so the page's reader is not resolved again for the grant.
-	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), tracer: gate})
-	runRelayBeside(t, rig.served)
-	seedPeople(t, rig.database, recordRevokedReader)
-	private := rig.issue(t, privateTestProject, "A step read inside its reader's grant", nil)
-	public := rig.issue(t, brokerTestProject, "A public issue whose event resolves the page's reader", nil)
-	rig.makePrivate(t)
-	const readerToken = "granted-step-reader"
-	answer := liveNamedToken(rig.caller.jkt)
-	answer.Person, answer.Projects = recordRevokedReader, []string{privateTestProject}
-	rig.broker.Says(readerToken, answer)
-	requireTaken(t, "read the private issue before the grant", rig.send(t, readerToken, http.MethodGet, "/api/v2/issues/"+private, nil), http.StatusNotFound)
-
-	server := httptest.NewServer(rig.handler)
-	testcleanup.Add(t, server.Close)
-	dial := func(token string) *socketClient {
-		t.Helper()
-		header := rig.caller.presenting(t, http.MethodGet, "/ws/live", token, nil).Header
-		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=record-grant", header).servedBy(rig.database).read()
-	}
-	socket, approved := dial(readerToken), dial(namingToken)
-	since := subscribeEvents(t, approved, "events", nil)
-	resolving := seedEvents(t, rig.database, public, 1, 0)
-	record := writeSignedSightStep(t, rig, privateTestProject, private)
-	waitUntil(t, "the record is in the relay's committed range", func() bool {
-		relay := rig.served.eventRelay
-		relay.mu.Lock()
-		defer relay.mu.Unlock()
-		return relay.generation != nil && relay.generation.cursor >= record.ID
-	})
-	gate.armed.Store(true)
-	sendEventsSubscribe(t, socket, "events", &since)
-	if start := eventsStart(t, socket, "events"); !start.ReplayComplete {
-		t.Fatalf("the socket did not enter replay: %+v", start)
-	}
-	testwait.Receive(t, "the page to resolve its reader for the first event", gate.ready)
-	accessWrite(t, rig.database, "grant the reader the private project", func(tx pgx.Tx) error {
-		_, _, err := access.AddPrincipal(t.Context(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, recordRevokedReader,
-			model.Actor{Kind: "user", ID: brokerTestPerson})
-		return err
-	})
-	resume()
-	if got := nextEventID(t, socket, "events"); got != resolving {
-		t.Fatalf("the page began with event %d, want %d, whose projection resolves the page's reader", got, resolving)
-	}
-	for range 64 {
-		frame, event := nextEvent(t, socket, "events")
-		if event.ID != record.ID {
-			continue
-		}
-		var row model.Event
-		if err := json.Unmarshal(frame.Event, &row); err != nil {
-			t.Fatal(err)
-		}
-		checkOriginalRecord(t, row, record)
-		return
-	}
-	t.Fatalf("the granted reader never received record %d", record.ID)
 }

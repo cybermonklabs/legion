@@ -243,6 +243,7 @@ func newIAPDocumentRig(t *testing.T, check time.Duration, clk, judged clock.Cloc
 	database := storetest.Open(t)
 	rig := &iapDocumentRig{iap: newIAPSocketKeys(t, database, judged), check: check, database: database}
 	rig.switched = newSwitchedIdentity(rig.iap.identity)
+	requests := storetest.Request(t, database)
 	broker := events.NewBroker()
 	giveUp := clock.DeadlineAt(testwait.GiveUpAt(t))
 	documents := docs.New(docs.Deps{
@@ -252,7 +253,7 @@ func newIAPDocumentRig(t *testing.T, check time.Duration, clk, judged clock.Cloc
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	rig.documents = &servedDocuments{Service: documents}
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: rig.switched, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: requests, System: database, Identity: rig.switched, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: rig.documents, Events: broker, CredentialCheck: check, Clock: clk,
 	})
 	if err != nil {

@@ -264,3 +264,13 @@ func NumbersSQL(names ...string) string {
 	}
 	return "select place, number from (" + strings.Join(arms, "\nunion all\n") + ") held order by place collate \"C\", number"
 }
+
+// EventIDsSQL reads the events of places, as (place, number, id).
+func EventIDsSQL(places ...string) string {
+	arms := make([]string, len(places))
+	for index, name := range places {
+		place := PlaceNamed(name)
+		arms[index] = "select '" + name + "' as place, (" + place.number + ")::integer as number, id from " + place.from
+	}
+	return strings.Join(arms, "\nunion all\n")
+}

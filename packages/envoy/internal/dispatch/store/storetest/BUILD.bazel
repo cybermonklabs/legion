@@ -36,6 +36,7 @@ go_library(
         "request_rows.go",
         "request_statements.go",
         "rollback.go",
+        "row_keys.go",
         "row_security_on.go",
         "runs.go",
         "second.go",

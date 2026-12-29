@@ -152,6 +152,28 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
+// mayRelaySession reports whether the caller may read what the session answers. While nothing is restricted it reads no
+// access, so that a failed read cannot take the place of an answer that the session gave. A route asks again after its
+// wait for the session, since a first restriction can come during it.
+func (s *server) mayRelaySession(
+	ctx context.Context, r *http.Request, sessionID string, viewerOf func(context.Context) (model.Viewer, error),
+) (bool, error) {
+	if s.nothingRestricted() {
+		return true, nil
+	}
+	viewer, err := viewerOf(ctx)
+	if err != nil {
+		return false, err
+	}
+	return s.interruptSessionReadable(ctx, r, viewer, sessionID)
+}
+
+func (s *server) interruptSessionReadable(ctx context.Context, r *http.Request, viewer model.Viewer, sessionID string) (bool, error) {
+	reader := s.requestReader(r)
+	reader.Viewer = &viewer
+	return s.socketReadsSession(socketReaderContext(ctx, reader), sessionID)
+}
+
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
 	code, status := refusalPair(r, apicode.AgentNoAnswer)
 	WriteJSON(w, status, agentInterruptNoAnswerResponse{Code: code, Error: message, Cause: cause})

@@ -425,7 +425,7 @@ func TestAnAgentViewHoldsFramesWithinTheViewersBudget(t *testing.T) {
 			source := agentstream.NewMemory()
 			_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 			stream := newGatedStream()
-			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+			running := served.startAgentSubscription(withHeldViewer(t.Context(), everyProjectViewer), stream, "agent", plannerSessionID)
 			testcleanup.Add(t, func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 			waitUntil(t, "the view arms the session", func() bool { return source.Watches(plannerSessionID) >= 1 })
 
@@ -449,7 +449,7 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 	source := agentstream.NewMemory()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 	stream := newGatedStream()
-	running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+	running := served.startAgentSubscription(withHeldViewer(t.Context(), everyProjectViewer), stream, "agent", plannerSessionID)
 	testcleanup.Add(t, func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 	waitUntil(t, "the view arms the session", func() bool { return source.Watches(plannerSessionID) >= 1 })
 
@@ -811,7 +811,7 @@ func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 			close(stream.gate)
 			retry := fake.Now().Add(agentStreamRetry)
 			before := armedCountAt(fake, retry)
-			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+			running := served.startAgentSubscription(withHeldViewer(t.Context(), everyProjectViewer), stream, "agent", plannerSessionID)
 			testcleanup.Add(t, func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 			fake.AwaitArmedCountAt(t, "the failed view's retry", retry, before+1)
 			if got := source.Viewers(plannerSessionID); got != 0 {

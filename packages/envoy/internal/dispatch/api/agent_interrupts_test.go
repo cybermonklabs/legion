@@ -1456,3 +1456,13 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 		}
 	})
 }
+
+func seedRelayedSession(t *testing.T, handler http.Handler, database *store.Store, session, project string) {
+	t.Helper()
+	createPlainIssue(t, handler, project)
+	if settled, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
+		Session: session, Person: "alice", Project: project, Projects: []string{project}, Broker: true,
+	}); err != nil || !settled {
+		t.Fatalf("record the use of %s in %s: settled=%t error=%v", session, project, settled, err)
+	}
+}
