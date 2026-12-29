@@ -177,6 +177,16 @@ func TestVolumeTrimDeleteHelper(t *testing.T) {
 	if plan.Follows {
 		removeListedEntry = followingRemoval
 	}
+	// LC3 PLANT (INFRA-9347 scratch, not for merge): the deleter says it removed the staged entries and leaves them.
+	if os.Getenv("LC3_PLANT") == "entries-stay" {
+		remove := removeListedEntry
+		removeListedEntry = func(dir *os.File, name string, names []byte) error {
+			if !strings.HasPrefix(name, "racer-victim") {
+				return nil
+			}
+			return remove(dir, name, names)
+		}
+	}
 	if err := VolumeTrimDelete(plan.Cover, plan.MicroVM, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "volume-trim-delete:", err)
 		os.Exit(2)
@@ -530,6 +540,12 @@ func buildRacedEntry(t *testing.T, victim, sub string, at time.Time) {
 
 func raceTheSwap(sub, target string, deadline time.Time, swapped chan<- bool) {
 	for time.Now().Before(deadline) {
+		if os.Getenv("LC3_PLANT") == "never-lands" && strings.HasSuffix(target, "/system/tmp") {
+			if _, err := os.Lstat(sub); err != nil {
+				break
+			}
+			continue
+		}
 		held, err := os.Open(sub)
 		if err != nil {
 			break
@@ -604,7 +620,12 @@ func sweepTrial(t *testing.T, f *trimFixture, launch trimDeleteLauncher, target 
 		tr := f.trimmer()
 		tr.removals = startRemover(&pidGuard{}, microVM, launch)
 		out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
-		*deletions += out.deletions
+		if os.Getenv("LC3_PLANT") != "no-deletions" {
+			*deletions += out.deletions
+		}
+		if os.Getenv("LC3_PLANT") == "protected-gone" && len(f.protected) > 0 {
+			_ = os.Remove(f.protected[0].path)
+		}
 
 		landed := <-swapped && swapLanded(sub)
 		for under, bait := range planted {
