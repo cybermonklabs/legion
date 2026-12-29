@@ -85,7 +85,7 @@ export async function recordRepositoryIds(names: readonly string[]): Promise<voi
   if (process.env.PLAYWRIGHT_BASE_URL || names.length === 0) return;
   const wanted = new Set(names.map((name) => name.toLowerCase()));
   const statements = Object.entries((await fakeGithubRequests()).repositories)
-    .filter(([name]) => wanted.has(name.toLowerCase()))
+    .filter(([name, { app_readable }]) => app_readable && wanted.has(name.toLowerCase()))
     .map(
       ([
         name,
@@ -245,7 +245,10 @@ export interface FakeGithubRequests {
   readonly previews: readonly FakeGithubPreviewRead[];
   readonly bootstrap: Readonly<Record<string, number>>;
   readonly repositories: Readonly<
-    Record<string, { readonly database_id: number; readonly node_id: string }>
+    Record<
+      string,
+      { readonly app_readable: boolean; readonly database_id: number; readonly node_id: string }
+    >
   >;
   readonly snippets: Readonly<Record<string, Readonly<Record<string, number>>>>;
 }

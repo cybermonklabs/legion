@@ -227,7 +227,7 @@ function repositoryIdOf(fullName: string): number {
 }
 
 function pullIdOf(baseName: string, number: number): number {
-  return hashedId(`${baseName}#${number}`);
+  return hashedId(`${repositoryIdOf(baseName)}#${number}`);
 }
 
 function nodeIdOf(fullName: string, repo: FakeRepo): string {
@@ -869,7 +869,11 @@ const fake = {
         repositories: Object.fromEntries(
           [...repos].map(([fullName, repo]) => [
             fullName,
-            { database_id: databaseIdOf(fullName, repo), node_id: nodeIdOf(fullName, repo) },
+            {
+              app_readable: repo.installation_missing !== true,
+              database_id: databaseIdOf(fullName, repo),
+              node_id: nodeIdOf(fullName, repo),
+            },
           ])
         ),
         snippets: readsOf(snippetReads),
