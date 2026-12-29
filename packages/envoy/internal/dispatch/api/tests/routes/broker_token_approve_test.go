@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -30,7 +31,7 @@ var credentialCreationRows = map[string][]string{
 	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
 }
 
-func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T, routes []api.ApiRouteForTest) {
+func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T, routes []core.ApiRouteForTest) {
 	broker, rig := testserver.NewCredentialRelayRig(t)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "confirmed-box-with-approve"
@@ -107,7 +108,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 	}
 	t.Run("dismissed", func(t *testing.T) {
 		const stateRow = "PUT /api/v2/credential-requests/{id}/state"
-		at := slices.IndexFunc(routes, func(route api.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == stateRow })
+		at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == stateRow })
 		if at < 0 {
 			t.Fatalf("the table mounts no %s", stateRow)
 		}
@@ -135,7 +136,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 			})
 			continue
 		}
-		if route.Caller.Kind != api.CallerAdminApproveForTest {
+		if route.Caller.Kind != core.CallerAdminApproveForTest {
 			t.Run("allowed "+name, func(t *testing.T) {
 				response := rig.Serve(caller.Presenting(t, route.Method, apitest.RouteProbePath(route.Pattern), token, testserver.ApproveProbeBody(t, route)))
 				assertPastBoxApproveGate(t, route, response)
@@ -157,7 +158,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 	}
 }
 
-func assertPastBoxApproveGate(t *testing.T, route api.ApiRouteForTest, response *httptest.ResponseRecorder) {
+func assertPastBoxApproveGate(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder) {
 	t.Helper()
 	refused, _ := testserver.AuthRefusal(response, route.Caller)
 	if refused || (response.Code == http.StatusForbidden &&

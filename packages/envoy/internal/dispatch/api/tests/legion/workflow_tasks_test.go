@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -212,8 +213,8 @@ func measureWorkflowSnapshot(t *testing.T, taskForm bool) {
 		t.Logf("synthetic target take %s, confirmation %s, HTTP handler elapsed", takeTime, time.Since(start))
 	} else {
 		run, binding = uuid.NewString(), uuid.NewString()
-		rig.WritePlan(t, rig.Issue, uuid.NewString(), apitest.DefaultPlanBody(apitest.DaemonSessionOf(api.LegionProjectOfForTest(rig.Issue.Key)), 1))
-		rig.WriteStep(t, rig.Issue, run, apitest.ImplementerStart(apitest.DaemonSessionOf(api.LegionProjectOfForTest(rig.Issue.Key))))
+		rig.WritePlan(t, rig.Issue, uuid.NewString(), apitest.DefaultPlanBody(apitest.DaemonSessionOf(core.LegionProjectOfForTest(rig.Issue.Key)), 1))
+		rig.WriteStep(t, rig.Issue, run, apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(rig.Issue.Key))))
 		apitest.WantStatus(t, "bind a projected step launch", rig.Call(t, http.MethodPut, "/runs/"+run+"/launches/1"+apitest.DurableReportBind, rig.Daemon,
 			report.Binding{Session: worker.Token, Start: 1, BindingID: binding}), http.StatusOK)
 	}
@@ -260,7 +261,7 @@ func measureWorkflowSnapshot(t *testing.T, taskForm bool) {
 		before.Attempts[0].Report == nil || before.Attempts[0].Report.ID != accepted.ID || before.Attempts[0].Report.Commit != apitest.TaskWorkflowHead {
 		t.Fatalf("GET %s returned %+v; want its actual plan, launch and receipt %s", target, before, accepted.ID)
 	}
-	project := api.LegionProjectOfForTest(rig.Issue.Key)
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
 	added, err := rig.Database.Pool.Exec(t.Context(), `
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select $1 || '-' || n, $1, n, 'Unrelated issue ' || n, '{"kind":"user","id":"alice"}', 'U' || lpad(n::text, 6, '0')
@@ -316,7 +317,7 @@ func TestTaskPlanKeepsWorkspaceAbsentDistinctFromIssue(t *testing.T) {
 		}
 	}
 	legacy := rig.RouteTour.Issue(t)
-	stored := rig.WritePlan(t, legacy, uuid.NewString(), apitest.DefaultPlanBody(apitest.DaemonSessionOf(api.LegionProjectOfForTest(legacy.Key)), 1))
+	stored := rig.WritePlan(t, legacy, uuid.NewString(), apitest.DefaultPlanBody(apitest.DaemonSessionOf(core.LegionProjectOfForTest(legacy.Key)), 1))
 	if stored.Issue != legacy.Key || len(stored.Tasks) != 1 || len(stored.Tasks[0].Steps) == 0 {
 		t.Fatalf("legacy plan write lost its steps: %+v", stored)
 	}
@@ -325,7 +326,7 @@ func TestTaskPlanKeepsWorkspaceAbsentDistinctFromIssue(t *testing.T) {
 func TestSerialLessStepTesterStillUsesItsVerdict(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	run := uuid.NewString()
-	rig.WriteStep(t, rig.Issue, run, apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(api.LegionProjectOfForTest(rig.Issue.Key))), map[string]any{"role": "tester", "type": "testing"}))
+	rig.WriteStep(t, rig.Issue, run, apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(rig.Issue.Key))), map[string]any{"role": "tester", "type": "testing"}))
 	worker := rig.Worker(t, "session-0123456789abcdef")
 	binding := uuid.NewString()
 	apitest.WantStatus(t, "bind legacy tester", rig.Call(t, http.MethodPut, "/runs/"+run+"/launches/1"+apitest.DurableReportBind, rig.Daemon,
@@ -788,7 +789,7 @@ func TestTaskLaunchDistinguishesMissingIssueFromMissingLaunch(t *testing.T) {
 	suffix := "/runs/" + uuid.NewString() + "/launches/1?task=work"
 	apitest.RequireRefused(t, rig.Call(t, http.MethodGet, suffix, worker, nil), http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
 	absent := rig
-	absent.Issue.Key = api.LegionProjectOfForTest(rig.Issue.Key) + "-999999"
+	absent.Issue.Key = core.LegionProjectOfForTest(rig.Issue.Key) + "-999999"
 	apitest.RequireRefused(t, absent.Call(t, http.MethodGet, suffix, worker, nil), http.StatusNotFound, "ISSUE_NOT_FOUND")
 }
 
@@ -860,7 +861,7 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	for _, pull := range []int{joinedPull, aPull, bPull} {
 		rig.ServeTaskPullIdentity(repo, pull)
 	}
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	h := mergewindowtest.NewHarness(t, rig.Database)
 	work := h.Origin.Clone(t)
 	base := h.Origin.SHA("main")
@@ -1013,7 +1014,7 @@ func TestTaskConfirmationRefusesReadinessLostAfterTake(t *testing.T) {
 
 func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
-	project := api.LegionProjectOfForTest(rig.Issue.Key)
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
 	other := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the second issue in the same project",
 		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": project, "title": "Another task workflow", "force": true}, "alice"), http.StatusCreated))
@@ -1036,7 +1037,7 @@ func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 		rig.Issue.Key).Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.LockProjectIssueDependenciesForTest(t.Context(), held, project); err != nil {
+	if err := core.LockProjectIssueDependenciesForTest(t.Context(), held, project); err != nil {
 		t.Fatal(err)
 	}
 	waiters := func(backend int) int {
@@ -1117,7 +1118,7 @@ func TestTaskLaunchPinsDefaultBranchHead(t *testing.T) {
 					_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/trunk","object":{"type":"commit","sha":%q}}`, head)
 				})
 			}
-			testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 			const task = "work"
 			rig.SetPlan(t, map[string]any{"id": task, "role": "implementer", "workspace": workspace})
 			setHead(apitest.TaskWorkflowHead)
@@ -1176,7 +1177,7 @@ func TestTaskLaunchRecordsTheResolvedRoleTypeOnce(t *testing.T) {
 	rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/trunk", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/trunk","object":{"type":"commit","sha":%q}}`, apitest.TaskWorkflowHead)
 	})
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	const task = "check"
 	rig.SetPlan(t, map[string]any{"id": task, "role": "checker", "workspace": "worktree"})
 	team := uuid.NewString()
@@ -1247,7 +1248,7 @@ func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 			if kind == "assigned" {
 				rig.ServeRepositoryRead(repo)
 			}
-			testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 			writeAssignedHead := func(head string) {
 				t.Helper()
 				now := time.Now().UTC()
@@ -1265,7 +1266,7 @@ func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 				writeAssignedHead(apitest.TaskWorkflowHead)
 			} else {
 				created := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
-					"project": api.LegionProjectOfForTest(rig.Issue.Key), "title": "Review the opening pull request",
+					"project": core.LegionProjectOfForTest(rig.Issue.Key), "title": "Review the opening pull request",
 					"external": "https://github.com/acme/widgets/pull/70", "force": true,
 				}, "alice", "open-task-launch-check")
 				rig.Issue.Key = apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create from the opening pull request", created, http.StatusCreated)).Key

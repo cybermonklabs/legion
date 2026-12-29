@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -160,7 +161,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Fatalf("read asks on the notes: %d %s", onlyNotes.Code, onlyNotes.Body)
 	}
 	var noteAsks []string
-	for _, row := range apitest.DecodeBody[[]api.IssueAskRowForTest](t, onlyNotes) {
+	for _, row := range apitest.DecodeBody[[]core.IssueAskRowForTest](t, onlyNotes) {
 		noteAsks = append(noteAsks, row.ID)
 	}
 	if !slices.Equal(noteAsks, []string{answered, openInNotes}) {
@@ -211,7 +212,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if err != nil || !stated {
 		t.Fatalf("read the answered ask's answer off its node: stated %t, %v", stated, err)
 	}
-	if ask.Question == nil || *ask.Question != question || question != "Which transport?" || !reflect.DeepEqual(ask.Options, api.AskOptionReadsForTest(wantOptions)) ||
+	if ask.Question == nil || *ask.Question != question || question != "Which transport?" || !reflect.DeepEqual(ask.Options, core.AskOptionReadsForTest(wantOptions)) ||
 		ask.Answer == nil || *ask.Answer != storedAnswer || storedAnswer != viewAnswer {
 		t.Errorf("the answered ask's entry = %s, want the question %q as the store holds it, the options %+v the fixture wrote and the answer %q",
 			apitest.AsJSON(t, ask), question, wantOptions, storedAnswer)
@@ -419,7 +420,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if text.Code != http.StatusOK {
 		t.Fatalf("read the heavy spec's blocks: status=%d body=%s", text.Code, text.Body.String())
 	}
-	if blocks := apitest.DecodeBody[api.ArtifactTextForTest](t, text).Blocks; blocks == nil || len(*blocks) != apitest.BlocksOverTheBound {
+	if blocks := apitest.DecodeBody[core.ArtifactTextForTest](t, text).Blocks; blocks == nil || len(*blocks) != apitest.BlocksOverTheBound {
 		t.Fatalf("the heavy spec holds %v blocks, want %d, one over the bound", blocks, apitest.BlocksOverTheBound)
 	}
 	var rows int
@@ -701,7 +702,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 
 	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts", nil, "alice")
 	var slugs []string
-	for _, artifact := range apitest.DecodeBody[[]api.ArtifactReadForTest](t, listed) {
+	for _, artifact := range apitest.DecodeBody[[]core.ArtifactReadForTest](t, listed) {
 		slugs = append(slugs, artifact.Slug)
 	}
 	sort.Strings(slugs)

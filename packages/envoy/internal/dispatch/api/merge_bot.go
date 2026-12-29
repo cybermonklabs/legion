@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -16,13 +17,6 @@ import (
 type mergeBotDayQuery struct {
 	Repo string `query:"repo" required:"true"`
 	Day  string `query:"day" required:"true"`
-}
-
-type MergeBotRecords interface {
-	mergeBotShadowReads
-	mergeBotStagingReads
-	mergeBotTreeCheckReads
-	mergeBotJournalReads
 }
 
 type mergeBotGroupsV2 struct {
@@ -119,24 +113,24 @@ type mergeBotOutcomeV2 struct {
 }
 
 var mergeBotDayRefusals = []apicode.Refusal{
-	undeclaredKeyRefusal, repositoryPathInvalidRefusal,
+	core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal,
 	{Condition: apicode.MergeBotDayInvalid, Code: apicode.InvalidQuery},
 	{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff},
 }
 
 func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day time.Time, ok bool) {
-	return parseMergeBotDayQuery(w, r, v2Query[mergeBotDayQuery](r))
+	return parseMergeBotDayQuery(w, r, core.V2Query[mergeBotDayQuery](r))
 }
 
 func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, ok bool) {
-	owner, name, err := parseSourceRepo(query.Repo)
+	owner, name, err := core.ParseSourceRepo(query.Repo)
 	if err != nil {
-		writeError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))
+		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))
 		return "", time.Time{}, false
 	}
 	day, err = time.Parse(time.DateOnly, query.Day)
 	if err != nil {
-		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
+		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
 		return "", time.Time{}, false
 	}
 	return owner + "/" + name, day, true
@@ -183,7 +177,7 @@ func mergeBotRankV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) mergeB
 
 func mergeBotRankedV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) *mergeBotRankedV2 {
 	own, effective := rank.Ranked.Own, rank.Ranked.Effective
-	if !rank.Known || !rank.HasIssue || own.Issue == "" || effective.Issue == "" || !viewerReads(viewer, effective.Project) {
+	if !rank.Known || !rank.HasIssue || own.Issue == "" || effective.Issue == "" || !core.ViewerReads(viewer, effective.Project) {
 		return nil
 	}
 	base := func(b deliveryrank.Base) mergeBotRankBaseV2 {

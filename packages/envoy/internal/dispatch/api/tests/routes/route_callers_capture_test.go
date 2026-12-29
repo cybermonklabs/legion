@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -230,10 +231,10 @@ var capturedCallers = []capturedCaller{
 			answer.Session, answer.Person, answer.ExpiresAt = callerApproverSession, "alice", time.Now().Add(apitest.PastTheRun).Unix()
 			return w.says(answer)
 		})},
-	{id: "daemon-other", what: "the broker token of another project's Legion daemon: session " + api.LegionDaemonSessionPrefixForTest + callerOtherProject +
+	{id: "daemon-other", what: "the broker token of another project's Legion daemon: session " + core.LegionDaemonSessionPrefixForTest + callerOtherProject +
 		", legion-status, acting for alice, named scope [" + callerOtherProject + "]",
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-			return w.sessionToken(api.LegionDaemonSessionPrefixForTest+callerOtherProject, ciphertoken.ScopeLegionStatus, []string{callerOtherProject})
+			return w.sessionToken(core.LegionDaemonSessionPrefixForTest+callerOtherProject, ciphertoken.ScopeLegionStatus, []string{callerOtherProject})
 		})},
 	{id: "service-account-listed", what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders, Deps.AccessAccounts and Deps.SessionMoveConsumers list, which names a service and no person",
 		present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.serviceListed })},
@@ -281,10 +282,10 @@ var capturedCallers = []capturedCaller{
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
 			return w.personSessionToken(callerElsewhere, "alice", []string{callerOtherProject}, false)
 		})},
-	{id: "daemon", what: "the broker token of the Legion daemon of the request's project: session " + api.LegionDaemonSessionPrefixForTest +
+	{id: "daemon", what: "the broker token of the Legion daemon of the request's project: session " + core.LegionDaemonSessionPrefixForTest +
 		"<project>, legion-status, acting for alice, named scope [<project>]",
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			return w.sessionToken(api.LegionDaemonSessionPrefixForTest+target.project, ciphertoken.ScopeLegionStatus, []string{target.project})
+			return w.sessionToken(core.LegionDaemonSessionPrefixForTest+target.project, ciphertoken.ScopeLegionStatus, []string{target.project})
 		})},
 }
 
@@ -332,11 +333,11 @@ func callerNarrowed(t *testing.T, w *callerWorld, kind string) ciphertoken.Intro
 }
 
 func (mount callerMount) Writes() bool {
-	return !mount.socket && (mount.method != http.MethodGet || mount.route.Read.Writes != api.ReadWritesNothingForTest)
+	return !mount.socket && (mount.method != http.MethodGet || mount.route.Read.Writes != core.ReadWritesNothingForTest)
 }
 
 func (mount callerMount) needsPerson() bool {
-	return !mount.socket && slices.Contains(api.RouteIndexEntriesForTest([]api.ApiRouteForTest{mount.route})[0].Scopes, model.ScopePerson)
+	return !mount.socket && slices.Contains(api.RouteIndexEntriesForTest([]core.ApiRouteForTest{mount.route})[0].Scopes, model.ScopePerson)
 }
 
 func (mount callerMount) sessionOf(target string) string {
@@ -674,7 +675,7 @@ func callerTally(rows []callerAnswer, mounts []callerMount, took time.Duration) 
 		gets++
 		if row.Status != http.StatusUnauthorized {
 			resolved++
-			live = live || row.Pattern == api.LiveSocketPatternForTest
+			live = live || row.Pattern == core.LiveSocketPatternForTest
 		}
 	}
 	var callers []string
@@ -685,5 +686,5 @@ func callerTally(rows []callerAnswer, mounts []callerMount, took time.Duration) 
 	return fmt.Sprintf("%d rows of %d mounts and %d callers in %s; answered below 400, by caller: %s; "+
 		"a session's broker token resolves on %d of %d GET mounts (GET %s among them: %t); %d mounts no caller was answered below 400 on:\n\t%s",
 		len(rows), len(mounts), len(capturedCallers), took.Round(time.Second), strings.Join(callers, ", "),
-		resolved, gets, api.LiveSocketPatternForTest, live, len(refused), strings.Join(refused, "\n\t"))
+		resolved, gets, core.LiveSocketPatternForTest, live, len(refused), strings.Join(refused, "\n\t"))
 }

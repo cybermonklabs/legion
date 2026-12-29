@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -88,7 +89,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				}
 				run := apitest.DecodeBody[struct{ ID string }](t, created).ID
 				issue := w.tour.Issue(t)
-				person := model.Actor{Kind: "user", ID: "alice", Credential: api.PersonCredentialForTest, Proven: true}
+				person := model.Actor{Kind: "user", ID: "alice", Credential: core.PersonCredentialForTest, Proven: true}
 				ctx := t.Context()
 				tx, err := w.database.Pool.Begin(ctx)
 				if err != nil {
@@ -151,9 +152,9 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			add(name, callerTourWrite(step, name))
 		}
 	}
-	add(http.MethodGet+" "+api.LiveSocketPatternForTest, func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+	add(http.MethodGet+" "+core.LiveSocketPatternForTest, func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 		return w.readsBuild(m, func(*testing.T) callerSend {
-			return callerSend{method: http.MethodGet, target: api.LiveSocketPatternForTest + "?" + contracts.LiveSocketWebBuildParam + "=dev"}
+			return callerSend{method: http.MethodGet, target: core.LiveSocketPatternForTest + "?" + contracts.LiveSocketWebBuildParam + "=dev"}
 		})
 	})
 	add(http.MethodGet+" "+api.DocumentSocketPathForTest.Pattern(), func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
@@ -181,7 +182,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		}
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		name := http.MethodPut + " " + version + api.ProjectPrivacyAckPatternForTest
+		name := http.MethodPut + " " + version + core.ProjectPrivacyAckPatternForTest
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 				made := build(t, w, m)
@@ -281,7 +282,7 @@ func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*test
 		t.Helper()
 		issue := w.tour.Issue(t)
 		rig := testserver.TaskWorkflowRig{RouteTour: w.tour, Issue: issue,
-			Daemon: testserver.OutageByItsDaemon(t, w.tour, api.LegionProjectOfForTest(issue.Key), nil).As}
+			Daemon: testserver.OutageByItsDaemon(t, w.tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 		const task = "write-probe"
 		rig.SetPlan(t, map[string]any{"id": task, "role": "implementer"})
 		team := uuid.NewString()
@@ -348,7 +349,7 @@ func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(
 				"attempts": []map[string]any{{"id": uuid.NewString(), "task": "check", "team_run": uuid.NewString(), "current": true}},
 			}
 		case "PUT /api/v2/issues/{key}/workflow/import/continuation":
-			rig := testserver.TaskWorkflowRig{RouteTour: w.tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, w.tour, api.LegionProjectOfForTest(issue.Key), nil).As}
+			rig := testserver.TaskWorkflowRig{RouteTour: w.tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, w.tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 			team, plan, imported := uuid.NewString(), uuid.NewString(), uuid.NewString()
 			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
 				"import_id": imported,
@@ -360,7 +361,7 @@ func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(
 			worker := rig.Worker(t, "session-0123456789abcdef")
 			const agent = "legion-leg-leg-1-tester"
 			run := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(issue.Key+"/1/default/step/2/1"))
-			rig.WriteStep(t, issue, run.String(), apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(api.LegionProjectOfForTest(issue.Key))),
+			rig.WriteStep(t, issue, run.String(), apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue.Key))),
 				map[string]any{"role": "tester", "type": "testing", "agent": agent}))
 			launch := map[string]any{"number": 1, "session": worker.Token, "binding_id": uuid.NewSHA1(run, []byte("launch/1")).String(),
 				"agent_key": agent, "placement": map[string]any{"workspace": "issue", "place_key": "legion/" + issue.Key, "revision": apitest.TaskWorkflowHead}}
@@ -386,7 +387,7 @@ func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*t
 	return w.writesBuild(mount, func(t *testing.T) callerSend {
 		t.Helper()
 		issue := w.tour.Issue(t)
-		token := w.sessionCaller(w.session, callerTarget{project: api.LegionProjectOfForTest(issue.Key)})
+		token := w.sessionCaller(w.session, callerTarget{project: core.LegionProjectOfForTest(issue.Key)})
 		f := testserver.PeopleReviewFixtureFor(t, w.tour, issue, w.session, testserver.TourCaller{Token: token, Broker: w.key})
 		if strings.HasSuffix(mount.pattern, "/acknowledgement") {
 			ask, wait := f.Wait(t)
@@ -407,7 +408,7 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 	return func(t *testing.T) callerBuilt {
 		t.Helper()
 		send := make(t)
-		if api.KeyedMethodForTest(mount.route) && send.header.Get(contracts.IdempotencyKeyHeader) == "" {
+		if core.KeyedMethodForTest(mount.route) && send.header.Get(contracts.IdempotencyKeyHeader) == "" {
 			send.header = send.header.Clone()
 			if send.header == nil {
 				send.header = http.Header{}
@@ -454,7 +455,7 @@ func callerPathProject(target string) string {
 		return segments[3]
 	case "issues":
 		if strings.Contains(segments[3], "-") {
-			return api.LegionProjectOfForTest(segments[3])
+			return core.LegionProjectOfForTest(segments[3])
 		}
 	}
 	return ""
@@ -559,10 +560,10 @@ func callerTourWrites() map[string]testserver.TourStep {
 	steps := maps.Clone(chosen)
 	table := testserver.ReadOnlyTable()
 	for _, route := range table {
-		if route.Version != api.ApiV1ForTest || route.Method == http.MethodGet {
+		if route.Version != core.ApiV1ForTest || route.Method == http.MethodGet {
 			continue
 		}
-		if api.ApiRouteColumnsForTest(&route) {
+		if core.ApiRouteColumnsForTest(&route) {
 			if step, ok := chosen[route.Method+" /api/v2"+strings.TrimPrefix(route.Pattern, "/api/v1")]; ok {
 				steps[route.Method+" "+route.Pattern] = step
 			}
@@ -570,7 +571,7 @@ func callerTourWrites() map[string]testserver.TourStep {
 		}
 		successor := route.Successor.Method + " /api/v2" + route.Successor.Pattern
 		step, ok := chosen[successor]
-		if !ok || route.Successor.Deleted || !slices.Equal(api.PatternWildcards(route.Pattern), api.PatternWildcards(route.Successor.Pattern)) {
+		if !ok || route.Successor.Deleted || !slices.Equal(core.PatternWildcards(route.Pattern), core.PatternWildcards(route.Successor.Pattern)) {
 			continue
 		}
 		for _, row := range table {
@@ -604,7 +605,7 @@ func callerTourWrite(step testserver.TourStep, mount string) callerRequest {
 func callerFilled(t *testing.T, pattern string, path map[string]string, query url.Values) string {
 	t.Helper()
 	target := pattern
-	for _, name := range api.PatternWildcards(pattern) {
+	for _, name := range core.PatternWildcards(pattern) {
 		value, named := path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, pattern)

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var outerSightKeyTable = regexp.MustCompile(`(?i)\brequest_key(s|_steps)\b`)
@@ -43,7 +44,7 @@ func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 	seeds := &testserver.UnreadableRowSeeds{T: t, Rig: rig}
 	private := seeds.Place(apitest.PrivateTestProject)
 
-	mounted := map[string]api.ApiRouteForTest{}
+	mounted := map[string]core.ApiRouteForTest{}
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		mounted[route.Method+" "+route.Pattern] = route
 	}
@@ -201,21 +202,21 @@ func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 	}
 }
 
-func outerSightHolds(t *testing.T, served *api.ServerForTest, mounted map[string]api.ApiRouteForTest, write testserver.UnreadableRowWrite) (bool, string) {
+func outerSightHolds(t *testing.T, served *api.ServerForTest, mounted map[string]core.ApiRouteForTest, write testserver.UnreadableRowWrite) (bool, string) {
 	t.Helper()
 	name := write.Method + " " + write.Path
 	route, found := mounted[name]
 	switch {
 	case !found:
 		t.Fatalf("the server mounts no route %s", name)
-	case route.Sight != api.SightPathForTest:
-		return false, "classed " + route.Sight.String() + ", not " + api.SightPathForTest.String()
-	case api.CallerKindFactsBrowserLateOfForTest(api.CallerKindFactsOfForTest(route.Caller.Kind)):
+	case route.Sight != core.SightPathForTest:
+		return false, "classed " + route.Sight.String() + ", not " + core.SightPathForTest.String()
+	case core.CallerKindFactsBrowserLateOfForTest(core.CallerKindFactsOfForTest(route.Caller.Kind)):
 		t.Fatalf("%s refuses a browser sign-in late: the outer sight hold hands one on there", name)
 	case api.ServerHeldByTheHiddenTargetCheckForTest(served, route):
 		return false, "the hidden-target check holds its rows, not the outer sight hold"
 	}
-	return true, "classed " + api.SightPathForTest.String() + " with no hidden-target check"
+	return true, "classed " + core.SightPathForTest.String() + " with no hidden-target check"
 }
 
 func outerSightKeepsKeys(write testserver.UnreadableRowWrite) bool {

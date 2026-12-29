@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -46,7 +47,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	document := testserver.CreateProjectDocument(t, handler, project, "harbour-notes.md",
 		"# Harbour notes\n\nThe beacon tide table for the north harbour is out.\n")
 	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The beacon tide table is posted at the quay.")
-	const messages = api.SearchDefaultLimitForTest + 5
+	const messages = core.SearchDefaultLimitForTest + 5
 	for n := range messages {
 		id := searchIssueMessage(t, handler, issue.Key, "alice", fmt.Sprintf("Harbour watch log, entry %d.", n))
 		apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+id, apitest.AngledVector(0.85, 10+n))
@@ -66,7 +67,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 		hits = append(hits, result.Kind+"/"+result.ID)
 	}
 	messageHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "message/") })
-	if len(messageHits) < api.SearchDefaultLimitForTest-3 {
+	if len(messageHits) < core.SearchDefaultLimitForTest-3 {
 		t.Fatalf("the page %v holds %d messages, want the rest of the page but one, so the messages' meaning decides nothing", hits, len(messageHits))
 	}
 	if got := ownWindowItemPositions(hits, items); !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
@@ -122,9 +123,9 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 			}
 			api.ServerDetachedForTest(served).Wait()
 			record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
-			if record.Shape != api.SearchShapeMeaningEveryForTest || !slices.Contains(searchStepNames(record.Steps), api.SearchStepEmbedForTest) {
+			if record.Shape != core.SearchShapeMeaningEveryForTest || !slices.Contains(searchStepNames(record.Steps), core.SearchStepEmbedForTest) {
 				t.Errorf("%s ran the shape %q with the steps %v, want %q with an embedding step",
-					row.target, record.Shape, searchStepNames(record.Steps), api.SearchShapeMeaningEveryForTest)
+					row.target, record.Shape, searchStepNames(record.Steps), core.SearchShapeMeaningEveryForTest)
 			}
 		})
 	}
@@ -167,20 +168,20 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['s' || n]
 		from generate_series(1, $3::int) n
-	`, first, embedder.Identity(), api.SearchOwnWindowCommentWindowsForTest-1); err != nil || written.RowsAffected() != api.SearchOwnWindowCommentWindowsForTest-1 {
-		t.Fatalf("give the first comment %d more windows: %v", api.SearchOwnWindowCommentWindowsForTest-1, err)
+	`, first, embedder.Identity(), core.SearchOwnWindowCommentWindowsForTest-1); err != nil || written.RowsAffected() != core.SearchOwnWindowCommentWindowsForTest-1 {
+		t.Fatalf("give the first comment %d more windows: %v", core.SearchOwnWindowCommentWindowsForTest-1, err)
 	}
 	var windows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = $1`,
-		"comment/"+first).Scan(&windows); err != nil || windows != api.SearchOwnWindowCommentWindowsForTest {
-		t.Fatalf("the first comment holds %d windows (%v), want the budget's %d", windows, err, api.SearchOwnWindowCommentWindowsForTest)
+		"comment/"+first).Scan(&windows); err != nil || windows != core.SearchOwnWindowCommentWindowsForTest {
+		t.Fatalf("the first comment holds %d windows (%v), want the budget's %d", windows, err, core.SearchOwnWindowCommentWindowsForTest)
 	}
 
 	page := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
 	if len(page) != 2 || page[0].ID != first || page[1].ID != second {
 		t.Fatalf("the page is %+v, want the comment %s and then %s: the second's window does not fit in the budget", page, first, second)
 	}
-	if keywordOnly := 1.0 / float64(api.SearchFusionKForTest+2); math.Abs(page[1].Rank-keywordOnly) > 1e-12 || page[1].BlockID != nil {
+	if keywordOnly := 1.0 / float64(core.SearchFusionKForTest+2); math.Abs(page[1].Rank-keywordOnly) > 1e-12 || page[1].BlockID != nil {
 		t.Errorf("the second comment scores %v and names the block %v, want its keyword place's score alone, %v, and no block",
 			page[1].Rank, page[1].BlockID, keywordOnly)
 	}
@@ -202,15 +203,15 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 		where kind = 'comment_block' and split_part(id, '#', 1) = $1`, "comment/"+first)
 	apitest.SeedExec(t, database, "relabel them back", `update embeddings set model = $2
 		where kind = 'comment_block' and split_part(id, '#', 1) = $1`, "comment/"+first, embedder.Identity())
-	set := api.SearchNoKindForTest &^ (1 << api.SearchCommentKindForTest)
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "astrolabe", Kinds: set, Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
-	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, api.SearchStatementsMeaningEveryForTest(api.SearchKindsStatementsForTest(set)),
-		api.SearchScanSettingsForTest((*api.SearchMeaningScanForTest), api.SearchStatementBoundForTest),
+	set := core.SearchNoKindForTest &^ (1 << core.SearchCommentKindForTest)
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "astrolabe", Kinds: set, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest(set)),
+		core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest),
 		testserver.PresentMeaningArguments(t, ctx, database, parameters, apitest.QueryVector(), embedder.Identity())...)
 	vectors, _ := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
-	if vectors == 0 || vectors > api.SearchOwnWindowCommentWindowsForTest {
+	if vectors == 0 || vectors > core.SearchOwnWindowCommentWindowsForTest {
 		t.Errorf("the statement read %.0f comment vectors, want some and at most the budget's %d:\n%s",
-			vectors, api.SearchOwnWindowCommentWindowsForTest, explaintest.Outline(t, plan))
+			vectors, core.SearchOwnWindowCommentWindowsForTest, explaintest.Outline(t, plan))
 	}
 }
 
@@ -276,15 +277,15 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 		t.Fatalf("the page answers %v, want the comments in keyword order %v", order, comments)
 	}
 
-	set := api.SearchNoKindForTest &^ (1 << api.SearchCommentKindForTest)
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "astrolabe", Kinds: set, Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
-	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, api.SearchStatementsMeaningEveryForTest(api.SearchKindsStatementsForTest(set)),
-		api.SearchScanSettingsForTest((*api.SearchMeaningScanForTest), api.SearchStatementBoundForTest),
+	set := core.SearchNoKindForTest &^ (1 << core.SearchCommentKindForTest)
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "astrolabe", Kinds: set, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest(set)),
+		core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest),
 		testserver.PresentMeaningArguments(t, t.Context(), database, parameters, apitest.QueryVector(), embedder.Identity())...)
 	vectors, counted := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
-	if counted != api.SearchOwnWindowCommentWindowsForTest+1 || vectors != 0 {
+	if counted != core.SearchOwnWindowCommentWindowsForTest+1 || vectors != 0 {
 		t.Errorf("the statement counted %.0f comment windows and read %.0f vectors, want %d counted and none read:\n%s",
-			counted, vectors, api.SearchOwnWindowCommentWindowsForTest+1, explaintest.Outline(t, plan))
+			counted, vectors, core.SearchOwnWindowCommentWindowsForTest+1, explaintest.Outline(t, plan))
 	}
 }
 
@@ -420,7 +421,7 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'document_block', $1 || '#hidden' || n, 'A window of the private block', md5('hidden' || n), md5('hidden' || n),
 		       (select model from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1), array[$2::text]
-		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, api.SearchOwnWindowDocumentWindowsForTest)
+		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, core.SearchOwnWindowDocumentWindowsForTest)
 	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
 	apitest.SeedExec(t, fixture.Database, "remove the hidden windows", `delete from embeddings
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and split_part(id, '#', 2) like 'hidden%'`, fixture.SpecID)
@@ -429,9 +430,9 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 		t.Fatalf("the author's document ranks %v with the hidden windows and %v without them, want lower with them: the windows do not reach the budget",
 			author.Rank, authorWithout.Rank)
 	}
-	if reader.Rank != readerWithout.Rank || api.DerefForTest(reader.BlockID) != api.DerefForTest(readerWithout.BlockID) || api.DerefForTest(reader.BlockID) != "first" {
+	if reader.Rank != readerWithout.Rank || core.DerefForTest(reader.BlockID) != core.DerefForTest(readerWithout.BlockID) || core.DerefForTest(reader.BlockID) != "first" {
 		t.Errorf("the second person's document ranks %v and names the block %q with the hidden windows, and %v and %q without them, want the same, the first block: windows they may not see spent the budget",
-			reader.Rank, api.DerefForTest(reader.BlockID), readerWithout.Rank, api.DerefForTest(readerWithout.BlockID))
+			reader.Rank, core.DerefForTest(reader.BlockID), readerWithout.Rank, core.DerefForTest(readerWithout.BlockID))
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -73,7 +74,7 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := func(version, query string, inside bool) (string, api.PageForTest[api.LegionObservationItemForTest]) {
+	read := func(version, query string, inside bool) (string, core.PageForTest[api.LegionObservationItemForTest]) {
 		t.Helper()
 		path := "/api/" + version + "/projects/" + apitest.BrokerTestProject + "/legion/observations?from=2026-12-20T08:00:00Z&to=2026-12-20T10:00:00Z" + query
 		response := rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
@@ -81,7 +82,7 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 			response = rig.AsPerson(t, http.MethodGet, path, nil)
 		}
 		apitest.RequireTaken(t, "GET "+path, response, http.StatusOK)
-		return response.Body.String(), apitest.DecodeBody[api.PageForTest[api.LegionObservationItemForTest]](t, response)
+		return response.Body.String(), apitest.DecodeBody[core.PageForTest[api.LegionObservationItemForTest]](t, response)
 	}
 	public := map[string]string{}
 	for _, version := range []string{"v1", "v2"} {
@@ -193,7 +194,7 @@ func TestLegionObservationsAreHeldToSightInBatches(t *testing.T) {
 		response := testserver.ReadObservationsAs(t, rig, version, "")
 		statements.armed.Store(false)
 		apitest.RequireTaken(t, version+" reads the admissions", response, http.StatusOK)
-		answer := apitest.DecodeBody[api.PageForTest[api.LegionObservationItemForTest]](t, response)
+		answer := apitest.DecodeBody[core.PageForTest[api.LegionObservationItemForTest]](t, response)
 		var got []string
 		for _, item := range answer.Items {
 			got = append(got, string(item.Value))
@@ -229,7 +230,7 @@ func TestLegionObservationsAreReadFromOneSnapshot(t *testing.T) {
 			for _, want := range []int{1, 2} {
 				response := testserver.ReadObservationsAs(t, rig, version, "")
 				apitest.RequireTaken(t, version+" reads the changes", response, http.StatusOK)
-				if answer := apitest.DecodeBody[api.PageForTest[api.LegionObservationItemForTest]](t, response); answer.Total != want || len(answer.Items) != want {
+				if answer := apitest.DecodeBody[core.PageForTest[api.LegionObservationItemForTest]](t, response); answer.Total != want || len(answer.Items) != want {
 					t.Errorf("an answer counts %d changes and gives %d, want %d: %s", answer.Total, len(answer.Items), want, response.Body)
 				}
 			}

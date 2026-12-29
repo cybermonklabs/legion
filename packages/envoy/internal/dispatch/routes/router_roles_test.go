@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -127,7 +128,7 @@ func apiTablePatterns(t *testing.T) []string {
 	var patterns []string
 	for _, version := range []int{1, 2} {
 		var body bytes.Buffer
-		if err := api.WriteRouteIndexOf(&body, version, slices.Concat(api.Bindings(api.Deps{}), api.V1LegacyBindings(api.Deps{}))); err != nil {
+		if err := api.WriteRouteIndexOf(&body, version, slices.Concat(api.Bindings(core.Deps{}), api.V1LegacyBindings(core.Deps{}))); err != nil {
 			t.Fatal(err)
 		}
 		var index struct{ Routes, Items []entry }

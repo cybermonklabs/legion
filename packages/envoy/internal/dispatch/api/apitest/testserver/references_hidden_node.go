@@ -5,12 +5,12 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func HideProject(t *testing.T, database *store.Store, deps api.Deps, project string) {
+func HideProject(t *testing.T, database *store.Store, deps core.Deps, project string) {
 	t.Helper()
 	SeedMember(t, database, deps, "alice", "full", "")
 	SeedMember(t, database, deps, "bob", "full", "")

@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -44,7 +44,7 @@ func TestABacklogNotifiesARunningRowBeneathAnUnlabelledIntermediateOfItsOwnProje
 		if read.Code != http.StatusOK {
 			t.Fatalf("premise: read %s (%s): status=%d body=%s", premise.key, premise.name, read.Code, read.Body.String())
 		}
-		if labels := apitest.DecodeBody[model.Issue](t, read).Labels; api.CarriesLegionForTest(labels) != premise.legion {
+		if labels := apitest.DecodeBody[model.Issue](t, read).Labels; core.CarriesLegionForTest(labels) != premise.legion {
 			t.Fatalf("premise: %s (%s) carries the labels %v, want the legion label %t",
 				premise.key, premise.name, labels, premise.legion)
 		}

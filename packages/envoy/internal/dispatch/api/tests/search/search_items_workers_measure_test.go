@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
@@ -234,7 +235,7 @@ func newMeasuredSearchWorker(t *testing.T, database *store.Store, application st
 
 func (w *measuredSearchWorker) start(t *testing.T) {
 	t.Helper()
-	wake := hubtest.Wakes(t, w.database, api.EventsChannel)[0]
+	wake := hubtest.Wakes(t, w.database, core.EventsChannel)[0]
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

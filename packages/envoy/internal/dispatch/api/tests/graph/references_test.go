@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -889,15 +890,15 @@ func TestIssueReferencesRowsCarryTheTreeOfTheirNamesUnderTheHeader(t *testing.T)
 	target := "/api/v1/issues/" + issueKey + "/references"
 	response := apitest.TreesRequest(t, handler, target, true)
 	var answer struct {
-		Links      []api.ReferenceLinkReadForTest `json:"links"`
-		LinkedFrom []api.ReferenceLinkReadForTest `json:"linked_from"`
+		Links      []core.ReferenceLinkReadForTest `json:"links"`
+		LinkedFrom []core.ReferenceLinkReadForTest `json:"linked_from"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode GET %s with the header: %v", target, err)
 	}
 	for _, list := range []struct {
 		name string
-		rows []api.ReferenceLinkReadForTest
+		rows []core.ReferenceLinkReadForTest
 		want model.ReferenceLink
 	}{{"links", answer.Links, want.link}, {"linked_from", answer.LinkedFrom, want.linkedFrom}} {
 		if len(list.rows) != 1 {
@@ -1216,7 +1217,7 @@ func TestReferencesKeepTheExcerptOfATextOpeningWithALongURL(t *testing.T) {
 
 func cutSinceRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, query url.Values, what string) model.GraphReferences {
 	t.Helper()
-	due := fake.Now().Add(api.ReferencesSinceWaitForTest)
+	due := fake.Now().Add(core.ReferencesSinceWaitForTest)
 	answered := apitest.StartRead(t, handler, "/api/v1/references?"+query.Encode())
 	answeredEarly := func() {
 		select {
@@ -1300,7 +1301,7 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 		t.Helper()
 		commentID := comment.ID
 		found := text.Refs(refs.NewReader(ctx, tx, comment.Author, "comment", commentID, text.Origins{}).Mentions("Now see " + targetRef))
-		replacement, _, err := api.PlanFoundReferencesForTest(ctx, tx, "comment", commentID, found, nil)
+		replacement, _, err := core.PlanFoundReferencesForTest(ctx, tx, "comment", commentID, found, nil)
 		if err != nil {
 			t.Fatalf("plan comment %s's references: %v", commentID, err)
 		}
@@ -1449,18 +1450,18 @@ func TestReferencesExcerptsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	testserver.CreateProjectDocument(t, handler, "OPS", "Design notes", "# Design\n\nThe *plan* lives in dispatch://"+parent.Key+" and nowhere else.\n")
 
 	target := "/api/v1/references?" + url.Values{"to": {"dispatch://" + parent.Key}}.Encode()
-	excerpts := func(trees bool) map[string]api.GraphExcerptReadForTest {
+	excerpts := func(trees bool) map[string]core.GraphExcerptReadForTest {
 		t.Helper()
 		var answer struct {
 			Edges []struct {
-				Kind    string                       `json:"kind"`
-				Excerpt *api.GraphExcerptReadForTest `json:"excerpt"`
+				Kind    string                        `json:"kind"`
+				Excerpt *core.GraphExcerptReadForTest `json:"excerpt"`
 			} `json:"edges"`
 		}
 		if err := json.Unmarshal(apitest.TreesRequest(t, handler, target, trees).Body.Bytes(), &answer); err != nil {
 			t.Fatalf("decode GET %s (trees=%v): %v", target, trees, err)
 		}
-		byKind := make(map[string]api.GraphExcerptReadForTest, len(answer.Edges))
+		byKind := make(map[string]core.GraphExcerptReadForTest, len(answer.Edges))
 		for _, edge := range answer.Edges {
 			if edge.Excerpt == nil {
 				t.Fatalf("GET %s (trees=%v): the %s edge carries no excerpt", target, trees, edge.Kind)

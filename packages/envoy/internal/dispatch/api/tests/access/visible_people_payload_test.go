@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
@@ -130,7 +131,7 @@ func TestLimitedPeopleNamedOnItemsAndNotRoutingOnly(t *testing.T) {
 				}
 				var events []threadEvent
 				if version == "v2" {
-					events = apitest.DecodeBody[api.PageForTest[threadEvent]](t, read).Items
+					events = apitest.DecodeBody[core.PageForTest[threadEvent]](t, read).Items
 				} else {
 					events = apitest.DecodeBody[[]threadEvent](t, read)
 				}
@@ -192,7 +193,7 @@ func TestLimitedPeopleNamedOnItemsAndNotRoutingOnly(t *testing.T) {
 	response := f.Send(t, http.MethodPost, "/api/v2/issues/"+visibleIssue+"/comments",
 		map[string]string{"body": "A reply with no incidental subscriber.", "reply_to": withoutSubscriber}, apitest.AccessRestricted)
 	apitest.NamedPersonStatus(t, "limited reply without audience stripping", response, http.StatusCreated)
-	if audience := apitest.DecodeBody[api.WriteRecipientFieldsForTest](t, response).Recipients; audience == nil || audience.Known || len(audience.EventIDs) == 0 {
+	if audience := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, response).Recipients; audience == nil || audience.Known || len(audience.EventIDs) == 0 {
 		t.Errorf("limited reply without audience stripping: got %+v, want a write with unknown audience", audience)
 	}
 	if got := assign(named); got != http.StatusOK {

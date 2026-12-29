@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -57,7 +58,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			}
 			lifetime, stop := context.WithCancel(t.Context())
 			defer stop()
-			served := api.RegisterForTest(http.NewServeMux(), lifetime, api.Deps{AgentPublisher: publisher})
+			served := api.RegisterForTest(http.NewServeMux(), lifetime, core.Deps{AgentPublisher: publisher})
 
 			pending := *api.NewPendingMessageDeliveryForTest(api.PendingMessageDeliveryFieldsForTest{Resolved: *api.NewResolvedMentionForTest(api.ResolvedMentionFieldsForTest{AttemptSessionID: "ses_stalled", Delivery: "send"})})
 			queue := func(key string) (api.SendOutcomeForTest, error) {
@@ -98,7 +99,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			waiting, continued := make(chan uint64, 1), make(chan time.Time, 1)
 			go func() {
 				waiting <- goroutinetest.ID()
-				api.NatsExitWaitArmForTest(api.ServerNatsExitForTest(served), deadline)
+				core.NatsExitWaitArmForTest(api.ServerNatsExitForTest(served), deadline)
 				api.ServerWaitBackgroundForTest(served)
 				continued <- time.Now()
 			}()

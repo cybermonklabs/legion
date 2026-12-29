@@ -22,10 +22,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -995,7 +995,7 @@ func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
 				t.Fatal("the read did not reach the statement that publishes the private run")
 			}
 			apitest.WantStatus(t, path, answer, http.StatusOK)
-			read := apitest.DecodeBody[api.PageForTest[includedStepsRow]](t, answer)
+			read := apitest.DecodeBody[core.PageForTest[includedStepsRow]](t, answer)
 			if len(read.Items) != 1 || read.Items[0].Key != issue {
 				t.Fatalf("the in-flight list must keep its visible issue: %s", answer.Body.String())
 			}
@@ -1011,7 +1011,7 @@ func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
 			}
 			global := "/api/v2/issues?project=VAULT&include=steps"
 			fresh := apitest.WantStatus(t, global, apitest.DispatchRequest(t, handler, http.MethodGet, global, nil, "bob"), http.StatusOK)
-			if result := apitest.DecodeBody[api.PageForTest[includedStepsRow]](t, fresh); len(result.Items) != 0 || result.Total != 0 {
+			if result := apitest.DecodeBody[core.PageForTest[includedStepsRow]](t, fresh); len(result.Items) != 0 || result.Total != 0 {
 				t.Errorf("a fresh global list exposes the private project: %s", fresh.Body.String())
 			}
 			private := "/api/v2/projects/VAULT/issues?include=steps"
@@ -1048,7 +1048,7 @@ func TestAContinuedPageTakesOnlyTheRunsItSendsAndCountsThemAll(t *testing.T) {
 			if !slices.Equal(took, []int64{sent}) {
 				t.Errorf("%s took %v runs from the database, want one read of %d", target, took, sent)
 			}
-			for _, row := range apitest.DecodeBody[api.PageForTest[includedStepsRow]](t, resp).Items {
+			for _, row := range apitest.DecodeBody[core.PageForTest[includedStepsRow]](t, resp).Items {
 				pages++
 				if row.Steps == nil || row.StepCount == nil || len(*row.Steps) != sent || *row.StepCount != runs {
 					t.Errorf("%s gives %s other than its first %d runs and the count of its %d", target, row.Key, sent, runs)
@@ -1068,7 +1068,7 @@ func writeRunPastTheRoutes(t *testing.T, database *store.Store, issue string, st
 		_, _, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
 			ID: uuid.NewString(), Issue: issue, Task: new("a"), Kind: new(workflowstore.StepKindStep),
 			Role: new("implementer"), Place: new(1), Generation: new(int64(1)), StartedAt: &started,
-		}, model.Actor{Kind: "session", ID: "legion-daemon:" + api.LegionProjectOfForTest(issue)}, started)
+		}, model.Actor{Kind: "session", ID: "legion-daemon:" + core.LegionProjectOfForTest(issue)}, started)
 		return err
 	})
 }
@@ -1163,7 +1163,7 @@ func TestAContinuedPageWithStepsReadsAccessAndRunsInItsOwnSnapshot(t *testing.T)
 			}
 			apitest.WantStatus(t, target, resp, http.StatusOK)
 			ran := 0
-			for _, row := range apitest.DecodeBody[api.PageForTest[includedStepsRow]](t, resp).Items {
+			for _, row := range apitest.DecodeBody[core.PageForTest[includedStepsRow]](t, resp).Items {
 				if !slices.Contains(vault, row.Key) {
 					continue
 				}

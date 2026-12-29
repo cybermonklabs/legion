@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -445,12 +446,12 @@ func TestTheOutageEndClosesAnIssueWithNoChecks(t *testing.T) {
 	rig := testserver.NewOutageRig(t)
 	join := rig.Send(t, "close-check-join", apitest.OutageJoin(1, 11, "A/x", "launch refused: no pod"))
 	apitest.RequireTaken(t, "join outage", join, http.StatusOK)
-	issue := apitest.DecodeBody[api.LegionOutageRecordForTest](t, join).Issue
+	issue := apitest.DecodeBody[core.LegionOutageRecordForTest](t, join).Issue
 	apitest.CloseCheckStoredMerge(t, rig.Database, issue)
 
 	end := rig.Send(t, "close-check-end", map[string]any{"action": "end", "item": 1, "effect": 12})
 	apitest.RequireTaken(t, "end outage", end, http.StatusOK)
-	if ended := apitest.DecodeBody[api.LegionOutageRecordForTest](t, end); !ended.Ended || ended.Issue != issue {
+	if ended := apitest.DecodeBody[core.LegionOutageRecordForTest](t, end); !ended.Ended || ended.Issue != issue {
 		t.Errorf("end outage = %+v, want ended on %s", ended, issue)
 	}
 	apitest.CloseCheckStatus(t, rig.Database, issue, "done", true)
@@ -929,7 +930,7 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	options.Settle, options.BrowserPeers = time.Hour, true
 	rig := testserver.NewLegionStatusRigOn(t, options)
 	documents := rig.Deps.Docs.(*docs.Service)
-	parent := rig.Issue(t, []string{api.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
+	parent := rig.Issue(t, []string{core.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
 	sibling := rig.Issue(t, nil, parent, "todo")
 	child := rig.Issue(t, nil, parent, "todo")
 	grandchild := rig.Issue(t, nil, child, "todo")

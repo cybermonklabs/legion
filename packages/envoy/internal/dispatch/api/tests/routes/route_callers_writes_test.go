@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -38,7 +39,7 @@ func callerWrites() map[string]callerRequest {
 	}
 	hook := func(mount string, write func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend) {
 		method, pattern, _ := strings.Cut(mount, " ")
-		for _, at := range []string{pattern, api.TestHookV2PatternForTest(pattern)} {
+		for _, at := range []string{pattern, core.TestHookV2PatternForTest(pattern)} {
 			add(method+" "+at, func(t *testing.T, tour *testserver.RouteTour) callerSend { return write(t, tour, at) })
 		}
 	}
@@ -77,7 +78,7 @@ func callerWrites() map[string]callerRequest {
 	add("POST /api/v2/issues/{key}/notice-comments", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		made := tour.Issue(t)
 		return callerSend{target: "/api/v2/issues/" + made.Key + "/notice-comments", body: map[string]any{
-			"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": model.Actor{Kind: "session", ID: api.LegionDaemonSessionOfForTest(made.Key)},
+			"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": model.Actor{Kind: "session", ID: core.LegionDaemonSessionOfForTest(made.Key)},
 		}}
 	})
 	add("POST /api/v1/comments/{id}/resolve", byID("/api/v1/comments/", "/resolve", comment, nil))
@@ -246,7 +247,7 @@ func callerWrites() map[string]callerRequest {
 			Address string `json:"address"`
 		}](t, constrained).Address
 		return callerSend{target: "/api/v1/issues/" + made.Key + apitest.NodePath(requirement, "pointers"), body: map[string]any{
-			"kind": graphstore.TupleConstrainedBy, "action": api.PointerAppendForTest, "to": constraint,
+			"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": constraint,
 		}}
 	})
 

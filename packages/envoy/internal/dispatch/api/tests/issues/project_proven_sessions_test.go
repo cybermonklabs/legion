@@ -9,10 +9,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -59,7 +59,7 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 	requireRefused := func(t *testing.T, what string, response *httptest.ResponseRecorder) {
 		t.Helper()
 		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() ||
-			response.Header().Get("WWW-Authenticate") != api.InsufficientScopeChallengeForTest(model.ScopeSettings) {
+			response.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopeSettings) {
 			t.Errorf("%s: status=%d body=%s, want 403 %s naming settings", what, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
 	}
@@ -207,7 +207,7 @@ func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 			}
 			if update := apitest.LatestProjectUpdate(t, database, project); update.DefaultRepo == nil || *update.DefaultRepo != "acme/widgets" {
 				t.Errorf("%s's project.updated event carries default_repo %q, want acme/widgets, which the row held when it committed",
-					write.name, api.DerefForTest(update.DefaultRepo))
+					write.name, core.DerefForTest(update.DefaultRepo))
 			}
 		})
 	}

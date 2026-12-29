@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -458,7 +459,7 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 		Credential: &model.Credential{Scopes: model.Scopes, Session: proved},
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/X/comments", nil)
-	actor, err := api.ServerBearerSessionActorForTest((&api.ServerForTest{}), request, brokered, nil)
+	actor, err := api.ServerBearerSessionActorForTest((&api.ServerForTest{Server: &core.Server{}}), request, brokered, nil)
 	if err != nil {
 		t.Fatalf("resolve the broker-issued credential: %v", err)
 	}
@@ -466,7 +467,7 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 		t.Fatalf("the actor records %+v, want an act naming the session the credential proved", actor.Act)
 	}
 	personal := model.Actor{Owner: &owner, Credential: &model.Credential{Scopes: model.Scopes, TokenID: "t-1"}}
-	claimedActor, err := api.ServerBearerSessionActorForTest((&api.ServerForTest{}), request,
+	claimedActor, err := api.ServerBearerSessionActorForTest((&api.ServerForTest{Server: &core.Server{}}), request,
 		model.Actor{Kind: "session", Owner: personal.Owner, Credential: personal.Credential},
 		&model.Actor{Kind: "session", ID: claimed})
 	if err != nil {

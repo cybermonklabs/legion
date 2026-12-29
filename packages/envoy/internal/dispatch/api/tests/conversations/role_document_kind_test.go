@@ -15,6 +15,7 @@ import (
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -192,7 +193,7 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 		t.Fatalf("read the coverage: status=%d body=%s", coverageRead.Code, coverageRead.Body.String())
 	}
 	coverage := apitest.DecodeBody[displaymodel.IssueCoverage](t, coverageRead)
-	if requirement := apitest.RequirementOf(t, coverage, "r1"); !coverage.HasPlan || requirement.PlanTasks != 1 || slices.Contains(coverage.Gaps, "r1 "+dispatchapi.NoPlanTaskReasonForTest) {
+	if requirement := apitest.RequirementOf(t, coverage, "r1"); !coverage.HasPlan || requirement.PlanTasks != 1 || slices.Contains(coverage.Gaps, "r1 "+core.NoPlanTaskReasonForTest) {
 		t.Fatalf("the coverage reads has_plan %t, r1 %+v and gaps %q; want the plan task of the plan's Markdown counted",
 			coverage.HasPlan, requirement, coverage.Gaps)
 	}
@@ -236,7 +237,7 @@ func requireEarlierFileVersion(t *testing.T, handler http.Handler, artifactID, i
 	}
 }
 
-func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps dispatchapi.Deps, artifactID string) {
+func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps core.Deps, artifactID string) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -244,7 +245,7 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps dispat
 		t.Fatalf("begin the plan review: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	artifact, err := dispatchapi.LoadArtifactRowByIDForTest(ctx, tx, artifactID)
+	artifact, err := core.LoadArtifactRowByIDForTest(ctx, tx, artifactID)
 	if err != nil {
 		t.Fatalf("read the plan: %v", err)
 	}

@@ -5,13 +5,13 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func (c *SocketClient) AgentFrame(t *testing.T, sub, event string) string {
 	t.Helper()
 	frame := c.Next(t, "the "+event+" of "+sub)
-	agent, ok := frame.(api.LiveAgentFrame)
+	agent, ok := frame.(core.LiveAgentFrame)
 	if !ok || agent.Sub != sub || agent.Event != event {
 		t.Fatalf("frame = %+v, want the %s of %s", frame, event, sub)
 	}

@@ -10,9 +10,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -33,7 +33,7 @@ Skills: using-dispatch
 Inspect the stored payload.
 :::
 `)
-	project := api.LegionProjectOfForTest(rig.Issue.Key)
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
 	planID := uuid.NewString()
 	audit := workflowstore.PlanTask{
 		ID: "audit", BlockID: document.RefKey + "#audit@1", Role: "prober", Type: "testing",

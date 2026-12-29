@@ -3,21 +3,21 @@
 package testserver
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func ListenerConnected(note api.DeliveryHubNoteForTest) bool {
-	return api.DeliveryHubNoteWhatForTest(&note) == "connected"
+func ListenerConnected(note core.DeliveryHubNoteForTest) bool {
+	return core.DeliveryHubNoteWhatForTest(&note) == "connected"
 }
 
 func (r *HubRig) OwesView(key string) string {
 	now := r.Clock.Now()
-	api.DeliveryHubMuForTest(r.Hub).Lock()
-	defer api.DeliveryHubMuForTest(r.Hub).Unlock()
-	if api.DeliveryHubGenerationForTest(r.Hub) == nil {
+	core.DeliveryHubMuForTest(r.Hub).Lock()
+	defer core.DeliveryHubMuForTest(r.Hub).Unlock()
+	if core.DeliveryHubGenerationForTest(r.Hub) == nil {
 		return "no generation running"
 	}
-	view, held := api.HubGenerationViewsForTest(api.DeliveryHubGenerationForTest(r.Hub))[key]
+	view, held := core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(r.Hub))[key]
 	if !held {
 		return "no view held under its key"
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -225,7 +226,7 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
 	handler, _, served := testserver.CachedRouteStatusServer(t, roster)
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
 	key := apitest.RoutedIssueKey(t, handler, "role:sre")
 	before := roster.Lookups.Load()
 
@@ -255,7 +256,7 @@ func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	roster := &apitest.FakeRoster{}
 	roster.Down.Store(true)
 	handler, _, served := testserver.CachedRouteStatusServer(t, roster)
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
 	before := roster.Lookups.Load()
 
 	for read := 1; read <= 2; read++ {
@@ -284,7 +285,7 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 		{"session_id":"c","title":"newest","machine_id":"box-c","last_seen":300}
 	]`)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
 	key := apitest.RoutedIssueKey(t, handler, "role:sre")
 
 	const readers = 8
@@ -331,9 +332,9 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 		}
 	}
 
-	api.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
-	cached := api.RouteRosterSessionsForTest(api.RosterCacheBuiltForTest(api.ServerRostersForTest(served)))
-	api.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()
+	core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
+	cached := core.RouteRosterSessionsForTest(core.RosterCacheBuiltForTest(api.ServerRostersForTest(served)))
+	core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()
 	sent := make([]agentRow, len(cached))
 	for index, session := range cached {
 		sent[index] = agentRow{session.SessionID, session.Host}
@@ -352,7 +353,7 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	t.Parallel()
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
-	_, calls, release := heldRosterMux(t, mux, api.Deps{Store: database, Identity: apitest.HeaderIdentity(database)})
+	_, calls, release := heldRosterMux(t, mux, core.Deps{Store: database, Identity: apitest.HeaderIdentity(database)})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -393,7 +394,7 @@ func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testi
 	mux := http.NewServeMux()
 	lifetime, shutdown := context.WithCancel(context.Background())
 	shutdown()
-	api.RegisterForTest(mux, lifetime, api.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listenerURL)})
+	api.RegisterForTest(mux, lifetime, core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listenerURL)})
 
 	for read := 1; read <= 2; read++ {
 		if got := agentIDs(t, mux); !reflect.DeepEqual(got, []string{"ses-live"}) {
@@ -423,7 +424,7 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Retry-After", "1")
-		api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service starting", "code": "starting"})
+		core.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service starting", "code": "starting"})
 	}))
 	testcleanup.Add(t, plain.Close)
 	response := apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, plain.URL, storetest.Open(t)), http.MethodGet, "/api/v1/agents", nil, "alice")

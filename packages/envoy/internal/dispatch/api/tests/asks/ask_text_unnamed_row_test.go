@@ -11,7 +11,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -47,8 +48,8 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		}](t, uploaded).Artifact
 	}
 	source := upload(apitest.RandomBlockID(t, graphstore.MaxAddressBytes))
-	if graphstore.AddressFits(source.RefKey) || len(source.RefKey) > api.MaxNewArtifactKeyBytesForTest {
-		t.Fatalf("the source document's key is %d bytes, want past the store's bound %d and within %d", len(source.RefKey), graphstore.MaxAddressBytes, api.MaxNewArtifactKeyBytesForTest)
+	if graphstore.AddressFits(source.RefKey) || len(source.RefKey) > core.MaxNewArtifactKeyBytesForTest {
+		t.Fatalf("the source document's key is %d bytes, want past the store's bound %d and within %d", len(source.RefKey), graphstore.MaxAddressBytes, core.MaxNewArtifactKeyBytesForTest)
 	}
 	apitest.AwaitIndexedAskBlock(t, handler, source.ID, "ship", "Ship on Monday?")
 	var askID string

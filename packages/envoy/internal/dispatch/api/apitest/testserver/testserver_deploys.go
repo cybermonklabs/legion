@@ -4,10 +4,11 @@ package testserver
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type deploysTestOptions struct {
-	DeployRecorderRows api.DeployRecorderRows
+	DeployRecorderRows core.DeployRecorderRows
 }
 
 func deploysTestInput(options deploysTestOptions) api.DeploysDepsInput {

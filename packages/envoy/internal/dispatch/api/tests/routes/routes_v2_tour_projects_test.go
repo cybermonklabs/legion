@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -53,13 +53,13 @@ func TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow(t *testing.T) {
 		ids = append(ids, id)
 	}
 	at := func(hours int) string { return start.Add(time.Duration(hours) * time.Hour).Format(time.RFC3339) }
-	read := func(query url.Values) api.PageForTest[model.NearCopyCheck] {
+	read := func(query url.Values) core.PageForTest[model.NearCopyCheck] {
 		t.Helper()
 		response := tour.Send(t, route, testserver.TourRequest{Path: map[string]string{"key": project}, Query: query, As: testserver.TourPerson("alice")}, "")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET with %v: %d %s", query, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.PageForTest[model.NearCopyCheck]](t, response)
+		return apitest.DecodeBody[core.PageForTest[model.NearCopyCheck]](t, response)
 	}
 	for _, want := range []struct {
 		name         string
@@ -67,12 +67,12 @@ func TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow(t *testing.T) {
 		rows         []string
 		total, limit int
 	}{
-		{"no window", nil, ids, 3, api.NearCopyChecksPageMaxForTest},
-		{"from the second row's instant", url.Values{"from": {at(1)}}, ids[1:], 2, api.NearCopyChecksPageMaxForTest},
-		{"to the third row's instant", url.Values{"to": {at(2)}}, ids[:2], 2, api.NearCopyChecksPageMaxForTest},
-		{"between the two", url.Values{"from": {at(1)}, "to": {at(2)}}, ids[1:2], 1, api.NearCopyChecksPageMaxForTest},
+		{"no window", nil, ids, 3, core.NearCopyChecksPageMaxForTest},
+		{"from the second row's instant", url.Values{"from": {at(1)}}, ids[1:], 2, core.NearCopyChecksPageMaxForTest},
+		{"to the third row's instant", url.Values{"to": {at(2)}}, ids[:2], 2, core.NearCopyChecksPageMaxForTest},
+		{"between the two", url.Values{"from": {at(1)}, "to": {at(2)}}, ids[1:2], 1, core.NearCopyChecksPageMaxForTest},
 		{"one row from the second", url.Values{"limit": {"1"}, "offset": {"1"}}, ids[1:2], 3, 1},
-		{"past the last row", url.Values{"offset": {"3"}}, []string{}, 3, api.NearCopyChecksPageMaxForTest},
+		{"past the last row", url.Values{"offset": {"3"}}, []string{}, 3, core.NearCopyChecksPageMaxForTest},
 	} {
 		answer := read(want.query)
 		got := make([]string, 0, len(answer.Items))
@@ -143,7 +143,7 @@ func TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow(t *testing.T) {
 	if synced.Code != http.StatusOK {
 		t.Fatalf("the sync of the one source answered %d %s, want 200", synced.Code, synced.Body.String())
 	}
-	answer := apitest.DecodeBody[api.PageForTest[model.ArchitectureSource]](t, synced)
+	answer := apitest.DecodeBody[core.PageForTest[model.ArchitectureSource]](t, synced)
 	if answer.Total != 1 || len(answer.Items) != 1 || answer.Items[0].Repo != repo || answer.Items[0].LastError == nil {
 		t.Fatalf("the sync of the one source answered %s, want its one row with the branch's failure in last_error", synced.Body.String())
 	}

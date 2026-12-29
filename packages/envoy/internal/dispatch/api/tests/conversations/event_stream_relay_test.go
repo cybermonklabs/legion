@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -43,7 +44,7 @@ func secondProcessHandler(t *testing.T, database *store.Store) http.Handler {
 	return handler
 }
 
-func secondProcess(t *testing.T, database *store.Store) (http.Handler, *api.EventStreamRelayForTest) {
+func secondProcess(t *testing.T, database *store.Store) (http.Handler, *core.EventStreamRelayForTest) {
 	t.Helper()
 	second := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
@@ -93,18 +94,18 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 	}
 }
 
-func newCountedRelay(t *testing.T, deps api.Deps) (*api.EventStreamRelayForTest, chan struct{}, *relayClock) {
+func newCountedRelay(t *testing.T, deps core.Deps) (*core.EventStreamRelayForTest, chan struct{}, *relayClock) {
 	t.Helper()
 	lifetime, stop := context.WithCancel(t.Context())
 	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), lifetime)
 	fake := newRelayClock(t, relay)
 	reads := make(chan struct{}, 1024)
-	(*api.EventStreamRelayAroundPageForTest(relay)) = func() func() {
+	(*core.EventStreamRelayAroundPageForTest(relay)) = func() func() {
 		return func() { reads <- struct{}{} }
 	}
 	testcleanup.Add(t, func() {
 		stop()
-		testwait.Returns(t, "the counted relay's generation goroutines (its listener and its run) to return once its lifetime ended", api.EventStreamRelayWaitFuncForTest(relay))
+		testwait.Returns(t, "the counted relay's generation goroutines (its listener and its run) to return once its lifetime ended", core.EventStreamRelayWaitFuncForTest(relay))
 	})
 	return relay, reads, fake
 }
@@ -117,7 +118,7 @@ type relayClock struct {
 	generation            uint64
 }
 
-func newRelayClock(t *testing.T, relay *api.EventStreamRelayForTest) *relayClock {
+func newRelayClock(t *testing.T, relay *core.EventStreamRelayForTest) *relayClock {
 	t.Helper()
 	database := api.ServerDepsForTest(api.EventStreamRelayServerForTest(relay)).Store.Pool.Config().ConnConfig.Database
 	if slices.ContainsFunc(testserver.QuietServersOn(database), func(quiet *testserver.QuietServer) bool { return quiet.Relaying.Load() }) {
@@ -129,7 +130,7 @@ func newRelayClock(t *testing.T, relay *api.EventStreamRelayForTest) *relayClock
 		idle:       map[time.Time]int{},
 		own:        map[time.Time]int{},
 	}
-	(*api.EventStreamRelayClockForTest(relay)) = c
+	(*core.EventStreamRelayClockForTest(relay)) = c
 	return c
 }
 
@@ -268,11 +269,11 @@ func (c *relayClock) awaitOneTimer(t *testing.T, what string) time.Time {
 }
 
 type relayReceipt struct {
-	event api.RelayedEventForTest
+	event core.RelayedEventForTest
 	open  bool
 }
 
-func receiveRelayedOn(t *testing.T, fake *relayClock, database *store.Store, subscription <-chan api.RelayedEventForTest) api.RelayedEventForTest {
+func receiveRelayedOn(t *testing.T, fake *relayClock, database *store.Store, subscription <-chan core.RelayedEventForTest) core.RelayedEventForTest {
 	t.Helper()
 	var receipt relayReceipt
 	horizontest.PollInProcess(t, "the relay's next event", database, func() bool {
@@ -291,7 +292,7 @@ func receiveRelayedOn(t *testing.T, fake *relayClock, database *store.Store, sub
 	return receipt.event
 }
 
-func receiveRelayedThroughOn(t *testing.T, fake *relayClock, database *store.Store, subscription <-chan api.RelayedEventForTest, after, last int64) {
+func receiveRelayedThroughOn(t *testing.T, fake *relayClock, database *store.Store, subscription <-chan core.RelayedEventForTest, after, last int64) {
 	t.Helper()
 	for previous := after; previous != last; {
 		id := receiveRelayedOn(t, fake, database, subscription).Event.ID
@@ -302,7 +303,7 @@ func receiveRelayedThroughOn(t *testing.T, fake *relayClock, database *store.Sto
 	}
 }
 
-func quietRelayReads(t *testing.T, fake *relayClock, relay *api.EventStreamRelayForTest, database *store.Store, reads <-chan struct{}) {
+func quietRelayReads(t *testing.T, fake *relayClock, relay *core.EventStreamRelayForTest, database *store.Store, reads <-chan struct{}) {
 	t.Helper()
 	head := apitest.EventHead(t, database)
 	horizontest.PollInProcess(t, fmt.Sprintf("the relay to have published through event %d, the log's head", head), database, func() bool {
@@ -339,9 +340,9 @@ func relayBackends(t *testing.T, database *store.Store, dials *apitest.ListenerD
 	return connected
 }
 
-func waitRelayStopped(t *testing.T, database *store.Store, relay *api.EventStreamRelayForTest, dials *apitest.ListenerDials, when string) {
+func waitRelayStopped(t *testing.T, database *store.Store, relay *core.EventStreamRelayForTest, dials *apitest.ListenerDials, when string) {
 	t.Helper()
-	testwait.Returns(t, "every goroutine of the relay to return "+when, api.EventStreamRelayRunningForTest(relay).Wait)
+	testwait.Returns(t, "every goroutine of the relay to return "+when, core.EventStreamRelayRunningForTest(relay).Wait)
 	for _, conn := range dials.Dialed() {
 		if !conn.IsClosed() {
 			t.Fatalf("the relay's listener connection to backend %d is still open %s", conn.PgConn().PID(), when)
@@ -353,10 +354,10 @@ func waitRelayStopped(t *testing.T, database *store.Store, relay *api.EventStrea
 	})
 }
 
-func relayStartsRead(relay *api.EventStreamRelayForTest) int {
-	api.EventStreamRelayMuForTest(relay).Lock()
-	defer api.EventStreamRelayMuForTest(relay).Unlock()
-	return api.EventStreamRelayStartsReadForTest(relay)
+func relayStartsRead(relay *core.EventStreamRelayForTest) int {
+	core.EventStreamRelayMuForTest(relay).Lock()
+	defer core.EventStreamRelayMuForTest(relay).Unlock()
+	return core.EventStreamRelayStartsReadForTest(relay)
 }
 
 // TestEventStreamRelayReadsNothingWithoutASubscriber: a process nobody streams from holds no
@@ -415,20 +416,20 @@ func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
 	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), t.Context())
 	dials := testserver.RecordRelayDials(relay, deps)
-	testwait.Returns(t, "the relay's wait, with no generation running", api.EventStreamRelayWaitFuncForTest(relay))
+	testwait.Returns(t, "the relay's wait, with no generation running", core.EventStreamRelayWaitFuncForTest(relay))
 
-	subscription, err := api.EventStreamRelaySubscribeForTest(relay, t.Context(), api.LiveEventsBufferForTest)
+	subscription, err := core.EventStreamRelaySubscribeForTest(relay, t.Context(), api.LiveEventsBufferForTest)
 	if err == nil {
-		api.RelaySubscriptionCancelForTest(&subscription)()
+		core.RelaySubscriptionCancelForTest(&subscription)()
 		t.Fatal("a subscribe after the relay's wait began was served; want it refused SHUTTING_DOWN")
 	}
-	var refusal *api.ApiErrorForTest
-	if !errors.As(err, &refusal) || api.ApiErrorCodeForTest(refusal) != apicode.ShuttingDown {
+	var refusal *core.ApiErrorForTest
+	if !errors.As(err, &refusal) || core.ApiErrorCodeForTest(refusal) != apicode.ShuttingDown {
 		t.Fatalf("a subscribe after the relay's wait began answered %v; want SHUTTING_DOWN", err)
 	}
-	api.EventStreamRelayMuForTest(relay).Lock()
-	started := api.EventStreamRelayGenerationForTest(relay) != nil || api.EventStreamRelayStartingForTest(relay) != nil || api.EventStreamRelayStartsReadForTest(relay) != 0
-	api.EventStreamRelayMuForTest(relay).Unlock()
+	core.EventStreamRelayMuForTest(relay).Lock()
+	started := core.EventStreamRelayGenerationForTest(relay) != nil || core.EventStreamRelayStartingForTest(relay) != nil || core.EventStreamRelayStartsReadForTest(relay) != 0
+	core.EventStreamRelayMuForTest(relay).Unlock()
 	if started {
 		t.Fatal("the refused subscribe began a generation of the relay; want none started")
 	}
@@ -446,7 +447,7 @@ func TestEventStreamRelayReadsEachCommitOnceForEverySubscriber(t *testing.T) {
 	issue := testserver.CreatePlainIssue(t, handler, "TEST")
 	relay, reads, fake := newCountedRelay(t, deps)
 	dials := testserver.RecordRelayDials(relay, deps)
-	subscriptions := make([]<-chan api.RelayedEventForTest, subscribers)
+	subscriptions := make([]<-chan core.RelayedEventForTest, subscribers)
 	for index := range subscriptions {
 		subscriptions[index], _, _ = testserver.SubscribeRelay(t, relay)
 	}
@@ -534,13 +535,13 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	dials := testserver.RecordRelayDials(relay, deps)
 	subscription, _, opened := testserver.SubscribeRelay(t, relay)
 	apitest.WaitListening(t, database, "the relay's listener holding a LISTEN", dials)
-	fake.moveTo(t, "the relay's initial catch-up coalescing window", fake.Now().Add(api.EventStreamRelayWindowForTest(relay)))
+	fake.moveTo(t, "the relay's initial catch-up coalescing window", fake.Now().Add(core.EventStreamRelayWindowForTest(relay)))
 	testwait.Receive(t, "the relay's initial catch-up read to finish", held)
 	quietRelayReads(t, fake, relay, database, reads)
 
 	drainRelayReads(held)
 	low, high, commitLow := apitest.AppendOutOfOrder(t, database, deps.Events, issue, other)
-	fake.moveTo(t, "the relay's coalescing window for the higher id's commit", fake.Now().Add(api.EventStreamRelayWindowForTest(relay)))
+	fake.moveTo(t, "the relay's coalescing window for the higher id's commit", fake.Now().Add(core.EventStreamRelayWindowForTest(relay)))
 	awaitRelayReadBelow(t, relay, held, low, events.GapHeld)
 	select {
 	case event := <-subscription:
@@ -548,7 +549,7 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	default:
 	}
 	before := apitest.Acquires(deps.Store)
-	first := cmp.Or((*api.EventStreamRelayGapFallbackForTest(relay)), api.EventRelayGapMinForTest)
+	first := cmp.Or((*core.EventStreamRelayGapFallbackForTest(relay)), core.EventRelayGapMinForTest)
 	delays := []time.Duration{first, 2 * first, 4 * first}
 	for n, delay := range delays {
 		what := fmt.Sprintf("the relay's gap re-read %d of %d timer", n+1, len(delays))
@@ -588,7 +589,7 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	var down atomic.Bool
 	down.Store(true)
 	var dials apitest.ListenerDials
-	(*api.EventStreamRelayDialForTest(relay)) = dials.Wrap(func(ctx context.Context) (*pgx.Conn, error) {
+	(*core.EventStreamRelayDialForTest(relay)) = dials.Wrap(func(ctx context.Context) (*pgx.Conn, error) {
 		if down.Load() {
 			return nil, errors.New("the listener has no connection")
 		}
@@ -603,7 +604,7 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	}
 	down.Store(false)
 	fake.moveTo(t, "the backoff the relay's listener waits after its dial failed", backoff)
-	fake.AwaitArmedAt(t, "the catch-up the relay's redial wakes to wait its coalescing window", fake.Now().Add(api.EventStreamRelayWindowForTest(relay)))
+	fake.AwaitArmedAt(t, "the catch-up the relay's redial wakes to wait its coalescing window", fake.Now().Add(core.EventStreamRelayWindowForTest(relay)))
 	idle := backoff.Add(pglisten.DefaultListenIdle)
 	fake.AwaitArmedAt(t, "the redialed listener's wait for a notification, one idle period after its LISTEN", idle)
 	select {
@@ -613,11 +614,11 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	}
 	fake.awaitNoStatement(t, "the redial's catch-up coalescing window")
 	if armed, moved := fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-		window := now.Add(api.EventStreamRelayWindowForTest(relay))
+		window := now.Add(core.EventStreamRelayWindowForTest(relay))
 		return window, slices.EqualFunc(armed, []time.Time{window, idle}, time.Time.Equal)
 	}); !moved {
 		t.Fatalf("the relay had %v armed on its clock as its redial's catch-up waited its %s coalescing window, want that window and its listener's wait for a notification until %v alone: "+
-			"a timer it armed while it had no connection reads the log by itself, a poll", armed, api.EventStreamRelayWindowForTest(relay), idle)
+			"a timer it armed while it had no connection reads the log by itself, a poll", armed, core.EventStreamRelayWindowForTest(relay), idle)
 	}
 	receiveRelayedThroughOn(t, fake, database, subscription, opened, committed)
 
@@ -673,7 +674,7 @@ func TestEventStreamRelayRecoversWhenTheEventLogIsReset(t *testing.T) {
 	requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t, fake, database, relay, dials, subscription, issue, refilled, "the reset")
 }
 
-func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relayClock, database *store.Store, relay *api.EventStreamRelayForTest, dials *apitest.ListenerDials, subscription <-chan api.RelayedEventForTest, issue string, refilled int64, what string) {
+func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relayClock, database *store.Store, relay *core.EventStreamRelayForTest, dials *apitest.ListenerDials, subscription <-chan core.RelayedEventForTest, issue string, refilled int64, what string) {
 	t.Helper()
 	var receipt relayReceipt
 	untilOn(t, fake, "the end of the subscription open across "+what+", whose reader waits on a stream whose next frame can only lie", func() bool {
@@ -717,7 +718,7 @@ func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 	var hold atomic.Bool
 	held, release := make(chan struct{}), make(chan struct{})
 	releaseHeld := sync.OnceFunc(func() { close(release) })
-	(*api.EventStreamRelayAroundPageForTest(relay)) = func() func() {
+	(*core.EventStreamRelayAroundPageForTest(relay)) = func() func() {
 		if hold.CompareAndSwap(true, false) {
 			close(held)
 			<-release
@@ -811,7 +812,7 @@ func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
 	}
 	for ended := false; !ended; {
 		switch frame := across.Next(t, "the end of the subscription open across the reset").(type) {
-		case api.LiveEventFrame:
+		case core.LiveEventFrame:
 			if id := mustEventFrameID(t, frame); id <= head {
 				t.Fatalf("the subscription open across the reset was sent event %d of the new log", id)
 			}
@@ -845,7 +846,7 @@ func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
 	expectEventsInOrder(t, after, "events", apitest.EventHead(t, database))
 }
 
-func mustEventFrameID(t *testing.T, frame api.LiveEventFrame) int64 {
+func mustEventFrameID(t *testing.T, frame core.LiveEventFrame) int64 {
 	t.Helper()
 	var event apitest.FeedEvent
 	if err := json.Unmarshal(frame.Event, &event); err != nil {
@@ -915,18 +916,18 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
 	relay, _, polls := newCountedRelay(t, deps)
 	var begun atomic.Int32
 	ended := make(chan struct{}, 16)
-	(*api.EventStreamRelayAroundReadForTest(relay)) = func() func() {
+	(*core.EventStreamRelayAroundReadForTest(relay)) = func() func() {
 		begun.Add(1)
 		return func() { ended <- struct{}{} }
 	}
 	testserver.SubscribeRelay(t, relay)
 
-	window := polls.Now().Add(api.EventStreamRelayWindowForTest(relay))
+	window := polls.Now().Add(core.EventStreamRelayWindowForTest(relay))
 	polls.awaitNoStatement(t, "the coalescing window of the read the relay's LISTEN woke")
 	polls.AwaitArmedAt(t, "the coalescing window of the read the relay's LISTEN woke", window)
 	refused.Refusing.Store(true)
 	polls.Set(window)
-	retry := window.Add(api.EventRelayRetryForTest)
+	retry := window.Add(core.EventRelayRetryForTest)
 	polls.AwaitArmedAt(t, "the relay's retry of the read its pool refused", retry)
 	refused.Refusing.Store(false)
 	if reads, done := begun.Load(), len(ended); reads != 1 || done != 0 {
@@ -957,7 +958,7 @@ func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
 	database := storetest.Open(t)
 	apitest.HoldEventWrite(t, database)
 	polls := clocktest.New(time.Now())
-	served := testserver.DirectServer(api.Deps{Store: database, PollClock: polls})
+	served := testserver.DirectServer(core.Deps{Store: database, PollClock: polls})
 	type answer struct {
 		head int64
 		err  error

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -507,7 +508,7 @@ func (rig *writersRig) heldAt(t *testing.T, reader answersReader, cursor string)
 	if err != nil {
 		t.Fatalf("parse %s's cursor %q: %v", reader, cursor, err)
 	}
-	viewer, err := api.ServerViewerOfForTest(rig.Served, t.Context(), model.Actor{Kind: "user", ID: "alice", Credential: api.PersonCredentialForTest, Proven: true})
+	viewer, err := api.ServerViewerOfForTest(rig.Served, t.Context(), model.Actor{Kind: "user", ID: "alice", Credential: core.PersonCredentialForTest, Proven: true})
 	if err != nil {
 		t.Fatalf("resolve alice's viewer: %v", err)
 	}
@@ -1755,7 +1756,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.replyTo(t, command, rig.session, map[string]any{"error": "Canceled before handoff.", "command_outcome": "not_sent"})
 			rig.requireAttempts(t, command.id, model.DeliveryStateFailed)
 			failure := slices.Max(rig.receiptIDs(t, command))
-			if horizon, proven, err := api.ServerSinceHorizonForTest(rig.Served, t.Context(), api.ReferencesSinceWaitForTest); err != nil || !proven || horizon < failure {
+			if horizon, proven, err := api.ServerSinceHorizonForTest(rig.Served, t.Context(), core.ReferencesSinceWaitForTest); err != nil || !proven || horizon < failure {
 				t.Fatalf("the horizon after the failure is %d, proven %t (%v); want it proven at or above the failure's receipt %d", horizon, proven, err, failure)
 			}
 			release := apitest.HoldEventWrite(t, rig.Database)
@@ -1806,7 +1807,7 @@ func otherWriterRows() []answersWriterRow {
 				t.Fatalf("the role's attempt after its holder's reply is %q, want it sent to %s", taken, rig.session)
 			}
 			replied := rig.Count(t, `select max(id) from events`)
-			if horizon, proven, err := api.ServerSinceHorizonForTest(rig.Served, t.Context(), api.ReferencesSinceWaitForTest); err != nil || !proven || horizon < int64(replied) {
+			if horizon, proven, err := api.ServerSinceHorizonForTest(rig.Served, t.Context(), core.ReferencesSinceWaitForTest); err != nil || !proven || horizon < int64(replied) {
 				t.Fatalf("the horizon after the holder's reply is %d, proven %t (%v); want it proven at or above event %d", horizon, proven, err, replied)
 			}
 			release := apitest.HoldEventWrite(t, rig.Database)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -19,7 +20,7 @@ type ReasoningRig struct {
 	t                                                *testing.T
 	Handler                                          http.Handler
 	Database                                         *store.Store
-	Deps                                             api.Deps
+	Deps                                             core.Deps
 	Issue                                            string
 	Spec, Requirement, Paragraph, Check, SecondCheck string
 	RequirementNode                                  string

@@ -5,18 +5,19 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/report-applications/{receipt}", Caller: callerRule{Kind: callerReportDaemon}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/report-applications/{receipt}", Caller: core.CallerRule{Kind: core.CallerReportDaemonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Mark an accepted receipt applied after the issue's own proven daemon has applied it. Repeating an application gives the same receipt. " +
 			"A cancelled launch or a returned receipt cannot be applied. This route does not change the step projection or advance the workflow.",
-		Handler: s.putRunReportApplication, Resource: "report-applications", Kind: kindItem, Key: "{run}/{receipt}",
-		Shape: routeShape{Status: http.StatusOK, Response: report.Receipt{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue, NoRequestKey: true, NoCommand: "program-only:run-report",
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal,
+		Handler: (&server{Server: s}).putRunReportApplication, Resource: "report-applications", Kind: core.KindItemForAPI, Key: "{run}/{receipt}",
+		Shape: core.RouteShape{Status: http.StatusOK, Response: report.Receipt{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:run-report",
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
 			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal},
 	}
 })
