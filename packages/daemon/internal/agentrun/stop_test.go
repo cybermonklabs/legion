@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 func TestStopIsSavedBeforeTheProgramHearsIt(t *testing.T) {
@@ -21,7 +20,7 @@ func TestStopIsSavedBeforeTheProgramHearsIt(t *testing.T) {
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
 			outcome := turn.Hold()
-			kept, err := journal.Open(r.settings.Journal, time.Now)
+			kept, err := r.readJournal()
 			if err != nil {
 				t.Error(err)
 				return outcome

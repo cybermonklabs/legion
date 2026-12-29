@@ -187,7 +187,6 @@ func (r *runner) answer(q launcherwire.TurnRequest) (answer launcherwire.TurnAns
 	message := r.journal.Message(q.Message)
 	switch {
 	case message.State == journal.MessageStarted:
-		delete(r.waiting, q.Message)
 		delete(r.unshown, q.Message)
 		return launcherwire.TurnStarted{ID: q.ID, Turn: message.Turn, Proof: message.Proof}, false
 	case r.closing:
@@ -204,12 +203,9 @@ func (r *runner) answer(q launcherwire.TurnRequest) (answer launcherwire.TurnAns
 		return nil, false
 	}
 	open, err := r.journal.Busy(q.Message)
-	if err != nil {
+	if err := r.failure(err); err != nil {
 		r.log.Error("the answer busy is not saved", "message", q.Message, "error", err)
 		return nil, false
-	}
-	if _, known := r.waiting[q.Message]; !known {
-		r.waiting[q.Message] = r.turn.started
 	}
 	return launcherwire.TurnBusy{ID: q.ID, Turn: open}, false
 }
@@ -263,29 +259,13 @@ func (r *runner) promptFor(q launcherwire.TurnRequest) []acp.ContentBlock {
 	if q.Existing != nil && q.Existing.Row != "" {
 		place = r.place(Sought{ID: q.Existing.Row})
 	}
-	if since, known := r.owedSince(q.Message); known && place.Row == "" {
+	if since, waits := r.journal.WaitsSince(q.Message); waits && place.Row == "" {
 		place = r.place(Sought{Blocks: blocks, Since: since})
 	}
 	if place.Row == "" && q.Existing == nil {
 		return blocks
 	}
 	return pointingPrompt(q.Message, place, q.Existing)
-}
-
-func (r *runner) owedSince(message string) (since time.Time, known bool) {
-	r.mu.Lock()
-	since, known = r.waiting[message]
-	t := r.unshown[message]
-	r.mu.Unlock()
-	switch {
-	case known:
-		return since, true
-	case t != nil:
-		return t.started, true
-	default:
-		_, since, _, known = r.span(r.journal.Message(message).Turn)
-		return since, known
-	}
 }
 
 func (r *runner) place(sought Sought) Place {
@@ -323,7 +303,7 @@ func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest) launcherw
 		r.mu.Unlock()
 		return launcherwire.StopOutcomeNothing
 	}
-	if err := r.journal.Stop(t.id); err != nil {
+	if err := r.failure(r.journal.Stop(t.id)); err != nil {
 		r.mu.Unlock()
 		r.log.Error("the stop is not saved, and the turn goes on", "turn", t.id, "error", err)
 		return launcherwire.StopOutcomeNotKnown
@@ -335,7 +315,7 @@ func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest) launcherw
 	r.notify()
 	r.mu.Unlock()
 	if running && !again {
-		go r.cancel(session, t)
+		r.watchers.Go(func() { r.cancel(session, t) })
 	}
 
 	timeout := time.NewTimer(launcherwire.StopTimeout)
@@ -384,7 +364,7 @@ func (r *runner) lookForPrompt(t *turn) bool {
 func (r *runner) prove(id, message string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.journal.Shown(id, message); err != nil {
+	if err := r.failure(r.journal.Shown(id, message)); err != nil {
 		r.log.Error("the proof of a message is not saved", "turn", id, "error", err)
 		return false
 	}

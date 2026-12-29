@@ -1,7 +1,6 @@
 package agentrun_test
 
 import (
-	"bytes"
 	"errors"
 	"log/slog"
 	"os"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 func TestReportGoesOutBeforeTheEndOfItsTurn(t *testing.T) {
@@ -104,7 +102,7 @@ func TestStartTaskPassesTheDaemonsAnswerOn(t *testing.T) {
 		if !may || answer.Issue != "LEG-7" || answer.Task != "build" || answer.Attempt != "a1" || answer.Launch != 1 || answer.BindingID != "b1" {
 			t.Fatalf("got the answer %+v, want may-start with the launch", answer)
 		}
-		kept, err := journal.Open(r.settings.Journal, time.Now)
+		kept, err := r.readJournal()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -254,6 +252,40 @@ func TestWaitHoldsAnEndOnlyWhenTheDaemonTakesWaits(t *testing.T) {
 	}
 }
 
+func TestReportHoldsAnEndThatAnUntakenWaitDoesNot(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var keys []string
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			keys = []string{r.save(report()), r.save(wait())}
+			return agentruntest.Outcome{}
+		}
+		r.host.refuse("all", true)
+		r.daemon.untaken = true
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(time.Hour)
+		if ends := r.daemon.ends(); len(ends) != 0 {
+			t.Fatalf("the daemon got the ends %+v, and it now decides about a turn whose report Dispatch never got", ends)
+		}
+		r.host.refuse("all", false)
+		pass(time.Hour)
+		ends := r.daemon.ends()
+		if len(ends) != 1 {
+			t.Fatalf("the report has its answer and this daemon takes no waits, and the daemon got %d ends, want one", len(ends))
+		}
+		saved := slices.Sorted(slices.Values(ends[0].Saved))
+		if want := slices.Sorted(slices.Values(keys)); !slices.Equal(saved, want) {
+			t.Fatalf("the end names the saved requests %q, want the report and the wait %q", saved, want)
+		}
+		if _, err := os.Stat(filepath.Join(r.settings.Saved, keys[1]+launcherwire.SavedRequestSuffix)); err != nil {
+			t.Fatalf("the wait that no daemon took is lost: %v", err)
+		}
+	})
+}
+
 func TestReportCountsForItsOwnTurnOnly(t *testing.T) {
 	t.Parallel()
 	for name, crash := range map[string]bool{"in one run": false, "after a crash": true} {
@@ -352,7 +384,7 @@ func TestUnreadableRequestAcrossARestart(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		var log bytes.Buffer
+		var log logged
 		r.settings.Log = slog.New(slog.NewTextHandler(&log, nil))
 		var key string
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
@@ -375,8 +407,8 @@ func TestUnreadableRequestAcrossARestart(t *testing.T) {
 		if err := r.end(); err != nil {
 			t.Fatal(err)
 		}
-		log.Reset()
 		r.daemon.set(func(d *daemon) { d.down, d.answer = false, agentrun.StartAnswer{Launch: firstLaunch} })
+		before := len(log.String())
 		r.launch()
 		turns = append(turns, r.turn("The third.", "The third.").next().(launcherwire.TurnStarted).Turn)
 		pass(time.Minute)
@@ -396,7 +428,7 @@ func TestUnreadableRequestAcrossARestart(t *testing.T) {
 		if err := r.end(); err != nil {
 			t.Fatal(err)
 		}
-		if logged := log.String(); !strings.Contains(logged, "level=ERROR") || !strings.Contains(logged, "key="+key) {
+		if logged := log.String()[before:]; !strings.Contains(logged, "level=ERROR") || !strings.Contains(logged, "key="+key) {
 			t.Fatalf("the log does not say that the request %s cannot be read:\n%s", key, logged)
 		}
 	})

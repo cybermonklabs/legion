@@ -38,26 +38,41 @@ const (
 // Run runs the agent until ctx or the program ends, and returns when no process of the program is
 // left. It returns nil after the end of ctx, which is the order to end the agent. It returns
 // ErrProgramEnded when the program ended by itself, and does not start it again. Each other error is
-// from before the first call of Daemon.Changed: the agent did not start.
+// from before the first call of Daemon.Changed: the agent did not start. It is journal.ErrInUse when
+// another launcher runs this agent. That one keeps its socket and its program.
 //
 // The socket listens before the program starts, and answers not-open until the conversation is open.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
-	if err := os.Remove(settings.Socket); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove the old socket: %w", err)
-	}
-	listener, err := net.Listen("unix", settings.Socket)
-	if err != nil {
-		return fmt.Errorf("listen for the agent: %w", err)
-	}
-	return run(ctx, settings, program, host, daemon, listener, time.Now)
+	return run(ctx, settings, program, host, daemon, func() (net.Listener, error) {
+		if err := os.Remove(settings.Socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("remove the old socket: %w", err)
+		}
+		listener, err := net.Listen("unix", settings.Socket)
+		if err != nil {
+			return nil, fmt.Errorf("listen for the agent: %w", err)
+		}
+		return listener, nil
+	}, time.Now)
 }
 
-func run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, listener net.Listener, now func() time.Time) error {
-	defer func() { _ = listener.Close() }()
+func run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, listen func() (net.Listener, error), now func() time.Time) error {
 	kept, err := journal.Open(settings.Journal, now)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err := kept.Close(); err != nil {
+			settings.Log.Error("the journal did not close", "error", err)
+		}
+	}()
+	if !kept.Locked() {
+		settings.Log.Warn("the file system has no locks, so nothing keeps a second launcher away from the journal", "journal", settings.Journal)
+	}
+	listener, err := listen()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = listener.Close() }()
 	if err := os.Mkdir(settings.Saved, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("make the directory of the saved requests: %w", err)
 	}
@@ -69,7 +84,6 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		log:      settings.Log,
 		journal:  kept,
 		changed:  make(chan struct{}),
-		waiting:  make(map[string]time.Time),
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
 		poked:    make(chan struct{}, 1),
@@ -89,6 +103,7 @@ type runner struct {
 	poked    chan struct{}
 	lost     chan error
 	prompts  sync.WaitGroup
+	watchers sync.WaitGroup
 
 	earlier []journal.End
 
@@ -111,7 +126,6 @@ type runner struct {
 	known        map[string]bool
 	failed       *turn
 	ended        []journal.End
-	waiting      map[string]time.Time
 	unshown      map[string]*turn
 	untaken      map[string]bool
 }
@@ -119,6 +133,7 @@ type runner struct {
 func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	life, end := context.WithCancel(context.WithoutCancel(ctx))
 	r.life = life
+	defer r.watchers.Wait()
 	var work sync.WaitGroup
 	defer work.Wait()
 	defer func() { _ = listener.Close() }()
@@ -163,9 +178,6 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 
 func (r *runner) recover(ctx context.Context) error {
 	if open, found := r.journal.OpenTurn(); found {
-		for _, message := range open.Busy {
-			r.waiting[message] = open.Started
-		}
 		r.turn = &turn{
 			id:           open.ID,
 			conversation: open.Conversation,
@@ -182,10 +194,18 @@ func (r *runner) recover(ctx context.Context) error {
 	last, found := r.journal.LastEnd()
 	r.owed = found && last.Reason == launcherwire.EndReasonInterrupted && len(last.Saved) == 0 &&
 		last.Conversation == r.settings.Conversation
-	if err := r.journal.ClearLaunch(); err != nil {
+	if err := r.failure(r.journal.ClearLaunch()); err != nil {
 		return err
 	}
-	return r.journal.NewRun(r.settings.Run)
+	return r.failure(r.journal.NewRun(r.settings.Run))
+}
+
+func (r *runner) failure(err error) error {
+	if !errors.Is(err, journal.ErrNotSynced) {
+		return err
+	}
+	r.log.Error("a change of the journal counts, and only the sync of its directory failed", "error", err)
+	return nil
 }
 
 func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan error, error) {
@@ -222,7 +242,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	}
 	opened := journal.Conversation{ID: string(session.ID()), Directory: r.settings.Directory}
 	if known, _ := r.journal.Conversation(); opened != known {
-		if err := r.journal.SetConversation(opened); err != nil {
+		if err := r.failure(r.journal.SetConversation(opened)); err != nil {
 			return err
 		}
 	}

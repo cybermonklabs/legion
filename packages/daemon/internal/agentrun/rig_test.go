@@ -155,6 +155,31 @@ func (r *rig) crash() {
 	}
 }
 
+type logged struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *logged) Write(line []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(line)
+}
+
+func (l *logged) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
+func (r *rig) readJournal() (*journal.Journal, error) {
+	dir := filepath.Join(r.t.TempDir(), "journal")
+	if err := os.CopyFS(dir, os.DirFS(r.settings.Journal)); err != nil {
+		return nil, err
+	}
+	return journal.Open(dir, time.Now)
+}
+
 func (r *rig) dies() {
 	r.t.Helper()
 	died := r.settings.Journal + ".died"

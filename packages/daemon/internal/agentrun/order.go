@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
 
-const unsavedTurns = 1000
+const unsavedTurns = 100
 
 var errTooManyTurns = errors.New("the program started more turns than the journal could take")
 
@@ -96,7 +96,7 @@ func (r *runner) took(id string) {
 	t.took = append(t.took, id)
 	if t.message != "" && !t.looking {
 		t.looking = true
-		go r.watchPrompt(t)
+		r.watchers.Go(func() { r.watchPrompt(t) })
 	}
 }
 
@@ -248,7 +248,7 @@ func (r *runner) saveNext() (more bool, err error) {
 
 func (r *runner) saveStart(t *turn) error {
 	begun, err := r.journal.BeginTurn(t.kind, t.message)
-	if err != nil {
+	if err := r.failure(err); err != nil {
 		return err
 	}
 	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
@@ -264,7 +264,7 @@ func (r *runner) saveEnd(t *turn) error {
 		return err
 	}
 	for _, key := range t.saved {
-		if err := r.journal.Saved(key); err != nil {
+		if err := r.failure(r.journal.Saved(key)); err != nil {
 			return err
 		}
 	}
@@ -273,7 +273,7 @@ func (r *runner) saveEnd(t *turn) error {
 		ending.NextTry = r.nextTry(ending.Error)
 	}
 	end, err := r.journal.EndTurn(t.id, ending)
-	if err != nil && !errors.Is(err, journal.ErrNoNewTry) {
+	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err
 	}
 	r.ended = append(r.ended, end)

@@ -51,7 +51,7 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 		err := r.daemon.TurnEnded(call, end)
 		done()
 		if err == nil {
-			err = r.journal.Confirm(end.Turn)
+			err = r.failure(r.journal.Confirm(end.Turn))
 		}
 		if err != nil {
 			r.log.Warn("the daemon has not confirmed the end of a turn", "turn", end.Turn, "error", err)

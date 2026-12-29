@@ -99,6 +99,9 @@ func diedWithAnOpenTurn(t *testing.T, r *rig, message string) (turn string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := kept.Close(); err != nil {
+		t.Fatal(err)
+	}
 	return begun.ID
 }
 
@@ -165,6 +168,98 @@ func TestMessageOfAnOpenTurnIsProvedByItsOwnContent(t *testing.T) {
 				}
 				if again := slices.Contains(r.prompts()[1:], "Do it."); again == tc.sent {
 					t.Fatalf("the message m1 was sent after the crash: %t, want %t", again, !tc.sent)
+				}
+			})
+		})
+	}
+}
+
+func TestMessageOfATurnThatTheJournalForgotIsNotLost(t *testing.T) {
+	t.Parallel()
+	for name, wrote := range map[string]bool{"and that never sent it": false, "and that sent it": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := start(t)
+				r.turn("m0", "Earlier work.").next()
+				pass(time.Second)
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				open := diedWithAnOpenTurn(t, r, "m1")
+				if wrote {
+					wrotePrompt(t, r, "Do it.")
+				}
+				for range 2 {
+					r.launch()
+					pass(time.Minute)
+					if err := r.end(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				kept, err := r.readJournal()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if slices.ContainsFunc(kept.Ends(), func(end journal.End) bool { return end.Turn == open }) {
+					t.Fatal("the journal still has the end of the turn, so this test shows nothing")
+				}
+				r.launch()
+				sent := len(r.prompts())
+				r.turn("m1", "Do it.").next()
+				prompts := r.prompts()[sent:]
+				if want := map[bool]string{false: "Do it.", true: "`m1`"}[wrote]; len(prompts) != 1 || !strings.Contains(prompts[0], want) {
+					t.Fatalf("the message m1 is lost: after the journal dropped the end of its turn, its prompts are %q, want one with %q", prompts, want)
+				}
+			})
+		})
+	}
+}
+
+func TestMessageInTheConversationComesAsAPointerAfterEachRestart(t *testing.T) {
+	t.Parallel()
+	for name, crash := range map[string]bool{"after an order": false, "after a crash": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						turn.Until(finish)
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				if answer, busy := r.turn("m2", "And this.").next().(launcherwire.TurnBusy); !busy {
+					t.Fatalf("got the answer %+v, want busy", answer)
+				}
+				pass(time.Second)
+				r.agent.Put(r.opened, "And this.")
+				if crash {
+					r.crash()
+				} else {
+					close(finish)
+					pass(time.Second)
+					if err := r.end(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for range 2 {
+					r.launch()
+					pass(time.Minute)
+					if err := r.end(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.launch()
+				pass(time.Minute)
+				r.turn("m2", "And this.").next()
+				prompts := r.prompts()
+				if last := prompts[len(prompts)-1]; !strings.Contains(last, "`m2`") || strings.Contains(last, "And this.") {
+					t.Fatalf("the message m2 is in the conversation already, and the agent gets its work twice: %q", prompts)
 				}
 			})
 		})

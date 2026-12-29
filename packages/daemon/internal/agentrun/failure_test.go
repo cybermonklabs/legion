@@ -146,6 +146,9 @@ func TestNewTryOfACompactionIsACompaction(t *testing.T) {
 		if _, err := kept.EndTurn(turn.ID, journal.Ending{Reason: launcherwire.EndReasonFailed, NextTry: time.Now().Add(time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
+		if err := kept.Close(); err != nil {
+			t.Fatal(err)
+		}
 		r.launch()
 		wantPrompts(t, r, "Do it.")
 		pass(time.Minute)
