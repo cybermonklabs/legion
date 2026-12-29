@@ -3,10 +3,7 @@
 
 create or replace function event_delivery_changed() returns trigger language plpgsql as $$
 begin
-    if tg_op = 'INSERT' and new.published_at is null and exists (
-        select from public.event_delivery_queue q
-        where q.id = new.id and q.next_attempt_at is not distinct from new.next_attempt_at
-    ) then
+    if tg_op = 'INSERT' and pg_trigger_depth() > 1 then
         return null;
     end if;
     perform public.event_delivery_schedule(new.id);
