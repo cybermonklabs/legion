@@ -22,6 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: report.Binding{}}, Shape: routeShape{Status: http.StatusOK, Response: report.Confirmation{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue, NoRequestKey: true, NoCommand: "program-only:run-launch",
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal,
-			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal},
+			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal,
+			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable}},
 	}
 })
