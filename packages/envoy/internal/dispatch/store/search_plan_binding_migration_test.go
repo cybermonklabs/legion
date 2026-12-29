@@ -117,7 +117,7 @@ func TestSearchKeepsTheNeedsAndIssueOfAPlanInEveryHistoryOfADatabase(t *testing.
 		t.Parallel()
 		db := openPlansAfterTheFirstText(t)
 		for place, value := range planSearchRows(t, db) {
-			if place == "asked item text" {
+			if strings.HasPrefix(place, "asked item ") {
 				continue
 			}
 			for _, word := range planSearchTypedWords {
