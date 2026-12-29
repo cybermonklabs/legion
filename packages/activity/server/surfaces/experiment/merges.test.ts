@@ -620,10 +620,11 @@ describe("the merges of a window are known only where the read's coverage holds 
     const short = read(db);
     expect(counts(db)).toEqual(unknownCounts);
     expect(short.delivered.reason).toMatch(/\S/);
-    expect(short.source.reason).toBeNull();
+    expect(short.source.reason).toBe(short.delivered.reason);
     covered(db, { coveredUntil: to });
     expect(counts(db)).toEqual({ merges: 0, proofs: 0, proofChanges: 0, unknown: 0 });
     expect(read(db).delivered.reason).toBeNull();
+    expect(read(db).source.reason).toBeNull();
   });
 
   test("an inconsistent piece is rejected and named at its own bounds, distinct from an absent piece", () => {

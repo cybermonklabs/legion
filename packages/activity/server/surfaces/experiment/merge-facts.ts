@@ -26,8 +26,8 @@ import { scopedHourPieces } from "./scoped-hours";
  * A read without a project predates `experiment.011` and cannot supply a window's facts.
  *
  * `experiment_merge_coverage` holds the coverage row of each segment of a consistent answer: the
- * `segment` key (the JSON array of `repository_id`, `repo` and `registration_version`), those
- * three fields, `measure`, the covered period `covered_from` to `covered_until`, `extended_at`,
+ * `segment` key (the JSON array of `repository_id`, `repo`, `registration_version` and `measure`),
+ * those four fields, the covered period `covered_from` to `covered_until`, `extended_at`,
  * `state` and `reason`. A consistent answer with no row at all names no source, and a merge or
  * commit of a segment with no coverage row has no coverage recorded.
  *
@@ -47,6 +47,9 @@ import { scopedHourPieces } from "./scoped-hours";
  * `candidate_numbers` holds all distinct positive pull request numbers the rows name, even
  * when `number` is null. A null candidate list on a saved merge means it predates
  * `experiment.010`, which adds the column without changing the saved answers.
+ * `comparison` preserves the evidence tag and file fields needed to compare observations
+ * across measures, including declarations in their supplied order. It excludes file reasons.
+ * It is null for conflicting evidence and saved reads without this comparison.
  *
  * Every row of `experiment_merge_coverage` and `experiment_merge_facts` names a positive
  * `repository_id`, and the `run_key` of its answer is not empty, though the columns admit null:
@@ -148,6 +151,10 @@ export const mergeFactsMigrations: readonly Migration[] = [
       ALTER TABLE experiment_merge_facts ADD COLUMN conflicting_commit_times INTEGER
         CHECK (conflicting_commit_times IN (0, 1));
     `,
+  },
+  {
+    id: "experiment.017",
+    sql: "ALTER TABLE experiment_merge_facts ADD COLUMN comparison TEXT;",
   },
 ];
 
@@ -296,6 +303,7 @@ interface Fact {
   committedAt: number | null;
   conflictingCommitTimes: boolean;
   evidence: string;
+  comparison: string | null;
   declarationVerdict: DeclarationVerdict | null;
   files: NonNullable<FactRow["files"]>;
 }
@@ -321,26 +329,35 @@ const byCommit = (rows: readonly FactRow[]) => {
   return [...commits.values()] as [FactRow, ...FactRow[]][];
 };
 
+function comparisonOf(row: FactRow): string {
+  const declared = isDeclarationEvidence(row.evidence ?? "");
+  const files = (row.files ?? [])
+    .map((file) =>
+      JSON.stringify([
+        file.old_path || null,
+        file.new_path || null,
+        file.status,
+        file.before_count,
+        file.after_count,
+        file.complete,
+        declared ? (file.declarations ?? null) : null,
+      ])
+    )
+    .sort();
+  return JSON.stringify([row.evidence, files]);
+}
+
 function evidenceOf(
   group: readonly [FactRow, ...FactRow[]]
-): Pick<Fact, "evidence" | "files" | "declarationVerdict"> {
-  const sorted = (row: FactRow) => {
-    const declared = isDeclarationEvidence(row.evidence ?? "");
-    return JSON.stringify(
-      (row.files ?? [])
-        .map(({ reason: _reason, hasProofDeclaration: _hasProof, declarations, ...file }) =>
-          JSON.stringify(declared ? { ...file, declarations: declarations ?? null } : file)
-        )
-        .sort()
-    );
-  };
+): Pick<Fact, "evidence" | "comparison" | "files" | "declarationVerdict"> {
   const [first, ...rest] = group;
   const evidence = first.evidence ?? "";
-  const fileEvidence = sorted(first);
-  if (!rest.every((row) => row.evidence === first.evidence && sorted(row) === fileEvidence)) {
+  const comparison = comparisonOf(first);
+  if (!rest.every((row) => comparisonOf(row) === comparison)) {
     const declared = group.some((row) => isDeclarationEvidence(row.evidence ?? ""));
     return {
       evidence: "disagree",
+      comparison: null,
       files: [],
       declarationVerdict: declared ? { kind: "unknown", gap: "fit" } : null,
     };
@@ -348,7 +365,12 @@ function evidenceOf(
   const declarationVerdict = isDeclarationEvidence(evidence)
     ? classifyDeclarations(evidence, first.files ?? [])
     : null;
-  return { evidence, files: group.flatMap((row) => row.files ?? []), declarationVerdict };
+  return {
+    evidence,
+    comparison,
+    files: group.flatMap((row) => row.files ?? []),
+    declarationVerdict,
+  };
 }
 
 function attribute(segment: string, rows: readonly FactRow[]): Fact[] {
@@ -477,8 +499,8 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
     `INSERT INTO experiment_merge_facts
        (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
         merged_at, attribution, pr_state, committed_at, evidence, candidate_numbers,
-        declaration_kind, declaration_gap, conflicting_commit_times)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        declaration_kind, declaration_gap, conflicting_commit_times, comparison)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   const file = db.query(
     `INSERT INTO experiment_merge_files
@@ -532,7 +554,8 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
         each.candidateNumbers === null ? null : JSON.stringify(each.candidateNumbers),
         each.declarationVerdict?.kind ?? null,
         each.declarationVerdict?.gap ?? null,
-        each.conflictingCommitTimes ? 1 : 0
+        each.conflictingCommitTimes ? 1 : 0,
+        each.comparison
       );
       for (const entry of each.files)
         file.run(

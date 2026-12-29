@@ -105,6 +105,7 @@ interface FactRow {
   kind: "merge" | "commit";
   repositoryId: number;
   repo: string;
+  registration: string | null;
   runKey: string;
   number: number | null;
   candidateNumbers: string | null;
@@ -114,6 +115,7 @@ interface FactRow {
   committedAt: number | null;
   conflictingCommitTimes: number | null;
   evidence: string;
+  comparison: string | null;
   declarationKind: MergeKind | null;
   declarationGap: DeclarationGap | null;
 }
@@ -154,6 +156,8 @@ const gapWords = {
   files: (n: number) => `the facts do not say the file list of ${mergeCount(n)} is complete`,
   fit: (n: number) =>
     `the status, paths and evidence of the files of ${mergeCount(n)} do not fit together`,
+  saved: (n: number) =>
+    `the saved facts of ${mergeCount(n)} need a fresh read to verify whether the measures agree`,
   unresolved: (n: number) =>
     `${plural(n, "commit", "commits")} whose pull request is not resolved touch${n === 1 ? "es" : ""} a proof file, or may`,
 };
@@ -189,6 +193,39 @@ function kindOf(evidence: string, files: readonly FileRow[]): { kind: MergeKind;
 const usesDeclarationEvidence = (fact: FactRow) =>
   fact.declarationKind !== null || isDeclarationEvidence(fact.evidence);
 
+function agreeingEvidence(group: readonly FactRow[]): {
+  agreeing: readonly FactRow[];
+  gap: "fit" | "saved" | null;
+} {
+  if (group.length === 1 || !group.some(usesDeclarationEvidence))
+    return { agreeing: group, gap: null };
+
+  const sources = new Map<string, FactRow[]>();
+  for (const fact of group) {
+    const key = JSON.stringify([fact.repositoryId, fact.repo, fact.registration]);
+    const observations = sources.get(key);
+    if (observations === undefined) sources.set(key, [fact]);
+    else observations.push(fact);
+  }
+
+  const agreeing: FactRow[] = [];
+  let gap: "fit" | "saved" | null = null;
+  for (const observations of sources.values()) {
+    const comparisons = new Set(observations.map((fact) => fact.comparison));
+    const missingComparison = comparisons.delete(null);
+    if (comparisons.size > 1 || observations.some((fact) => fact.evidence === "disagree")) {
+      gap = "fit";
+      continue;
+    }
+    if (missingComparison && new Set(observations.map(({ segment }) => segment)).size > 1) {
+      gap ??= "saved";
+      continue;
+    }
+    agreeing.push(...observations);
+  }
+  return { agreeing, gap };
+}
+
 function agreedKind(
   facts: readonly FactRow[],
   files: Map<string, FileRow[]>
@@ -221,6 +258,7 @@ function countsOf(kinds: readonly MergeKind[], unresolved: boolean) {
  * no read is kept or no kept answer over the window names a publication. In the second case
  * `reason` also says why: each experiment with no ID the read takes or no answer over the window,
  * and each answer over the window that does not agree with itself or holds no row.
+ * `reason` also names gaps in coverage or merge times that prevent a count for the window.
  */
 export interface MergesSource extends SurfaceSource {
   version: string | null;
@@ -285,7 +323,8 @@ function sourceOf(
     observedAt: kept.observedAt,
     version: newest.version,
     publishedAt: iso(oldest.runAt),
-    reason: [kept.reason, mixed, ...unpublished].filter((part) => part !== null).join("; ") || null,
+    reason:
+      [kept.reason, gap, mixed, ...unpublished].filter((part) => part !== null).join("; ") || null,
   };
 }
 
@@ -572,17 +611,17 @@ function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
  * unread between them, an answer over the window does not agree with itself or names no source,
  * its answers over the window name two publications or run keys, an answer over the window names
  * a source with no positive repository ID (as an older step could keep), holds a merge or commit
- * of a segment (repository ID, repository and registration version) it recorded no coverage for,
- * or has a source that is not complete over that answer's part of the window. A merge with no merge time,
- * or two, leaves them unknown too, and so does a pull request that the facts give two merge
- * revisions, across every segment, piece and experiment, one of them in the window, also where
- * the facts give one of those revisions another pull request too: when it merged is not known. A
- * merge whose pull request the facts do not settle (one revision with two pull requests or none),
- * or whose files are not complete or do not agree, is unknown and leaves every count it would be
- * in unknown. A commit of the window pushed outside a pull request is never counted: a confirmed
- * direct push that touches a proof file is listed in `commits`, with its time where the facts give
- * one, and a commit whose pull request is not resolved and that touches a proof file, or may,
- * leaves the proof counts of its day and of the window unknown.
+ * of a segment (repository ID, repository, registration version and measure) without its own
+ * coverage row, or has a source that does not cover that answer's part of the window. A merge
+ * with no merge time, or two, leaves them unknown too, and so does a pull request that the facts
+ * give two merge revisions, across every segment, piece and experiment, one of them in the
+ * window, also where the facts give one of those revisions another pull request too: when it
+ * merged is not known. A merge whose pull request the facts do not settle (one revision with two
+ * pull requests or none) or whose files are incomplete or disagree is unknown. Every count that
+ * would include that merge is unknown. A commit pushed outside a pull request is never counted.
+ * A confirmed direct push that touches a proof file is listed in `commits` with its time where
+ * the facts give one. A commit whose pull request is unresolved and that touches a proof file,
+ * or may, leaves the proof counts of its day and of the window unknown.
  * A saved merge without either its candidates or a resolved pull request number leaves the
  * count unknown when it could share a pull request with another revision of its repository.
  * `repositories` lists each source of an answer over the window and the source of each listed
@@ -616,7 +655,7 @@ export function readMerges(
     gap
   );
   const gaps: MergesRead["gaps"] = { attribution: 0, count: 0, files: 0, fit: 0, unresolved: 0 };
-  const unknownMerges = (reason: string): MergesRead => ({
+  const unknownMerges = (reason: string, mergesSource = source): MergesRead => ({
     delivered: {
       rule: deliveredRule,
       repositories: coverage.repositories,
@@ -629,7 +668,7 @@ export function readMerges(
       pulls: [],
       commits: [],
     },
-    source,
+    source: mergesSource,
     gaps,
     rejectedPieces: coverage.rejectedPieces,
   });
@@ -640,6 +679,7 @@ export function readMerges(
     .query<FactRow, Bindings>(
       `SELECT f.experiment_id AS experimentId, f.requested_since AS since, f.segment, f.sha,
          f.kind, f.repository_id AS repositoryId, f.repo, r.run_key AS runKey, f.number,
+         json_extract(f.segment, '$[2]') AS registration, f.comparison,
          f.merged_at AS mergedAt, f.attribution, f.pr_state AS prState,
          f.committed_at AS committedAt, f.conflicting_commit_times AS conflictingCommitTimes, f.evidence,
          f.declaration_kind AS declarationKind, f.declaration_gap AS declarationGap,
@@ -673,10 +713,13 @@ export function readMerges(
     };
   });
   const undated = revisions.filter((revision) => revision.mergedAt === null).length;
-  if (undated > 0)
-    return unknownMerges(
-      `${plural(undated, "merge of the experiments has", "merges of the experiments have")} no merge time, or two different merge times, so the merges of no period can be counted`
-    );
+  if (undated > 0) {
+    const reason = `${plural(undated, "merge of the experiments has", "merges of the experiments have")} no merge time, or two different merge times, so the merges of no period can be counted`;
+    return unknownMerges(reason, {
+      ...source,
+      reason: [reason, source.reason].filter((part) => part !== null).join("; "),
+    });
+  }
   const revisionsOfPull = new Map<string, { name: string; revisions: number; inWindow: boolean }>();
   const revisionsOfRepository = new Map<
     number,
@@ -731,9 +774,10 @@ export function readMerges(
   const pulls = revisions
     .filter(({ mergedAt }) => mergedAt !== null && mergedAt >= firstPoint && mergedAt < to)
     .map(({ group, fact, number, mergedAt, matched }) => {
-      const { kind, gap } = matched
-        ? agreedKind(group, files)
-        : { kind: "unknown" as const, gap: "attribution" as const };
+      const { agreeing, gap: evidenceGap } = agreeingEvidence(group);
+      const issue: Gap | null = matched ? evidenceGap : "attribution";
+      const { kind, gap } =
+        issue === null ? agreedKind(agreeing, files) : { kind: "unknown" as const, gap: issue };
       counted(gap);
       return {
         repo: fact.repo,
@@ -743,7 +787,7 @@ export function readMerges(
         sha: fact.sha,
         mergedAt: iso(mergedAt ?? 0),
         kind,
-        changedPaths: changedPaths(group, files),
+        changedPaths: changedPaths(agreeing, files),
       };
     })
     .sort(
@@ -770,7 +814,8 @@ export function readMerges(
       );
     const [at = null] = !conflict && times.size === 1 ? times : [];
     if (at !== null && (at < firstPoint || at >= to)) continue;
-    const { kind } = agreedKind(group, files);
+    const { agreeing, gap } = agreeingEvidence(group);
+    const kind = gap === null ? agreedKind(agreeing, files).kind : "unknown";
     const touches = declared
       ? kind !== "other"
       : group.some((each) => (files.get(factKey(each)) ?? []).some(touchesProof));
@@ -783,7 +828,7 @@ export function readMerges(
           sha: fact.sha,
           committedAt: at === null ? null : iso(at),
           kind,
-          changedPaths: changedPaths(group, files),
+          changedPaths: changedPaths(agreeing, files),
         });
     } else if (touches || (!declared && group.some((each) => each.evidence !== "no_proof_path"))) {
       counted("unresolved");

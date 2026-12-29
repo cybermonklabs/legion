@@ -1827,7 +1827,13 @@ describe("a read model at experiment.010", () => {
       ":memory:",
       migrations.filter(
         ({ id }) =>
-          !["experiment.008", "experiment.011", "experiment.015", "experiment.016"].includes(id)
+          ![
+            "experiment.008",
+            "experiment.011",
+            "experiment.015",
+            "experiment.016",
+            "experiment.017",
+          ].includes(id)
       )
     );
     model([experiment], db);

@@ -283,9 +283,11 @@ export const experimentSchema = z.strictObject({
         kind: z.enum(mergeKinds),
         /**
          * Unread paths and paths with a complete read that found a proof declaration. Earlier
-         * facts identify proof files by path. Any complete read of a listed path gives a null reason.
-         * Otherwise the path uses the smallest nonempty provider reason in UTF-8 byte order or
-         * `the merge facts give no reason for this file`. The list is null without paths.
+         * facts identify proof files by path. Conflicting observations of one repository name
+         * and registration contribute no paths. An agreeing complete read of a listed path
+         * gives a null reason. Otherwise the path uses the smallest nonempty provider reason in
+         * UTF-8 byte order or `the merge facts give no reason for this file`. The list is null
+         * without paths.
          */
         changedPaths: z.array(changedPathSchema).nullable(),
       })
@@ -439,7 +441,8 @@ export const experimentSchema = z.strictObject({
    * and `perProof.proofs` takes `merges`. For accepted publications over the window, `merges`
    * sends the newest publication's opaque `version` and the oldest publication's `publishedAt`.
    * Both fields are null when no publication is held and absent in older answers. Its `reason`
-   * can name a failed refresh, rejected answers or the exact times of combined publications.
+   * can name a failed refresh, rejected answers, gaps in coverage or merge times, or the exact
+   * times of combined publications.
    * `grades.observedAt` is the observation time of the kept scoped read for the selection.
    * Its `version` and `publishedAt` are the newest applicable coverage listing's `listed_at`.
    * `grades.reason` is `graded.reason`. `grades.failure` describes the latest failed refresh,
