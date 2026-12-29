@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""From the tested checkout, run the base's ci-required.py BASE_SHA TESTED_SHA [required|larger]."""
+"""From the tested checkout, set GITHUB_WORKSPACE to the base checkout and run its ci-required.py BASE_SHA TESTED_SHA [required|larger]."""
 
 import json
 import os
@@ -13,6 +13,8 @@ VETS = {
     'packages/envoy': ('code_rules_vet', 'go_vet_darwin', 'go_vet_linux'),
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
 }
+
+DEMOTION_EXCEPTIONS = set()
 
 KNOWN_FAILURES = {
     '//packages/claude-envoy:bun_test',
@@ -91,28 +93,28 @@ def owners(base, head):
                 sys.exit(f'No regular BUILD file owns {path!r}')
             if not re.fullmatch(r'[a-zA-Z0-9_./+-]*', package) or '...' in package:
                 sys.exit(f'Cannot query package {package!r} safely')
-            if package in after:
-                packages.add(package)
+            packages.add(package)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
-    return packages, modules
+    return packages & before.keys(), packages & after.keys(), modules
 
 
-def tests(packages, mode):
+def query_labels(packages, mode, *, cwd=None):
     if not packages:
         return set()
     patterns = ' '.join(f'//{package}:*' for package in sorted(packages))
-    sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
-    query = (
-        f'let pool = set({patterns}) in '
-        f'attr(size, "{sizes}", kind(".*_test rule$", $pool)) '
-        r'union filter(":BUILD(\.bazel)?$", $pool)'
-    )
+    if mode == 'rules':
+        rules = 'kind(".* rule$", $pool)'
+    else:
+        sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
+        rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
+    query = f'let pool = set({patterns}) in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
+    base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     rows = subprocess.check_output([
-        os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
+        base_bazel or os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
         '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
         '--noproto:rule_inputs_and_outputs', query,
-    ], text=True)
+    ], cwd=cwd, text=True)
     loaded, labels = set(), set()
     for row in rows.splitlines():
         entry = json.loads(row)
@@ -123,6 +125,8 @@ def tests(packages, mode):
             sys.exit(f'Unexpected Bazel result: {row!r}')
         if entry['type'] == 'SOURCE_FILE' and target in ('BUILD', 'BUILD.bazel'):
             loaded.add(package)
+        elif entry['type'] == 'RULE' and mode == 'rules':
+            labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
             if not any('manual' in attr.get('stringListValue', []) for attr in tags):
@@ -134,12 +138,37 @@ def tests(packages, mode):
     return labels
 
 
+def base_tests(base, packages):
+    workspace = os.environ.get('GITHUB_WORKSPACE')
+    if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
+        sys.exit('GITHUB_WORKSPACE does not match the comparison base')
+    return query_labels(packages, 'required', cwd=workspace) - KNOWN_FAILURES
+
+
+def check_demotions(missing, packages):
+    affected = {label[2:].partition(':')[0] for label in missing}
+    present = query_labels(affected & packages, 'rules')
+    for label in sorted(missing - present):
+        print(f'Removed or renamed required test: {label}', file=sys.stderr)
+    for label in sorted(missing & present & DEMOTION_EXCEPTIONS):
+        print(f'Approved change to required test: {label}', file=sys.stderr)
+    demoted = (missing & present) - DEMOTION_EXCEPTIONS
+    if demoted:
+        for label in sorted(demoted):
+            print(f'Required test is no longer small and nonmanual: {label}', file=sys.stderr)
+        sys.exit('For an intentional change, first get an exception for the exact label in DEMOTION_EXCEPTIONS '
+                 'approved and merged separately on main. Or keep a small nonmanual test at that label '
+                 'and add larger coverage at another label.')
+
+
 def select(base, head, mode='required'):
-    packages, modules = owners(base, head)
-    labels = tests(packages, mode)
+    before, packages, modules = owners(base, head)
+    previous = base_tests(base, before) if mode == 'required' else set()
+    labels = query_labels(packages, mode)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
+        check_demotions(previous - labels, packages)
         for label in sorted(labels & KNOWN_FAILURES):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
         labels -= KNOWN_FAILURES

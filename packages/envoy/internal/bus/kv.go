@@ -232,6 +232,7 @@ func watchOverhead(bucket string) int {
 const (
 	watchCreateBytes = 99_999
 	widestSize       = 999_999_999
+	kvHeaderBytes    = 200
 )
 
 func (kv KeyValue) check(key string, overhead, headerBytes, totalBytes int) error {
@@ -267,15 +268,15 @@ func (kv KeyValue) watchCheck(key string) error {
 	return kv.check(key, watchOverhead(kv.Bucket()), 0, watchCreateBytes)
 }
 
-func (kv KeyValue) write(key string) error {
+func (kv KeyValue) write(key string, valueBytes int) error {
 	if err := keyWithin(key, maxSubjectBytes-watchOverhead(kv.Bucket())); err != nil {
 		return err
 	}
-	return kv.check(key, putOverhead(kv.Bucket()), widestSize, widestSize)
+	return kv.check(key, putOverhead(kv.Bucket()), kvHeaderBytes, kvHeaderBytes+valueBytes)
 }
 
 func (kv KeyValue) deleteCheck(key string) error {
-	return kv.check(key, putOverhead(kv.Bucket()), widestSize, widestSize)
+	return kv.check(key, putOverhead(kv.Bucket()), kvHeaderBytes, kvHeaderBytes)
 }
 
 func invalidKey(key any, err error) error {
@@ -817,7 +818,7 @@ func refusedKey(key string, bound error) error {
 }
 
 func (kv KeyValue) RefusesWrite(key string) error {
-	return refusedKey(key, kv.write(key))
+	return refusedKey(key, kv.write(key, widestSize))
 }
 
 func natsKeyValid(key string) bool {
@@ -841,7 +842,7 @@ func (kv KeyValue) GetRevision(key string, revision uint64) (nats.KeyValueEntry,
 }
 
 func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.Put(key, value) }))
@@ -849,7 +850,7 @@ func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
 }
 
 func (kv KeyValue) PutString(key string, value string) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.PutString(key, value) }))
@@ -857,7 +858,7 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 }
 
 func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	create := func() (uint64, error) { return kv.legacy.Create(key, value) }
@@ -881,7 +882,7 @@ func (kv KeyValue) legacyCreateOverMarker(key string, value []byte) (uint64, err
 }
 
 func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.Update(key, value, last) }))
@@ -912,7 +913,7 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 }
 
 func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	create := func(sends context.Context) (uint64, error) {
@@ -961,7 +962,7 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 }
 
 func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
@@ -971,7 +972,7 @@ func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, l
 }
 
 func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {

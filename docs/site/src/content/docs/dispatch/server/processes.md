@@ -54,6 +54,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
+  A client also remembers the holds that it learns, to stop a call that waits for its turn, but a hold that the ledger took must end with its row: the call's own read of the ledger decides those.
   An installation's primary GraphQL points are separate from its REST budget and other installations' points; secondary limits can hold REST and GraphQL together.
   Keep installation tokens in process memory: a shared token would not increase GitHub's budget and would put live credentials in Postgres and its backups.
 

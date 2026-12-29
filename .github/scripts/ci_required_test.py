@@ -19,11 +19,23 @@ class RequiredTest(unittest.TestCase):
         self.root = Path(work.name)
         self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                         BAZEL=str(self.root / 'bazel'))
+        for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL'):
+            self.env.pop(name, None)
         self.git('init', '-q')
         self.git('config', 'user.email', 'test@example.com')
         self.git('config', 'user.name', 'test')
-        self.write('bazel', '#!/bin/sh\nset -eu\nprintf "%s\\n" "$@" > query\ncat results\nexit "${STATUS:-0}"\n')
+        self.write('bazel', r'''#!/bin/sh
+set -eu
+printf "%s\n" "$@" > query
+case "$*" in
+    *'attr(size,'*) cat results ;;
+    *'kind(".* rule$", $pool)'*) cat present ;;
+    *) exit 2 ;;
+esac
+exit "${STATUS:-0}"
+''')
         (self.root / 'bazel').chmod(0o755)
+        self.write('.github/scripts/ci-required.py', SCRIPT.read_text())
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',
                      'packages/daemon/sub/BUILD.bazel', 'packages/envoy/sub/BUILD.bazel',
                      'packages/envoy/infra/sub/BUILD.bazel', 'pkg/old', 'pkg/nested/removed'):
@@ -43,7 +55,15 @@ class RequiredTest(unittest.TestCase):
         self.git('commit', '-qm', 'fixture')
         return self.git('rev-parse', 'HEAD')
 
-    def results(self, rows, tags=None):
+    def comparison(self, rows, tags=None):
+        workspace = self.root / 'base'
+        self.git('worktree', 'add', '-q', '--detach', str(workspace), self.base)
+        self.env['GITHUB_WORKSPACE'] = str(workspace)
+        self.env['LEGION_TARGET_BAZEL'] = str(workspace / 'bazel')
+        self.results(rows, tags, path=workspace / 'results')
+        return workspace
+
+    def results(self, rows, tags=None, *, path='results'):
         entries = []
         for line in rows.splitlines():
             kind, _, label = line.rpartition(' ')
@@ -53,11 +73,12 @@ class RequiredTest(unittest.TestCase):
                 attrs = [{'name': 'tags', 'stringListValue': (tags or {}).get(label, [])}]
                 entry = {'type': 'RULE', 'rule': {'name': label, 'ruleClass': kind.removesuffix(' rule'), 'attribute': attrs}}
             entries.append(json.dumps(entry))
-        self.write('results', '\n'.join(entries))
+        self.write(path, '\n'.join(entries))
 
     def select(self, head, rows='', *, fails=False, tags=None, mode=()):
         self.results(rows, tags)
-        result = subprocess.run([sys.executable, '-I', SCRIPT, self.base, head, *mode], env=self.env,
+        script = Path(self.env.get('GITHUB_WORKSPACE', SCRIPT.parents[2])) / '.github/scripts/ci-required.py'
+        result = subprocess.run([sys.executable, '-I', script, self.base, head, *mode], env=self.env,
                                 cwd=self.root, capture_output=True, text=True)
         if fails:
             self.assertNotEqual(0, result.returncode, result)
@@ -70,7 +91,13 @@ class RequiredTest(unittest.TestCase):
         (self.root / 'pkg/old').rename(self.root / 'scripts/new\n-file')
         (self.root / 'pkg/nested/removed').unlink()
         self.write('.github/scripts/ci-required.py', 'raise SystemExit(99)')
-        result = self.select(self.commit(), '''source file //:BUILD.bazel
+        head = self.commit()
+        self.comparison('''source file //:BUILD.bazel
+source file //pkg:BUILD.bazel
+source file //pkg/nested:BUILD
+source file //scripts:BUILD
+''')
+        result = self.select(head, '''source file //:BUILD.bazel
 source file //pkg:BUILD.bazel
 source file //pkg/nested:BUILD
 source file //scripts:BUILD
@@ -94,14 +121,19 @@ sh_test rule //pkg/nested:unit
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
         self.write('packages/envoy/infra/sub/other')
-        result = self.select(self.commit(), 'source file //packages/envoy/infra/sub:BUILD.bazel\n')
+        head = self.commit()
+        build = 'source file //packages/envoy/infra/sub:BUILD.bazel\n'
+        self.comparison(build)
+        result = self.select(head, build)
         self.assertEqual(['//packages/envoy/infra:go_vet_darwin', '//packages/envoy/infra:go_vet_live'],
                          result.stdout.splitlines())
 
     def test_modules_together(self):
         self.write('packages/daemon/sub/new')
         self.write('packages/envoy/sub/new')
-        result = self.select(self.commit(), '''source file //packages/daemon/sub:BUILD.bazel
+        head = self.commit()
+        self.comparison('source file //packages/daemon/sub:BUILD.bazel\nsource file //packages/envoy/sub:BUILD.bazel\n')
+        result = self.select(head, '''source file //packages/daemon/sub:BUILD.bazel
 source file //packages/envoy/sub:BUILD.bazel
 service_test rule //packages/envoy/sub:smoke
 ''')
@@ -111,6 +143,7 @@ service_test rule //packages/envoy/sub:smoke
                          result.stdout.splitlines())
 
     def test_empty_diff_runs_no_query(self):
+        self.comparison('')
         self.assertEqual('', self.select(self.base).stdout)
         self.assertFalse((self.root / 'query').exists())
 
@@ -131,7 +164,9 @@ go_test rule //packages/envoy/internal/dispatch/api:api_alone_test
         self.write('pkg/promoted/old')
         self.base = self.commit()
         self.write('pkg/promoted/BUILD.bazel')
-        result = self.select(self.commit(), '''source file //pkg:BUILD.bazel
+        head = self.commit()
+        self.comparison('source file //pkg:BUILD.bazel\n')
+        result = self.select(head, '''source file //pkg:BUILD.bazel
 source file //pkg/promoted:BUILD.bazel
 sh_test rule //pkg:parent
 sh_test rule //pkg/promoted:child
@@ -140,16 +175,104 @@ sh_test rule //pkg/promoted:child
 
     def test_only_the_exact_manual_tag_excludes_a_test(self):
         self.write('pkg/new')
-        result = self.select(self.commit(), '''source file //pkg:BUILD.bazel
+        head = self.commit()
+        self.comparison('source file //pkg:BUILD.bazel\n')
+        result = self.select(head, '''source file //pkg:BUILD.bazel
 sh_test rule //pkg:manual
 sh_test rule //pkg:similar
 ''', tags={'//pkg:manual': ['cpu:2', 'manual'], '//pkg:similar': ['[manual]']})
         self.assertEqual(['//pkg:similar'], result.stdout.splitlines())
 
+    def test_required_rejects_medium_manual_and_both(self):
+        self.write('pkg/BUILD.bazel', 'changed')
+        head = self.commit()
+        build = 'source file //pkg:BUILD.bazel\n'
+        rows = build + 'sh_test rule //pkg:unit\n'
+        workspace = self.comparison(rows)
+        for size, manual in [('medium', False), ('small', True), ('medium', True)]:
+            with self.subTest(size=size, manual=manual):
+                tags = {'//pkg:unit': ['manual'] if manual else []}
+                self.results(rows, tags, path='present')
+                result = self.select(head, rows if size == 'small' else build, tags=tags, fails=True)
+                self.assertIn('//pkg:unit', result.stderr)
+                self.assertIn('separately on main', result.stderr)
+                self.assertIn('another label', result.stderr)
+        self.assertIn('attr(size, "^small$"', (workspace / 'query').read_text())
+        self.assertNotIn('attr(size,', (self.root / 'query').read_text())
+
+    def test_removed_renamed_and_moved_tests_are_reported_not_blocked(self):
+        self.write('pkg/BUILD.bazel', 'changed')
+        (self.root / 'pkg/nested').rename(self.root / 'pkg/new')
+        head = self.commit()
+        build = 'source file //pkg:BUILD.bazel\n'
+        workspace = self.comparison(build + '''source file //pkg/nested:BUILD
+sh_test rule //pkg:deleted
+sh_test rule //pkg:old_name
+sh_test rule //pkg/nested:moved
+''')
+        self.results(build + 'sh_test rule //pkg:new_name\n', path='present')
+        result = self.select(head, build + '''source file //pkg/new:BUILD
+sh_test rule //pkg:new_name
+sh_test rule //pkg/new:moved
+''')
+        self.assertEqual(['//pkg/new:moved', '//pkg:new_name'], result.stdout.splitlines())
+        for label in ('//pkg:deleted', '//pkg:old_name', '//pkg/nested:moved'):
+            self.assertIn(f'Removed or renamed required test: {label}\n', result.stderr)
+        self.assertIn('set(//pkg:* //pkg/nested:*)', (workspace / 'query').read_text())
+        self.assertIn('set(//pkg:*)', (self.root / 'query').read_text())
+
+    def test_known_failure_and_previously_manual_tests_are_not_protected(self):
+        self.write('scripts/BUILD', 'changed')
+        head = self.commit()
+        build = 'source file //scripts:BUILD\n'
+        rows = build + 'sh_test rule //scripts:sub_architect_test\nsh_test rule //scripts:manual\n'
+        tags = {'//scripts:manual': ['manual']}
+        self.comparison(rows, tags)
+        result = self.select(head, rows, tags=tags)
+        self.assertEqual('', result.stdout)
+        self.assertIn('fails on main): //scripts:sub_architect_test\n', result.stderr)
+        self.assertEqual('', self.select(head, build).stdout)
+
+    def test_only_the_base_can_grant_an_exact_label_exception(self):
+        path = '.github/scripts/ci-required.py'
+        script = SCRIPT.read_text()
+        self.write(path, script.replace('DEMOTION_EXCEPTIONS = ', "DEMOTION_EXCEPTIONS = {'//:unit'} | "))
+        self.base = self.commit()
+        self.write(path, script.replace('DEMOTION_EXCEPTIONS = ', "DEMOTION_EXCEPTIONS = {'//:unit_extra'} | "))
+        head = self.commit()
+        build = 'source file //:BUILD.bazel\n'
+        rows = build + 'sh_test rule //:unit\nsh_test rule //:unit_extra\n'
+        self.comparison(rows)
+        self.assertEqual('//:unit\n//:unit_extra\n', self.select(head, rows).stdout)
+        self.results(rows, path='present')
+        result = self.select(head, build + 'sh_test rule //:unit_extra\n')
+        self.assertEqual('//:unit_extra\n', result.stdout)
+        self.assertIn('Approved change to required test: //:unit\n', result.stderr)
+        result = self.select(head, build, fails=True)
+        self.assertIn('//:unit_extra', result.stderr)
+        self.assertNotIn('no longer small and nonmanual: //:unit\n', result.stderr)
+
+    def test_bad_base_or_incomplete_query_cannot_pass(self):
+        self.write('pkg/new')
+        head = self.commit()
+        build = 'source file //pkg:BUILD.bazel\n'
+        self.assertIn('GITHUB_WORKSPACE', self.select(head, build, fails=True).stderr)
+        workspace = self.comparison('')
+        self.assertIn('did not enumerate', self.select(head, build, fails=True).stderr)
+        self.results(build + 'sh_test rule //pkg:unit\n', path=workspace / 'results')
+        self.results('', path='present')
+        self.assertIn('did not enumerate', self.select(head, build, fails=True).stderr)
+        self.env['LEGION_TARGET_BAZEL'] = '/bin/false'
+        self.assertIn('non-zero exit', self.select(head, build, fails=True).stderr)
+        self.git('-C', str(workspace), 'checkout', '-q', '--detach', head)
+        self.assertIn('does not match the comparison base', self.select(head, build, fails=True).stderr)
+        self.assertEqual('', self.select(head, build, mode=('larger',)).stdout)
+
     def test_incomplete_or_unexpected_query_cannot_pass(self):
         self.write('pkg/new')
         head = self.commit()
         build = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(build)
         for rows in ('', 'sh_test rule //pkg:one\n', build + 'sh_test rule //bad:two\n',
                      build + 'sh_test rule //pkg:*\n', build + 'other rule //pkg:wrong\n'):
             self.select(head, rows, fails=True)
@@ -197,6 +320,7 @@ sh_test rule //pkg:similar
         select, = [step for step in steps if step.get('name') == 'Select affected targets with bazel-diff']
         self.write('.github/scripts/ci-required.py', 'print("//:candidate")')
         head = self.commit()
+        self.comparison('source file //:BUILD.bazel\nsh_test rule //:trusted\n')
         self.results('source file //:BUILD.bazel\nsh_test rule //:trusted\n')
         runner = self.root / 'runner'
         runner.mkdir()
@@ -204,7 +328,7 @@ sh_test rule //pkg:similar
             environment = runner / 'env'
             environment.write_text('')
             result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
-                                    env=dict(self.env, LEGION_PACKAGE_TESTS=mode, GITHUB_WORKSPACE=str(SCRIPT.parents[2]),
+                                    env=dict(self.env, LEGION_PACKAGE_TESTS=mode,
                                              RUNNER_TEMP=str(runner), GITHUB_ENV=str(environment),
                                              STATUS=status, LEGION_BASE_SHA=self.base, TESTED_SHA=head))
             if status == '7':
