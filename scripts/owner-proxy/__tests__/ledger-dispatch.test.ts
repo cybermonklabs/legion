@@ -64,8 +64,12 @@ function fixture(mode: "project" | "document") {
 }
 
 for (const mode of ["project", "document"] as const) {
-  test(`${mode} round-trips a registered graph entry beside an existing legacy graph row`, async () => {
+  test(`${mode} round-trips graph_items while preserving the separate graph_records section`, async () => {
     const { docs, ledger, slug } = fixture(mode);
+    const external = graph
+      .replace("## graph_items", "## graph_records")
+      .replace("**graph_items**", "**graph_records**");
+    docs.insert("REC", slug, "end", external.trim());
     const entry = newEntry({
       ...found,
       type: "graph_fixture",
@@ -75,6 +79,7 @@ for (const mode of ["project", "document"] as const) {
     expect(await ledger.append(entry)).toEqual(entry);
     expect(await ledger.readDays(day, day)).toEqual([entry]);
     expect(docs.markdown("REC", slug)).toContain(graph.trim());
+    expect(docs.markdown("REC", slug)).toContain(external.trim());
   });
 
   test(`${mode} retries a proven stale token and preserves the other writer and graph section`, async () => {

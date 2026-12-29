@@ -53,7 +53,7 @@ function entriesOf(backend: LedgerBackend, snapshot: LedgerSnapshot, day: string
   const sections = new Set(
     markdownLines(text).flatMap(({ text: line, top }) => {
       const name = top && /^## ([a-z][a-z0-9_]*)\s*$/.exec(line)?.[1];
-      return name ? [name] : [];
+      return name && name !== "graph_records" ? [name] : [];
     })
   );
   return [...sections].flatMap((section) => {
