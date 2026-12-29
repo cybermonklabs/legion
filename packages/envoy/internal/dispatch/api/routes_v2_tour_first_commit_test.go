@@ -3,6 +3,7 @@
 package api
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -312,11 +313,15 @@ func testFirstCommitRefused(t *testing.T, table []apiRoute) {
 func firstCommitSend(send callerSend, as tourCaller) firstCommitWrite {
 	return firstCommitWrite{as: as, request: func(t *testing.T, key string) *http.Request {
 		t.Helper()
-		authorization := ""
-		if as.Token != "" {
+		authorization, dpop := "", ""
+		switch {
+		case as.Broker != nil:
+			signed := as.Broker.caller.Signed(t, send.method, testServerURL+send.target, as.Token)
+			authorization, dpop = signed.Header.Get("Authorization"), signed.Header.Get("DPoP")
+		case as.Token != "":
 			authorization = "Bearer " + as.Token
 		}
-		sending := send.request(t, authorization, "")
+		sending := send.request(t, authorization, dpop)
 		if as.Login != "" {
 			sending.Header.Set("X-Dispatch-User", as.Login)
 		}
@@ -370,7 +375,7 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 			}, alice)
 		}
 	}
-	return map[string]prepare{
+	writes := map[string]prepare{
 		"POST /api/v1/comments/{id}/reply":                       byTheAgent("POST /api/v1/comments/{id}/reply"),
 		"POST /api/v1/messages/{id}/reply":                       byTheAgent("POST /api/v1/messages/{id}/reply"),
 		"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": byTheAgent("POST /api/v1/messages/{id}/deliveries/{attempt}/accept"),
@@ -409,6 +414,8 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 		"PUT /api/v1/settings/delivery": onDeliverySettings("/api/v1/settings/delivery"),
 		"PUT /api/v2/settings/delivery": onDeliverySettings("/api/v2/settings/delivery"),
 	}
+	maps.Copy(writes, firstCommitsBesideTheTour())
+	return writes
 }
 
 func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused(t *testing.T) {
