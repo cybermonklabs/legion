@@ -575,7 +575,7 @@ func pageItemRows(rep issueScanReport, planKind string) (own, children, blockers
 			lastEvent += scan.RowsRead
 		case scan.Node.Alias == "c" || strings.HasPrefix(scan.Node.Alias, "c_"):
 			children += scan.RowsRead
-		case scan.Node.Alias == "blocker" || strings.HasPrefix(scan.Node.Alias, "blocker_"):
+		case scan.CTE == "page_targets":
 			blockers += scan.RowsRead
 		default:
 			own += scan.RowsRead
