@@ -89,8 +89,10 @@ Render both variables before deploying a release that requires them; an older re
 
 Deploy a broker that writes `valid_for` before deploying strict Dispatch and listener readers.
 The NATS auth service also requires validity for session admission.
-Each active introspection answer gives a whole number of seconds from 0 to 8.
-Each reader counts that duration from its own monotonic send time, not from receipt.
+Each active introspection answer gives a whole number of seconds from 0 to 6.
+Readers accept historical answers from 0 to 8 for mixed broker copies and rollback, but reuse them for at most 6 seconds.
+Either side of the six-second change may deploy first.
+Each reader counts its usable duration from its own monotonic send time, not from receipt.
 Every waiter shares that flight's deadline, and proof or replay-storage work consumes the same duration.
 An otherwise admissible answer with missing or invalid validity admits nobody and reports the broker unavailable.
 A zero duration is expired. A passed not-held deadline keeps its separate deadline-passed outcome.
