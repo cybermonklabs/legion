@@ -150,8 +150,8 @@ func planChains(events []*batchEvent) []*chain {
 				}
 				hold.named[dest.key()] = struct{}{}
 			}
-			for subject := range event.delivered {
-				hold.named[destinationKey(subject)] = struct{}{}
+			for key := range event.delivered {
+				hold.named[recordedKeyLane(key)] = struct{}{}
 			}
 			unknown[event.owner] = append(unknown[event.owner], hold)
 		}
