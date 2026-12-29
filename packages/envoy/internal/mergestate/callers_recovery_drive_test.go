@@ -45,10 +45,10 @@ func TestEachMergeStatePassWhoseBucketCallTheDropLostAnswersTheLossAndTheNextPas
 				rec.Owe("")
 				rec.InterestUntil = ms(r.now.Add(24 * time.Hour))
 			})
-			r.lose(t, "Create", write, r.readerPass)
+			r.lose(t, "Create", write, r.resolvePass)
 			r.requireReadHeldBack(t, topic, "merge state repository resolution failed")
 			r.now = r.now.Add(LadderWait)
-			r.requirePass(t, "the reader's pass once the read held back is due", r.readerPass, bucketCall{"Get", key, nil}, bucketCall{"Update", key, nil})
+			r.requirePass(t, "the resolution pass once the read held back is due", r.resolvePass, bucketCall{"Get", key, nil}, bucketCall{"Update", key, nil})
 			if rec := r.record(t, topic); !rec.Resolved {
 				t.Fatalf("the topic's record after the pass that read its canonical record again: %+v, want it resolved", rec)
 			}
@@ -71,7 +71,7 @@ func TestEachMergeStatePassWhoseBucketCallTheDropLostAnswersTheLossAndTheNextPas
 		{"KV.Get in the reader's claim", func(t *testing.T, r *passLossRig) {
 			r.put(t, testPR, func(rec *Record) { rec.Owe("main") })
 			r.lose(t, "Get", read, r.readerPass)
-			r.requireLogged(t, "merge state read failed")
+			r.requireLogged(t, "merge state claim not written")
 			r.requirePass(t, "the reader's pass after the lost read", r.readerPass, bucketCall{"Get", key, nil}, bucketCall{"Update", key, nil})
 			r.requireRead(t)
 		}},
@@ -93,7 +93,7 @@ func TestEachMergeStatePassWhoseBucketCallTheDropLostAnswersTheLossAndTheNextPas
 		{"KV.Update in the reader's claim", func(t *testing.T, r *passLossRig) {
 			r.put(t, testPR, func(rec *Record) { rec.Owe("main") })
 			r.lose(t, "Update", write, r.readerPass)
-			r.requireLogged(t, "merge state read failed")
+			r.requireLogged(t, "merge state claim not written")
 			if rec := r.record(t, testPR); rec.Claim == nil || rec.First != nil {
 				t.Fatalf("the record after the reader's lost claim: %+v, want the claim the lost update landed and no read", rec)
 			}
@@ -158,7 +158,7 @@ func TestEachMergeStatePassWhoseBucketCallTheDropLostAnswersTheLossAndTheNextPas
 			r.put(t, testPR, func(rec *Record) { rec.Owe("main") })
 			r.lose(t, "Scan", streamRead, r.readerPass)
 			r.requireLogged(t, "merge state pass could not list the records")
-			r.requirePass(t, "the reader's pass after the lost read of the stream", r.readerPass, bucketCall{"Scan", AllKeys, nil}, bucketCall{"Get", key, nil})
+			r.requirePass(t, "the reader's pass after the lost read of the stream", r.readerPass, bucketCall{"Scan", "merge.>", nil}, bucketCall{"Get", key, nil})
 			r.requireRead(t)
 		}},
 	} {
@@ -200,9 +200,14 @@ func newPassLossRig(t *testing.T) *passLossRig {
 	r.bucket = &lossBucket{Bucket: r.bound, hold: r.hold}
 	log := slog.New(slog.NewTextHandler(r.logs, nil))
 	r.listener = &Listener{Bucket: r.bucket, Subscribers: staticSubscribers{testPR: {"s1"}}, Publisher: r.sent, Log: log}
-	r.reader = &Reader{Bucket: func() (Bucket, error) { return r.bucket, nil }, GitHub: &countingGitHub{}, Now: func() time.Time { return r.now }, Log: log,
+	r.reader = &Reader{Bucket: func() (Bucket, error) { return r.bucket, nil }, GitHub: &countingGitHub{}, Installation: byOwner, Now: func() time.Time { return r.now }, Log: log,
 		NewResolver: resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) { return []PullRequest{testPR}, nil })}
 	return r
+}
+
+func (r *passLossRig) resolvePass() error {
+	r.reader.ResolveTopics(r.wait)
+	return nil
 }
 
 func (r *passLossRig) readerPass() error {
