@@ -618,6 +618,50 @@ test("a notice Claude Code delivers after SendMessage resumed its subagent does 
   ])
 })
 
+test.each(["a user row", "the queue-remove record"])(
+  "a resumed subagent's old notice with a tools-used line after it, delivered in %s, does not end the new run",
+  (copy) => {
+    const toolsUsed = " <tools-used-before-summary>Read</tools-used-before-summary>"
+    const removed = resumeRace.findIndex((row) => row["operation"] === "remove")
+    const absorbed = resumeRace.findIndex(
+      (row) => fields(row["attachment"])?.["commandMode"] === "task-notification",
+    )
+    const removal = resumeRace[removed]
+    const turn = resumeRace.find(
+      (row) => row["type"] === "user" && says(row, "<task-notification>"),
+    )
+    const notice = removal?.["content"]
+    if (turn === undefined || typeof notice !== "string") throw new Error("no delivered notice")
+    const late = `${notice}${toolsUsed}`
+    const fed =
+      copy === "a user row"
+        ? [
+            ...resumeRace.slice(0, absorbed + 1),
+            {
+              ...turn,
+              message: { content: late, role: "user" },
+              timestamp: removal?.["timestamp"],
+              uuid: "late-notice",
+            },
+            ...resumeRace.slice(absorbed + 1),
+          ]
+        : resumeRace.map((row, index) => (index === removed ? { ...row, content: late } : row))
+    const delivered = copy === "a user row" ? absorbed + 2 : absorbed + 1
+    const view = watching(BEFORE_ROWS)
+    view.feed(fed.slice(0, delivered))
+    expect(view.last().subagents.map(({ state }) => state)).toEqual(["running"])
+    view.feed(fed.slice(delivered))
+    const shown = view.shown.map(({ subagents }) => subagents.map(({ state }) => state).join())
+    expect(shown.filter((states, index) => states !== shown[index - 1])).toEqual([
+      "running",
+      "completed",
+      "running",
+      "completed",
+      "",
+    ])
+  },
+)
+
 test("a notice that names its subagent only by task id, delivered after SendMessage resumed it, does not end the new run", () => {
   const view = watching(BEFORE_ROWS)
   const unnamed = resumeRace.map(
