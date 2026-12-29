@@ -386,19 +386,20 @@ func TestTaskReconciliationProbeRestoresTimeoutOnEveryEarlyExit(t *testing.T) {
 		lock      func(context.Context, pgx.Tx, int64) error
 		unknown   bool
 		completed bool
+		want      error
 	}{
-		{name: "target owner busy", lock: func(ctx context.Context, tx pgx.Tx, _ int64) error {
+		{name: "target owner busy", want: errTaskWakePairBusy, lock: func(ctx context.Context, tx pgx.Tx, _ int64) error {
 			return store.LockOwner(ctx, tx, store.IssueOwner("BB-1"))
 		}},
-		{name: "target row busy", lock: func(ctx context.Context, tx pgx.Tx, _ int64) error {
+		{name: "target row busy", want: errTaskWakePairBusy, lock: func(ctx context.Context, tx pgx.Tx, _ int64) error {
 			_, err := tx.Exec(ctx, `select key from issues where key = 'BB-1' for update`)
 			return err
 		}},
-		{name: "source row busy", lock: func(ctx context.Context, tx pgx.Tx, id int64) error {
+		{name: "source row busy", want: errTaskWakeSourceBusy, lock: func(ctx context.Context, tx pgx.Tx, id int64) error {
 			_, err := tx.Exec(ctx, `select id from events where id = $1 for update`, id)
 			return err
 		}},
-		{name: "legacy unknown", unknown: true},
+		{name: "legacy unknown", unknown: true, want: errLegacyTaskReconciliationUnknown},
 		{name: "completed wake association after probe", completed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -442,8 +443,16 @@ func TestTaskReconciliationProbeRestoresTimeoutOnEveryEarlyExit(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = appendTaskReconciliation(t.Context(), tx, scene.broker, source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
-			if row.completed && err != nil || !row.completed && err == nil || row.unknown && !errors.Is(err, errLegacyTaskReconciliationUnknown) {
-				t.Fatalf("probe did not take its intended early exit: %v", err)
+			if !errors.Is(err, row.want) {
+				t.Fatalf("probe returned %v, want %v", err, row.want)
+			}
+			if row.completed {
+				var associated bool
+				if err := tx.QueryRow(t.Context(), `select count(*) = 1 and bool_and(target_event_id is null and
+					legacy_subject = 'notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed')
+					from outbox_task_reconciliations where source_event_id = $1 and target_issue = 'BB-1'`, source.ID).Scan(&associated); err != nil || !associated {
+					t.Fatalf("completed but unassociated wake did not write its exact legacy association: %t %v", associated, err)
+				}
 			}
 			if err := tx.QueryRow(t.Context(), `show lock_timeout`).Scan(&after); err != nil || after != before {
 				t.Fatalf("early exit left timeout=%q want=%q, or aborted its caller: %v", after, before, err)

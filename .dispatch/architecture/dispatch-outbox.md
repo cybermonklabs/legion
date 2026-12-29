@@ -28,5 +28,8 @@ Both facts survive restart; an empty receipt set alone never classifies an older
 Each pair retains its original send mode, and a completed legacy pair is recognised only by its exact canonical wake in `published_destinations`.
 A refusal or `published_at` stamp does not prove that the pair received a wake.
 An unresolved hidden legacy pair remains owed until the privacy transition resolves it.
+Contention changes no attempt or retry state.
+An already-due retry waits 50 ms after contention, while an earlier future retry keeps its delay and failures retain their normal backoff.
+Pairs that need a write are read again under their locks after the snapshot plan, and completed legacy work records its association before returning.
 Pending target rows are read only through their internal mapping, while older publishers continue to exclude pending rows.
 An activation barrier must separately exclude old writers, publishers and their in-flight sends before privacy changes; the pending marker establishes no such barrier.
