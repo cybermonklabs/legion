@@ -69,7 +69,8 @@ func takeAway(dir string) error {
 // earlier record counts only if it holds all that a later run asked, which it could not with another name each time.
 type home string
 
-// claim gives the home for these units, with what takes it away again. While another process has it, it is the next free one.
+// claim gives the home for these units, or the directory for what else these words name, with what takes it away again. While
+// another process has it, it is the next free one.
 func claim(units []string) (h home, leave func(), err error) {
 	where, err := place()
 	if err != nil {

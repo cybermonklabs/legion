@@ -52,7 +52,6 @@ import (
 
 type plugin struct {
 	root     string
-	work     string
 	rewriter string
 	keep     string
 	patterns []string
@@ -132,14 +131,10 @@ func run() error {
 	if p.ready != nil {
 		p.ready.analysed.dir = within(p.root, p.ready.dir)
 	}
-	where, err := place()
-	if err != nil {
+	// It is there before the engine asks about anything in it.
+	if _, err := place(); err != nil {
 		return err
 	}
-	if p.work, err = os.MkdirTemp(where, "work-"); err != nil {
-		return err
-	}
-	defer takeAway(p.work)
 	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": takes}); err != nil {
 		return err
 	}
@@ -262,8 +257,14 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	if p.ready != nil {
 		return p.each(ctx, b, p.ready.file, p.ready.dir, run, "", names)
 	}
-	work, err := os.MkdirTemp(p.work, "")
+	// The name is the same in each run, since the record of a test that uses its own binary holds it.
+	at, leave, err := claim([]string{"binary", of})
 	if err != nil {
+		return err
+	}
+	defer leave()
+	work := string(at)
+	if err := os.Mkdir(work, 0o755); err != nil {
 		return err
 	}
 	binary, err := build(ctx, b, p.rewriter, p.root, work, p.flags)
@@ -279,10 +280,7 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	} else if !same {
 		changed = "a file that the binary is built from can have changed while it was built"
 	}
-	if err := p.each(ctx, b, binary, b.place, run, changed, names); err != nil {
-		return err
-	}
-	return os.RemoveAll(work)
+	return p.each(ctx, b, binary, b.place, run, changed, names)
 }
 
 // each runs these tests of one binary. A blind that is not empty says why none of them may be kept.
@@ -301,6 +299,9 @@ func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, blind 
 	r := &runner{binary: binary, dir: dir, named: b.dir, limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
 	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together), p.turnOf(b.Name), func(i int, one process) error {
 		one.root, one.blind, one.foreign = root, cmp.Or(one.blind, blind), early != ""
+		if p.ready == nil {
+			one.made = filepath.Dir(binary)
+		}
 		return one.say(p.say, &p.facts, b.Binary, fmt.Sprintf("%s process %d", run, i), r.unitOf)
 	})
 }

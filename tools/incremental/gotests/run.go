@@ -70,8 +70,10 @@ type process struct {
 	root string
 	// binary is the recorded test binary, and dir names the directory that it ran in.
 	binary, dir string
-	limits      limits
-	holdsC      bool
+	// made is the directory that this plug-in built the binary in. It is empty where somebody else gave the binary.
+	made   string
+	limits limits
+	holdsC bool
 }
 
 // arenas is the variable for how many arenas the C library's malloc may have. Where it is not set, malloc counts the
@@ -255,6 +257,12 @@ func (f *facts) number(q question, answer any) any {
 	return i
 }
 
+// usesItself says whether these looks show that a test gave the kernel the path of its own binary, as one does that starts it
+// again or reads it. A use by another program is not among them. Then the binary counts as a file that is gone, and the test runs.
+func (p *process) usesItself(looks []marks.Seen) bool {
+	return slices.ContainsFunc(looks, func(one marks.Seen) bool { return one[0] == "whole" && one[1] == p.binary })
+}
+
 // say reports one process: its shared questions, and each of its tests.
 //
 // The engine watches the process and knows what each test looked at (marked.go). The plug-in says what no recorder can
@@ -350,8 +358,17 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 			r.Complete = true
 		}
 		if !p.foreign {
+			itself := part{Files: []string{p.binary}, Asked: r.Asked, Start: true}
+			if p.usesItself(p.marks.SharedSeen) || p.usesItself(looked[test]) {
+				// The next build puts it elsewhere, and such a test can see all of it.
+				itself.Start, itself.Asked = false, append(itself.Asked, of([]question{own(kindWhole, b.Name)})...)
+				if p.made != "" {
+					// Whether it may be run counts for a file, and not below a directory. All that is in this one is made for the binary.
+					itself.Files = []string{p.made}
+				}
+			}
 			r.Parts, r.Asked = []part{
-				{Files: []string{p.binary}, Asked: r.Asked, Start: true},
+				itself,
 				{Files: container, Asked: []any{f.number(own(kindProcessors, ""), processors())}, Start: true},
 			}, nil
 		}

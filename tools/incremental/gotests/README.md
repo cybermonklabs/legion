@@ -86,6 +86,12 @@ A test that links a program can find another file there each time. You can say t
 
 Then what is in the cache counts as right, as it does for `go build`.
 
+## A test that uses its own binary
+
+A test can start its own binary again, or read it. The plug-in sees that where the test gives Go's `os` or `syscall` package the path of the binary.
+Then the whole binary stands for that file, and the test runs after each edit to code that is in the binary.
+Where only another program gets to know the path, such as a script that the test starts, the plug-in does not see it, and the test runs each time.
+
 ## Where the plug-in puts its files
 
 All that the plug-in makes outside the project is in one directory, `gotests-0` in the directory for temporary files. If that is another user's, the next number is taken.
