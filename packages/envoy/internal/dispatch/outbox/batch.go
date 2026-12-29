@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
@@ -52,9 +53,9 @@ const ownerTopicKey = "owner"
 // destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
 // events in order within each family. Each notifications.agent.<session> subject is one family,
 // whichever route reaches it: the issue's session route, an author or follower route, a previous
-// claimant's notice. Dispatch's form of a session's copy (dispatchFormSession) is that session's
-// family too, read before the owner's topic family though it is under notifications.dispatch., so
-// it joins its session's chain and holds back no owner's chain. Every other subject under
+// claimant's notice. Every other form of that subject (subjectnames.OldForm), Dispatch's form
+// included, is that session's family too, read before the owner's topic family, so it joins its
+// session's chain and holds back no owner's chain. Every other subject under
 // notifications.dispatch. belongs to that owner's topic family, including both forms of an
 // issue's subject and every event type. A role route's key is its holder's (destination.key). The
 // topic family is the one key that reaches sessions the outbox does not name, every session that
@@ -62,13 +63,14 @@ const ownerTopicKey = "owner"
 // every key, where a send to any other key holds back that key alone (planChains,
 // chainSend.after).
 func destinationKey(subject string) string {
-	if key, ok := dispatchFormKey(subject); ok {
-		return key
-	}
-	if strings.HasPrefix(subject, dispatchTopicPrefix) {
+	return recordedKeyLane(subjectnames.OldForm(subject))
+}
+
+func recordedKeyLane(key string) string {
+	if strings.HasPrefix(key, dispatchTopicPrefix) {
 		return ownerTopicKey
 	}
-	return subject
+	return key
 }
 
 // key is the destination's key (destinationKey). A role route's forward goes to its holder's agent
@@ -494,7 +496,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		routed := routedEnvelope(send)
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			send.answer, send.published = sender.PublishAsync(routed), plainSendKind(routed.Topic)
+			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -743,4 +745,12 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 // the batch's (sendChains) and the expiry pass's (judgeSend), so the two cannot drift apart.
 func forwardUnanswered(forward bool, err error) bool {
 	return forward && errors.Is(err, bus.ErrNotAcknowledged) && !errors.Is(err, bus.ErrPublishUnconfirmed)
+}
+
+func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
+	old := item
+	if old.Topic = subjectnames.OldForm(item.Topic); old.Topic != item.Topic {
+		return sender.PublishStoredAsync(item.Topic, item, bus.StoredMsgID(old))
+	}
+	return sender.PublishAsync(item)
 }
