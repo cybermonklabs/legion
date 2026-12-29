@@ -576,8 +576,14 @@ To list the executable test targets in the suite:
 bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 ```
 
-The previous-release web targets `e2e_multiprocess_two_builds_1` and
-`e2e_multiprocess_two_builds_2` run the two route walks. The
+The previous-release web targets `e2e_multiprocess_two_builds_1_*` and
+`e2e_multiprocess_two_builds_2_*` run the two route walks, page from Dispatch A and page from
+Dispatch B, each in two parts so that a slow machine stays inside the target's 60 s.
+The `_assets` part opens the visits that together load every script and stylesheet of the page's
+build, and fails for a file that none of them loads. The `_rest` part opens the visits marked
+`addsNoAsset` in `e2e/two-builds.multiprocess.e2e.ts`. Each part fails for a route that has no
+visit. A new visit without the mark runs in `_assets`. Mark it where unmarked visits load each of
+its files in any build, so not where the visit looks for a chunk of its own. The
 `e2e_multiprocess_two_builds_3` suite selects `e2e_multiprocess_two_builds_3_roll_to_a`
 and `e2e_multiprocess_two_builds_3_roll_to_b`. The latter also tests tab focus and the
 404 response for a missing asset.
@@ -911,7 +917,7 @@ The recording points cover the following browser sides.
 | Cross-build main direction, both directions | Initial project-list page on its page/API split, then the opposite build's read-back context on its first spec page. |
 | Kept write, both directions | Initial page and the first reload into the other build in the same tab. |
 | Retired tab | Initial B tab and the notice's reload into A. |
-| Two-build route walks, both directions | First visit: document from the page process, entry bytes of that document's build from the asset process. |
+| Two-build route walks, both parts in both directions | First visit: document from the page process, entry bytes of that document's build from the asset process. |
 | Both focus rows | First page of the focused A or B tab. |
 | Given-pair rolls and applicable retention-pair rolls, both directions | Outgoing tab before the stop, plus a fresh survivor tab after it. The outgoing tab stays in its original document for every lazy-file and route assertion. |
 
