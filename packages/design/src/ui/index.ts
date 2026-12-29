@@ -124,6 +124,7 @@ export {
   type PopoverTriggerProps,
 } from "./Popover";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
+export { SearchField, type SearchFieldProps } from "./SearchField";
 export {
   Select,
   SelectGroup,
