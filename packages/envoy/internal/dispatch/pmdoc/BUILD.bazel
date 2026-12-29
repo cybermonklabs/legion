@@ -1,4 +1,4 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
@@ -49,7 +49,14 @@ go_library(
         "autolink_transform.go",
         "block_attributes.go",
         "block_ids.go",
+        "block_fingerprint.go",
+        "block_measure_parse.go",
+        "block_measure_tree.go",
         "block_path.go",
+        "block_readback.go",
+        "block_readback_agree.go",
+        "block_readback_stored.go",
+        "block_record.go",
         "block_views_generated.go",
         "blocks.go",
         "carry_block_ids.go",
@@ -129,7 +136,12 @@ go_library(
         "sparse.go",
         "sparse_document.go",
         "splice.go",
+        "stream_anchors.go",
+        "stream_find.go",
         "stream_read.go",
+        "stream_spelling.go",
+        "stream_substitute.go",
+        "stream_token.go",
         "stream_walk.go",
         "table.go",
         "task_form_comments.go",
@@ -183,7 +195,10 @@ go_test(
         "block_ids_test.go",
         "block_indexes_test.go",
         "block_path_test.go",
+        "block_measure_schema_test.go",
         "blocks_test.go",
+        "block_readback_boundaries_test.go",
+        "block_readback_test.go",
         "carried_attributes_test.go",
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
@@ -309,6 +324,8 @@ go_test(
         "stream_read_test.go",
         "stream_walk_test.go",
         "strikethrough_test.go",
+        "stream_find_token_test.go",
+        "stream_frozen_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",
         "table_test.go",
@@ -342,6 +359,9 @@ go_test(
         "walk_test.go",
         "web_fixtures_test.go",
         "whole_addresses_test.go",
+        "whole_incremental_generator_test.go",
+        "whole_incremental_parity_test.go",
+        "whole_incremental_schema_test.go",
         "workspace_attribute_test.go",
         "writer_spelling_test.go",
         "ytext_ranges_test.go",
@@ -428,6 +448,42 @@ go_test_part(
         anchored(CACHE_HEAP),
     ],
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "pmdoc_stream_find_token_test",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        "^(TestStreamed.*|TestAMarkedQuote.*|TestAnAmbiguousQuoteReadsTheTextOnceForAllItsPlaces)$$",
+    ],
+    size = "small",
+    deadline = 60,
+    shared = True,
+    tags = [],
+)
+
+# keep
+go_control_run_test(
+    name = "control_stream_token_omit_href",
+    library = ":pmdoc",
+    patch = "testdata/stream-token-omit-href.patch",
+    test = ":pmdoc_stream_find_token_test",
+    filter = "TestStreamedTokenIncludesUntouchedAttributes",
+    message = "changing the untouched link href did not change the token",
+    deadline = 60,
+)
+
+# keep
+go_control_run_test(
+    name = "control_stream_find_truncate_space",
+    library = ":pmdoc",
+    patch = "testdata/stream-find-truncate-space.patch",
+    test = ":pmdoc_stream_find_token_test",
+    filter = "TestStreamedFinderExtendsNormalizedMatchThroughTrailingWhitespace",
+    message = "want [4,9)",
+    deadline = 60,
 )
 
 # keep

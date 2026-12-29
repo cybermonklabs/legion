@@ -157,6 +157,10 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	next := newLayout(blocks)
 	keptCells := l.keptSpanCells(runs)
+	next.records.schema = l.Schema()
+	if l.records != nil {
+		next.records.rootEmpty, next.records.readAlone, next.records.bareEmptyCode = l.records.rootEmpty, l.records.readAlone, l.records.bareEmptyCode
+	}
 	next.spanCells, next.footnotes = keptCells, footnotes
 	keepIndexes := blocksKeepTheirIndexes(runs)
 	keptLabels := change.labelsKept && keepIndexes
@@ -246,9 +250,11 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		answered = nil
 	}
 	next.compactStructure()
-	written := s.r.b.Bytes()
+	out := s.r.b.Bytes()
+	rendered := unsafe.String(unsafe.SliceData(out), len(out))
+	l.carryMeasurements(next, rendered, runs, read, s.rendered)
 	return &splicedRendering{
-		markdown: unsafe.String(unsafe.SliceData(written), len(written)),
+		markdown: rendered,
 		offsets:  answered, layout: next, rendered: s.rendered,
 	}, nil
 }
