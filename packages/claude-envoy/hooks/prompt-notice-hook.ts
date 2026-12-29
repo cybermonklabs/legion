@@ -36,13 +36,19 @@ try {
       await Bun.write(
         Bun.stdout,
         JSON.stringify({
+          systemMessage: text,
           hookSpecificOutput: {
             hookEventName,
             additionalContext: text,
           },
         }),
       )
-      await removeSessionNotice(file)
+      // Only remove the file if its content has not changed since the read.
+      // A new outage episode may have written a different notice in the meantime.
+      const current = readSessionNoticeSync(file)
+      if (current === text) {
+        await removeSessionNotice(file)
+      }
     }
   }
 } catch (error) {
