@@ -280,8 +280,9 @@ func TestTheV1FormsReportKeepsTheReadersApart(t *testing.T) {
 // TestTheV1FormsCommandReadsAStepsFiles runs loadgen accesslog -v1-forms over a step's log, its
 // summary.json and the counts: it exits on the verdict, reads past the window's end, and refuses a
 // form with no count, a mix that reads no body whole, and a call that lacks one of its files.
+//
+//nolint:paralleltest // it replaces os.Stdout of the whole process
 func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
 	from := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
