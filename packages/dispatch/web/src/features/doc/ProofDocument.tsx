@@ -93,6 +93,7 @@ import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
 import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
+import { DISPATCH_BUSY, DispatchBusy } from "./DispatchBusy";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
@@ -358,6 +359,7 @@ export function ProofDocument({
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
   const [refusedEdits, setRefusedEdits] = useState<
     Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab"> | undefined
@@ -1033,6 +1035,7 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
+          setBusy(false);
           const sync = { synced: false };
           currentSync = sync;
           if (syncWaitOver) setSyncGivenUp(true);
@@ -1044,6 +1047,14 @@ export function ProofDocument({
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
               construction?.setAccess(liveAccess(connection, isClosedRef.current));
+            },
+            onBusy: (refused) => {
+              if (!mounted || currentSync !== sync) return;
+              if (refused && !page && !sync.synced) {
+                onUnavailableRef.current?.(DISPATCH_BUSY);
+                return;
+              }
+              setBusy(refused);
             },
             onOutsideSchema: () => readAfterRefusal(sync),
             onDeletedSinceOpened: () => readAfterRefusal(sync),
@@ -1306,6 +1317,7 @@ export function ProofDocument({
           minute.
         </p>
       ) : null}
+      {busy ? <DispatchBusy /> : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
       <UnsavedInput artifactId={artifact.id} />
       {removedAdmission === undefined ? null : (

@@ -101,6 +101,11 @@ Room sync takes membership from the named listener connections, not `server_proc
   A compaction or a snapshot, which moves neither, notifies nothing.
   Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
 
+- **Folds.**
+  A process counts what its open documents take against a limit, from the bytes of their stored rows (`docs/roomlimit.go`), and a compaction makes those fewer.
+  So the process that ran one notifies `dispatch_doc_folded` (`{"r": artifact id, "p": process id}`) after its commit, and every other process with the document open reads the size of its rows again.
+  A process does the same for each of its open documents once its listener reconnects.
+
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each `api` process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.
 Store each build's dashboard assets in Postgres so a process of another build can serve the content-hashed chunks an open tab requests during a roll or rollback.

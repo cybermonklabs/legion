@@ -44,7 +44,7 @@ func (m *roomMetrics) register(registry *metrics.Registry, s *Service) {
 		"Notifications this process's document rooms sent to the other processes, by channel: a send through the room-sync sender once Postgres took it, and an announcement made inside a transaction once that transaction committed")
 	for _, channel := range []string{
 		documentHeadChannel, documentChangedChannel, documentAwarenessChannel,
-		documentRemovedChannel, documentQueryChannel, documentAnswerChannel,
+		documentRemovedChannel, documentQueryChannel, documentAnswerChannel, documentFoldedChannel,
 	} {
 		m.syncSends.Declare([2]string{"channel", channel})
 	}

@@ -29,15 +29,25 @@ func (s *Service) retireSettlementRoom(room string) {
 	if warmed == nil || !unused {
 		return
 	}
+	ctx := withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(context.Background())))
+	if _, err := s.retireRoom(ctx, room, func(state *roomState, held *crdt.Doc) bool {
+		return state.warmed != nil && state.warmed.doc == held
+	}); err != nil {
+		s.log().Warn("dispatch: retire the room a settlement loaded; it stays until its idle minute runs out", "room", room, "error", err)
+	}
+}
+
+// retireRoom closes room's open document when nothing uses it and may answers true for it. A save
+// or a write that starts meanwhile waits for the close.
+func (s *Service) retireRoom(ctx context.Context, room string, may func(state *roomState, held *crdt.Doc) bool) (retired bool, err error) {
 	var reserved *roomState
 	var retireErr error
-	ctx := withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(context.Background())))
-	err := s.srv.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
+	err = s.srv.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		if s.retireEntered != nil {
 			s.retireEntered(room)
 		}
-		_, retireErr = s.srv.retireInstance(room, held, func() bool {
-			if reserved = s.reserveRetirement(room, held); reserved != nil && s.afterRetireReserved != nil {
+		retired, retireErr = s.srv.retireInstance(room, held, func() bool {
+			if reserved = s.reserveRetirement(room, held, may); reserved != nil && s.afterRetireReserved != nil {
 				s.afterRetireReserved(room)
 			}
 			return reserved != nil
@@ -52,12 +62,10 @@ func (s *Service) retireSettlementRoom(room string) {
 	if err == nil || errors.Is(err, websocket.ErrNoChanges) {
 		err = retireErr
 	}
-	if err != nil {
-		s.log().Warn("dispatch: retire the room a settlement loaded; it stays until its idle minute runs out", "room", room, "error", err)
-	}
+	return retired, err
 }
 
-func (s *Service) reserveRetirement(room string, held *crdt.Doc) *roomState {
+func (s *Service) reserveRetirement(room string, held *crdt.Doc, may func(state *roomState, held *crdt.Doc) bool) *roomState {
 	for {
 		state := s.lockExistingState(room)
 		if state == nil {
@@ -68,7 +76,7 @@ func (s *Service) reserveRetirement(room string, held *crdt.Doc) *roomState {
 			_ = s.awaitRetirement(context.Background(), room, retiring)
 			continue
 		}
-		if state.warmed == nil || state.warmed.doc != held || !s.unusedLocked(state) {
+		if !may(state, held) || !s.unusedLocked(state) {
 			s.unlockState(room, state)
 			return nil
 		}

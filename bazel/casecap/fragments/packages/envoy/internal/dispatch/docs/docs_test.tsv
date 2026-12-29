@@ -914,7 +914,7 @@
 ["TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound"]	300
 ["TestConcurrentFirstReadsOfOneVersionShareOneBuild"]	300
 ["TestConcurrentPageUpdatesAreEachJudgedUnderTheLock"]	300
-["TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503"]	300
+["TestConcurrentSocketOpensStayWithinTheLimitsAndAreRefusedAsBusy"]	300
 ["TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck"]	300
 ["TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection"]	300
 ["TestConditionalEditDoesNotInvertTheRoomLockOrder"]	300
@@ -1373,7 +1373,7 @@
 ["TestTheCompactionSweepReadsNoRowOfADocumentThatIsNotDue"]	300
 ["TestTheCompactionSweepRunsOnceAnHourAcrossProcesses"]	300
 ["TestTheConditionalEditQueueIsCappedAcrossProcesses"]	300
-["TestTheConnectionAndRoomCapsCountWithoutScanning"]	300
+["TestTheConnectionCapCountsTheBrowsersOfAFailedRoom"]	300
 ["TestTheConversionCarriesAKeepOfASectionAnotherRendererVersionSpelled"]	300
 ["TestTheConversionJoinsASectionsCopyOfAnAskTheSpecHoldsAndOpensNoSecondAsk"]	300
 ["TestTheConversionKeepsTheRetirementWhenALaterSectionIsLeft"]	300

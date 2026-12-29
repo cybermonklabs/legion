@@ -113,8 +113,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.ListenAddr, boot.ListenSocket = resolveListen(env, problems)
 	boot.PprofAddr, err = pprofAddress(env)
 	problems.invalid("DISPATCH_PPROF_PORT", err)
-	boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
-	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)
 	boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
 	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))

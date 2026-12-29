@@ -36,6 +36,10 @@ Do not use `resident_bytes` as a measure of all room memory: it counts encoded s
 For a room loaded from stored history, that estimate already includes updates parked in the decoded history; it leaves out the parts of that history that the load holds back (`guardedCuts`) and the updates parked after the room loaded.
 ygo bounds those per room by `MaxPendingItems`, a count of items and, separately, of delete ranges, not bytes.
 
+`charged_bytes` is the heap the process counts its open documents to take, with those that pages it is admitting are about to load, and `limit_bytes` is the limit on it: a quarter of the process's memory limit, or 1 GiB where it has none.
+No setting changes that limit.
+`refused_pages` counts the document sockets closed with 4503 `DOC_BUSY`, for that limit or for the cap on connections, and `limit_closes` the unused documents closed to stay within the limit.
+
 ## Tests
 
 Use the tagged memory, multi-process and two-build suites for resident-memory, multi-process and two-build compatibility claims; the ordinary server target does not run them.

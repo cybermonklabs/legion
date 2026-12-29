@@ -146,6 +146,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	}
 	versions := make([]int64, 0, len(rows))
 	updates := make([][]byte, 0, len(rows))
+	var stored int64
 	var guardedParts [][]byte
 	var guarded []byte
 	for _, row := range rows {
@@ -153,6 +154,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 			continue
 		}
 		versions = append(versions, row.version)
+		stored += int64(len(row.update))
 		kept, cut, err := splitGuardedBlob(row.update, row.markers)
 		if err != nil {
 			err = fmt.Errorf("cut the guarded part of a stored update a catch-up applies: %w", err)
@@ -167,6 +169,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	if len(updates) == 0 {
 		return catchUpCurrent, nil
 	}
+	s.countTakenBytes(instance.resident, stored)
 	batch, err := mergeUpdates(updates)
 	if err == nil && len(guardedParts) > 0 {
 		guarded, err = mergeUpdates(guardedParts)

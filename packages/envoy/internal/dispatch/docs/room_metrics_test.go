@@ -74,9 +74,9 @@ func gauge(t *testing.T, registry *metrics.Registry, name string) int64 {
 // socket takes it out of the editors at once, and out of the sockets once it has closed; closing
 // the read-only one takes it out too. A writable socket that its issue's close or its page ended is
 // no editor while the service still holds it. A socket held in admission past the connection cap's place
-// and a second one the cap refuses with 503 before any upgrade move no socket count, and add no
-// editor. A socket refused as outside the schema is upgraded only to be closed, and counts while it
-// waits for its page's close reply, and not once it has closed.
+// moves no socket count. A second one, which the cap refuses, and a socket refused as outside the
+// schema are upgraded only to be closed: each adds no editor, counts while it waits for its page's
+// close reply, and not once it has closed.
 func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -153,7 +153,7 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 		}
 	})
 
-	t.Run("a socket refused for capacity before its upgrade counts nowhere", func(t *testing.T) {
+	t.Run("a socket refused for capacity leaves the count once it closed", func(t *testing.T) {
 		registry := metrics.New()
 		held, release := make(chan struct{}), make(chan struct{})
 		var once sync.Once
@@ -171,9 +171,10 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 			t.Fatalf("while a socket holds in admission the gauges read %d sockets and %d editors, want none", sockets, editors)
 		}
 		refuseSocket(t, cappedServer.URL, first, "a socket past the connection cap")
-		if sockets, editors := capped.DocumentSockets(), gauge(t, registry, documentEditorsGauge); sockets != 0 || editors != 0 {
-			t.Fatalf("after the cap refused a socket the gauges read %d sockets and %d editors, want none", sockets, editors)
-		}
+		testwait.Until(t, "the socket the cap refused to leave the count, having added no editor", func() (string, bool) {
+			sockets, editors := capped.DocumentSockets(), gauge(t, registry, documentEditorsGauge)
+			return fmt.Sprintf("%d sockets, %d editors", sockets, editors), sockets == 0 && editors == 0
+		})
 		close(release)
 		opened := testwait.Receive(t, "the held socket to open once released", admitted)
 		if opened.err != nil {
@@ -284,8 +285,8 @@ func roomSyncSends(t *testing.T, registry *metrics.Registry) map[string]int64 {
 // own transaction; a removal
 // sends its channel at the joined transaction's commit, and on a transaction no ledger knows, as
 // api's removal and a pre-mortem's retirement make it, once its writer counts what the
-// announcement handed it after the commit; the awareness relay, a room query and its answer each
-// send through the NOTIFY sender. A joined append that rolls back adds nothing, and neither does a
+// announcement handed it after the commit; the awareness relay, a room query, its answer and a fold
+// of the stored updates each send through the NOTIFY sender. A joined append that rolls back adds nothing, and neither does a
 // removal that rolls back. dispatch_issue_open_changed is a channel rooms listen on and never send
 // (a trigger sends it): closing an issue moves no channel. A channel added to the handlers without
 // a row here fails the test.
@@ -298,7 +299,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 	taskB := newMeteredService(t, storetest.SecondProcess(t, database), registryB)
 	wantInitial := map[string]int64{
 		documentHeadChannel: 0, documentChangedChannel: 0, documentAwarenessChannel: 0,
-		documentRemovedChannel: 0, documentQueryChannel: 0, documentAnswerChannel: 0,
+		documentRemovedChannel: 0, documentQueryChannel: 0, documentAnswerChannel: 0, documentFoldedChannel: 0,
 	}
 	for _, registry := range []*metrics.Registry{registryA, registryB} {
 		if initial := roomSyncSends(t, registry); !maps.Equal(initial, wantInitial) {
@@ -465,6 +466,12 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 				return answered, answered >= 1
 			})
 		},
+		documentFoldedChannel: func(t *testing.T) {
+			rose := rise(t, registryA, func() { taskA.roomFolded(context.Background(), artifactID) })
+			if want := map[string]int64{documentFoldedChannel: 1}; !maps.Equal(rose, want) {
+				t.Errorf("a fold raised %v, want %v", rose, want)
+			}
+		},
 		issueOpenChangedChannel: func(t *testing.T) {
 			before := []map[string]int64{roomSyncSends(t, registryA), roomSyncSends(t, registryB)}
 			if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
@@ -502,7 +509,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 	}
 	for _, name := range []string{
 		documentHeadChannel + " and " + documentChangedChannel, documentRemovedChannel, documentAwarenessChannel,
-		documentQueryChannel + " and " + documentAnswerChannel, issueOpenChangedChannel,
+		documentQueryChannel + " and " + documentAnswerChannel, documentFoldedChannel, issueOpenChangedChannel,
 	} {
 		t.Run(name, rows[name])
 	}

@@ -133,9 +133,9 @@ type storedLog struct {
 	marked     bool
 }
 
-func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, error) {
+func readStoredLog(ctx context.Context, q store.Queryer, room string) (storedLog, error) {
 	var stored storedLog
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select s.version, s.row_xmin, r.updates, r.bytes,
 			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= s.version),
 			`+historyGenerationSQL+`
@@ -293,7 +293,7 @@ type LoadedDocument struct {
 
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, generation, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stored, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		doc, err = documentThrough(p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil || doc == nil {
 			return err
@@ -307,5 +307,5 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 	if err != nil {
 		return LoadedDocument{}, err
 	}
-	return LoadedDocument{Doc: doc, Stamp: stamp, Generation: generation}, nil
+	return LoadedDocument{Doc: doc, Stamp: stored.stamp, Generation: stored.generation}, nil
 }

@@ -162,7 +162,6 @@ type bootConfig struct {
 	ListenAddr                string
 	ListenSocket              *listenfd.Socket
 	PprofAddr                 string
-	MaxLiveRooms              int
 	MaxDocConnections         int
 	DevSignIn                 bool
 	DevSignInSharedKey        string
