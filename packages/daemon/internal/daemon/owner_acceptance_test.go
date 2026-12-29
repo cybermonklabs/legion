@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -275,7 +276,7 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 			t.Fatalf("apply the owner's ready %s: %v", id, err)
 		}
 	}
-	write := func(t *testing.T, r *acceptanceRig, confirmed bool) {
+	write := func(t *testing.T, r *acceptanceRig, confirmed bool, kept []byte) {
 		t.Helper()
 		c, found, err := r.st.ReadClaim(r.ctx, r.token)
 		if err != nil || !found {
@@ -283,7 +284,7 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 		}
 		run := supervise.OwnerStepRun{Task: r.task, Kind: "step", Place: 5, Starts: 1}
 		d := supervise.Delivery{ID: "outbox:9", Task: "Accept the widget.", Phase: phase.Accepting, Generation: 1, OwnerStep: &run,
-			MinPluginContract: 1, QueuedAt: base.Add(-time.Second)}
+			MinPluginContract: 1, QueuedAt: base.Add(-time.Second), Kept: kept}
 		if confirmed {
 			d.ConfirmedAt = base
 		}
@@ -295,7 +296,7 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 	t.Run("a relaunch that resumed the session", func(t *testing.T) {
 		t.Parallel()
 		r := newOwnerRig(t, idle)
-		write(t, r, true)
+		write(t, r, true, nil)
 		ready(r, "ready-2", 2)
 		if told := r.told(); told != 0 {
 			t.Fatalf("the ready of the session that took the owner-step task queued %d owner-steps, want none", told)
@@ -304,7 +305,7 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 	t.Run("a fresh session", func(t *testing.T) {
 		t.Parallel()
 		r := newOwnerRig(t, idle)
-		write(t, r, true)
+		write(t, r, true, nil)
 		r.exec(`update claims set session = 'ses-fresh' where token = $1`, string(r.token))
 		ready(r, "ready-2", 2)
 		if told := r.told(); told != 1 {
@@ -314,7 +315,7 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 	t.Run("a task no turn confirmed records nothing", func(t *testing.T) {
 		t.Parallel()
 		r := newOwnerRig(t, idle)
-		write(t, r, false)
+		write(t, r, false, nil)
 		var session string
 		if err := r.pool.QueryRow(r.ctx, `select owner_told_session from retained_runs where issue = $1 and kind = 'step' and place = 5 and starts = 1`,
 			r.issue.Key).Scan(&session); err != nil {
@@ -322,6 +323,32 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 		}
 		if session != "" {
 			t.Fatalf("the write of an unconfirmed owner-step task recorded the step reached session %q, want nobody", session)
+		}
+	})
+	t.Run("a task that holds a person's answer too", func(t *testing.T) {
+		t.Parallel()
+		r := newOwnerRig(t, idle)
+		answer := record.DecisionMark{Issue: r.issue.Key, Ref: "dispatch://" + r.issue.Key + "/ask/1", At: base,
+			Decision: record.DecisionAskAnswered, Actor: "user:alice"}
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.AddParkedDecision(ctx, tx, answer.Parked())
+		}); err != nil {
+			t.Fatalf("keep the person's answer: %v", err)
+		}
+		kept, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{answer}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, r, false, kept)
+		write(t, r, true, kept)
+		var owed int
+		var session string
+		if err := r.pool.QueryRow(r.ctx, `select (select count(*) from parked_decisions), owner_told_session from retained_runs
+			where issue = $1 and kind = 'step' and place = 5 and starts = 1`, r.issue.Key).Scan(&owed, &session); err != nil {
+			t.Fatalf("read what the task told: %v", err)
+		}
+		if owed != 0 || session == "" {
+			t.Fatalf("the confirmed task leaves %d answers owed and records the step reached session %q, want none owed and the owner's session", owed, session)
 		}
 	})
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -360,12 +361,17 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		}
 		return nil
 	}
-	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	requeue := func(ctx context.Context, tx pgx.Tx) error {
 		if goOn, err := markPublish(ctx, tx); err != nil || !goOn {
 			return err
 		}
 		return queue(ctx, tx)
-	})
+	}
+	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
+		err = store.TransactScoped(ctx, r.pool, "copy a catch-up with what it claims", treelock.Exclusive(), requeue)
+	} else {
+		err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, requeue)
+	}
 	if err != nil {
 		return err
 	}
