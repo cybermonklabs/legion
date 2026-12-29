@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -86,38 +85,6 @@ func (r *replacementRig) logHealth(t *testing.T, replaced time.Time) {
 		t.Logf("replacement health %+.1f s %s /healthz = %d %q role %q receive %q error %q",
 			time.Since(replaced).Seconds(), pod.instance, code, body.Status, body.Role, body.Receive, body.Error)
 	}
-}
-
-func (r *replacementRig) watchConsumers(t *testing.T, sessions []string) func() map[string][]mpConsumerRead {
-	reads := map[string][]mpConsumerRead{}
-	ended, returned := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(returned)
-		ticker := time.NewTicker(5 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			for _, sessionID := range sessions {
-				name, _ := bus.SessionConsumerName(sessionID)
-				if info, err := r.publisher.client.JS().ConsumerInfo(bus.Stream, name); err == nil {
-					reads[sessionID] = append(reads[sessionID], mpConsumerRead{
-						at: time.Now(), created: info.Created, floor: info.AckFloor.Stream, delivered: info.Delivered.Stream, open: info.NumAckPending,
-					})
-				}
-			}
-			select {
-			case <-ended:
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
-	end := sync.OnceValue(func() map[string][]mpConsumerRead {
-		close(ended)
-		<-returned
-		return reads
-	})
-	t.Cleanup(func() { end() })
-	return end
 }
 
 func (r *replacementRig) mainLogged(pod *mpPod, what string) bool {
@@ -292,14 +259,12 @@ func TestTwoPodsLiveSessionsReceiveWhileTheInterestWatchCannotReopen(t *testing.
 				t.Fatalf("before the fault, a message to a claimed role did not reach its holder: %d claims, last %s, %d messages sent", before.tries, before.last, before.sent)
 			}
 
-			consumerReads := r.watchConsumers(t, sessions)
 			refused := time.Now()
 			granted.Regrant(t, other)
 			const refusedRedial, closed = "envoy nats reconnect attempt failed", "envoy nats connection closed"
 			if !testwait.Holds(45*time.Second, 20*time.Millisecond, func() bool { return r.allLogged(refusedRedial) }) {
 				t.Fatalf("the server refused the main connection's login of pod-a %t, pod-b %t, want both", r.mainLogged(a, refusedRedial), r.mainLogged(b, refusedRedial))
 			}
-			admitted := time.Now()
 			granted.Regrant(t, back, other)
 			replaced := time.Now()
 			origin = replaced
@@ -394,20 +359,7 @@ func TestTwoPodsLiveSessionsReceiveWhileTheInterestWatchCannotReopen(t *testing.
 			for index, pod := range r.pods {
 				outputs[index] = pod.Output.String()
 			}
-			reads, counts := consumerReads(), r.serving.counts()
-			var stored map[string]uint64
-			judged := slices.DeleteFunc(slices.Clone(owed), func(m mpMessage) bool {
-				if counts[m.event] != 2 {
-					return false
-				}
-				if stored == nil {
-					stored, _ = mpStreamReads(granted.AdminURL)
-				}
-				reason, permitted := r.serving.permittedRepeat(m, mpTo(owed, m.session), stored, admitted, reads[m.session])
-				t.Logf("replacement repeat of %s to %s, permitted %t: %s", m.event, m.session, permitted, reason)
-				return permitted
-			})
-			wrong, resent := r.serving.notOnceUnlessResent(judged, outputs...)
+			wrong, resent := r.serving.notOnceUnlessResent(owed, outputs...)
 			t.Logf("replacement session %d sessions receive again; of their %d messages %d are missing or doubled and %d came again after a logged resend: %v", len(again), len(owed), len(wrong), len(resent), resent)
 			if len(wrong) > 0 {
 				t.Errorf("%d of %d messages of the sessions that receive again are missing or doubled: %v", len(wrong), len(owed), wrong)

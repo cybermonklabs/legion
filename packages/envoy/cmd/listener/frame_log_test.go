@@ -134,64 +134,6 @@ func (l *mpFrameLog) notOnceUnlessResent(messages []mpMessage, outputs ...string
 	return wrong, resent
 }
 
-const mpConsumerReadAge = time.Second
-
-type mpConsumerRead struct {
-	at, created      time.Time
-	floor, delivered uint64
-	open             int
-}
-
-// permittedRepeat says whether m's second copy is the repeat that a cut connection permits, with the
-// reason. The first copy came before the cut: before admitted, when the server took the pods back,
-// and none was connected between the two. And the last read before the second copy, of the consumer
-// that sent the first, shows that the server had not confirmed m: the confirmed position is below m,
-// and each of the session's messages above that position is open. The position moves only over an
-// unbroken run, so alone it can stand below a message that the server has confirmed. A read older
-// than mpConsumerReadAge shows nothing, since a confirmation can have come after it. sent holds
-// every message to the session, and stored the stream sequence of each.
-func (l *mpFrameLog) permittedRepeat(m mpMessage, sent []mpMessage, stored map[string]uint64, admitted time.Time, reads []mpConsumerRead) (reason string, permitted bool) {
-	l.mu.Lock()
-	var came []time.Time
-	for _, frame := range l.frames[m.session] {
-		if frame.event == m.event {
-			came = append(came, frame.at)
-		}
-	}
-	l.mu.Unlock()
-	if len(came) != 2 {
-		return fmt.Sprintf("it came %d times", len(came)), false
-	}
-	if !came[0].Before(admitted) || came[1].Before(admitted) {
-		return "its copies did not come one before the cut and one after it", false
-	}
-	var last mpConsumerRead
-	for _, read := range reads {
-		if read.at.Before(came[1]) && read.created.Equal(reads[0].created) {
-			last = read
-		}
-	}
-	if last.at.IsZero() {
-		return "its consumer was not read before its second copy", false
-	}
-	if age := came[1].Sub(last.at); age > mpConsumerReadAge {
-		return fmt.Sprintf("the last read of its consumer was %s old at its second copy, want at most %s", age.Round(time.Millisecond), mpConsumerReadAge), false
-	}
-	above := 0
-	for _, other := range sent {
-		sequence, known := stored[other.event]
-		if !known {
-			return fmt.Sprintf("the stream sequence of %s is not known", other.event), false
-		}
-		if sequence > last.floor && sequence <= last.delivered {
-			above++
-		}
-	}
-	reason = fmt.Sprintf("it is at stream sequence %d; %s before its second copy the server had delivered up to %d and confirmed up to %d, with %d of the session's %d messages between open",
-		stored[m.event], came[1].Sub(last.at).Round(time.Millisecond), last.delivered, last.floor, last.open, above)
-	return reason, stored[m.event] > last.floor && stored[m.event] <= last.delivered && last.open == above
-}
-
 // notOnce, the check requireOnce fails on, refuses a frame the session took twice: here one it
 // answered a moment before its links dropped and again after. A row puts it on the frames below
 // the ack floor, where the restart at that floor starts above every frame the session answered
@@ -264,55 +206,6 @@ func TestTheOnceCheckRefusesACopyNoResendOfItsSessionExplains(t *testing.T) {
 	} {
 		if wrong, resent := mpTakenTimes(m, c.took).notOnceUnlessResent([]mpMessage{m}, c.output); len(wrong) != 1 || len(resent) > 0 {
 			t.Errorf("%s: refused %v, passed %v; want it refused", c.name, wrong, resent)
-		}
-	}
-}
-
-// A cut connection permits one repeat: of a message answered just before the cut whose
-// confirmation never reached the server. Each other row takes one part of that away, and the check
-// must refuse it.
-func TestARepeatIsPermittedOnlyForAMessageTheServerNeverConfirmed(t *testing.T) {
-	t.Parallel()
-	const session = "ses_mp_cut"
-	admitted := time.Now()
-	at := func(seconds float64) time.Time { return admitted.Add(time.Duration(seconds * float64(time.Second))) }
-	earlier, m := mpMessage{event: "evt-mp-earlier", session: session}, mpMessage{event: "evt-mp-cut", session: session}
-	made, madeAgain := at(-10), at(1)
-	open := mpConsumerRead{at: at(1.9), created: made, floor: 10, delivered: 13, open: 1}
-	confirmed := mpConsumerRead{at: at(1.9), created: made, floor: 13, delivered: 13}
-	twice := []float64{-2, 2}
-	for _, row := range []struct {
-		name      string
-		came      []float64
-		earlier   uint64
-		reads     []mpConsumerRead
-		unstored  bool
-		permitted bool
-	}{
-		{name: "never confirmed", came: twice, earlier: 10, reads: []mpConsumerRead{open}, permitted: true},
-		{name: "never confirmed, nor the message before it", came: twice, earlier: 11, reads: []mpConsumerRead{{at: at(1.9), created: made, floor: 10, delivered: 13, open: 2}}, permitted: true},
-		{name: "confirmed only after the second copy", came: twice, earlier: 10, reads: []mpConsumerRead{open, {at: at(2.1), created: made, floor: 13, delivered: 13}}, permitted: true},
-		{name: "confirmed", came: twice, earlier: 10, reads: []mpConsumerRead{open, confirmed}},
-		{name: "confirmed above a message that is open", came: twice, earlier: 11, reads: []mpConsumerRead{open}},
-		{name: "confirmed on the consumer that a new one replaced", came: twice, earlier: 10, reads: []mpConsumerRead{confirmed, {at: at(1.95), created: madeAgain, floor: 10, delivered: 13, open: 1}}},
-		{name: "not delivered by the last read", came: twice, earlier: 10, reads: []mpConsumerRead{{at: at(1.9), created: made, floor: 10, delivered: 12}}},
-		{name: "last read too long before the second copy", came: twice, earlier: 10, reads: []mpConsumerRead{{at: at(0.9), created: made, floor: 10, delivered: 13, open: 1}}},
-		{name: "never read before the second copy", came: twice, earlier: 10, reads: []mpConsumerRead{{at: at(2.1), created: made, floor: 10, delivered: 13, open: 1}}},
-		{name: "first copy after the cut", came: []float64{1, 2}, earlier: 10, reads: []mpConsumerRead{open}},
-		{name: "both copies before the cut", came: []float64{-2, -1}, earlier: 10, reads: []mpConsumerRead{{at: at(-1.5), created: made, floor: 10, delivered: 13, open: 1}}},
-		{name: "a third copy", came: []float64{-2, 2, 3}, earlier: 10, reads: []mpConsumerRead{open}},
-		{name: "no known stream sequence", came: twice, earlier: 10, reads: []mpConsumerRead{open}, unstored: true},
-	} {
-		log := &mpFrameLog{frames: map[string][]mpFrame{}}
-		for _, seconds := range row.came {
-			log.frames[session] = append(log.frames[session], mpFrame{event: m.event, at: at(seconds)})
-		}
-		stored := map[string]uint64{earlier.event: row.earlier, m.event: 13}
-		if row.unstored {
-			delete(stored, m.event)
-		}
-		if reason, permitted := log.permittedRepeat(m, []mpMessage{earlier, m}, stored, admitted, row.reads); permitted != row.permitted {
-			t.Errorf("%s: permitted %t, want %t: %s", row.name, permitted, row.permitted, reason)
 		}
 	}
 }

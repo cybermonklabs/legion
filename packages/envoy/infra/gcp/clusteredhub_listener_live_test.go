@@ -177,6 +177,18 @@ func liveListenerLogLines(process *cmdtest.Process, text string) int {
 	return lines
 }
 
+// awaitListenerLogLine waits, since a running listener can answer its port before its output reaches
+// the test.
+func awaitListenerLogLine(t *testing.T, process *cmdtest.Process, text string) {
+	t.Helper()
+	within(t, fmt.Sprintf("the listener logs %q", text), func() error {
+		if liveListenerLogLines(process, text) == 0 {
+			return fmt.Errorf("no line of its output holds %q", text)
+		}
+		return nil
+	})
+}
+
 func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	t.Parallel()
 	binary := buildLiveListener(t)
@@ -194,11 +206,8 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	require.NotEmpty(t, body, "/healthz answered an empty body")
 	t.Logf("the listener's first /healthz: %d %s", status, strings.TrimSpace(body))
 
-	require.NotZero(t, liveListenerLogLines(process, "listener API auth: disabled"),
-		"the listener logged no line saying /v1 takes no credential:\n%s", process.Output.String())
-	hosts := "listener API hosts: loopback, " + clusteredHubListenerLiveHost
-	require.NotZero(t, liveListenerLogLines(process, hosts),
-		"the listener logged no %q line:\n%s", hosts, process.Output.String())
+	awaitListenerLogLine(t, process, "listener API auth: disabled")
+	awaitListenerLogLine(t, process, "listener API hosts: loopback, "+clusteredHubListenerLiveHost)
 
 	waited, healthy, reads := awaitListenerStatus(t, process, port, `"status":"healthy"`)
 	answers += reads
@@ -279,8 +288,7 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 		return envFor(port)
 	})
 	listeners++
-	require.NotZero(t, liveListenerLogLines(process, "oidc "+issuer.URL()+" for "+clusteredListenerAccount),
-		"the listener logged no line saying it takes the issuer's tokens of the listed subject alone:\n%s", process.Output.String())
+	awaitListenerLogLine(t, process, "oidc "+issuer.URL()+" for "+clusteredListenerAccount)
 	waited, healthy, reads := awaitListenerStatus(t, process, port, `"status":"healthy"`)
 	answers += reads
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the listener to hold its durable")

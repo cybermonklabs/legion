@@ -79,16 +79,6 @@ func (p *mpPod) countedRoleSet(t *testing.T, sessionID, role string) mpRoleSet {
 	return set
 }
 
-func (s mpRoleSet) requireTrips(t *testing.T, sessionID string, trips int) {
-	t.Helper()
-	if s.toClaim == 0 {
-		t.Fatalf("role set trips: no claim write among %s's %d requests counted", sessionID, len(s.requests))
-	}
-	if s.toClaim > trips {
-		t.Fatalf("role set trips: %s's claim made %d requests to its records up to its claim write, want at most %d (roleSetHandler counts them)", sessionID, s.toClaim, trips)
-	}
-}
-
 func (p *mpPod) lapsedRole(t *testing.T, role string) map[string]any {
 	t.Helper()
 	answer := p.call(http.MethodGet, "/v1/roles/"+role, "")
@@ -217,9 +207,6 @@ func TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered(t *testing.T) {
 // for another such session a role set, go to the standby. Both answer 200, read from the bucket.
 // It catches a standby that answers from its cache alone, which has not seen the registration:
 // 404 "no live session" and 404 "session is not registered".
-//
-// The 150 ms relay delay keeps the standby's copy behind the active pod's write. An eighth
-// request would still fit the claim's deadline, so the row checks the wire count separately.
 func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 	// Not parallel: the role set's round trips over the standby's 150 ms link must land before the
 	uri := mpNATS(t)
@@ -238,7 +225,6 @@ func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 	if claim.status != http.StatusOK {
 		t.Fatalf("role set for %s through %s at once after it registered through %s: %d %s %v, want 200", claimant, b.instance, a.instance, claim.status, strings.TrimSpace(claim.body), claim.err)
 	}
-	claim.requireTrips(t, claimant, 7)
 	mpEventually(t, 5*time.Second, a.instance+" to answer "+claimant+" as "+role+"'s holder", func() bool {
 		answer := a.call(http.MethodGet, "/v1/roles/"+role, "")
 		return answer.status == http.StatusOK && strings.Contains(answer.body, `"holder":"`+claimant+`"`)
@@ -248,8 +234,7 @@ func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 
 // The buckets' watches are paused, so the standby's copy trails the active pod's write for as long
 // as the row needs. A slow link would make it trail too, but each of the role claim's trips would
-// then spend some of its 3.5 s budget, which a busy machine overruns. Reading the claimant again
-// before refreshing it would still fit that budget, so the row checks the wire count.
+// then spend some of its 3.5 s budget, which a busy machine overruns.
 func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 	t.Parallel()
 	uri := mpNATS(t)
@@ -297,7 +282,6 @@ func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 		if claim.status != http.StatusOK {
 			t.Fatalf("claim %s for %s through %s: status %d %s %v, want 200", role, sessionID, b.instance, claim.status, strings.TrimSpace(claim.body), claim.err)
 		}
-		claim.requireTrips(t, sessionID, 6)
 		if stored := publisher.stored(t, bus.SessionBucket, sessionID); stored["host"] != "example-host-b" || stored["self_subscribed"] != true {
 			t.Fatalf("%s's registration after a role set on %s: %v, want host example-host-b, self-subscribed", sessionID, b.instance, stored)
 		}

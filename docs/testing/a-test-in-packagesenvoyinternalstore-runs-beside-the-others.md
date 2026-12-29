@@ -21,7 +21,8 @@ A request deadline that is the input of a case, whose end the code under test an
 
 A timer of this module's own code that a test depends on runs on a clock the test moves, and no verdict reads the wall clock:
 
-- Tests that open a registry use `openOnScanClock`, which gives the registry a timer clock that nothing moves and uses the time remaining to the shared test deadline as its request wait (`untilGiveUp`, `WithRequestWait`).
+- Tests open a registry through `openOnScanClock`, except one that calls `Open` with its own timer clock (`heartbeat_reap_test.go`).
+  By default it gives the registry a fake timer clock that nothing moves, which a test can replace through `WithTimerClock`, and a request wait that lasts until the shared test deadline (`untilGiveUp`, `WithRequestWait`).
 
 - The reapers (`StartReaper`, `StartRoleClaimReaper`) and the interest marker collector tick on the registry's timer clock (`WithTimerClock`, `Registry.timers` on a registry built without `Open`), and the collector's scan and the role claim listing's scan (`roleClaimsUntil`, which the deregistration's fallback, `ReleaseRefusedRoleClaims`' fallback and the role claim reaper's pass run) run their idle bounds on it.
   Each tick after a pass is armed only once that pass returned, so a test that sees the next tick armed on its fake knows the pass is done.

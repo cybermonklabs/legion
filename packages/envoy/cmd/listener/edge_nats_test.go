@@ -293,6 +293,31 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 	}
 }
 
+func TestTheOwningAndTheEdgeListenersClientsExportTheHandoverRecordsUnreadableSeriesAtZero(t *testing.T) {
+	t.Parallel()
+	const series = `envoy_unreadable_subject_total{stream="` + bus.Stream + `",writer="handover_record"} 0`
+	cfg := config.Service{NATSURLs: []string{testnats.URL(t)}}
+	for _, listener := range []struct {
+		name string
+		edge *edgeGrant
+	}{
+		{"the listener that owns the stream", nil},
+		{"the edge listener", testEdgeGrant(t, metrics.New())},
+	} {
+		registry := metrics.New()
+		start := newNATSStart(listenerCredentialWait)
+		start.extra = []bus.ConnectOption{bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), "listener")}
+		client, err := connectListenerBus(cfg, listener.edge, listenerTryInstance, start)
+		if err != nil {
+			t.Fatalf("connect %s: %v", listener.name, err)
+		}
+		t.Cleanup(client.Close)
+		if exported := string(registry.Text("envoy_unreadable_subject_total")); !slices.Contains(strings.Split(exported, "\n"), series) {
+			t.Fatalf("%s's client exports %q, want the handover record's series at 0 from its start (%s)", listener.name, exported, series)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.

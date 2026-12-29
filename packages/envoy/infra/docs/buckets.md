@@ -199,7 +199,8 @@ Give every shared listener the same count.
 JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
 Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
 More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
-`gcp:NatsHub` deploy, refuses it.
+`gcp:NatsHub` deploy, refuses it: the listener stays up, not ready, and logs
+`start refused by the NATS cluster's state; retrying` with `ENVOY_NATS_REPLICAS=<n>` at each try.
 
 No listener creates the key-value buckets it keeps a copy of: `envoy_interests`, `envoy_roles`,
 `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`, and nothing configures one to. A

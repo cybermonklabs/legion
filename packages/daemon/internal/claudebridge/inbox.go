@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
@@ -21,21 +22,38 @@ const InboxVariable = "LEGION_CLAUDE_INBOX"
 const InboxStopVariable = "LEGION_CLAUDE_INBOX_STOP"
 
 type InboxDelivery struct {
-	ID      string            `json:"id"`
-	Content string            `json:"content"`
-	Message string            `json:"message,omitempty"`
-	Blocks  []json.RawMessage `json:"blocks,omitempty"`
-	Carried string            `json:"carried,omitempty"`
+	ID        string            `json:"id"`
+	Content   string            `json:"content"`
+	Message   string            `json:"message,omitempty"`
+	Blocks    []json.RawMessage `json:"blocks,omitempty"`
+	Carried   string            `json:"carried,omitempty"`
+	InputUUID string            `json:"inputUuid,omitempty"`
+	Repeats   string            `json:"repeats,omitempty"`
 }
 
 type InboxAnswer struct {
-	ID        string    `json:"id"`
-	OK        bool      `json:"ok"`
-	Error     string    `json:"error,omitempty"`
-	Code      string    `json:"code,omitempty"`
-	Outcome   string    `json:"outcome,omitempty"`
-	Withdrawn *[]string `json:"withdrawn,omitempty"`
+	ID              string             `json:"id"`
+	OK              bool               `json:"ok"`
+	Error           string             `json:"error,omitempty"`
+	Code            string             `json:"code,omitempty"`
+	Outcome         string             `json:"outcome,omitempty"`
+	Withdrawn       *[]string          `json:"withdrawn,omitempty"`
+	WithdrawnInputs *[]string          `json:"withdrawnInputs,omitempty"`
+	Capabilities    *InboxCapabilities `json:"capabilities,omitempty"`
 }
+
+// InboxCapabilities answers a capabilities line.
+// The answers after it on that connection come in the order they settle, not the order of their lines.
+type InboxCapabilities struct {
+	InputUUID         bool `json:"inputUuid"`
+	CorrelatedAnswers bool `json:"correlatedAnswers"`
+}
+
+const (
+	codeWithdrawn     = "withdrawn"
+	codeNotKnown      = "not_known"
+	codeRepeatPending = "repeat_pending"
+)
 
 type inbox struct {
 	dir      string
@@ -109,9 +127,56 @@ func init() {
 }
 
 type owed struct {
-	id     string
-	answer <-chan InboxAnswer
-	watch  *turnWatch
+	id         string
+	answer     <-chan InboxAnswer
+	watch      *turnWatch
+	correlated *correlation
+}
+
+type correlation struct {
+	settled chan InboxAnswer
+	owed    chan struct{}
+
+	mu         sync.Mutex
+	open       int
+	late       []InboxAnswer
+	lateAnswer chan struct{}
+}
+
+func newCorrelation() *correlation {
+	return &correlation{settled: make(chan InboxAnswer, inboxPending), owed: make(chan struct{}, inboxPending), lateAnswer: make(chan struct{}, 1)}
+}
+
+func (c *correlation) giveBackPlace() {
+	c.mu.Lock()
+	c.open++
+	c.mu.Unlock()
+	<-c.owed
+}
+
+func (c *correlation) answerLate(answer InboxAnswer) {
+	c.mu.Lock()
+	c.late = append(c.late, answer)
+	c.mu.Unlock()
+	select {
+	case c.lateAnswer <- struct{}{}:
+	default:
+	}
+}
+
+func (c *correlation) takeLate() []InboxAnswer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	answers := c.late
+	c.late = nil
+	c.open -= len(answers)
+	return answers
+}
+
+func (c *correlation) owes() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.open > 0 || len(c.owed) > 0
 }
 
 type turnWatch struct {
@@ -126,7 +191,36 @@ func (d delivery) respond(err error) {
 	if err != nil {
 		answer.Error = err.Error()
 	}
-	d.answer <- answer
+	d.send(answer)
+}
+
+func (d delivery) refuse(code, reason string) {
+	d.send(InboxAnswer{ID: d.id, Error: reason, Code: code})
+}
+
+func (d delivery) send(answer InboxAnswer) {
+	if d.late && d.place != nil {
+		d.place.answerLate(answer)
+		return
+	}
+	if d.answer != nil {
+		d.answer <- answer
+	}
+}
+
+func (d *delivery) giveBackPlace() {
+	if d.late {
+		return
+	}
+	d.late = true
+	if d.place != nil {
+		d.place.giveBackPlace()
+	}
+}
+
+func canonicalUUID(value string) bool {
+	parsed, err := uuid.Parse(value)
+	return err == nil && parsed.String() == value
 }
 
 func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) {
@@ -163,6 +257,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 		defer close(readerDone)
 		defer close(pending)
 		reader := bufio.NewReaderSize(conn, 64<<10)
+		var correlated *correlation
 		for {
 			line, err := reader.ReadBytes('\n')
 			if err != nil {
@@ -173,8 +268,14 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				Kind string `json:"kind"`
 				Turn string `json:"turn"`
 			}
-			answer := make(chan InboxAnswer, 1)
+			var answer chan InboxAnswer
+			if correlated != nil {
+				answer = correlated.settled
+			} else {
+				answer = make(chan InboxAnswer, 1)
+			}
 			var request event
+			var capabilities *InboxCapabilities
 			var watch *turnWatch
 			var refusal string
 			switch err := json.Unmarshal(line, &d); {
@@ -182,10 +283,18 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				refusal = malformedDelivery
 			case d.Kind == "" && (d.ID == "" || d.Content == ""):
 				refusal = malformedDelivery
+			case d.Kind == "" && d.InputUUID != "" && !canonicalUUID(d.InputUUID):
+				refusal = "an inbox delivery's inputUuid is not a lowercase, hyphenated UUID"
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.InputUUID, message: d.Message, repeats: d.Repeats, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer, correlated: correlated != nil, place: correlated}}
+			case d.Kind == "capabilities" && d.ID == "":
+				refusal = "an inbox capabilities line has no id"
+			case d.Kind == "capabilities":
+				capabilities = &InboxCapabilities{InputUUID: true, CorrelatedAnswers: true}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
+			case d.Kind == "turns" && correlated != nil:
+				refusal = "an inbox turns line needs a connection of its own"
 			case d.Kind == "turns":
 				watch = &turnWatch{id: d.ID, updates: make(chan string, inboxPending), dropped: make(chan struct{}), peerGone: make(chan struct{})}
 			case d.Kind == "stop" && d.ID == "":
@@ -197,22 +306,37 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			default:
 				refusal = "the bridge reads no inbox line of kind " + d.Kind
 			}
-			next := owed{id: d.ID, answer: answer}
-			if watch != nil {
-				next = owed{id: d.ID, watch: watch}
-			}
-			select {
-			case pending <- next:
-			case <-served:
-				return
-			case <-stop:
-				return
+			next := owed{id: d.ID, answer: answer, watch: watch, correlated: correlated}
+			if correlated != nil {
+				select {
+				case correlated.owed <- struct{}{}:
+				case <-served:
+					return
+				case <-stop:
+					return
+				}
+			} else {
+				if capabilities != nil {
+					next.correlated = newCorrelation()
+				}
+				select {
+				case pending <- next:
+				case <-served:
+					return
+				case <-stop:
+					return
+				}
 			}
 			if watch != nil {
 				_, _ = reader.ReadByte()
 				close(watch.peerGone)
 				_ = conn.Close()
 				return
+			}
+			if capabilities != nil {
+				answer <- InboxAnswer{ID: d.ID, OK: true, Capabilities: capabilities}
+				correlated = next.correlated
+				continue
 			}
 			if refusal == "" {
 				if hand(request) {
@@ -242,6 +366,61 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 		if err := encoder.Encode(answer); err != nil {
 			logger.Printf("could not answer inbox line %s: %v", o.id, err)
 			return
+		}
+		if o.correlated != nil {
+			serveCorrelated(encoder, o.correlated, readerDone, stop, logger)
+			return
+		}
+	}
+}
+
+func serveCorrelated(encoder *json.Encoder, c *correlation, readerDone, stop <-chan struct{}, logger *log.Logger) {
+	encode := func(answer InboxAnswer) bool {
+		if err := encoder.Encode(answer); err != nil {
+			logger.Printf("could not answer inbox line %s: %v", answer.ID, err)
+			return false
+		}
+		return true
+	}
+	write := func(answer InboxAnswer) bool {
+		if !encode(answer) {
+			return false
+		}
+		<-c.owed
+		return true
+	}
+	writeLate := func() bool {
+		for _, answer := range c.takeLate() {
+			if !encode(answer) {
+				return false
+			}
+		}
+		return true
+	}
+	for readerDone != nil || c.owes() {
+		select {
+		case answer := <-c.settled:
+			if !write(answer) {
+				return
+			}
+		case <-c.lateAnswer:
+			if !writeLate() {
+				return
+			}
+		case <-readerDone:
+			readerDone = nil
+		case <-stop:
+			for {
+				select {
+				case answer := <-c.settled:
+					if !write(answer) {
+						return
+					}
+				default:
+					writeLate()
+					return
+				}
+			}
 		}
 	}
 }

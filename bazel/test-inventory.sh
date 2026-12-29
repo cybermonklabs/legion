@@ -25,7 +25,11 @@ if [[ $bazel == */* && $bazel != /* ]]; then
   bazel=$PWD/$bazel
 fi
 
-EXCLUDED='
+excluded_patterns=()
+while read -r pattern _; do
+  [ -n "$pattern" ] || continue
+  excluded_patterns+=("$pattern")
+done <<'EXCLUDED'
 scripts/nats-census/* a Go module with no test, which no job runs
 packages/envoy/alerts/check/*_test.go //packages/envoy/alerts:test_rules runs the four named expression checks in their isolated PromQL parser module
 packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
@@ -40,8 +44,8 @@ packages/envoy/cmd/dispatch/attribute_removal_test.go no job runs it today: it s
 packages/envoy/cmd/dispatch/ci_reads_at_boot_e2e_test.go no job runs it today: it waits more than ten minutes on the real clock, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -timeout 30m -tags e2e,testhooks ./cmd/dispatch -run ^TestTheServerAtBootReadsNoCI
 packages/envoy/cmd/dispatch/one_answer_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestAnAnswerIsHeldOnce and the server of that release at $TMPDIR/base-dispatch
 packages/envoy/cmd/dispatch/person_drop_test.go no job runs it today: packages/dispatch/e2e/acceptance/answered-decisions.sh runs it by hand beside a build of an earlier release
-packages/envoy/cmd/dispatch/restore_approvals_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with the commands of cmd/dispatch/compatibility-testing.md, Restoring legacy approvals
-packages/envoy/cmd/dispatch/standalone_version_readers_test.go no job runs it today: it builds the commit of a clean checkout with Bun and Go, so a developer runs it from packages/envoy with the command of cmd/dispatch/compatibility-testing.md, Standalone version readers
+packages/envoy/cmd/dispatch/restore_approvals_test.go no job runs it today: it starts a build of an earlier release
+packages/envoy/cmd/dispatch/standalone_version_readers_test.go no job runs it today: it builds the commit of a clean checkout with Bun and Go
 packages/envoy/cmd/dispatch/store_census_test.go no job runs it today: it builds and starts the release that BASELINE_SHA names, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> BASELINE_SHA=<commit> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestTheStoreCensus
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
 packages/envoy/internal/dispatch/mdengine/merge2_test.go the external editor-engine proof job runs bundle parity and isolate recovery from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
@@ -50,13 +54,7 @@ packages/envoy/internal/dispatch/mdengine/host_lifetime_test.go the external edi
 packages/envoy/internal/catchup/loadrun/*_test.go no CI job runs it: the catch-up load workloads behind //go:build catchupload run with go test -tags catchupload in builds Jobs as a before-merge check
 packages/envoy/internal/storeaudit/release_test.go no CI job runs it: the release check of the store audit behind //go:build storerelease, whose runs watch each program for longer than the case cap of Bazel, runs with go test -tags storerelease in builds Jobs (docs/testing/the-store-audit.md)
 packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs -args -out <dir> (testdata/provenance.json)
-'
-
-excluded_patterns=()
-while read -r pattern _; do
-  [ -n "$pattern" ] || continue
-  excluded_patterns+=("$pattern")
-done <<< "$EXCLUDED"
+EXCLUDED
 
 excluded() {
   local pattern

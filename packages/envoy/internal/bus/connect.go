@@ -81,6 +81,42 @@ func allOf(options ...nats.Option) nats.Option {
 	}
 }
 
+var errNotDialled = errors.New("bus: an address is not dialled before nats.go's first round has ended")
+
+func skipDials(dial natsconn.DialFunc, count int) natsconn.DialFunc {
+	var dials atomic.Int64
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if dials.Add(1) <= int64(count) {
+			return nil, errNotDialled
+		}
+		return dial(ctx, network, address)
+	}
+}
+
+func connectionChanges(changed func(up bool, err error)) nats.Option {
+	down := func(then nats.ConnErrHandler) nats.ConnErrHandler {
+		return func(nc *nats.Conn, err error) {
+			changed(false, err)
+			if then != nil {
+				then(nc, err)
+			}
+		}
+	}
+	up := func(then nats.ConnHandler) nats.ConnHandler {
+		return func(nc *nats.Conn) {
+			changed(true, nil)
+			if then != nil {
+				then(nc)
+			}
+		}
+	}
+	return func(o *nats.Options) error {
+		o.DisconnectedErrCB, o.ReconnectErrCB = down(o.DisconnectedErrCB), down(o.ReconnectErrCB)
+		o.ConnectedCB, o.ReconnectedCB = up(o.ConnectedCB), up(o.ReconnectedCB)
+		return nil
+	}
+}
+
 func connectInBackground(lines *callbackLines, name string, urls []string, refusals *reconnectErrThrottle, connected func(*nats.Conn)) nats.Option {
 	return func(o *nats.Options) error {
 		o.RetryOnFailedConnect = true
@@ -268,6 +304,7 @@ type connectCallbacks struct {
 	closed       func(*nats.Conn, <-chan struct{})
 	asyncErr     func(*nats.Conn, error)
 	state        func(*nats.Conn, bool)
+	eachAddress  bool
 	notConnected func(error)
 }
 
@@ -418,6 +455,14 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		if dialer != nil {
 			dial = dialer.DialContext
 		}
+		if callbacks.eachAddress {
+			next.IgnoreDiscoveredServers = true
+			if len(next.Servers) > 1 {
+				named := natsurl.Named(urls)
+				next.Servers = slices.Concat(named[1:], named[:1])
+				dial = skipDials(dial, len(urls)-1)
+			}
+		}
 		attempt := newSeverableDialer(natsconn.WithHandshakeDeadline(dial, next.Timeout))
 		next.CustomDialer = attempt
 		next.SkipHostLookup = true
@@ -439,6 +484,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				return connected.conn, nil
 			}
 			lastErr = connected.err
+			attempt.CloseLast()
 			if callbacks.notConnected != nil {
 				callbacks.notConnected(lastErr)
 			}
