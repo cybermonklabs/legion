@@ -2,7 +2,10 @@ package telemetry_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -42,36 +45,74 @@ func stopRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
 			}
 		}
 	}
-	writes, fills := map[string]string{}, map[string][]string{}
-	for line := range strings.SplitSeq(store.Query(t, telemetrytest.Admin, `SELECT name, extract(create_table_query, ' TO events\\.(\\w+)'), `+
-		`arrayStringConcat(dependencies_table, ' ') FROM system.tables WHERE database = 'events'`), "\n") {
-		name, rest, _ := strings.Cut(line, "\t")
-		table, dependents, _ := strings.Cut(rest, "\t")
-		writes[name], fills[name] = table, strings.Fields(dependents)
+	const catalog = "SELECT database, name, if(target_table = '', '', concat(target_database, '.', target_table)) AS target, create_table_query AS query " +
+		"FROM system.tables WHERE create_table_query != '' AND lower(database) NOT IN ('system', 'information_schema') FORMAT JSONEachRow"
+	answer, err := admin.Query(t.Context(), catalog)
+	if err != nil {
+		t.Fatalf("%s: %v", catalog, err)
 	}
-	queue := slices.Clone(views)
-	var stale []string
-	for i := 0; i < len(queue); i++ {
-		table := writes[queue[i]]
-		if table == "" {
-			t.Fatalf("events.%s writes no table of events", queue[i])
+	type object struct{ Database, Name, Target, Query string }
+	objects := map[string]object{}
+	for line := range strings.Lines(answer) {
+		var o object
+		if err := json.Unmarshal([]byte(line), &o); err != nil {
+			t.Fatalf("%s: %q: %v", catalog, line, err)
 		}
-		if !slices.Contains(stale, table) {
-			stale = append(stale, table)
-			queue = append(queue, fills[table]...)
+		objects[o.Database+"."+o.Name] = o
+	}
+	stale, mentions := map[string]bool{}, map[string]*regexp.Regexp{}
+	mark := func(name string) {
+		database, table, _ := strings.Cut(name, ".")
+		identifier := func(s string) string { return "(" + regexp.QuoteMeta(s) + "|`" + regexp.QuoteMeta(s) + "`)" }
+		stale[name] = true
+		mentions[name] = regexp.MustCompile("(^|[^\\w.`])" + identifier(database) + `\.` + identifier(table) + "($|[^\\w`])")
+	}
+	readsStale := func(query string) bool {
+		for _, mention := range mentions {
+			if mention.MatchString(query) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, view := range views {
+		target := objects["events."+view].Target
+		if target == "" {
+			t.Fatalf("events.%s writes no table", view)
+		}
+		mark(target)
+	}
+	for grown := true; grown; {
+		grown = false
+		for name, o := range objects {
+			if stale[name] || !stale[o.Target] && !readsStale(o.Query) {
+				continue
+			}
+			mark(name)
+			if o.Target != "" && !stale[o.Target] {
+				mark(o.Target)
+			}
+			grown = true
 		}
 	}
+	names := slices.Sorted(maps.Keys(stale))
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		database, table, _ := strings.Cut(name, ".")
+		quoted[i] = "`" + database + "`.`" + table + "`"
+	}
+	t.Logf("each read of %s fails: a refresh this test stopped no longer keeps their rows", strings.Join(names, ", "))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := admin.Exec(ctx, "DROP ROW POLICY IF EXISTS stopped_refresh ON events."+strings.Join(stale, ", events.")); err != nil {
-			t.Errorf("drop the row policies on %v: %v", stale, err)
+		if err := admin.Exec(ctx, "DROP ROW POLICY IF EXISTS stopped_refresh ON "+strings.Join(quoted, ", ")); err != nil {
+			t.Errorf("drop the row policies on %v: %v", names, err)
 		}
 	})
-	for _, table := range stale {
-		if err := admin.Exec(t.Context(), "CREATE ROW POLICY OR REPLACE stopped_refresh ON events."+table+
-			" USING (SELECT throwIf(1, 'a refresh this test stopped writes events."+table+", so its rows are stale')) = 0 TO ALL"); err != nil {
-			t.Fatalf("make each read of events.%s fail: %v", table, err)
+	for i, name := range names {
+		if err := admin.Exec(t.Context(), "CREATE ROW POLICY OR REPLACE stopped_refresh ON "+quoted[i]+
+			" USING (SELECT throwIf(1, 'a refresh this test stopped no longer keeps the rows of "+name+"')) = 0 TO ALL"); err != nil {
+			t.Fatalf("make each read of %s fail: %v", name, err)
 		}
 	}
 }
@@ -138,8 +179,8 @@ func TestTheTreeFactsMigrationStoresItsFirstSnapshotWithTheRefreshQuery(t *testi
 // fact written after the newest snapshot reaches the stored views at the next refresh. With no whole
 // snapshot left, every read fails and says so, one that filters by project and issue too, through
 // either login and either public view. The refreshes the case reads nothing of are stopped, and each
-// read of a table one of them writes, or that a materialized view fills from such a table, fails, so
-// no check can read rows that no refresh keeps.
+// read fails of a table one of them writes, of a view or materialized view that names or fills such a
+// table, and of a table such a view fills, so no check can read rows that no refresh keeps.
 func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 	store := migratedStore(t)
 	holdTreeFactsRefresh(t, store)

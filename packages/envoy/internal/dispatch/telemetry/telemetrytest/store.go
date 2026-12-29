@@ -217,6 +217,16 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 				return fmt.Errorf("clear the store on %s: %s: %w", server.Name, statement, err)
 			}
 		}
+		policies, err := client.Query(ctx, "SELECT concat('`', short_name, '` ON `', database, '`.`', table, '`') FROM system.row_policies "+
+			"WHERE database IN ('control', 'events') FORMAT TabSeparated")
+		if err != nil {
+			return fmt.Errorf("list the row policies on %s: %w", server.Name, err)
+		}
+		for policy := range strings.Lines(policies) {
+			if err := client.Exec(ctx, "DROP ROW POLICY IF EXISTS "+strings.TrimSuffix(policy, "\n")); err != nil {
+				return fmt.Errorf("clear the store on %s: drop the row policy %s: %w", server.Name, policy, err)
+			}
+		}
 	}
 	for _, statement := range []string{
 		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + Connect.User,
