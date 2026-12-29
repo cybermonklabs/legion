@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -404,7 +405,24 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 			t.Fatalf("the references list %s lists no excerpt of %s", answer.Body.String(), node)
 			return graphExcerptRead{}
 		}
-		requireExcerptDrawing(t, "the list before the hold", excerptOf(t, treesRequest(t, rig.handler, target, true)), cut, true, []int{len("- [x] ")}, 0)
+		requireCut := func(t *testing.T, name string, excerpt graphExcerptRead, hidden []int) {
+			t.Helper()
+			if excerpt.Text != cut {
+				t.Fatalf("%s: the excerpt is %q, want the stored cut %q", name, excerpt.Text, cut)
+			}
+			want := sameShape(t, pmdoc.DisplayJSONWithout(pmdoc.PieceMarkdown(cut), pmdoc.DisplayLatest, hidden))
+			if got := sameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
+				t.Fatalf("%s: the excerpt's tree is\n\t%s\nwant\n\t%s", name, got, want)
+			}
+			var tree drawnNode
+			if err := json.Unmarshal(excerpt.TextTree, &tree); err != nil {
+				t.Fatalf("%s: decode the excerpt's tree: %v", name, err)
+			}
+			if _, comment := drawnTask(tree); comment != (len(hidden) == 0) {
+				t.Fatalf("%s: the excerpt's tree %s draws the comment: %t, want %t", name, excerpt.TextTree, comment, len(hidden) == 0)
+			}
+		}
+		requireCut(t, "the list before the hold", excerptOf(t, treesRequest(t, rig.handler, target, true)), []int{len("- [x] ")})
 
 		var toastIndex string
 		if err := rig.database.Pool.QueryRow(t.Context(), `
@@ -422,7 +440,7 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, list))
 
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, list, http.StatusOK)
-		requireExcerptDrawing(t, "a live list past its texts' bound", excerptOf(t, answer), cut, true, nil, 0)
+		requireCut(t, "a live list past its texts' bound", excerptOf(t, answer), nil)
 	})
 
 	t.Run("the references closure ending by its own bound while the server's cancel is held", func(t *testing.T) {
