@@ -10,16 +10,16 @@ import (
 
 const seedHitMax = 15
 
-func (r *answerRun) search(ctx context.Context, q string) (string, error) {
+func (r *answerRun) search(ctx context.Context, q string) (seed string, incomplete bool, err error) {
 	r.searches++
-	hits, err := r.request.Search(ctx, q)
+	found, err := r.request.Search(ctx, q)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	hits = hits[:min(len(hits), seedHitMax)]
+	hits := found.Hits[:min(len(found.Hits), seedHitMax)]
 	named, err := r.namedIssues(ctx, q, hits)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if len(named) > 0 {
 		hits = slices.Concat(named, hits)
@@ -27,7 +27,7 @@ func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 	}
 	bodies, err := r.request.Bodies(ctx, hits)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	var items strings.Builder
 	r.mu.Lock()
@@ -50,7 +50,7 @@ func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 		}
 		writeItem(&items, hit, reference, body)
 	}
-	return items.String(), nil
+	return items.String(), found.Incomplete, nil
 }
 
 func (r *answerRun) namedIssues(ctx context.Context, q string, hits []Hit) ([]Hit, error) {
@@ -70,10 +70,17 @@ func (r *answerRun) namedIssues(ctx context.Context, q string, hits []Hit) ([]Hi
 	return r.request.Named(ctx, keys)
 }
 
-func (r *answerRun) ask(items string) string {
+func (r *answerRun) ask(items string, incomplete bool) string {
 	var out strings.Builder
 	out.WriteString("question: ")
 	out.WriteString(r.request.Words)
+	if incomplete && items == "" {
+		out.WriteString("\n\n" + incompleteSearchFoundNone + "\n")
+		return out.String()
+	}
+	if incomplete {
+		out.WriteString("\n\n" + incompleteSearch)
+	}
 	out.WriteString("\n\nThe items Dispatch holds for it " + storedDataNote + ":\n")
 	if items == "" {
 		out.WriteString("\nNone: the search for this question found nothing.\n")
