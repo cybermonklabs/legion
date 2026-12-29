@@ -36,7 +36,7 @@ The implementer's and tester's reports name the commit read from `@-` as their `
 The pinned client's direct `handoffComplete` call sends the commit and report through that client's request schema.
 The phase runtime's branch-head lookup is the real `findPushedBranchHead`.
 
-The `dispatch_owner_source` release repository in `MODULE.bazel` pins the first commit on main's first-parent history that contains the runtime pod floor (`api.DaemonAPIFloor()`; see [Contract discipline](../../../docs/kubernetes/contract-discipline.md)).
+The `dispatch_owner_source` release repository in `MODULE.bazel` pins the first commit on main's first-parent history that contains the runtime pod floor (`api.DaemonAPIFloor()`; see contract discipline).
 The fixture speaks contract 371: the first main build containing `20261218082828_one-call-completion` contains all seven entries in its squash, though the floor entry itself is numbered 365.
 The pin supplies the client's own source, contract schemas and frozen Bun install.
 The test checks the floor entry and the pinned client's contract separately; an ordinary increase to the daemon's current contract needs no pin update.
