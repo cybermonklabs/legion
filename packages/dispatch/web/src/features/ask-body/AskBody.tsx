@@ -141,6 +141,9 @@ function AnswerBox({
 
 const BYLINE_BADGE_BOX = "ml-1 flex h-(--byline-box) shrink-0 items-center";
 
+const WHOLE_ON_A_PHONE =
+  "touch-floor:overflow-visible! touch-floor:whitespace-normal! touch-floor:[overflow-wrap:anywhere]";
+
 function AskByline({
   agentNames,
   author,
@@ -162,17 +165,17 @@ function AskByline({
       : agentText.label(author);
   const named =
     agentNames !== "live" ? (
-      <span className="min-w-0 truncate">
+      <span className={`min-w-0 truncate ${WHOLE_ON_A_PHONE}`}>
         <AskAgent actor={author} agentNames={agentNames} inline marks={marks} />
       </span>
     ) : author.kind === "session" ? (
       <AgentName
         actor={author}
-        className={`${BYLINE_NAME} [&>span:not([role=img])]:truncate touch-floor:[&_a]:leading-(--byline-box) ${tooltips ? "[&_a]:no-underline" : ""}`}
+        className={`${BYLINE_NAME} [&>span:not([role=img])]:truncate touch-floor:[&_a]:leading-(--byline-box) touch-floor:[&_a]:overflow-visible! touch-floor:[&_a]:whitespace-normal! touch-floor:[&_a]:[overflow-wrap:anywhere] touch-floor:[&>span:not([role=img])]:overflow-visible! touch-floor:[&>span:not([role=img])]:whitespace-normal! ${tooltips ? "[&_a]:no-underline" : ""}`}
         inline
       />
     ) : (
-      <AgentName actor={author} className="min-w-0 truncate" inline />
+      <AgentName actor={author} className={`min-w-0 truncate ${WHOLE_ON_A_PHONE}`} inline />
     );
   return (
     <div
@@ -189,7 +192,7 @@ function AskByline({
         className="flex min-h-(--byline-box) min-w-0 flex-wrap items-center gap-x-2 whitespace-nowrap @max-[24rem]/ask-body:gap-x-1"
         data-byline-line=""
       >
-        <span className="flex min-w-0 max-w-max shrink grow basis-36 items-center gap-x-2 @max-[24rem]/ask-body:gap-x-1">
+        <span className="flex min-w-0 max-w-max shrink grow basis-36 items-center gap-x-2 touch-floor:basis-auto @max-[24rem]/ask-body:gap-x-1">
           {author.id === "" ? null : (
             <span
               className="flex min-w-0 items-center font-medium"
@@ -209,7 +212,7 @@ function AskByline({
           </span>
         </span>
         <span
-          className="flex shrink-0 items-center gap-x-2 @max-[24rem]/ask-body:gap-x-1"
+          className="flex shrink-0 items-center gap-x-2 touch-floor:contents @max-[24rem]/ask-body:gap-x-1"
           data-byline-when=""
         >
           <span data-byline-time="" {...marks?.authorText}>
