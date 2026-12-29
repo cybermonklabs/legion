@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  A search's keyword read over all kinds (and the built-in read where pg_textsearch is absent) now
+  goes as a prepared statement with its words, filters and viewer bound as parameters, in place of
+  pgx's simple protocol, which wrote each value into the read's text (185 to 242 KB for all kinds,
+  before the values) in every place the text names it. Each connection parses and analyzes each
+  form of the read once. The read's transaction sets `plan_cache_mode = force_custom_plan` beside
+  its other plan settings, in the same command, so Postgres still plans the read for its values on
+  every run, and resets it after the read; the meaning search keeps its own `force_custom_plan` for
+  its later statements. The answers do not change: the same rows in the same order, with the same
+  total and counts.
+time: 2026-12-29T01:53:18Z
+custom:
+  Issue: INFRA-7302
