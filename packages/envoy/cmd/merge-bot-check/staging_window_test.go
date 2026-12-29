@@ -255,7 +255,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs[0].Conclusion = "cancelled"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "timed_out"})
 			r.JobsTotal = new(2)
-		}, 0, "splits 1"},
+		}, 3, "run 9003's job ci was cancelled; the bot restarts the run for a cancellation"},
 		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "passed" }, 1,
 			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's ci job concluded failure, not success"},
 		{"passed-run-recorded-as-splits", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS1).Verdict = "splits" }, 1,

@@ -559,7 +559,9 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		for i := range r.Jobs {
 			j := &r.Jobs[i]
 			conclusion := cievidence.Conclusion(j.Conclusion)
-			exempt := actions.ExemptJob != "" && j.Name == actions.ExemptJob
+			// report's conclusion never gives the verdict (the approved staging rule), so this
+			// check reads report as it reads the exempt job.
+			exempt := actions.ExemptJob != "" && j.Name == actions.ExemptJob || j.Name == stagingReportJob
 			switch {
 			case conclusion.Class() == cievidence.ClassCancelled && exempt:
 				exemptCancelled = cmp.Or(exemptCancelled, j)
@@ -568,10 +570,7 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 			case conclusion.IsExactTimeout() && !exempt:
 				timedOut = true
 			}
-			// report's conclusion never gives the verdict (the approved staging rule), so a
-			// failure of it makes the run no redder than the exempt job's does. The run's own
-			// conclusion below still reads every job's, report's too.
-			if j == ci || exempt || j.Name == stagingReportJob {
+			if j == ci || exempt {
 				continue
 			}
 			switch conclusion.Class() {

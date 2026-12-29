@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -249,9 +250,58 @@ func stagingPushFilter(push evidence.Value) (staging, branchesOnly bool) {
 		return false, false
 	}
 	list := branches.TextList(false, "push trigger enumerated no branches")
-	// GitHub applies an exclusion, a branch that starts with !, to every branch the list matches
-	// before it, so an exclusion can take back the staging branches the list names. No exclusion
-	// is approved here, and one makes the trigger no staging trigger.
-	excluded := slices.ContainsFunc(list, func(branch string) bool { return strings.HasPrefix(branch, "!") })
-	return slices.Contains(list, stagingBranches) && !excluded, len(names) == 1
+	return slices.Contains(list, stagingBranches) && branchFilterStarts(list), len(names) == 1
+}
+
+// stagingRefExample is a ref of the shape the merge bot pushes a staging to. A branch filter is
+// read against it, since the filter decides whether such a push starts a run.
+const stagingRefExample = "automation/merge-bot/00000000-0000-7000-8000-000000000000/1"
+
+// branchFilterStarts reports whether a push trigger with this branches filter starts a run of a
+// merge bot staging push. GitHub takes the last pattern of the list that matches the ref: an
+// exclusion, a pattern that starts with !, takes back the refs an earlier pattern matched, and a
+// later pattern matches them again.
+func branchFilterStarts(list []string) bool {
+	starts := false
+	for _, pattern := range list {
+		exclude := strings.HasPrefix(pattern, "!")
+		matches, read := branchPatternMatches(strings.TrimPrefix(pattern, "!"), stagingRefExample)
+		if !read {
+			// The pattern holds a character this check does not read. An exclusion it may be
+			// takes the staging pushes; another pattern gives them back to no check.
+			matches = exclude
+		}
+		if matches {
+			starts = !exclude
+		}
+	}
+	return starts
+}
+
+// branchPatternMatches reports whether a GitHub branch pattern matches ref, and whether the
+// pattern holds only the wildcards this check reads: * for any characters but /, ** for any
+// characters, and ? for one character.
+func branchPatternMatches(pattern, ref string) (matches, read bool) {
+	var expression strings.Builder
+	expression.WriteString("^")
+	for i := 0; i < len(pattern); i++ {
+		switch c := pattern[i]; c {
+		case '*':
+			if i+1 < len(pattern) && pattern[i+1] == '*' {
+				expression.WriteString(".*")
+				i++
+			} else {
+				expression.WriteString("[^/]*")
+			}
+		case '?':
+			expression.WriteString("[^/]")
+		case '+', '[', ']':
+			return false, false
+		default:
+			expression.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	expression.WriteString("$")
+	match, err := regexp.MatchString(expression.String(), ref)
+	return match && err == nil, err == nil
 }

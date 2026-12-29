@@ -141,7 +141,9 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `trigger-removed` any push trigger fails. The merge bot tests a group by pushing it to
   `automation/merge-bot/<staging>/<n>` and judging that push's run, so a workflow whose push
   trigger does not name that pattern fails, and so does a tag or path filter beside the branches.
-  A branch beside `automation/merge-bot/**`, such as `main`, passes. Other jobs
+  A branch beside `automation/merge-bot/**`, such as `main`, passes. The branches are read in
+  GitHub's order, where the last pattern that matches a ref decides: an exclusion that takes a
+  staging push back fails, and an exclusion of other refs, or one a later pattern undoes, passes. Other jobs
   may run beside `ci`: the bot reads `ci` among a staging run's jobs and counts a failure of
   another job as missing evidence. A workflow with no `ci` job fails, and so does another job
   that takes the check name `ci`, since its run would list `ci` twice. `ci` waits for no job and runs on every staging push and every pull
@@ -186,8 +188,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   not list the configured `singleJob` exactly once, or lists the configured `verdictJob`.
   A staging run lists the configured `singleJob`, and may list the job `report`, which the
   publisher adds to the pull-request workflow and which GitHub lists even where its condition
-  skips it. It lists no other job, and a run that lists one fails. The verdict is the single
-  job's; `report`'s conclusion never gives it. It also fails when a run ended and no
+  skips it. It lists no other job, and a run that lists one fails, a second job named `report`
+  too. The verdict is the single job's; `report`'s conclusion never gives it, so this check reads
+  `report` as it reads the exempt job. The run's own conclusion, which GitHub takes from every
+  job, is still read, as the bot reads it. It also fails when a run ended and no
   journal staging pushed its ref; and when the journal names another run for a push, or no run
   for the push a staging ended on. The stagings of the window are those with activity in it:
   they started in it, or a push of them was intended or sent in it, also a first push still
