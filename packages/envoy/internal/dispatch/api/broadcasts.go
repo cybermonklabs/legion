@@ -332,7 +332,7 @@ func (s *server) writeBroadcast(
 		return broadcastRead{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := holdRequestKey(ctx, tx); err != nil {
+	if err := holdRequestKeyUntilBound(ctx, tx); err != nil {
 		return broadcastRead{}, nil, err
 	}
 	sent := broadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}

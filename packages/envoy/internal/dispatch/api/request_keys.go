@@ -1482,9 +1482,9 @@ func requestKeyRecoveryArgs[T recoveryPoint](ctx context.Context, point T) (args
 	return []any{claim.login, claim.key, claim.attempt, encoded}, true, nil
 }
 
-// holdRequestKey keeps another attempt under the request's key from taking it over until tx ends. It is for a write that
+// holdRequestKeyUntilBound keeps another attempt under the request's key from taking it over until tx ends. It is for a write that
 // binds its recovery point after other rows: the key takes its projects from the rows that the point names.
-func holdRequestKey(ctx context.Context, tx pgx.Tx) error {
+func holdRequestKeyUntilBound(ctx context.Context, tx pgx.Tx) error {
 	claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
 	if !keyed {
 		return nil
