@@ -334,8 +334,17 @@ func TestARerunIsHeldWhenAListedKeptJobNamesNoAttempt(t *testing.T) {
 		h.rerunListed(rerun)
 		h.rerunDelivered(rerun)
 		h.wantRerunHeld(settlements, rerunSettlesIn)
-		if listed := h.github.countPath(rerunJobsPath); listed != 1 {
-			t.Fatalf("GitHub was asked for the run's jobs %d times, want 1", listed)
+		if statuses := h.github.jobStatuses(); !slices.Equal(statuses, []int{http.StatusOK, http.StatusNotModified}) {
+			t.Fatalf("GitHub answered the run's job listings with statuses %v, want one 200 and one 304", statuses)
+		}
+		reads := h.github.sincePath(0, rerunJobsPath)
+		if len(reads) != 2 {
+			t.Fatalf("GitHub received %d requests for the run's jobs, want 2", len(reads))
+		}
+		first, second := reads[0], reads[1]
+		etag := h.github.etagOf(first.url)
+		if first.url != second.url || first.ifNoneMatch != "" || etag == "" || second.ifNoneMatch != etag {
+			t.Fatalf("job listing requests were %+v and %+v with ETag %q, want an initial read followed by a revalidation of that listing", first, second, etag)
 		}
 	})
 }

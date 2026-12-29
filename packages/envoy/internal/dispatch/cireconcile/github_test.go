@@ -39,6 +39,7 @@ type fakeGitHub struct {
 	statuses        map[string][]object
 	workflowRuns    map[string][]object
 	runJobs         map[string][]object
+	runJobStatuses  []int
 	granted         map[string]string
 	minted          map[string]map[string]string
 	refusedStatuses map[string]struct{}
@@ -311,7 +312,10 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		jobs := f.runJobs[r.PathValue("owner")+"/"+r.PathValue("repo")+"#"+r.PathValue("id")]
 		f.mu.Unlock()
 		page := onePage(w, r, jobs)
-		f.answer(w, r, map[string]any{"total_count": len(jobs), "jobs": page})
+		status := f.answer(w, r, map[string]any{"total_count": len(jobs), "jobs": page})
+		f.mu.Lock()
+		f.runJobStatuses = append(f.runJobStatuses, status)
+		f.mu.Unlock()
 	})
 	f.mux.HandleFunc(graphQLRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -534,11 +538,11 @@ func (f *fakeGitHub) answerOnWindow(path string, after time.Duration) {
 	remember(&f.windows, path, after)
 }
 
-func (f *fakeGitHub) answer(w http.ResponseWriter, r *http.Request, payload any) {
+func (f *fakeGitHub) answer(w http.ResponseWriter, r *http.Request, payload any) int {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		f.t.Errorf("encode the answer to %s: %v", r.URL.RequestURI(), err)
-		return
+		return 0
 	}
 	digest := sha256.Sum256(body)
 	etag := `"` + hex.EncodeToString(digest[:8]) + `"`
@@ -548,11 +552,12 @@ func (f *fakeGitHub) answer(w http.ResponseWriter, r *http.Request, payload any)
 	w.Header().Set("ETag", etag)
 	if r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNotModified)
-		return
+		return http.StatusNotModified
 	}
 	if _, err := w.Write(body); err != nil {
 		f.t.Errorf("write the answer to %s: %v", r.URL.RequestURI(), err)
 	}
+	return http.StatusOK
 }
 
 func (f *fakeGitHub) encode(w http.ResponseWriter, payload any) {
@@ -804,6 +809,12 @@ func (f *fakeGitHub) sincePath(from int, path string) []fakeRequest {
 		}
 	}
 	return found
+}
+
+func (f *fakeGitHub) jobStatuses() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.runJobStatuses)
 }
 
 func (f *fakeGitHub) etagOf(requestURI string) string {
