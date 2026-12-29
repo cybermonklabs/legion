@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import * as nodeModule from "node:module";
 import { join, sep } from "node:path";
 import type { FullConfig, Reporter, Suite, TestCase, TestRun } from "@playwright/test/reporter";
 
@@ -194,6 +195,13 @@ export default class ShardReporter implements Reporter {
       );
     }
     const { loads, placed } = placeUnits(units, weights, shard.total);
+    const assignmentFile = process.env.DISPATCH_E2E_SHARD_ASSIGNMENT_FILE;
+    if (assignmentFile && process.argv.includes("--list")) {
+      writeFileSync(
+        assignmentFile,
+        JSON.stringify(placed.flatMap(({ rows, shard }) => rows.map((row) => ({ ...row, shard }))))
+      );
+    }
     const mine = placed.filter((unit) => unit.shard === shard.current);
     const kept = new Set(mine.flatMap((unit) => unit.tests));
     const isMine = (test: TestCase) => kept.has(test);
@@ -234,6 +242,7 @@ export default class ShardReporter implements Reporter {
     const rows = suite.allTests().length;
     if (rows === 0) return;
     config.workers = Math.min(config.workers, rows);
+    if (nodeModule.getCompileCacheDir?.() !== undefined) nodeModule.flushCompileCache();
     await prepareBrowserStacks(config);
   }
 

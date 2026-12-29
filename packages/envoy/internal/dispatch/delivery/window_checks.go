@@ -360,7 +360,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
-	tx, err := db.Begin(ctx)
+	tx, err := beginWindowWrite(ctx, db)
 	if err != nil {
 		return false, err
 	}

@@ -110,6 +110,19 @@ function boundHoldsOf(client: QueryClient): BoundHolds {
   return store;
 }
 
+/** Runs `end`, which ends a press, once `read` has settled and the query of `hash` has an answer. */
+export function endAfterRead(
+  client: QueryClient,
+  hash: string,
+  read: Promise<unknown>,
+  end: () => void
+): void {
+  void read
+    .catch(() => undefined)
+    .then(() => untilAnswered(client, hash))
+    .then(end);
+}
+
 async function holdRead(
   client: QueryClient,
   holds: BoundHolds,
@@ -122,11 +135,7 @@ async function holdRead(
   try {
     await holds.wait(hash, row, read);
   } finally {
-    const out = pressWriteOut(press);
-    void read
-      .catch(() => undefined)
-      .then(() => untilAnswered(client, hash))
-      .then(out);
+    endAfterRead(client, hash, read, pressWriteOut(press));
     answered();
   }
 }

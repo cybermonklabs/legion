@@ -12,12 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func (r *ciRig) parkedAt(epoch int64, seq uint64) contracts.Envelope {
@@ -276,7 +276,7 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 		return acked.Load(), !held && acked.Load() >= 2
 	})
 	replayID := fmt.Sprintf("replay:%s:%d:7", ciTestKind, epoch)
-	stored, err := r.js.GetLastMsg(bus.Stream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
+	stored, err := r.js.GetLastMsg(testnatsstream.NotificationsStream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
 	if err != nil || stored.Header.Get("Nats-Msg-Id") != replayID {
 		t.Fatalf("the stream's last .repair message is %+v (%v), want the replay message %s", stored, err, replayID)
 	}

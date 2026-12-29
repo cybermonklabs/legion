@@ -73,7 +73,7 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 	encoded, userPublic := clickHouseJWT(t, issuer, now, expires)
 
 	t.Run("the decision", func(t *testing.T) {
-		req := Request{UserNkey: "UNKEY", ServerID: "server", User: natscred.ClickHouseUser, Password: encoded, Host: "127.0.0.1"}
+		req := Request{UserNkey: "UNKEY", ServerID: "server", IssuedAt: now, User: natscred.ClickHouseUser, Password: encoded, Host: "127.0.0.1"}
 		require.Equal(t, credentialClickHouse, credentialKind(req))
 		decision, err := Decide(t.Context(), Deps{ClickHouseIssuer: issuerPublic, Now: func() time.Time { return now }}, nil, req)
 		require.NoError(t, err)
@@ -87,7 +87,7 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		require.ElementsMatch(t, natsgrant.ClickHouse().Subscribe, []string(user.Sub.Allow))
 		require.Empty(t, user.Pub.Deny)
 		require.Empty(t, user.Sub.Deny)
-		require.Equal(t, now.Add(userLife).Unix(), user.Expires)
+		require.Equal(t, now.Add(natsgrant.CalloutUserLife).Unix(), user.Expires)
 	})
 
 	t.Run("the hub", func(t *testing.T) {

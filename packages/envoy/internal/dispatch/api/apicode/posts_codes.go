@@ -74,10 +74,11 @@ var (
 )
 
 var (
-	// RecoveryUnreadable refuses a repeat of a keyed write whose recovery point names a post this
-	// build does not hold, one a later build wrote with no message side. Nothing is written and the
-	// key keeps no answer, so the caller asks again under the same key until a process of that
-	// build answers it.
+	// RecoveryUnreadable refuses a request that needs a post a later build wrote with no message
+	// side, which this build does not hold: a repeat of a keyed write whose recovery point or stored
+	// answer names one, and a session's take or answer of a direct one, with a key or without.
+	// Nothing is written, no key keeps the refusal and the connection closes, so the caller sends the
+	// request again until a process of that build answers it.
 	RecoveryUnreadable = both("RECOVERY_UNREADABLE", http.StatusServiceUnavailable)
 )
 
@@ -102,7 +103,10 @@ var (
 )
 
 var (
-	DeliveryNotFound = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound)
+	DeliveryNotFound             = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound)
+	NoticeDaemonRequired         = v2Only("NOTICE_DAEMON_REQUIRED", http.StatusForbidden)
+	NoticeArtifactRefusalInvalid = v2Only("NOTICE_ARTIFACT_REFUSAL_INVALID", http.StatusBadRequest)
+	NoticeRenderFailed           = v2Only("NOTICE_RENDER_FAILED", http.StatusInternalServerError)
 )
 
 var (

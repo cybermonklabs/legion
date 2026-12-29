@@ -1,10 +1,8 @@
 package bus
 
 import (
-	"errors"
 	"io"
 	"net"
-	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -88,8 +86,8 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it runs the whole process's garbage collector in a loop (runtime.GC) until the finalizers of its dropped sockets have closed them.
-func TestASeverableDialerKeepsNoSocketItsConnectionDropped(t *testing.T) {
+func TestASeverableDialerClosesEachSocketItsClientDropped(t *testing.T) {
+	t.Parallel()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -107,40 +105,24 @@ func TestASeverableDialerKeepsNoSocketItsConnectionDropped(t *testing.T) {
 		}
 	}()
 	dialer := newSeverableDialer((&net.Dialer{}).DialContext)
-	dialAndDrop := func() {
-		if _, err := dialer.Dial("tcp", listener.Addr().String()); err != nil {
+	conns := make([]net.Conn, dropped)
+	for i := range conns {
+		if conns[i], err = dialer.Dial("tcp", listener.Addr().String()); err != nil {
 			t.Fatalf("dial: %v", err)
 		}
 	}
+	dialer.CloseLast()
 	for range dropped {
-		dialAndDrop()
-	}
-	peers := make([]net.Conn, 0, dropped)
-	for range dropped {
-		conn := testwait.Receive(t, "control: the listener to accept every dial", accepted)
-		t.Cleanup(func() { _ = conn.Close() })
-		peers = append(peers, conn)
-	}
-	ended := make([]bool, dropped)
-	testwait.UntilPolling(t, 50*time.Millisecond, "every dropped socket closed by the garbage collector (the last read is which peers had read the end)", func() ([]bool, bool) {
-		runtime.GC()
-		all := true
-		for i, peer := range peers {
-			if ended[i] {
-				continue
-			}
-			_ = peer.SetReadDeadline(time.Now().Add(5 * time.Millisecond))
-			_, err := peer.Read(make([]byte, 1))
-			switch {
-			case errors.Is(err, io.EOF):
-				ended[i] = true
-			case errors.Is(err, os.ErrDeadlineExceeded):
-				all = false
-			default:
-				t.Fatalf("read the peer of a dropped socket: %v", err)
-			}
+		peer := testwait.Receive(t, "control: the listener to accept every dial", accepted)
+		t.Cleanup(func() { _ = peer.Close() })
+		ended := make(chan error, 1)
+		go func() {
+			_, err := io.Copy(io.Discard, peer)
+			ended <- err
+		}()
+		if err := testwait.Receive(t, "a dropped socket to end", ended); err != nil {
+			t.Fatalf("the peer of a dropped socket read %v, want its end", err)
 		}
-		return ended, all
-	})
-	runtime.KeepAlive(dialer)
+	}
+	runtime.KeepAlive(conns)
 }

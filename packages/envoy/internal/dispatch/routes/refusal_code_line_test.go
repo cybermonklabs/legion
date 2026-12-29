@@ -76,13 +76,14 @@ func TestARouterRefusalsLineNamesItsCode(t *testing.T) {
 				t.Fatalf("%s %s wrote %d access-log lines, want one:\n%s", row.method, row.path, len(lines), strings.Join(lines, "\n"))
 			}
 			accesslogtest.Timings(t, lines[0])
-			if status := " status=" + strconv.Itoa(golden[row.golden].Status) + " "; !strings.Contains(lines[0], status) {
-				t.Errorf("access-log line %q does not name %q", lines[0], status)
+			carries(t, lines[0], "status="+strconv.Itoa(golden[row.golden].Status), "route="+row.route, "code="+row.code)
+			codes := 0
+			for _, member := range accesslogtest.Members(lines[0]) {
+				if member[0] == "code" {
+					codes++
+				}
 			}
-			if !strings.Contains(lines[0]+" ", " route="+row.route+" ") || !strings.Contains(lines[0]+" ", " code="+row.code+" ") {
-				t.Errorf("access-log line %q does not name route %q and code %q", lines[0], row.route, row.code)
-			}
-			if strings.Count(lines[0], " code=") != 1 {
+			if codes != 1 {
 				t.Errorf("access-log line %q does not hold exactly one code field", lines[0])
 			}
 		})
@@ -98,9 +99,7 @@ func TestARouterRefusalsLineNamesItsCode(t *testing.T) {
 			t.Fatalf("a refused request wrote %d access-log lines, want one:\n%s", len(lines), strings.Join(lines, "\n"))
 		}
 		accesslogtest.Timings(t, lines[0])
-		if !strings.Contains(lines[0]+" ", " route="+accesslog.RefusedRoute+" ") || !strings.Contains(lines[0]+" ", " code=FORWARDED_FOR_INVALID ") {
-			t.Errorf("access-log line %q does not name route %q and code FORWARDED_FOR_INVALID", lines[0], accesslog.RefusedRoute)
-		}
+		carries(t, lines[0], "route="+accesslog.RefusedRoute, "code=FORWARDED_FOR_INVALID")
 	})
 
 	t.Run("a success carries no code", func(t *testing.T) {
@@ -110,8 +109,13 @@ func TestARouterRefusalsLineNamesItsCode(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /auth/whoami = %d %s", response.Code, response.Body.String())
 		}
-		if len(lines) != 1 || strings.Contains(lines[0], " code=") {
+		if len(lines) != 1 {
 			t.Fatalf("a success wrote access-log lines %q, want one with no code field", lines)
+		}
+		for _, member := range accesslogtest.Members(lines[0]) {
+			if member[0] == "code" {
+				t.Fatalf("a success wrote access-log lines %q, want one with no code field", lines)
+			}
 		}
 	})
 

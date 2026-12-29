@@ -18,7 +18,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"`id:` its sequence, `event:` its name (%s, %s, %s, %s, %s, %s, %s, %s, %s) and `data:` the JSON that "+
 			"frame carries, flushed as it is written, and the stream ends on %s or %s. Its position is the "+
 			"Last-Event-ID header: the stream answers the frames after that sequence, so a reader that drops rereads "+
-			"nothing. Any pod serves it, since the frames are rows: a run that stored no ending a second past its "+
+			"nothing. With Dispatch-Trees: 1, the frame that ends an answer that holds text also carries text_tree, the "+
+			"display tree of the whole answer, also for a reader that resumes: the pieces after the last %s, joined, with "+
+			"each single line break inside a paragraph as a break. The error %s carries none. "+
+			"Any pod serves it, since the frames are rows: a run that stored no ending a second past its "+
 			"ends_at is ended by the reader itself, with the error %s. A run whose window ends while no model call waits on a "+
 			"reply, such as one whose call the model's capacity could not fit into the time left, ends with the "+
 			"error %s, Dispatch too busy to finish it. A server that shuts down ends cards it runs with %s and closes its readers. "+
@@ -30,7 +33,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"an id tells a caller nothing it did not already know.", contracts.GoingEventText, contracts.GoingEventItem,
 			contracts.GoingEventCut, contracts.GoingEventChanged, contracts.GoingEventNone, contracts.GoingEventReplace,
 			contracts.GoingEventWait, contracts.GoingEventEnd, contracts.GoingEventError, contracts.GoingEventEnd,
-			contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive, contracts.GoingErrorServerBusy,
+			contracts.GoingEventError, contracts.GoingEventReplace, contracts.GoingErrorAnswerWithdrawn,
+			contracts.GoingErrorAnswerDidNotArrive, contracts.GoingErrorServerBusy,
 			contracts.GoingErrorServerRestarted, contracts.GoingErrorAnswerWithdrawn, apicode.GoingRequestNotFound.Name()),
 		Handler:  s.streamGoingAnswer,
 		Resource: "stream", Kind: kindStream,

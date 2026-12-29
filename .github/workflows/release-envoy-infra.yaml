@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
-      group: release-production
+      group: release-publish-infra
       cancel-in-progress: false
       queue: max
     environment:
@@ -188,14 +188,11 @@ jobs:
           printf 'Patched Pulumi AWS provider `%s`.\n' "$AWS_VERSION" > notes.md
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "envoy-infra-aws-v$AWS_VERSION" "$GITHUB_WORKSPACE/notes.md" provider-assets/*
 
+  # The fixture is pushed under its commit's tag and attested by digest, so it holds no queue.
   publish_postgres:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.postgres_digest != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    concurrency:
-      group: release-production
-      cancel-in-progress: false
-      queue: max
     environment:
       name: release
       deployment: false

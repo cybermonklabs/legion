@@ -409,8 +409,9 @@ func TestAPaneTakesNoNameAPodOfItsPersonHolds(t *testing.T) {
 
 // A machine's registration of a session name whose live binding an identity of another person
 // holds is refused 409, naming the session and no person, and writes nothing: a name a pod holds
-// through its own trade, and the name the configuration fixes for another person's machine. A
-// binding that has lapsed refuses nothing.
+// through its own trade. A binding that has lapsed refuses nothing. The name the configuration
+// fixes for another person's machine, which that machine holds, is refused 400 SESSION_INVALID
+// instead, as every fixed name is, before its holder is read, and also writes nothing.
 func TestAPaneRegistrationOfANameAnotherPersonHoldsIsRefused(t *testing.T) {
 	t.Parallel()
 	ts := newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithPaneRegistrar(otherPersonPaneAccount, otherPerson, otherPersonSession))
@@ -419,12 +420,12 @@ func TestAPaneRegistrationOfANameAnotherPersonHoldsIsRefused(t *testing.T) {
 	otherToken := ts.machineToken(t, otherPersonPaneAccount, "other-person-pod-uid")
 	daemonToken := ts.machineToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
 	k := thumbprintOf(t, newSigningKey(t))
-	refused := func(what, token, session, holder string) {
+	refused := func(what, token, session, holder string, status int, code string) {
 		t.Helper()
-		status, body := ts.registerPane(t, token, session, k, 1)
-		if refusal := decode[wireError](t, body); status != http.StatusConflict || refusal.Code != "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" || !strings.Contains(refusal.Error, session) ||
+		got, body := ts.registerPane(t, token, session, k, 1)
+		if refusal := decode[wireError](t, body); got != status || refusal.Code != code || !strings.Contains(refusal.Error, session) ||
 			strings.Contains(refusal.Error, ciphertest.ExchangePerson) || strings.Contains(refusal.Error, otherPerson) || strings.Contains(refusal.Error, holder) {
-			t.Fatalf("%s = %d %s, want 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR naming %s, and neither person nor %s", what, status, strings.TrimSpace(string(body)), session, holder)
+			t.Fatalf("%s = %d %s, want %d %s naming %s, and neither person nor %s", what, got, strings.TrimSpace(string(body)), status, code, session, holder)
 		}
 		if rows := ts.column(t, `select machine from oauth_pane_sessions where session = $1 union all select machine from pane_session_registrars where session_name = $1`, session); len(rows) != 0 {
 			t.Fatalf("%s wrote %v", what, rows)
@@ -434,12 +435,13 @@ func TestAPaneRegistrationOfANameAnotherPersonHoldsIsRefused(t *testing.T) {
 	ts.admits(t, daemonAccount+"'s registration of "+pod+" for "+podName, ts.accountToken(t, daemonAccount, "", time.Hour), ts.rolesPodToken(t, pod), pod, podName)
 	ts.podTrades(t, "the pod's trade under "+podName, ciphertest.ExchangeRolesAccount, pod, podName)
 	refused("the other person's machine's registration of "+podName+", which a pod of "+ciphertest.ExchangePerson+" holds", otherToken, podName,
-		kubernetes.Principal(ciphertest.ExchangeRolesAccount))
+		kubernetes.Principal(ciphertest.ExchangeRolesAccount), http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR")
 
 	if own, _ := ts.tradeAs(t, newSigningKey(t), otherToken, otherPersonSession); own.status != http.StatusOK || !own.issued {
 		t.Fatalf("the other person's machine's own trade under %s = %+v, want 200 with an access token", otherPersonSession, own)
 	}
-	refused("a registration of "+otherPersonSession+", which the configuration fixes for the other person's machine", daemonToken, otherPersonSession, other)
+	refused("a registration of "+otherPersonSession+", which the configuration fixes for the other person's machine and that machine holds", daemonToken, otherPersonSession, other,
+		http.StatusBadRequest, "SESSION_INVALID")
 
 	if _, err := ts.Store.Pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() - interval '1 minute' where session = $1`, podName); err != nil {
 		t.Fatalf("lapse the binding of %s: %v", podName, err)
@@ -494,6 +496,7 @@ func TestAPaneRegistrationOfAReservedSessionIsRefused(t *testing.T) {
 	k := thumbprintOf(t, key)
 	for _, reserved := range []struct{ what, session string }{
 		{"the daemon's own fixed session", ciphertest.DaemonExchangeSession},
+		{"another machine's fixed session", ciphertest.ExchangeSession},
 		{"another project's Legion daemon session", oauthwire.LegionDaemonSessionPrefix + ciphertest.OtherProject},
 		{"a person's pod's session", oauthwire.PersonPodSessionPrefix + "example-pod-uid"},
 	} {
@@ -503,7 +506,10 @@ func TestAPaneRegistrationOfAReservedSessionIsRefused(t *testing.T) {
 		}
 	}
 	if rows := ts.column(t, `select session from oauth_pane_sessions`); len(rows) != 0 {
-		t.Fatalf("the refused registrations wrote %v", rows)
+		t.Errorf("the refused registrations wrote %v", rows)
+	}
+	if rows := ts.column(t, `select session_name from pane_session_registrars`); len(rows) != 0 {
+		t.Errorf("the refused registrations reserved %v", rows)
 	}
 
 	const session = "tester-pane-t1"

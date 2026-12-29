@@ -32,14 +32,14 @@ func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
 			}
 			seedAt(t, tx, closedIssueFixture(key, generation), phase.Done)
 		}
-		_, err := records.PutMergeSnapshot(ctx, tx, "ACME-1", Merge{Number: 11, Head: head, SHA: sha, Base: "main", Repo: "acme/widgets", MergedAt: at})
+		_, err := records.PutMergeSnapshot(ctx, tx, "ACME-1", Merge{Number: 11, Head: head, HeadConfirmed: true, SHA: sha, Base: "main", Repo: "acme/widgets", MergedAt: at})
 		must(t, err)
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-2", Repo: "acme/widgets", Number: 12, Branch: "legion/ACME-2", Base: "main",
-			HeadSHA: head, MergeSHA: sha, State: PullRequestMerged}))
+			HeadSHA: head, HeadConfirmed: true, MergeSHA: sha, State: PullRequestMerged}))
 		must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: "ACME-3", Project: "ACME", Tree: "ACME-3", Repo: "acme/widgets", Number: 13,
 			MergeSHA: sha, OpenedAt: at, BoundAt: at.Add(time.Hour), ClosedAt: &closed, Outcome: CheckRecorded}))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-4", Repo: "acme/widgets", Number: 14, Branch: "legion/ACME-4", Base: "main",
-			HeadSHA: head, State: PullRequestOpen}))
+			HeadSHA: head, HeadConfirmed: true, State: PullRequestOpen}))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-5", Repo: "acme/widgets", Number: 15, Branch: "legion/ACME-5", Base: "main",
 			HeadSHA: head, HeadUpdatedAt: at, State: PullRequestClosed}))
 		_, err = records.ClearGeneration(ctx, tx, closedIssueFixture("ACME-5", 2), forgetNothing)
@@ -74,8 +74,8 @@ func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
 		t.Fatalf("the classes = %v, want %v: three of positive evidence, three of other rows and one silent", classes, want)
 	}
 	for key, merge := range map[string]Merge{
-		"ACME-1": {Number: 11, Head: head, SHA: sha, Base: "main", Repo: "acme/widgets", MergedAt: at},
-		"ACME-2": {Number: 12, Head: head, SHA: sha, Base: "main", Repo: "acme/widgets"},
+		"ACME-1": {Number: 11, Head: head, HeadConfirmed: true, SHA: sha, Base: "main", Repo: "acme/widgets", MergedAt: at},
+		"ACME-2": {Number: 12, Head: head, HeadConfirmed: true, SHA: sha, Base: "main", Repo: "acme/widgets"},
 		"ACME-3": {Number: 13, SHA: sha, Repo: "acme/widgets"},
 		"ACME-4": {}, "ACME-5": {}, "ACME-6": {}, "ACME-7": {},
 	} {
@@ -86,8 +86,8 @@ func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
 	if got, want := histories["ACME-5"].Evidence.Clocks, []MergeEvidenceClock{{Repo: "acme/widgets", Number: 15}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the clocks of ACME-5 = %+v, want %+v", got, want)
 	}
-	if got := histories["ACME-4"].Evidence.PullRequest; got == nil || got.Number != 14 || got.State != PullRequestOpen {
-		t.Errorf("the pull request of ACME-4 = %+v, want its open #14", got)
+	if got := histories["ACME-4"].Evidence.PullRequest; got == nil || got.Number != 14 || got.State != PullRequestOpen || got.HeadConfirmed {
+		t.Errorf("the pull request of ACME-4 = %+v, want its open #14 with an unconfirmed head", got)
 	}
 	if got := histories["ACME-6"].Evidence.Check; got == nil || got.Number != 0 {
 		t.Errorf("the production check of ACME-6 = %+v, want its assessment of pull request 0", got)

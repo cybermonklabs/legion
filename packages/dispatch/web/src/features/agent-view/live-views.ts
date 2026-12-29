@@ -48,6 +48,7 @@ export interface AttachmentTarget {
 
 interface Entry {
   awake: boolean;
+  hadActivity: boolean;
   place: LivePlace | null;
 }
 
@@ -407,6 +408,15 @@ export class LiveViews {
     this.#notify();
   }
 
+  hadActivity(sessionId: string): boolean {
+    return this.#entries.get(sessionId)?.hadActivity ?? false;
+  }
+
+  rememberActivity(sessionId: string): void {
+    const entry = this.#entries.get(sessionId);
+    if (entry !== undefined) entry.hadActivity = true;
+  }
+
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => {
@@ -417,7 +427,7 @@ export class LiveViews {
   #entry(sessionId: string): Entry {
     let entry = this.#entries.get(sessionId);
     if (entry === undefined) {
-      entry = { awake: false, place: null };
+      entry = { awake: false, hadActivity: false, place: null };
       this.#entries.set(sessionId, entry);
     }
     return entry;
