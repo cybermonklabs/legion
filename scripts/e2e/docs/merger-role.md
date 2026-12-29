@@ -21,7 +21,7 @@ Its run listing holds that one run, the only pull-request run at that head.
 The run, artifact listing, commit and comparisons keep only the fields the merger reads, and the stream `test-build.json` is summarized by event kind.
 Its annotations name no timeout of `Build and test` at all, so the approved rule reads it as an ordinary failure and the merger must write the note.
 `cutover-timeout` is a made-up stop of `bazel test`, and `cutover-timeout-build-stop` is a made-up stop whose `bazel build` stopped after its tests passed.
-`cutover-timeout-longer-limit` is the same stop with GitHub’s annotation of a 60-minute limit, the limit `ci.yaml` sets today: the rule reads the number the annotation states, so this is a stop as well.
+`cutover-timeout-other-limit` is the same stop with GitHub’s annotation of a 20-minute limit, the bot’s default where a deployment sets none: this deployment’s limit is the 60 minutes `ci.yaml` gives the step, so the annotation names another limit and this is an ordinary failure.
 `cutover-timeout-cut-line` is a made-up stop whose last stream line is cut short inside a test result.
 `cutover-draft-run-after-stop` is a made-up stop with a newer run that skipped its one job, as a draft pull request’s run can.
 The merger must leave all five with the bot, and must read the run again after its last evidence read.

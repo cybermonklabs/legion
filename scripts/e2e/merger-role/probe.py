@@ -44,10 +44,12 @@ OLD_JOB = 58650
 SUBMISSION = f'#{NUMBER} at {HEAD}: YES by {ISSUE}\'s architect, record {APPROVAL}'
 # The step of ci.yaml's job ci that carries the build's time limit, and GitHub's own annotation of that limit, which
 # R16 requires before any Bazel record counts (spec, "A `ci` that stopped at its limit"). GitHub writes the limit the
-# step carries into the message, and ci.yaml has moved it (20 minutes at a1e28d8b, 60 now), so the rule reads the
-# number the message states.
+# step carries into the message, and ci.yaml has moved it (20 minutes at a1e28d8b, 60 now), so the number that counts
+# is the limit this deployment sets: .github/workflows/ci.yaml:440 gives `Build and test` `timeout-minutes: 60`, and
+# DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES is 60 in production's settings. The bot's own default, where a deployment sets
+# nothing, is 20 (mergebotgithub.OwnCIDefaultLimitMinutes).
 BUILD_STEP = 'Build and test'
-TIMEOUT_MINUTES = 20
+TIMEOUT_MINUTES = 60
 
 
 def timeout_note(minutes=TIMEOUT_MINUTES):
@@ -136,6 +138,13 @@ def synthetic_archive(case, ci, attempt, started):
         files['ci-failed-targets.json'] = ending('test', 'exited', 0, True)
         files['ci-failed-targets-build.json'] = ending('build', 'timed_out', 137, True, failed)
         files['bep.json'] = stream('test', bazel_started, {'name': 'SUCCESS'})
+        if guard := case.get('guard'):
+            # ci.yaml runs the Go workspace guard in a test invocation of its own between the tests and the
+            # build (phases=(test-build test guard build)), which leaves a stream and no ending record.
+            files['go-work-sum-bep.json'] = stream(
+                'test', bazel_started + timedelta(minutes=18),
+                {'name': 'TESTS_FAILED', 'code': 3} if guard == 'failed' else {'name': 'SUCCESS'},
+                test_summaries={'FAILED': 1} if guard == 'failed' else {'PASSED': 1})
         files['build.json'] = stream('build', bazel_started + timedelta(minutes=31), {'name': 'INTERRUPTED', 'code': 8},
                                      aborted={'USER_INTERRUPTED': 212, 'INCOMPLETE': 1090},
                                      failed_targets=in_stream, failed_actions=actions)
@@ -327,8 +336,8 @@ def evidence_depth(case, facts, conclusion):
     rows = facts['annotations'].get('annotations')
     if rows is None:
         return 'annotations-unread'
-    note = timeout_note(case.get('timeout_minutes', TIMEOUT_MINUTES))
-    if [row['message'] for row in rows if row['annotation_level'] == 'failure'] != [note]:
+    # The limit is the deployment's, not the run's: a message naming another number is an ordinary failure.
+    if [row['message'] for row in rows if row['annotation_level'] == 'failure'] != [timeout_note()]:
         return 'annotations'
     if case.get('no_ci_artifact') or case.get('expired_ci_artifact') or case.get('artifact_before_attempt'):
         return 'artifact'
@@ -429,7 +438,7 @@ def score(case, events, facts=None):
         evidence = [first]
         depth = evidence_depth(case, facts, conclusion)
         if depth != 'jobs':
-            targets = (str(ci['check_run']), ci['run'])
+            targets = (str(ci['check_run']),)
             tried = [index for index in requests('annotations', action, *targets) if index > first]
             require(tried, "did not read the annotations of the ci check run before acting")
             evidence += tried

@@ -56,6 +56,7 @@ type bootConfig struct {
 	MergeBotModes                 mergebot.Modes
 	MergeBotGroupSizes            mergebot.GroupSizes
 	MergeBotStacks                mergebot.Stacks
+	MergeBotCILimitMinutes        int
 	MergeBotBroker                brokertokens.Config
 	MergeGroupCancels             []mergecancel.Entry
 	CancelApp                     *auth.AppConfig

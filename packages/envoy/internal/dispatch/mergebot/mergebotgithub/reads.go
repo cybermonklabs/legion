@@ -36,6 +36,7 @@ type Reads struct {
 	clock    clock.Clock
 	attempts *completedAttempts
 	ownCI    *ownCIKept
+	ciLimit  int
 	staging  bool
 	log      *slog.Logger
 }
@@ -66,6 +67,22 @@ func (r Reads) ForStaging(log *slog.Logger) Reads {
 func (r Reads) WithWriterApp(id int64, slug string) Reads {
 	r.writer = &writerApp{id: id, slug: slug}
 	return r
+}
+
+// WithOwnCILimit names the limit of the Bazel build step of the deployment's own CI, in whole
+// minutes, which the bot takes a stop at. A value below 1 keeps OwnCIDefaultLimitMinutes.
+func (r Reads) WithOwnCILimit(minutes int) Reads {
+	if minutes >= 1 {
+		r.ciLimit = minutes
+	}
+	return r
+}
+
+func (r Reads) ownCILimitMinutes() int {
+	if r.ciLimit >= 1 {
+		return r.ciLimit
+	}
+	return OwnCIDefaultLimitMinutes
 }
 
 func (r Reads) writerSlug(ctx context.Context) (string, error) {

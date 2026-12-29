@@ -112,6 +112,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
+	boot.MergeBotCILimitMinutes, err = mergeBotCILimitMinutes(env)
+	problems.invalid("DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES", err)
 	if mergeWindowReposValid {
 		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)
 	} else {

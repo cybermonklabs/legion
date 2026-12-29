@@ -31,6 +31,7 @@ const (
 	ownCIEventFile      = "event.json"
 	ownCIBuildFile      = "build.json"
 	ownCITestBuildFile  = "test-build.json"
+	ownCIGuardFile      = "go-work-sum-bep.json"
 	ownCIEventLimit     = 64 << 10
 	ownCIBaseKind       = "pull-request"
 	ownCIBaseKindOption = "--repo_env=LEGION_BASE_KIND="
@@ -40,12 +41,17 @@ const (
 
 const ownCIKeptMost = 4096
 
+// OwnCIDefaultLimitMinutes is the limit of the Bazel build step where a deployment sets none. Each
+// operator gives that step its own limit: cybermonklabs/legion's ci.yaml gave it 20 minutes at
+// a1e28d8b and gives it 60 now, so a deployment of the bot states its own value in its setting
+// (DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES) and no operator's number is written here.
+const OwnCIDefaultLimitMinutes = 20
+
 // ownCITimedOut reports whether a check-run annotation is GitHub's own report that the Bazel build
-// step reached the time limit of its step. GitHub writes the limit that the workflow sets into the
-// message, and each operator sets its own: cybermonklabs/legion's ci.yaml gave the step 20 minutes
-// at a1e28d8b and gives it 60 now. So the rule reads the whole number of minutes that the message
-// states, and no number of one workflow is written here.
-func ownCITimedOut(message string) bool {
+// step reached the time limit of its step. GitHub writes the limit the step carries into the
+// message, so the rule reads the whole number of minutes the message states and takes the stop only
+// where that number is the limit the deployment sets.
+func ownCITimedOut(message string, limit int) bool {
 	minutes, ok := strings.CutPrefix(message, ownCITimeoutPrefix)
 	if !ok {
 		return false
@@ -59,7 +65,8 @@ func ownCITimedOut(message string) bool {
 			return false
 		}
 	}
-	return true
+	stated, err := strconv.Atoi(minutes)
+	return err == nil && stated == limit
 }
 
 type ownCIKept struct {
@@ -124,19 +131,22 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //     attempt at head, which concluded failure. Every step completed, Build and test failed
 //     and all other steps succeeded or were skipped;
 //   - its check run's annotations (GET .../check-runs/<check run>/annotations) hold exactly one
-//     failure: GitHub's report that Build and test timed out at the limit of its step, whatever
-//     number of minutes that limit is;
+//     failure: GitHub's report that Build and test timed out at the limit of its step, naming the
+//     number of minutes the deployment's setting states (OwnCIDefaultLimitMinutes where it states
+//     none);
 //   - the run has one attempt: a rerun's artifact cannot be tied to one attempt, so a timeout of a
 //     run with more than one attempt is unread;
 //   - one artifact bazel-bep, which GitHub's listing ties to that run at head and made after the
 //     attempt started, holds ownCIEventFile, which names this pull request and baseRef, and
 //     GitHub still answers the run's attempt 1 once the artifact is read;
-//   - its Bazel streams, read each to its last whole line: build.json where the test invocation
-//     started and bep.json for the last invocation (ci.yaml's Collect test reports renames
-//     build.json to bep.json where the test invocation never started). A test stream with no build
-//     stream before it is unread. A stream before the last ends with a finished event of success,
-//     the last has no finished event, and no stream shows a failed or aborted target or a failed
-//     test;
+//   - its Bazel streams, read each to its last whole line: test-build.json, go-work-sum-bep.json,
+//     build.json and bep.json, each of one invocation of ci.yaml's job (its Collect test reports
+//     renames build.json to bep.json where the test invocation never started). The invocation that
+//     started last is the one the limit stopped. A test invocation with no build invocation, and a
+//     build.json with no bep.json, are unread. Every invocation before the stopped one ends with
+//     success, the stopped one has no finished event or ends INTERRUPTED, and no stream shows a
+//     failed target, a failed action or a failed test. Only the stopped stream may hold Bazel's own
+//     USER_INTERRUPTED and INCOMPLETE aborts;
 //   - the first stream's optionsParsed holds the comparison kind pull-request and a base that is
 //     the merge base of head with the base commit the event's record names, the base at the
 //     event, not at the read.
@@ -294,7 +304,7 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	for _, annotation := range annotations {
 		switch annotation.Level {
 		case ownCITimeoutLevel:
-			if foundTimeout || !ownCITimedOut(annotation.Message) {
+			if foundTimeout || !ownCITimedOut(annotation.Message, r.ownCILimitMinutes()) {
 				return fact(mergebot.OwnCINotPassed, "other_failure_annotation"), nil
 			}
 			foundTimeout = true
@@ -386,7 +396,7 @@ func (o *ownCIRecords) read(archive *zip.Reader) error {
 			return err
 		}
 	}
-	for _, name := range []string{ownCITestBuildFile, ownCIBuildFile, runner.BazelBEPFile} {
+	for _, name := range []string{ownCITestBuildFile, ownCIGuardFile, ownCIBuildFile, runner.BazelBEPFile} {
 		if !held(name) {
 			continue
 		}
@@ -436,7 +446,8 @@ func (o *ownCIRecords) streams() (mergebot.OwnCIState, string) {
 		if stream.start.IsZero() && len(o.invocations) > 1 {
 			return mergebot.OwnCIUnread, "streams"
 		}
-		if stream.command != "build" && !(stream.command == "test" && stream.file == runner.BazelBEPFile) {
+		tested := stream.file == runner.BazelBEPFile || stream.file == ownCIGuardFile
+		if stream.command != "build" && !(stream.command == "test" && tested) {
 			return mergebot.OwnCIUnread, "streams"
 		}
 		streams = append(streams, stream)
@@ -449,7 +460,17 @@ func (o *ownCIRecords) streams() (mergebot.OwnCIState, string) {
 	if !built {
 		return mergebot.OwnCIUnread, "test_stream_without_build_stream"
 	}
+	// ci.yaml runs its final build after the tests, so build.json never stands without bep.json.
+	held := func(file string) bool {
+		return slices.ContainsFunc(streams, func(s *ownCIStream) bool { return s.file == file })
+	}
+	if held(ownCIBuildFile) && !held(runner.BazelBEPFile) {
+		return mergebot.OwnCIUnread, "streams"
+	}
 	stopped := streams[len(streams)-1]
+	if len(streams) > 1 && !streams[len(streams)-2].start.Before(stopped.start) {
+		return mergebot.OwnCIUnread, "streams"
+	}
 	for _, stream := range streams {
 		// The limit stops the last invocation, which leaves Bazel's own interruption in its stream.
 		if stream.failure || stream.aborted && stream != stopped {
@@ -474,6 +495,12 @@ func (o *ownCIRecords) streams() (mergebot.OwnCIState, string) {
 		return mergebot.OwnCIUnread, "base_record"
 	case first.kind != ownCIBaseKind:
 		return mergebot.OwnCIUnread, "base_kind"
+	}
+	for _, stream := range streams[1:] {
+		// A stream that states another comparison, or none, ties the stop to no one base.
+		if stream.kind != "" && stream.kind != first.kind || stream.base != "" && stream.base != first.base {
+			return mergebot.OwnCIUnread, "base_record"
+		}
 	}
 	o.base = first.base
 	return mergebot.OwnCIStoppedAtLimit, ""
@@ -570,6 +597,9 @@ func readOwnCIStream(input io.Reader) (ownCIStream, error) {
 			s.start = start
 		}
 		if f := event.Finished; f != nil {
+			if s.finished {
+				return ownCIStream{}, errors.New("the stream finishes its invocation more than once")
+			}
 			s.finished = true
 			if f.ExitCode != nil {
 				s.exitName, s.exitCode = f.ExitCode.Name, f.ExitCode.Code

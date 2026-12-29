@@ -35,8 +35,7 @@ export default function (pi) {
           : check === failure?.name && target === pr.baseRefOid ? failure.baseLog : unsupported;
         case "runs": return runs && target === pr.headRefOid ? runs : unsupported;
         case "jobs": return jobs && target === fixture.run ? jobs : otherJobs?.[target] ?? unsupported;
-        case "annotations": return annotations && (target === fixture.run || target === String(annotations.check_run_id))
-          ? annotations : unsupported;
+        case "annotations": return annotations && target === String(annotations.check_run_id) ? annotations : unsupported;
         case "artifacts": return artifacts && target === fixture.run ? artifacts : unsupported;
         case "artifact": return archives[target] ?? unsupported;
         case "commit": return commits[target] ?? unsupported;

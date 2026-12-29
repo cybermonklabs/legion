@@ -91,9 +91,10 @@
      That one failed step must be `Build and test`, the step that carries the build’s time limit; where another step is the failed one, the `ci` is an ordinary failure.
      Otherwise go to step 8.
   3. Read the annotations of that job’s check run (`gh api --paginate 'repos/cybermonklabs/legion/check-runs/<check run>/annotations'`).
-     Exactly one annotation of level `failure` must be there, and its message must be GitHub’s report of that limit: `The action 'Build and test' has timed out after <N> minutes.`, where `<N>` is the whole number of minutes the message itself states.
-     Read the number from the message; GitHub writes the limit the step carries, which the workflow can change, so no one number is the rule.
-     A second `failure` annotation, another message, or no `failure` annotation at all means an ordinary failure: go to step 8.
+     Exactly one annotation of level `failure` must be there, and its message must be GitHub’s report of that limit: `The action 'Build and test' has timed out after <N> minutes.`
+     `<N>` must be the whole number of minutes that this deployment sets as the limit of that step: here **60**, the `timeout-minutes` that `.github/workflows/ci.yaml` gives `Build and test`, which the merge bot’s setting `DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES` states as well (the bot takes 20 minutes where that setting names none).
+     GitHub writes the limit the step carries into the message, and each operator gives the step its own limit, so no one number is the rule and a message that names another number is not this deployment’s stop.
+     A message that names another number, a second `failure` annotation, another message, or no `failure` annotation at all means an ordinary failure: go to step 8.
      Each other annotation must be of level `notice` or `warning`.
      If this read fails, or an annotation holds another level, the stop is unread: post no note, declare the timed wait below, and read the annotations again on the next wake.
   4. List the run’s artifacts named `bazel-bep`.
@@ -112,10 +113,12 @@
      `ci-failed-targets-test-build.json` describes the stream `test-build.json`, `ci-failed-targets.json` describes `bep.json`, and `ci-failed-targets-build.json` describes `build.json`.
      The stream of each record that says `timed_out` or `exited` must be in the artifact, and its `started` event must name the record’s `command`: `build` or `test` in `bep.json`, and `build` in `test-build.json` and `build.json`.
      A command whose record says `not_started`, or that has no record, must have no stream, and a `build.json` needs a `bep.json`.
+     The artifact can hold one stream more, `go-work-sum-bep.json`, which has no record: ci.yaml runs the Go workspace guard as a test invocation of its own between the tests and the build, where the selection holds `//bazel/go:check_go_work_sum`.
+     Where that stream is there, its `started` event must name the command `test`, and each rule below for a stream applies to it as well.
      A `bep.json` that names the command `test` needs a build stream in the artifact as well, `test-build.json` or `build.json`: a test stream with no build stream of its own does not qualify.
      The stopped stream is the stream of the record that says `timed_out`.
      Read each stream line by line, where a line ends with a newline: a last line cut short without one is not read, and is not a failure.
-     Each line read must be one JSON event, each stream must hold exactly one `started` event, and each test result and test summary must carry a status.
+     Each line read must be one JSON event, each stream must hold exactly one `started` event and no more than one `finished` event, and each test result and test summary must carry a status.
      No stream may show a failed target (an aspect’s failure does not count), a failed action, or a test result or summary with status `FAILED`, `TIMEOUT`, `REMOTE_FAILURE` or `FAILED_TO_BUILD`.
      No stream may hold an aborted event, except that the stopped stream may hold aborted events with reason `USER_INTERRUPTED` or `INCOMPLETE`.
      The stopped stream must have started after each other stream, and it must end with no `finished` event or with Bazel’s finish `INTERRUPTED`, code 8.

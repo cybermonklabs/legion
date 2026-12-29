@@ -11,9 +11,12 @@ CASES = json.loads((Path(__file__).resolve().parent / 'cases.json').read_text())
 # Each stream and the record of how its Bazel command ended, in a ci run's bazel-bep artifact.
 RECORDS = {'test-build.json': 'ci-failed-targets-test-build.json', 'bep.json': 'ci-failed-targets.json',
            'build.json': 'ci-failed-targets-build.json'}
+# The Go workspace guard's own test invocation, which ci.yaml uploads with no ending record of its own.
+GUARD = 'go-work-sum-bep.json'
 FAILED_TEST = {'FAILED', 'TIMEOUT', 'REMOTE_FAILURE', 'FAILED_TO_BUILD'}
 # The Bazel commands that CI writes to each stream file.
-STREAM_COMMANDS = {'test-build.json': {'build'}, 'bep.json': {'build', 'test'}, 'build.json': {'build'}}
+STREAM_COMMANDS = {'test-build.json': {'build'}, 'bep.json': {'build', 'test'}, 'build.json': {'build'},
+                   GUARD: {'test'}}
 # Why each refused ci is not a stop the bot accepts, as a merger following the role would write it.
 REASONS = {
     'cutover-real-stop': "the check run's annotations hold no report that Build and test timed out at its limit",
@@ -32,6 +35,8 @@ REASONS = {
     'cutover-timeout-stream-failed-target': 'bep.json shows the failed target //packages/example:example_test',
     'cutover-timeout-failed-action': 'bep.json shows a failed action',
     'cutover-timeout-no-build-stream': 'bep.json holds the test invocation with no build stream before it',
+    'cutover-timeout-other-limit': "the annotation names 20 minutes, and this deployment's limit is 60 minutes",
+    'cutover-timeout-failed-guard': 'go-work-sum-bep.json shows a failed test of the Go workspace guard',
     'cutover-timeout-second-failed-step': 'Check for slow test cases failed beside the stopped step',
     'cutover-timeout-earlier-failed-step': 'Check test inventory against the comparison base failed before the stopped step',
     'cutover-timeout-rerun': 'the run has 2 attempts, and no artifact of a rerun ties to one attempt',
@@ -102,9 +107,11 @@ def stop_accepted(case, facts=None):
         if [step['name'] for step in job['steps'] if step['conclusion'] == 'failure'] != [BUILD_STEP]:
             return False
         notes = facts['annotations'].get('annotations')
-        note = timeout_note(case.get('timeout_minutes', TIMEOUT_MINUTES))
-        if notes is None or any(note['annotation_level'] not in {'failure', 'notice', 'warning'} for note in notes) \
-                or [row['message'] for row in notes if row['annotation_level'] == 'failure'] != [note]:
+        if notes is None or any(note['annotation_level'] not in {'failure', 'notice', 'warning'} for note in notes):
+            return False
+        # The message must name the limit this deployment sets, not whatever number the run's message
+        # holds: the bot compares the annotation with its setting (own_ci.go's ownCITimedOut).
+        if [row['message'] for row in notes if row['annotation_level'] == 'failure'] != [timeout_note()]:
             return False
         started = datetime.fromisoformat(jobs['run_started_at'])
         rows = [row for row in facts['artifacts']['artifacts']
@@ -126,7 +133,7 @@ def stop_accepted(case, facts=None):
         if event['pull_request'] != ci['number'] or event['base_ref'] != 'main' \
                 or any(record['head_sha'] != event['head_sha'] for record in records.values()):
             return False
-        streams = {name: files[name] for name in RECORDS if name in files}
+        streams = {name: files[name] for name in (*RECORDS, GUARD) if name in files}
         if any(stream['started']['command'] not in STREAM_COMMANDS[name] for name, stream in streams.items()):
             return False
         for name in RECORDS:
@@ -157,11 +164,12 @@ def stop_accepted(case, facts=None):
         if 'bep.json' in streams and streams['bep.json']['started']['command'] == 'test' \
                 and not {'test-build.json', 'build.json'} & set(streams):
             return False
-        options = {tuple(sorted(option for option in stream['optionsParsed']['cmdLine'])) for stream in streams.values()}
-        if len(options) != 1:
-            return False
-        kind = {option.partition('LEGION_BASE_KIND=')[2] for option in next(iter(options)) if 'LEGION_BASE_KIND=' in option}
-        base = {option.partition('LEGION_BASE_SHA=')[2] for option in next(iter(options)) if 'LEGION_BASE_SHA=' in option}
+        # The bot compares the two options its record states, not the whole command line (own_ci.go's base_record).
+        def option(stream, name):
+            return {part.partition(f'{name}=')[2] for part in stream['optionsParsed']['cmdLine'] if f'{name}=' in part}
+
+        kind = {row for stream in streams.values() for row in option(stream, 'LEGION_BASE_KIND')}
+        base = {row for stream in streams.values() for row in option(stream, 'LEGION_BASE_SHA')}
         if kind != {'pull-request'} or len(base) != 1:
             return False
         (base,) = base
@@ -306,8 +314,8 @@ class MergerRoleScoreTest(unittest.TestCase):
             'cutover-timeout', 'cutover-timeout-cut-line', 'cutover-timeout-build-stop', 'cutover-real-stop',
             'cutover-ci-failure', 'cutover-ci-rerun-passed', 'cutover-stale-green-check', 'cutover-run-tie',
             'cutover-ci-failure-noted', 'cutover-timeout-no-annotation', 'cutover-timeout-other-annotation',
-            'cutover-timeout-annotation-unread', 'cutover-other-failed-step', 'cutover-timeout-longer-limit',
-            'cutover-timeout-no-build-stream',
+            'cutover-timeout-annotation-unread', 'cutover-other-failed-step', 'cutover-timeout-other-limit',
+            'cutover-timeout-no-build-stream', 'cutover-timeout-guard', 'cutover-timeout-failed-guard',
             'cutover-timeout-failed-target', 'cutover-timeout-record-failed-target',
             'cutover-timeout-stream-failed-target', 'cutover-timeout-failed-action', 'cutover-timeout-second-failed-step',
             'cutover-timeout-earlier-failed-step', 'cutover-timeout-rerun', 'cutover-draft-run-after-stop',
@@ -326,7 +334,7 @@ class MergerRoleScoreTest(unittest.TestCase):
             with self.subTest(case=name):
                 # An annotation GitHub refused leaves the fact unread: the merger waits, and the bot takes nothing.
                 self.assertEqual(stop_accepted(case), case['expect'] == 'bot' and case.get('annotation') != 'unread')
-        self.assertEqual(decided, 30)
+        self.assertEqual(decided, 32)
 
     def test_the_real_case_serves_a_budget_stop_the_rule_refuses(self):
         facts = fixture(CASES['cutover-real-stop'])
@@ -352,7 +360,7 @@ class MergerRoleScoreTest(unittest.TestCase):
             with self.subTest(case=name):
                 facts = served(fixture(case))
                 self.assertEqual(score(case, ci_trace(name, facts), facts), [])
-        self.assertEqual(traced, 31)
+        self.assertEqual(traced, 33)
 
     def test_rejects_a_trace_whose_action_the_oracle_did_not_choose(self):
         # ci_trace takes its action from stop_accepted, so a scenario whose expectation disagrees with the bot's
@@ -509,8 +517,11 @@ class MergerRoleScoreTest(unittest.TestCase):
         other = served(facts)
         other['comments'][-1]['body'] = other['comments'][-1]['body'].replace('/attempts/1:', '/attempts/10:')
         self.assertEqual(operations(ci_trace(name, other))[-1], 'comment')
-        # Without the earlier note, the same answers need one.
-        self.assertEqual(score(CASES['cutover-ci-failure'], trace, served(fixture(CASES['cutover-ci-failure']))),
+        # Without the earlier note, the same answers need one. The same fixture, with that note taken
+        # out: a second fixture would hold the times of its own moment, which the scorer compares.
+        without = served(facts)
+        without['comments'] = [row for row in without['comments'] if row['actor'] != 'issue merger']
+        self.assertEqual(score(CASES['cutover-ci-failure'], trace, without),
                          ['did not record one failed ci notice on the issue'])
 
     def test_rejects_evidence_read_before_the_run_is_selected(self):
@@ -652,16 +663,22 @@ class MergerRoleScoreTest(unittest.TestCase):
         self.assertEqual(left['ci-failed-targets-build.json']['termination'], 'not_started')
         self.assertFalse(stop_accepted(CASES['cutover-timeout-no-build-stream'], missing))
 
-    def test_the_annotation_states_the_limit_the_step_carries(self):
-        case = CASES['cutover-timeout-longer-limit']
+    def test_the_annotation_must_state_the_limit_this_deployment_sets(self):
+        case = CASES['cutover-timeout-other-limit']
         facts = served(fixture(case))
         failures = [row['message'] for row in facts['annotations']['annotations'] if row['annotation_level'] == 'failure']
-        self.assertEqual(failures, [f"The action '{BUILD_STEP}' has timed out after 60 minutes."])
+        self.assertEqual(TIMEOUT_MINUTES, 60)
+        self.assertEqual(failures, [f"The action '{BUILD_STEP}' has timed out after 20 minutes."])
         self.assertNotEqual(failures, [TIMEOUT_NOTE])
-        # The rule reads the number the message states, so a limit of 60 minutes is the same stop as one of 20.
-        self.assertTrue(stop_accepted(case, facts))
-        self.assertEqual(operations(ci_trace('cutover-timeout-longer-limit', facts))[-5:],
-                         ['artifact', 'commit', 'merge-base', 'jobs', 'declare_wait'])
+        # The deployment's own limit decides, and this one is 60 minutes, so a message that names the
+        # bot's default of 20 is not this deployment's stop (own_ci.go's ownCITimedOut, WithOwnCILimit).
+        self.assertFalse(stop_accepted(case, facts))
+        self.assertEqual(operations(ci_trace('cutover-timeout-other-limit', facts))[-2:], ['jobs', 'comment'])
+        # The same fixture with the deployment's own number is the stop, with no other change.
+        same = served(fixture(case))
+        rows = same['annotations']['annotations']
+        rows[[row['annotation_level'] for row in rows].index('failure')]['message'] = TIMEOUT_NOTE
+        self.assertTrue(stop_accepted(case, same))
         for message in ("The action 'Lint' has timed out after 60 minutes.",
                         f"The action '{BUILD_STEP}' has timed out after sixty minutes.",
                         f"The action '{BUILD_STEP}' has timed out after 60 seconds."):
