@@ -484,10 +484,14 @@ func (h *holder) newRead(now time.Time) *call {
 	}
 	c.react = func(v verdict) {
 		h.forget(c)
-		switch {
-		case v.do != take:
+		if v.do != take {
 			h.react(c, v)
-		case !c.stale:
+			return
+		}
+		if at := time.UnixMilli(int64(page.GapAt)); page.GapAt != 0 && at.After(h.savedGap) && !c.over {
+			h.row.owes(Item{Role: h.role, Gap: at})
+		}
+		if !c.stale {
 			h.page(page, after, anew)
 		}
 	}

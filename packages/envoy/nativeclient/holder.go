@@ -781,10 +781,6 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 		h.pushedOn = false
 		h.readOn(now, h.pushedNow)
 	}
-	var gap *Item
-	if at := time.UnixMilli(int64(a.GapAt)); a.GapAt != 0 && at.After(h.savedGap) {
-		gap = &Item{Role: h.role, Gap: at}
-	}
 	var copies []*entry
 	for _, c := range a.Copies {
 		if h.ends[c.Copy] != nil || h.doneSince[c.Copy] || h.newer[c.Copy] {
@@ -815,7 +811,7 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 			OriginSubject: c.OriginSubject, OriginProject: c.OriginProject, Body: c.Body, Envelope: envelope,
 		}}})
 	}
-	h.row.add(gap, copies, anew)
+	h.row.add(copies, anew)
 	if !a.More {
 		h.row.readToTheEnd()
 	}

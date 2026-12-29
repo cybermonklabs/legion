@@ -33,7 +33,7 @@ func TestAReleaseWaitsForAnAnswerThatIsNotTakenIn(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	_, started, given, _ := h.row.next()
 	h.release(now.Add(time.Minute))
 	h.takeAnswers(now)
@@ -108,7 +108,7 @@ func TestTheNextPageWaitsUntilTheHostHasTheLastCopy(t *testing.T) {
 			h := loneHolder()
 			h.held, h.epoch, h.readWanted = true, 7, true
 			h.row.flow()
-			h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+			h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 			_, started, given, _ := h.row.next()
 			if h.mayRead() {
 				t.Error("the next page may go before the host is called with the last copy")
@@ -143,14 +143,14 @@ func TestACopyOfAnOlderReadingHoldsUpNoNewOne(t *testing.T) {
 	one := func() []*entry { return []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}} }
 	h.held, h.epoch, h.readWanted = true, 7, true
 	h.row.flow()
-	h.row.add(nil, one(), false)
+	h.row.add(one(), false)
 	_, started, given, _ := h.row.next()
 	h.row.stop()
 	h.row.flow()
 	if !h.mayRead() {
 		t.Error("a new reading waits for a copy of the one before")
 	}
-	h.row.add(nil, one(), false)
+	h.row.add(one(), false)
 	if h.mayRead() {
 		t.Error("the new reading's next page may go before the host has the copy that its first page names")
 	}
@@ -208,7 +208,7 @@ func TestAnAnswerThatIsNotTakenInHasItsTimeOnANewConnection(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	_, started, given, _ := h.row.next()
 	h.release(now.Add(-time.Minute))
 	h.row.answer(started, given, Handled)
@@ -241,7 +241,7 @@ func TestAnAnswerThatIsNotTakenInGoesBeforeAReleaseThatIsOut(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	_, started, given, _ := h.row.next()
 	h.release(now.Add(-time.Minute))
 	h.asking = h.nextAsk(now)
@@ -455,7 +455,7 @@ func TestAnEpochThatArrivesAfterNotAllowedGoesBackAtOnce(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
 	h.row.flow()
-	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	if _, started, _, _ := h.row.next(); started == nil {
 		t.Fatal("the host gets no message")
 	}
