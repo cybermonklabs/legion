@@ -1844,7 +1844,7 @@ func newRepeatRig(t *testing.T) repeatRig {
 	rig.served.requestKeyRenewal = pastTheRun
 	sweeps := &sweptAsks{API: rig.served.deps.Docs, swept: map[string][][]string{}}
 	rig.served.deps.Docs = sweeps
-	rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+	rig.served.deps.ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
 		return nil, nil
 	}
 	return repeatRig{statusChangeRig: rig, sweeps: sweeps, clock: fake}

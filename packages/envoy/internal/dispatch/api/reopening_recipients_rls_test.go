@@ -109,7 +109,7 @@ func TestARepeatedWriteNamesNoRecipientOfAParentThatBecameHidden(t *testing.T) {
 			seedIssueWriteRow(t, database, "PRIV-1", "", "in_progress", "A", nil)
 			seedIssueWriteRow(t, database, "PUB-1", "PRIV-1", "triage", "B", nil)
 			mounted := newRLSServer(t, database, true, testServerOptions{})
-			mounted.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+			mounted.served.deps.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 				rows, err := database.Pool.Query(ctx, `select id, coalesce(issue_key, project_key) from events where id = any($1) order by id`, ids)
 				if err != nil {
 					return nil, err
@@ -150,7 +150,7 @@ func TestARepeatedWriteNamesNoRecipientOfAParentThatBecameHidden(t *testing.T) {
 func TestAWriteWhoseEventsCannotBeCheckedNamesNone(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
-	served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+	served.deps.ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
 		return []model.WriteEventDestinations{{Event: model.Event{ID: 1}, Items: []model.WriteRecipient{{Kind: "session", ID: "a watcher", State: "routed"}}}}, nil
 	}
 	ctx, cancel := context.WithCancel(withHeldViewer(served.requestContext(t.Context()), model.Viewer{Person: "bob", AnyPrivate: true}))
