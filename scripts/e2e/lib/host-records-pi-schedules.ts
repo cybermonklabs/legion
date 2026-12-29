@@ -1,6 +1,7 @@
 import { piLineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Schedule } from "./host-records-options";
 import { shellCommand } from "./host-records-pi-commands";
+import { toldOnReturn } from "./host-records-pi-gap";
 import {
   accessChanged,
   accessChangedRoleMoved,
@@ -21,14 +22,29 @@ import {
   messageKinds,
   modelWaitsForLine,
   sideQuestion,
+  storeGivesNoAnswer,
   streamRestored,
   twoRoutes,
 } from "./host-records-pi-handled";
+import { piCorrectedThenStopped } from "./host-records-pi-corrected-stop";
+import {
+  piCorrectedWords,
+  piKilledAtTheTake,
+  piLateWhileDispatchIsAway,
+  piOtherModeAfterTheUpgrade,
+  piRetriedThenStopped,
+  piRetryWithItsOwnKey,
+  piSideQuestionWhileAway,
+} from "./host-records-pi-later-copies";
 import { receiptTime, reconnectLosses } from "./host-records-pi-receipt";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { waitingMail } from "./host-records-pi-startup";
 import { stopTellsTheTruth } from "./host-records-pi-stop";
-import { commandCut, legacyTakeover, newOldNew } from "./host-records-pi-upgrade";
+import { commandCut, legacyTakeover, newOldNew, returned } from "./host-records-pi-upgrade";
+import {
+  piRetriedInTheOtherMode,
+  piRetryKilledAtTheRow,
+} from "./host-records-retry-in-the-other-mode";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
@@ -55,10 +71,47 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "handled", name: "source-collisions", placement: ["local"] },
   { case: "handled", name: "two-routes", placement: ["local"], run: twoRoutes },
   { case: "handled", name: "later-attempts", placement: ["local"], run: laterAttempts },
+  {
+    case: "handled",
+    name: "retry-in-the-other-mode",
+    placement: ["local"],
+    run: piRetriedInTheOtherMode,
+  },
+  {
+    case: "handled",
+    name: "retry-killed-at-the-row",
+    placement: ["local"],
+    run: piRetryKilledAtTheRow,
+  },
+  {
+    case: "handled",
+    name: "corrected-words",
+    placement: ["local"],
+    run: piCorrectedWords,
+  },
+  {
+    case: "handled",
+    name: "late-while-dispatch-is-away",
+    placement: ["local"],
+    run: piLateWhileDispatchIsAway,
+  },
+  {
+    case: "handled",
+    name: "retry-with-its-own-key",
+    placement: ["local"],
+    run: piRetryWithItsOwnKey,
+  },
+  {
+    case: "handled",
+    name: "side-question-while-away",
+    placement: ["local"],
+    run: piSideQuestionWhileAway,
+  },
   { case: "handled", name: "nats-restore", placement: ["local"], run: streamRestored },
   { case: "handled", name: "outage-line", placement: ["local"] },
   { case: "outage", name: "before-admission", placement: ["local"] },
   { case: "outage", name: "after-exposure", placement: ["local"] },
+  { case: "outage", name: "records-silent", placement: ["local"], run: storeGivesNoAnswer },
   { case: "outage", name: "database-stall", placement: ["local"], run: modelWaitsForLine },
   {
     case: "outage",
@@ -73,6 +126,21 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     placement: ["local"],
     base: true,
     run: legacyTakeover,
+  },
+  { case: "upgrade", name: "return-and-back", placement: ["local"], base: true, run: returned },
+  {
+    case: "upgrade",
+    name: "killed-at-the-take",
+    placement: ["local"],
+    base: true,
+    run: piKilledAtTheTake,
+  },
+  {
+    case: "upgrade",
+    name: "other-mode-after-the-upgrade",
+    placement: ["local"],
+    base: true,
+    run: piOtherModeAfterTheUpgrade,
   },
   { case: "upgrade", name: "cut-command", placement: ["local"], base: true, run: commandCut },
   { case: "follows", name: "restart-backlog", placement: ["local", "pod"] },
@@ -122,7 +190,20 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     run: accessChangedRoleMoved,
   },
   { case: "origin", name: "session-dispatch-collision", placement: ["local"] },
+  {
+    case: "stop",
+    name: "corrected-then-stopped",
+    placement: ["local"],
+    run: piCorrectedThenStopped,
+  },
+  {
+    case: "stop",
+    name: "retried-then-stopped",
+    placement: ["local"],
+    run: piRetriedThenStopped,
+  },
   { case: "stop", name: "stop-not-known-retry", placement: ["local"], run: stopTellsTheTruth },
+  { case: "gap", name: "told-on-return", placement: ["local"], base: true, run: toldOnReturn },
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
   { case: "expiry", name: "reconnect-losses", placement: ["local"], run: reconnectLosses },
   { case: "expiry", name: "unread-losses", placement: ["local"] },
