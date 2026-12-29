@@ -1,0 +1,214 @@
+package envoy
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/nats-io/nats.go/micro"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	// roleSendPlaces is half of what the role service serves at once, so that a burst waits here and is
+	// not turned away there.
+	roleSendPlaces    = 16
+	roleSendPlaceWait = 2 * time.Second
+	roleSendWait      = native.RolePassWait + time.Second
+	roleSendHeadroom  = 8 << 10
+)
+
+// RoleCaller is Dispatch as a caller of the role service: the subject that it asks on, the prefix that
+// each answer comes under, and the authority that it states with each send.
+type RoleCaller struct {
+	MachineID   string
+	Subject     string
+	ReplyPrefix string
+	authority   native.RoleRequestAuthority
+}
+
+// NewRoleCaller is the Dispatch of machineID. It refuses an id that no subject of the role service can
+// hold, one with a dot among them.
+func NewRoleCaller(machineID string) (RoleCaller, error) {
+	scope, err := native.RoleServiceDispatchScope(machineID)
+	if err != nil {
+		return RoleCaller{}, err
+	}
+	subject, err := native.RoleSendSubject(native.RoleCallerDispatch, machineID, "")
+	if err != nil {
+		return RoleCaller{}, err
+	}
+	replies, err := native.RoleServiceReplyPrefix(native.RoleCallerDispatch, machineID, "")
+	if err != nil {
+		return RoleCaller{}, err
+	}
+	return RoleCaller{
+		MachineID: machineID, Subject: subject, ReplyPrefix: replies,
+		authority: native.RoleRequestAuthority{Scope: &scope},
+	}, nil
+}
+
+// RoleServiceClient is what a RoleSender needs of envoybus.RoleService, whose comments say what each
+// error of Request means.
+type RoleServiceClient interface {
+	Request(ctx context.Context, body []byte) (envoybus.RoleServiceAnswer, error)
+	MaxPayload() int64
+}
+
+// RoleSender sends through Envoy's role service. It lets at most 16 requests out at once, and a send
+// waits up to 2 seconds for its place. The process has one, which the outbox and the relay share, so
+// that they share the places and the log lines about sends that the service does not take.
+type RoleSender struct {
+	caller  RoleCaller
+	service RoleServiceClient
+	clock   clock.Clock
+	places  chan struct{}
+	waits   *roleWaits
+}
+
+// NewRoleSender sends as caller on service, a connection for caller's Subject and ReplyPrefix.
+func NewRoleSender(caller RoleCaller, service RoleServiceClient, clk clock.Clock, log *slog.Logger) *RoleSender {
+	return &RoleSender{
+		caller: caller, service: service, clock: clk,
+		places: make(chan struct{}, roleSendPlaces), waits: newRoleWaits(clk, log),
+	}
+}
+
+// Send makes one try, as rolesend.Sender says. A request that is too large for the service or for the
+// connection, or that the service's contract cannot hold, never leaves and is refused as TooLarge.
+func (s *RoleSender) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
+	body, fits := s.encode(request)
+	if !fits {
+		return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
+	}
+	message := roleMessage{role: request.Role, publicationID: request.PublicationID}
+	if err := s.takePlace(ctx); err != nil {
+		return s.unanswered(ctx, message, err, rolesend.Answer{Outcome: rolesend.Unavailable})
+	}
+	defer func() { <-s.places }()
+	if request.Deadline != nil && !s.clock.Now().Before(request.Deadline()) {
+		return rolesend.Answer{Outcome: rolesend.NotSent}
+	}
+	asking, cancel := s.clock.WithTimeout(ctx, roleSendWait)
+	defer cancel()
+	reply, err := s.service.Request(asking, body)
+	switch {
+	case err == nil:
+		return s.answered(message, reply)
+	case errors.Is(err, envoybus.ErrTooLarge):
+		return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
+	case errors.Is(err, envoybus.ErrRefused), errors.Is(err, envoybus.ErrNobodyListens),
+		errors.Is(err, envoybus.ErrReconnecting), errors.Is(err, envoybus.ErrClosed):
+		return s.unanswered(ctx, message, err, rolesend.Answer{Outcome: rolesend.Unavailable})
+	default:
+		return s.unanswered(ctx, message, err, maybeStored)
+	}
+}
+
+var maybeStored = rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+
+func (s *RoleSender) encode(request rolesend.Request) (body []byte, fits bool) {
+	claim, err := contracts.RoleClaimOf(request.Role)
+	if err != nil {
+		return nil, false
+	}
+	envelope, err := json.Marshal(request.Envelope)
+	if err != nil {
+		return nil, false
+	}
+	mode := native.RoleDeliveryOrdinary
+	if request.ConnectedOnly {
+		mode = native.RoleDeliveryConnectedOnly
+	}
+	body, err = native.EncodeRoleSendRequest(native.RoleSendRequest{
+		PublicationID: request.PublicationID, Role: claim.Role, Project: claim.Project, Projects: request.Projects,
+		Envelope: envelope, DeliveryMode: mode, Authority: s.caller.authority,
+	})
+	if err != nil {
+		return nil, false
+	}
+	limit := int64(native.RoleServiceRequestMaxBytes)
+	if connection := s.service.MaxPayload(); connection > 0 {
+		limit = min(limit, connection)
+	}
+	return body, int64(len(body)) <= limit-roleSendHeadroom
+}
+
+func (s *RoleSender) takePlace(ctx context.Context) error {
+	timer := s.clock.NewTimer(roleSendPlaceWait)
+	defer timer.Stop()
+	select {
+	case s.places <- struct{}{}:
+		return nil
+	case <-timer.C():
+		return fmt.Errorf("%d sends to the role service were already on their way for %s", roleSendPlaces, roleSendPlaceWait)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *RoleSender) unanswered(ctx context.Context, message roleMessage, err error, answer rolesend.Answer) rolesend.Answer {
+	words, refused := envoybus.ServerRefusal(err)
+	switch {
+	case refused || errors.Is(err, envoybus.ErrRefused):
+		s.waits.fault(roleRightRefused, cmp.Or(words, err.Error()), slog.String("machine_id", s.caller.MachineID))
+	case !errors.Is(ctx.Err(), context.Canceled):
+		s.waits.unavailable(message, err.Error())
+	}
+	return answer
+}
+
+func (s *RoleSender) answered(message roleMessage, reply envoybus.RoleServiceAnswer) rolesend.Answer {
+	answer, words := readRoleAnswer(reply)
+	switch {
+	case answer.Outcome == rolesend.Unavailable:
+		s.waits.unavailable(message, words)
+	case answer.Outcome == rolesend.Refused &&
+		(answer.Reason == native.RoleSendRefusalForbiddenCaller || answer.Reason == native.RoleSendRefusalTopicNotInProject):
+		s.waits.fault(answer.Reason, words)
+	default:
+		s.waits.taken()
+	}
+	return answer
+}
+
+func readRoleAnswer(reply envoybus.RoleServiceAnswer) (answer rolesend.Answer, words string) {
+	if code := reply.Headers[micro.ErrorCodeHeader]; len(code) > 0 {
+		words = fmt.Sprintf("the role service answered %s: %s", code[0], strings.Join(reply.Headers[micro.ErrorHeader], ", "))
+		status, err := strconv.Atoi(code[0])
+		if err != nil {
+			return maybeStored, words
+		}
+		return rolesend.StatusAnswer(status), words
+	}
+	sent, err := native.DecodeRoleSendAnswer(reply.Body)
+	if err != nil {
+		return maybeStored, fmt.Sprintf("the role service's answer cannot be read: %v", err)
+	}
+	answer = rolesend.Answer{Outcome: rolesend.Unavailable, EventID: sent.EventID, Reason: sent.Reason}
+	if sent.Holder != nil {
+		answer.Holder = sent.Holder.Session
+	}
+	switch sent.Outcome {
+	case native.RoleSendOutcomeDelivered:
+		answer.Outcome = rolesend.Delivered
+	case native.RoleSendOutcomeStored:
+		answer.Outcome = rolesend.Stored
+	case native.RoleSendOutcomeRefused:
+		answer.Outcome = rolesend.Refused
+	case native.RoleSendOutcomeEnded:
+		answer.Outcome = rolesend.EndedByEnvoy
+	}
+	return answer, rolesend.Words(sent.Reason)
+}
