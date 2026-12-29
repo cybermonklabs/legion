@@ -461,6 +461,30 @@ func TestEachGradeReadIsAskedInCoveringPiecesAndKeptByPushTime(t *testing.T) {
 		t.Errorf("c-throughput = %s; want the runs w1 and w2, b1 before, its listing once, and 5 build functions added from b1 to w2",
 			experimentGradeJSON(t, measure))
 	}
+	prior := experimentListing("c-throughput", week, from, experimentListingComplete, "")
+	prior.ListedAt = new(to.Add(3 * time.Hour))
+	future := experimentListing("c-throughput", to, to.Add(time.Hour), experimentListingComplete, "")
+	future.ListedAt = new(to.Add(4 * time.Hour))
+	covering := window(listing, listing)
+	covering.answers[0].facts = append(covering.answers[0].facts, prior)
+	covering.answers[1].facts = append(covering.answers[1].facts, future)
+	clipped := experimentGradesOf(experimentTestProject, experimentTestID, covering, before, from, to)
+	if len(clipped.Measures) != 1 {
+		t.Fatalf("grade read with disjoint listings = %s; want the covered measure", experimentGradeJSON(t, clipped))
+	}
+	got := clipped.Measures[0]
+	if !slices.Equal(runIDs(got), []string{"w1", "w2"}) || got.Reason != nil || got.Added == nil ||
+		got.Added.BuildFunctions == nil || *got.Added.BuildFunctions != 5 || !got.Added.CoversWindow ||
+		len(got.Coverage) != 1 || !experimentGradesListedAt(clipped).Equal(*listing.ListedAt) {
+		t.Errorf("grade read with disjoint listings = %s; want w1 and w2, their signed change, and only the in-window listing", experimentGradeJSON(t, clipped))
+	}
+
+	uncovered := experimentGradesOf(experimentTestProject, experimentTestID, window(prior, future), before, from, to)
+	if len(uncovered.Measures) != 1 || uncovered.Measures[0].Runs != nil || uncovered.Measures[0].Added != nil ||
+		len(uncovered.Measures[0].Coverage) != 0 || !experimentGradesListedAt(uncovered).IsZero() {
+		t.Errorf("grade read with only disjoint listings = %s; want unknown runs and publication", experimentGradeJSON(t, uncovered))
+	}
+
 	onlyEarly := experimentGradePieces(beforePieces,
 		[]telemetry.ExperimentGradeFact{listing, run("b0", week.Add(-time.Millisecond), 30)}, []telemetry.ExperimentGradeFact{listing})
 	early := experimentGradesOf(experimentTestProject, experimentTestID, window(listing, listing), onlyEarly, from, to)
