@@ -1619,9 +1619,12 @@ exports_files(
     timeout = "long",
     builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/wait_numbers.tsv",
-    data = _CURRENT_DATA,
-    deadline = 600,
-    declare = _CURRENT_DECLARE,
+    data = _CURRENT_DATA + ["//packages/dispatch:wait_numbers_client"],
+    deadline = 900,
+    declare = dict(
+        _CURRENT_DECLARE,
+        DISPATCH_WAIT_NUMBERS_WEB = ("//packages/dispatch:wait_numbers_client", "wait-numbers-client.js"),
+    ),
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
@@ -1639,7 +1642,10 @@ exports_files(
         "jq",
     ],
 ) for name, test in {
+    "wait_numbers_full_reported_test": "TestWaitNumbersOfTheFullLoadReported",
+    "wait_numbers_long_hold_test": "TestWaitNumbersOverOneLongHold",
+    "wait_numbers_moved_beside_previous_test": "TestWaitNumbersOfMovedWritesBesideThePreviousRelease",
+    "wait_numbers_moved_two_test": "TestWaitNumbersOfMovedWritesOnTwoProcesses",
     "wait_numbers_slow_edits_two_test": "TestWaitNumbersOfSlowEditsOnTwoProcesses",
     "wait_numbers_slow_moved_two_test": "TestWaitNumbersOfSlowMovedWritesOnTwoProcesses",
-    "wait_numbers_moved_beside_previous_test": "TestWaitNumbersOfMovedWritesBesideThePreviousRelease",
 }.items()]

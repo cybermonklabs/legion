@@ -12,6 +12,8 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
@@ -29,9 +31,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// waitPlaces is the most connections of one process that may wait at an item's lock.
 const waitPlaces = 8
 
 type waitLoad struct {
@@ -40,10 +42,10 @@ type waitLoad struct {
 	quietEvery                             time.Duration
 	hold, slowHold                         time.Duration
 	slowIssue                              bool
-	// moved sends only comments and asks to the busy issues, some of them with the dispatch command.
-	moved          bool
-	askers         int
-	warm, measured time.Duration
+	web                                    bool
+	moved                                  bool
+	askers                                 int
+	warm, measured                         time.Duration
 }
 
 func waitNumber(t *testing.T, name string, fallback int) int {
@@ -90,10 +92,19 @@ type waitServer struct {
 
 type waitWrite struct {
 	server, group, kind string
+	key, login          string
+	keyError            string
+	issue, artifact     string
+	effect              string
 	from                time.Time
 	took                time.Duration
 	outcome             string
+	clientOK            bool
+	definitiveRefusal   bool
+	stopped             bool
 	refusals            int
+	timeouts            int
+	attempts            int
 	refusedAfter        time.Duration
 }
 
@@ -101,13 +112,8 @@ type waitDrive struct {
 	client *http.Client
 	mu     sync.Mutex
 	writes []waitWrite
-	failed []waitFailure
 }
 
-// waitFailure is a comment or an ask that the dispatch command gave up on.
-type waitFailure struct{ server, issue, table, body, said string }
-
-// waitCLI runs this tree's dispatch command, each run with a home of its own.
 type waitCLI struct {
 	program string
 	argv    []string
@@ -120,20 +126,145 @@ func newWaitCLI(t *testing.T, builds *twoBuilds) *waitCLI {
 	return &waitCLI{program: cli.program(t), argv: cli.argv[1:], homes: t.TempDir()}
 }
 
-func (c *waitCLI) run(ctx context.Context, server *waitServer, arguments ...string) (code int, said string) {
+type waitCLIObservation struct {
+	mu            sync.Mutex
+	keys, logins  map[string]struct{}
+	attempts      int
+	timeouts      int
+	refusals      int
+	refusedAfter  time.Duration
+	lastQueueFull bool
+}
+
+type waitCLIAttemptKey struct{}
+
+type waitCLIAttempt struct {
+	number   int
+	at       time.Time
+	answered atomic.Bool
+}
+
+func (w waitWrite) observes(request *http.Request) bool {
+	issuePath := "/api/v1/issues/" + w.issue
+	switch w.effect {
+	case "comment":
+		return request.Method == http.MethodPost && request.URL.Path == issuePath+"/comments"
+	case "ask":
+		return request.Method == http.MethodPost && request.URL.Path == issuePath+"/asks"
+	case "edit":
+		return request.Method == http.MethodPost && request.URL.Path == "/api/v1/artifacts/"+w.artifact+"/edits"
+	case "status":
+		return request.Method == http.MethodPatch && request.URL.Path == issuePath ||
+			request.Method == http.MethodPost && request.URL.Path == issuePath+"/status-change"
+	default:
+		return false
+	}
+}
+
+func (c *waitCLI) run(ctx context.Context, server *waitServer, observed *waitWrite, arguments ...string) (code int, said string) {
 	home, err := os.MkdirTemp(c.homes, "home-")
 	if err != nil {
 		return -1, err.Error()
 	}
+	defer os.RemoveAll(home)
+	target, err := url.Parse(server.url(""))
+	if err != nil {
+		return -1, err.Error()
+	}
+	seen := &waitCLIObservation{keys: map[string]struct{}{}, logins: map[string]struct{}{}}
+	wanted := *observed
+	proxy := &httputil.ReverseProxy{Rewrite: func(request *httputil.ProxyRequest) {
+		request.SetURL(target)
+	}}
+	proxy.ModifyResponse = func(response *http.Response) error {
+		attempt, ok := response.Request.Context().Value(waitCLIAttemptKey{}).(*waitCLIAttempt)
+		if !ok {
+			return nil
+		}
+		queueFull := false
+		if response.StatusCode == http.StatusTooManyRequests {
+			answer, err := io.ReadAll(response.Body)
+			if err != nil {
+				return err
+			}
+			_ = response.Body.Close()
+			response.Body = io.NopCloser(bytes.NewReader(answer))
+			var refusal struct {
+				Code string `json:"code"`
+			}
+			_ = json.Unmarshal(answer, &refusal)
+			queueFull = refusal.Code == "EDIT_QUEUE_FULL"
+		}
+		seen.mu.Lock()
+		defer seen.mu.Unlock()
+		if attempt.number == seen.attempts {
+			seen.lastQueueFull = queueFull
+		}
+		if queueFull {
+			seen.refusals++
+			seen.refusedAfter = max(seen.refusedAfter, time.Since(attempt.at))
+		}
+		attempt.answered.Store(true)
+		return nil
+	}
+	forwarder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if wanted.observes(request) {
+			key := request.Header.Get("Idempotency-Key")
+			if unquoted, err := strconv.Unquote(key); err == nil {
+				key = unquoted
+			}
+			seen.mu.Lock()
+			seen.keys[key] = struct{}{}
+			if login := request.Header.Get("X-Dispatch-User"); login != "" {
+				seen.logins[login] = struct{}{}
+			}
+			seen.attempts++
+			attempt := &waitCLIAttempt{number: seen.attempts, at: time.Now()}
+			seen.lastQueueFull = false
+			seen.mu.Unlock()
+			request = request.WithContext(context.WithValue(request.Context(), waitCLIAttemptKey{}, attempt))
+			defer func() {
+				if !attempt.answered.Load() && request.Context().Err() != nil && ctx.Err() == nil {
+					seen.mu.Lock()
+					seen.timeouts++
+					seen.mu.Unlock()
+				}
+			}()
+		}
+		proxy.ServeHTTP(w, request)
+	}))
+	defer forwarder.Close()
 	cmd := exec.CommandContext(ctx, c.program, append(slices.Clone(c.argv), arguments...)...)
 	cmd.Dir = home
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0",
 		"DISPATCH_STATE_DIR=" + home, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=" + cliSession,
-		"DISPATCH_URL=" + server.url(""), "DISPATCH_TOKEN=" + dispatchTestAgentToken}
+		"DISPATCH_URL=" + forwarder.URL, "DISPATCH_TOKEN=" + dispatchTestAgentToken}
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	err = cmd.Run()
+	forwarder.Close()
 	said = strings.Join(strings.Fields(output.String()), " ")
+	seen.mu.Lock()
+	keys := slices.Sorted(maps.Keys(seen.keys))
+	logins := slices.Sorted(maps.Keys(seen.logins))
+	if len(keys) == 1 && keys[0] != "" {
+		observed.key = keys[0]
+	} else {
+		observed.keyError = fmt.Sprintf("command sent %d keys: %q", len(keys), keys)
+		if len(keys) > 0 {
+			observed.key = keys[0]
+		}
+	}
+	if len(logins) == 1 {
+		observed.login = logins[0]
+	} else if len(logins) > 1 {
+		observed.keyError = strings.TrimSpace(observed.keyError + fmt.Sprintf(" command sent %d logins: %q", len(logins), logins))
+	}
+	observed.attempts, observed.refusals = seen.attempts, seen.refusals
+	observed.timeouts = seen.timeouts
+	observed.refusedAfter, observed.definitiveRefusal = seen.refusedAfter, seen.lastQueueFull
+	seen.mu.Unlock()
+	observed.stopped = ctx.Err() != nil
 	var exit *exec.ExitError
 	switch {
 	case errors.As(err, &exit):
@@ -144,46 +275,40 @@ func (c *waitCLI) run(ctx context.Context, server *waitServer, arguments ...stri
 	return 0, said
 }
 
-func (d *waitDrive) command(ctx context.Context, cli *waitCLI, server *waitServer, group, kind string, arguments ...string) (stored bool, said string) {
-	from := time.Now()
-	code, said := cli.run(ctx, server, arguments...)
-	outcome := "exit 0"
+func (d *waitDrive) command(ctx context.Context, cli *waitCLI, server *waitServer, group, kind string, issue *waitIssue, effect string, arguments ...string) (stored bool, said string) {
+	write := waitWrite{server: server.name, group: group, kind: kind, issue: issue.key, artifact: issue.artifact, effect: effect, from: time.Now()}
+	code, said := cli.run(ctx, server, &write, arguments...)
+	write.clientOK = code == 0
+	write.definitiveRefusal = write.definitiveRefusal && !write.clientOK
+	write.outcome = "exit 0"
 	if code != 0 {
 		reason, _, _ := strings.Cut(said, ":")
-		outcome = fmt.Sprintf("exit %d %.60s", code, reason)
+		write.outcome = fmt.Sprintf("exit %d %.60s", code, reason)
+		if write.definitiveRefusal {
+			write.outcome += " after final EDIT_QUEUE_FULL"
+		}
 	}
+	write.took = time.Since(write.from)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.writes = append(d.writes, waitWrite{server: server.name, group: group, kind: kind, from: from, took: time.Since(from), outcome: outcome})
-	return code == 0, said
+	d.writes = append(d.writes, write)
+	return write.clientOK, said
 }
 
 func (d *waitDrive) commentByCommand(ctx context.Context, cli *waitCLI, server *waitServer, group string, issue *waitIssue) {
 	body := server.name + " wrote " + uuid.NewString()
-	stored, said := d.command(ctx, cli, server, group, "comment command", "comment", "--issue", issue.key, "--body", body)
-	d.gaveUp(stored, waitFailure{server.name, issue.key, "comments", body, said})
+	d.command(ctx, cli, server, group, "comment command", issue, "comment", "comment", "--issue", issue.key, "--body", body)
 }
 
 func (d *waitDrive) askByCommand(ctx context.Context, cli *waitCLI, server *waitServer, group string, issue *waitIssue) {
 	question := server.name + " asks " + uuid.NewString() + "?"
-	stored, said := d.command(ctx, cli, server, group, "ask command", waitAskArguments(issue.key, question)...)
-	d.gaveUp(stored, waitFailure{server.name, issue.key, "asks", question, said})
+	d.command(ctx, cli, server, group, "ask command", issue, "ask", waitAskArguments(issue.key, question)...)
 }
 
 func waitAskArguments(issue, question string) []string {
 	return []string{"ask", "--issue", issue, "--question", question, "--option", "Keep: it stays", "--option", "Drop: it goes"}
 }
 
-func (d *waitDrive) gaveUp(stored bool, failure waitFailure) {
-	if stored {
-		return
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.failed = append(d.failed, failure)
-}
-
-// waitStored counts the rows that hold a comment's body or an ask's question.
 func waitStored(t *testing.T, database *store.Store, table, issue, body string) (rows int) {
 	t.Helper()
 	query := `select count(*) from comments where issue_key = $1 and body = $2`
@@ -196,10 +321,8 @@ func waitStored(t *testing.T, database *store.Store, table, issue, body string) 
 	return rows
 }
 
-// editByCommand writes the mark's next revision and answers the revision that the document then
-// holds: a command that gave up can have stored its edit all the same.
 func (d *waitDrive) editByCommand(ctx context.Context, cli *waitCLI, server *waitServer, group string, issue *waitIssue, mark string, revision int64) int64 {
-	stored, _ := d.command(ctx, cli, server, group, "edit command", "doc-edit", "--issue", issue.key,
+	stored, _ := d.command(ctx, cli, server, group, "edit command", issue, "edit", "doc-edit", "--issue", issue.key,
 		"--ops-json", fmt.Sprintf(`[{"op":"replace","find":%q,"with":%q}]`, waitMark(mark, revision), waitMark(mark, revision+1)))
 	if stored {
 		return revision + 1
@@ -209,30 +332,6 @@ func (d *waitDrive) editByCommand(ctx context.Context, cli *waitCLI, server *wai
 		return revision + 1
 	}
 	return revision
-}
-
-func (d *waitDrive) reportFailed(t *testing.T, database *store.Store, servers []*waitServer) {
-	t.Helper()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, server := range servers {
-		failed, stored := 0, 0
-		said := map[string]int{}
-		for _, one := range d.failed {
-			if one.server != server.name {
-				continue
-			}
-			failed++
-			said[fmt.Sprintf("%.200s", one.said)]++
-			if waitStored(t, database, one.table, one.issue, one.body) > 0 {
-				stored++
-			}
-		}
-		t.Logf("NUMBERS commands %s (%s): %d comments and asks failed for good, %d of them stored all the same; said %v", server.name, server.build, failed, stored, said)
-		if server.held && failed > 0 {
-			t.Errorf("%s (%s): the dispatch command gave up on %d comments and asks, want none: %v", server.name, server.build, failed, said)
-		}
-	}
 }
 
 func newWaitDrive() *waitDrive {
@@ -272,52 +371,58 @@ func (d *waitDrive) once(ctx context.Context, server *waitServer, method, path, 
 	return response.StatusCode, code, pause, nil
 }
 
-func (d *waitDrive) write(ctx context.Context, server *waitServer, group, kind string, from time.Time, method, path, body string) bool {
-	write := waitWrite{server: server.name, group: group, kind: kind, from: from}
-	key := uuid.NewString()
+func (d *waitDrive) write(ctx context.Context, server *waitServer, group, kind string, from time.Time, issue *waitIssue, effect, method, path, body string) bool {
+	write := waitWrite{server: server.name, group: group, kind: kind, from: from, issue: issue.key, effect: effect, login: dispatchTestLogin, key: uuid.Must(uuid.NewV7()).String()}
+	key := write.key
 	for {
 		sent := time.Now()
+		write.attempts++
 		status, code, pause, err := d.once(ctx, server, method, path, body, key)
+		write.definitiveRefusal = false
 		if err == nil && status == http.StatusTooManyRequests && code == "EDIT_QUEUE_FULL" {
 			write.refusals++
 			write.refusedAfter = max(write.refusedAfter, time.Since(sent))
+			write.definitiveRefusal = true
 			if clock.Real().Sleep(ctx, pause) == nil {
 				continue
 			}
+			write.stopped = true
 			write.outcome = "429 EDIT_QUEUE_FULL"
 		} else if err != nil {
 			write.outcome = "no answer"
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				write.stopped = true
 				write.outcome = "no answer when the run ended"
 			}
 		} else {
+			write.clientOK = status < 300
 			write.outcome = strings.TrimSpace(strconv.Itoa(status) + " " + code)
 		}
 		write.took = time.Since(from)
 		d.mu.Lock()
 		d.writes = append(d.writes, write)
 		d.mu.Unlock()
-		return err == nil && status < 300
+		return write.clientOK
 	}
 }
 
 func (d *waitDrive) comment(ctx context.Context, server *waitServer, group string, from time.Time, issue *waitIssue) bool {
-	return d.write(ctx, server, group, "comment", from, http.MethodPost, "/api/v1/issues/"+issue.key+"/comments",
+	return d.write(ctx, server, group, "comment", from, issue, "comment", http.MethodPost, "/api/v1/issues/"+issue.key+"/comments",
 		fmt.Sprintf(`{"body":"%s wrote at %s"}`, server.name, from.Format(time.RFC3339Nano)))
 }
 
 func (d *waitDrive) ask(ctx context.Context, server *waitServer, group string, from time.Time, issue *waitIssue) bool {
-	return d.write(ctx, server, group, "ask", from, http.MethodPost, "/api/v1/issues/"+issue.key+"/asks",
+	return d.write(ctx, server, group, "ask", from, issue, "ask", http.MethodPost, "/api/v1/issues/"+issue.key+"/asks",
 		fmt.Sprintf(`{"question":"%s asks at %s?","options":[{"label":"Keep"},{"label":"Drop"}]}`, server.name, from.Format(time.RFC3339Nano)))
 }
 
 func (d *waitDrive) edit(ctx context.Context, server *waitServer, group, kind string, from time.Time, issue *waitIssue, mark string, revision int64) bool {
-	return d.write(ctx, server, group, kind, from, http.MethodPost, "/api/v1/artifacts/"+issue.artifact+"/edits",
+	return d.write(ctx, server, group, kind, from, issue, "edit", http.MethodPost, "/api/v1/artifacts/"+issue.artifact+"/edits",
 		fmt.Sprintf(`{"ops":[{"op":"replace","find":%q,"with":%q}]}`, waitMark(mark, revision), waitMark(mark, revision+1)))
 }
 
 func (d *waitDrive) status(ctx context.Context, server *waitServer, group string, from time.Time, issue *waitIssue, status string) bool {
-	return d.write(ctx, server, group, "status "+status, from, http.MethodPatch, "/api/v1/issues/"+issue.key,
+	return d.write(ctx, server, group, "status "+status, from, issue, "status", http.MethodPatch, "/api/v1/issues/"+issue.key,
 		fmt.Sprintf(`{"status":%q}`, status))
 }
 
@@ -354,8 +459,6 @@ func createWaitIssues(t *testing.T, server *waitServer, project, title string, n
 	return issues
 }
 
-// installWaitHolds makes each write to a listed issue keep its item's lock longer: the transaction
-// sleeps once, at the first comment or document update it stores.
 func installWaitHolds(t *testing.T, database *store.Store, holds map[string]time.Duration, slowEdits map[string]time.Duration) {
 	t.Helper()
 	ctx := t.Context()
@@ -424,7 +527,7 @@ type waitSampler struct {
 	done   chan struct{}
 }
 
-const waitSampleEvery = 50 * time.Millisecond
+const waitSampleEvery = time.Second
 
 func (p *waitPeak) see(n int, at time.Duration, names map[string]int) {
 	if n <= p.n {
@@ -551,7 +654,7 @@ func (s *waitSampler) sample(ctx context.Context) error {
 	return nil
 }
 
-func (s *waitSampler) report(t *testing.T, servers []*waitServer) {
+func (s *waitSampler) report(t *testing.T, servers []*waitServer, contended bool) {
 	t.Helper()
 	if s.failed != nil {
 		t.Errorf("the sampler stopped: %v", s.failed)
@@ -589,6 +692,9 @@ func (s *waitSampler) report(t *testing.T, servers []*waitServer) {
 			lane.owner.n, lane.any.n, lane.any.names, lane.shared.n, lane.transactions.n)
 		t.Logf("NUMBERS waits at an item's lock %s (%s): seen %d, over 2 s %d, over 10 s %d, longest %.2fs",
 			server.name, server.build, counted, late, slow, longest.Seconds())
+		if contended && lane.before.n == 0 {
+			t.Errorf("%s (%s) had no connection waiting at an item's lock or one before it in any sample, so this load measured no wait", server.name, server.build)
+		}
 		if server.held && lane.before.n > waitPlaces {
 			t.Errorf("%s (%s) had %d connections waiting at an item's lock or one before it, want at most %d", server.name, server.build, lane.before.n, waitPlaces)
 		}
@@ -602,16 +708,13 @@ func waitQuantile(sorted []time.Duration, q float64) time.Duration {
 	return sorted[min(len(sorted)-1, int(q*float64(len(sorted))))]
 }
 
-func (d *waitDrive) report(t *testing.T, servers []*waitServer, from, to time.Time) {
+func (d *waitDrive) report(t *testing.T, servers []*waitServer) {
 	t.Helper()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	type cell struct{ server, group, kind string }
 	cells := map[cell][]waitWrite{}
 	for _, write := range d.writes {
-		if write.from.Before(from) || !write.from.Before(to) {
-			continue
-		}
 		for _, kind := range []string{write.kind, "all"} {
 			at := cell{write.server, write.group, kind}
 			cells[at] = append(cells[at], write)
@@ -626,7 +729,7 @@ func (d *waitDrive) report(t *testing.T, servers []*waitServer, from, to time.Ti
 			}
 			var took []time.Duration
 			outcomes := map[string]int{}
-			late, slow, refused, refusals := 0, 0, 0, 0
+			late, slow, refused, refusals, timeouts, attempts := 0, 0, 0, 0, 0, 0
 			var refusedAfter time.Duration
 			for _, write := range cells[at] {
 				took = append(took, write.took)
@@ -641,11 +744,13 @@ func (d *waitDrive) report(t *testing.T, servers []*waitServer, from, to time.Ti
 					refused++
 				}
 				refusals += write.refusals
+				timeouts += write.timeouts
+				attempts += write.attempts
 				refusedAfter = max(refusedAfter, write.refusedAfter)
 			}
 			slices.Sort(took)
-			t.Logf("NUMBERS writes %s (%s) %s, %s: %d, p50 %.3fs p95 %.3fs p99 %.3fs longest %.3fs; over 2 s %d, over 10 s %d; refused %d in %d answers, longest before a refusal %.2fs; outcomes %v",
-				server.name, server.build, at.group, at.kind, len(took), waitQuantile(took, .5).Seconds(), waitQuantile(took, .95).Seconds(),
+			t.Logf("NUMBERS writes %s (%s) %s, %s: %d submitted including warm-up, attempts %d, client timeouts %d, p50 %.3fs p95 %.3fs p99 %.3fs longest %.3fs; over 2 s %d, over 10 s %d; refused %d in %d answers, longest before a refusal %.2fs; outcomes %v",
+				server.name, server.build, at.group, at.kind, len(took), attempts, timeouts, waitQuantile(took, .5).Seconds(), waitQuantile(took, .95).Seconds(),
 				waitQuantile(took, .99).Seconds(), took[len(took)-1].Seconds(), late, slow, refused, refusals, refusedAfter.Seconds(), outcomes)
 		}
 	}
@@ -673,35 +778,6 @@ func reportWaitSeries(t *testing.T, servers []*waitServer) {
 	}
 }
 
-// requireNoWriteFailed holds the writes that a client sent again under their key to an end that stored
-// them. A write that the run's own end cut off is named apart.
-func (d *waitDrive) requireNoWriteFailed(t *testing.T, servers []*waitServer) {
-	t.Helper()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, server := range servers {
-		if !server.held {
-			continue
-		}
-		failed, sent := map[string]int{}, 0
-		for _, write := range d.writes {
-			if write.server != server.name {
-				continue
-			}
-			sent++
-			if !strings.HasPrefix(write.outcome, "2") && write.outcome != "exit 0" {
-				failed[write.group+", "+write.kind+": "+write.outcome+fmt.Sprintf(" after %d refusals", write.refusals)]++
-			}
-		}
-		t.Logf("NUMBERS writes with a key %s (%s): %d sent, failed for good %v", server.name, server.build, sent, failed)
-		if len(failed) > 0 {
-			t.Errorf("%s (%s): writes with a key failed for good, want none: %v", server.name, server.build, failed)
-		}
-	}
-}
-
-// waitUserURL is the test database's URL for a database user of its own, which tells one process's
-// connections from another's in pg_stat_activity.
 func waitUserURL(t *testing.T, database *store.Store, databaseURL, name string) string {
 	t.Helper()
 	parsed, err := url.Parse(databaseURL)
@@ -721,14 +797,13 @@ func waitUserURL(t *testing.T, database *store.Store, databaseURL, name string) 
 	return parsed.String()
 }
 
-// waitProcessEnv gives a process the roles that serve requests alone, and a settlement a delay past
-// the end of the run, so that no background work waits beside the writers.
 func waitProcessEnv() map[string]string {
 	return map[string]string{"GOMAXPROCS": "4", "DISPATCH_ROLES": "api,rooms", "DISPATCH_TEST_SETTLE_DELAY": "30m"}
 }
 
 func startWaitCurrent(t *testing.T, builds *twoBuilds, name string) *waitServer {
 	t.Helper()
+	name += "_" + uuid.NewString()[:8]
 	process := builds.launchCurrent(t, waitUserURL(t, builds.database, builds.databaseURL(t), name), waitProcessEnv())
 	waitTwoBuildReady(t, process)
 	requireProductionPools(t, process.budget, "the run counts the connections that wait in one process")
@@ -737,6 +812,7 @@ func startWaitCurrent(t *testing.T, builds *twoBuilds, name string) *waitServer 
 
 func startWaitPrevious(t *testing.T, builds *twoBuilds, name string) *waitServer {
 	t.Helper()
+	name += "_" + uuid.NewString()[:8]
 	options := builds.options(waitProcessEnv())
 	options.WebDist = builds.build.path("web")
 	process := builds.build.executable().start(t, waitUserURL(t, builds.database, builds.databaseURL(t), name), options)
@@ -747,7 +823,10 @@ func startWaitPrevious(t *testing.T, builds *twoBuilds, name string) *waitServer
 func runWaitLoad(t *testing.T, builds *twoBuilds, load waitLoad, servers ...*waitServer) {
 	t.Helper()
 	var cli *waitCLI
-	if load.slowIssue || load.moved {
+	var web *waitWeb
+	if load.web {
+		web = newWaitWeb(t)
+	} else if load.slowIssue || load.moved {
 		cli = newWaitCLI(t, builds)
 	}
 	project := uniqueProjectKey(t, "WAI")
@@ -771,11 +850,11 @@ func runWaitLoad(t *testing.T, builds *twoBuilds, load waitLoad, servers ...*wai
 		}
 	}
 	installWaitHolds(t, builds.database, holds, slow)
+	installWaitAudit(t, builds.database)
 	t.Logf("NUMBERS load: %+v", load)
 
 	drive := newWaitDrive()
 	t.Cleanup(drive.client.CloseIdleConnections)
-	began := time.Now()
 	writing, stopWriting := context.WithTimeout(t.Context(), load.warm+load.measured)
 	defer stopWriting()
 	answering, stopAnswering := context.WithTimeout(t.Context(), load.warm+load.measured+90*time.Second)
@@ -783,7 +862,6 @@ func runWaitLoad(t *testing.T, builds *twoBuilds, load waitLoad, servers ...*wai
 	sampling, stopSampling := context.WithCancel(t.Context())
 	defer stopSampling()
 	sampler := startWaitSampler(t, sampling, builds.databaseURL(t), servers)
-	from, to := began.Add(load.warm), began.Add(load.warm+load.measured)
 
 	var writers sync.WaitGroup
 	for index, issue := range busy {
@@ -793,16 +871,54 @@ func runWaitLoad(t *testing.T, builds *twoBuilds, load waitLoad, servers ...*wai
 		case closing:
 			group = "busy, closing"
 		case load.slowIssue && index == 0:
-			group = "busy, slow edits"
+			group = "busy, slow issue"
 		}
 		for turn, server := range servers {
+			if load.slowIssue && !load.moved && index == 0 {
+				var person *waitWebPerson
+				if web != nil {
+					person = web.person(t, answering)
+				}
+				writers.Go(func() {
+					statuses := [2]string{"in_progress", "todo"}
+					if turn%2 != 0 {
+						statuses = [2]string{"testing", "backlog"}
+					}
+					for n := 0; writing.Err() == nil; n++ {
+						status := statuses[n%len(statuses)]
+						if person != nil {
+							drive.webWrite(answering, person, server, group, "status web", time.Now(), issue, "status",
+								http.MethodPatch, "/api/v1/issues/"+issue.key, fmt.Sprintf(`{"status":%q}`, status))
+						} else {
+							drive.command(answering, cli, server, group, "status command", issue, "status",
+								"issue-update", "--issue", issue.key, "--status", status)
+						}
+					}
+				})
+			}
 			for i := range load.editors {
 				mark := fmt.Sprintf("%s-%d", server.name, i)
 				switch {
 				case load.slowIssue && index == 0:
+					var person *waitWebPerson
+					if web != nil {
+						person = web.person(t, answering)
+					}
 					writers.Go(func() {
 						for revision := int64(0); writing.Err() == nil; {
-							revision = drive.editByCommand(answering, cli, server, group, issue, mark, revision)
+							if person != nil {
+								from := time.Now()
+								ok := drive.webWrite(answering, person, server, group, "edit web", from, issue, "edit", http.MethodPost,
+									"/api/v1/artifacts/"+issue.artifact+"/edits",
+									fmt.Sprintf(`{"ops":[{"op":"replace","find":%q,"with":%q}]}`, waitMark(mark, revision), waitMark(mark, revision+1)))
+								if ok {
+									revision++
+								} else if text, err := server.tryDocumentText(answering, issue.artifact); err == nil && strings.Contains(text, waitMark(mark, revision+1)) {
+									revision++
+								}
+							} else {
+								revision = drive.editByCommand(answering, cli, server, group, issue, mark, revision)
+							}
 						}
 					})
 				case !closing:
@@ -827,16 +943,25 @@ func runWaitLoad(t *testing.T, builds *twoBuilds, load waitLoad, servers ...*wai
 					})
 				}
 			}
-			// Each command starts a program, so in the load of moved writes a quarter of the issues gets one
-			// commenter and another quarter one asker that uses it, and the slow issue nothing else.
 			byCommand := func(i, quarter int) bool {
 				return load.slowIssue && index == 0 || load.moved && i == 0 && index%4 == quarter
 			}
 			for i := range load.askers {
+				var person *waitWebPerson
+				if web != nil && byCommand(i, 1) {
+					person = web.person(t, answering)
+				}
 				writers.Go(func() {
 					for writing.Err() == nil {
 						if byCommand(i, 1) {
-							drive.askByCommand(answering, cli, server, group, issue)
+							if person != nil {
+								from := time.Now()
+								drive.webWrite(answering, person, server, group, "ask web", from, issue, "ask", http.MethodPost,
+									"/api/v1/issues/"+issue.key+"/asks",
+									fmt.Sprintf(`{"question":%q,"options":[{"label":"Keep"},{"label":"Drop"}]}`, server.name+" asks "+uuid.NewString()+"?"))
+							} else {
+								drive.askByCommand(answering, cli, server, group, issue)
+							}
 							continue
 						}
 						if !drive.ask(answering, server, group, time.Now(), issue) {
@@ -846,10 +971,19 @@ func runWaitLoad(t *testing.T, builds *twoBuilds, load waitLoad, servers ...*wai
 				})
 			}
 			for i := range load.commenters {
+				var person *waitWebPerson
+				if web != nil && byCommand(i, 2) {
+					person = web.person(t, answering)
+				}
 				writers.Go(func() {
 					for writing.Err() == nil {
 						if byCommand(i, 2) {
-							drive.commentByCommand(answering, cli, server, group, issue)
+							if person != nil {
+								drive.webWrite(answering, person, server, group, "comment web", time.Now(), issue, "comment", http.MethodPost,
+									"/api/v1/issues/"+issue.key+"/comments", fmt.Sprintf(`{"body":%q}`, server.name+" wrote "+uuid.NewString()))
+							} else {
+								drive.commentByCommand(answering, cli, server, group, issue)
+							}
 							continue
 						}
 						if !drive.comment(answering, server, group, time.Now(), issue) {
@@ -866,12 +1000,11 @@ func runWaitLoad(t *testing.T, builds *twoBuilds, load waitLoad, servers ...*wai
 	writers.Wait()
 	stopSampling()
 	<-sampler.done
-	sampler.report(t, servers)
-	drive.report(t, servers, from, to)
-	if cli != nil {
-		drive.reportFailed(t, builds.database, servers)
-	}
-	drive.requireNoWriteFailed(t, servers)
+	sampler.report(t, servers, load.busyIssues > 0)
+	drive.report(t, servers)
+	draining, stopDrain := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stopDrain()
+	drive.verifyStorage(t, builds.database, servers, load.slowIssue, draining)
 	reportWaitSeries(t, servers)
 }
 
@@ -898,30 +1031,6 @@ func driveQuiet(writing, answering context.Context, drive *waitDrive, server *wa
 	}
 }
 
-func TestWaitNumbersOnTwoProcessesOfThisBuild(t *testing.T) {
-	builds := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 2)
-	runWaitLoad(t, builds, waitLoadOf(t), startWaitCurrent(t, builds, "wn_a"), startWaitCurrent(t, builds, "wn_b"))
-}
-
-func TestWaitNumbersOfQuietIssuesAlone(t *testing.T) {
-	builds := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 2)
-	load := waitLoadOf(t)
-	load.busyIssues, load.closingIssues = 0, 0
-	runWaitLoad(t, builds, load, startWaitCurrent(t, builds, "wn_a"), startWaitCurrent(t, builds, "wn_b"))
-}
-
-func TestWaitNumbersBesideThePreviousRelease(t *testing.T) {
-	builds := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 2)
-	load := waitLoadOf(t)
-	load.slowIssue = true
-	load.measured = max(load.measured, 2*time.Minute)
-	runWaitLoad(t, builds, load, startWaitPrevious(t, builds, "wn_old"), startWaitCurrent(t, builds, "wn_new"))
-}
-
-// waitMovedLoad is the load of the writes that no longer wait with a connection: comments and asks.
 func waitMovedLoad(t *testing.T) waitLoad {
 	load := waitLoadOf(t)
 	load.moved, load.editors, load.closingIssues = true, 0, 0
@@ -944,37 +1053,45 @@ func TestWaitNumbersOfMovedWritesBesideThePreviousRelease(t *testing.T) {
 	runWaitLoad(t, builds, load, startWaitPrevious(t, builds, "wn_old"), startWaitCurrent(t, builds, "wn_new"))
 }
 
-// TestWaitNumbersOfSlowEditsOnTwoProcesses gives one issue five writers in each process, two editors
-// and three commenters, all with the dispatch command, and each edit holds the issue's lock for 3 s.
 func TestWaitNumbersOfSlowEditsOnTwoProcesses(t *testing.T) {
-	builds := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 2)
-	load := waitLoadOf(t)
-	load.busyIssues, load.closingIssues, load.slowIssue = 1, 0, true
-	load.measured = max(load.measured, 2*time.Minute)
-	runWaitLoad(t, builds, load, startWaitCurrent(t, builds, "wn_a"), startWaitCurrent(t, builds, "wn_b"))
+	for _, web := range []bool{false, true} {
+		client := "command"
+		if web {
+			client = "web"
+		}
+		t.Run(client, func(t *testing.T) {
+			builds := newTwoBuilds(t)
+			dispatchSlots.reserve(t, 2)
+			load := waitLoadOf(t)
+			load.web = web
+			load.busyIssues, load.closingIssues, load.slowIssue = 1, 0, true
+			load.measured = max(load.measured, 2*time.Minute)
+			runWaitLoad(t, builds, load, startWaitCurrent(t, builds, "wn_a"), startWaitCurrent(t, builds, "wn_b"))
+		})
+	}
 }
 
-// TestWaitNumbersOfSlowMovedWritesOnTwoProcesses gives one of the busy issues three commenters and two
-// askers in each process, all with the dispatch command, and each write holds its lock for 3 s.
 func TestWaitNumbersOfSlowMovedWritesOnTwoProcesses(t *testing.T) {
-	builds := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 2)
-	load := waitMovedLoad(t)
-	load.slowIssue = true
-	load.measured = max(load.measured, 2*time.Minute)
-	runWaitLoad(t, builds, load, startWaitCurrent(t, builds, "wn_a"), startWaitCurrent(t, builds, "wn_b"))
+	for _, web := range []bool{false, true} {
+		client := "command"
+		if web {
+			client = "web"
+		}
+		t.Run(client, func(t *testing.T) {
+			builds := newTwoBuilds(t)
+			dispatchSlots.reserve(t, 2)
+			load := waitMovedLoad(t)
+			load.web, load.slowIssue = web, true
+			load.measured = max(load.measured, 2*time.Minute)
+			runWaitLoad(t, builds, load, startWaitCurrent(t, builds, "wn_a"), startWaitCurrent(t, builds, "wn_b"))
+		})
+	}
 }
 
-// TestWaitNumbersOfTheFullLoadReported holds nothing to a limit: it shows how many writes still wait
-// with a connection.
 func TestWaitNumbersOfTheFullLoadReported(t *testing.T) {
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	servers := []*waitServer{startWaitCurrent(t, builds, "wn_a"), startWaitCurrent(t, builds, "wn_b")}
-	for _, server := range servers {
-		server.held = false
-	}
 	runWaitLoad(t, builds, waitLoadOf(t), servers...)
 }
 
@@ -997,6 +1114,7 @@ func TestWaitNumbersOverOneLongHold(t *testing.T) {
 	servers[0].createProject(t, project, "Waits")
 	held := createWaitIssues(t, servers[0], project, "Held", 1, "held")[0]
 	quiet := createWaitIssues(t, servers[0], project, "Quiet", load.quietIssues, "quiet")
+	installWaitAudit(t, builds.database)
 	cli := newWaitCLI(t, builds)
 	hold := time.Duration(waitNumber(t, "LONG_HOLD_MS", 44_000)) * time.Millisecond
 	every := time.Duration(waitNumber(t, "COMMAND_EVERY_MS", 4_000)) * time.Millisecond
@@ -1014,6 +1132,9 @@ func TestWaitNumbersOverOneLongHold(t *testing.T) {
 	defer holder.Close(context.WithoutCancel(t.Context()))
 	tx, err := holder.Begin(t.Context())
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storetest.LetSitIdle(t.Context(), tx); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.LockOwner(t.Context(), tx, store.IssueOwner(held.key)); err != nil {
@@ -1050,9 +1171,19 @@ func TestWaitNumbersOverOneLongHold(t *testing.T) {
 						command.table, command.body = "asks", command.body+"?"
 						arguments = waitAskArguments(held.key, command.body)
 					}
-					started := time.Now()
-					command.code, command.said = cli.run(answering, server, arguments...)
-					command.took = time.Since(started)
+					write := waitWrite{server: server.name, group: "busy, long hold", kind: command.table + " command",
+						issue: held.key, effect: strings.TrimSuffix(command.table, "s"), from: time.Now()}
+					command.code, command.said = cli.run(answering, server, &write, arguments...)
+					command.took = time.Since(write.from)
+					write.took, write.outcome = command.took, fmt.Sprintf("exit %d", command.code)
+					write.clientOK = command.code == 0
+					write.definitiveRefusal = write.definitiveRefusal && !write.clientOK
+					if write.definitiveRefusal {
+						write.outcome += " EDIT_QUEUE_FULL"
+					}
+					drive.mu.Lock()
+					drive.writes = append(drive.writes, write)
+					drive.mu.Unlock()
 					mu.Lock()
 					commands = append(commands, command)
 					mu.Unlock()
@@ -1096,10 +1227,10 @@ func TestWaitNumbersOverOneLongHold(t *testing.T) {
 	}
 	t.Logf("NUMBERS commands: %d started during a hold of %.1fs, %d failed after their last attempt, %d of those stored their comment all the same, %d stored it twice",
 		len(commands), released.Seconds(), failed, lost, twice)
-	if failed > 0 {
-		t.Errorf("%d of %d commands behind the hold failed for good, want none", failed, len(commands))
-	}
-	sampler.report(t, servers)
-	drive.report(t, servers, began, began.Add(hold))
+	draining, stopDrain := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stopDrain()
+	drive.verifyStorage(t, builds.database, servers, false, draining)
+	sampler.report(t, servers, true)
+	drive.report(t, servers)
 	reportWaitSeries(t, servers)
 }

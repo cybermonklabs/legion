@@ -523,6 +523,24 @@ bun_build(
     ],
 )
 
+bun_build(
+    name = "wait_numbers_client",
+    testonly = True,
+    srcs = _PRODUCTION_BUILD_DATA + [
+        "e2e/acceptance/wait-numbers-client.ts",
+    ],
+    command = [
+        "bun",
+        "build",
+        "e2e/acceptance/wait-numbers-client.ts",
+        "--target=bun",
+        "--format=esm",
+        "--outfile=bundle/wait-numbers-client.js",
+    ],
+    out_dir = "bundle",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
 image_web_dist(
     name = "envoy_image_web_dist",
     dist = ":route_budget_web_dist",
