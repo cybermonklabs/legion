@@ -86,15 +86,13 @@ export async function listWork(
       recordedSlots.set(keyForRevision(entry), entry.free_at);
     }
   }
-  const candidates = new Map(state.latest);
+  const candidates = [...state.latest];
   if (eligibleOverdue?.size) {
     for (const due of state.records) {
       if (due.type !== "next_due" || typeof due.item !== "string" || !eligibleOverdue.has(due.id))
         continue;
       const key = itemKey(due.kind, due.item);
-      const current = candidates.get(key);
-      if (!current || ["next_due", "owner_answer", "handled", "followed"].includes(current.type))
-        candidates.set(key, due);
+      if (state.latest.get(key)?.id !== due.id) candidates.push([key, due]);
     }
   }
   const work = new Map<string, WorkItem>();
@@ -110,11 +108,15 @@ export async function listWork(
     )
       continue;
     if (remainsWithOwner?.(entry.kind, entry.item)) continue;
-    const found = state.found.get(key) ?? entry;
+    const found = entry.type === "next_due" ? entry : (state.found.get(key) ?? entry);
     const scope = scopes.get(entry.kind);
     const mode = scope?.mode(entry.project);
     if (!scope || !mode || mode === "off") continue;
-    const arrived = typeof found.arrived === "string" ? found.arrived : found.at;
+    const arrived =
+      found.arrived === null || typeof found.arrived === "string" ? found.arrived : found.at;
+    const observedAt = typeof found.observed_at === "string" ? found.observed_at : undefined;
+    const time = arrived ?? observedAt;
+    if (time === undefined) continue;
     const reason = workReason(entry, found, now);
     const judgeSession = typeof entry.judge_session === "string" ? entry.judge_session : undefined;
     if (!reason || (reason === "overdue" && eligibleOverdue && !eligibleOverdue.has(entry.id)))
@@ -143,6 +145,10 @@ export async function listWork(
       revision: entry.revision as JsonValue,
       mode,
       arrived,
+      ...(observedAt && { observed_at: observedAt }),
+      ...(typeof found.observation_source === "string" && {
+        observation_source: found.observation_source,
+      }),
       free_at: freeAt,
       reason,
       project: entry.project,
@@ -160,7 +166,7 @@ export async function listWork(
     queue.push({
       id: key,
       kind: entry.kind,
-      arrived: Date.parse(arrived),
+      arrived: Date.parse(time),
       freeAt: freeAt ? Date.parse(freeAt) : undefined,
       verdictDueMs: scope.verdictDueMs,
       cap: scope.cap,

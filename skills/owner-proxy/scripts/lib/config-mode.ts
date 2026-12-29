@@ -1,11 +1,12 @@
 import type { Kind, Mode, ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
+import { asObject } from "./json.ts";
 
 export type EffectiveModeResult = { mode: Mode; reason?: string };
 
 type ModeRecords = { round?: ProxyEntry; hold?: ProxyEntry };
 
-export function effectiveModeResult(
+function measuredMode(
   config: ProxyConfig,
   records: readonly ProxyEntry[],
   kind: Kind,
@@ -78,6 +79,42 @@ export function effectiveModeResult(
   if (local.hold?.type === "mode_hold")
     return { mode: "shadow", reason: `Mode hold is active for ${project}` };
   return { mode: "decide" };
+}
+
+export function modeForGrantRequests(
+  config: ProxyConfig,
+  records: readonly ProxyEntry[],
+  kind: Kind,
+  project?: string
+): Mode {
+  return measuredMode(config, records, kind, project).mode;
+}
+
+export function effectiveModeResult(
+  config: ProxyConfig,
+  records: readonly ProxyEntry[],
+  kind: Kind,
+  project?: string
+): EffectiveModeResult {
+  const measured = measuredMode(config, records, kind, project);
+  if (measured.mode !== "decide") return measured;
+  let status: ProxyEntry | undefined;
+  let started = false;
+  for (let index = records.length - 1; index >= 0; index--) {
+    const entry = records[index];
+    if (entry.kind !== "proxy") continue;
+    if (entry.type === "grant_status" && entry.config_at === config.changed_at) status ??= entry;
+    if (entry.type === "start") {
+      started = true;
+      if (status?.start_id !== entry.id) status = undefined;
+      break;
+    }
+  }
+  if (!started) return measured;
+  if (!status)
+    return { mode: "shadow", reason: "Write grants have not been checked for this start" };
+  const reason = asObject(status.write_holds)?.[kind];
+  return typeof reason === "string" ? { mode: "shadow", reason } : measured;
 }
 
 export function effectiveMode(

@@ -15,8 +15,7 @@ import {
   registeredKind,
   type WorkItem,
 } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
-import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import type { ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import type { WakeScope } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { CLOSE, entry, fenced, LINK, openItem, recordText } from "./fixtures/graph-kind.ts";
@@ -181,20 +180,16 @@ test("the registered reportSection gives the kind's daily lines from its own rec
   current.answers.push(fenced(LINK));
   await judge(work as WorkItem);
   const config = loadConfig(current.configPath);
-  const lines = await registeredKind("graph_items")?.reportSection?.([], config);
+  const lines = await registeredKind("graph_items")?.reportSection?.(
+    [],
+    config,
+    new Date().toISOString().slice(0, 10)
+  );
   expect(lines?.split("\n")[0]).toStartWith("graph_items: shadow");
   expect(lines).toContain("unreadable wakes, ");
   expect(lines).toContain("verdicts by act, ");
   expect(lines).toContain("link 1");
 });
-
-// PROXY's report passes the report's date as a third argument; the registry still
-// declares two, so the test names the three-argument form it calls.
-type DayHook = (
-  entries: readonly ProxyEntry[],
-  config: ProxyConfig,
-  day: string
-) => Promise<string>;
 
 test("the registered reportSection reports the day the report names, even with no entries", async () => {
   poll("shadow", {});
@@ -215,7 +210,7 @@ test("the registered reportSection reports the day the report names, even with n
     })
   );
   const config = loadConfig(current.configPath);
-  const hook = registeredKind("graph_items")?.reportSection as DayHook | undefined;
+  const hook = registeredKind("graph_items")?.reportSection;
   const lines = (await hook?.([], config, yesterday)) ?? "";
   expect(lines).toContain(`graph_items shadow verdicts by act, ${yesterday}: close 0, link 1,`);
   expect(lines).not.toContain(today);
@@ -231,7 +226,8 @@ test("the registered reportSection reports unreadable records in one line", asyn
     path.includes("artifacts?unlinked") ? { status: 500, body: { error: "down" } } : get(path);
   const lines = await registeredKind("graph_items")?.reportSection?.(
     [],
-    loadConfig(current.configPath)
+    loadConfig(current.configPath),
+    new Date().toISOString().slice(0, 10)
   );
   expect(lines).toStartWith("graph_items: shadow; its records are unreadable:");
 });

@@ -152,6 +152,7 @@ describe("one owner-proxy wake", () => {
         ...fakeRecords,
         { type: "next_due", id: "pending", kind: "questions", at, due: waited, ...first },
         { type: "next_due", id: "already-advanced", kind: "questions", at, due: waited, ...second },
+        { type: "verdict", id: "late-judge", kind: "questions", at, ...first },
       ],
       overdueWork: async () => new Set(["pending"]),
     });
@@ -159,6 +160,43 @@ describe("one owner-proxy wake", () => {
     expect(result.work.map(({ item, reason, slot }) => [item, reason, slot])).toEqual([
       [first.item, "overdue", undefined],
     ]);
+  });
+
+  test.each([
+    ["approvals", "approval", "question"],
+    ["questions", "question", "approval"],
+  ] as const)(
+    "routes event metadata to %s without opening the other kind or an off project",
+    async (kind, included, excluded) => {
+      const run = fixture({
+        events: [
+          { id: 11, type: "ask.opened", kind: excluded, project: "SAMPLE" },
+          { id: 12, type: "ask.opened", kind: included, project: "OTHER" },
+          { id: 13, type: "ask.opened", kind: included, project: "SAMPLE" },
+        ],
+        source: { kind },
+      });
+      await run.execute();
+      expect(run.calls.filter((call) => call.startsWith("event:"))).toEqual(["event:13"]);
+    }
+  );
+
+  test("a deployment with only a confirmed observation still gets an immediate slot", async () => {
+    const deployment = {
+      item: "https://github.com/example/service/actions/runs/5",
+      project: "SAMPLE",
+      revision: 1,
+      arrived: null,
+      observed_at: waited,
+      observation_source: "/actions/runs/5/pending_deployments",
+    };
+    const run = fixture({
+      source: { kind: "deployments", fromEvent: undefined },
+      waiting: [{ ok: true, count: 1, items: [deployment] }],
+    });
+    expect((await run.execute()).work).toMatchObject([{ ...deployment, slot: 0 }]);
+    expect(run.records.find(({ type }) => type === "found")).toMatchObject(deployment);
+    expect(run.notices).toEqual([]);
   });
 
   test("reports a final cannot-judge verdict and ignores a notice already sent", async () => {
@@ -260,6 +298,29 @@ describe("one owner-proxy wake", () => {
     expect((await run.execute()).work).toMatchObject([
       { item: item.item, project: "SAMPLE", reason: "changed", judge_session: undefined },
     ]);
+  });
+
+  test("a late verdict for an old revision does not requeue the judged current revision", async () => {
+    const current = { ...first, revision: 2 };
+    const records: WakeEntry[] = [
+      ...fakeRecords,
+      { ...first, type: "found", kind: "questions", id: "found-old", at },
+      { ...first, type: "judging", kind: "questions", id: "judging-old", at },
+      { ...current, type: "found", kind: "questions", id: "found-current", at },
+      { ...current, type: "verdict", kind: "questions", id: "verdict-current", at },
+      {
+        ...first,
+        type: "verdict",
+        kind: "questions",
+        id: "verdict-old",
+        at: new Date(Date.parse(at) + 1).toISOString(),
+      },
+    ];
+    const run = fixture({ records, waiting: [{ ok: true, count: 1, items: [current] }] });
+    expect((await run.execute()).work).toEqual([]);
+    expect(
+      run.records.filter(({ type }) => type === "found").map(({ revision }) => revision)
+    ).toEqual([1, 2]);
   });
 
   test("leaves durable administrative questions with the owner while judging other questions", async () => {

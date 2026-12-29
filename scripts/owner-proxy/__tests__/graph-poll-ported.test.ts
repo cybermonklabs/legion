@@ -202,7 +202,11 @@ test("a shadow judgement keeps its in_progress entry out of the day document, an
 
 test("an unpriced model call makes the report's model cost a floor", async () => {
   await judged([() => judgeRun({ text: fenced(LINK), unpriced: 2 })]);
-  const lines = await registeredKind("graph_items")?.reportSection?.([], config());
+  const lines = await registeredKind("graph_items")?.reportSection?.(
+    [],
+    config(),
+    new Date().toISOString().slice(0, 10)
+  );
   expect(lines).toContain("2 model calls carried no price, so the cost is a floor");
 });
 
@@ -221,7 +225,12 @@ test("the report's lines lose control and bidirectional format characters", asyn
       reason: "the write could not be confirmed",
     })
   );
-  const lines = (await registeredKind("graph_items")?.reportSection?.([], config())) ?? "";
+  const lines =
+    (await registeredKind("graph_items")?.reportSection?.(
+      [],
+      config(),
+      new Date().toISOString().slice(0, 10)
+    )) ?? "";
   expect(lines).toContain("unknown writes: 1: q/[31mredevil.md (entry ");
   expect([...lines].filter((c) => c === "\u001b" || c === "\u202e")).toEqual([]);
 });

@@ -60,9 +60,8 @@ export function createGraphKind(deps: GraphKindDeps): KindRegistration {
         throw error;
       }
     },
-    // PROXY's hook passes the report's date as a third argument; day is optional so the
-    // hook also fits the registry's two-argument declaration until that lands.
-    reportSection: (entries: readonly ProxyEntry[], config: ProxyConfig, day?: string) =>
+    // The daily report passes the day it names (C-hooks).
+    reportSection: (entries: readonly ProxyEntry[], config: ProxyConfig, day: string) =>
       graphReportSection(entries, config, deps.graph(config), day),
     verdictDueMs: (config) => config.graph.verdictDueMs,
     cap: GRAPH_MAX_RUNNING,

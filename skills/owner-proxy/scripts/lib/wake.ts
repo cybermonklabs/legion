@@ -22,16 +22,18 @@ import { deliverFailure, reportParent } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { judgeDirectory } from "./judge-runtime.ts";
 import { openLedger } from "./ledger.ts";
-import { stopForConfigError } from "./lifecycle.ts";
+import { readGrantProjectRepositories, stopForConfigError } from "./lifecycle.ts";
 import { runWake, type WakeRuntime, type WakeScope } from "./wake-engine.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
+import { refreshWriteGrants } from "./wake-grants.ts";
+import { graphClaims } from "./wake-graph-claims.ts";
 import { registeredOverdueWork, wakeHooks } from "./wake-hooks.ts";
-import { reportGrantExpiry } from "./wake-notices.ts";
 
 function scopeSource(
   source: Source,
   config: ProxyConfig,
-  records: () => readonly ProxyEntry[]
+  records: () => readonly ProxyEntry[],
+  claimedGraphAsks: () => Promise<ReadonlySet<string>>
 ): WakeScope | undefined {
   const kind = KINDS.find((candidate) => candidate === source.kind);
   const registration = registeredKind(source.kind);
@@ -39,6 +41,7 @@ function scopeSource(
     ? (project) => effectiveMode(config, records(), kind, project)
     : () => (source.kind === "graph_items" ? config.graph.mode : "off");
   const scope = sourceScopeForMode(config, mode);
+  if (source.kind === "questions") scope.claimedGraphAsks = claimedGraphAsks;
   if (scope.projects?.length === 0) return undefined;
   const fromEvent = source.fromEvents;
   const readGitHubEvent = source.readGitHubEvent;
@@ -108,21 +111,24 @@ export async function wakeCommand(args: string[], configPath?: string) {
     process.env.ENVOY_SESSION_ID ??
     process.env.CLAUDE_CODE_SESSION_ID;
   const active = session ? { config, ledger, now, session } : undefined;
+  const claimedGraphAsks = graphClaims(config, registeredKind("graph_items")?.source);
   const scopedSources = () =>
     registeredSources().flatMap((source) => {
       if (githubDelivery && (source.kind !== "code_owner_reviews" || !source.readGitHubEvent))
         return [];
-      const scope = scopeSource(source, config, () => records);
+      const scope = scopeSource(source, config, () => records, claimedGraphAsks);
       return scope ? [scope] : [];
     });
   let sources = scopedSources();
-  const started =
-    records.findLast(({ type }) => type === "start" || type === "stop")?.type !== "stop";
+  const lifecycle = records.findLast(({ type }) => type === "start" || type === "stop");
+  if (active && !githubDelivery && lifecycle?.type === "start") {
+    for (const hook of wakeHooks) await hook.onPeriodicWake?.(active);
+  }
   if (
     active &&
     !githubDelivery &&
     sources.length > 0 &&
-    started &&
+    lifecycle?.type !== "stop" &&
     wakeHooks.some(({ beforeModes }) => beforeModes)
   ) {
     for (const hook of wakeHooks) await hook.beforeModes?.(active);
@@ -138,7 +144,10 @@ export async function wakeCommand(args: string[], configPath?: string) {
     overdueWork: registeredOverdueWork(config),
     reportActiveGrants: async (state) => {
       const start = records.findLast(({ type }) => type === "start");
-      if (start) await reportGrantExpiry(state, start);
+      if (start) {
+        await refreshWriteGrants(state, config, start, () => readGrantProjectRepositories(config));
+        records = state.records as ProxyEntry[];
+      }
     },
     beforeWork:
       active && wakeHooks.some(({ beforeWork }) => beforeWork)

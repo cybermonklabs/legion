@@ -37,15 +37,19 @@ var eventIDsStatement = workflowRecordVisibilitySQL("$4") + `
 	` + eventFrom + `
 	where e.id > $1 and e.id <= $2
 	  and ((` + eventProject + ` is null and ar.session_id is null) or ` + eventOwnerVisible + `)
-	  and ` + workflowRecordVisibleSQL + `
-	order by e.id limit $3`
+	  and ` + workflowRecordVisibleSQL
 
-func (s *server) readEventIDs(r *http.Request, after, through int64, limit int) ([]eventIDRead, error) {
+func (s *server) readEventIDs(r *http.Request, who model.Actor, after, through int64, limit int) ([]eventIDRead, error) {
 	credential, err := s.requestCredentialArgument(r)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), eventIDsStatement, after, through, limit, string(credential))
+	args := []any{after, through, limit, string(credential)}
+	statement := eventIDsStatement
+	if visible, judged := directConversationEventVisibleSQL(who, &args); judged {
+		statement += " and " + visible
+	}
+	rows, err := s.deps.Store.Pool.Query(r.Context(), statement+` order by e.id limit $3`, args...)
 	if err != nil {
 		return nil, err
 	}

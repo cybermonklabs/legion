@@ -140,22 +140,22 @@ test.each([
   ],
   ["the only configured alias wins", "decide", [["ONE", "shadow"]], ["RELEASE_READER"]],
   [
-    "several configured aliases use the owner mode",
+    "the least permissive of several live aliases wins",
     "decide",
     [
       ["ONE", "shadow"],
-      ["TWO", "shadow"],
+      ["TWO", "decide"],
     ],
-    ["RELEASE_READER", "RELEASE_WRITER"],
+    ["RELEASE_READER"],
   ],
   [
-    "ambiguous aliases have no owner fallback when owner mode is off",
+    "both explicit live aliases can opt a repository in when the owner mode is off",
     "off",
     [
       ["ONE", "shadow"],
       ["TWO", "shadow"],
     ],
-    [],
+    ["RELEASE_READER"],
   ],
 ] as const)(
   "deployment grants match the repository source when %s",

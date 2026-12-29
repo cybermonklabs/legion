@@ -133,9 +133,22 @@ export class WakeState {
     if (typeof entry.item !== "string") return;
     const key = itemKey(entry.kind, entry.item);
     if (entry.type === "found") this.found.set(key, entry);
-    if (ITEM_STATES.has(entry.type) || (entry.type === "handled" && entry.state === "closed")) {
-      this.latest.set(key, entry);
-    }
+    if (!ITEM_STATES.has(entry.type) && !(entry.type === "handled" && entry.state === "closed"))
+      return;
+    const found = this.found.get(key);
+    if (
+      entry.type !== "handled" &&
+      entry.type !== "owner_answer" &&
+      found?.revision !== undefined &&
+      entry.revision !== undefined &&
+      (stableRevision(found.revision as JsonValue) !==
+        stableRevision(entry.revision as JsonValue) ||
+        (typeof found.project === "string" &&
+          typeof entry.project === "string" &&
+          found.project !== entry.project))
+    )
+      return;
+    this.latest.set(key, entry);
   }
 
   async append(fields: WakeFields): Promise<WakeEntry> {
@@ -180,9 +193,14 @@ export class WakeState {
       stableRevision(existing.revision as JsonValue) === stableRevision(item.revision);
     if (alreadyFound && existing.type !== "found") return;
     const reason = existing ? "changed" : "new";
-    const arrived = item.arrived;
-    if (!Number.isFinite(Date.parse(arrived)))
-      throw new Error(`Invalid arrival time for ${item.item}`);
+    const { arrived, observed_at, observation_source } = item;
+    const timestamp = arrived ?? observed_at;
+    if (
+      !timestamp ||
+      !Number.isFinite(Date.parse(timestamp)) ||
+      (arrived === null && !observation_source)
+    )
+      throw new Error(`Invalid arrival or observation time for ${item.item}`);
     const noticeKey = JSON.stringify([key, stableRevision(item.revision)]);
     if (!alreadyFound && foundBy !== "event" && (scope.fromEvent || scope.readGitHubEvent)) {
       await this.report({
@@ -196,6 +214,7 @@ export class WakeState {
     if (
       !alreadyFound &&
       foundBy === "reconcile" &&
+      arrived !== null &&
       this.runtime.now.getTime() - Date.parse(arrived) >= (scope.verdictDueMs ?? 60 * 60_000)
     ) {
       await this.report({
@@ -213,6 +232,8 @@ export class WakeState {
       revision: item.revision,
       mode,
       arrived,
+      observed_at,
+      observation_source,
       free_at: null,
       found_at: this.at,
       found_by: foundBy,

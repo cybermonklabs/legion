@@ -69,7 +69,11 @@ test("argument transport opens only after the original verdict is fixed and read
         );
         return "The second project is an organization-wide setting.";
       },
-      final: async (argument) => ({ verdict: after, new_fact: argument }),
+      final: async (argument) => ({
+        verdict: after,
+        new_fact: "The change applies to the entire organization.",
+        new_fact_span: argument,
+      }),
       now: () => new Date("2026-01-01T00:02:00Z"),
     });
     expect(result.verdict).toEqual(after);
@@ -98,12 +102,16 @@ test("an ambiguous first-verdict write leaves the judgment incomplete and hides 
   expect(argumentReads).toBe(0);
 });
 
-test("a revised verdict needs a new fact from the late evidence", async () => {
+test("a cited span absent from the late evidence cannot change the verdict", async () => {
   const result = await judgeInStages({
     initial: async () => before,
     persistBefore: async () => {},
-    readArgument: async () => "Please choose the second option.",
-    final: async () => ({ verdict: after, new_fact: "Apply to the second project only." }),
+    readArgument: async () => "The second project opted in.",
+    final: async () => ({
+      verdict: after,
+      new_fact: "The second project opted in.",
+      new_fact_span: "Both projects opted in.",
+    }),
   });
   expect(result.verdict).toEqual(before);
 });
@@ -115,9 +123,27 @@ test("a quoted fact already present in the first reads cannot change a verdict",
     initialReads: () => JSON.stringify({ facts: [{ text: fact }] }),
     persistBefore: async () => {},
     readArgument: async () => fact,
-    final: async () => ({ verdict: after, new_fact: fact }),
+    final: async () => ({
+      verdict: after,
+      new_fact: "The second project opted in.",
+      new_fact_span: fact,
+    }),
   });
   expect(result.verdict).toEqual(before);
+});
+
+test("a wider citation cannot make a verbatim first-packet fact new", async () => {
+  const fact = 'The owner wrote "the second project opted in".';
+  const argument = `I recommend changing the verdict. ${fact}`;
+  const result = await judgeInStages({
+    initial: async () => before,
+    initialReads: () => JSON.stringify({ facts: [{ text: fact }] }),
+    persistBefore: async () => {},
+    readArgument: async () => argument,
+    final: async () => ({ verdict: after, new_fact: fact, new_fact_span: argument }),
+  });
+  expect(result.verdict).toEqual(before);
+  expect(result).not.toHaveProperty("new_fact");
 });
 
 test("an argument cannot remove a mandatory hold", async () => {
@@ -125,7 +151,7 @@ test("an argument cannot remove a mandatory hold", async () => {
     initial: async () => after,
     persistBefore: async () => {},
     readArgument: async () => "The second project opted in.",
-    final: async (argument) => ({ verdict: before, new_fact: argument }),
+    final: async (argument) => ({ verdict: before, new_fact: argument, new_fact_span: argument }),
   });
   expect(result.verdict).toEqual(after);
 });
@@ -144,7 +170,7 @@ test("a resumed judge uses the already fixed verdict", async () => {
       throw new Error("the first verdict was already recorded");
     },
     readArgument: async () => "The second project is an organization-wide setting.",
-    final: async (argument) => ({ verdict: after, new_fact: argument }),
+    final: async (argument) => ({ verdict: after, new_fact: argument, new_fact_span: argument }),
     resume,
   });
   expect(result.verdict).toEqual(after);

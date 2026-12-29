@@ -731,6 +731,49 @@ func TestExecFormPendingExitsSeventyFiveWithNoChild(t *testing.T) {
 	}
 }
 
+func TestRequestReplacesGrant(t *testing.T) {
+	t.Parallel()
+	const grant = "6ccb4e29-1247-46fd-8901-b35558d40b82"
+	const request = `{"request_id":"successor-request","state":"pending","lifetime_seconds":120}`
+	for _, replaces := range []string{"", grant} {
+		var creates atomic.Int32
+		var broker *httptest.Server
+		broker = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/v1/requests" {
+				t.Errorf("unexpected broker call %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			creates.Add(1)
+			var body createRequestBody
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode broker request: %v", err)
+			}
+			if body.Replaces != replaces {
+				t.Errorf("replaces = %q, want %q", body.Replaces, replaces)
+			}
+			signed, err := record.VerifyRequestObject(body.Request, broker.URL, time.Minute, time.Now())
+			if err != nil {
+				t.Errorf("verify signed request: %v", err)
+			} else if signed.Reason != "renew write access" || signed.LifetimeSeconds == nil || *signed.LifetimeSeconds != 120 ||
+				len(signed.Details) != 1 || signed.Details[0].Identifier != "TEST_SECRET" || len(signed.Details[0].Locations) != 0 {
+				t.Error("request changed the signed name, target, reason or lifetime")
+			}
+			_, _ = fmt.Fprint(w, request)
+		}))
+		broker.Start()
+		t.Cleanup(broker.Close)
+		args := []string{"request", "TEST_SECRET", "--reason", "renew write access", "--ttl", "2m", "--json"}
+		if replaces != "" {
+			args = append(args, "--replaces", replaces)
+		}
+		stdout, stderr, exit := runAgentSecrets(t, buildAgentSecrets(t), broker.URL, newKeyDir(t), nil, args...)
+		if exit != 75 || strings.TrimSpace(stdout) != request || creates.Load() != 1 {
+			t.Errorf("replace %q: exit %d, stdout %q, stderr %q, POSTs %d; want one pending request", replaces, exit, stdout, stderr, creates.Load())
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestRequestAndStatusNameWhomAPendingRequestWaitsOn(t *testing.T) {
 	t.Parallel()

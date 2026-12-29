@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import { captureCommand } from "./commands.ts";
 import { ConfigError, effectiveMode, KINDS, loadConfig, type ProxyConfig } from "./config.ts";
+import { modeForGrantRequests } from "./config-mode.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import {
   ownerProxyRole,
@@ -55,6 +56,15 @@ export async function readProjectRepositories(): Promise<Record<string, string>>
   );
 }
 
+export async function readGrantProjectRepositories(config: ProxyConfig) {
+  const needsProjectRepositories =
+    config.credentials.github &&
+    Object.values(config.projects).some(
+      ({ kinds }) => kinds?.code_owner_reviews !== undefined || kinds?.deployments !== undefined
+    );
+  return needsProjectRepositories ? await readProjectRepositories() : {};
+}
+
 export async function runStart(args: string[], configPath?: string) {
   parseArgs({ args });
   const config = loadConfig(configPath);
@@ -72,15 +82,10 @@ export async function runStart(args: string[], configPath?: string) {
     await runStartHooks(config);
     return { started: current.start.id, role, grants: current.start.grants };
   }
-  const needsProjectRepositories =
-    config.credentials.github &&
-    Object.values(config.projects).some(
-      ({ kinds }) => kinds?.code_owner_reviews !== undefined || kinds?.deployments !== undefined
-    );
-  const repos = needsProjectRepositories ? await readProjectRepositories() : {};
+  const repos = await readGrantProjectRepositories(config);
   const grants = await requestGrants(
     config,
-    (kind, project) => effectiveMode(config, records, kind, project),
+    (kind, project) => modeForGrantRequests(config, records, kind, project),
     (command) => captureCommand(command, { timeoutMs: TIMEOUT_MS }),
     repos
   );

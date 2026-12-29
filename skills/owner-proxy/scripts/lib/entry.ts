@@ -22,7 +22,9 @@ export interface ProxyEntry extends Record<string, unknown> {
   revision?: Revision;
   mode?: "off" | "shadow" | "decide";
   state?: string;
-  arrived?: string;
+  arrived?: string | null;
+  observed_at?: string;
+  observation_source?: string;
 }
 
 const itemTypes = [
@@ -43,6 +45,9 @@ const itemTypes = [
   "next_due",
   "followed",
   "owner_answer",
+  "decision_observed",
+  "deployment_pending",
+  "follow_claim",
 ];
 const proxyTypes = [
   "start",
@@ -50,8 +55,14 @@ const proxyTypes = [
   "cursor",
   "wake",
   "report",
+  "grant_status",
+  "grant_request",
   "principle_line",
   "principle_retired",
+  "principle_target",
+  "principle_update",
+  "learning_skipped",
+  "learning_attribution",
   "mode_hold",
   "mode_hold_cleared",
   "round",
@@ -59,6 +70,14 @@ const proxyTypes = [
   "handled",
   "event_wait",
   "cover_cutoff",
+  "daily_report",
+  "daily_review",
+  "review_unreviewed",
+  "review_withdrawn",
+  "review_repaired",
+  "review_repair_attempt",
+  "mode_hold_ask",
+  "mode_hold_notice",
 ];
 const registered = new Map<string, (entry: ProxyEntry) => Record<string, unknown> | undefined>();
 const ulid = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -107,7 +126,10 @@ export function parseEntry(value: unknown): ProxyEntry {
   const session = text(raw.session, "session");
   const actor = text(raw.actor, "actor");
   if (raw.project !== undefined) text(raw.project, "project");
-  if (raw.arrived !== undefined) utcTime(raw.arrived, "arrived");
+  if (raw.arrived === null) {
+    utcTime(raw.observed_at, "observed_at");
+    text(raw.observation_source, "observation_source");
+  } else if (raw.arrived !== undefined) utcTime(raw.arrived, "arrived");
   if (raw.state !== undefined) text(raw.state, "state");
   if (type === "cover_cutoff") {
     if (!KINDS.some((candidate) => candidate === kind))

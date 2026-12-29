@@ -99,6 +99,89 @@ const (
 	stillBehindLine = ", which holds one or more of these secrets, is still waiting for approval; no new request was made and nothing was run"
 )
 
+func TestExplicitGrantExec(t *testing.T) {
+	t.Parallel()
+	const reason = "check the named owner proxy grant"
+	t.Run("same grant before and after revocation", func(t *testing.T) {
+		rig := newPendingRig(t)
+		rig.broker.Decide(t, *rig.first.RecordID, true)
+		grant, _, live := rig.grantOf(rig.first.RequestID)
+		if !live {
+			t.Fatal("the synthetic broker did not issue the fixture grant")
+		}
+		requestsBefore := rig.asks.Load()
+		code, stdout, stderr := rig.as("session-a", "--grant", grant, "TEST_SECRET=PROBE_VALUE", "--reason", reason,
+			"--", "sh", "-c", `test -n "$PROBE_VALUE" && printf ran`)
+		if code != 0 || stdout != "ran" || strings.Contains(stderr, renewalSecretValue) {
+			t.Fatalf("live grant: exit %d, stdout %q, stderr %q; want only the child marker", code, redactSecrets(stdout), redactSecrets(stderr))
+		}
+		if code, _, stderr := rig.as("session-a", "revoke", grant); code != 0 {
+			t.Fatalf("revoke fixture grant: exit %d: %s", code, stderr)
+		}
+		if _, _, stillLive := rig.grantOf(rig.first.RequestID); stillLive {
+			t.Fatal("the synthetic broker still holds the revoked grant live")
+		}
+		code, stdout, stderr = rig.as("session-a", "--grant", grant, "TEST_SECRET=PROBE_VALUE", "--reason", reason,
+			"--", "sh", "-c", `printf ran`)
+		if code != 78 || stdout != "" || !strings.Contains(stderr, grant) || !strings.Contains(stderr, "TEST_SECRET") ||
+			!strings.Contains(stderr, "GRANT_NOT_LIVE") {
+			t.Errorf("revoked grant: exit %d, stdout %q, stderr %q; want exit 78, grant and secret, no child", code, stdout, stderr)
+		}
+		if delta := rig.asks.Load() - requestsBefore; delta != 0 {
+			t.Errorf("POST /v1/requests count increased by %d across live and revoked releases", delta)
+		}
+		if got := rig.releasedGrants(); !slices.Equal(got, []string{grant, grant}) {
+			t.Errorf("values POSTs = %q, want the same grant twice", got)
+		}
+	})
+
+	const grant = "6ccb4e29-1247-46fd-8901-b35558d40b82"
+	for _, tc := range []struct {
+		name, statusBody string
+		httpStatus, exit int
+	}{
+		{"provider unavailable", `{"code":"MINT_FAILED","error":"the provider did not answer"}`, 502, 1},
+		{"unreadable receipt", `null`, 200, 1},
+		{"different secret", `{"values":{"OTHER_SECRET":"fixture-private-value"}}`, 200, 78},
+		{"additional secret", `{"values":{"TEST_SECRET":"fixture-private-value","OTHER_SECRET":"fixture-other-value"}}`, 200, 78},
+		{"empty value", `{"values":{"TEST_SECRET":""}}`, 200, 78},
+		{"legacy broker refuses the audit", `{"code":"INVALID_NARROWING","error":"unknown field \"command\""}`, 400, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var releases atomic.Int32
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /v1/settings":
+					writeJSON(w, map[string]string{"store": "memory"})
+				case "POST /v1/grants/" + grant + "/values":
+					releases.Add(1)
+					var audit releaseCall
+					if err := json.NewDecoder(r.Body).Decode(&audit); err != nil {
+						t.Errorf("release without its audit: %v", err)
+					} else if audit.Reason != reason || !slices.Equal(audit.Command, []string{"/bin/true"}) {
+						t.Errorf("wrong release audit: %+v", audit)
+					}
+					w.WriteHeader(tc.httpStatus)
+					_, _ = w.Write([]byte(tc.statusBody))
+				default:
+					t.Errorf("unexpected broker call %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(broker.Close)
+			stdout, stderr, code := runAgentSecrets(t, buildAgentSecrets(t), broker.URL, newKeyDir(t), nil,
+				"--grant", grant, "TEST_SECRET=PROBE_VALUE", "--reason", reason, "--", "/bin/true")
+			if code != tc.exit || stdout != "" || !strings.Contains(stderr, grant) ||
+				!strings.Contains(stderr, "TEST_SECRET") || strings.Contains(stderr, "fixture-private-value") {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit %d and a value-free diagnostic", code, stdout, stderr, tc.exit)
+			}
+			if got := releases.Load(); got != 1 {
+				t.Errorf("values POSTs = %d, want one audited release", got)
+			}
+		})
+	}
+}
+
 func TestAUseCommandIsServedByItsLiveGrantBeforeAnotherLifetimesPendingRequest(t *testing.T) {
 	t.Parallel()
 	rig := newPendingRig(t)

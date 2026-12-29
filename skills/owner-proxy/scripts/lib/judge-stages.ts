@@ -1,5 +1,8 @@
 import { hashVerdict } from "./entry.ts";
 
+export const REVISION_PROMPT =
+  "The first verdict is fixed. Use the same JSON fields. Change it only for a new fact in the argument. If you revise, describe the fact in new_fact and put an exact contiguous excerpt from the argument supporting that fact in new_fact_span.";
+
 export interface Evidence {
   link: string;
   quote: string;
@@ -24,7 +27,7 @@ interface Stages {
   final: (
     argument: string,
     before: JudgeVerdict
-  ) => Promise<{ verdict: JudgeVerdict; new_fact?: string }>;
+  ) => Promise<{ verdict: JudgeVerdict; new_fact?: string; new_fact_span?: string }>;
   initialReads?: () => string;
   now?: () => Date;
   resume?: FixedVerdict;
@@ -45,13 +48,17 @@ export async function judgeInStages(stages: Stages) {
   const argument = await stages.readArgument();
   const revised = argument.trim() === "" ? null : await stages.final(argument, before);
   const fact = revised?.new_fact?.trim();
+  const span = revised?.new_fact_span?.trim();
   const changed =
     revised &&
     before.verdict !== "hold" &&
     fact &&
-    argument.includes(fact) &&
-    !firstReads.includes(fact) &&
-    !firstReads.includes(JSON.stringify(fact).slice(1, -1));
+    span &&
+    argument.includes(span) &&
+    [fact, span].every(
+      (text) =>
+        !firstReads.includes(text) && !firstReads.includes(JSON.stringify(text).slice(1, -1))
+    );
   return {
     verdict_before: before,
     verdict_before_at: at,

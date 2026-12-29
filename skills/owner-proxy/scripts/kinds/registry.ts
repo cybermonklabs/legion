@@ -11,6 +11,8 @@ export type JsonValue =
 
 export interface SourceScope {
   config: ProxyConfig;
+  mode?(project?: string): Mode;
+  claimedGraphAsks?(): Promise<ReadonlySet<string>>;
   projects?: readonly string[];
   excludeProjects?: readonly string[];
 }
@@ -21,15 +23,17 @@ export function sourceScopeForMode(
 ): SourceScope {
   const projects = Object.keys(config.projects);
   return mode() === "off"
-    ? { config, projects: projects.filter((project) => mode(project) !== "off") }
-    : { config, excludeProjects: projects.filter((project) => mode(project) === "off") };
+    ? { config, mode, projects: projects.filter((project) => mode(project) !== "off") }
+    : { config, mode, excludeProjects: projects.filter((project) => mode(project) === "off") };
 }
 
 export interface SourceItem {
   item: string;
   project: string;
   revision: JsonValue;
-  arrived: string;
+  arrived: string | null;
+  observed_at?: string;
+  observation_source?: string;
   keys?: readonly string[];
   ownerWait?: boolean;
 }
@@ -73,6 +77,7 @@ export interface Source {
   fromEvents?(event: EventIndexRow, scope: SourceScope): Promise<SourceEvent | null>;
   readGitHubEvent?(scope: SourceScope, delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
   scopeWork?(scope: SourceScope): (item: string, project: string) => Promise<boolean>;
+  claimDispatchQuestions?(scope: SourceScope): Promise<ReadonlySet<string>>;
 }
 
 export type WorkReason = "new" | "changed" | "resume" | "intent" | "overdue" | "teach" | "review";
@@ -83,7 +88,9 @@ export interface WorkItem {
   entry_id: string;
   reason: WorkReason;
   revision: JsonValue;
-  arrived: string;
+  arrived: string | null;
+  observed_at?: string;
+  observation_source?: string;
   free_at: string | null;
   project: string;
   mode: Mode;
@@ -97,7 +104,11 @@ export interface KindRegistration {
   source: Omit<Source, "kind">;
   judge(work: WorkItem, config: ProxyConfig): Promise<{ session: string; pid: number }>;
   act?(entry: ProxyEntry, config: ProxyConfig): Promise<unknown>;
-  reportSection?(entries: readonly ProxyEntry[], config: ProxyConfig): string | Promise<string>;
+  reportSection?(
+    entries: readonly ProxyEntry[],
+    config: ProxyConfig,
+    day: string
+  ): string | Promise<string>;
   verdictDueMs?: number | ((config: ProxyConfig) => number);
   cap?: number;
 }
