@@ -403,9 +403,10 @@ If a different row holds focus, it keeps focus.
   message could not reach the session, it says no answer came, and the row keeps the values the
   session last reported; an answer that arrives later replaces that line. No answer does not mean
   the switch was not applied: if it runs late, the row shows the result.
-- If the session took the switch as a turn and Dispatch then stored a failure for that turn, the
-  line reads that the message was accepted as a turn and that the attempt failed, with the stored
-  reason where Dispatch holds one.
+- If the session took the switch as a turn and Dispatch stored a failure for it before the send's
+  receipt, the line reads that the message was accepted as a turn and that the attempt failed,
+  with the stored reason where Dispatch holds one, and a later reply of the session replaces that
+  line.
 - While a switch waits for its answer, **Send** is disabled, so your next message from this page
   reaches the session after the switch. The pickers are held and look disabled: they keep focus,
   and the arrow keys still move their choice, but nothing switches until the answer comes; then
