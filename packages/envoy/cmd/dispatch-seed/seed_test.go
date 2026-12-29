@@ -542,13 +542,18 @@ func rollBackToTheBase(t *testing.T, database *store.Store) {
 	}
 	slices.Sort(downs)
 	slices.Reverse(downs)
+	session, err := database.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("take the one session the down files run on: %v", err)
+	}
+	defer session.Release()
 	for _, name := range downs {
 		text, err := os.ReadFile(filepath.Join(directory, name))
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
 		for _, statement := range pgmigrate.Statements(string(text)) {
-			if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			if _, err := session.Exec(context.Background(), statement); err != nil {
 				t.Fatalf("roll back %s: %s: %v", name, statement, err)
 			}
 		}

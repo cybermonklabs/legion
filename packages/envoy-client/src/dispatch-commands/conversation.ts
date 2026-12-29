@@ -12,6 +12,7 @@ import {
   type DispatchClient,
   DispatchNoRouteError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
   writeMayBeStored,
 } from "../dispatch-http";
 import {
@@ -41,6 +42,7 @@ import {
   refuseMissingOfRef,
   refuseMissingPost,
   throughPostCorrections,
+  unsettledWithAccount,
   withAccount,
 } from "./failures";
 import {
@@ -623,12 +625,10 @@ async function definitionAnswerCommand(
       if (dispatchAnswered(error, 403) && error.code === "REPLY_FORBIDDEN") {
         throw refusalWithCode(error, `this call runs as session ${hostSession}`);
       }
-      throw writeMayBeStored(error)
-        ? withAccount(
-            error,
-            "no read shows this answer, so run the same command with the same text again: a definition keeps one answer, and Dispatch gives a repeat the answer it kept"
-          )
-        : error;
+      const again =
+        "no read shows whether the definition holds this answer, so run the same command with the same text again: a definition keeps one answer, and Dispatch gives a repeat the answer it kept";
+      if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, again);
+      throw writeMayBeStored(error) ? withAccount(error, again) : error;
     });
   const posted = sameButForLineEnds(kept.body, body);
   return {

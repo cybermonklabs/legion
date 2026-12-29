@@ -2318,7 +2318,7 @@ describe("executeDispatchTool", () => {
     ).catch((error: unknown) => error);
 
     expect(messageFor(failure)).toContain("run the same command with the same text again");
-    expect(messageFor(failure)).not.toContain("dispatch read");
+    expect(messageFor(failure)).not.toMatch(/dispatch read|read the write back|new key/);
 
     const again = await sessionCall(
       "dispatch_comment",
