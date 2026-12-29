@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads},
+		OwnerRules: []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads},
 		Method:     http.MethodGet, Pattern: "/issues/{key}/checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  s.declaredRead("GET /api/v1/issues/{key}/results"),

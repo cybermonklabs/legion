@@ -435,7 +435,7 @@ func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T
 				mustEncode(t, w, []any{listedPullJSON(number, pull)})
 			})
 			client := fake.newTestClient()
-			requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+			requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads})
 			pulls, err := NewAttributor().ReadCommitPulls(requestCtx, rig.requests, client, &CommitMessageReads{},
 				gadgetsRepo, firstSourceHead(number), firstSourceMerged.Add(time.Hour))
 			if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 {
@@ -515,7 +515,7 @@ func TestItemClaimsFollowChangedAnswerWordsWithoutChangingTheHeadFold(t *testing
 	})
 	client := fake.newTestClient()
 	attributor := NewAttributor()
-	requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+	requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
 	var answers HeadAnswers
 	for index, body := range []string{"", "", "Closes https://github.com/acme/gadgets/issues/60.", "", "Closes https://github.com/acme/gadgets/issues/60."} {
 		pull.body = body
@@ -582,7 +582,7 @@ func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {
 			}
 			before := readHead(t, rig.ctx, rig.pool, gadgetsRepo, number)
 			missing = true
-			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
 			pulls, err := attributor.ReadPullRequestHead(requestCtx, rig.requests, client, &CommitMessageReads{},
 				gadgetsRepo, number, firstSourceMerged.Add(2*time.Hour), HeadAnswers{})
 			if err != nil || len(pulls.Heads) != 1 {

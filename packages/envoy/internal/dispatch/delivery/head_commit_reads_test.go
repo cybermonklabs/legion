@@ -290,8 +290,9 @@ func TestARequestAnswersAndStoresTheOwnersAttribution(t *testing.T) {
 			database := storetest.Open(t)
 			pool, ctx := database.Pool, t.Context()
 			requests := storetest.Request(t, database).Pool
-			requestCtx := store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{Session: "head-inputs-reader", Sees: row.sees}),
-				t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+			viewerCtx := store.WithViewer(ctx, store.Viewer{Session: "head-inputs-reader", Sees: row.sees})
+			readCtx := store.WithOwnerRules(viewerCtx, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
+			storeCtx := store.WithOwnerRules(viewerCtx, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
 			seedGadgetsIssue(t, ctx, pool, 1)
 			seedHeadIssue(t, ctx, pool, 10)
 			seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", gadgetsRepo)
@@ -313,14 +314,17 @@ func TestARequestAnswersAndStoresTheOwnersAttribution(t *testing.T) {
 				mustEncode(t, w, []any{headReadCommit(headReadX, "feat: the work\n\nDispatch: HEAD-10")})
 			})
 			client := fake.newTestClient()
-			pulls, err := NewAttributor().ReadCommitPulls(requestCtx, requests, client, &CommitMessageReads{}, gadgetsRepo, headReadX, time.Now())
+			pulls, err := NewAttributor().ReadCommitPulls(readCtx, requests, client, &CommitMessageReads{}, gadgetsRepo, headReadX, time.Now())
 			if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 {
 				t.Fatalf("read the heads for the viewer: %+v, %v; want one head and no error", pulls, err)
 			}
 			if head := pulls.Heads[0]; creditedTo(head.IssueKey) != row.issue || head.AttributionSource != string(row.source) || head.AttributionComplete != row.complete {
 				t.Fatalf("the head the request answers with = %+v; want issue %q by %s, complete %v", head, row.issue, row.source, row.complete)
 			}
-			if written, err := StoreCommitPulls(requestCtx, requests, events.NewBroker(), pulls); err != nil || written != 1 {
+			if written, err := StoreCommitPulls(readCtx, requests, events.NewBroker(), pulls); !errors.Is(err, store.ErrOwnerRuleNotDeclared) || written != 0 {
+				t.Fatalf("store the head under the attribution read's rule alone: %d rows, %v; want none and %v", written, err, store.ErrOwnerRuleNotDeclared)
+			}
+			if written, err := StoreCommitPulls(storeCtx, requests, events.NewBroker(), pulls); err != nil || written != 1 {
 				t.Fatalf("store the owner's head: %d rows, %v; want one and no error", written, err)
 			}
 			head := readHead(t, ctx, pool, gadgetsRepo, number)

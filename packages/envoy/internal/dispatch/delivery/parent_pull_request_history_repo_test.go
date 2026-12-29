@@ -74,7 +74,7 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 	pool, ctx := database.Pool, t.Context()
 	requests := storetest.Request(t, database).Pool
 	requestCtx := store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{Session: "parent-pull-reader"}),
-		t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+		t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads})
 	issue := seedHeadIssue(t, ctx, pool, 10)
 	const sha = "2241622416224162241622416224162241622416"
 	fake := newFakeGitHub(t)

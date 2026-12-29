@@ -520,9 +520,9 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 	w.values["spec"] = issue.PrimaryArtifactID
 	w.values["specRef"] = url.QueryEscape("dispatch://" + issue.Key + "/spec")
 	w.as(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "session:" + session, "assignee": ada}, http.StatusOK)
-	w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
+	w.values["child"] = decodeBody[model.Issue](t, w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": project, "title": "A child the drive issue holds", "parent": issue.Key,
-	}, http.StatusCreated)
+	}, http.StatusCreated)).Key
 	finished := decodeBody[model.Issue](t, w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": project, "title": "Finished work with a plan",
 	}, http.StatusCreated)).Key
@@ -612,9 +612,9 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 		}
 	}
 
-	w.as(t, alice, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	w.values["openAsk"] = idOf(t, "open ask", w.as(t, alice, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which way does the drive go?", "options": []map[string]string{{"label": "North"}, {"label": "South"}},
-	}, http.StatusCreated)
+	}, http.StatusCreated))
 	answered := openAskAs(t, w.rig.handler, issue.Key, session, "Shall the session go on?")
 	w.values["followedAsk"] = answered
 	w.as(t, ada, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK)

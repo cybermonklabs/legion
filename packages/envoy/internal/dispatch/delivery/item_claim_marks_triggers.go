@@ -244,8 +244,12 @@ begin
     end if;
     with urls as materialized (
         select u.url, regexp_match(u.url, '` + refs.GitHubItemLinkPattern + `') as part from unnest(v_urls) u(url)
+    ), direct (repo, number) as (
+        select regexp_replace(part[1] || '/' || part[2], '\.git$', ''),
+            case when pg_input_is_valid(part[3], 'integer') then part[3]::integer end
+        from urls where part is not null
     ), affected (repo, number) as (
-        select regexp_replace(part[1] || '/' || part[2], '\.git$', ''), part[3]::integer from urls where part is not null and length(part[3]) <= 9
+        select repo, number from direct where number > 0
         union
         select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && public.item_search_hashes(v_urls)
     )

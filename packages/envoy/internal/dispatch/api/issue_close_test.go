@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,7 +35,7 @@ type closeRig struct {
 	daemon  tourCaller
 }
 
-func newCloseRig(t *testing.T, project string) closeRig {
+func newCloseRig(t *testing.T, project string, routes ...gitHubRoute) closeRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
 	options := resultsGitHubOptions(t, map[string]bool{closeRepo: true}, nil, "main", func(base, head string) (int, string) {
@@ -42,7 +43,7 @@ func newCloseRig(t *testing.T, project string) closeRig {
 			return http.StatusOK, "behind"
 		}
 		return http.StatusOK, "diverged"
-	})
+	}, routes...)
 	options.brokerTokens = stubBrokerTokens(t, broker)
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	tour := &routeTour{handler: handler, database: database, served: served, brokerTokens: broker}
@@ -1348,6 +1349,46 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 			t.Errorf("GET close blockers = %+v, want none", state.Blockers)
 		}
 		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+	})
+	t.Run("a pass at a merged head only GitHub names delivers and stores no head", func(t *testing.T) {
+		t.Parallel()
+		const project = "VCLDG"
+		var named atomic.Bool
+		rig := newCloseRig(t, project, gitHubRoute{
+			pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				pulls := []any{}
+				if named.Load() && r.PathValue("sha") == headCommit {
+					pulls = append(pulls, mergedPull(project+"-1", 70, headCommit, mergeCommit, "2026-11-20T10:00:00Z"))
+				}
+				WriteJSON(w, http.StatusOK, pulls)
+			},
+		})
+		publishGatedSteps(t, rig.handler, rig.project, []string{})
+		rig.verification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
+		rig.record(t, "k1", "pass", headCommit)
+		named.Store(true)
+		stored := func() string {
+			t.Helper()
+			var rows string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select jsonb_build_object(
+				'heads', (select count(*) from pull_request_heads), 'items', (select count(*) from pull_request_items),
+				'commit_reads', (select count(*) from commit_pull_reads), 'branch_commits', (select count(*) from branch_commits))::text`).Scan(&rows); err != nil {
+				t.Fatalf("count what a head's discovery stores: %v", err)
+			}
+			return rows
+		}
+		before := stored()
+		if state := rig.closeState(t, rig.daemon); len(state.Blockers) != 0 {
+			t.Errorf("GET close blockers = %+v, want none: k1 passed at the head of merged pull request 70", state.Blockers)
+		}
+		if after := stored(); after != before {
+			t.Errorf("GET close left %s, want %s as before it", after, before)
+		}
+		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+		if after := stored(); after != before {
+			t.Errorf("the close's check read left %s, want %s as before it", after, before)
+		}
 	})
 	t.Run("an unapproved standing pass does not deliver", func(t *testing.T) {
 		t.Parallel()

@@ -450,7 +450,7 @@ func TestAResponseOnlyReadLeavesTheRemovalUnread(t *testing.T) {
 				mustEncode(t, w, []any{listedPullJSON(unreadRemovalNumber, pull)})
 			})
 			before := rig.state(t)
-			requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+			requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
 			pulls, err := NewAttributor().ReadCommitPulls(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{},
 				gadgetsRepo, firstSourceHead(unreadRemovalNumber), firstSourceMerged.Add(time.Hour))
 			if err != nil || len(pulls.Heads) != 1 {

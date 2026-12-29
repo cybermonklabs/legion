@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1022,10 +1023,12 @@ func TestAFinalHeadAndAnOwnerWriterKeepTheirLockOrder(t *testing.T) {
 }
 
 type finalOwnerGrowth struct {
-	t            *testing.T
-	pool         *store.Pool
-	issue        string
-	added, limit int
+	t             *testing.T
+	pool          *store.Pool
+	issue, at     string
+	added, limit  int
+	observed      int
+	firstObserved func()
 }
 
 func (g *finalOwnerGrowth) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -1046,7 +1049,13 @@ func (*finalOwnerGrowth) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBa
 func (*finalOwnerGrowth) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
 func (g *finalOwnerGrowth) grow(ctx context.Context, sql string) {
-	if !strings.Contains(sql, "public.owner_lock(") || g.added >= g.limit {
+	if sql == storedSpelling {
+		g.observed++
+		if g.observed == 1 && g.firstObserved != nil {
+			g.firstObserved()
+		}
+	}
+	if !strings.Contains(sql, cmp.Or(g.at, "public.owner_lock(")) || g.added >= g.limit {
 		return
 	}
 	dependent := seedHeadIssue(g.t, ctx, g.pool, 980+g.added)

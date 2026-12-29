@@ -3,6 +3,8 @@ package delivery
 import (
 	"context"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -162,6 +164,27 @@ func TestARepeatedGitSuffixNamesItsOwnItem(t *testing.T) {
 	}
 }
 
+func (r *itemProtectionRig) requireUnsettledWrite(t *testing.T, repo string, number int, write func(pgx.Tx), hides bool, wantMarks int) {
+	t.Helper()
+	r.requireSpelledAdmission(t, "before the write", repo, number, true, true)
+	if err := pgx.BeginFunc(r.ctx, r.pool, func(tx pgx.Tx) error {
+		claimMarkExec(t, tx, refs.PullRequestHeadLock, repo, number)
+		write(tx)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.requireSpelledAdmission(t, "before the mark settles", repo, number, !hides, true)
+	if waiting := claimMarkCount(t, r.pool); waiting != wantMarks {
+		t.Fatalf("the committed write left %d marks, want %d that wait for the worker", waiting, wantMarks)
+	}
+	r.settle(t)
+	if left := claimMarkCount(t, r.pool); left != 0 {
+		t.Errorf("the settlement left %d marks", left)
+	}
+	r.requireSpelledAdmission(t, "once settled", repo, number, !hides, true)
+}
+
 func TestAnUnsettledWriteHidesAPullRequestThatWasReadable(t *testing.T) {
 	t.Parallel()
 	for _, repo := range []string{"acme/readable", "Acme/Readable.git", "Acme/Readable.git.git"} {
@@ -179,25 +202,76 @@ func TestAnUnsettledWriteHidesAPullRequestThatWasReadable(t *testing.T) {
 				rig := newItemProtectionRig(t)
 				rig.spelledHead(t, repo, 19, "readable", rig.own)
 				rig.settle(t)
-				rig.requireSpelledAdmission(t, "before the write", repo, 19, true, true)
-				if err := pgx.BeginFunc(rig.ctx, rig.pool, func(tx pgx.Tx) error {
-					claimMarkExec(t, tx, refs.PullRequestHeadLock, repo, 19)
+				rig.requireUnsettledWrite(t, repo, 19, func(tx pgx.Tx) {
 					claimMarkExec(t, tx, write.statement, repo, 19)
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
-				if waiting := claimMarkCount(t, rig.pool); waiting != 1 {
-					t.Fatalf("the committed write left %d marks, want one that waits for the worker", waiting)
-				}
-				rig.requireSpelledAdmission(t, "before the mark settles", repo, 19, !write.hides, true)
-				rig.settle(t)
-				if left := claimMarkCount(t, rig.pool); left != 0 {
-					t.Errorf("the settlement left %d marks", left)
-				}
-				rig.requireSpelledAdmission(t, "once settled", repo, 19, !write.hides, true)
+				}, write.hides, 1)
 			})
 		}
+	}
+	for _, producer := range []string{"installed-80704", "renderer"} {
+		t.Run("direct-link-int32/"+producer, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			if producer == "renderer" {
+				claimMarkExec(t, rig.pool, itemClaimMarksTriggersSQL())
+			}
+			readable := func(t *testing.T, repo string, number int) {
+				t.Helper()
+				rig.spelledHead(t, repo, number, "readable", rig.own)
+				claimMarkExec(t, rig.pool, `insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
+					attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+					attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+					values ($1, $2, 'Work', 'https://github.com/' || $1::text || '/pull/' || $2::integer, 'octocat', $3,
+						'{}', '{}', array[$3::text], '{}', '{}', '{}', '{}', $1)`, repo, number, rig.own)
+				storetest.StoreWholeRead(t, rig.pool, repo, number)
+				var claimsUnread, wordsUnread bool
+				var cited []string
+				if err := rig.pool.QueryRow(rig.ctx, `select item_claims_unread, item_words_unread, cited_addresses
+					from pull_request_items where repo = $1 and number = $2`, repo, number).Scan(&claimsUnread, &wordsUnread, &cited); err != nil {
+					t.Fatal(err)
+				}
+				if claimsUnread || wordsUnread || len(cited) != 0 {
+					t.Fatalf("the settled item has unread claims %t, unread words %t and citations %q, want all read and no citations",
+						claimsUnread, wordsUnread, cited)
+				}
+			}
+			for _, number := range []int{1, 999999999, 1000000000, 2147483647} {
+				t.Run(strconv.Itoa(number), func(t *testing.T) {
+					for _, link := range []struct {
+						name, repo, issue string
+						hides             bool
+					}{
+						{"private", "acme/int32-private", hiddenIssue, true},
+						{"readable", "acme/int32-readable", rig.own, false},
+					} {
+						t.Run(link.name, func(t *testing.T) {
+							readable(t, link.repo, number)
+							rig.requireUnsettledWrite(t, link.repo, number, func(tx pgx.Tx) {
+								claimMarkExec(t, tx, `insert into issue_external_links (issue_key, url, kind)
+									values ($1, $2, 'url')`, link.issue,
+									"https://github.com/"+link.repo+"/pull/"+strconv.Itoa(number))
+							}, link.hides, 1)
+						})
+					}
+				})
+			}
+			const invalidRepo, controlNumber = "acme/int32-invalid", 19
+			readable(t, invalidRepo, controlNumber)
+			for _, invalid := range []struct{ name, digits string }{
+				{"zero", "0"},
+				{"negative", "-1"},
+				{"overflow", "2147483648"},
+				{"very-long", strings.Repeat("9", 1024)},
+			} {
+				t.Run(invalid.name, func(t *testing.T) {
+					rig.requireUnsettledWrite(t, invalidRepo, controlNumber, func(tx pgx.Tx) {
+						claimMarkExec(t, tx, `insert into issue_external_links (issue_key, url, kind)
+							values ($1, $2, 'url')`, hiddenIssue,
+							"https://github.com/"+invalidRepo+"/pull/"+invalid.digits)
+					}, false, 0)
+				})
+			}
+		})
 	}
 }
 
