@@ -39,6 +39,11 @@ export type DeliveryRequest<Outcome> = {
     ) => Promise<DeliveryWork<Outcome>>;
   };
   readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<Outcome>;
+  /**
+   * Tells the sender that this later attempt stays hidden, where the session took the message on a
+   * release without records. The attempt is recorded after it, and later deliveries do not wait.
+   */
+  readonly tellHidden?: () => Promise<unknown>;
 };
 export type DeliveryCoordinator<Outcome> = {
   deliver(request: DeliveryRequest<Outcome>): DeliveryWork<Outcome | ImportedOutcome>;
@@ -320,12 +325,17 @@ export function createDeliveryCoordinator(
             if (decision.kind === "handled" && decision.completion !== undefined) {
               const { completion: saved, forNow } = decision;
               const settle = async (outcome: Result) => {
-                if (forNow === true)
+                if (forNow === true) {
+                  if (saved.outcome.kind === "legacy-unknown" && request.tellHidden !== undefined) {
+                    admit();
+                    await until(request.tellHidden());
+                  }
                   await persist({
                     kind: "passed-over",
                     shown: false,
                     reason: "the agent saw an earlier copy of this message",
                   });
+                }
                 admit();
                 completion.resolve(outcome);
               };

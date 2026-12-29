@@ -4,9 +4,7 @@ import {
   DISPATCH_WRITE_RETRY,
   type DispatchClientOptions,
   DispatchServiceError,
-  DispatchUnreachableError,
   DispatchWriteLandedError,
-  DispatchWriteUnsettledError,
   refusedForGood,
   signInNotAccepted,
   writeOutcomeUnknown,
@@ -46,13 +44,6 @@ export type DispatchAnswerEnd =
   | { readonly kind: "stored" }
   | { readonly kind: "refused"; readonly error: DispatchServiceError };
 
-function mayHaveStored(error: unknown): error is Error {
-  return (
-    writeOutcomeUnknown(error) ||
-    (error instanceof DispatchUnreachableError && !error.reachedNothing)
-  );
-}
-
 export async function sendDispatchAnswer({
   delivery,
   result,
@@ -64,7 +55,7 @@ export async function sendDispatchAnswer({
   let wait = FIRST_WAIT_MS;
   let signInLostAt: number | undefined;
   let waitTold = false;
-  let unsettled: DispatchWriteUnsettledError | undefined;
+  let unsettled: unknown;
   const { target } = delivery.replyFields;
   const answer = `${delivery.resource} ${delivery.id}`;
   const attempt = `${target === undefined ? answer : `${answer}:${target}`}:${delivery.attempt}`;
@@ -92,7 +83,7 @@ export async function sendDispatchAnswer({
         return refused ? { kind: "refused", error } : { kind: "stored" };
       }
       signal.throwIfAborted();
-      if (mayHaveStored(error)) unsettled ??= new DispatchWriteUnsettledError(error, 1, undefined);
+      if (writeOutcomeUnknown(error)) unsettled ??= error;
       log?.(
         `Dispatch has not confirmed the answer to ${answer}; it is sent again: ${messageFor(error)}`
       );

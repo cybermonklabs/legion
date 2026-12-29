@@ -174,6 +174,8 @@ export type HostRecordPayloads = {
   readonly "acceptance-attempt": {
     readonly identity: HandledIdentity;
     readonly acceptedAt: number;
+    /** When a Stop came while Dispatch was asked for the attempt. */
+    readonly stoppedAt?: number | undefined;
   };
   readonly "command-state": CommandPayload;
   readonly "person-row": { readonly identity: HandledIdentity } & (
@@ -576,6 +578,7 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
         .object({
           identity: HandledIdentitySchema,
           acceptedAt: time,
+          stoppedAt: time.optional(),
         })
         .passthrough(),
     })
@@ -866,7 +869,8 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       }
       case "acceptance-attempt": {
         const key = attemptKey(record.payload.identity);
-        if (key !== undefined && !attempts.has(key)) attempts.set(key, record);
+        if (key === undefined) break;
+        if (!attempts.has(key) || record.payload.stoppedAt !== undefined) attempts.set(key, record);
         break;
       }
       case "command-state":
