@@ -2,11 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { pluginSkills } from "../../../scripts/plugin-skills";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
 const SKILLS = path.join(REPO_ROOT, "skills");
+const EXPECTED_SKILLS = ["agent-secrets"];
 
 function allFiles(directory: string): string[] {
   const result: string[] = [];
@@ -74,19 +74,27 @@ describe("the packed @sjawhar/pi-cipher", () => {
     expect(packed.omp.bin).toBeUndefined();
   });
 
-  test("dist/skills holds exactly the skills whose front matter names pi-cipher", () => {
-    const members = pluginSkills(SKILLS, "pi-cipher");
-    expect(members.length).toBeGreaterThan(0);
-    expect(members).toContain("agent-secrets");
+  test("dist/skills holds exactly agent-secrets", () => {
     const shipped = readdirSync(path.join(unpacked, "dist/skills")).sort();
-    expect(shipped).toEqual(members);
-    for (const skill of members) {
-      const tree = (root: string) =>
-        allFiles(path.join(root, skill))
-          .map((file) => [path.relative(root, file), readFileSync(file, "utf8")])
-          .sort();
-      expect(existsSync(path.join(unpacked, "dist/skills", skill, "SKILL.md"))).toBe(true);
-      expect(tree(path.join(unpacked, "dist/skills"))).toEqual(tree(SKILLS));
+    expect(shipped).toEqual(EXPECTED_SKILLS);
+  });
+
+  test("every file of each shipped skill matches the canonical source byte-for-byte", () => {
+    for (const skill of EXPECTED_SKILLS) {
+      const packedRoot = path.join(unpacked, "dist/skills", skill);
+      const canonicalRoot = path.join(SKILLS, skill);
+      const packedFiles = allFiles(packedRoot)
+        .map((f) => path.relative(packedRoot, f))
+        .sort();
+      const canonicalFiles = allFiles(canonicalRoot)
+        .map((f) => path.relative(canonicalRoot, f))
+        .sort();
+      expect(packedFiles).toEqual(canonicalFiles);
+      for (const rel of packedFiles) {
+        const packedBytes = readFileSync(path.join(packedRoot, rel));
+        const canonicalBytes = readFileSync(path.join(canonicalRoot, rel));
+        expect(packedBytes.equals(canonicalBytes)).toBe(true);
+      }
     }
   });
 

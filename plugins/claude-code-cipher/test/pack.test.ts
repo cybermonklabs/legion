@@ -1,11 +1,25 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
 const SKILLS = path.join(REPO_ROOT, "skills");
+const EXPECTED_SKILLS = ["agent-secrets"];
+
+function allFiles(directory: string): string[] {
+  const result: string[] = [];
+  for (const name of readdirSync(directory)) {
+    const full = path.join(directory, name);
+    if (statSync(full).isDirectory()) {
+      result.push(...allFiles(full));
+    } else {
+      result.push(full);
+    }
+  }
+  return result;
+}
 
 describe("the packed @sjawhar/claude-code-cipher", () => {
   const scratch = mkdtempSync(path.join(tmpdir(), "claude-code-cipher-pack-"));
@@ -43,24 +57,43 @@ describe("the packed @sjawhar/claude-code-cipher", () => {
     ).toBe(0);
   });
 
-  test("the tarball contains skills/agent-secrets with SKILL.md and references", () => {
-    const skillDir = path.join(unpacked, "skills", "agent-secrets");
-    expect(existsSync(skillDir)).toBe(true);
-    expect(existsSync(path.join(skillDir, "SKILL.md"))).toBe(true);
-    expect(existsSync(path.join(skillDir, "references"))).toBe(true);
+  test("skills/ holds exactly agent-secrets", () => {
+    const shipped = readdirSync(path.join(unpacked, "skills"))
+      .filter((n) => n !== ".gitkeep")
+      .sort();
+    expect(shipped).toEqual(EXPECTED_SKILLS);
   });
 
-  test("skills/agent-secrets matches the canonical source", () => {
-    const packed = readFileSync(path.join(unpacked, "skills", "agent-secrets", "SKILL.md"), "utf8");
-    const canonical = readFileSync(path.join(SKILLS, "agent-secrets", "SKILL.md"), "utf8");
-    expect(packed).toEqual(canonical);
+  test("every file of each shipped skill matches the canonical source byte-for-byte", () => {
+    for (const skill of EXPECTED_SKILLS) {
+      const packedRoot = path.join(unpacked, "skills", skill);
+      const canonicalRoot = path.join(SKILLS, skill);
+      const packedFiles = allFiles(packedRoot)
+        .map((f) => path.relative(packedRoot, f))
+        .sort();
+      const canonicalFiles = allFiles(canonicalRoot)
+        .map((f) => path.relative(canonicalRoot, f))
+        .sort();
+      expect(packedFiles).toEqual(canonicalFiles);
+      for (const rel of packedFiles) {
+        const packedBytes = readFileSync(path.join(packedRoot, rel));
+        const canonicalBytes = readFileSync(path.join(canonicalRoot, rel));
+        expect(packedBytes.equals(canonicalBytes)).toBe(true);
+      }
+    }
   });
 
-  test("the tarball contains .claude-plugin/plugin.json with name 'cipher'", () => {
+  test("the manifest has name 'cipher', a version matching package.json, no hooks or MCP servers", () => {
     const pluginJson = JSON.parse(
       readFileSync(path.join(unpacked, ".claude-plugin", "plugin.json"), "utf8")
     );
+    const packageJson = JSON.parse(readFileSync(path.join(unpacked, "package.json"), "utf8"));
     expect(pluginJson.name).toBe("cipher");
+    expect(typeof pluginJson.version).toBe("string");
+    expect(pluginJson.version.length).toBeGreaterThan(0);
+    expect(pluginJson.version).toBe(packageJson.version);
+    expect(pluginJson.hooks).toBeUndefined();
+    expect(pluginJson.mcpServers).toBeUndefined();
   });
 
   test("no packed member is writable by group or others", () => {
