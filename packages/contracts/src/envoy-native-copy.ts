@@ -16,7 +16,6 @@ export const COPY_PUBLISHERS = ["agent", "dispatch", "github", "envoy", "legion-
 export type CopyPublisher = (typeof COPY_PUBLISHERS)[number];
 export const COPY_KINDS = ["message", "too_large", "project_removed", "gap"] as const;
 export type CopyKind = (typeof COPY_KINDS)[number];
-/** Fan-out's own words for why mail may be missing, which a gap entry names. */
 export const FANOUT_GAP_REASONS = [
   "stood_still",
   "log_lost",
@@ -30,7 +29,6 @@ export const FANOUT_GAP_REASONS = [
 export type FanoutGapReason = (typeof FANOUT_GAP_REASONS)[number];
 
 interface HeaderField extends FormField {
-  /** The header that carries the field. Its Go constant is CopyHeader and the field's Go name. */
   readonly header: string;
 }
 
@@ -114,8 +112,6 @@ type SourceField = Extract<
   { readonly absentWith: readonly unknown[] }
 >["name"];
 
-/** A stored copy's headers. A gap entry's header names no source message: no log_seq, list_seq
- *  or log_time. */
 export type CopyHeader =
   | (Required<HeaderFields> & { readonly kind: Exclude<CopyKind, "gap"> })
   | (Omit<HeaderFields, SourceField | "kind"> & { readonly kind: "gap" });
@@ -138,8 +134,6 @@ export function parseCopyHeader(lines: NativeHeaders): CopyHeader {
   return readFormObject(HEADER_FORMS, "CopyHeader", "copy header", Object.fromEntries(values));
 }
 
-/** Writes the headers that `header` holds, without transport headers, and refuses what
- *  parseCopyHeader refuses. */
 export function copyHeaderLines(header: CopyHeader): NativeHeaders {
   const held: Readonly<Record<string, unknown>> = header;
   const lines = COPY_HEADER_FIELDS.flatMap((field) =>
@@ -160,7 +154,6 @@ function headerBlockMaxBytes(gap: boolean): number {
   );
 }
 
-/** The largest header block of a copy, and of a gap entry, counted as headerBlockBytes counts. */
 export const COPY_HEADER_BLOCK_MAX_BYTES = headerBlockMaxBytes(false);
 export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(true);
 
@@ -252,11 +245,8 @@ export const COPY_WIRE_FORMS = {
   ],
 } as const satisfies Forms;
 
-/** The body of a copy of a message or of fan-out's too_large word. */
 export type CopyBody = FormValue<typeof COPY_WIRE_FORMS, "CopyBody">;
-/** The body of a project_removed word: the project that the session lost. */
 export type RemovalBody = FormValue<typeof COPY_WIRE_FORMS, "RemovalBody">;
-/** A gap entry's body: mail may be missing, and no source copy is named. */
 export type FanoutGap = FormValue<typeof COPY_WIRE_FORMS, "FanoutGap">;
 
 export const COPY_BODY_MAX_BYTES = formMaxBytes(COPY_WIRE_FORMS, "CopyBody");
@@ -277,7 +267,6 @@ function refuseOtherKinds(kind: CopyKind): void {
   }
 }
 
-/** Reads the body of a copy of kind message or too_large, and refuses every other kind. */
 export function decodeCopyBody(kind: CopyKind, body: string | Uint8Array): CopyBody {
   refuseOtherKinds(kind);
   return decodeForm(COPY_WIRE_FORMS, "CopyBody", body, COPY_BODY_MAX_BYTES);

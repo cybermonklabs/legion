@@ -18,8 +18,8 @@ const (
 	FanoutNewSessionNames = 5
 )
 
-// The longest key of FanoutBucket, and the longest subject of each of fan-out's keys there, its
-// bucket's $KV. prefix included.
+// The longest key that fan-out's key functions make, and the longest subject of each of fan-out's
+// keys, its bucket's $KV. prefix included.
 const (
 	FanoutKeyMaxBytes           = 1914
 	FanoutRowSubjectMaxBytes    = 1931

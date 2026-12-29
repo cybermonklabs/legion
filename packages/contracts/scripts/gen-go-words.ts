@@ -22,8 +22,6 @@ export function goConstBlock(
   return `${comment}\nconst (\n${lines.join("\n")}\n)\n`;
 }
 
-/** Throws for an upper-case export of `module` that `listed` names no Go name for, so a new
- *  constant cannot be left out of the generated Go unnoticed. */
 export function checkListed(source: string, module: object, listed: readonly string[]): void {
   for (const name of Object.keys(module)) {
     if (/^[A-Z][A-Z0-9_]*$/.test(name) && !listed.includes(name)) {

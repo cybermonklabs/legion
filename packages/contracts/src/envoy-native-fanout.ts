@@ -15,7 +15,6 @@ import {
 export const FANOUT_SLICES = 8;
 export const FANOUT_STEPS_MAX = 255;
 export const FANOUT_PROCESS_MAX_BYTES = 256;
-/** A new session's ordinary direct names, which fan-out counts waiting mail of at its first list. */
 export const FANOUT_NEW_SESSION_NAMES = 5;
 export const FANOUT_LOSS_STORES = ["log", "mailboxes"] as const;
 export type FanoutLossStore = (typeof FANOUT_LOSS_STORES)[number];
@@ -26,7 +25,6 @@ export const FANOUT_BEHIND_REASONS = [
   "rights_not_readable",
 ] as const;
 export type FanoutBehindReason = (typeof FANOUT_BEHIND_REASONS)[number];
-/** Why a slice stands still, as its place's `stopped` names it. */
 export const FANOUT_STOP_CAUSES = [
   "sign_note",
   "loss_look",
@@ -84,12 +82,10 @@ function keyMaxBytes(kind: KeyKind): number {
   return prefix.length + tail;
 }
 
-/** The longest key that fan-out's key functions make. */
 export const FANOUT_KEY_MAX_BYTES = Math.max(
   ...(Object.keys(FANOUT_KEYS) as KeyKind[]).map(keyMaxBytes)
 );
 
-/** The longest subject of each key, its bucket's `$KV.` prefix included. */
 export const FANOUT_ROW_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Row");
 export const FANOUT_BEHIND_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Behind");
 export const FANOUT_PLACE_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Place");
@@ -518,8 +514,6 @@ export type FanoutNameCount = Form<"FanoutNameCount">;
 export type FanoutNewSession = Form<"FanoutNewSession">;
 export type FanoutBehind = Form<"FanoutBehind">;
 type SignFields = Form<"FanoutSign">;
-/** A loss sign: a copy or log sign names its message's digest, a row-entry sign its list entry's
- *  writer id. */
 export type FanoutSign =
   | (Omit<SignFields, "write_id"> & { readonly publication_digest: string })
   | (Omit<SignFields, "publication_digest"> & { readonly write_id: string });

@@ -462,6 +462,10 @@
       {
         "kind": "project_removed",
         "text": "{\"first_at\":1798500000000,\"origin_project\":\"ACME\",\"first_at\":1798500000001}"
+      },
+      {
+        "kind": "project_removed",
+        "text": "{\"first_at\":1798500000000,          \"origin_project\":\"ACME\"}"
       }
     ]
   },

@@ -101,8 +101,6 @@ export const FRAME_REFUSAL_REASONS = [
 export type FrameRefusalReason = (typeof FRAME_REFUSAL_REASONS)[number];
 
 export const STREAM_ID_MAX_BYTES = 64;
-/** A mailbox or log identity under which that store's numbers count (`mailbox_id`, `log_id`): its
- *  `envoy_stream_id`, a dot and fan-out's loss value for it, 65 bytes today. */
 export const STORE_IDENTITY_MAX_BYTES = 97;
 export const PROJECT_KEY_MAX_BYTES = 10;
 export const JETSTREAM_HEADER_MAX_BYTES = 65535;

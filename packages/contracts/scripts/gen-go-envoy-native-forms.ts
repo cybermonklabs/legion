@@ -1,10 +1,6 @@
 import type { FormField, Forms } from "../src/envoy-native-forms";
 import { blockComment, goWordList } from "./gen-go-words";
 
-/** The Go codecs of the forms of one table of src/envoy-native-forms.ts: each form's type, reader
- *  and writer, and for each form in `roots` Decode<Form> and an Encode that decodes what it wrote,
- *  with Go constants and lists of every field's words. The readers that the codecs call for each
- *  kind are hand-written in listenerwire/native/forms.go. */
 export function renderGoForms(
   forms: Forms,
   docs: Readonly<Record<string, string>>,
@@ -25,7 +21,6 @@ export function renderGoForms(
   return [goWords(forms), ...types].join("\n\n");
 }
 
-/** The Go constants and list of the words of each word field of `forms`. */
 export function goWords(forms: Forms): string {
   const words = new Map<string, string>();
   for (const [name, fields] of Object.entries(forms)) {
@@ -41,7 +36,6 @@ export function goWords(forms: Forms): string {
   return [...words.values()].join("\n\n");
 }
 
-/** The packages that generated Go code calls. */
 export function goImports(code: string): string {
   const used = [
     ["encoding/json", "json."],
@@ -143,9 +137,6 @@ interface Standing {
   readonly loose?: string;
 }
 
-/** Where a field may stand and where it must, as Go conditions on the fields read before it. The
- *  reader tests a word field that `absentWith` names in the record, which it may not have read
- *  yet; the writer tests it in the value. */
 function standing(forms: Forms, name: string, field: FormField, side: "read" | "write"): Standing {
   const fields = fieldsOf(forms, name);
   const open = field.when === undefined ? [] : [`v.${earlier(fields, field, field.when).go} > 0`];
@@ -263,7 +254,6 @@ function readStatement(forms: Forms, name: string, field: FormField): string {
   return `${require}if r.has(${k}) {\n${refuse}${read}\n}`;
 }
 
-/** The function that reads form `name` from a record reader, field by field. */
 export function readFunction(forms: Forms, name: string): string {
   const fields = fieldsOf(forms, name);
   const always = fields.filter(isAlways);
@@ -279,7 +269,6 @@ return v
 `;
 }
 
-/** The Go text of a field whose kind writes one string with nothing to escape, held in `value`. */
 export function goPlainText(field: FormField, value: string): string {
   switch (field.kind) {
     case "uint":
@@ -301,8 +290,6 @@ export function goPlainText(field: FormField, value: string): string {
   }
 }
 
-/** The condition under which a writer writes a field: always, where the field is not zero, or
- *  also where it must stand, so that the decode after the write refuses what does not hold. */
 export function writeCondition(forms: Forms, name: string, field: FormField): string {
   if (isAlways(field)) return "true";
   const { required } = standing(forms, name, field, "write");
@@ -384,7 +371,6 @@ ${listGuards(forms, name)}return checked(write${name}(&v), Decode${name})
 `;
 }
 
-/** The Go type of form `name`, with a doc comment for each field. */
 export function goStruct(forms: Forms, name: string, doc: string): string {
   return `${blockComment(doc, "// ").join("\n")}
 type ${name} struct {

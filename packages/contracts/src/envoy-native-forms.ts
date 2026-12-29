@@ -25,19 +25,6 @@ import {
 } from "./envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
-/**
- * How a field of a stored form is written. `uint` and `time` are decimal texts of a uint64 and of
- * nanoseconds since 1970 up to the int64 bound, `seq` the decimal text of a number that a client
- * library reads, up to 2^53 − 1, `ms` a JSON number of milliseconds up to 2^53 − 1, `store` a
- * mailbox or log identity, `stream` a stream's own identity, `id` 32 and `digest` 64 lowercase
- * hexadecimal characters, `prior_id` an id or empty, `text` printable text of at most `max` bytes,
- * `list` one JSON object of at most `max` bytes kept as its text, `word` one of `words`, `true` a
- * flag that stands only as true, `uints` at most `max` uint64 decimal texts, `mentions` session ids
- * to texts of at most `max` bytes as encoded, `subject` and `project` a message's origin, the
- * project empty for none, `project_key` a project key that is never empty, and `envelope` a text of
- * at most `max` bytes as an encoded JSON string. A field of any other kind holds a form of its own
- * table, which that kind names.
- */
 export type FieldKind =
   | "uint"
   | "seq"
@@ -59,33 +46,22 @@ export type FieldKind =
   | "project_key"
   | "envelope";
 
-/** One field of a stored form, which the Go generator reads too. `Name` is a form of its table. */
 export interface FormField<Name extends string = string> {
   readonly name: string;
   readonly go: string;
   readonly kind: FieldKind | Name;
   readonly doc: string;
-  /** May be absent where it may stand. A field that is not optional stands wherever it may. */
   readonly optional?: true;
-  /** A uint that is never 0: an optional one is absent instead. */
   readonly positive?: true;
-  /** Stands only while this earlier uint field is above 0. */
   readonly when?: string;
-  /** Never stands while this earlier field stands. */
   readonly unless?: string;
-  /** With `when`: may stand while its condition fails too. */
   readonly kept?: true;
-  /** With `when`: need not stand while this earlier flag stands, and is never 0 there. */
   readonly optionalWith?: string;
-  /** A uint that is 0 while this earlier field is the empty text. */
   readonly zeroUnless?: string;
-  /** Never stands while this word field of the record holds this word. */
   readonly absentWith?: readonly [field: string, word: string];
   readonly words?: readonly string[];
-  /** The prefix of the Go constants of `words`. */
   readonly wordPrefix?: string;
   readonly max?: number;
-  /** A list of exactly this many values of the form that `kind` names. */
   readonly exactly?: number;
 }
 
@@ -124,8 +100,6 @@ type MayBeAbsent<F> = F extends
 type FieldOf<T, N extends keyof T> = T[N] extends readonly (infer F)[] ? F : never;
 type NameOf<F> = F extends { readonly name: infer S extends string } ? S : never;
 
-/** The value of form `N` of table `T`, as its decoder gives it and its encoder takes it. Every
- *  field of `T` is of a field kind or names a form of `T`. */
 export type FormValue<T extends Table<T>, N extends keyof T> = {
   readonly [F in FieldOf<T, N> as MayBeAbsent<F> extends true ? never : NameOf<F>]: FieldValue<
     T,
@@ -138,9 +112,8 @@ export type FormValue<T extends Table<T>, N extends keyof T> = {
   >;
 };
 
-/** The most bytes of a uint64 and of an int64 time as decimal text. */
-export const UINT_TEXT_MAX_BYTES = SEQUENCE_MAX.toString().length;
-export const TIME_TEXT_MAX_BYTES = INT64_MAX.toString().length;
+const UINT_TEXT_MAX_BYTES = SEQUENCE_MAX.toString().length;
+const TIME_TEXT_MAX_BYTES = INT64_MAX.toString().length;
 const SEQ_MAX = BigInt(JSON_SEQUENCE_MAX);
 const SEQ_TEXT_MAX_BYTES = String(JSON_SEQUENCE_MAX).length;
 
@@ -383,8 +356,6 @@ function writeForm(forms: Forms, name: string, value: unknown): string {
 
 const quoted = (bytes: number) => bytes + 2;
 
-/** The most bytes of the text of a field whose kind writes it as a JSON string that escapes
- *  nothing. */
 export function plainTextMaxBytes(field: FormField): number {
   switch (field.kind) {
     case "uint":
@@ -447,9 +418,6 @@ function valueMaxBytes(forms: Forms, field: FormField): number {
   }
 }
 
-/** The most bytes an encoding of form `name` holds, every field at its bound. A field that `unless`
- *  names stands apart from the field that it excludes, and a field with `absentWith` apart from
- *  its word, so the largest of those encodings counts. */
 export function formMaxBytes(forms: Forms, name: string): number {
   const fields = formOf(forms, name);
   type Variant = {
@@ -491,13 +459,10 @@ export function formMaxBytes(forms: Forms, name: string): number {
   );
 }
 
-/** Reads `value`, an object that holds the fields of form `name` already parsed, and refuses what
- *  the form does not hold. */
 export function readFormObject<T>(forms: Forms, name: string, what: string, value: object): T {
   return readForm(forms, name, RecordReader.of(what, value), new WeakMap()) as T;
 }
 
-/** Reads form `name` from `body`, and refuses an object of it that names a member twice. */
 export function decodeForm<T>(
   forms: Forms,
   name: string,
@@ -510,7 +475,6 @@ export function decodeForm<T>(
   return readForm(forms, name, RecordReader.of(name, value), sources) as T;
 }
 
-/** Encodes value in the one text that decodeForm reads back to it, and refuses what it refuses. */
 export function encodeForm(forms: Forms, name: string, value: unknown, maxBytes: number): string {
   const text = writeForm(forms, name, value);
   decodeForm(forms, name, text, maxBytes);

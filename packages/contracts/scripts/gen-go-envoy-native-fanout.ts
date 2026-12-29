@@ -108,7 +108,7 @@ func Fanout${kind}Key(${params}) (string, error) { return ${call} }`;
     .join("\n\n");
   const body = `${constants("// The numbers of fan-out's slices and the bounds of its values' parts.", SIZES)}
 ${constants(
-  "// The longest key of FanoutBucket, and the longest subject of each of fan-out's keys there, its\n// bucket's $KV. prefix included.",
+  "// The longest key that fan-out's key functions make, and the longest subject of each of fan-out's\n// keys, its bucket's $KV. prefix included.",
   SUBJECTS
 )}
 ${constants("// The most bytes of an encoding of each of fan-out's stored values.", VALUES)}
