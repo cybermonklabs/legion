@@ -72,6 +72,24 @@ cat > "$pkg/empty.test.ts" <<'EOF'
 if (!(globalThis as any).cli) throw new Error('empty module missed preload');
 console.log('empty module evaluated');
 EOF
+cat > "$pkg/nested-suites.test.ts" <<'EOF'
+import { beforeEach, describe, test } from 'bun:test';
+const north = ["north"];
+Object.defineProperty(north, "0", {
+  get() {
+    test("from nested suite table getter", () => { throw new Error("getter test body ran"); }, 4321);
+    return "north";
+  },
+});
+describe('outer', () => {
+  describe.each([north, ["south"]])("region %s", (region) => {
+    if (region !== "north" && region !== "south") throw new Error("native table argument changed");
+    beforeEach(() => { throw new Error("nested suite hook ran"); }, 9000);
+    test.each([["first"], ["second"]])("%s", () => { throw new Error("nested suite test ran"); },
+      region === "north" ? 20000 : 10000);
+  });
+});
+EOF
 cat > "$scratch/tail-frame.test.ts" <<'EOF'
 import { describe, test } from 'bun:test';
 const observe = new Proxy(() => {}, {
@@ -436,6 +454,7 @@ run imported ./import-a.test.ts ./import-b.test.ts
 BUN_REGISTRATION_TEST_PRELOAD_OVERRIDES=1 run one-parallel-entry --parallel=2 ./b.test.cjs
 BUN_REGISTRATION_TEST_PRELOAD_OVERRIDES=1 run one-worker --parallel=1 ./a.test.ts ./b.test.cjs
 run empty ./empty.test.ts
+run nested-suites ./nested-suites.test.ts
 implicit_global_capture
 native_defaults
 timeout_precedence_matrix
@@ -515,6 +534,18 @@ for (const arm of ["one-parallel-entry", "one-worker"]) {
 const empty = await load("empty");
 assert.deepEqual(empty.entries, ["pkg/empty.test.ts"]);
 assert.deepEqual(empty.rows.filter(isCandidate), []);
+const nestedSuites = await load("nested-suites");
+assert.deepEqual(nestedSuites.entries, ["pkg/nested-suites.test.ts"]);
+assert.deepEqual(nestedSuites.rows.filter(isCandidate).map(({name, suite, timeout}) =>
+  [suite.map(({title}) => title), name, timeout]), [
+  [["outer"], "from nested suite table getter", 4321],
+  [["outer", "region north"], "beforeEach", 9000],
+  [["outer", "region north"], "first", 20000],
+  [["outer", "region north"], "second", 20000],
+  [["outer", "region south"], "beforeEach", 9000],
+  [["outer", "region south"], "first", 10000],
+  [["outer", "region south"], "second", 10000],
+]);
 const dom = await load("dom");
 assert.deepEqual(dom.rows.filter(isCandidate).map(({kind, name}) => [kind, name]), [
   ["hook", "afterAll"], ["row", "claims"], ["hook", "afterAll"], ["row", "since"],

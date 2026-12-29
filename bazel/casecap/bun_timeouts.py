@@ -14,7 +14,7 @@ import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
-from bazel_patterns import manifest_of
+from bazel_patterns import bazel_args, manifest_of
 from casecap.graph import EXCEPTIONS, read_rows
 from casecap.registrations import compare_target, milliseconds, read_bundle, source_positions, source_site, workflow_identity
 
@@ -340,7 +340,7 @@ def syntax_inputs(old_files, old, head, *, positions=None):
                                      or "setDefaultTimeout" in text or "jest.setTimeout" in text):
                 unique = path if prior == current else f"{rev}:{path}"
                 previous = result.get(unique, [path, text, ()])
-                result[unique] = [path, text, sorted(set(previous[2]) | set(requested))]
+                result[unique] = [path, text, sorted(set(previous[2]) | set(requested)), prior != current]
                 ids[path] = unique
     return result, before, after
 
@@ -363,30 +363,93 @@ def expanded_bun_runner(graph, public):
     return service
 
 
+_BUN_RUNFILE = "$(rlocationpath @bun//:bun)"
+_RUNFILE_WORD = re.compile(r"\$\(rlocationpath [^()\s]+\)")
+_RUNNER_OPTIONS = {
+    "--junit": 0, "--case-cap-checker": 3, "--check": 1, "--tmpdir-left-empty": 0,
+    "--output-file": 1, "--checkout": 0, "--git-index": 1, "--git-index-ids": 0,
+    "--runfile-kinds": 1, "--store-in-copy": 0, "--overlay": 1,
+}
+
+
+def literal_bazel_words(arguments):
+    """Apply Bazel's Bourne tokenizer after expanding only literal `$$` references."""
+    words = []
+    for argument in arguments:
+        # Hide escaped dollars from bazel_args' preservation of location expressions.
+        if "\0" in argument:
+            raise ValueError("NUL in a Bun command argument")
+        literal = argument.replace("$$", "\0")
+        if "$" in literal:
+            raise ValueError(f"unresolved Bazel expansion in Bun command argument {argument!r}")
+        words.extend(word.replace("\0", "$") for word in bazel_args((literal,)))
+    return words
+
+
+def runner_argv(graph, runner):
+    """Find the command boundary after consuming the runner's own option operands."""
+    raw = graph.values(runner, "args")
+    args = []
+    for attribute in raw[raw.index(_BUN_RUNFILE):]:
+        if _RUNFILE_WORD.fullmatch(attribute):
+            args.append((attribute, True))
+        else:
+            args.extend((word, False) for word in literal_bazel_words((attribute,)))
+    if len(args) < 5 or args[2][1] or not args[2][0]:
+        raise ValueError("Bun runner has no literal directory and command")
+    index = 3
+    while index < len(args) and args[index] != ("--", False):
+        option, expansion = args[index]
+        if expansion or option not in _RUNNER_OPTIONS:
+            raise ValueError(f"unproved Bun runner option {option!r}")
+        index += 1 + _RUNNER_OPTIONS[option]
+    if index >= len(args) - 1:
+        raise ValueError("Bun runner has no command after --")
+    command = args[index + 1:]
+    if any(expansion for _, expansion in command):
+        raise ValueError("unresolved Bazel runfile expansion in Bun command")
+    return args[2][0], [word for word, _ in command], tuple(args[:index])
+
+
 def runner_command(graph, runner, files):
-    args = graph.values(runner, "args")
-    directory = args[args.index("$(rlocationpath @bun//:bun)") + 2]
+    directory, command, _ = runner_argv(graph, runner)
     manifest = str(PurePosixPath(directory) / "package.json")
-    return directory, command_words(list(args[args.index("--") + 1:]), files.get(manifest, "{}"))
+    return directory, command_words(command, files.get(manifest, "{}"))
+
+
+def launch_proof(graph, target, command, preloads):
+    """Include wrapper words alongside the native command and its resolved preloads."""
+    if graph is None:
+        return None
+    try:
+        _, _, wrapper = runner_argv(graph, target)
+        environment = runner_env(graph, expanded_bun_runner(graph, target))
+    except (ValueError, KeyError, IndexError):
+        return None
+    return wrapper, environment, command, preloads
 
 
 def runner_env(graph, runner):
     return {row["key"]: row["value"] for row in graph.rules[runner].attrs.get("env", {}).get("stringDictValue", ())}
 
 
-def graph_commands(graph, files, problems):
+def graph_commands(graph, files, problems, *, unresolved=None, side=""):
     for rule in graph.tests():
-        if "--junit" not in graph.values(rule, "args"):
+        if ("--junit" not in graph.values(rule, "args")
+                and "bun-case-cap" not in graph.values(rule, "tags")):
             continue
+        label = rule
         try:
             runner = expanded_bun_runner(graph, rule)
-            directory, words = runner_command(graph, rule, files)
             label = runner_env(graph, runner).get("LEGION_CASE_CAP_TARGET", rule)
             if label == rule and rule.endswith("_service") and graph.rules[rule].kind == "service_test":
                 label = rule.removesuffix("_service")
+            directory, words = runner_command(graph, rule, files)
             yield label, directory, words
         except (ValueError, KeyError, IndexError) as error:
-            problems.append(f"{rule}: {error}")
+            if unresolved is not None:
+                unresolved.add(label)
+            problems.append(f"UNKNOWN: {side}{label}: {error}")
 
 
 def manifest_commands(files):
@@ -424,9 +487,8 @@ def config_values(files):
                 yield path, timeout
 
 
-def read_caps(text, commands):
+def read_caps(text, targets):
     cases = defaultdict(list)
-    targets = {command[0] for command in commands}
     for (target, runner, case), row in read_rows(text.encode(), EXCEPTIONS, labels=targets).items():
         if runner == "bun":
             cases[(target, *json.loads(case))].append(row.cap * 1000)
@@ -554,11 +616,49 @@ def committed_setters(path, preload, worker, ids, scanned):
         yield (path, call["line"], call["column"]), preload, bound
 
 
-def committed_registrations(paths, ids, scanned, setters):
+def leading_imported_default(graph, target, entry, record, rows, ids, scanned):
+    """Prove a single default transition before the first registration in the entry."""
+    if graph is None or not rows or record["setters"][0]["position"] != 0 or any(row["preload"] for row in rows):
+        return None
+    leading = scanned.get(ids.get(entry), {}).get("leadingImport")
+    if leading is None:
+        return None
+    module, name = leading["binding"]
+    if not module.startswith(("./", "../")):
+        return None
+    members = action_sources(graph, target)
+    if entry not in members:
+        return None
+    stem = posixpath.normpath(posixpath.join(posixpath.dirname(entry), module))
+    suffixes = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts", ".json")
+    matches = members & ({stem} | {stem + suffix for suffix in suffixes} |
+                         {f"{stem}/index{suffix}" for suffix in suffixes})
+    if len(matches) != 1:
+        return None
+    helper, = matches
+    exports = scanned.get(ids.get(helper), {}).get("phaseExports")
+    if not exports or name not in exports["functions"]:
+        return None
+    function = exports["functions"][name]
+    bound = leading["number"]
+    const = leading["constant"]
+    if const is not None and const[0] == module:
+        bound = exports["constants"].get(const[1])
+    first = rows[0]
+    if (not milliseconds(bound) or first["kind"] != "hook" or first["name"] != function["name"]
+            or first["suite"] or source_site(first) != (helper, *function["hook"])
+            or first["caller"] != [entry, *leading["caller"]]):
+        return None
+    origins = {row["site"][0] for row in rows if row["site"] is not None}
+    if not origins <= members:
+        return None
+    return [((helper, *function["setter"]), False, bound)], origins - {entry}
+
+
+def committed_registrations(paths, ids, scanned, setters, *, later_sources=None):
     calls, required = {}, {}
-    for path in paths:
-        # An entry is last. Everything preceding it is an ordered preload.
-        preload = path != paths[-1]
+    for path in (*paths, *sorted(later_sources or ())):
+        preload = path in paths[:-1]
         setters_in_phase = [site for site, is_preload, _ in setters if is_preload == preload]
         for call in scanned.get(ids.get(path), {}).get("calls", ()):
             if call["kind"] not in {"row", "hook"}:
@@ -568,6 +668,8 @@ def committed_registrations(paths, ids, scanned, setters):
             table = execution["table"]
             site = (path, *table["site"]) if table is not None else declaration
             calls[site] = call
+            if path not in paths:
+                continue
             if setters_in_phase:
                 count = execution["calls"]
                 if count == 0:
@@ -578,6 +680,8 @@ def committed_registrations(paths, ids, scanned, setters):
                     preload or any(setter[0] == path and declaration < setter for setter in setters_in_phase)
                 )
                 if count is None or deferred or (call["table"] and table is None):
+                    if later_sources is not None and not preload:
+                        continue
                     raise ValueError(f"{path}:{call['line']}: cannot establish committed {call['kind']} "
                                      "registrations against the Bun default setters")
                 required[site] = table["count"] if table is not None else count
@@ -586,10 +690,10 @@ def committed_registrations(paths, ids, scanned, setters):
     return calls, required
 
 
-def registration_origin(row, calls, required, setters):
+def registration_origin(row, calls, required, setters, *, single_phase=False):
     origin = source_site(row)
     call = calls.get(origin)
-    if (call is None or call["registrationContext"] is not None or call["kind"] != row["kind"]
+    if (call is None or (not single_phase and call["registrationContext"] is not None) or call["kind"] != row["kind"]
             or (row["kind"] == "hook" and json.loads(call["key"])[-2] != row["name"])
             or (row["kind"] == "row" and not (call["computed"] or call["table"])
                 and call["id"][-1] != row["name"])):
@@ -619,7 +723,7 @@ def position_before(row, origin, setter, files_by_phase):
     return tuple(origin[1:]) < site[1:]
 
 
-def action_defaults(receipt, command, preloads, ids, scanned):
+def action_defaults(receipt, command, preloads, ids, scanned, *, graph=None):
     directory, words = command
     if ("" if directory == "." else directory, list(words)) != (receipt["directory"], receipt["arguments"]):
         raise ValueError("discovered Bun command differs from the committed rule graph")
@@ -644,31 +748,40 @@ def action_defaults(receipt, command, preloads, ids, scanned):
             raise ValueError(f"{entry}: selected Bun entry also runs as a preload")
         expected = preload_events + list(committed_setters(entry, False, worker, ids, scanned))
         actual = [(tuple(item["site"]), item["preload"], item["timeout"]) for item in record["setters"]]
+        rows = rows_by_entry[entry]
+        later_sources = None
+        if not expected and not multiple and len(actual) == 1:
+            proof = leading_imported_default(graph, receipt["target"], entry, record, rows, ids, scanned)
+            if proof is not None:
+                expected, later_sources = proof
         if actual != expected:
             raise ValueError(f"{entry}: Bun default setters differ from the committed source and preload order")
         schedules[entry] = expected
-        rows = rows_by_entry[entry]
         setter_files = {
             preload: tuple(site[0] for site, phase, _ in expected if phase == preload)
             for preload in (False, True)
         }
         if expected:
-            calls, required = committed_registrations((*preloads, entry), ids, scanned, expected)
+            paths = (*preloads, entry)
+            extra = None if later_sources is None else later_sources - set(paths)
+            calls, required = committed_registrations(paths, ids, scanned, expected, later_sources=extra)
             files_by_phase = {True: {path: index for index, path in enumerate(preloads)}, False: {entry: 0}}
-            origins = [registration_origin(row, calls, required, expected) for row in rows]
+            origins = [registration_origin(row, calls, required, expected, single_phase=later_sources is not None)
+                       for row in rows]
             counts = Counter(origins)
             for site, count in required.items():
                 if counts[site] != count:
                     raise ValueError(f"{entry}: missing or repeated committed {calls[site]['kind']} registrations at "
                                      f"{site[0]}:{site[1]}")
         for index, row in enumerate(rows):
-            seen = 0
-            for event, item in zip(expected, record["setters"], strict=True):
-                precedes = not position_before(row, origins[index], event, files_by_phase)
-                if precedes != (item["position"] <= index):
-                    raise ValueError(f"{entry}: recorded registration has a different phase or order from its "
-                                     "committed Bun default setter")
-                seen += precedes
+            seen = 1 if later_sources is not None else 0
+            if not seen:
+                for event, item in zip(expected, record["setters"], strict=True):
+                    precedes = not position_before(row, origins[index], event, files_by_phase)
+                    if precedes != (item["position"] <= index):
+                        raise ValueError(f"{entry}: recorded registration has a different phase or order from its "
+                                         "committed Bun default setter")
+                    seen += precedes
             limit = expected[seen - 1][2] if seen else initial
             if row["default"] != limit:
                 raise ValueError(f"{entry}: recorded Bun default {row['default']} ms differs from {limit} ms "
@@ -725,34 +838,111 @@ def phase_evidence(receipt, phases, hooks):
     return evidence
 
 
-def runtime_findings(receipts, commands, before_sources, after_sources, scanned):
+def statement_positions(path, evidence):
+    contexts, statements = [], []
+    executable_context = 0
+    for text, registration, hoisted in evidence["statements"]:
+        statements.append((path, executable_context, text))
+        if not registration:
+            contexts.append(text)
+            if not hoisted:
+                executable_context += 1
+    sites = {}
+    for address, (statement, offset) in evidence["sites"].items():
+        line, column = map(int, address.split(":"))
+        sites[path, line, column] = (*statements[statement], offset)
+    return contexts, sites
+
+
+def source_rule_positions(before_ids, after_ids, scanned):
+    identical = set()
+    prior, current = {}, {}
+    for path in before_ids.keys() & after_ids.keys():
+        before, after = before_ids[path], after_ids[path]
+        if before == after:
+            identical.add(path)
+            continue
+        left, right = scanned[before]["topLevel"], scanned[after]["topLevel"]
+        if left is None or right is None:
+            continue
+        old_context, old_sites = statement_positions(path, left)
+        new_context, new_sites = statement_positions(path, right)
+        if old_context == new_context:
+            prior.update(old_sites)
+            current.update(new_sites)
+    return identical, prior, current
+
+
+def action_source_proofs(graph, receipt, identical, statements):
+    members = action_sources(graph, receipt["target"])
+    sites = {}
+    for row in receipt["rows"]:
+        for record in (row, *row["suite"]):
+            for address in (record["site"], record["caller"]):
+                if address is not None and address[0] in members:
+                    site = tuple(address)
+                    if site[0] in identical:
+                        sites[site] = site
+                    elif site in statements:
+                        sites[site] = statements[site]
+    return sites
+
+
+def action_callback_proofs(graph, receipt, preloads, anchors):
+    """Use only direct callback evidence backed by the action's source inputs."""
+    members = action_sources(graph, receipt["target"])
+    return {site: anchors[site] for row in receipt["rows"]
+            if (site := source_site(row)) in anchors and site[0] in members
+            and (site[0] in preloads if row["preload"] else site[0] == row["entry"])}
+
+
+def runtime_findings(receipts, commands, before_sources, after_sources, scanned, *, graphs=(None, None)):
+    base_graph, head_graph = graphs
     before_ids, old_launches = before_sources
     after_ids, new_launches = after_sources
     base, head = receipts
     before_anchors, before_grants, before_hooks, before_phase_anchors = source_evidence(before_ids, scanned)
     head_anchors, head_grants, head_hooks, head_phase_anchors = source_evidence(after_ids, scanned)
+    identical, old_statements, new_statements = source_rule_positions(before_ids, after_ids, scanned)
     prior = {}
     for target, receipt in base.items():
         command, preloads = old_launches[target]
         try:
-            prior[target] = action_defaults(receipt, command, preloads, before_ids, scanned)
+            prior[target] = action_defaults(receipt, command, preloads, before_ids, scanned, graph=base_graph)
         except ValueError as error:
             yield f"UNKNOWN: base {target}: {error}"
     for target, receipt in head.items():
-        if target in base and target not in prior:
-            continue
         command, preloads = new_launches[target]
         try:
-            current = action_defaults(receipt, command, preloads, after_ids, scanned)
+            current = action_defaults(receipt, command, preloads, after_ids, scanned, graph=head_graph)
+            if target in base and target not in prior:
+                continue
             previous = prior.get(target)
             limits = phase_limits(previous, current, receipt)
             before_evidence = phase_evidence(base[target], previous[3], before_hooks) if previous is not None else None
-            before, after = commands[target]
+            before, after = commands.get(target, ((previous or current)[0], current[0]))
+            callback_proofs = {}, {}
+            source_proofs = {}, {}
+            if previous is not None:
+                old_command, old_preloads = old_launches[target]
+                before_launch = launch_proof(base_graph, target, old_command, old_preloads)
+                after_launch = launch_proof(head_graph, target, command, preloads)
+                if before_launch is not None and before_launch == after_launch:
+                    callback_proofs = (
+                        action_callback_proofs(base_graph, base[target], old_preloads, before_phase_anchors),
+                        action_callback_proofs(head_graph, receipt, preloads, head_phase_anchors),
+                    )
+                if before_launch is not None and after_launch is not None:
+                    source_proofs = (
+                        action_source_proofs(base_graph, base[target], identical, old_statements),
+                        action_source_proofs(head_graph, receipt, identical, new_statements),
+                    )
             yield from compare_target(
                 base.get(target), receipt, before, after, before_anchors, head_anchors,
                 before_grants, head_grants, before_hooks=before_hooks, head_hooks=head_hooks,
                 fallback_limits=limits,
-                phase_anchors=(before_phase_anchors, head_phase_anchors),
+                phase_anchors=callback_proofs,
+                source_proofs=source_proofs,
                 before_evidence=before_evidence, head_evidence=phase_evidence(receipt, current[3], head_hooks),
             )
         except ValueError as error:
@@ -1113,8 +1303,10 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         # reason naming it, and every finding of the head still reports. No one can fix history.
         head = shaped_manifests(head, problems, "")
         old = shaped_manifests(old, problems, f"{base}:")
-        current_commands = list(graph_commands(graph, head, problems))
-        if not current_commands:
+        unresolved_head, unresolved_base = set(), set()
+        current_commands = list(graph_commands(graph, head, problems, unresolved=unresolved_head, side="head "))
+        current_targets = {target for target, _, _ in current_commands} | unresolved_head
+        if not current_targets:
             if any(graph.values(rule, "tags") and "bun-case-cap" in graph.values(rule, "tags") for rule in graph.tests()):
                 raise ValueError("no commands for Bun case-cap actions")
             return
@@ -1123,20 +1315,20 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         commands_changed = False
         new_targets = set()
         if previous_graph is not None:
-            compared_commands = list(graph_commands(previous_graph, old, problems))
+            compared_commands = list(graph_commands(previous_graph, old, problems, unresolved=unresolved_base, side="base "))
             old_commands = {target: (directory, words) for target, directory, words in compared_commands}
             commands_changed = sorted(compared_commands) != sorted(current_commands)
             if receipt_root is None and scope is not None and not scope and not commands_changed and not problems:
                 print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
                 return
-            new_targets = {target for target, _, _ in current_commands} - old_commands.keys()
+            new_targets = current_targets - old_commands.keys() - unresolved_base
         positions = None
         if receipt_root is not None:
             if previous_graph is None:
                 raise ValueError("UNKNOWN: the prior Bun rule graph is missing")
             packages = receipt_packages()
-            recorded_before = runtime_targets(old_commands, packages)
-            recorded_head = runtime_targets((command[0] for command in current_commands), packages)
+            recorded_before = runtime_targets(old_commands.keys() | unresolved_base, packages)
+            recorded_head = runtime_targets(current_targets, packages)
             bundle = Path(receipt_root)
             workflow_file = bundle / "workflow.json"
             identity = workflow_identity() if workflow_file.exists() or workflow_file.is_symlink() else None
@@ -1146,14 +1338,27 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 recorder_digest=recorder_digest(base if _RECEIPT_DRIVER in old_files else "HEAD"),
                 allow_empty=packages is not None, workflow=identity,
             )
+            unavailable = unresolved_base | unresolved_head
+            receipts = tuple({target: receipt for target, receipt in side.items() if target not in unavailable}
+                             for side in receipts)
             positions = source_positions(*receipts)
         old_exports, head_exports = workspace_exports(old), workspace_exports(head)
         preload_sources = set()
         file_commands = []
         for target, directory, words in current_commands:
-            after = command_timeout(words)
+            try:
+                after = command_timeout(words)
+            except ValueError as error:
+                problems.append(f"{target}: {error}")
+                continue
+            if target in unresolved_base:
+                continue
             before_dir, before_words = old_commands.get(target, (directory, () if target in new_targets else words))
-            before = command_timeout(before_words, enforce=False)
+            try:
+                before = command_timeout(before_words, enforce=False)
+            except ValueError as error:
+                problems.append(f"UNKNOWN: base {target}: {error}")
+                continue
             if target not in new_targets and after > before:
                 problems.append(f"{target}: --timeout rose from {before} to {after} ms")
             members = action_sources(graph, target)
@@ -1167,9 +1372,8 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 for target in receipts[0]
             }
             new_launches = {
-                target: ((directory, words), preloads)
-                for target, directory, words, _, _, _, _, _, _, preloads in file_commands
-                if target in receipts[1]
+                target: ((directory, words), preload_paths(directory, words, head, head_exports))
+                for target, directory, words in current_commands if target in receipts[1]
             }
             preload_sources.update(path for _, paths in old_launches.values() for path in paths)
         if scope is not None and (commands_changed or changed & preload_sources):
@@ -1198,8 +1402,8 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         if receipts is not None:
             command_limits = {target: (before, after) for target, _, _, _, _, before, after, *_ in file_commands}
             problems.extend(runtime_findings(receipts, command_limits, (before_ids, old_launches),
-                                             (after_ids, new_launches), scanned))
-        caps = read_caps(head.get(str(EXCEPTIONS), ""), current_commands)
+                                             (after_ids, new_launches), scanned, graphs=(previous_graph, graph)))
+        caps = read_caps(head.get(str(EXCEPTIONS), ""), current_targets)
         by_file = defaultdict(list)
         if introduced:
             for target, path, *parts in caps:

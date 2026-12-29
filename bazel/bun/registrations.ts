@@ -278,8 +278,8 @@ function installRecorder(): void {
   const rows: RawRow[] = [];
   const setters: Setter[] = [];
   const contexts = new AsyncLocalStorage<number>();
-  const nativeMarkerContext = AsyncLocalStorage.snapshot();
-  let markerScope: number | null = null;
+  const nativeContext = AsyncLocalStorage.snapshot();
+  let nativeScope: number | null = null;
   let ready = false;
   let suiteOrder = 0;
   let currentDefault = state.defaultTimeout;
@@ -327,7 +327,18 @@ function installRecorder(): void {
   }
 
   function currentScope(): number | null {
-    return contexts.getStore() ?? markerScope;
+    return contexts.getStore() ?? nativeScope;
+  }
+
+  function runInNativeScope<T>(invoke: () => T): T {
+    const previous = nativeScope;
+    // Bun can run table getters that register rows in the enclosing suite.
+    nativeScope = currentScope();
+    try {
+      return nativeContext(invoke);
+    } finally {
+      nativeScope = previous;
+    }
   }
 
   function record(kind: Row["kind"], name: string, options: unknown, table: RawRow["table"]): void {
@@ -362,17 +373,22 @@ function installRecorder(): void {
             scopes.push({ ...source, parent, title, marker: null, order });
             return result;
           }
+          const nestedTable = table !== undefined && contexts.getStore() !== undefined;
+          const callerContext = nestedTable ? AsyncLocalStorage.snapshot() : undefined;
           const collect = function (this: unknown, ...data: unknown[]) {
             enter();
             const marker = title === null ? nextMarker() : null;
             const scope = scopes.push({ ...source, parent, title, marker, order }) - 1;
             if (marker) nativeSkip(marker, markerNoop);
             if (typeof callback === "function") {
-              return contexts.run(scope, () => Reflect.apply(callback, this, data));
+              const invoke = () => contexts.run(scope, () => Reflect.apply(callback, this, data));
+              return callerContext ? callerContext(invoke) : invoke();
             }
           };
           if (typeof callback === "function") Object.defineProperty(collect, "length", { value: callback.length });
           args[callbackAt] = collect;
+          // Bun 1.4.4 cannot bind a table callback while the recorder's async scope is active.
+          if (nestedTable) return runInNativeScope(() => Reflect.apply(target, targetThis, args));
           return Reflect.apply(target, targetThis, args);
         }
         const name = normalizedTitle(label, "(unnamed)");
@@ -381,13 +397,7 @@ function installRecorder(): void {
         } else if (table.length > 0) {
           const marker = nextMarker();
           record("row", name, options, { marker, count: table.length });
-          const previousScope = markerScope;
-          markerScope = currentScope();
-          try {
-            nativeMarkerContext(() => nativeEach(table)(`${marker} %# ${name}`, markerNoop));
-          } finally {
-            markerScope = previousScope;
-          }
+          runInNativeScope(() => nativeEach(table)(`${marker} %# ${name}`, markerNoop));
         }
       },
       get(target, property) {

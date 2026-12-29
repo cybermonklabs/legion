@@ -455,25 +455,8 @@ def add_positions(positions, records):
 def source_positions(base_receipts, head_receipts):
     """Find source positions needed to match callbacks and scopes."""
     sides = defaultdict(set), defaultdict(set)
-    for target in base_receipts.keys() | head_receipts.keys():
-        receipts = base_receipts.get(target), head_receipts.get(target)
-        repeated = set()
-        repeated_cases = set()
-        if any(record["setters"] for receipt in receipts if receipt is not None
-               for record in receipt.get("defaults", ())):
-            for receipt in receipts:
-                if receipt is not None:
-                    counts = Counter((row["entry"], row["preload"], scope_path(row), row["name"])
-                                     for row in receipt["rows"] if row["kind"] == "row")
-                    repeated_cases.update(case for case, count in counts.items() if count > 1)
-        for receipt in receipts:
-            if receipt is not None:
-                counts = Counter((scope["entry"], scope_path(scope)[:-1], scope["suite"][-1]["title"])
-                                 for scope in receipt["scopes"])
-                repeated.update((entry, title) for (entry, _, title), count in counts.items() if count > 1)
-        for positions, receipt in zip(sides, receipts, strict=True):
-            if receipt is None:
-                continue
+    for positions, receipts in zip(sides, (base_receipts, head_receipts), strict=True):
+        for receipt in receipts.values():
             for entry in receipt["entries"]:
                 positions.setdefault(entry, set())
             for evidence in receipt.get("defaults", ()):
@@ -481,13 +464,9 @@ def source_positions(base_receipts, head_receipts):
                     path, line, column = setter["site"]
                     positions[path].add((line, column))
             for descriptor in receipt["scopes"]:
-                if any((descriptor["entry"], scope["title"]) in repeated for scope in descriptor["suite"]):
-                    add_positions(positions, descriptor["suite"])
+                add_positions(positions, descriptor["suite"])
             for row in receipt["rows"]:
-                case = row["entry"], row["preload"], scope_path(row), row["name"]
-                if (row["kind"] == "hook" or case in repeated_cases or (row["site"] and row["site"][0] == PROCESS_ROW)
-                        or any((row["entry"], scope["title"]) in repeated for scope in row["suite"])):
-                    add_positions(positions, [row, *row["suite"]])
+                add_positions(positions, [row, *row["suite"]])
     return sides
 
 
@@ -512,73 +491,114 @@ def reserve_budget(index, candidates, owners):
     return False
 
 
-def registration_declarations(previous, groups, *, by_name=False):
-    declarations = defaultdict(lambda: ([], []))
+def registration_families(previous, groups):
+    families = defaultdict(lambda: ([], []))
     for side, registrations in enumerate((previous, groups)):
         for key in registrations:
-            *identity, (_, declaration) = key
-            family = tuple(identity) if by_name else (*identity, declaration)
-            declarations[family][side].append(key)
-    return declarations.values()
+            families[key[:-1]][side].append(key)
+    return families.values()
 
 
-def separate_repeated_registrations(previous, groups, before_anchors, head_anchors, process_moves, target):
-    for old_keys, new_keys in registration_declarations(previous, groups, by_name=True):
-        if (not old_keys or not new_keys or any(key in process_moves for key in old_keys)
-                or len({key[-1][0] for key in (*old_keys, *new_keys)}) == 1):
-            continue
-        old = [(key, row, before_anchors.get(source_site(row))) for key in old_keys for row in previous[key]]
-        new = [(key, row, head_anchors.get(source_site(row))) for key in new_keys for row in groups[key]]
-        if max(len(old), len(new)) == 1:
-            continue
-        shared = ({anchor for _, _, anchor in old} & {anchor for _, _, anchor in new}) - {None}
-        unresolved_old = [(key, row, anchor) for key, row, anchor in old if anchor not in shared]
-        unresolved_new = [(key, row, anchor) for key, row, anchor in new if anchor not in shared]
-        if unresolved_old and unresolved_new:
-            unresolved = unresolved_old + unresolved_new
-            phases = {key[-1][0] for key, _, _ in unresolved}
-            anchors = {anchor for _, _, anchor in unresolved}
-            distinct = len(anchors) > 1 and max(len(unresolved_old), len(unresolved_new)) > 1
-            if len(phases) > 1 and (None in anchors or distinct):
-                if max(ceiling(row) for _, row, _ in unresolved_new) > min(ceiling(row) for _, row, _ in unresolved_old):
-                    row = unresolved_new[0][1]
-                    kind = "case" if row["kind"] == "row" else "hook"
-                    raise ValueError(f"UNKNOWN: head {target}: {row['entry']}: cannot align repeated Bun {kind} "
-                                     f"{row['name']!r} across default setters")
-        for rows, keys, registrations in ((old, old_keys, previous), (new, new_keys, groups)):
-            for key in keys:
-                del registrations[key]
-            for key, row, anchor in rows:
-                if anchor in shared:
-                    phase, _ = key[-1]
-                    key = (*key[:-1], (phase, ("callback", anchor)))
-                registrations[key].append(row)
+def prior_budget_unknown(row, target):
+    site = source_site(row) or (row["entry"], 0, 0)
+    kind = "case" if row["kind"] == "row" else "hook"
+    return (f"UNKNOWN: head {target}: {site[0]}:{site[1]}:{site[2]}: cannot prove prior budget for Bun {kind} "
+            f"{row['name']!r} in {row['entry']} (suite {scope_path(row)}, occurrence {row['occurrence']})")
 
 
-def match_moved_registrations(previous, groups, fallback_limits, process_moves):
-    """Keep the old budget when a retained registration crosses a default setter."""
-    for old_keys, new_keys in registration_declarations(previous, groups):
-        removed = [key for key in old_keys if len(previous[key]) > len(groups.get(key, ()))]
-        added = [key for key in new_keys if len(groups[key]) > len(previous.get(key, ()))]
-        if not removed or not added:
-            continue
-        old_key, new_key = removed[0], added[0]
-        if (len(old_keys) == len(new_keys) == len(previous[old_key]) == len(groups[new_key]) == 1
-                and old_key not in process_moves):
-            previous[new_key] = previous.pop(old_key)
-            continue
-        # Within a repeated declaration, phase populations show a move without identifying
-        # which prior occurrence moved. A spare slot can use only the smallest such budget.
-        limit = min(ceiling(row) for key in removed for row in previous[key])
-        for key in added:
-            for row in groups[key]:
-                identity = id(row)
-                fallback_limits[identity] = min(fallback_limits[identity], limit)
+def proved_budget_pairs(old, current):
+    """Reserve each proved registration no more than once."""
+    old_by_callback, new_by_callback = defaultdict(list), defaultdict(list)
+    for rows, by_callback in ((old, old_by_callback), (current, new_by_callback)):
+        for key, row, proof in rows:
+            if proof is not None:
+                by_callback[proof].append((key, row))
+    for proof in old_by_callback.keys() & new_by_callback.keys():
+        old_phases = defaultdict(deque)
+        for key, row in old_by_callback[proof]:
+            old_phases[key[-1][0]].append(row)
+        unmatched = []
+        for key, row in new_by_callback[proof]:
+            phase = key[-1][0]
+            if old_phases[phase]:
+                donor = old_phases[phase].popleft()
+                yield donor, row, ceiling(donor), False
+            else:
+                unmatched.append(row)
+        donors = [row for phase in old_phases.values() for row in phase]
+        if unmatched and len(unmatched) == len(donors):
+            floor = min(map(ceiling, donors))
+            ambiguous = any(ceiling(row) != floor for row in donors)
+            for donor, row in zip(donors, unmatched, strict=True):
+                yield donor, row, floor, ambiguous
+
+
+def allowlisted_findings(previous, groups, proofs, fallback_limits, target):
+    before, head = proofs
+    for old_keys, new_keys in registration_families(previous, groups):
+        old = [(key, row, before.get(source_site(row))) for key in old_keys for row in previous[key]]
+        current = [(key, row, head.get(source_site(row))) for key in new_keys for row in groups[key]]
+        pairs = {id(row): (donor, limit, ambiguous) for donor, row, limit, ambiguous in proved_budget_pairs(old, current)}
+        used = {id(donor) for donor, _, _ in pairs.values()}
+        unmatched = [(key, row, proof) for key, row, proof in old if id(row) not in used]
+        old_counts = Counter(key[-1][0] for key, _, _ in unmatched)
+        new_counts = Counter(key[-1][0] for key, row, _ in current if id(row) not in pairs)
+        competing = old_counts - new_counts
+        one_phase = len({key[-1][0] for key in (*old_keys, *new_keys)}) == 1
+        for key, row, proof in current:
+            paired = pairs.get(id(row))
+            if paired is not None:
+                _, limit, ambiguous = paired
+                possible = [ceiling(prior) for old_key, prior, anchor in unmatched
+                            if anchor == proof or (anchor is None and old_key[-1][0] in competing)]
+                if ceiling(row) > limit:
+                    yield prior_budget_unknown(row, target) if ambiguous else finding(row, target, limit)
+                elif possible and ceiling(row) > min(possible):
+                    yield prior_budget_unknown(row, target)
+                continue
+            baseline = fallback_limits[id(row)]
+            possible = [ceiling(prior) for _, prior, _ in unmatched]
+            if one_phase and row["kind"] == "hook":
+                declaration = [ceiling(prior) for old_key, prior, _ in unmatched if old_key == key]
+                possible = declaration or possible
+            if possible and ceiling(row) > min([baseline, *possible]):
+                yield prior_budget_unknown(row, target)
+            elif ceiling(row) > baseline:
+                yield finding(row, target, baseline)
+
+
+def source_budget_key(row, sites):
+    frames = []
+    for record in (row, *row["suite"]):
+        origin = sites.get(source_site(record))
+        caller = record["caller"]
+        caller_proof = sites.get(tuple(caller)) if caller is not None else None
+        if origin is None or (caller is not None and caller_proof is None):
+            return None
+        frames.append((origin, caller_proof))
+    return row["entry"], row["preload"], row["kind"], row["name"], tuple(
+        scope["title"] for scope in row["suite"]
+    ), tuple(frames)
+
+
+def source_budget_pairs(old_rows, new_rows, source_proofs, grants):
+    """Reserve exact source occurrences before considering callback carryover."""
+    old, new = defaultdict(list), defaultdict(list)
+    for rows, sites, allowance, groups in zip(
+            (old_rows, new_rows), source_proofs, grants, (old, new), strict=True):
+        for row in rows:
+            if hook_grant(row, allowance) is None and (key := source_budget_key(row, sites)) is not None:
+                groups[key].append(row)
+    for key, current in new.items():
+        prior = old.get(key, ())
+        if len(prior) == len(current):
+            yield from zip(prior, current, strict=True)
 
 
 def compare_target(prior, head, prior_default, head_default, before_anchors, head_anchors,
                    before_grants=None, head_grants=None, *, before_hooks=None, head_hooks=None,
-                   fallback_limits=None, before_evidence=None, head_evidence=None, phase_anchors=None):
+                   fallback_limits=None, before_evidence=None, head_evidence=None, phase_anchors=None,
+                   source_proofs=None):
     """Compare one public Bazel action, applying each prior registration at most once."""
     before_grants, head_grants = before_grants or {}, head_grants or {}
     before_hooks, head_hooks = before_hooks or {}, head_hooks or {}
@@ -599,6 +619,15 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
         missing = (set(prior["entries"]) & set(head["entries"])) - base_populated
         if missing:
             return [*problems, f"UNKNOWN: missing base registrations for {target}: {', '.join(sorted(missing))}"]
+    if source_proofs is not None and all(source_proofs):
+        consumed, matched = set(), set()
+        for earlier, current in source_budget_pairs(old_rows, new_rows, source_proofs, (before_grants, head_grants)):
+            consumed.add(id(earlier))
+            matched.add(id(current))
+            if ceiling(current) > ceiling(earlier):
+                problems.append(finding(current, target, ceiling(earlier)))
+        old_rows = [row for row in old_rows if id(row) not in consumed]
+        new_rows = [row for row in new_rows if id(row) not in matched]
     before, after = Scopes(prior, before_anchors), Scopes(head, head_anchors)
     if fallback_limits is None:
         default = prior_default if prior is not None else head_default
@@ -624,6 +653,14 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
                 problems.append(finding(row, target, limit))
             continue
         path, ambiguous = align_scopes(row, before, after)
+        if ambiguous is not None and phase_anchors is not None:
+            plausible, _ = ambiguous
+            bounds = [fallback_limits[id(row)]]
+            bounds.extend(ceiling(old) for siblings in plausible for old in siblings
+                          if hook_grant(old, before_grants) is None)
+            if ceiling(row) > min(bounds):
+                problems.append(prior_budget_unknown(row, target))
+            continue
         if ambiguous is not None:
             plausible, may_be_new = ambiguous
             evidence = evidence_key(row, head_hooks, head_evidence)
@@ -644,14 +681,18 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
             root = registration_key(row, (), head_hooks, head_evidence)
             donors = process_wrapper_donors(row, previous.get(root, ()), before_anchors, head_anchors)
             if donors:
+                if phase_anchors is not None:
+                    limit = min(fallback_limits[id(row)], *(ceiling(donor) for donor in donors))
+                    if ceiling(row) > limit:
+                        problems.append(prior_budget_unknown(row, target))
+                    continue
                 process_moves[root].append((row, donors))
                 continue
         key = registration_key(row, path if path is not None else (None, scope_path(row)), head_hooks, head_evidence)
         groups[key].append(row)
-    if before_evidence or head_evidence:
-        separate_repeated_registrations(previous, groups, *(phase_anchors or ({}, {})), process_moves, target)
-        fallback_limits = fallback_limits.copy()
-        match_moved_registrations(previous, groups, fallback_limits, process_moves)
+    if phase_anchors is not None:
+        problems.extend(allowlisted_findings(previous, groups, phase_anchors, fallback_limits, target))
+        return sorted(set(problems))
     consumed = set()
     # Reserve the least sufficient declaration budget for each move before matching root rows.
     for root, moves in process_moves.items():
