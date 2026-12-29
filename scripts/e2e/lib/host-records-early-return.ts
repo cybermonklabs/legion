@@ -345,6 +345,7 @@ interface Outcome {
 }
 interface Loss {
   readonly label: string;
+  readonly directAfterRegistration?: boolean;
   /** Whether the session has shown a message to itself, from which the base listener starts again. */
   readonly hasDirect: boolean;
   /** Whether what the plugin saved stays, without its place on the stream. */
@@ -460,7 +461,7 @@ async function returnWithoutPlace(released: ReleasedSession, loss: Loss): Promis
   const own = await consumersOf(relay, session);
   assert.equal(own.length, 1, `The session had ${own.length} consumers before the loss`);
 
-  await stack("listener-stop");
+  await stack(loss.directAfterRegistration ? "listeners-stop" : "listener-stop");
   await consumers.delete(STREAM, own[0]!.name);
   await loss.lose();
   const after = await saved();
@@ -473,7 +474,7 @@ async function returnWithoutPlace(released: ReleasedSession, loss: Loss): Promis
       "The plugin's record did not lose its place alone"
     );
   } else assert.equal(after.text, "", "The plugin's record is still there");
-  await stack("listener-start");
+  if (!loss.directAfterRegistration) await stack("listener-start");
 
   const ownMail = await lastStored(relay, `notifications.agent.${session}`);
   assert.equal(
@@ -488,11 +489,11 @@ async function returnWithoutPlace(released: ReleasedSession, loss: Loss): Promis
     missedPost: marker("missed-post"),
     missedDirect: marker("missed-direct"),
   };
-  const stored = [
-    await relay.publish(session, words.missedPost!, {}, topic),
-    await relay.publish(session, words.missedDirect!),
-  ].map(({ ack }) => ack.seq);
+  const stored = [(await relay.publish(session, words.missedPost!, {}, topic)).ack.seq];
+  if (!loss.directAfterRegistration)
+    stored.push((await relay.publish(session, words.missedDirect!)).ack.seq);
   await Bun.sleep(PAST_THE_FOLLOW_MS);
+  if (loss.directAfterRegistration) await stack("listeners-start");
 
   const row = await storedRow(relay, session);
   const standing = await consumersOf(relay, session);
@@ -516,6 +517,18 @@ async function returnWithoutPlace(released: ReleasedSession, loss: Loss): Promis
 
   await released.comeBack();
   const awayMs = Date.now() - leftAt;
+  if (loss.directAfterRegistration) {
+    const consumer = await until("the returned session to register without any direct mail", async () =>
+      (await consumersOf(relay, session))[0], WAIT_MS);
+    note("registered without direct mail", { consumer, stored, row: await storedRow(relay, session) });
+    assert.equal(await lastStored(relay, `notifications.agent.${session}`), undefined,
+      "A direct message was stored before the returned session registered");
+    assert.equal(consumer.start === 1, listener === "candidate",
+      "The returned consumer did not use the expected no-direct start rule");
+    if (listener === "base") assert(consumer.start > stored[0]!,
+      "The base did not register behind the post while it had no direct mail");
+    stored.push((await relay.publish(session, words.missedDirect!)).ack.seq);
+  }
   await relay.settled(session, words.missedDirect!, floor, WAIT_MS);
   for (const name of expected[listener].sent) {
     const copy = await relay.delivery(session, words[name]!, floor);
@@ -546,6 +559,9 @@ async function returnWithoutPlace(released: ReleasedSession, loss: Loss): Promis
     row: await storedRow(relay, session),
     consumers: await consumersOf(relay, session),
   });
+  assert(copies.every(({ message }) => message !== undefined), `${label}: an unnamed copy was delivered`);
+  for (const [name, lines] of Object.entries(notices))
+    assert.equal(lines.length, 0, `${label}: an unexpected ${name} notice was shown`);
   for (const name of expected[listener].sent) {
     const matching = copies.filter(({ message }) => message === name);
     assert.equal(matching.length, 1, `${label}: the returning session got ${matching.length} copies of ${name}`);
@@ -565,12 +581,14 @@ async function resumeOnly(
   dir: string
 ): Promise<void> {
   listenerUnderTest();
-  for (const hasDirect of [false, true]) {
+  const noDirect = process.env.HOST_RECORDS_EARLY_NO_DIRECT === "1";
+  for (const hasDirect of noDirect ? [false] : [false, true]) {
     const released = await open(join(dir, hasDirect ? "after-a-direct" : "posts-only"));
     await returnWithoutPlace(released, {
-      label: `SYNTHETIC resume only, ${hasDirect ? "after a direct message" : "posts only"}`,
+      label: `${noDirect ? "EXACT no direct at registration; " : ""}SYNTHETIC resume only, ${hasDirect ? "after a direct message" : "posts only"}`,
       hasDirect,
       keepsRecord: true,
+      directAfterRegistration: noDirect,
       lose: released.dropPlace,
       expected: hasDirect ? PLACE_LOST_AFTER_A_DIRECT : PLACE_LOST_POSTS_ONLY,
     });
