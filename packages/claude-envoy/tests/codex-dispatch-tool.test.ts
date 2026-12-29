@@ -261,40 +261,36 @@ describe("Codex dispatch tool subcommand classification", () => {
     ).toContain("prints this machine's live Envoy credential")
   })
 
-  // Allowed commands outside the generated specs declare their actual flags here so the
-  // host-write and credential audits cover them without requiring a DispatchToolSpec entry.
-  // agent and start-task take no flags. declare-wait takes --body, --waiting-on, --wake-at,
-  // --own-job and --no-own-job, none of which write to a caller-named host path or pick a
-  // credential or session.
-  const NON_SPEC_COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
-    agent: [],
-    "start-task": [],
-    "declare-wait": ["--body", "--waiting-on", "--wake-at", "--own-job", "--no-own-job"],
-  }
+  // Allowed commands outside the generated specs (agent, start-task, declare-wait) have
+  // no DispatchToolSpec, so their flags cannot be audited through the generated schema.
+  // The spec-based host-write and credential flag audits below skip them. Their safety is
+  // proved behaviorally in dispatch-launcher-cli.test.ts:
+  //   - agent and start-task: the CLI router (dispatch-cli.ts) calls runAgentCommand(env, io)
+  //     and runStartTaskCommand(env, io) without passing argv, so no flag can reach them.
+  //   - declare-wait: the parser (dispatch-launcher-cli.ts) silently ignores unknown flags;
+  //     the behavioral test passes every host-write and credential flag and verifies none
+  //     creates a file, changes the identity, or leaks a credential.
+  const nonSpecAllowed = new Set(
+    COMMANDS_OUTSIDE_THE_SPECS.filter(
+      (cmd) =>
+        Object.hasOwn(DISPATCH_TOOL_COMMANDS, cmd.name) &&
+        dispatchCommandAllowed(DISPATCH_TOOL_COMMANDS[cmd.name]),
+    ).map((cmd) => cmd.name),
+  )
 
-  function flagsForCommand(name: string): readonly string[] | undefined {
-    const tool = toolForCommand(name)
-    if (tool !== undefined) return commandFlags(tool)
-    return Object.hasOwn(NON_SPEC_COMMAND_FLAGS, name) ? NON_SPEC_COMMAND_FLAGS[name] : undefined
-  }
-
-  test("no allowed command exposes a flag that writes to a caller-named host path", () => {
+  test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
     const hostWriteFlagPattern =
       /^--(output|out|save|download|dest|destination|write|export|target-file|to-file)(?:-|$)/
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
-      const flags = flagsForCommand(name)
-      expect({ command: name, hasFlags: flags !== undefined }).toEqual({
-        command: name,
-        hasFlags: true,
-      })
-      if (flags === undefined) continue
+      if (nonSpecAllowed.has(name)) continue
       const tool = toolForCommand(name)
+      expect(tool).toBeDefined()
+      if (tool === undefined) continue
       const refused = new Set(Object.keys(entry.refusedOptions ?? {}))
-      const suspicious = flags
+      const suspicious = commandFlags(tool)
         .filter((flag) => hostWriteFlagPattern.test(flag) && !refused.has(flag))
         .filter((flag) => {
-          if (tool === undefined) return true
           const input = "/test-only/dispatch-input"
           const paths: string[] = []
           parseCommand([...name.split(" "), flag, input], {
@@ -310,21 +306,19 @@ describe("Codex dispatch tool subcommand classification", () => {
   })
 
   // If this test fails because it is brittle, delete it.
-  test("no allowed command takes an unreviewed flag that could pick its credential or session", () => {
+  test("no allowed spec command takes an unreviewed flag that could pick its credential or session", () => {
     const identityFlagPattern = /token|credential|session|actor|bearer|identity|author|impersonat/i
     const reviewed: Readonly<Record<string, readonly string[]>> = {
       "send-to-agent": ["--session", "--session-file"],
     }
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
-      const flags = flagsForCommand(name)
-      expect({ command: name, hasFlags: flags !== undefined }).toEqual({
-        command: name,
-        hasFlags: true,
-      })
-      if (flags === undefined) continue
+      if (nonSpecAllowed.has(name)) continue
+      const tool = toolForCommand(name)
+      expect(tool).toBeDefined()
+      if (tool === undefined) continue
       const refused = new Set(Object.keys(entry.refusedOptions ?? {}))
-      const unreviewed = flags.filter(
+      const unreviewed = commandFlags(tool).filter(
         (flag) =>
           identityFlagPattern.test(flag) &&
           !refused.has(flag) &&
