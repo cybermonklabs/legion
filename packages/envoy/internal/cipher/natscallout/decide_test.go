@@ -48,7 +48,8 @@ func encodeAnswer(issuer nkeys.KeyPair, req Request, now time.Time, decision Dec
 	if err != nil {
 		return "", err
 	}
-	user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, now, decision, asRefusal(refusal))
+	req.Received = now
+	user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, asRefusal(refusal), now)
 	return sign(issuer, req, user, refused)
 }
 
@@ -93,7 +94,8 @@ func (s *session) request(t testing.TB, nonce string) Request {
 	require.NoError(t, err)
 	return Request{
 		UserNkey: "UUSER", ServerID: "NSERVER", Nonce: nonce, Token: s.token,
-		Sig: base64.RawURLEncoding.EncodeToString([]byte(signed)), Host: "127.0.0.1",
+		Received: time.Now(),
+		Sig:      base64.RawURLEncoding.EncodeToString([]byte(signed)), Host: "127.0.0.1",
 	}
 }
 
@@ -130,7 +132,7 @@ func serviceTokens(tokens map[string]platformToken) func(context.Context, string
 }
 
 func serviceRequest(raw string) Request {
-	return Request{UserNkey: "UUSER", ServerID: "NSERVER", Nonce: "nonce", User: natscred.ServiceUser, Password: raw, Host: "10.0.0.7"}
+	return Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: time.Now(), Nonce: "nonce", User: natscred.ServiceUser, Password: raw, Host: "10.0.0.7"}
 }
 
 func stepDownRequest(raw string) Request {
@@ -193,7 +195,9 @@ func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
 				a := newSession(t, "ses_a", lived.life)
 				a.answer.Scope = row.scope
 				deps := Deps{Introspect: introspector(a), Now: func() time.Time { return now }}
-				decision, err := Decide(t.Context(), deps, nil, a.request(t, "nonce-of-this-connection"))
+				req := a.request(t, "nonce-of-this-connection")
+				req.Received = now
+				decision, err := Decide(t.Context(), deps, nil, req)
 				require.NoError(t, err)
 				want, err := natsgrant.Session("ses_a")
 				require.NoError(t, err)
@@ -222,7 +226,9 @@ func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 				now := time.Now()
 				job := newJobSession(t, "ses_job", lived.life, row.scope, row.projects...)
 				deps := Deps{Introspect: introspector(job), Now: func() time.Time { return now }}
-				decision, err := Decide(t.Context(), deps, nil, job.request(t, "nonce-of-this-connection"))
+				req := job.request(t, "nonce-of-this-connection")
+				req.Received = now
+				decision, err := Decide(t.Context(), deps, nil, req)
 				require.NoError(t, err)
 				want, err := natsgrant.Session("ses_job")
 				require.NoError(t, err)
@@ -741,10 +747,10 @@ func TestRefusals(t *testing.T) {
 		reason string
 	}
 	rows := []refusalRow{
-		{"no credential", deps, nil, Request{UserNkey: "UUSER", ServerID: "NSERVER"}, labelNoCredential, "no credential this hub admits"},
-		{"a user and no password", deps, nil, Request{UserNkey: "UUSER", User: natscred.ServiceUser}, labelNoCredential, "no credential this hub admits"},
-		{"the step-down user and no password", deps, nil, Request{UserNkey: "UUSER", User: natscred.StepDownUser}, labelNoCredential, "no credential this hub admits"},
-		{"a token and no proof", deps, nil, Request{UserNkey: "UUSER", Token: a.token}, labelNoCredential, "no credential this hub admits"},
+		{"no credential", deps, nil, Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, labelNoCredential, "no credential this hub admits"},
+		{"a user and no password", deps, nil, Request{UserNkey: "UUSER", User: natscred.ServiceUser, Received: now}, labelNoCredential, "no credential this hub admits"},
+		{"the step-down user and no password", deps, nil, Request{UserNkey: "UUSER", User: natscred.StepDownUser, Received: now}, labelNoCredential, "no credential this hub admits"},
+		{"a token and no proof", deps, nil, Request{UserNkey: "UUSER", Token: a.token, Received: now}, labelNoCredential, "no credential this hub admits"},
 		{"a token that is not live", deps, nil, expired.request(t, "nonce"), labelTokenNotLive, "token not live"},
 		{"a proof of another key", deps, nil, otherKey.request(t, "nonce"), labelKeyMismatch, "key mismatch"},
 		{"a live token that is no session's credential", deps, nil, foreign.request(t, "nonce"), labelNotASession, "token is no session's credential"},
@@ -794,6 +800,32 @@ func TestRefusals(t *testing.T) {
 		})
 	}
 	require.Equal(t, machine.MaxTokenLoginLifetime, time.Hour, "the refusal's text names the bound")
+}
+
+func TestDecideRequiresAReceipt(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, "ses_receipt", 15*time.Minute)
+	deps := Deps{Introspect: introspector(s)}
+	for _, row := range []struct {
+		name     string
+		received time.Time
+	}{
+		{"with a receipt", time.Now()},
+		{"without a receipt", time.Time{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			req := s.request(t, "nonce")
+			req.Received = row.received
+			decision, err := Decide(t.Context(), deps, nil, req)
+			if row.received.IsZero() {
+				require.ErrorContains(t, err, "the request names no time of receipt")
+				require.Empty(t, decision.Name)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "session/ses_receipt", decision.Name)
+		})
+	}
 }
 
 func TestASessionsAnswerIsHeldToItsDeadlineAfterTheProof(t *testing.T) {
@@ -887,7 +919,9 @@ func TestANotHeldSessionIsAdmittedNoLongerThanItsDeadline(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newSession(t, "ses_served", row.life)
 			s.answer.NotHeldUntil = row.notHeldUntil
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }}, nil, s.request(t, "nonce"))
+			req := s.request(t, "nonce")
+			req.Received = now
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }}, nil, req)
 			require.NoError(t, err)
 			require.Equal(t, "session/ses_served", decision.Name)
 			require.Equal(t, row.want(s), decision.Expires)
@@ -994,7 +1028,7 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 			response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 			require.NoError(t, err)
 			require.Equal(t, row.refusal, response.Error)
-			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
+			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey, Received: now}, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil, now)
 			if row.refusal != "" {
 				require.Empty(t, response.Jwt, "a user was encoded for a grant naming a system subject")
 				require.NotNil(t, refused)
@@ -1050,7 +1084,9 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 			stub.set(row.answer)
 			for _, raw := range []string{"operator-token", "short-operator-token"} {
 				before := stub.called()
-				decision, err := Decide(t.Context(), deps, holdServices, serviceRequest(raw))
+				req := serviceRequest(raw)
+				req.Received = now
+				decision, err := Decide(t.Context(), deps, holdServices, req)
 				require.NoError(t, err, "the operator was refused under %s", row.name)
 				require.Equal(t, operatorName, decision.Name)
 				require.Equal(t, noTagOperatorGrant(t, row.phase), decision.Grant, "%s's grant under %s", raw, row.name)
@@ -1061,12 +1097,14 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				}
 				require.Equal(t, want, decision.Expires, "%s's user expires at %s", raw, decision.Expires)
 			}
+			sessionReq := a.request(t, "nonce")
+			sessionReq.Received = now
 			others := []struct {
 				name string
 				req  Request
 				want Decision
 			}{
-				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: now.Add(10 * time.Minute)}},
+				{"a session", sessionReq, Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: now.Add(10 * time.Minute)}},
 				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: listenerAnswer("example-hub"), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)}},
 				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour)}},
 			}
@@ -1085,7 +1123,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				require.Equal(t, "hold_unknown: the NATS writer hold cannot be read", refused.Reason)
 				require.ErrorIs(t, refused.Cause, errNoHoldRow, "the reporter's line does not say why")
 			}
-			for _, refusedFirst := range []Request{serviceRequest("unlisted-token"), serviceRequest("other-operator-token"), {UserNkey: "UUSER", ServerID: "NSERVER"}} {
+			for _, refusedFirst := range []Request{serviceRequest("unlisted-token"), serviceRequest("other-operator-token"), {UserNkey: "UUSER", ServerID: "NSERVER", Received: now}} {
 				before := stub.called()
 				_, err := Decide(t.Context(), deps, holdServices, refusedFirst)
 				require.Error(t, err)
@@ -1110,10 +1148,10 @@ func TestAnAdmittedUserHoldsEachSubjectOnce(t *testing.T) {
 	t.Parallel()
 	_, userKey := testnats.User(t)
 	now := time.Now()
-	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey}, now, Decision{
+	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey, Received: now}, Decision{
 		Grant:   natsgrant.Permissions{Publish: []string{"b", "a", "b"}, Subscribe: []string{"c", "c"}, PublishDeny: []string{"a.x", "a.x"}, SubscribeDeny: []string{"c.x", "c.x"}},
 		Expires: now.Add(time.Hour),
-	}, nil)
+	}, nil, now)
 	require.Nil(t, refused, "%+v", refused)
 	for _, list := range []jwt.StringList{user.Pub.Allow, user.Sub.Allow, user.Pub.Deny, user.Sub.Deny} {
 		require.NotEmpty(t, list)
