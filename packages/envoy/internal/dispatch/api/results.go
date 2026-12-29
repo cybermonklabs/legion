@@ -19,6 +19,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -33,6 +35,8 @@ import (
 )
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
+var switchedRunBranchPrefix = regexp.MustCompile(`^git[ \t]+switch[ \t]+([[:alnum:]][[:alnum:]_./-]*)[ \t]*(?:&&|$)`)
 
 const (
 	checkWhenAfterMerge    = "after_merge"
@@ -50,7 +54,7 @@ type checkBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
-	approvalCandidate       int // Tracks approval changes even when the block came from the live index.
+	approvalCandidate       int
 	approvedDocumentVersion int
 }
 
@@ -74,6 +78,7 @@ type checkResultInput struct {
 	Role            string       `json:"role"`
 	Surface         string       `json:"surface"`
 	Run             string       `json:"run"`
+	RunBranch       string       `json:"run_branch" description:"The branch of the recorded run. Supersession uses the run branch captured with the measurement."`
 	Observed        string       `json:"observed"`
 	Commit          string       `json:"commit" required:"true"`
 	NegativeControl string       `json:"negative_control"`
@@ -253,10 +258,15 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
 	}
-	input.Observed = pmdoc.LineFeeds(input.Observed)
-	input.Surface = pmdoc.LineFeeds(input.Surface)
-	input.Run = pmdoc.LineFeeds(input.Run)
-	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	input.Observed = lineending.ToLF(input.Observed)
+	input.Surface = lineending.ToLF(input.Surface)
+	input.Run = lineending.ToLF(input.Run)
+	input.NegativeControl = lineending.ToLF(input.NegativeControl)
+	branch, err := resultRunBranch(input.Run, input.RunBranch)
+	if err != nil {
+		return refused(err)
+	}
+	input.RunBranch = branch
 	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -271,7 +281,10 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 
-	callerProject, _ := s.callerProject(r)
+	callerProject, _, err := s.callerProject(r)
+	if err != nil {
+		return refused(err)
+	}
 	var waitedForIndex bool
 	check, err := withResultIndexRetry(r.Context(), s, &waitedForIndex, func() (resolvedCheck, error) {
 		return s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
@@ -549,6 +562,7 @@ func (s *server) recordResultUnderOwnerLocks(
 		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
 		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
 		Role: role.role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
+		RunBranch: input.RunBranch,
 		CommitSHA: input.Commit, CommitRepo: resolved.commitRepo, NegativeControl: input.NegativeControl,
 		CarriedFrom: input.CarriedFrom, CIAbsent: resolved.ciAbsent,
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
@@ -565,6 +579,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	}
 	seq := int64(event.Seq)
 	result.EventSeq = &seq
+	result.CreatedAt = event.CreatedAt
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, err
 	}
@@ -586,7 +601,8 @@ type issueCheckResults struct {
 }
 
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
 		return
 	}
 	if refuseResultsCommitAtCut(w, r) {
@@ -622,7 +638,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecksView(r.Context(), issueKey, at, nil, trees, view)
+	body, _, err := s.readIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, trees, view)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -634,8 +650,8 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, body)
 }
 
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
-	return s.readIssueChecksView(ctx, issueKey, at, gate, trees, resultsView{})
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
+	return s.readIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, resultsView{})
 }
 
 type resultsView struct {
@@ -644,8 +660,8 @@ type resultsView struct {
 	noComparisons bool
 }
 
-func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
-	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, gate, trees, view)
+func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
+	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, reader.wholeReads); flushErr != nil {
 			return issueCheckResults{}, nil, flushErr
@@ -657,7 +673,7 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 	return body, reader, nil
 }
 
-func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
+func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -715,7 +731,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			}
 			defer func() { <-s.resultsReads }()
 		}
-		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
+		reader = newComparisonReader(s, at, readOnly, map[string]repositoryAnswer{issueKey: repo})
 		if gate != nil {
 			reader.gateHeads = gate.heads
 		}
@@ -726,9 +742,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		}
 		reader.headCI = headCI
 	}
-	if atCut {
-		checksAtTheCut(ctx, checks)
-	} else {
+	if !atCut {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return issueCheckResults{}, reader, err
@@ -745,8 +759,14 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	for index := range checks {
 		check := &checks[index]
-		if view.standing {
+		ciAtCut := atCut && validCICheck(*check, hasOrdinaryResult(check.Results))
+		if view.standing && atCut {
+			keepResultsThatMayStand(check)
+		} else if view.standing {
 			keepStandingResults(check)
+		}
+		if atCut {
+			checkAtTheCut(ctx, check, index, ciAtCut)
 		}
 		if view.noComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
@@ -758,6 +778,34 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	body.Checks = checks
 	return body, reader, nil
+}
+
+// switchedRunBranch reads the explicit leading branch switch of a recorded command.
+// Free-form run prose and commit-only checkouts do not establish a branch.
+func switchedRunBranch(run string) string {
+	fields := switchedRunBranchPrefix.FindStringSubmatch(strings.TrimSpace(run))
+	if fields == nil || !validResultRunBranch(fields[1]) {
+		return ""
+	}
+	return fields[1]
+}
+
+func resultRunBranch(run, reported string) (string, error) {
+	recorded := switchedRunBranch(run)
+	if reported == "" {
+		return recorded, nil
+	}
+	if !validResultRunBranch(reported) {
+		return "", errorf(apicode.ResultInput, "run_branch must name the branch the measurement ran on")
+	}
+	if recorded != "" && reported != recorded {
+		return "", errorf(apicode.ResultInput, "run_branch disagrees with the branch switch in the recorded command")
+	}
+	return reported, nil
+}
+
+func validResultRunBranch(branch string) bool {
+	return branch != "" && branch != "HEAD" && !commitid.Valid(branch) && !strings.ContainsFunc(branch, unicode.IsSpace)
 }
 
 func keepStandingResults(check *displaymodel.CheckBlock) {
@@ -827,6 +875,11 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 	for _, result := range atBasis {
 		keep[result.ID] = struct{}{}
 	}
+	for _, result := range check.Results {
+		if _, held := keep[result.ID]; held && result.Supersession != nil {
+			keep[result.Supersession.Supersedes] = struct{}{}
+		}
+	}
 	check.Results = slices.DeleteFunc(check.Results, func(result displaymodel.CheckResult) bool {
 		_, held := keep[result.ID]
 		return !held
@@ -894,25 +947,31 @@ func issuesOpenForResult(ctx context.Context, tx pgx.Tx, issueKey, checkIssueKey
 }
 
 func (s *server) requireIssueExists(ctx context.Context, key string) error {
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return errorf(apicode.DatabaseUnavailable, "database unavailable")
+	err := s.refuseMissingIssueOnPool(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorf(apicode.NotFound, "issue not found")
 	}
-	var exists bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select true from issues where key = $1`, key).Scan(&exists); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errorf(apicode.NotFound, "issue not found")
-		}
-		return fmt.Errorf("read issue %s: %w", key, err)
-	}
-	return nil
+	return err
 }
 
-func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
-	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
-		where issue_key = $1 and `+verificationRolePredicate+` and ($2 = '' or slug = $2)
+var verificationDocumentQuery = `select ` + docs.ArtifactColumns +
+	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "$1", model.ArtifactRoleVerification) + `
+		and ($2 = '' or slug = $2)` + roleHolderFirst
+
+var verificationDocumentQueryAtCut = `
+		select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + `
+		where issue_key = $1 and ` + inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification) + ` and ($2 = '' or slug = $2)
 		limit 1
-	`, issueKey, slug))
+	`
+
+func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
+	var row pgx.Row
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		row = q.QueryRow(ctx, verificationDocumentQueryAtCut, issueKey, slug)
+	} else {
+		row = q.QueryRow(ctx, verificationDocumentQuery, issueKey, slug)
+	}
+	artifact, err := docs.ScanArtifact(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, nil
 	}
@@ -924,13 +983,11 @@ func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, 
 
 var verificationDocumentOfReadQuery = `
 	with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
-	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)
-	from artifacts` + docs.ArtifactDeletionJoin + `
+	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)` +
+	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin+`
 	left join (
-		select ` + refs.IssueRepoColumns + ` from issues i ` + refs.IssueRepoJoin + ` where i.key = $1
-	) issue_repo (own, resolved, too_deep) on true
-	where issue_key = $1 and ` + verificationRolePredicate + `
-	limit 1`
+		select `+refs.IssueRepoColumns+` from issues i `+refs.IssueRepoJoin+` where i.key = $1
+	) issue_repo (own, resolved, too_deep) on true`, "$1", model.ArtifactRoleVerification) + roleHolderFirst
 
 func (s *server) verificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, repositoryAnswer, error) {
 	var repo repoScan
@@ -978,8 +1035,6 @@ func lockedCheckBasis(ctx context.Context, q queryer, check checkBlockRef, prior
 		return live, nil
 	}
 	if prior.approvedDocumentVersion != 0 {
-		// This immutable version already supplied the block's words. If its
-		// index is still absent, the stamp made from the stored text still stands.
 		indexed := prior
 		var blockID string
 		err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, prior.approvedDocumentVersion, []string{check.BlockID}).

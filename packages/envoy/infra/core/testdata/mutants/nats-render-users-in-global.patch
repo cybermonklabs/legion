@@ -17,11 +17,11 @@
 @@ -125,7 +125,9 @@
  		b.WriteString("  }\n")
  	}
- 	block, tail := a.calloutParts()
--	b.WriteString("}\nauthorization {\n" + block + "}\n")
+ 	block, tail, timeout := a.calloutParts()
+-	b.WriteString("}\nauthorization {\n" + block + timeout + "}\n")
 +	b.WriteString("}\nauthorization {\n  users: [\n")
 +	a.writeUsers(&b, "    ")
-+	b.WriteString("  ]\n" + block + "}\n")
++	b.WriteString("  ]\n" + block + timeout + "}\n")
  	a.writeFallback(&b)
  	b.WriteString(tail)
  	return b.String()

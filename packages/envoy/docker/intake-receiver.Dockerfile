@@ -24,6 +24,7 @@ COPY packages/envoy/internal/redact/*.go ./internal/redact/
 COPY packages/envoy/natsconn/*.go ./natsconn/
 COPY packages/envoy/cipheraddr/*.go ./cipheraddr/
 COPY packages/envoy/commitid/*.go ./commitid/
+COPY packages/envoy/internal/cipher/netaddr/*.go ./internal/cipher/netaddr/
 COPY packages/envoy/internal/cipher/oauthwire/*.go ./internal/cipher/oauthwire/
 COPY packages/envoy/internal/ctxlock/*.go ./internal/ctxlock/
 COPY packages/envoy/internal/dpopproof/*.go ./internal/dpopproof/
@@ -43,6 +44,7 @@ COPY packages/envoy/natscred/*.go ./natscred/
 COPY packages/envoy/natsversion/*.go ./natsversion/
 COPY packages/envoy/legiontasks/*.go ./legiontasks/
 COPY packages/envoy/topology/*.go ./topology/
+COPY packages/envoy/eventline/*.go ./eventline/
 COPY packages/envoy/internal/bus/*.go ./internal/bus/
 COPY packages/envoy/internal/metrics/*.go ./internal/metrics/
 COPY packages/envoy/internal/bodybudget/*.go ./internal/bodybudget/

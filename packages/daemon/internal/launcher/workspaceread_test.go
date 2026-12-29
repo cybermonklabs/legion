@@ -485,6 +485,7 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 
 func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 	// Not parallel: it sets PATH for the whole process and writes the package variable workspaceReadLaunch.
+	requireNamespaceParents(t)
 	if !inMicroVMStage(t) {
 		return
 	}

@@ -8,7 +8,6 @@ go_library(
         "cluster.go",
         "hooks.go",
         "inprocess.go",
-        "memory.go",
     ],
     importpath = "github.com/sjawhar/envoy/testnatsinprocess",
     visibility = ["//visibility:public"],

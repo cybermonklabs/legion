@@ -1,9 +1,0 @@
-{
-	"ImportPath": "example.com/fix/ignored",
-	"GoFiles": [
-		"shared.go"
-	],
-	"IgnoredGoFiles": [
-		"part_windows.go"
-	]
-}

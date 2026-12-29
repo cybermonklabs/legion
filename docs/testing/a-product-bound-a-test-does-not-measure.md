@@ -54,7 +54,10 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - Give a Dispatch process that a test starts `DISPATCH_TEST_OIDC_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the process reads the test's own issuer, as `cookieSignIn` and `TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater` do.
   The process then ends each discovery attempt, key-set read and token request of the OIDC readers it builds (the sign-in flow, the service-account token issuers and Identity-Aware Proxy's key set) at that moment, in place of each one's 10 s bound.
+  The same deadline backs `identity.Membership.Clock`, so each refresh of a lapsed sign-in's membership ends at that moment instead of `Membership.Confirm`'s 15 s bound.
   An in-process test that builds those readers from a `bootConfig` sets its `OIDCGiveUp` instead, as `iapBoot` does.
+  `appContextFor` gives the membership of the identity it builds `clocktest.TimeoutsAtGiveUp(t, clock.Real())`.
+  Unset, every read and refresh in the process keeps its own bound.
 
 - A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line a test-hooked Dispatch writes when a request's context ends before its handler returns (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`); only a Dispatch under `DISPATCH_TEST_HOOKS=1` writes it.
   The line names the request's method, path and remote address, and no listener send.
@@ -76,7 +79,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - A test that publishes the events a process consumes, as the listener publishes them, does not measure the bus's publish bound either.
   `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`publishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.
-  `cmd/dispatch`'s `connectEventPublisher` and `cmd/listener`'s `eventPublisherBounds`, which its `connectPublisher` takes, give a client these options; the client of the process under test never takes them, since its bounds are what its tests measure.
+  `cmd/dispatch`'s `connectEventPublisher` and `cmd/listener`'s `eventPublisherBounds`, which its `connectPublisher` takes, give a client these options; the client of the process under test takes them only in a test that measures none of its bounds.
   A raw nats.go JetStream publish takes `natsgo.Context(testwait.Context(t))`, or its JetStream context `testnats.MaxWait(t)`, in place of the 5 s or 10 s wait it would otherwise have.
 
 - An earlier parent cancellation or deadline still wins.
@@ -88,8 +91,25 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   A broker test of a route bound, the identity or exchange keys deadline, the member-kind read or the edge health ping keeps the server clock it measures unwrapped and the arm of the bound it measures unset.
   An issuer read the test does not measure can stay armed beside it.
 
+- A test that puts a product's timer on a `clocktest.Fake`, so that a slow machine ends nothing, also keeps that timer from firing early.
+  On a clock that nothing moves, a check that something did not happen by itself passes for a product that acts too soon.
+  So the test waits until the timer is armed (`AwaitArmedAt`), moves the clock to a nanosecond before the timer is due and checks there, as `TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere` in `packages/envoy/internal/session` does.
+  It gives the timer a time at which nothing else on that clock is due, since `AwaitArmedAt` accepts any timer armed for that moment.
+  The clock stays still where the timer would hide what the test checks: `TestSessionRegistry_TTLExpiry` wants `Get` itself to judge the deadline.
+
 - A test that runs the real `cipherd` binary gives it `BROKER_TEST_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, on the `cipher_test_time_unit` build (`brokerGivingUp` in `cmd/cipherd`'s tests).
   The binary gives that give-up to the approval page's code flow, the sign-in client check, the Google and GitHub key sources, the Kubernetes provider's issuer set (`boot.Settings.WithWaitArm`), the exchange's keys deadline, and the API server's clock, whose `WithTimeout` arms the route bounds, the machine-login page's member-kind read and the edge health ping.
+  The same admitted process clock covers the judge's exchange, Dispatch and access-account HTTP clients, the internal token sender, the startup aggregate and both standalone `judge-dispatch-check` invocations.
+  Nil keeps the three 10 s `Client.Timeout` values, the sender's 30 s `tradeTimeout` and the startup aggregate's 80 s context.
+  Armed clocks receive the same requested 10 s, 30 s and 80 s expressions, but an absolute give-up replaces those spans and `none` adds no deadline.
+  The shared Dispatch client also serves judge runs and assignee lookups, so arming it lifts their per-read 10 s guard too.
+  The judge's 35 s run budget, its nearer 5 s Dispatch phase and the assignee lookup's own 3 s parent remain.
+  An armed caller waiting for a shared token trade or invalidation keeps its own cancellation without canceling the caller that owns the trade.
+  The sender's existing two-minute outage-wait fallback applies in place of the unarmed client's 10 s request deadline for an armed `none` caller without a deadline; it does not bound a silent attempt.
+  Keep signing, nonce, redirect, response-body cleanup and token, proof, grant and hold lifetimes unchanged.
+  Each standalone process declares its own registered development store, such as `BROKER_SECRETS_STORE=memory`, for admission only, without opening it or identifying the remote broker's store.
+  With give-up unset, the diagnostic reads no store declaration and keeps normal in-pod use, even with `KUBERNETES_SERVICE_HOST` set.
+  Cover exact requested spans with recording or fake clocks, body lifetime and earlier cancellation with held reads, and the unarmed judge-read and assignee-parent bounds separately.
   The 45 s request deadline, the 60 s write timeout and the 30 s boot discovery bound stay.
   Every ordinary build refuses the setting, and every build refuses it on a production store.
   In a cluster every build refuses it too, but for the test-only link `cipherd_test_time_unit_in_cluster` (config's `testGiveUpInCluster`), which a test that starts its broker in a cluster takes (`brokerGivingUpInCluster`).

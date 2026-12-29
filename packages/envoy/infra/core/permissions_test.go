@@ -152,8 +152,14 @@ var consumerRepairsPublish = []string{
 	"$KV.envoy_consumer_repairs.>",
 }
 
-var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
-	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
+var presencePublish = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_presence",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+	"$KV.envoy_presence.*.*",
+}
+
+var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish, presencePublish),
+	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*", "envoy.roles.v1.successors.listener.example-host-a")
 
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
 
@@ -421,7 +427,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	dispatch.Subscribe.Allow[0] = "edited"
 	again := core.DispatchPermissions("example-host-a")
 	require.Equal(t, "notifications.>", again.Publish.Allow[0])
-	require.Equal(t, []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.resume.>"}, again.Publish.Deny)
+	require.Equal(t, []string{"notifications.envoy.resume.>"}, again.Publish.Deny)
 	require.Equal(t, "_INBOX.>", again.Subscribe.Allow[0])
 	listenerHost := core.ListenerHostPermissions("example-host-a")
 	listenerHost.Publish.Allow[0] = "edited"

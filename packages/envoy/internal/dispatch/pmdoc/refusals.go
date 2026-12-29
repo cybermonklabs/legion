@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -70,7 +71,11 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 			return err
 		}
 	case *typedDirective:
-		return typedDirectiveRefusal(current)
+		err := typedDirectiveRefusal(current)
+		if errors.Is(err, ErrBlockPointer) {
+			return fmt.Errorf("line %d: %w", firstLine+bytes.Count(source[:current.opener], []byte("\n")), err)
+		}
+		return err
 	case *unsupportedDirective:
 		return refuse(current.Reason)
 	case *extensionast.Table:
@@ -176,4 +181,30 @@ func typedDirectiveRefusal(directive *typedDirective) error {
 	}
 	directive.values = values
 	return nil
+}
+
+func withTypedContentLocation(err error, root ast.Node, source []byte, firstLine int) error {
+	var contents *typedParagraphsError
+	if !errors.As(err, &contents) {
+		return err
+	}
+	located := ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		directive, ok := node.(*typedDirective)
+		if !entering || !ok || directive.converted != contents.block {
+			return ast.WalkContinue, nil
+		}
+		child := directive.FirstChild()
+		for child != nil && isParagraph(child) {
+			child = child.NextSibling()
+		}
+		if code, ok := child.(*ast.CodeBlock); ok && code.Lines().Len() > 0 {
+			line := firstLine + bytes.Count(source[:code.Lines().At(0).Start], []byte("\n"))
+			return ast.WalkStop, fmt.Errorf("line %d: indented code block: %w", line, err)
+		}
+		return ast.WalkStop, nil
+	})
+	if located != nil {
+		return located
+	}
+	return err
 }

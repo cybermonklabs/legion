@@ -13,19 +13,17 @@ import (
 )
 
 // SearchWordCountsFillBatch is the most rows one batch of the walk reads. The walk sizes its
-// batches by the time each holds the search items lock, as the search items fill does
+// batches by the time each holds the search items lock, as the BM25 counts fill does
 // (NextTimedBatch), against SearchWordCountsFillBatchTarget: a batch that starts the table or a
 // kind reads one row (fillSearchWordCountsBatch).
 //
-// It is higher than SearchItemsFillBatch because a row costs the walk less: it reads the row's
-// stored vector and adds its words to the counts in the database, where the search items fill reads
-// every item's text from the live tables, normalizes it again and carries it through Go. Each
-// batch pays its fixed costs - its transaction, the lock, five statements and their round trips -
-// once for up to this many rows. It is a bound and not a measured optimum.
+// Each batch pays its fixed costs - its transaction, the lock, five statements and their round
+// trips - once for up to this many rows, and a row costs the walk little: it reads the row's stored
+// vector and adds its words to the counts in the database. It is a bound and not a measured optimum.
 const SearchWordCountsFillBatch = 1000
 
 // SearchWordCountsFillBatchTarget is how long one batch of the walk may hold the search items lock
-// before the next batch reads fewer rows, for the reason SearchItemsFillBatchTarget is the fill's.
+// before the next batch reads fewer rows, for the reason BM25CountsFillBatchTarget is that fill's.
 // A batch's size is set from the batch before it, so a batch runs past the target by as much as
 // its rows cost more than the last batch's, and on a seeded database of 390,486 rows walked under
 // writes at thirteen times production's mean rate, a walk sized against 250 ms held the lock
@@ -33,6 +31,8 @@ const SearchWordCountsFillBatch = 1000
 // near 175 ms, inside 250 ms, the bound a hold of the lock has at p95, at the cost of more
 // batches, each paying the fixed costs above.
 const SearchWordCountsFillBatchTarget = 150 * time.Millisecond
+
+const searchWordCountsWalkProgressEvery = 30 * time.Second
 
 const (
 	searchWordCountsWalkBeganLine    = "dispatch: the search word counts walk began"
@@ -70,14 +70,14 @@ func (s *Store) SearchWordCountsOwed(ctx context.Context) (listed bool, relists 
 // starts after the smallest listed cursor, which a project listed mid-walk sets back to the start of
 // the table. A walk with no project listed runs one read and writes nothing.
 //
-// What it logs, in the shape FillSearchItems logs: one line that it began, with the projects
-// listed; one for each project that a statement listed again for a count it found wrong, with how
-// many times (relists) and the count it found wrong the last time (relisted_word, "" for the item
-// count), as the walk begins or, for a relist while it runs, after the next batch; one every
-// searchItemsFillProgressEvery while it runs with the rows and batches so far and the size of the
-// next batch; and one that it finished, with the rows, the batches, how long it took and, as
-// relisted, each project it took off the list that a statement ever listed again, with the same
-// two, since a warning in the server's log is no count a reader of the deployment can rely on.
+// What it logs: one line that it began, with the projects listed; one for each project that a
+// statement listed again for a count it found wrong, with how many times (relists) and the count it
+// found wrong the last time (relisted_word, "" for the item count), as the walk begins or, for a
+// relist while it runs, after the next batch; one every searchWordCountsWalkProgressEvery while it
+// runs with the rows and batches so far and the size of the next batch; and one that it finished,
+// with the rows, the batches, how long it took and, as relisted, each project it took off the list
+// that a statement ever listed again, with the same two, since a warning in the server's log is no
+// count a reader of the deployment can rely on.
 //
 // warned holds, by project, the relists the caller's walks have warned of, and the walk adds its
 // own: a project is warned of again only once its relists have grown, so a recount by hand, which
@@ -118,7 +118,7 @@ func (s *Store) FillSearchWordCounts(ctx context.Context, warned map[string]int)
 			warnOfRelists(listed, warned)
 		}
 		size = NextTimedBatch(batch.size, SearchWordCountsFillBatch, batch.held, SearchWordCountsFillBatchTarget, false)
-		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
+		if now := time.Now(); now.Sub(said) >= searchWordCountsWalkProgressEvery {
 			said = now
 			slog.Info(searchWordCountsWalkCountingLine, "rows", counted, "batches", batches, "batch", size, "elapsed", now.Sub(started))
 		}
@@ -149,10 +149,10 @@ const (
 	select b.id
 	  from (select id
 	          from search_items
-	         where (kind, id) > ($1, $2)
-	           and kind = $3
+	         where kind = $1
+	           and id > $2
 	         order by id
-	         limit $4) b
+	         limit $3) b
 	 order by b.id desc
 	 limit 1`
 	searchWordCountsCountQuery = `
@@ -161,8 +161,9 @@ const (
 	                                     pg_catalog.array_agg(1))
 	  from search_items s
 	  join search_word_projects p on p.project_key = s.project_key and p.listed
-	 where (s.kind, s.id) > ($1, $2)
-	   and (s.kind, s.id) <= ($3, $4)
+	 where s.kind = $1
+	   and s.id > $2
+	   and s.id <= $3
 	   and not public.search_word_counts_hold(p.listed, p.cursor_kind, p.cursor_id, s.kind, s.id)`
 	moveSearchWordCursorsQuery = `
 	update search_word_projects
@@ -214,15 +215,16 @@ func (s *Store) fillSearchWordCountsBatch(ctx context.Context, limit int) (searc
 		}
 		return searchWordCountsBatchResult{finished: true, held: s.clk().Now().Sub(locked), relisted: relisted}, nil
 	}
+	afterID := fromID
 	if kind != fromKind {
-		limit = 1
+		afterID, limit = "", 1
 	}
 	var endID string
-	if err := tx.QueryRow(ctx, searchWordCountsEndQuery, fromKind, fromID, kind, limit).Scan(&endID); err != nil {
+	if err := tx.QueryRow(ctx, searchWordCountsEndQuery, kind, afterID, limit).Scan(&endID); err != nil {
 		return searchWordCountsBatchResult{}, fmt.Errorf("read the end of a search word counts batch: %w", err)
 	}
 	var counted int64
-	if err := tx.QueryRow(ctx, searchWordCountsCountQuery, fromKind, fromID, kind, endID).Scan(&counted, nil); err != nil {
+	if err := tx.QueryRow(ctx, searchWordCountsCountQuery, kind, afterID, endID).Scan(&counted, nil); err != nil {
 		return searchWordCountsBatchResult{}, fmt.Errorf("count a batch of search items into the search word counts: %w", err)
 	}
 	if _, err := tx.Exec(ctx, moveSearchWordCursorsQuery, kind, endID); err != nil {

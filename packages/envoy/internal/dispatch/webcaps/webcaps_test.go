@@ -48,6 +48,26 @@ func TestTheEarlierPagePredicates(t *testing.T) {
 		})
 	}
 
+	t.Run("an unsubscribe goes by a capability of its own", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			build, capabilities string
+			predates            bool
+		}{
+			{build: build, predates: true},
+			{build: build, capabilities: contracts.WebCapabilityDocumentDelete, predates: true},
+			{build: build, capabilities: contracts.WebCapabilityDocumentDelete + ", " + UnsubscribeRequest},
+			{},
+		} {
+			request := httptest.NewRequest(http.MethodDelete, "/api/v2/issues/T-1/subscribers/a", nil)
+			request.Header.Set(contracts.DispatchWebBuildHeader, row.build)
+			request.Header.Set(contracts.DispatchWebCapabilitiesHeader, row.capabilities)
+			if got := RequestPredatesUnsubscribeRequests(request); got != row.predates {
+				t.Errorf("RequestPredatesUnsubscribeRequests of build %q with %q = %t, want %t", row.build, row.capabilities, got, row.predates)
+			}
+		}
+	})
+
 	t.Run("a document socket is an earlier page's unless it names the capability", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {

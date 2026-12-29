@@ -156,9 +156,9 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // loop wraps it. At a 2xx the text carries wording in Body's place, whoever builds the error:
 // GitHub's limit wording or headers, leaving Body empty there.
 //
-// A held error is a limit already recorded for Scope in the limits every process shares
-// (Limits): the request was never sent, Status and Body are empty, Wait is what the recorded
-// limit has left, and Recorded is when that limit was last recorded.
+// A held error is a limit for Scope that the client read from the shared ledger or learned
+// from GitHub while a request waited for its REST permit: the request was never sent, Status
+// and Body are empty, Wait is the remaining hold, and Recorded identifies when it was learned.
 //
 // A held error's text names the limit by Scope and Recorded, never by Wait: a caller that keeps
 // the text and compares it with the last one (the architecture importer's one sync_failed event

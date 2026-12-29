@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -20,8 +21,8 @@ func main() {
 }
 
 func run(args []string) (err error) {
-	if !(len(args) == 5 && args[0] == "sdk" || len(args) == 10 && args[0] == "coverage") {
-		return errors.New("usage: actionrunner sdk GO GOROOT OUT PACKAGE, or actionrunner coverage GO GOROOT OUT DIRECTORY PROXY MODE COVERPKG MODULES SOURCES")
+	if !(len(args) == 5 && args[0] == "sdk" || (len(args) == 10 || len(args) == 12) && args[0] == "coverage") {
+		return errors.New("usage: actionrunner sdk GO GOROOT OUT PACKAGE, or actionrunner coverage GO GOROOT OUT DIRECTORY PROXY MODE COVERPKG MODULES SOURCES [STD_COVERPKG OVERLAY_TOOL]")
 	}
 	goBin, err := filepath.Abs(args[1])
 	if err != nil {
@@ -83,7 +84,29 @@ func run(args []string) (err error) {
 			return err
 		}
 	}
-	cmd := goCommand(goBin, cwd, env, "test", "-c", "-o", out, "-p", "4", "-trimpath", "-vet=off", "-covermode="+args[6], "-coverpkg="+coverpkg, ".")
+	test := []string{"test", "-c", "-o", out, "-p", "4", "-trimpath", "-vet=off", "-covermode=" + args[6]}
+	if len(args) == 12 {
+		if std := args[10]; std != "" {
+			coverpkg += "," + std
+		}
+		if tool := args[11]; tool != "" {
+			tool, err := filepath.Abs(tool)
+			if err != nil {
+				return err
+			}
+			dir := filepath.Join(tmp, "overlay")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				return err
+			}
+			overlay := filepath.Join(dir, "overlay.json")
+			if err := goCommand(tool, cwd, env, goroot, overlay).Run(); err != nil {
+				return fmt.Errorf("overlay tool %s: %w", tool, err)
+			}
+			env[slices.Index(env, "GOROOT="+goroot)] = "GOROOT=" + filepath.Join(dir, "goroot")
+			test = append(test, "-overlay="+overlay)
+		}
+	}
+	cmd := goCommand(goBin, cwd, env, append(test, "-coverpkg="+coverpkg, ".")...)
 	return cmd.Run()
 }
 

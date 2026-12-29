@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -31,14 +32,16 @@ type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind
 //     {load: loadIssueNodes} compiles, and its predicate is the zero value nobody chose
 //     rather than none at all, so the kind would run on a rule no one wrote. The process does
 //     not start instead, naming the kind. A compiler cannot tell that literal from a stated
-//     predicate; this can.
+//     predicate; this can. It refuses as well an entry that resolves with no access rule
+//     (registryRefusal).
 //   - TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds
 //     the store itself resolves. A kind the store resolves that the registry never heard of is
 //     in no literal and in no call, so neither of the other two lines can see it.
 type nodeKind struct {
 	// load reads the kind's nodes. It is nil for a kind no read of the graph resolves
 	// (unresolvedKind), and such a kind is no key of nodeKinds.
-	load nodeLoader
+	load   nodeLoader
+	access sourceAccessRule
 	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
 	visibility nodeVisibility
 	authorOnly bool
@@ -128,19 +131,27 @@ var _ = declareNodeKind("attribute", unresolvedKind())
 
 func init() {
 	nodeRegistry = declaredNodeKinds
-	for _, kind := range slices.Sorted(maps.Keys(nodeRegistry)) {
-		if !nodeRegistry[kind].stated {
-			// Nothing of this build runs rather than one read of this kind answering under a
-			// rule nobody wrote: the entry was written as a literal instead of through one of
-			// the constructors, and took the zero predicate by default.
-			panic("refs: the node kind " + kind + " is registered with no visibility predicate: " +
-				"every entry of nodeRegistry is made by one of its constructors, each of which states one")
-		}
+	if err := registryRefusal(nodeRegistry); err != nil {
+		panic(err.Error())
 	}
 	deriveRegistryLists()
 	// The store takes a node reserved for its author of the kinds flagged here and of no other,
 	// so this is the one place that decides which kinds those are (graphstore.AdmitAuthorOnly).
 	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
+}
+
+func registryRefusal(registry map[string]nodeKind) error {
+	for _, kind := range slices.Sorted(maps.Keys(registry)) {
+		switch entry := registry[kind]; {
+		case !entry.stated:
+			return errors.New("refs: the node kind " + kind + " is registered with no visibility predicate: " +
+				"every entry of nodeRegistry is made by one of its constructors, each of which states one")
+		case entry.load != nil && entry.access == nil:
+			return errors.New("refs: the node kind " + kind + " resolves with no access rule: " +
+				"every entry of nodeRegistry that has a loader names its kind's rule (withAccess)")
+		}
+	}
+	return nil
 }
 
 func registeredKind(kind string) string {
@@ -235,6 +246,11 @@ type nodeVisibility struct {
 // the store's row under that kind, at the id the kind is addressed by.
 func (k nodeKind) storedAsBlock() nodeKind {
 	k.visibility.storedKind = BlockNodeKind
+	return k
+}
+
+func (k nodeKind) withAccess(rule sourceAccessRule) nodeKind {
+	k.access = rule
 	return k
 }
 
@@ -345,17 +361,19 @@ const storedNodeAlias = "stored_row"
 // names the column: null where the store holds no row of the node.
 const StoredState = storedNodeAlias + ".stored_state"
 
-// storedNode is what every loader of kind adds to its statement to answer the stored state and
-// visibility of the node whose id address names, as `graph_nodes` keys it - the address that
-// kind's predicate reads (VisibleKind): StoredNodeJoin of the kind the store keys kind by.
+// storedNode is what a loader that answers a handful of nodes of kind adds to its statement (a
+// component's, a result's, a removed block's) to answer the stored state and visibility of the
+// node whose id address names, as `graph_nodes` keys it - the address that kind's predicate reads
+// (VisibleKind): StoredNodeJoin of the kind the store keys kind by.
 //
 // It is a join that answers the row a read's own filters kept and nothing else: one more probe
 // of the `graph_nodes` primary key for each node a read answers, beside the predicate's own probe
-// of the same row. That is a choice for a loader that answers a handful of nodes. The block
-// loader answers thousands - every block of an 8,001-block document, the 5,000 blocks a list of
-// links points from - where the second probe cost a read of 5,001 blocks a fifth of its time
-// (check c-read-cost), so it reads both from one probe (visibleStoredKind), as the loaders of an
-// item's and a message's blocks do.
+// of the same row. The block loader answers thousands - every block of an 8,001-block document,
+// the 5,000 blocks a list of links points from - where the second probe cost a read of 5,001
+// blocks a fifth of its time (check c-read-cost), so it reads both from one probe
+// (visibleStoredKind), as the loaders of an item's and a message's blocks do. The loaders of
+// issues, documents, comments, asks and messages read both for their whole list at once, from the
+// rows that are not live or not visible to the project (visibleStoredRows).
 func storedNode(kind, address string) (join, columns string) {
 	return StoredNodeJoin(`'`+StoredKindOf(kind)+`'`, address)
 }
@@ -390,15 +408,54 @@ func visibleStoredKind(kind, address, param string) (join, columns, predicate st
 	return join, StoredColumnsOf(alias), `coalesce(` + alias + `.seen, true)`
 }
 
+func visibleStoredRows(kind, address, idsExpr, param string) (with, join, columns, predicate string) {
+	if !rowAloneRefuses(kind) || StoredKindOf(kind) == BlockNodeKind {
+		join, columns, predicate = visibleStoredKind(kind, address, param)
+		return "", join, columns, predicate
+	}
+	const alias, row = "stored_visible", "listed_stored_node"
+	with = alias + ` as materialized (
+			select jsonb_object_agg(listed.id, jsonb_build_array(listed.stored_state, listed.stored_visibility, listed.seen)) as rows
+			from (
+				select ` + row + `.id, ` + StoredRowOf(row) + `, ` + VisibleKindRow(kind, row, param) + ` as seen
+				from graph_nodes ` + row + `
+				where ` + row + `.kind = '` + StoredKindOf(kind) + `' and ` + row + `.id = any(` + idsExpr + `) and ` + unlikeAbsentRow(kind, row) + `
+			) listed
+		)`
+	lookup := `((select ` + alias + `.rows from ` + alias + `) -> ` + address + `)`
+	columns = lookup + ` ->> 0, ` + lookup + ` ->> 1`
+	return with, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
+}
+
+// StoredComments is what a read outside this package that lists comments adds to its statement to
+// answer the stored state and visibility of each, and to hold each to what the reader may see, from
+// one read of the store for the whole list rather than one for each comment: with, a relation of the
+// statement's `with` list; columns, the state and then the visibility, each null where every reader
+// takes the comment for live and project-visible (StoredStateAndVisibility); and predicate, true of a
+// comment the reader may see (VisibleKind). address is the SQL of the id of the comment in hand,
+// idsExpr the SQL of a text[] of the ids of the list, and param the placeholder VisibilityArg is
+// bound at.
+func StoredComments(address, idsExpr, param string) (with, columns, predicate string) {
+	with, _, columns, predicate = visibleStoredRows("comment", address, idsExpr, param)
+	return with, columns, predicate
+}
+
+func unlikeAbsentRow(kind, alias string) string {
+	return `(` + alias + `.state <> '` + graphstore.StateLive + `' or ` +
+		VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `') and ` +
+		alias + `.kind <> '` + BlockNodeKind + `'`
+}
+
 // StoredNodeJoin is what a statement adds to answer the stored state and visibility of the node
 // whose kind is the SQL kindExpr and whose id the SQL address names, as `graph_nodes` keys it: the
 // lateral join to add to its from list, after every relation address names, and the two columns
 // to select off it, the state and then the visibility the store holds for the node, each null
-// where the store holds no row of it (StoredNode, setStored), the state named StoredState. Every
-// loader of the registry but the loaders of blocks adds it for its own kind (storedNode), the
-// loaders of blocks reading the same two columns with the kind's predicate in one probe of the
-// row instead (visibleStoredKind), and a read outside this package that answers rows of several
-// kinds - api's person page - adds it with the kind as its own SQL.
+// where the store holds no row of it (StoredNode, setStored), the state named StoredState. The
+// component and result loaders and the read of one removed block add it for their own kind
+// (storedNode), the loaders of blocks read the same two columns with the kind's predicate in one
+// probe of the row instead (visibleStoredKind), the issue, artifact, ask, comment and message
+// loaders read both once for their list (visibleStoredRows), and a read outside this package that
+// answers rows of several kinds - api's person page - adds it with the kind as its own SQL.
 // It reads `visibility` once, opened by StoredNodeMarker.
 func StoredNodeJoin(kindExpr, address string) (join, columns string) {
 	return `left join lateral (select ` + StoredRowOf(`stored_node`) + ` from graph_nodes stored_node
@@ -677,8 +734,8 @@ func anyScopeNodeReserved() string {
 	for index, kind := range scopedKinds {
 		kinds[index] = `'` + StoredKindOf(kind) + `'`
 	}
-	return `(select ` + VisibilityMarker + `the kinds a scope reads */exists(select 1 from graph_nodes visible_node where visible_node.kind in (` +
-		strings.Join(kinds, ", ") + `) and visible_node.visibility <> '` + graphstore.VisibilityProject + `'))`
+	return `(select ` + VisibilityMarker + `the kinds a scope reads */exists(select 1 from graph_nodes hidden_node where hidden_node.kind in (` +
+		strings.Join(kinds, ", ") + `) and hidden_node.visibility <> '` + graphstore.VisibilityProject + `'))`
 }
 
 // authorIsOfRow is the comparison of the author of the `graph_nodes` row alias names with the

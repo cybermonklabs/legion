@@ -221,7 +221,6 @@ func priorityReadNewestEvents(t *testing.T, database *store.Store, statement str
 	return times
 }
 
-// If this test fails because it is brittle, delete it.
 func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 	t.Parallel()
 	corpus := seedNewestEventCorpus(t)
@@ -271,7 +270,6 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 	t.Parallel()
 	corpus := seedNewestEventCorpus(t)
@@ -285,7 +283,7 @@ func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 	}
 	defer connection.Release()
 
-	const mains, statement, keyed, probed = 0, 1, 2, 3
+	const mains, statement, keyed = 0, 1, 2
 	for stateNumber, state := range newestEventStates {
 		if state.setup != nil {
 			state.setup(t, corpus.database)
@@ -305,7 +303,6 @@ func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 				mains:     {"main's newest event", mainPriorityNewestEventQuery, seeded},
 				statement: {"the priorities read's statement", priorityReadQuery, []any{corpus.priorities, scope.projects}},
 				keyed:     {"the newest event with its walk keyed", priorityNewestEventKeyedWalkQuery, seeded},
-				probed:    {"the walking statement with member_issue probed", priorityMemberIssueProbedQuery(t), []any{corpus.priorities, scope.projects}},
 			}
 			plans := []struct {
 				name  string
@@ -340,7 +337,6 @@ func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 					{mains, "a read of a whole table beside the walk from a read through an index", func(t testing.TB, plan json.RawMessage, subject string) {
 						requireKeyedBesideTheWalk(t, mainsNewestEventRead, plan, subject)
 					}},
-					{probed, "a member_issue that probes issues_pkey once for each member issue from one that reads issues in one scan", requireMemberIssueReadsIssuesOnce},
 				} {
 					subject, controlPlan := subjects[control.text], plan.plans[control.text]
 					explaintest.RequireControlFails(t, subject, "a control", control.cannotTell, controlPlan,
@@ -513,29 +509,6 @@ func requireKeyedBesideTheWalk(t testing.TB, read newestEventReadOf, plan json.R
 	}
 }
 
-func requireMemberIssueReadsIssuesOnce(t testing.TB, plan json.RawMessage, subject string) {
-	t.Helper()
-	var reads []string
-	loops := 0.0
-	for _, scan := range explaintest.Scans(t, planSubplan(t, plan, priorityMemberIssueCTE, subject)) {
-		if scan.Relation != "issues" {
-			continue
-		}
-		through := "no index"
-		if scan.Index != "" {
-			through = scan.Index
-		}
-		reads = append(reads, fmt.Sprintf("a scan of issues through %s that runs %v times", through, scan.Loops))
-		loops += scan.Loops
-	}
-	if len(reads) != 1 || loops != 1 {
-		t.Errorf("%s reads issues in %s in %d scans, running %v times in all (%s), want one scan of issues that runs once:\n%s",
-			subject, priorityMemberIssueCTE, len(reads), loops, strings.Join(reads, "; "), plan)
-		return
-	}
-	t.Logf("%s reads issues in %s in one scan, %s", subject, priorityMemberIssueCTE, reads[0])
-}
-
 func requireNoMemberIssueRead(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	if reads := planSubplans(t, plan, priorityMemberIssueCTE, subject); len(reads) > 0 {
@@ -547,22 +520,6 @@ func requireNoMemberIssueRead(t testing.TB, plan json.RawMessage, subject string
 			t.Errorf("%s reads %s in its newest event, want events alone:\n%s", subject, scan.Relation, plan)
 		}
 	}
-}
-
-func priorityMemberIssueProbedQuery(t testing.TB) string {
-	t.Helper()
-	joined := `from (select distinct key collate "C" as key from members) m
-		join issues i on i.key = m.key
-		where ` + priorityProjectFilter + `
-	), member_event`
-	probed := `from (select distinct key as key from members) m
-		cross join lateral (select * from issues i where i.key = m.key offset 0) i
-		where ` + priorityProjectFilter + `
-	), member_event`
-	if strings.Count(priorityReadWalkQuery, joined) != 1 {
-		t.Fatalf("the priorities read's walking statement does not read member_issue as one join of members to issues, so the control that probes issues for each member issue copies no text the read runs:\n%s", priorityReadWalkQuery)
-	}
-	return strings.Replace(priorityReadWalkQuery, joined, probed, 1)
 }
 
 func requireEveryScanKeyed(t testing.TB, plan json.RawMessage, subject string) {

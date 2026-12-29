@@ -217,6 +217,73 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 	return e.CatchUpTheTreesOwed(ctx, tx, trees, now)
 }
 
+// ReturnUnreadKept settles a catch-up of issue, sent at generation, that nobody read. With owe it
+// owes again what the catch-up named, and with catchUp it queues a new one for what is owed and no
+// queued catch-up names. An earlier end of the same catch-up has owed it already, and a later
+// catch-up can have told it since, so a second end passes no owe. Nor does the end of a catch-up that
+// was never told: it forgot nothing that it could give back. The approval comes back only in the
+// run of the tree that sent the catch-up. An issue that moved under another root has left that tree,
+// and the other root has no part in its approval. A new admission keeps the approval that stands by
+// itself, and clears the gates that could say whether a newer one replaced this one.
+func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, generation uint64, named record.KeptDecisions, owe, catchUp bool, now time.Time) error {
+	root, err := e.store.Issue(ctx, tx, issue)
+	if err != nil || root == nil {
+		return err
+	}
+	trees := []string{root.Tree}
+	for _, mark := range named.Decisions {
+		owner, err := e.store.Issue(ctx, tx, mark.Issue)
+		if err != nil {
+			return err
+		}
+		if owner == nil {
+			continue
+		}
+		if owe {
+			if err := e.store.OweDecisionAgain(ctx, tx, mark.Parked()); err != nil {
+				return err
+			}
+		}
+		if !slices.Contains(trees, owner.Tree) {
+			trees = append(trees, owner.Tree)
+		}
+	}
+	gates, err := ReadKeptGates(ctx, tx, e.store, root.Tree, record.KeptDecisions{KeptApproval: named.KeptApproval})
+	if err != nil {
+		return err
+	}
+	if owe && claim.IsTreeRoot(root.Key, root.Tree) && generation >= root.TreeRun() && keptApprovalStands(gates, e.cfg.Steps, root.Tree, named.KeptApproval) {
+		if err := e.store.OweApprovalAgain(ctx, tx, root.Tree, named.KeptApproval); err != nil {
+			return err
+		}
+	}
+	owed, err := e.dropReplacedKept(ctx, tx, trees)
+	if err != nil || !catchUp {
+		return err
+	}
+	return e.CatchUpTheTreesOwed(ctx, tx, owed, now)
+}
+
+func (e *Engine) dropReplacedKept(ctx context.Context, tx pgx.Tx, trees []string) (owed []string, err error) {
+	for _, tree := range trees {
+		root, err := e.store.Issue(ctx, tx, tree)
+		if err != nil {
+			return nil, err
+		}
+		if root == nil {
+			continue
+		}
+		task, _, err := e.ParkedDecisionTask(ctx, tx, *root)
+		if err != nil {
+			return nil, err
+		}
+		if task != "" {
+			owed = append(owed, tree)
+		}
+	}
+	return owed, nil
+}
+
 func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []string, now time.Time) error {
 	project, err := claim.ProjectToken(e.cfg.Project)
 	if err != nil {

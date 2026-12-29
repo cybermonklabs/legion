@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-    The outbox, handoff, issue-read, registration and review-permission tests wait for the
-    event they need instead of a fixed delay. Checks that something does not happen keep
-    their watch.
-time: 2026-12-27T05:58:03Z
-custom:
-    Issue: INFRA-7828

@@ -524,18 +524,21 @@ func knownFailedCI(e runEvidence) bool {
 	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
 }
 
-const (
-	mainCacheWorkflowPath = ".github/workflows/main-cache.yaml"
-	mainCacheJob          = "main-cache"
-)
+const mainCacheWorkflowPath = ".github/workflows/main-cache.yaml"
 
-func knownFailedMainCache(e runEvidence) bool {
-	if len(e.Jobs) != 1 || e.Jobs[0].Name != mainCacheJob || e.Run.Path != mainCacheWorkflowPath ||
-		e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
-		return false
+func failedMainCacheParts(e runEvidence) []string {
+	if e.Run.Path != mainCacheWorkflowPath || e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
+		return nil
 	}
-	j := e.Jobs[0]
-	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
+	var parts []string
+	for _, j := range e.Jobs {
+		name, isPart := strings.CutPrefix(j.Name, "main-cache (")
+		part, closed := strings.CutSuffix(name, ")")
+		if isPart && closed && j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure() {
+			parts = append(parts, part)
+		}
+	}
+	return parts
 }
 
 func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
@@ -560,20 +563,25 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 		if err != nil {
 			return nil, err
 		}
-		if !knownFailedMainCache(runEvidence{Run: run, Jobs: jobs}) {
+		parts := failedMainCacheParts(runEvidence{Run: run, Jobs: jobs})
+		if len(parts) == 0 {
 			continue
 		}
-		file, err := c.goalBazelEvidence(ctx, repo, run)
-		if err != nil {
-			return nil, err
-		}
 		match := &mainBazelContext{Run: run.ID}
-		for _, target := range file.Targets {
-			if slices.ContainsFunc(targets, func(staged mergebot.FailedTarget) bool { return staged.Label == target.Label }) {
-				match.Targets = append(match.Targets, target)
+		var unread []error
+		for _, part := range parts {
+			file, err := c.goalBazelEvidence(ctx, repo, run, runner.BazelBEPArtifact+"-"+part)
+			if err != nil {
+				unread = append(unread, err)
+				continue
+			}
+			for _, target := range file.Targets {
+				if slices.ContainsFunc(targets, func(staged mergebot.FailedTarget) bool { return staged.Label == target.Label }) {
+					match.Targets = append(match.Targets, target)
+				}
 			}
 		}
-		return match, nil
+		return match, errors.Join(unread...)
 	}
 	return nil, nil
 }
@@ -609,7 +617,7 @@ func goalCIFailure(e runEvidence) (bool, error) {
 	}
 }
 
-func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run workflowRun) (*mergebot.FailedTargetsFile, error) {
+func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run workflowRun, name string) (*mergebot.FailedTargetsFile, error) {
 	artifacts, err := c.artifacts(ctx, repo, run.ID)
 	if err != nil {
 		return nil, err
@@ -617,7 +625,7 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 	var found *artifact
 	for i := range artifacts {
 		a := &artifacts[i]
-		if a.Name != runner.BazelBEPArtifact {
+		if a.Name != name {
 			continue
 		}
 		if found != nil {
@@ -626,7 +634,7 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 		found = a
 	}
 	if found == nil {
-		return nil, fmt.Errorf("no %s artifact", runner.BazelBEPArtifact)
+		return nil, fmt.Errorf("no %s artifact", name)
 	}
 	if found.WorkflowRun.ID != run.ID || run.HeadSHA == "" || found.WorkflowRun.HeadSHA != run.HeadSHA {
 		return nil, fmt.Errorf("artifact %s belongs to run %d at head %q, not run %d at head %q", found.Name, found.WorkflowRun.ID, found.WorkflowRun.HeadSHA, run.ID, run.HeadSHA)
@@ -690,7 +698,7 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 			return e, fmt.Errorf("evidence run %d: %w", run, err)
 		}
 		if failed {
-			file, err := c.goalBazelEvidence(ctx, repo, e.Run)
+			file, err := c.goalBazelEvidence(ctx, repo, e.Run, runner.BazelBEPArtifact)
 			if err != nil {
 				return e, fmt.Errorf("evidence run %d job %s: %w", run, verdict, err)
 			}

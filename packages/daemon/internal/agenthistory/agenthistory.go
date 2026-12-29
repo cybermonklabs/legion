@@ -26,28 +26,37 @@ func Title(role claim.Role, issue string) string {
 }
 
 type Recorder struct {
-	Store   Store
-	Harness func(claim.Role) runtime.Backend
-	Now     func() time.Time
-	Mirror  *Mirror
-	Log     *slog.Logger
+	Store           Store
+	Harness         func(claim.Role) runtime.Backend
+	HarnessForIssue func(context.Context, string, claim.Role) (runtime.Backend, error)
+	Now             func() time.Time
+	Mirror          *Mirror
+	Log             *slog.Logger
 }
 
-func (r Recorder) harnessOf(c supervise.Claim, session string) runtime.Backend {
+func (r Recorder) harnessOf(ctx context.Context, c supervise.Claim, session string) (runtime.Backend, error) {
 	if backend := c.SessionRun.Backend; session == c.Session && backend != "" {
-		return backend
+		return backend, nil
 	}
-	return r.Harness(c.Role)
+	if r.HarnessForIssue != nil {
+		return r.HarnessForIssue(ctx, c.Issue, c.Role)
+	}
+	return r.Harness(c.Role), nil
 }
 
 func (r Recorder) Registered(ctx context.Context, c supervise.Claim) {
 	if !recordable(c) {
 		return
 	}
+	backend, err := r.harnessOf(ctx, c, c.Session)
+	if err != nil {
+		r.Log.Error("legion daemon could not determine the backend of the registered conversation", "claim", c.Token, "session", c.Session, "error", err)
+		return
+	}
 	now := r.Now().UTC()
 	written, err := r.Store.RegisterConversation(ctx, store.AgentConversation{
 		Session: c.Session, Project: c.Project, Issue: c.Issue, Role: c.Role, Token: c.Token,
-		Harness: r.harnessOf(c, c.Session), Location: c.SessionFile, StartedAt: now, RecordedAt: now,
+		Harness: backend, Location: c.SessionFile, StartedAt: now, RecordedAt: now,
 	})
 	if err != nil {
 		r.Log.Error("legion daemon could not record the registered conversation", "claim", c.Token, "session", c.Session, "error", err)
@@ -91,6 +100,11 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 		if _, recorded := started[session]; recorded {
 			return
 		}
+		backend, err := r.harnessOf(ctx, c, session)
+		if err != nil {
+			r.Log.Error("legion daemon could not determine the backend of a conversation it was restoring", "claim", c.Token, "session", session, "error", err)
+			return
+		}
 		started[session] = at
 		// A session the daemon's own records name must not rank below a registered session of its
 		// token in the mirror, as a scanned row would.
@@ -100,7 +114,7 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 		}
 		restored = append(restored, store.AgentConversation{
 			Session: session, Project: c.Project, Issue: c.Issue, Role: c.Role, Token: c.Token,
-			Harness: r.harnessOf(c, session), Location: file, StartedAt: at, Source: source, RecordedAt: now, StartEstimated: true,
+			Harness: backend, Location: file, StartedAt: at, Source: source, RecordedAt: now, StartEstimated: true,
 		})
 	}
 	heldElsewhere := func(c supervise.Claim, session string) bool {
