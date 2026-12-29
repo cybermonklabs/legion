@@ -62,12 +62,12 @@ func unstorableTextReader(field string, value interface {
 }
 
 func unstorableBufferedRunes(value *bufio.Reader, units *int) error {
-	if value.Buffered() == 0 {
-		return nil
-	}
 	held, err := value.Peek(value.Buffered())
 	if err != nil {
 		return err
+	}
+	if len(held) == 0 {
+		return nil
 	}
 	read := 0
 	for {
