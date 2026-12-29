@@ -350,16 +350,37 @@ async function fixture(
   stack: Stack,
   method: string,
   path: string,
-  body?: unknown
+  body?: unknown,
+  bearer?: string
 ): Promise<JsonObject> {
   const response = await fetch(new URL(path, stack.github_url), {
     body: body === undefined ? undefined : JSON.stringify(body),
-    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    headers: {
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(bearer === undefined ? {} : { Authorization: `Bearer ${bearer}` }),
+    },
     method,
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`fake GitHub ${method} ${path}: ${response.status} ${text}`);
   return objectOf(parsedJson(text));
+}
+
+async function readFixtureRepo(
+  stack: Stack,
+  repo: (typeof repos)[number],
+  resource = ""
+): Promise<JsonObject> {
+  const installation = installations[repo];
+  const { token } = await fixture(
+    stack,
+    "POST",
+    `/app/installations/${installation}/access_tokens`
+  );
+  if (typeof token !== "string" || token === "") {
+    throw new Error(`fake GitHub installation ${installation} returned no token`);
+  }
+  return fixture(stack, "GET", `/repos/${repo}${resource}`, undefined, token);
 }
 
 async function callJson(
@@ -513,7 +534,7 @@ async function seed(stack: Stack): Promise<void> {
     )
   );
   for (const [repo, , repositoryID] of expectedPullIdentities) {
-    const seeded = await fixture(stack, "GET", `/repos/${repo}`);
+    const seeded = await readFixtureRepo(stack, repo);
     if (seeded.id !== repositoryID) {
       throw new Error(`initial GitHub repo ${repo} has ID ${seeded.id}, want ${repositoryID}`);
     }
@@ -618,7 +639,7 @@ async function seed(stack: Stack): Promise<void> {
         `${repo}#${number} stored IDs ${storedRepo}/${storedPull}, want ${repositoryID}/${pullID}`
       );
     }
-    const seeded = await fixture(stack, "GET", `/repos/${repo}/pulls/${number}`);
+    const seeded = await readFixtureRepo(stack, repo, `/pulls/${number}`);
     const baseRepo = objectOf(objectOf(seeded.base).repo);
     const headRepo = objectOf(objectOf(seeded.head).repo);
     if (seeded.id !== pullID || baseRepo.id !== repositoryID || headRepo.id !== repositoryID) {
