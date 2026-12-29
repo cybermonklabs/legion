@@ -8,20 +8,26 @@ import {
   AGENT_STREAM_TRANSCRIPT_SEQ,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WATCH_TTL_MS,
+  AGENT_STREAM_WORK_LIMITS,
   type AgentStreamCommand,
   type AgentStreamConversationFrame,
   type AgentStreamDeliveredMessage,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamPart,
+  type AgentStreamPlanEntry,
+  type AgentStreamPlanFrame,
   type AgentStreamReplay,
   type AgentStreamReplayNeededFrame,
   type AgentStreamSettings,
   type AgentStreamSettingsReported,
   type AgentStreamSettingsUnreported,
+  type AgentStreamSubagent,
+  type AgentStreamSubagentsFrame,
   type AgentStreamTurnFrame,
   agentStreamFramesSubject,
   agentStreamPiCardId,
+  agentStreamSubagentEnded,
   blockPlaceholder,
   capAgentStreamText,
   formatAgentStreamDeliveredMessage,
@@ -780,6 +786,47 @@ function frameFor(
   };
 }
 
+function workText(text: string): string {
+  return capAgentStreamText(text, AGENT_STREAM_WORK_LIMITS.textChars);
+}
+
+function workEntry({
+  blocker,
+  content,
+  phase,
+  status,
+}: AgentStreamPlanEntry): AgentStreamPlanEntry {
+  return {
+    content: workText(content),
+    status,
+    ...(phase !== undefined && { phase: workText(phase) }),
+    ...(blocker !== undefined && { blocker: workText(blocker) }),
+  };
+}
+
+function workSubagent(subagent: AgentStreamSubagent): AgentStreamSubagent {
+  const { activity, agent, endedAt, startedAt, toolCount } = subagent;
+  return {
+    id: workText(subagent.id),
+    title: workText(subagent.title),
+    state: subagent.state,
+    ...(agent !== undefined && { agent: workText(agent) }),
+    ...(activity !== undefined && { activity: workText(activity) }),
+    ...(startedAt !== undefined && { startedAt }),
+    ...(endedAt !== undefined && { endedAt }),
+    ...(toolCount !== undefined && { toolCount }),
+  };
+}
+
+function keptSubagents(subagents: readonly AgentStreamSubagent[]): AgentStreamSubagent[] {
+  const active = subagents.filter((subagent) => !agentStreamSubagentEnded(subagent));
+  const ended = subagents
+    .filter(agentStreamSubagentEnded)
+    .sort((left, right) => (right.endedAt ?? 0) - (left.endedAt ?? 0));
+  const kept = new Set([...active, ...ended].slice(0, AGENT_STREAM_WORK_LIMITS.subagents));
+  return subagents.filter((subagent) => kept.has(subagent));
+}
+
 export class AgentStreamPublisher {
   readonly #deps: AgentStreamPublisherDeps;
   readonly #history = new Map<string, RingEntry>();
@@ -809,6 +856,10 @@ export class AgentStreamPublisher {
   #context: AgentStreamContextSlot | undefined;
   #contextSeq = 0;
   #contextJson: string | undefined;
+  #plan: AgentStreamPlanFrame | undefined;
+  #planJson: string | undefined;
+  #subagents: AgentStreamSubagentsFrame | undefined;
+  #subagentsJson: string | undefined;
 
   constructor(deps: AgentStreamPublisherDeps) {
     this.#deps = deps;
@@ -848,6 +899,7 @@ export class AgentStreamPublisher {
     if (this.#commands !== undefined) {
       this.#deps.publish(subject, JSON.stringify(this.#commandsFrame(this.#commands)));
     }
+    this.publishWork(subject);
     const history = this.#attachedHistory(subject);
     if (history === undefined) return;
     const seq = history.unwatchedThrough;
@@ -859,6 +911,13 @@ export class AgentStreamPublisher {
     };
     this.#deps.publish(subject, JSON.stringify(notice));
     history.announcedUnwatchedThrough = seq;
+  }
+
+  publishWork(subject: string): void {
+    if (!this.watched) return;
+    for (const frame of [this.#plan, this.#subagents]) {
+      if (frame !== undefined) this.#deps.publish(subject, JSON.stringify(frame));
+    }
   }
 
   get watched(): boolean {
@@ -935,6 +994,10 @@ export class AgentStreamPublisher {
     this.#settingsJson = undefined;
     this.#context = undefined;
     this.#contextJson = undefined;
+    this.#plan = undefined;
+    this.#planJson = undefined;
+    this.#subagents = undefined;
+    this.#subagentsJson = undefined;
   }
 
   replaceConversation(
@@ -1092,6 +1155,40 @@ export class AgentStreamPublisher {
       this.#deps.publish(subject, JSON.stringify(this.#contextFrame(this.#context)));
     }
     this.#fitCommands(subject);
+  }
+
+  setPlan(subject: string, entries: readonly AgentStreamPlanEntry[]): void {
+    const kept = entries.slice(0, AGENT_STREAM_WORK_LIMITS.planEntries).map(workEntry);
+    const omitted = entries.length - kept.length;
+    const json = JSON.stringify([kept, omitted]);
+    if (json === this.#planJson) return;
+    this.#planJson = json;
+    this.#seq += 1;
+    this.#plan = {
+      entries: kept,
+      kind: "plan",
+      ...(omitted > 0 && { omitted }),
+      seq: this.#seq,
+      v: AGENT_STREAM_PROTOCOL,
+    };
+    if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#plan));
+  }
+
+  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[]): void {
+    const kept = keptSubagents(subagents).map(workSubagent);
+    const omitted = subagents.length - kept.length;
+    const json = JSON.stringify([kept, omitted]);
+    if (json === this.#subagentsJson) return;
+    this.#subagentsJson = json;
+    this.#seq += 1;
+    this.#subagents = {
+      kind: "subagents",
+      ...(omitted > 0 && { omitted }),
+      seq: this.#seq,
+      subagents: kept,
+      v: AGENT_STREAM_PROTOCOL,
+    };
+    if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#subagents));
   }
 
   #fitCommands(subject: string): void {

@@ -663,6 +663,26 @@ lock_root() {
   die "$held. One run at a time per root ($file): wait for that run to end, or use another LOADTEST_ROOT"
 }
 
+in_tree_go_module() {
+  local root=$1 commit=$2 mod=$1/go.mod sum resolved_root resolved_mod resolved_sum
+  if [ -e "$root/packages/envoy/go.mod" ] || [ -L "$root/packages/envoy/go.mod" ]; then
+    mod=$root/packages/envoy/go.mod
+  fi
+  if ! resolved_root=$(readlink -f -- "$root") || ! resolved_mod=$(readlink -f -- "$mod") ||
+    [ ! -f "$resolved_mod" ] || [[ $resolved_mod != "$resolved_root/"* ]]; then
+    printf 'selected commit %s has no in-tree Go module for packages/envoy\n' "$commit" >&2
+    return 1
+  fi
+  sum=${mod%.mod}.sum
+  if [ -e "$sum" ] || [ -L "$sum" ]; then
+    if ! resolved_sum=$(readlink -f -- "$sum") || [ ! -f "$resolved_sum" ] || [[ $resolved_sum != "$resolved_root/"* ]]; then
+      printf 'selected commit %s has no in-tree Go module for packages/envoy: its %s is no regular file inside the export\n' \
+        "$commit" "${sum#"$root"/}" >&2
+      return 1
+    fi
+  fi
+}
+
 build_migration_versions() {
   local file
   for file in "$1"/[0-9]*.up.sql; do
@@ -778,7 +798,7 @@ prepare_stack() {
   stack=$(dirname -- "${BASH_SOURCE[0]}")/stack.sh
   "$stack" setup
   "$stack" start
-  "$stack" seed
+  "$stack" seed "$@"
   local build_json=$ROOT/bin/envoy-dispatch.json build_versions build_what only_highest=""
   if [ -f "$build_json" ]; then
     build_what="Dispatch $(jq -r .dispatch_commit "$build_json")"
@@ -942,7 +962,7 @@ run_dispatch_seed() {
 }
 
 seed_writes() {
-  local corpus=$1 polls=$2 tree
+  local corpus=$1 polls=$2 asks_census=$3 tree
   seed_step start-dispatch
   if [ "$corpus" = dispatch-seed ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
@@ -956,6 +976,7 @@ seed_writes() {
   seed_step seed
   seed_step seed-refs
   [ "$polls" != true ] || seed_step seed-polls
+  [ -z "$asks_census" ] || seed_step seed-asks "$asks_census"
   [ "$corpus" != dispatch-seed ] || seed_step seed-lists
   [ "$corpus" != issue-lists ] || seed_step seed-tokens
   seed_step seed-finish
