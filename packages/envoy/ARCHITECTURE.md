@@ -248,20 +248,30 @@ The three share one module, which pins their dependency versions, and one image;
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
 - A results read discovers whole-read requests before persisting them in one conditional batch.
-  A close persists the whole-read requests of its live read, and again those of the reads its pre-run makes, each in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
+  A close persists the whole-read requests of its live read and of each pre-run, including a pre-run that fails, in short transactions outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
+  Only pending requests are deduplicated: a later attempt asks again after a flush, because another writer may have cleared the stored request.
   Dry-run, read-only and at-cut reads add no refresh writes.
-  A PATCH close and a status change that is not a dry run decide their checks twice with the same deciding code: over the live read, and over one database statement's snapshot of the stored facts that decision reads, together with the basis the same write proposes.
-  The CI selectors that decision uses, the serving mode, the CI maps, a head's former heads and the supersession marks, are read by statements of their own after the snapshot, as the live read reads them.
-  One close request takes each answer from GitHub once, keyed by what it asks: a commit's pull requests, a merged pull request's refresh, commit ancestry, a branch comparison, repository default branches and the check runs listed at a head.
-  Every attempt of the request reads those from there, and reads stored CI evidence, events and listener records, again, so a retry sees evidence stored since; the decision over the snapshot answers CI with the live read's code over the snapshot's pull request heads.
-  A key the snapshot does not hold answers not known where its answer is used, and only where it can change that answer: it moves no answer to yes, and only asks for another statement or another attempt.
-  Before the transaction a storage-only run of that decision finds the facts it reads, in at most ten snapshot statements, each of which also reads the ancestry and the landing sets its own answers lead to, following a landing exactly where `delivery.LandingHolds` says it holds the merge.
-  The confirmation compares the snapshot's answers with those the close's own read decided and lets the close commit only when they agree: a pass when every check passes in both, a refusal when the stored decision still refuses as the read's own stored decision did.
-  An answer that differs, or that a miss leaves not known, makes the close read again, and the close answers 503 `ISSUE_CHECKS_CHANGED` once an issue has had three stale windows of a PATCH, or four in which a status change confirms every issue it closes before any write, each write then taking the PATCH's three.
-  A status change that closes several issues counts the stale windows of each issue apart, and returns to confirming every issue after any read stores a fact the others read, a branch row included, until its first write commits.
-  A check result, retraction or document version that changed before the confirmation makes the close read again too, after the check of the basis the write proposes.
-  409 `ISSUE_CHECKS_NOT_PASSING` comes from a refusal the confirmation upholds; 409 `ISSUE_CLOSE_BASIS_CHANGED` comes from the basis the write proposes, when it changes the heads the checks compare with or the repository the issue resolves to, or when the decision over it answers otherwise with nothing missed.
-  Check results, retractions, the document version and deploys are read again by statements of their own, deploys compared by id, and a writer's default branch is checked against the process's cached answer; no transaction asks GitHub.
+  A PATCH close, a status change that is not a dry run and the verified `POST /close` decide their checks twice with the same deciding code: over the live read, and over one database statement's snapshot of the stored facts that decision reads, together with the basis the same write proposes.
+  The inputs query, CI selectors, check results, retractions, document version and deploys have their own reads; the snapshot statement does not include them.
+  Each committing close takes the delivery-evidence advisory lock exclusively before its owner locks and its confirming reads, so evidence writers, which take it shared first, cannot change workflow attempts, finalization or containing merges between those reads.
+  The confirming transaction remains READ COMMITTED; it calls the workflow store's one containing-merge reader rather than copying that reader into the snapshot SQL.
+  One close request takes each answer from GitHub once per comparison generation, keyed by what it asks: a commit's pull requests, a merged pull request's refresh, commit ancestry, a branch comparison, repository default branches and the check runs listed at a head.
+  Every attempt reads those answers from the request and reads stored CI evidence, events and listener records again, so a retry sees evidence stored since; the decision over the snapshot answers CI with the live read's code over the snapshot's pull request heads.
+  A stored answer decides before a failed GitHub answer cached by the request.
+  A missing stored fact prevents confirmation, even when the deciding code would otherwise ignore its uncertainty.
+  Before the transaction, a storage-only run finds missing facts in at most ten snapshot statements and fills them through the live sources, following a landing exactly where `delivery.LandingHolds` says it holds the merge.
+  Facts the database never holds come from the request's answers and are not misses; a failed fill supplies the same failed answer the live read used, so it is not retried as a missing fact.
+  The confirmation permits a close only when every stored check answers yes, no fact it read is missing, and its answers agree with the live read.
+  A refusal is confirmed against the decision over the live read's own observations, comparing each answer and its reason; a stable request-only refusal can therefore stand when the stored decision passes.
+  A missing or changed fact makes the close fill and read again; a write or expiry that recreates that condition after each attempt's fill ends in 503 `ISSUE_CHECKS_CHANGED` when that round's windows run out.
+  Each PATCH write has three stale windows; a status change has separate refusal and settlement rounds with four windows per issue, followed by each write's three-window round.
+  A group keeps each issue's stale counts across its returns to confirmation and confirms unread members before its first commit.
+  Until that commit, a read that stores a fact other members use, a branch row or ancestry hold included, sends them back to confirmation.
+  A group checks the caller's authority before a write-time reread or settlement, including rereads of its other members.
+  A check result, retraction or document version that changed before confirmation also makes the close read again, after the check of the basis the write proposes.
+  409 `ISSUE_CHECKS_NOT_PASSING` comes from a refusal the confirmation upholds; 409 `ISSUE_CLOSE_BASIS_CHANGED` comes from the basis the write proposes when it changes the compared heads, the repository the issue resolves to, or the decision with no missing facts.
+  A writer's default branch is checked against the process cache under one case-folded repository name; no confirming transaction asks GitHub.
+  Heads, merges and branch membership known only to the request can refuse a close but cannot permit one; commit ancestry learned by the request can answer the stored decision.
   A status change's dry run reads as a read-only caller with no close request of its own, so each issue of a group is read apart; it decides from that live read alone, checks the proposed basis against stored rows, and confirms nothing, so it can answer 200 where the close then answers 503.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
