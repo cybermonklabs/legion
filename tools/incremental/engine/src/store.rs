@@ -35,8 +35,9 @@ fn engine() -> String {
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// How many records of one unit are looked at, the newest first.
-const LOOKED_AT: usize = 16;
+/// How many records of one unit are looked at, the newest first. A collection takes its own count
+/// ([`Store::collect`]), because a host can promise its users the results of more runs than that.
+pub const LOOKED_AT: usize = 16;
 
 /// Who made the records of a file. The engine compares `plugin` and `version`; the rest is for a reader.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -915,26 +916,50 @@ impl Store {
         Ok(())
     }
 
-    /// Removes each file of records in which no record is among the newest of its unit, or that nobody wrote or used for
-    /// `age`, and each object that nothing names any more. An object that was written within the last day stays, because
-    /// its record may not be written yet. Where a file was refused, nothing is removed, because nobody knows what it names.
-    /// It also removes what older engines kept and this one never reads ([`OLDER_PARTS`]).
-    pub fn collect(&mut self, age: Duration) -> Result<Collected> {
+    /// Removes each file of records that no unit keeps, and each object that nothing names any more. An object that was
+    /// written within the last day stays, because its record may not be written yet. Where a file was refused, nothing is
+    /// removed, because nobody knows what it names. It also removes what older engines kept and this one never reads
+    /// ([`OLDER_PARTS`]).
+    ///
+    /// What a unit keeps, by the caller's two numbers:
+    ///
+    /// * `newest`, per unit, plug-in and version: its `newest` newest COMPLETE records. A record that is not complete does
+    ///   not count towards that number and is kept by nothing, because a decision that rests on an earlier record rests on
+    ///   the complete ones ([`Store::older`]); [`LOOKED_AT`] is what a decision itself reads.
+    /// * `age`, per UNIT, not per record: where nobody wrote or used ANY record of a unit for `age`, they all go together,
+    ///   so a unit never loses a part of what it rests on and then keeps a result it would not have kept. Where one of them
+    ///   is younger than that, none of the unit's `newest` goes, however old it is.
+    ///
+    /// So `collect(Duration::ZERO, _)` still empties the store, and a unit that lives keeps the results the caller promised.
+    pub fn collect(&mut self, age: Duration, newest: usize) -> Result<Collected> {
         if let Some(refused) = self.refused.first() {
             let what = "nothing is removed, because a file cannot be read and may name what is in use";
             return Err(Error::new(format!("{what}; --drop-refused removes that file: {refused}")));
         }
         let since = |age| SystemTime::now().checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH);
         let of = |record: &Record| file_of(record).to_owned();
-        let newest = self.records.values().flat_map(|all| all.iter().take(LOOKED_AT));
-        let mut live: HashSet<String> = newest.map(|record| of(record)).collect();
         let oldest = since(age);
+        // When each file of records was last written or used. Nothing is removed here: the two rules below read it.
+        let mut used_at: HashMap<String, SystemTime> = HashMap::new();
         self.sweep("records", |name, used| {
-            if used < oldest {
-                live.remove(name);
-            }
+            used_at.insert(name.to_owned(), used);
             false
         })?;
+        let within = |record: &Record| used_at.get(file_of(record)).is_none_or(|used| *used >= oldest);
+        let mut live: HashSet<String> = HashSet::new();
+        for all in self.records.values() {
+            if !all.iter().any(|record| within(record)) {
+                continue;
+            }
+            let mut counted: HashMap<(&str, &str), usize> = HashMap::new();
+            for record in all.iter().filter(|record| record.complete == Complete::Yes) {
+                let kept = counted.entry((record.maker.plugin.as_str(), record.maker.version.as_str())).or_default();
+                if *kept < newest {
+                    *kept += 1;
+                    live.insert(of(record));
+                }
+            }
+        }
         let mut named = HashSet::new();
         for record in self.records.values().flatten().filter(|record| live.contains(&of(record))) {
             for kept in record.outputs.values() {

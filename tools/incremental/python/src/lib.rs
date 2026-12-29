@@ -19,7 +19,7 @@ use incremental::plugin::{Event, Plugin, WithoutRun, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
 use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
-use incremental::store::{Maker, Store};
+use incremental::store::{self, Maker, Store};
 use incremental::world::{self, World};
 use incremental::{Error, Result};
 use pyo3::create_exception;
@@ -718,13 +718,19 @@ fn outputs_named(py: Python, store: PathBuf, name: String) -> PyResult<Vec<(Stri
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
-/// Removes the records that are not among the newest of their unit, or that nobody wrote or used for so many seconds, and the
-/// objects that nothing names any more ([`Store::collect`]). How many of each it removed.
+/// Removes the records of each unit that nobody wrote or used for so many seconds, every complete record of a unit beyond
+/// the `newest` newest of its plug-in and version, every record that is not complete, and the objects that nothing names any
+/// more ([`Store::collect`]). How many of each it removed.
+///
+/// `newest` is the caller's promise about results, which can be larger than the sixteen a decision reads, and is sixteen
+/// where the caller gives none. `age_s` is of the UNIT: a unit that was used within it keeps its `newest` records, however
+/// old they are.
 #[pyfunction]
-fn collect(py: Python, store: PathBuf, age_s: u64) -> PyResult<(usize, usize)> {
+#[pyo3(signature = (store, age_s, newest = store::LOOKED_AT))]
+fn collect(py: Python, store: PathBuf, age_s: u64, newest: usize) -> PyResult<(usize, usize)> {
     let found = py.detach(|| match Store::open_there(&store)? {
         Some(mut store) => {
-            let gone = store.collect(Duration::from_secs(age_s))?;
+            let gone = store.collect(Duration::from_secs(age_s), newest)?;
             Ok((gone.records, gone.objects))
         }
         None => Ok((0, 0)),

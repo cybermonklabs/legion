@@ -9,7 +9,7 @@ use incremental::message::Load;
 use incremental::plugin::{Plugin, Program};
 use incremental::say::{because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
-use incremental::store::{Maker, Store, Withdrawal};
+use incremental::store::{self, Maker, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, Result, host, profile};
 use serde_json::json;
@@ -500,7 +500,7 @@ fn collect(options: &Options) -> Result<()> {
     if options.drop_refused {
         store.drop_refused()?;
     }
-    let collected = store.collect(Duration::from_secs(options.days * 24 * 60 * 60))?;
+    let collected = store.collect(Duration::from_secs(options.days * 24 * 60 * 60), store::LOOKED_AT)?;
     println!("removed {} files of records and {} objects", collected.records, collected.objects);
     Ok(())
 }
