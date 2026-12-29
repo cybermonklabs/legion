@@ -327,6 +327,7 @@ go_test(
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchlog",
+        "//packages/envoy/dispatchwire/github",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
