@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -36,8 +35,6 @@ type ReplicaConfig struct {
 	Wrap func(read HoldRead) HoldRead
 	// HoldKeys are the replica's BROKER_NATS_HOLD_SIGNING_KEYS; nil is the broker's one key.
 	HoldKeys []ed25519.PublicKey
-	// Now is the replica's clock (natscallout.Deps.Now); nil is time.Now.
-	Now func() time.Time
 }
 
 // Replica is one more replica of the stack's auth service, in the replicas' queue group beside
@@ -72,7 +69,7 @@ type Reading struct {
 func (s *Stack[B, I]) StartReplica(t testing.TB, cfg ReplicaConfig) *Replica {
 	t.Helper()
 	r := &Replica{Registry: metrics.New()}
-	deps := natscallout.Deps{ServiceToken: s.tokens.verify, Metrics: natscallout.NewMetrics(r.Registry), Now: cfg.Now, StreamsOperatorMade: true}
+	deps := natscallout.Deps{ServiceToken: s.tokens.verify, Metrics: natscallout.NewMetrics(r.Registry), StreamsOperatorMade: true}
 	if !cfg.NoHoldRead {
 		poolConfig := s.pool.Config()
 		r.Postgres = testnats.StartProxy(t, "tcp://"+net.JoinHostPort(poolConfig.ConnConfig.Host, strconv.Itoa(int(poolConfig.ConnConfig.Port))))

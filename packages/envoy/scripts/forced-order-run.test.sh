@@ -9,13 +9,14 @@ test2json=$TEST_SRCDIR/$2
 fixture_option=${3:?the fixture option is required}
 work=$(mktemp -d "${TEST_TMPDIR:?}/forced-order-run.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-mkdir -p "$work/runfiles/_main/fixture/package" "$work/runfiles/_main/binaries"
+mkdir -p "$work/runfiles/_main/fixture/package" "$work/runfiles/_main/binaries" "$work/runfiles/_main/packages/envoy/scripts"
 cat >"$work/runfiles/_main/binaries/package.test" <<SH
 #!/usr/bin/env bash
 exec $(printf '%q ' "$fixture" "$fixture_option")"\$@"
 SH
 chmod +x "$work/runfiles/_main/binaries/package.test"
 ln -s "$test2json" "$work/runfiles/_main/test2json"
+ln -s "$script_dir/go-test-report.sh" "$work/runfiles/_main/packages/envoy/scripts/go-test-report.sh"
 
 run() {
   local name=$1 stage=$2 timeout=$3 matrix=$4
@@ -71,13 +72,13 @@ for stage in setup test teardown list; do
   if [[ $stage != list ]]; then
     require_output "$work/$stage/log" 'fixture: passing sibling'
     jq -es 'any(.[]; .Test == "TestForcedOrderBPasses" and .Action == "pass")' \
-      "$work/$stage/events/"*.jsonl >/dev/null
+      "$work/$stage/events/"*/*.jsonl >/dev/null
     if [[ $stage == test ]]; then
       jq -es 'any(.[]; (.Output // "" | contains("panic: test timed out after")))' \
-        "$work/$stage/events/"*.jsonl >/dev/null
+        "$work/$stage/events/"*/*.jsonl >/dev/null
     else
       jq -es 'any(.[]; (.Output // "" | contains("testwait: the test binary still runs")))' \
-        "$work/$stage/events/"*.jsonl >/dev/null
+        "$work/$stage/events/"*/*.jsonl >/dev/null
     fi
   fi
   printf 'PASS: %s diagnostics survived a hanging process\n' "$stage"

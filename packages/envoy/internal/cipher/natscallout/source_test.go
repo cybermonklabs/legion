@@ -43,9 +43,9 @@ type sourceAttack struct {
 	raw natsgrant.Permissions
 	// inbox is a subject the row's grant subscribes, and src the republish source the row asks
 	// for: every subject of the stream, mapped under inbox, or the one private subject, mapped onto
-	// inbox itself. reply is the subject the row's requests ask their answer on, one its grant
-	// subscribes, or empty for a session, which subscribes no reply inbox: its requests are sent
-	// with no reply, and only the refusal is read.
+	// inbox itself. Each of the row's requests asks its answer on its stream's name under reply,
+	// which its grant subscribes. reply is empty for a session, which subscribes no reply inbox: its
+	// requests are sent with no reply, and only the refusal is read.
 	inbox, src, reply string
 }
 
@@ -155,6 +155,11 @@ func requireNoGrantSourcesTheNotificationStream(t *testing.T, start func(testnat
 				}
 				received, err := nc.SubscribeSync(dest)
 				require.NoError(t, err)
+				var answers *nats.Subscription
+				if row.reply != "" {
+					answers, err = nc.SubscribeSync(row.reply + ".*")
+					require.NoError(t, err)
+				}
 				require.NoError(t, nc.Flush())
 				for _, target := range attackTargets(row.raw) {
 					verb, body := "CREATE", attackConfig(t, target, row.src, dest)
@@ -166,22 +171,17 @@ func requireNoGrantSourcesTheNotificationStream(t *testing.T, start func(testnat
 						verb, body = "UPDATE", mustJSON(t, update)
 					}
 					subject := "$JS.API.STREAM." + verb + "." + target
-					var answers *nats.Subscription
-					if row.reply != "" {
-						answers, err = nc.SubscribeSync(row.reply)
-						require.NoError(t, err)
-					}
 					if row.reply == "" {
 						require.NoError(t, nc.Publish(subject, body))
 					} else {
-						require.NoError(t, nc.PublishRequest(subject, row.reply, body))
+						require.NoError(t, nc.PublishRequest(subject, row.reply+"."+target, body))
 					}
 					awaitPublishViolation(t, errs, subject)
-					if answers != nil {
-						if answer, err := answers.NextMsg(time.Second); err == nil {
-							t.Fatalf("%s's %s was answered %s", row.name, subject, answer.Data)
-						}
-						require.NoError(t, answers.Unsubscribe())
+				}
+				if answers != nil {
+					// One wait after the last request, since a wait after each takes this package near its limit.
+					if answer, err := answers.NextMsg(time.Second); err == nil {
+						t.Fatalf("%s's request was answered on %s: %s", row.name, answer.Subject, answer.Data)
 					}
 				}
 				_, err = adminJS.Publish(privateSubject, []byte(privateBody))

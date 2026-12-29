@@ -17,6 +17,7 @@
   `--control` runs part one against the daemon and the Dispatch of the base commit, `e3152081a4c3`, the parent of #3995's commit that the script names in `news_change`, taken with `git archive`.
   `--base-commit <rev>` does the same against another commit.
   That run must fail at A2's first one-approval check, in that check's own words.
+  Copied Go drivers and missing-seam templates use the selected base's module-derived import prefix; other source bytes and seam selection remain unchanged.
   A model for part two and a loopback PostgreSQL; no GitHub, no cluster
 
 ```sh
@@ -183,7 +184,7 @@ The daemon's own notices go to the package's `noticeListener`, so a session hear
 The runtime starts only the claims a run seeds, so a phase the daemon starts after a step's act, such as the implementer a stale reviewer's move back starts, runs no session.
 
 Each run seeds its trees where production's trees stand mid-run, through the daemon's own start path, as part one does.
-The issues, their pull requests, gates, slots and lifecycles are written through the store, each issue with the Dispatch status of the phase it stands in (`workflow.PhaseStatus`, so `needs_review` in `reviewing`), which the boot's status repair then has no cause to rewrite.
+The issues, their pull requests, gates, slots and lifecycles are written through the store, each issue with the Dispatch status of the phase it stands in (`workflow.PhaseStatus`, so `needs_review` in `reviewing`), which the boot then has no cause to change: the daemon writes no display stage of its own.
 Each role the run seeds is then started by the function part one's seed starts its claims with (`startRoles`):
 a root's architect as admission's promotion starts it (`workflow.Engine.StartArchitect`), a child's own architect as the child's first phase start starts it for every child the daemon starts (`Engine.StartFirstPhase`, which queues the plain start `childArchitectStart` builds), and a member's phase worker as the promotion of a mid-phase member starts it (`Engine.StartPromotedWorker`).
 Each start of a root's architect or of a worker raises its role's entry on the role's phases row; the plain start of a child's own architect raises none and carries no task.

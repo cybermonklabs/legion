@@ -5,7 +5,7 @@
 ## `envoy-infra hold`
 
 `envoy-infra hold` is the NATS writer hold (package `writerhold`): while a hold is set, no client but one operator process and the auth service is connected to any server of the clustered hub, no other client can connect, and every declared server has restarted since the hold began.
-The hold row and its journal live in the secrets broker's Postgres, signed by the operator's key, behind the broker's `/v1/nats-hold` routes (`internal/holdrecord`); the auth service reads the row at every decision and, while it holds `held`, refuses every client but the operator with the label `held`.
+The hold row and its journal live in the Postgres database that `BROKER_NATS_LOGIN_DATABASE_URL` names, or in the secrets broker's own where that is unset, signed by the operator's key, behind the broker's `/v1/nats-hold` routes (`internal/holdrecord`); the auth service reads the row at every decision and, while it holds `held`, refuses every client but the operator with the label `held`.
 [`writerhold/README.md`](../writerhold/README.md) describes the hold, each command and its flags, `hold set`'s steps, the workflows and their commands, the report, abort, restore, and the refusals and exit codes, and how to read a hold with `envoy-infra hold status`.
 
 ```text
