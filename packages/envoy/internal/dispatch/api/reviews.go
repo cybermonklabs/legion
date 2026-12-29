@@ -448,11 +448,10 @@ func (s *server) queueApprovalReviews(
 	reason *string,
 	askID *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
-	var documents []model.AskApprovalDocument
-	if err := docs.UnderWriteSchema(ctx, func() (err error) {
-		documents, err = s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
-		return err
-	}); err != nil {
+	documents, err := docs.UnderWriteSchema(ctx, func() ([]model.AskApprovalDocument, error) {
+		return s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
+	})
+	if err != nil {
 		return nil, nil, err
 	}
 	named := new(model.ArtifactReview)
@@ -590,18 +589,23 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	form, err := s.deps.SpecForm.refuseSpecForm(r.Context(), tx, judged, specform.ActRequest)
+	type requestJudgment struct {
+		form    specFormResult
+		summary *specFormSummary
+	}
+	judgment, err := docs.UnderWriteSchema(documentCtx, func() (requestJudgment, error) {
+		form, err := s.deps.SpecForm.refuseSpecForm(r.Context(), tx, judged, specform.ActRequest)
+		if err != nil || readBack != nil {
+			return requestJudgment{form: form}, err
+		}
+		summary, err := form.summaryFor(r.Context(), tx, artifact.ID)
+		return requestJudgment{form: form, summary: summary}, err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var formSummary *specFormSummary
-	if readBack == nil {
-		if formSummary, err = form.summaryFor(r.Context(), tx, artifact.ID); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
+	formSummary := judgment.summary
 	reached, askedOf := owner, (*string)(nil)
 	if open != nil {
 		reached, askedOf = ownerOf(open.IssueKey, open.ArtifactID), open.AskedOf

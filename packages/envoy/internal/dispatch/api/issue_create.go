@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -156,6 +157,30 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// row could not be confirmed (nearCopyOutcome.unrecorded): its row is written in the create's
 	// transaction, under the id the refusal used, rather than after the commit.
 	recordInTx := false
+	refuseNearCopy := func() bool {
+		if len(outcome.Refuse) == 0 {
+			return false
+		}
+		if s.recordNearCopyRefusal(r.Context(), nearCopyRecord, outcome.Check) {
+			code, status := refusalPair(r, apicode.PossibleDuplicate)
+			WriteJSON(w, status, issueDuplicateError{
+				Candidates: outcome.Refuse,
+				Code:       code,
+				Error:      fmt.Sprintf("possible duplicate of %s: %s", outcome.Refuse[0].Key, outcome.Refuse[0].Title),
+			})
+			return true
+		}
+		// A refusal is answered only once its row is known to be written, so a count of the
+		// gate's refusals from near_copy_checks misses none. Otherwise it is a check not made,
+		// as a read past the gate's bound is: the create goes in, the filer is told what the
+		// gate found, and the create's row is written in its transaction under the same id, so
+		// it replaces the refused row if that insert landed unseen.
+		outcome = outcome.unrecorded()
+		recordInTx = true
+		return false
+	}
+	var gate func()
+	var gateSchema pmdoc.Schema
 	if outage == nil && input.External == "" {
 		ancestors := []string{}
 		if parentKey != "" {
@@ -170,25 +195,15 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		if input.Spec != nil {
 			spec = *input.Spec
 		}
-		outcome = s.runNearCopyGate(r.Context(), input.Project, input.Title, spec, ancestors, input.Force)
-		nearCopyRecord = newNearCopyCheckRow(s.newNearCopyRowID(), input.Project, actor, input.Title, spec, parentKey, outcome.Check)
-		if len(outcome.Refuse) > 0 {
-			if s.recordNearCopyRefusal(r.Context(), nearCopyRecord, outcome.Check) {
-				code, status := refusalPair(r, apicode.PossibleDuplicate)
-				WriteJSON(w, status, issueDuplicateError{
-					Candidates: outcome.Refuse,
-					Code:       code,
-					Error:      fmt.Sprintf("possible duplicate of %s: %s", outcome.Refuse[0].Key, outcome.Refuse[0].Title),
-				})
-				return
-			}
-			// A refusal is answered only once its row is known to be written, so a count of the
-			// gate's refusals from near_copy_checks misses none. Otherwise it is a check not made,
-			// as a read past the gate's bound is: the create goes in, the filer is told what the
-			// gate found, and the create's row is written in its transaction under the same id, so
-			// it replaces the refused row if that insert landed unseen.
-			outcome = outcome.unrecorded()
-			recordInTx = true
+		rowID := s.newNearCopyRowID()
+		gate = func() {
+			outcome = s.runNearCopyGate(r.Context(), input.Project, input.Title, spec, ancestors, input.Force)
+			nearCopyRecord = newNearCopyCheckRow(rowID, input.Project, actor, input.Title, spec, parentKey, outcome.Check)
+		}
+		gateSchema = pmdoc.ServedSchema()
+		gate()
+		if refuseNearCopy() {
+			return
 		}
 	}
 
@@ -358,9 +373,20 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and its references. documentReadBack is the rendering the seed stored, read back by its own
 	// parse, which the advice's blocks read in place of parsing the same markdown again
 	// (documentBlocksFor).
-	spec, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil)
+	seedCtx, rejudged := documentCtx, false
+	if gate != nil {
+		seedCtx = docs.WithSeedJudgment(documentCtx, gateSchema, func() error {
+			gate()
+			rejudged = true
+			return nil
+		})
+	}
+	spec, err := docs.WriteDocumentText(seedCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if rejudged && refuseNearCopy() {
 		return
 	}
 	markdown = spec.Markdown
@@ -691,6 +717,9 @@ type nearCopyOutcome struct {
 func (s *server) runNearCopyGate(
 	ctx context.Context, project, title, spec string, ancestors []string, force bool,
 ) nearCopyOutcome {
+	if s.nearCopyGateRun != nil {
+		s.nearCopyGateRun()
+	}
 	gate := s.duplicateGate(ctx, project, title, spec, ancestors)
 	refusals := gate.refusals()
 	check := &nearCopyCheck{force: force, candidates: gate.Candidates, readMS: gate.ReadMS, readStage: gate.ReadStage}

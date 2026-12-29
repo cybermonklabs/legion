@@ -73,15 +73,6 @@ func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 }
 
 func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, stored versions.Stored, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {
-	tree, err := underWriteSchema(ctx, tree, nil, func() (*pmdoc.Node, error) {
-		if tree == nil {
-			return nil, nil
-		}
-		return pmdoc.ParseRendering(stored.Text)
-	})
-	if err != nil {
-		return err
-	}
 	ask, err := openApprovalAsk(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -100,16 +91,27 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	if err != nil {
 		return err
 	}
-	keepsTurn := false
-	if bySettlement && moved.RequestedVersion == moved.Version {
-		if keepsTurn, err = restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text); err != nil {
-			return err
-		}
-		if !keepsTurn {
-			if keepsTurn, err = changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, stored, tree); err != nil {
-				return err
+	again := false
+	keepsTurn, err := underDocumentSchema(ctx, artifactID, func() (bool, error) {
+		read := tree
+		if again && read != nil {
+			var err error
+			if read, err = pmdoc.ParseRendering(stored.Text); err != nil {
+				return false, err
 			}
 		}
+		again = true
+		if !bySettlement || moved.RequestedVersion != moved.Version {
+			return false, nil
+		}
+		keepsTurn, err := restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text)
+		if err != nil || keepsTurn {
+			return keepsTurn, err
+		}
+		return changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, stored, read)
+	})
+	if err != nil {
+		return err
 	}
 	documents := slices.Clone(ask.Approval.Documents)
 	for index := range documents {

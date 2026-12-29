@@ -145,13 +145,6 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 		flightTree = valid.Node()
 		return nil, flightTree, nil
 	}
-	if rebuilt {
-		cache.mu.Lock()
-		if cache.flight == flight {
-			cache.rendering = rendered
-		}
-		cache.mu.Unlock()
-	}
 	read.schema = schema
 	if read.holdsAsk {
 		flightTree = valid.Node()

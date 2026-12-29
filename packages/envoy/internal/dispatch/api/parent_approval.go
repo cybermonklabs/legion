@@ -163,11 +163,15 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 	ctx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 
-	var documents []parentApprovalDocument
-	var notice, refusal string
-	var refused parentApprovalDocument
-	judge := func() error {
-		documents, notice, refusal, refused = nil, "", "", parentApprovalDocument{}
+	type parentJudgment struct {
+		documents       []parentApprovalDocument
+		notice, refusal string
+		refused         parentApprovalDocument
+	}
+	judge := func() (parentJudgment, error) {
+		var documents []parentApprovalDocument
+		var notice, refusal string
+		var refused parentApprovalDocument
 		for _, target := range []struct {
 			kind, label, refName string
 			version              int
@@ -187,7 +191,7 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 				childDoc, _, err = s.verificationDocument(ctx, tx, key, "")
 			}
 			if err != nil {
-				return err
+				return parentJudgment{}, err
 			}
 			if childDoc.ID == "" || childDoc.Kind != "doc" || childDoc.DeletedAt != nil {
 				if notice == "" {
@@ -197,7 +201,7 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 			}
 			latest, err := settledVersionNumber(ctx, tx, childDoc.ID)
 			if err != nil {
-				return err
+				return parentJudgment{}, err
 			}
 			if latest != target.version {
 				if notice == "" {
@@ -212,7 +216,7 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 			documents = append(documents, parentApprovalDocument{artifact: childDoc, version: target.version})
 			standing, err := readNewestDesignReview(ctx, tx, childDoc.ID)
 			if err != nil {
-				return err
+				return parentJudgment{}, err
 			}
 			if standing != nil && standing.State == "changes_requested" {
 				refusal = fmt.Sprintf("A person requested changes to version %d of %s. A person must approve the document before you approve a later version.", standing.Version, childDoc.Name)
@@ -231,7 +235,7 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 					parentDoc, _, err = s.verificationDocument(ctx, tx, parent, "")
 				}
 				if err != nil {
-					return err
+					return parentJudgment{}, err
 				}
 			}
 			refName := target.refName
@@ -247,7 +251,7 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 					}
 					continue
 				}
-				return err
+				return parentJudgment{}, err
 			}
 			refusal = verdict.refusal
 			if refusal != "" {
@@ -257,18 +261,20 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 			documents[len(documents)-1].reason = verdict.reason
 		}
 		if refusal != "" || notice != "" {
-			return nil
+			return parentJudgment{documents: documents, notice: notice, refusal: refusal, refused: refused}, nil
 		}
 		named := make([]model.AskApprovalDocument, len(documents))
 		for i, document := range documents {
 			named[i] = document.named()
 		}
 		_, err := s.deps.SpecForm.refuseSpecForm(ctx, tx, named, specform.ActParentApproval)
-		return err
+		return parentJudgment{documents: documents}, err
 	}
-	if err := docs.UnderWriteSchema(ctx, judge); err != nil {
+	judged, err := docs.UnderWriteSchema(ctx, judge)
+	if err != nil {
 		return response, "", err
 	}
+	documents, notice, refusal, refused := judged.documents, judged.notice, judged.refusal, judged.refused
 	if refusal != "" {
 		return response, fmt.Sprintf("%s (document %s) v%d: %s", refused.artifact.Name, refused.artifact.ID, refused.version, refusal), nil
 	}

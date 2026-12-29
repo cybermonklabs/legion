@@ -27,12 +27,25 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if !reused {
 		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
 	}
+	var staged stagedVersion
+	if err == nil {
+		rendered := renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}
+		staged, err = s.stageVersion(ctx, room, rendered)
+		if errors.Is(err, ErrSchemaChangedDuringWrite) && st.repaired {
+			staged, err = s.stageVersion(ctx, room, rendered)
+		}
+	}
+	if errors.Is(err, ErrSchemaChangedDuringWrite) && !st.repaired {
+		return settleDone, st.commitStampAlone(ctx)
+	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
 			return settleDone, settleOutcome{}
 		}
 		return settleDone, st.abandon(err)
 	}
+	markdown, offsets = staged.rendered.markdown, staged.rendered.offsets
+	ledger.fixed = true
 
 	if st.roomRefusedUpdate() {
 		return settleDone, st.endOnRefusedUpdate()
@@ -86,7 +99,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 				return settleDone, st.abandon(err)
 			}
 		}
-		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, st.credit.versionActor(), &versionWrite{
+		result, writeErr := s.writeVersionTx(ctx, tx, room, staged.rendered, st.credit.versionActor(), &versionWrite{
 			authors:          st.credit.authors,
 			capture:          &st.credit.capture,
 			docUpdateVersion: &st.snapshotCursor,
@@ -95,6 +108,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			settlement:       true,
 			deferBlockIndex:  true,
 			keptEditor:       keptEditor,
+			staged:           &staged,
 		})
 		if writeErr != nil {
 			if len(st.slots) == 0 && errors.Is(writeErr, ErrDocNewerContent) && skipUnreadableSettlement(s.logger, room, writeErr) {

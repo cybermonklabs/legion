@@ -165,8 +165,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		return rebuiltDocument{tree: tree, canonical: canonical, offsets: offsets, seed: seed, closedStates: closedStates}, nil
 	}
-	rebuilt, err := prepare()
-	rebuilt, err = underWriteSchema(ctx, rebuilt, err, prepare)
+	rebuilt, err := underDocumentSchema(ctx, artifactID, prepare)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}

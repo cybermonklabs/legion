@@ -785,6 +785,16 @@ func (s *Service) OnWriteSchemaCheckForTest(hook func()) {
 	s.commitHooks.beforeWriteSchemaCheck.Store(&hook)
 }
 
+// OnWriteStepForTest sets the hook a joined write runs as each schema-dependent step starts, before
+// the step reads or decides anything, with the write's ledger. nil clears it.
+func (s *Service) OnWriteStepForTest(hook func(ledger *Ledger)) {
+	if hook == nil {
+		s.commitHooks.beforeWriteStep.Store(nil)
+		return
+	}
+	s.commitHooks.beforeWriteStep.Store(&hook)
+}
+
 var documentRenders atomic.Pointer[renderRecord]
 
 type renderRecord struct {

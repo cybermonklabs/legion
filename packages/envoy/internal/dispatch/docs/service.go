@@ -194,6 +194,7 @@ type Service struct {
 	taskProgressTest            *taskProgressTest
 	beforeSettleCommit          func(room string)
 	afterSettleStamp            func(room string)
+	betweenStampWalks           func(room string)
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)
 	afterLiveCommit             func(room string)
@@ -218,6 +219,7 @@ type Service struct {
 	afterSocketIssueRead        func(room string)
 	beforeSocketIssueRecord     func(room string)
 	afterLoadDeletesRead        func(room string)
+	afterLoadRendered           func(room string)
 	afterLoadDeletesVerified    func(room string)
 	afterSocketAdmitted         func(room string)
 	afterSocketPreload          func(room string, loaded *persistence.LoadResult)
@@ -1257,9 +1259,11 @@ func ArtifactVersionEventPayload(
 	return payload
 }
 
-func stampBlockIDs(doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
+func stampBlockIDs(doc *crdt.Doc, origin any, at, between func()) (*pmdoc.Node, int, []stampedAsk, bool, error) {
 	minted := 0
 	var stamped []stampedAsk
+	moved := false
+	schema := pmdoc.ServedSchema()
 	tree, err := rewriteLiveWith(doc, origin, func(live *pmdoc.Node) bool {
 		if at != nil {
 			at()
@@ -1267,11 +1271,17 @@ func stampBlockIDs(doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []st
 		before := askBlockOrder(live)
 		minted = pmdoc.EnsureBlockIDsCount(live)
 		if minted > 0 && len(before) > 0 {
-			stamped = stampedAskBlocks(before, askBlockOrder(live))
+			if between != nil {
+				between()
+			}
+			after := askBlockOrder(live)
+			if moved = pmdoc.ServedSchema() != schema; !moved {
+				stamped = stampedAskBlocks(before, after)
+			}
 		}
 		return minted > 0
 	}, writeJudged)
-	return tree, minted, stamped, err
+	return tree, minted, stamped, moved, err
 }
 
 type settlementVersionCredit struct {
@@ -1363,6 +1373,7 @@ const (
 	settleRefusedInShutdown
 	settleRoomFailed
 	settleReloaded
+	settleOvertaken
 )
 
 type settleOutcome struct {
@@ -1383,7 +1394,18 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 		s.log().Warn("dispatch: document settlement stopped at the shutdown budget", "room", room, "error", outcome.err)
 	case settleRefusedInShutdown:
 		s.log().Warn("dispatch: skip shutdown document settlement that has to write into its room", "room", room, "error", outcome.err)
+	case settleOvertaken:
+		s.log().Info("dispatch: a block schema install overtook a document settlement, which stored no version; its next pass settles the document under the installed schema", "room", room)
+		s.settleAgain(room, outcome.generation)
 	case settleEnded, settleRoomFailed, settleReloaded:
+	}
+}
+
+func (s *Service) settleAgain(room string, generation uint64) {
+	state := s.lockState(room)
+	defer s.unlockState(room, state)
+	if state.roomGeneration == generation {
+		s.scheduleSettleLocked(room, state)
 	}
 }
 
@@ -1707,7 +1729,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, err := stampBlockIDs(doc, origin, nil)
+		_, minted, stampRenamed, _, err := stampBlockIDs(doc, origin, nil, nil)
 		report.Stamped = minted
 		renamed = stampRenamed
 		return err

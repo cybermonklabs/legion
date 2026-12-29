@@ -497,6 +497,12 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 
 var afterReindexPlan func()
 
+// OnReindexPlanForTest sets the hook a re-index runs once it has planned, before it compares the
+// served block schema with the one it read under. nil clears it.
+func OnReindexPlanForTest(hook func()) {
+	afterReindexPlan = hook
+}
+
 func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
 	if !source.reindexable() {
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
@@ -611,6 +617,10 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 	p.replacement.Queue(b)
 }
 
+// ErrSchemaOvertaken answers a re-index that a block schema install overtook after it planned: it
+// wrote nothing, and its source is left for the next pass to re-index under the installed schema.
+var ErrSchemaOvertaken = errors.New("refs: a block schema install overtook the re-index, which wrote nothing")
+
 func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
 	schema := pmdoc.ServedSchema()
 	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
@@ -644,7 +654,7 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 		afterReindexPlan()
 	}
 	if pmdoc.ServedSchema() != schema {
-		return false, nil
+		return false, ErrSchemaOvertaken
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		plan.queue(b)

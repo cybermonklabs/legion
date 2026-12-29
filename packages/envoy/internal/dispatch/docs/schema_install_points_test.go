@@ -213,10 +213,18 @@ func TestACommitAfterOneOutsideTheSchemaRendersTheDocumentWhole(t *testing.T) {
 		t.Fatalf("the commit outside the schema noted %+v (%v), want the verdict outside", note, err)
 	}
 	rendering := service.renderingOf(room)
-	var held *layoutRendering
-	room.View(func(*crdt.ApplyView) { held = rendering.heldRendering() })
-	if held != nil {
-		t.Fatalf("after the commit outside the schema the room holds the rendering %q, want none", held.markdown)
+	var held, cached *layoutRendering
+	room.View(func(*crdt.ApplyView) {
+		held = rendering.rendering
+		rendering.resident.mu.Lock()
+		cached = rendering.resident.rendering
+		rendering.resident.mu.Unlock()
+	})
+	if held != nil || cached != nil {
+		t.Fatalf("after the commit outside the schema the room holds the rendering %v and its reads the rendering %v, want neither", held, cached)
+	}
+	if text, _, err := service.TextWithBlocks(context.Background(), id); !errors.Is(err, ErrDocOutsideSchema) {
+		t.Fatalf("a read after the commit outside the schema answered %q (%v), want %v", text, err, ErrDocOutsideSchema)
 	}
 	paths := commitNotePathsOf(service)
 	peer.sync()

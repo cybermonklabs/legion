@@ -13,6 +13,7 @@ type serverDocumentsState struct {
 	documentRepairs           *metrics.Counter
 	unguardedFileReplacements *metrics.Counter
 	adviceQueryHook           func(context.Context, pgx.Tx, string) error
+	nearCopyGateRun           func()
 }
 
 func registerDocumentsState(s *server, deps Deps) {

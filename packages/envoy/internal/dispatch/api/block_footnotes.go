@@ -149,6 +149,9 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 		}
 		budget.read++
 		stored, err := s.documentVersionAt(ctx, artifactID, version)
+		if errors.Is(err, docs.ErrSchemaChangedDuringRead) {
+			return nil, nil, err
+		}
 		if err != nil {
 			slog.Warn("dispatch: read a document's footnote definitions and nested blocks for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 			continue

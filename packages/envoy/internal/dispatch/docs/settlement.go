@@ -35,6 +35,8 @@ type settlement struct {
 	doc            *crdt.Doc
 	generation     uint64
 	started        time.Time
+	stampMoved     bool
+	repaired       bool
 	stoppedShort   func(error) settleOutcome
 	cursor         *roomCursor
 	ledger         *Ledger
@@ -90,7 +92,6 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
 	parent = store.WithRun(parent, "")
-	schema := pmdoc.ServedSchema()
 	settle := &settlement{service: s, room: room, generation: generation, started: time.Now()}
 	settle.stoppedShort = func(err error) settleOutcome {
 		if endsOnRefusal(err) {
@@ -133,6 +134,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
 		return outcome
 	}
+	schema := pmdoc.ServedSchema()
 	ledger := &Ledger{service: s, ownTx: true, schema: schema, pinned: true}
 	defer ledger.Discard()
 	settle.cursor = s.cursorOf(settle.doc)
@@ -164,12 +166,22 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.readLocked(ctx, parent); step != settleOn {
 		return outcome
 	}
+	if settle.schemaMovedSince(schema) {
+		return settle.overtaken()
+	}
 	switch step, outcome := settle.applyStamp(ctx); step {
 	case settleStampOnly:
-		_, stamped := settle.commitStamp(ctx)
+		_, stamped := settle.commitStamp(ctx, settleOutcome{})
 		return stamped
 	case settleDone:
 		return outcome
+	}
+	if settle.stampMoved {
+		if len(settle.slots) == 0 {
+			return settle.overtaken()
+		}
+		_, stamped := settle.commitStamp(ctx, settle.overtaken())
+		return stamped
 	}
 	if step, outcome := settle.planRepairs(ctx); step != settleOn {
 		return outcome
@@ -294,13 +306,17 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		rendering := s.renderingOf(st.doc)
 		read := settlementRead{point: roomPoint{cursor: st.cursor}, through: state.creditSeq.Load()}
 		positioned := false
+		var between func()
+		if s.betweenStampWalks != nil {
+			between = func() { s.betweenStampWalks(room) }
+		}
 		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
 			var stampErr error
-			st.reconciled, _, st.renamed, stampErr = stampBlockIDs(doc, origin, func() {
+			st.reconciled, _, st.renamed, st.stampMoved, stampErr = stampBlockIDs(doc, origin, func() {
 				if rendering != nil {
 					read.point.seq, positioned = rendering.seq, true
 				}
-			})
+			}, between)
 			return stampErr
 		})
 		st.keep(slot, update)
@@ -363,7 +379,50 @@ func (st *settlement) stampRead(ctx context.Context, read settlementRead, render
 	return nil
 }
 
-func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcome) {
+func (st *settlement) schemaMovedSince(schema pmdoc.Schema) bool {
+	st.ledger.beforeSchemaCheck()
+	return pmdoc.ServedSchema() != schema
+}
+
+func (st *settlement) overtaken() settleOutcome {
+	return settleOutcome{next: settleOvertaken, generation: st.generation}
+}
+
+func (st *settlement) commitStampAlone(ctx context.Context) settleOutcome {
+	if len(st.slots) == 0 {
+		return st.overtaken()
+	}
+	s, room := st.service, st.room
+	st.ledger.Discard()
+	if err := st.tx.Rollback(ctx); err != nil {
+		return st.abandon(fmt.Errorf("give up the transaction of a settlement an install overtook: %w", err))
+	}
+	ledger := &Ledger{service: s, ownTx: true, schema: st.ledger.schema, pinned: true}
+	defer ledger.Discard()
+	ctx = withLedger(ctx, ledger)
+	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
+	if err != nil {
+		return st.abandon(fmt.Errorf("begin the transaction of a settlement's document identity update: %w", err))
+	}
+	defer tx.Rollback(ctx)
+	if s.hooks != nil {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
+			return st.abandon(fmt.Errorf("name the transaction of a settlement's document identity update: %w", err))
+		}
+	}
+	ledger.openQueue(tx, writequeue.Hooks{})
+	st.ledger, st.tx = ledger, tx
+	if _, _, err := lockArtifactOwner(ctx, tx, room); err != nil {
+		return st.abandon(err)
+	}
+	if err := lockSettlementFence(ctx, tx, room); err != nil {
+		return st.abandon(err)
+	}
+	_, outcome := st.commitStamp(ctx, st.overtaken())
+	return outcome
+}
+
+func (st *settlement) commitStamp(ctx context.Context, next settleOutcome) (settleStep, settleOutcome) {
 	s, room, tx := st.service, st.room, st.tx
 	if err := st.ledger.storeRepair(ctx, tx, room, st.cursor, st.stamp); err != nil {
 		return settleDone, st.abandon(fmt.Errorf("store superseded document identity update: %w", err))
@@ -388,7 +447,7 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit superseded document identity update: %w", err))
 	}
 	st.finishSlots()
-	return settleDone, settleOutcome{}
+	return settleDone, next
 }
 
 func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcome) {
@@ -430,6 +489,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	if len(st.reconciliation.repairs) > 0 {
 		slot, update, err := s.applySuppressed(ctx, room, st.doc, st.reconciliation.writeLive)
 		st.keep(slot, update)
+		st.repaired = slot != nil
 		if err != nil {
 			return settleDone, st.abandon(fmt.Errorf("write reconciled typed blocks: %w", err))
 		}

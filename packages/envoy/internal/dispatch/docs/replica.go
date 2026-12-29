@@ -33,7 +33,6 @@ type roomRendering struct {
 	fragment    *crdt.YXmlFragment
 	blocks      []roomBlock
 	asks        map[string]struct{}
-	asksSchema  pmdoc.Schema
 	loadedUnder pmdoc.Schema
 	seq         uint64
 	lastTaken   takenRendering
@@ -292,14 +291,11 @@ type commitHooks struct {
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
 	beforeStoredTextCounts     atomic.Pointer[func(room string)]
 	beforeWriteSchemaCheck     atomic.Pointer[func()]
+	beforeWriteStep            atomic.Pointer[func(*Ledger)]
 }
 
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
 	served := pmdoc.ServedSchema()
-	r.rendering = r.heldRendering()
-	if r.asksSchema != served {
-		r.asks, r.asksSchema = nil, served
-	}
 	r.seq++
 	if r.instance != nil {
 		r.instance.delivery.committed.Store(r.seq)
@@ -314,9 +310,6 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 				r.moveGeneration()
 			}
 			r.rendering, r.asks = nil, nil
-			r.resident.mu.Lock()
-			r.resident.rendering = nil
-			r.resident.mu.Unlock()
 			r.measureVerdict(verdictUnknown, served)
 			r.blocks = appendChildBlocks(nil, view, fragment)
 			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
@@ -361,7 +354,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			r.finish(blocks, fragmentChanged, inFragment)
 			return note
 		}
-	case !inFragment && before.madeUnder(served) && r.asks != nil:
+	case !inFragment && before.madeUnder(served):
 		r.paths.noteUntouched.Add(1)
 		note.asks, note.verdict = r.asks, verdictInsideSchema
 		return note
@@ -378,6 +371,9 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		touched, blocks = nil, r.childBlocks(view, fragment)
 	}
 	r.renderWhole(view, fragment, blocks, touched, note, before, served)
+	if !inFragment && before != nil {
+		note.contentChanged = false
+	}
 	r.finish(blocks, fragmentChanged || stale, inFragment)
 	return note
 }
@@ -388,15 +384,6 @@ func (r *roomRendering) moveGeneration() {
 	cache.generation++
 	cache.entry, cache.rendering, cache.flight = nil, nil, nil
 	cache.mu.Unlock()
-}
-
-func (r *roomRendering) heldRendering() *layoutRendering {
-	r.resident.mu.Lock()
-	defer r.resident.mu.Unlock()
-	if held := r.resident.rendering; held != nil {
-		return held
-	}
-	return r.rendering
 }
 
 func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fragmentChanged bool, note *commitNote) (blocks []roomBlock, stale bool) {
@@ -704,9 +691,6 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 		}
 		verdict := verdictOf(err)
 		r.rendering, r.asks = nil, nil
-		r.resident.mu.Lock()
-		r.resident.rendering = nil
-		r.resident.mu.Unlock()
 		r.measureVerdict(verdict, schema)
 		note.contentChanged, note.asks, note.verdict = true, nil, verdict
 		return
@@ -859,7 +843,7 @@ type pointRead struct {
 	markdown *string
 }
 
-func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, tree *pmdoc.Node, renderErr error, schema pmdoc.Schema) *roomRendering {
+func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, blocks []roomBlock, renderErr error, schema pmdoc.Schema) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
 	rendering := &roomRendering{room: room, log: log, fragment: fragment, loadedUnder: schema, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
@@ -869,15 +853,25 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 	case renderErr != nil:
 		rendering.measureVerdict(verdictOf(renderErr), schema)
 	}
-	live.View(func(view *crdt.ApplyView) {
-		blocks := appendChildBlocks(nil, view, fragment)
-		rendering.blocks = blocks
-		if loaded != nil {
-			rendering.asks, rendering.asksSchema = asksOfTree(view, blocks, tree), loaded.schema
-		}
-	})
+	if blocks == nil {
+		live.View(func(view *crdt.ApplyView) { blocks = appendChildBlocks(nil, view, fragment) })
+	}
+	rendering.blocks = blocks
+	if loaded != nil {
+		rendering.asks = askUnion(blocks)
+	}
 	listResident(&s.renderings, live, weak.Make(rendering))
 	return rendering
+}
+
+func blocksWithAsks(live *crdt.Doc, tree *pmdoc.Node) []roomBlock {
+	fragment := live.GetXmlFragment(fragmentName)
+	var blocks []roomBlock
+	live.View(func(view *crdt.ApplyView) {
+		blocks = appendChildBlocks(nil, view, fragment)
+		asksOfTree(view, blocks, tree)
+	})
+	return blocks
 }
 
 func (r *roomRendering) arm(live *crdt.Doc) {
