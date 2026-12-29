@@ -156,6 +156,8 @@ _LIMITS = {
     "TestEnds9AStartedAgentWhosePresenceIsNotStoredYet": 25,
     "TestLoss10ASliceIsTakenOverRightAfterTheFreezeWithoutTheStoreOfMarks": 30,
     "TestLoss13AReaderOfTheOwnerThatStandsStillIsTold": 50,
+    "TestLoss17TheOwnersRecordsComeBackFromABackup": 40,
+    "TestLoss19WhatExplainsASuspendedAgent": 30,
     "TestLoss1TheMarksAreLostWhileEveryPartRuns": 30,
     "TestLoss2TheMarksAreLostWhileTheOwnerIsStopped": 30,
     "TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack": 40,
@@ -541,7 +543,7 @@ _FAULTS = [
     (
         "sleeping-agent-whose-record-is-at-rest-is-left",
         "//packages/envoy/marks",
-        "TestLoss18AnAgentThatSleepsAgainstItsRecordIsStarted",
+        "TestLoss18ARecordFromBeforeTheSuspendBesideAnEmptyStore",
         "is started",
     ),
     (

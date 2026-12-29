@@ -674,63 +674,96 @@ func twoAsleep(t *testing.T) *rigCase {
 	return c
 }
 
-// The owner's database comes back from a backup that is older than the suspend of a1, and than a2 itself. Both sleep, and
-// the runtime does not say so.
+// The owner's database comes back while five agents sleep and mail waits for each:
+//   - a1's row is from before its suspend.
+//   - Those of a2 and a3 are from during it, under the same mark. For a3 there is no time left to wait for the answers.
+//   - a4's is from before its suspend, and an operator has ended its mark meanwhile.
+//   - a5 has no row, since the backup is from before it was made.
 func TestLoss17TheOwnersRecordsComeBackFromABackup(t *testing.T) {
 	t.Parallel()
 	c := begin(t)
-	c.sleepers("a1", "a2")
+	sessions := []string{"a1", "a2", "a3", "a4", "a5"}
+	c.sleepers(sessions...)
 	c.owner.ends()
-	c.owner.book.comesBack("a1", &marks.Agent{})
-	c.owner.book.comesBack("a2", nil)
-	for _, session := range []string{"a1", "a2"} {
+	marked := func(session string) *marks.Agent {
+		slept := c.owner.book.see(session)
+		return &marks.Agent{State: marks.AgentSuspending, MarkID: slept.MarkID, MarkStore: slept.MarkStore, SuspendedAt: slept.SuspendedAt}
+	}
+	ended := c.owner.book.see("a4").MarkID
+	for session, as := range map[string]*marks.Agent{"a1": {}, "a2": marked("a2"), "a3": marked("a3"), "a4": {}, "a5": nil} {
+		c.owner.book.comesBack(session, as)
+	}
+	c.owner.book.becomes("a2", func(now *entry) { now.since = time.Now().Add(time.Hour) })
+	text, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: ended, At: time.Now(), Host: "host", Reason: native.MarkEndOperator})
+	require.NoError(t, err)
+	c.puts(markKey(ownerA, "a4"), string(text))
+	for _, session := range sessions {
 		c.publishes(directPrefix+session, "now")
 	}
+
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) { o.isBlind.Store(true) })
-	c.hasStarted("a1", "now")
-	require.Equal(t, []string{"mark: stands, and the record does not name it"}, c.owner.book.see("a1").whys)
 	c.passes(3)
-	c.keepsRoles(errMarked, "a2")
-	standing, _ := c.standing(ownerA, "a2")
-	require.Equal(t, marks.Stands, standing, "the runtime lists an agent for that mark")
-	require.Equal(t, native.AnswerStateWaits, c.mail(ownerA, "a2").State, "the hour alert counts its mail")
+	c.keepsRoles(errMarked, "a1", "a2", "a3", "a5")
+	for _, session := range []string{"a1", "a4", "a5"} {
+		require.Zero(t, c.agents[session].begun(), "the runtime does not say yet what %s does", session)
+	}
+	for _, session := range []string{"a1", "a2", "a3", "a5"} {
+		standing, _ := c.standing(ownerA, session)
+		require.Equal(t, marks.Stands, standing, session)
+		require.Equal(t, native.AnswerStateWaits, c.mail(ownerA, session).State, "the hour alert counts its mail")
+	}
+	require.Equal(t, text, []byte(c.text(markKey(ownerA, "a4"))), "the owner writes no end while its agent sleeps")
+
 	c.owner.isBlind.Store(false)
-	c.hasStarted("a2", "now")
+	for _, session := range sessions {
+		c.hasStarted(session, "now")
+	}
+	require.False(t, c.owner.book.see("a4").OperatorEndedAt.IsZero(), "the record keeps the time of his end")
+	require.Equal(t, ended, c.ended("a4").ID, "no mark goes again over the end of an operator")
 }
 
-// No look can find that these four sleep: an operator has ended the marks of a1 and a2, the store has lost that of a3, and
-// a4 is suspended by a call from before the restore.
-func TestLoss18AnAgentThatSleepsAgainstItsRecordIsStarted(t *testing.T) {
+// The marks are lost along with the row, so no look finds anything.
+func TestLoss18ARecordFromBeforeTheSuspendBesideAnEmptyStore(t *testing.T) {
 	t.Parallel()
 	c := begin(t)
-	sessions := []string{"a1", "a2", "a3", "a4"}
-	c.sleepers(sessions...)
-	c.owner.resumes("a4")
-	c.runs("a4")
-	c.rests("a4")
+	c.sleepers("a1")
 	c.owner.ends()
-	slept := map[string]string{"a1": c.owner.book.see("a1").MarkID, "a2": c.owner.book.see("a2").MarkID}
 	c.owner.book.comesBack("a1", &marks.Agent{})
-	c.owner.book.comesBack("a2", &marks.Agent{State: marks.AgentSuspending, MarkID: slept["a2"], MarkStore: c.owner.book.see("a2").MarkStore})
-	c.owner.book.comesBack("a3", &marks.Agent{})
 	c.lose(marksStore)
-	for session, id := range slept {
-		text, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: id, At: time.Now(), Host: "host", Reason: native.MarkEndOperator})
-		require.NoError(t, err)
-		c.puts(markKey(ownerA, session), string(text))
+	c.publishes(directPrefix+"a1", "now")
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) { o.hasNoRoom.Store(true) })
+	c.stands("a1")
+	c.keepsRoles(errMarked, "a1")
+	c.owner.hasNoRoom.Store(false)
+	c.hasStarted("a1", "now")
+}
+
+// Each agent is suspended against its record: a1 by a call from before a restore, a2 for maintenance, and a3 while its
+// owner deletes it.
+func TestLoss19WhatExplainsASuspendedAgent(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	c.sleepers("a1", "a2", "a3")
+	for _, session := range []string{"a1", "a2"} {
+		c.owner.resumes(session)
+		c.runs(session)
+		c.rests(session)
 	}
-	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
-	c.hasStarted("a1", "")
-	c.hasStarted("a2", "")
-	c.hasStarted("a3", "")
-	for session, id := range slept {
-		require.Equal(t, id, c.ended(session).ID, "no mark goes again over the end of an operator")
+	c.owner.book.becomes("a2", func(now *entry) { now.isHeld = true })
+	c.owner.book.becomes("a3", func(now *entry) { now.becomes(now.Delete(), c.owner.passes.Load()) })
+	c.agents["a1"].freezes()
+	c.agents["a2"].freezes()
+	testwait.Eventually(t, "a1 runs again", func() bool { return c.agents["a1"].begun() == 2 && !c.agents["a1"].frozen() })
+	c.publishes(directPrefix+"a1", "now")
+	testwait.Eventually(t, "a1 has its message", func() bool { return c.agents["a1"].has("now") })
+	require.Equal(t, native.MarkEndDeleted, c.ended("a3").Reason)
+	for _, session := range []string{"a1", "a2", "a3"} {
+		c.rests(session)
 	}
-	c.agents["a4"].freezes()
-	testwait.Eventually(t, "a4 runs again", func() bool { return c.agents["a4"].begun() == 2 && !c.agents["a4"].frozen() })
-	c.publishes(directPrefix+"a4", "now")
-	testwait.Eventually(t, "a4 has its message", func() bool { return c.agents["a4"].has("now") })
-	c.rests("a4")
+	c.passes(3)
+	require.True(t, c.agents["a2"].frozen(), "maintenance goes on")
+	require.True(t, c.agents["a3"].frozen(), "an agent that its owner deletes is not started")
+	require.Zero(t, c.agents["a3"].begun())
 }
 
 func (c *rigCase) hasStarted(session, text string) {

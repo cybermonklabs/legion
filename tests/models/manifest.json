@@ -2109,6 +2109,10 @@
         {
           "name": "secondAgentMarked",
           "kind": "witness"
+        },
+        {
+          "name": "asleepAgainstItsRecord",
+          "kind": "witness"
         }
       ],
       "faults": [
@@ -2264,7 +2268,8 @@
                 "lostAll",
                 "roleTakenAfterOwnerGone",
                 "listEndsInOutage",
-                "secondAgentMarked"
+                "secondAgentMarked",
+                "asleepAgainstItsRecord"
               ]
             },
             {
@@ -2362,9 +2367,37 @@
         {
           "name": "frozenAfterTheLoss",
           "kind": "witness"
+        },
+        {
+          "name": "asleepAgainstItsRecord",
+          "kind": "witness"
         }
       ],
       "faults": [
+        {
+          "name": "record-alone-ends-a-mark",
+          "patch": "tests/models/suspended-marks/faults/record-alone-ends-a-mark.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["restoredBesideItsMarkTest"]
+        },
+        {
+          "name": "sleep-against-the-record-is-left",
+          "patch": "tests/models/suspended-marks/faults/sleep-against-the-record-is-left.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["suspendFromBeforeTheRestoreTest"]
+        },
+        {
+          "name": "complete-before-the-comparison",
+          "patch": "tests/models/suspended-marks/faults/complete-before-the-comparison.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["restoredWithoutItsMarkTest"]
+        },
+        {
+          "name": "end-before-the-comparison",
+          "patch": "tests/models/suspended-marks/faults/end-before-the-comparison.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["restoredAfterAnOperatorsEndTest"]
+        },
         {
           "name": "answer-goes-with-a-missing-mark",
           "patch": "tests/models/suspended-marks/faults/answer-goes-with-a-missing-mark.patch",
@@ -2631,7 +2664,7 @@
             {
               "name": "checks",
               "part": "witness",
-              "members": ["givenUpBeforeItsMark", "bothWriteOneRepair", "frozenAfterTheLoss"]
+              "members": ["givenUpBeforeItsMark", "bothWriteOneRepair", "frozenAfterTheLoss", "asleepAgainstItsRecord"]
             },
             {
               "name": "answer-stays-faults",
@@ -2650,12 +2683,27 @@
                 "operators-end-needs-a-mark",
                 "operators-end-has-to-name-the-mark",
                 "operators-end-counts-twice",
-                "operators-end-is-not-noted",
+                "operators-end-is-not-noted"
+              ]
+            },
+            {
+              "name": "operator-answer-faults",
+              "part": "scripted",
+              "members": [
                 "own-end-keeps-the-operators-reason",
                 "operators-end-at-rest-is-left",
-                "operator-writes-nothing-over-an-end",
                 "second-end-names-no-mark",
                 "own-end-takes-a-new-id"
+              ]
+            },
+            {
+              "name": "restore-faults",
+              "part": "scripted",
+              "members": [
+                "record-alone-ends-a-mark",
+                "sleep-against-the-record-is-left",
+                "complete-before-the-comparison",
+                "end-before-the-comparison"
               ]
             },
             {
@@ -2718,7 +2766,8 @@
               "members": [
                 "owner-only-hears-its-reader",
                 "mark-of-a-lost-store-counts",
-                "store-is-not-asked-again"
+                "store-is-not-asked-again",
+                "operator-writes-nothing-over-an-end"
               ]
             },
             {
@@ -2738,7 +2787,7 @@
             "workers": 4,
             "heap": "4G",
             "timeouts": {
-              "hold": "110m",
+              "hold": "90m",
               "witness": "10m",
               "fault": "10m",
               "transpile": "8m"

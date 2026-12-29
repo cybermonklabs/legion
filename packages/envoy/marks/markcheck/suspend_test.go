@@ -176,6 +176,7 @@ func TestSuspend4NoAgentIsFrozenWhileAPartDoesNotServe(t *testing.T) {
 	c.fanout = c.startFanout("fanout-2", 0, 1)
 	c.publishes(directPrefix+"a1", "now")
 	testwait.Eventually(t, "fan-out serves", func() bool { return a.has("now") })
+	c.rests("a1")
 	c.roles.between(func() { c.roles.isOff.Store(true) })
 	c.givesUp("a1", "")
 	require.Zero(t, c.owner.book.see("a1").frozen)

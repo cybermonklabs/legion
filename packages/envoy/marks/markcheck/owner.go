@@ -21,10 +21,12 @@ import (
 
 type entry struct {
 	marks.Agent
-	agent      *agent
-	version    int
-	since      time.Time
-	wants      bool
+	agent   *agent
+	version int
+	since   time.Time
+	wants   bool
+	// isHeld says that the program has suspended the agent for maintenance.
+	isHeld     bool
 	resumes    bool
 	hasStarted bool
 	ids, whys  []string
@@ -84,6 +86,14 @@ func (b *book) loses(session string) {
 	delete(b.of, session)
 }
 
+// becomes has the program change the record of session.
+func (b *book) becomes(session string, change func(*entry)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	change(b.of[session])
+	b.of[session].version++
+}
+
 // comesBack has the record come back from a backup, in which session had the row as, or none where as is nil.
 func (b *book) comesBack(session string, as *marks.Agent) {
 	b.mu.Lock()
@@ -105,12 +115,6 @@ func (b *book) lists() {
 		b.of[session] = &entry{agent: agent}
 	}
 	clear(b.unrecorded)
-}
-
-func (b *book) isUnrecorded(session string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.unrecorded[session] != nil
 }
 
 func (b *book) see(session string) entry {
@@ -254,16 +258,9 @@ func (o *owner) resumes(session string) {
 
 func (o *owner) step(ctx context.Context) error {
 	var failures []error
-	if !o.isBlind.Load() {
-		o.book.lists()
-	}
 	for _, session := range o.book.sessions() {
 		o.goesOn()
-		read := o.book.see(session)
-		if err := o.reaches(ctx, "has read the record of "+session); err != nil {
-			return err
-		}
-		if o.decides(session, read) {
+		if o.decides(session) {
 			failures = append(failures, o.loop.Look(ctx, session))
 		}
 	}
@@ -271,13 +268,10 @@ func (o *owner) step(ctx context.Context) error {
 }
 
 // decides is what the program asks of its record, and whether the loop has a mark to look at for it at once.
-func (o *owner) decides(session string, e entry) bool {
-	isOff := o.isOff.Load()
+func (o *owner) decides(session string) bool {
+	e, isOff := o.book.see(session), o.isOff.Load()
 	change := func(next marks.Agent) bool {
 		return next.State != e.State && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
-	}
-	if e.State != marks.AgentStarting && !o.isBlind.Load() && e.agent.frozen() && change(e.FoundSuspended()) {
-		return true
 	}
 	switch e.State {
 	case marks.AgentRunning:
@@ -302,11 +296,34 @@ func (o *owner) decides(session string, e entry) bool {
 	return false
 }
 
+// compares starts the agent of session where the runtime shows it suspended and the record does not explain that.
+func (o *owner) compares(ctx context.Context, session string) error {
+	read := o.book.see(session)
+	if err := o.reaches(ctx, "has read the record of "+session); err != nil {
+		return err
+	}
+	if read.agent == nil || read.isHeld || !read.agent.frozen() {
+		return nil
+	}
+	if next := read.FoundSuspended(); next.State != read.State {
+		o.book.changes(session, read, func(now *entry) { now.becomes(next, o.passes.Load()) })
+	}
+	return nil
+}
+
 // ownerRecords is the book as one process of the owner reads and writes it.
 type ownerRecords struct{ *owner }
 
-func (r ownerRecords) Sessions(context.Context) (sessions []string, _ error) {
+func (r ownerRecords) Sessions(ctx context.Context) (sessions []string, _ error) {
 	r.goesOn()
+	if !r.isBlind.Load() {
+		r.book.lists()
+		for _, session := range r.book.sessions() {
+			if err := r.compares(ctx, session); err != nil {
+				return nil, err
+			}
+		}
+	}
 	for _, session := range r.book.sessions() {
 		if !r.book.see(session).IsAtRest() {
 			sessions = append(sessions, session)
@@ -315,12 +332,19 @@ func (r ownerRecords) Sessions(context.Context) (sessions []string, _ error) {
 	return sessions, nil
 }
 
-func (r ownerRecords) Load(_ context.Context, session string) (markowner.Row, bool, error) {
+func (r ownerRecords) Load(ctx context.Context, session string) (markowner.Row, bool, error) {
 	r.goesOn()
-	if r.book.isUnrecorded(session) {
-		return nil, false, fmt.Errorf("the runtime lists an agent for %s that has no row", session)
-	}
 	e := r.book.see(session)
+	if e.State == marks.AgentRunning {
+		if r.isBlind.Load() {
+			return nil, false, fmt.Errorf("the runtime does not say what the agent of %s does", session)
+		}
+		r.book.lists()
+		if err := r.compares(ctx, session); err != nil {
+			return nil, false, err
+		}
+		e = r.book.see(session)
+	}
 	return ownerRow{r.owner, session, e}, e.agent != nil, nil
 }
 

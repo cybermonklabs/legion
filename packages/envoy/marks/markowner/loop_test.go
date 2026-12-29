@@ -237,6 +237,22 @@ func TestAnAnswerAboutAnAgentAtRestLeadsToAMarkThatTheReaderDoesNotBring(t *test
 	}
 }
 
+// The record is from before the suspend, and the store of marks is lost as well.
+func TestAnAgentThatSleepsAgainstItsRecordHasItsMarkBeforeComplete(t *testing.T) {
+	t.Parallel()
+	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+		r.freezesByLooks()
+		r.losesTheStore()
+		r.record.changes(func(marks.Agent) marks.Agent { return marks.Agent{}.FoundSuspended() })
+		before := len(r.wrote())
+		r.after(2 * markowner.PassEvery)
+		require.Equal(r, []string{"mark of a1 in two", "complete in two"}, r.wrote()[before:])
+		r.record.changes(marks.Agent.ReportBack)
+		r.after(markowner.PassEvery)
+		require.Equal(r, native.MarkEndResumed, r.mark().Reason)
+	})
+}
+
 // The record is from before the agent was made, and the runtime still lists the agent.
 func TestAMarkStandsWhileTheOwnerDoesNotKnowWhetherItHasTheAgent(t *testing.T) {
 	t.Parallel()

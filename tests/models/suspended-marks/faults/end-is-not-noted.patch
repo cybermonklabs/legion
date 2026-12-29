@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -310,7 +310,7 @@
+@@ -336,7 +336,7 @@
          val y = named(wake(x, op.s), op.s, op.mark)
          val told = y.records.get(op.s)
          drop(setRecord({ ...y, told: x.told.union(Set(op.s)) }, op.s,

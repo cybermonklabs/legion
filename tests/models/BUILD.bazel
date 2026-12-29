@@ -45,6 +45,8 @@ _SUSPENDED_MARKS_LEGS = {
     "suspended-marks-small/checks": ["cpu:2"],
     "suspended-marks-small/answer-stays-faults": ["cpu:4"],
     "suspended-marks-small/operator-faults": ["cpu:4"],
+    "suspended-marks-small/operator-answer-faults": ["cpu:4"],
+    "suspended-marks-small/restore-faults": ["cpu:4"],
     "suspended-marks-small/owner-gone-faults": ["cpu:4"],
     "suspended-marks-small/late-write-faults": ["cpu:4"],
     "suspended-marks-small/mark-faults": ["cpu:4"],

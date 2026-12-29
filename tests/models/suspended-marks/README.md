@@ -60,7 +60,8 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 ## What is searched whole, and what by chance
 
 - **Whole:** [`suspended_marks_small.qnt`](suspended_marks_small.qnt), at the deep depth.
-  It has session `a`, any number of suspends, both processes of its owner, one message and one loss: of the store of marks, or, without a word, of the last mark in it.
+  It has session `a`, any number of suspends, both processes of its owner, one message and one loss.
+  That is a loss of the store of marks, a loss of the last mark in it without a word, or a record of the owner that comes back from before the suspend.
   The owner's processes can pause or stop before each of their writes, and the services act in one step each.
   A soft claim is asked for in every state, and each of its reads sees that state.
   Both processes begin acts, in any order, and either can begin one while the other pauses within its own.
@@ -87,10 +88,10 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 | `lateEndHarmless` | An agent's own end never ends the mark of a later agent. |
 | `endNotRefusedForGood` | Once every part runs, no mark stands over an agent that works. |
 | `listStays` | The read service never judges that a list may end while the session's mark stands or is unknown. |
-| `startsAfterLoss` | Once every part runs, each agent that slept through a loss of the marks, the mailbox, the log or the places has been started. |
+| `startsAfterLoss` | Once every part runs, each agent that slept through a loss of the marks, the mailbox, the log, the places or its owner's record has been started. |
 | `startsForCause` | No owner writes a mark anew over the one under which its agent sleeps, which would start the agent for nothing. |
 | `wakesTold` | An agent hears of mail that ended unread or was lost while it slept. |
-| `answerStays` | No service removes its answer to the mark of a frozen agent, unless somebody has let that suspend go. |
+| `answerStays` | No service removes its answer to the mark of a frozen agent, unless somebody had let that suspend go when the service read the mark. |
 | `answersGo` | Once the store of marks answers, the record of each agent that works comes to rest, also beside a reader of the owner that stands still. Once that reader goes on too, no answer of it is left. |
 | `wakesWithoutItsOwner` | While no process of the owner runs, mail that comes for a frozen agent is answered "mail waits", also after a loss of its mark. |
 
@@ -115,16 +116,32 @@ The whole search looks at that state in every state that it visits, and a search
 The model judges no role after an end that is not "resumed", nor after an operator's `complete`.
 How soon a soft claim gets the role then is the role service's rule.
 
-`endNotRefusedForGood` says that no process of the owner leaves a mark that no record expects, whatever it has read and however long it paused.
-It leaves out two cases, in which the mark stands while the record waits for none:
+`endNotRefusedForGood` says that no process of the owner leaves a mark that its record does not expect, whatever it has read and however long it paused.
+Three losses can still leave such a mark, since what said that it is over is lost with them:
 
 - **The servers lose the end of a mark without a word,** so that the mark stands again.
 
-- **The first mark of a suspend arrives in the next store of marks,** after the suspend was given up and the store was made again.
+- **A store of marks is lost with the end of a suspend in it.**
+  A process that opened a mark of that suspend, and found an empty key, can then write it in the next store.
+  That holds for the first mark of a suspend and for one that is written again after a loss.
 
-The owner finds that mark as soon as its reader or an answer to the mark names it, and ends it.
-While the owner's reader stands still, the mark stands, and so do the answers to it.
-The model names such sessions in `strays`.
+- **The owner's record comes back from before the suspend.**
+
+The owner finds that mark once its reader or an answer to the mark names it.
+It then starts the agent, which does nothing to one that runs, and ends the mark after the agent's report.
+While the owner's reader stands still, the mark and the answers to it stay.
+The model does not count that as proved: it names such sessions in `strays`, and demands the end as soon as the reader goes on.
+A mark that stands beside such a record for any other reason breaks the property at once.
+
+### The record and the runtime
+
+`sleeping` holds what the runtime shows, whatever the record says.
+A record can come back from before the suspend (`restoreRecord`), and a suspend from before that can take effect after it (`doze`).
+The owner compares the two in each pass, before it writes `complete`, and before it judges a mark by a record that says that the agent runs.
+It starts an agent that sleeps against its record, and no end of its own goes over a mark before that agent has reported back.
+`markedKeepsRole` leaves out one case after a restore: the suspend takes effect after the pass.
+The agent's last heartbeat is less than 300 seconds old then, and the next pass comes within 30.
+Where the owner has just written its own end of the last suspend and not noted it yet, that agent gets no mark until it runs.
 
 `listStays` judges the read service, and a list can still end under a mark in two ways that it does not judge:
 

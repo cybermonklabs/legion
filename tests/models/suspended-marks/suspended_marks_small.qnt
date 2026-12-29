@@ -1,6 +1,7 @@
 // -*- mode: Bluespec; -*-
 /// The instance that is searched whole: session a, any number of suspends, both processes of its owner, one
-/// message and one loss, which is that of the store of marks or, without a word, that of its last mark. The
+/// message and one loss, which is that of the store of marks or, without a word, that of its last mark, or a record of the
+/// owner that comes back from before the suspend. The
 /// owner's processes work side by side, and each can pause or stop before each of its writes. An operator can end the
 /// mark, and an end can go by its age. Fan-out, the role service, the operator and a sign-in act in one step each. So
 /// does a soft claim, which finds the agent silent at every state.
@@ -116,6 +117,7 @@ module suspended_marks_small {
     becomes(S::giveUp(S::w, p)),
     becomes(S::startAgent(S::w, p)),
     becomes(S::seeAgent(S::w, p)),
+    becomes(S::compareAgent(S::w, p)),
   }
   // A claim that breaks nothing ends where it began, since a role that is taken tells no later step more.
   action claims = {
@@ -144,6 +146,10 @@ module suspended_marks_small {
     becomes(S::expireEnd(S::w, "a")),
     all { S::w.losses < 1, becomes(S::lose(S::w, Set("marks"))) },
     all { S::w.losses < 1, becomes(S::loseQuietly(S::w, "a")) },
+    { nondet st = Set("running", "suspending").oneOf()
+      nondet isDozing = Set(false, true).oneOf()
+      all { S::w.losses < 1, becomes(S::restoreRecord(S::w, "a", st, isDozing)) } },
+    becomes(S::doze(S::w, "a")),
     rests,
   }
 
@@ -155,5 +161,6 @@ module suspended_marks_small {
   observation bothWriteOneRepair = S::w.records.get("a").open > 0 and Set("suspended", "starting").contains(S::w.records.get("a").st) and
     Set("P", "Q").forall(p => S::w.ops.get(p).at == 2 and S::w.ops.get(p).verdict == "mark")
   observation frozenBesideAnOldEnd = Set("P", "Q").exists(p => S::w.ops.get(p).verdict == "end") and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
+  observation asleepAgainstItsRecord = S::frozen(S::w, "a") and S::isAtRest(S::w.records.get("a"))
   observation frozenAfterTheLoss = S::w.losses > 0 and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
 }

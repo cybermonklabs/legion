@@ -1,0 +1,20 @@
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -311,7 +311,7 @@
+   // where the look has found nothing and the key is empty.
+   pure def adopts(r: Record, id: int, store: int): Record = { ...rest(r), st: "starting", id: id, store: store }
+   pure def markStep(from: World, p: str, op: Op): World = {
+-    val x = if (from.records.get(op.s).st == "running") found(from, op.s) else from
++    val x = from
+     val r = x.records.get(op.s)
+     val store = x.knows.get(p)
+     val stands = op.mark.st == "stands"
+@@ -319,7 +319,7 @@
+     val itsStore = if (op.mark.id == r.open) r.openStore else r.store
+     val left = if (x.mail.get(op.s).st != "missing") x.mail.get(op.s).id else x.roles.get(op.s).id
+     if (op.at == 1) {
+-      if (r.st == "running" and stands and not(isIts)) drop(setRecord(x, op.s, adopts(r, op.mark.id, store)), p)
++      if (r.st == "running" and stands and not(isIts)) go(x, p, { ...op, was: endId(r), verdict: "end" })
+       else if (r.st == "running" and stands) go(x, p, { ...op, was: endId(r), verdict: "end" })
+       else if (r.st == "running" and isUnanswered(r, op.mark)) {
+         val y = named(x, op.s, op.mark)

@@ -75,11 +75,16 @@
 //
 // An agent can sleep although its record says that it runs or is suspending: the record has come back from before the
 // suspend, or a suspend from before that takes effect only now. Its mark can be lost as well, and then no look finds
-// anything. So in each pass the program compares the record of each agent that its runtime lists with the agent's real
-// state, also of one without a row, and saves marks.Agent.FoundSuspended for one that is suspended. It reads the record
-// first and the runtime second, and saves on the record that it has read: the other way round, a suspend in between looks
-// like such an agent. It changes nothing where the runtime gives no answer or is still changing the agent's state, or
-// where the program itself has suspended the agent for something else, as for maintenance.
+// anything. So the program compares the two, and saves marks.Agent.FoundSuspended for an agent that is suspended:
+//
+// - in each pass, before Records.Sessions answers, for each agent that its runtime lists, also one without a row. Later in
+// the pass complete is written by the records, and from then on a mark that is lost keeps no role;
+// - in Records.Load, for a record that says that the agent runs. So no end of the owner's own is written while its agent
+// sleeps.
+//
+// It reads the record first and the runtime second, and saves on the record that it has read: the other way round, a
+// suspend in between looks like such an agent. It changes nothing where the runtime gives no answer or is still changing
+// the agent's state, or where the program itself has suspended the agent for something else, as for maintenance.
 //
 // # Side by side
 //
@@ -151,11 +156,13 @@ var ErrChanged = errors.New("the owner's record has changed since it was read")
 // before the call. An older answer can show an agent that sleeps as one that works, and complete would be written
 // while its mark is missing.
 type Records interface {
-	// Sessions names each session whose agent may not be at rest (marks.Agent.IsAtRest). It names a session whose row
+	// Sessions begins a pass. The program first compares its records with its runtime (see "The record and the runtime").
+	// Then it names each session whose agent may not be at rest (marks.Agent.IsAtRest). It names a session whose row
 	// cannot be read too, and does not fail for it, since one such row would otherwise stop the pass for every agent.
 	// Load of that session fails, which holds complete back and nothing else. Sessions at rest may be among them.
 	Sessions(ctx context.Context) ([]string, error)
-	// Load reads the record of the agent that has session. isKnown is false only where the owner knows that it has no such
+	// Load reads the record of the agent that has session. One that says that the agent runs is compared with the runtime
+	// first (see "The record and the runtime"), and is an error where the runtime does not say. isKnown is false only where the owner knows that it has no such
 	// agent any more: a row says that it was deleted, or the runtime that runs the agents lists none. The loop then ends a
 	// mark that stands for it. A missing row proves nothing by itself, since the record can have come back from before the
 	// agent was made. The program then makes a row for an agent that its runtime lists, or answers with an error, and the

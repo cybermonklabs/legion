@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -266,7 +266,6 @@
+@@ -287,7 +287,6 @@
    pure def named(x: World, s: str, end: Mark): World = {
      val r = x.records.get(s)
      if (endId(r) > 0) x

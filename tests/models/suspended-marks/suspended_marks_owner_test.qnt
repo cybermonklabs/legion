@@ -223,7 +223,8 @@ module suspended_marks_owner_test {
     .then(do(through(w, "Q")))
     .expect(endNotRefusedForGood and not(kept(w, "a")))
 
-  // The same, and Q goes on after a loss. Its mark names no number, so the new store takes it, and the next look ends it.
+  // The same, and Q goes on after a loss. Its mark names no number, so the new store takes it. The next look starts the
+  // agent, which runs and does not start anew, and its report ends the mark.
   run lateFirstMarkInTheNextStoreTest = from(ready).then(do(suspend(w, "P"))).then(do(forward(lookAtMark(w, "Q", NO_MARK), "Q", 1)))
     .then(gives("P")).then(whole(lookAtMark(w, "P", NO_MARK), "P")).then(loses("marks")).then(learns("P")).then(asks("P", "mark"))
     .then(closes("P"))
@@ -231,7 +232,39 @@ module suspended_marks_owner_test {
     .then(do(through(w, "Q")))
     .expect(kept(w, "a"))
     .then(asks("P", "mark"))
-    .expect(w.broken == Set() and w.marks.get("a").st == "ended")
+    .expect(kept(w, "a") and w.records.get("a").st == "starting")
+    .then(do(startAgent(w, "P"))).then(do(seeAgent(w, "P"))).then(asks("P", "mark"))
+    .expect(w.broken == Set() and w.marks.get("a").st == "ended" and w.signed.get("a") == 1)
+
+  // ---- The owner's records come back from a backup, and the agent sleeps.
+  action comesBack(st: str): bool = do(restoreRecord(w, "a", st, false))
+  run restoredBesideItsMarkTest = from(asleep).then(comesBack("running")).then(mails).then(asks("P", "mark"))
+    .expect(kept(w, "a") and w.records.get("a").st == "starting")
+    .then(resumes("P"))
+    .expect(w.marks.get("a").st == "ended").then(rests).expect(w.broken == Set())
+  // The marks are lost as well, so no look finds anything. No claim takes the role before the mark stands again.
+  run restoredWithoutItsMarkTest = from(asleep).then(loses("marks")).then(comesBack("running")).then(learns("P")).then(closes("P")).then(claims)
+    .expect(markedKeepsRole and w.records.get("a").st == "starting")
+    .then(asks("P", "mark")).expect(kept(w, "a")).then(rests).expect(w.broken == Set())
+  // The agent runs before the owner's own end goes over the operator's, and no mark goes there.
+  run restoredAfterAnOperatorsEndTest = from(asleep).then(goesDown).then(whole(operatorEnds(w, "a"), "O")).then(comesBack("running")).then(mails)
+    .then(do(start(w, "P"))).then(learns("P")).then(asks("P", "mark")).then(asks("P", "mark"))
+    .expect(w.records.get("a").st == "starting" and w.records.get("a").isEnded and w.marks.get("a").stays)
+    .then(resumes("P"))
+    .expect(w.marks.get("a").st == "ended" and not(w.marks.get("a").stays) and isOwedNothing(w.records.get("a")))
+    .then(rests).expect(w.broken == Set())
+  // The record is from after the mark and from before the answers.
+  run restoredToItsBeginningTest = from(asleep).then(comesBack("suspending")).then(mails).then(do(compareAgent(w, "P"))).then(asks("P", "mark"))
+    .expect(kept(w, "a") and w.records.get("a").st == "starting")
+    .then(resumes("P")).expect(w.marks.get("a").st == "ended").then(rests).expect(w.broken == Set())
+  run restoredToItsBeginningAndGivenUpTest = from(asleep).then(comesBack("suspending")).then(mails).then(gives("P")).then(asks("P", "mark"))
+    .expect(kept(w, "a") and w.records.get("a").st == "starting")
+    .then(rests).expect(w.broken == Set())
+  // The runtime carries a suspend out that is from before the restore.
+  run suspendFromBeforeTheRestoreTest = from(asleep).then(do(restoreRecord(w, "a", "running", true))).then(asks("P", "mark"))
+    .then(do(startAgent(w, "P"))).then(do(seeAgent(w, "P"))).then(asks("P", "mark")).then(clears("P"))
+    .expect(isAtRest(w.records.get("a")) and not(frozen(w, "a")))
+    .then(do(doze(w, "a"))).then(mails).then(rests).expect(w.broken == Set())
 
   // After a loss P has written the mark again and not noted it yet, and the operator ends it. Q finds that end beside the
   // record of the mark before.

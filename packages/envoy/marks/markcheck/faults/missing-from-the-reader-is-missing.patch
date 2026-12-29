@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/owner.go
 +++ b/packages/envoy/marks/markcheck/owner.go
-@@ -411,6 +411,9 @@
+@@ -435,6 +435,9 @@
  	k.mu.Lock()
  	if look.Data != nil && !k.brought[session] {
  		k.gaps.Add(1)
