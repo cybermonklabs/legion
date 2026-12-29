@@ -248,11 +248,6 @@ func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	return kind, nil
 }
 
-func approveOnlyRequest(r *http.Request) bool {
-	credential := resolvedCredential(r.Context())
-	return credential != nil && credential.ApproveOnly
-}
-
 func (s *server) refusePersonPodDecision(w http.ResponseWriter, r *http.Request, decision string) bool {
 	credential, ok := s.admittedCredential(w, r)
 	if !ok {

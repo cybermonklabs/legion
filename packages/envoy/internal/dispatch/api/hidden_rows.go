@@ -72,5 +72,9 @@ func (s *server) hiddenRowRefusal(r *http.Request, missing error) error {
 	if !scoped {
 		return missing
 	}
-	return projectScopeRefusal(r, apiRoute{}, covers)
+	delegated, err := delegatedCaller(r)
+	if err != nil {
+		return err
+	}
+	return outsideScopeRefusal(covers, delegated)
 }
