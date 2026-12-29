@@ -14,9 +14,9 @@ import { type ReadState, useLastError, useStateNow } from "../../api/page-error"
 import { RETRYING } from "../../components/QueryError";
 import { type ButtonRead, ownRead, useReadButton } from "../../components/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { pageFailedText, pageHeaderControl } from "../../theme/classes";
+import { pageFailedText } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
-import { pageChrome } from "./page-structure";
+import { PageButton } from "./PageButton";
 import { CONTROL_LABELS } from "./page-words";
 
 export interface DetailsErrorLineProps {
@@ -25,7 +25,7 @@ export interface DetailsErrorLineProps {
   readonly landing?: Parameters<typeof useReadButton>[0]["landing"];
   readonly message: string;
   readonly onRetry?: () => void;
-  readonly refused?: boolean;
+  readonly refused?: string | undefined;
   readonly retryRef?: Ref<HTMLButtonElement>;
   readonly retried?: RefObject<boolean>;
   readonly retrying?: boolean;
@@ -38,14 +38,14 @@ export function DetailsErrorLine({
   landing,
   message,
   onRetry,
-  refused = false,
+  refused,
   retryRef,
   retried,
   retrying,
   stateNow,
 }: DetailsErrorLineProps): ReactNode {
   const retry = useReadButton({
-    held: refused,
+    held: refused !== undefined,
     landing,
     ref: retryRef,
     reads: retrying === undefined ? [] : [ownRead(retrying, error, stateNow)],
@@ -71,15 +71,13 @@ export function DetailsErrorLine({
         </p>
       )}
       {onRetry === undefined ? null : (
-        <button
-          aria-busy={retrying || undefined}
-          className={`${pageHeaderControl} aria-busy:opacity-50 refused:cursor-not-allowed refused:opacity-50`}
+        <PageButton
           {...retry.props}
-          type="button"
-          {...pageChrome}
+          pending={retry.out}
+          {...(refused === undefined ? {} : { refused })}
         >
           {retry.label}
-        </button>
+        </PageButton>
       )}
     </div>
   );

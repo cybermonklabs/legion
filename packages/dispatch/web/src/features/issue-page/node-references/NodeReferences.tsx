@@ -6,7 +6,6 @@ import { api } from "../../../api/client";
 import { useStateNow } from "../../../api/page-error";
 import { referenceTargetsQuery } from "../../../api/queries";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
-import { pageHeaderControl } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { drawsEdge } from "../../refs/ReferencedBy";
@@ -18,6 +17,7 @@ import type { FocusedNode } from "../focused-node";
 import { useMarginDrawer } from "../margin-slot";
 import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
+import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
@@ -115,17 +115,14 @@ export function NodeReferences({
       className="mt-2"
       data-node-references={node.id}
     >
-      <button
+      <PageButton
         aria-controls={panelId}
         aria-expanded={open}
-        className={pageHeaderControl}
         onClick={() => setOpenedOn(open ? undefined : node.id)}
         ref={toggle}
-        type="button"
-        {...pageChrome}
       >
         {NODE_REFERENCES_WORDS.what_references}
-      </button>
+      </PageButton>
       {open ? (
         <div id={panelId}>
           {reading && query.isPending && !failed ? (

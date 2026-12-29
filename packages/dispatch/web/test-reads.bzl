@@ -53,7 +53,8 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/precompressed-assets.ts": [],
     "web/src/theme/built-css-tokens.test.ts": ["web/src/theme/fixtures/"],
     "web/src/theme/color-tokens.test.ts": _STYLES,
-    "web/src/theme/page-palette.test.ts": _STYLES + [
+    "web/src/theme/page-palette-fixture.ts": _STYLES,
+    "web/src/theme/page-palette.test.ts": [
         "../design/src/theme.css",
         "../design/src/ui/",
     ],
