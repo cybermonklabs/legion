@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -20,12 +21,50 @@ import (
 
 const (
 	expiryWalkBatch     = 256
-	expiryWalkReadAhead = 64
-	expiryWalkBudget    = 20 * time.Second
+	expiryWalkReadAhead = bus.StoredReadsAtOnce
 	expiryFrontPatience = 2 * time.Minute
 
 	expiryDeletedListed = 1 << 16
 )
+
+// The walk starts no message after expiryWalkTime, which is 30,000 numbers in a cycle at the pace of the reads by
+// number. A call that it has begun ends within expiryWalkCalls, and expiryWalkBudget leaves the records of the running
+// sessions the last 5 s and more. All of it ends 20 s before the presence observer's next cycle.
+const (
+	expiryWalkTime   = 30 * time.Second
+	expiryWalkCalls  = expiryWalkTime + 5*time.Second
+	expiryWalkBudget = expiryWalkCalls + 5*time.Second
+)
+
+// expiryPositionReadsAtOnce is how many sessions' positions are read side by side. While a session has a consumer, the
+// consumer's leader answers from its queue of status requests, with the workers that also answer the reads by number and
+// only once none of those waits. The walk starts no read by number while it waits for positions, so once its reads ahead
+// are answered it holds four of a server's five workers at most. Reads by number of registrations can come on top.
+const expiryPositionReadsAtOnce = 4
+
+func (m *sessionRelays) answeredExpiry(sessionID, streamID string) func(sequence uint64) bool {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	var answered []seqRanges
+	for record := range m.records {
+		if done := record.done[streamID]; record.sessionID == sessionID && done != nil {
+			answered = append(answered, slices.Clone(*done))
+		}
+	}
+	return func(sequence uint64) bool {
+		return slices.ContainsFunc(answered, func(done seqRanges) bool { return done.contains(sequence) })
+	}
+}
+
+func sideBySide(count int, work func(i int)) {
+	for first := 0; first < count; first += expiryPositionReadsAtOnce {
+		var wg sync.WaitGroup
+		for i := first; i < min(count, first+expiryPositionReadsAtOnce); i++ {
+			wg.Go(func() { work(i) })
+		}
+		wg.Wait()
+	}
+}
 
 const expiryWalkBehindLine = "the expiry walk is behind: the oldest message it has not passed is within a sixth of the stream's max_age of its end, and if it ends first the walk knows of no session that is owed it"
 
@@ -38,7 +77,6 @@ var (
 	errExpiryReadUnproven = errors.New("the stream did not answer for a message that it can still hold")
 	errExpiryUnreadable   = errors.New("the server holds a message that it cannot load")
 	errExpiryStreamMoved  = errors.New("the notification stream changed during the expiry walk")
-	errExpiryBudgetSpent  = errors.New("the expiry walk spent its budget on sequences the stream skipped")
 )
 
 type expiryFloorRead struct {
@@ -46,20 +84,85 @@ type expiryFloorRead struct {
 	order uint64
 }
 
+// expiryPlaces keeps how far each stopped session has read, one with neither a registration nor a consumer, so that the
+// walk asks the server once and not for each message that the session is owed. The place moves only when the session has
+// come back and stopped again.
+type expiryPlaces struct {
+	mu       sync.Mutex
+	streamID string
+	held     map[string]expiryPlace
+}
+
+type expiryPlace struct {
+	floor uint64
+	seen  expirySeen
+}
+
+// expirySeen differs once a session has come back. Each write and each delete of its registration moves revision, which
+// the listener's copy of the bucket also keeps of a delete. It lets go of a delete only once that has aged out of the
+// bucket, and by then the next registration writes lastSeen anew on the session's known-session record.
+type expirySeen struct {
+	revision uint64
+	lastSeen int64
+}
+
+func (p *expiryPlaces) begin(streamID string, known func(sessionID string) bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.held == nil || p.streamID != streamID {
+		p.streamID, p.held = streamID, map[string]expiryPlace{}
+	}
+	maps.DeleteFunc(p.held, func(sessionID string, _ expiryPlace) bool { return !known(sessionID) })
+}
+
+func (p *expiryPlaces) of(sessionID string, seen expirySeen) (floor uint64, kept bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	place, kept := p.held[sessionID]
+	return place.floor, kept && place.seen == seen
+}
+
+func (p *expiryPlaces) keep(sessionID string, place expiryPlace) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.held != nil {
+		p.held[sessionID] = place
+	}
+}
+
+func (m *sessionRelays) readExpiryPlace(ctx context.Context, sessionID string) (uint64, error) {
+	_, revision, err := m.sessions.GetRevision(sessionID)
+	stopped := errors.Is(err, nats.ErrKeyNotFound)
+	record, _ := m.cfg.known.Get(sessionID)
+	seen := expirySeen{revision: revision, lastSeen: record.LastSeen}
+	if stopped {
+		if floor, kept := m.expiry.places.of(sessionID, seen); kept {
+			return floor, nil
+		}
+	}
+	read, err := m.cfg.client.SessionReadFloorInTurn(ctx, sessionID)
+	if err == nil && stopped && !read.Consumer {
+		m.expiry.places.keep(sessionID, expiryPlace{floor: read.Floor, seen: seen})
+	}
+	return read.Floor, err
+}
+
 type expiryWalker struct {
 	revision   uint64
 	stopped    session.ExpiryKey
 	floors     map[string]expiryFloorRead
+	places     expiryPlaces
 	order      atomic.Uint64
 	behind     bool
 	oldest     atomic.Int64
 	overdue    atomic.Int64
 	front      session.ExpiryKey
-	searches   expirySearches
 	deleted    []uint64
 	deletedOf  string
 	unloadable []session.ExpiryKey
 	unlisted   bool
+	maxAge     atomic.Int64
+	marks      atomic.Pointer[[2]expiryMark]
 }
 
 type expiryCycle struct {
@@ -79,47 +182,68 @@ func (c *expiryCycle) due() bool {
 	return c.next.Sequence != 0 && !c.next.Time.After(c.now.Add(-c.stream.MaxAge/3*2))
 }
 
+// behind reports whether a message that is due, or a number that nobody has read, is next.
+func (c *expiryCycle) behind() bool {
+	return !c.read || c.due()
+}
+
+func (c *expiryCycle) spent(clk clock.Clock) bool {
+	return !clk.Now().Before(c.until)
+}
+
+func (c *expiryCycle) take(read expiryRead) error {
+	if read.err != nil {
+		return read.err
+	}
+	c.next, c.nextOrder, c.read = read.stored, read.order, true
+	return nil
+}
+
 func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
+	m.cfg.client.ResumeStoredReads()
 	known := m.cfg.known
 	if known == nil {
 		return nil
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkBudget)
 	defer cancel()
-	place, walks, walkErr := m.moveExpiryPlace(ctx, now)
+	place, walkErr := m.moveExpiryPlace(ctx, now)
 	if place.StreamID == "" {
 		place, _ = known.CachedExpiryWalk()
 	}
 	if place.StreamID == "" {
 		return walkErr
 	}
-	reconcileErr := m.reconcileRunning(ctx, place.StreamID)
-	m.searchRound(walks)
-	return errors.Join(walkErr, reconcileErr)
+	return errors.Join(walkErr, m.reconcileRunning(ctx, place.StreamID))
 }
 
-func (m *sessionRelays) moveExpiryPlace(ctx context.Context, now time.Time) (place session.ExpiryWalk, walks bool, err error) {
-	c := &expiryCycle{now: now, until: m.clk().Now().Add(expiryWalkBudget / 2)}
-	calls, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkBudget/4*3)
+func (m *sessionRelays) moveExpiryPlace(ctx context.Context, now time.Time) (place session.ExpiryWalk, err error) {
+	c := &expiryCycle{now: now, until: m.clk().Now().Add(expiryWalkTime)}
+	calls, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkCalls)
 	defer cancel()
 	leads, err := m.leadExpiryWalk(calls, c)
 	if m.expiry.stopped != (session.ExpiryKey{StreamID: c.walk.StreamID, Sequence: c.walk.Through}) {
 		m.expiry.floors = nil
 	}
+	m.expiry.places.begin(c.walk.StreamID, func(sessionID string) bool {
+		_, known := m.cfg.known.Get(sessionID)
+		return known
+	})
 	if err == nil && leads {
 		err = m.passExpiryMessages(ctx, calls, c)
 	}
 	switch {
 	case c.read:
 		m.noteExpiryAge(c)
-	case errors.Is(err, errExpiryUnreadable):
+	case c.stream.StreamID != "":
 		m.expiry.oldest.Store(time.UnixMilli(cmp.Or(c.walk.PassedAt, c.walk.KnownFromMovedAt)).UnixNano())
 	}
 	if c.stream.StreamID != "" {
 		m.noteExpiryDeletions(c.stream)
+		m.noteExpiryLast(c.stream, m.clk().Now())
 		m.noteExpiryFront(c.stream, c.now)
 	}
-	return c.walk, c.walks, err
+	return c.walk, err
 }
 
 func (m *sessionRelays) leadExpiryWalk(ctx context.Context, c *expiryCycle) (bool, error) {
@@ -140,11 +264,11 @@ func (m *sessionRelays) leadExpiryWalk(ctx context.Context, c *expiryCycle) (boo
 		}
 		owned := found && revision == m.expiry.revision
 		c.walks = !placed || owned || c.now.Sub(time.UnixMilli(held.StoredAt)).Abs() >= expiryWalkLease
-		if err := m.readNextExpiry(ctx, c); err != nil || !c.walks {
+		if err := m.readBehindExpiry(ctx, c); err != nil || !c.walks {
 			return false, err
 		}
-		if found && c.walk == held && (owned || !c.due()) {
-			return c.due(), nil
+		if found && c.walk == held && (owned || !c.behind()) {
+			return c.behind(), nil
 		}
 		stored, err := m.saveExpiryWalk(ctx, c, revision)
 		if err != nil {
@@ -153,7 +277,7 @@ func (m *sessionRelays) leadExpiryWalk(ctx context.Context, c *expiryCycle) (boo
 		if !stored {
 			continue
 		}
-		return c.due(), nil
+		return c.behind(), nil
 	}
 }
 
@@ -173,29 +297,15 @@ func (m *sessionRelays) saveExpiryWalk(ctx context.Context, c *expiryCycle, revi
 	return true, nil
 }
 
-func (m *sessionRelays) readNextExpiry(ctx context.Context, c *expiryCycle) error {
-	c.next, c.nextOrder, c.read = bus.StoredMessage{}, 0, c.stream.MaxAge <= 0
+func (m *sessionRelays) readBehindExpiry(ctx context.Context, c *expiryCycle) error {
+	c.next, c.nextOrder, c.read = bus.StoredMessage{}, 0, c.stream.MaxAge <= 0 || c.walk.Through >= c.stream.Last
 	if c.read {
 		return nil
 	}
-	stored, err := m.nextStoredExpiry(ctx, c.walk.Through+1)
-	if err != nil {
+	if err := c.take(m.readExpiryAt(ctx, c.walk.Through+1, m.expiry.order.Add(1))); !errors.Is(err, nats.ErrMsgNotFound) {
 		return err
 	}
-	c.next, err = m.proveExpiryNext(ctx, c, stored)
-	if errors.Is(err, errExpiryBudgetSpent) {
-		return nil
-	}
-	c.read = err == nil
-	return err
-}
-
-func (m *sessionRelays) nextStoredExpiry(ctx context.Context, sequence uint64) (bus.StoredMessage, error) {
-	stored, err := m.cfg.client.NextStoredInStream(ctx, sequence)
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return bus.StoredMessage{}, nil
-	}
-	return stored, err
+	return nil
 }
 
 func (m *sessionRelays) readExpiryFront(ctx context.Context, c *expiryCycle) error {
@@ -210,87 +320,82 @@ func (m *sessionRelays) readExpiryFront(ctx context.Context, c *expiryCycle) err
 	return nil
 }
 
-func (m *sessionRelays) proveExpiryNext(ctx context.Context, c *expiryCycle, answer bus.StoredMessage) (bus.StoredMessage, error) {
-	for answer.Sequence != c.walk.Through+1 {
-		if err := m.readExpiryFront(ctx, c); err != nil {
-			return bus.StoredMessage{}, err
-		}
-		expected := c.walk.Through + 1
-		if answer.Sequence == expected {
+// nextExpiry reads from the place to the next message that the stream holds, or through one batch of numbers that hold
+// none, and moves the place over the numbers that are gone.
+func (m *sessionRelays) nextExpiry(ctx context.Context, c *expiryCycle, ahead *expiryReadAhead) error {
+	if c.walk.Through >= c.stream.Last {
+		c.read = true
+		return nil
+	}
+	ahead.last = c.stream.Last
+	missed := c.walk.Through
+	read := ahead.next(ctx, missed)
+	for errors.Is(read.err, nats.ErrMsgNotFound) {
+		missed = read.asked
+		if missed == c.stream.Last || missed-c.walk.Through == expiryWalkBatch || c.spent(m.clk()) {
 			break
 		}
-		if answer.Sequence != 0 && answer.Sequence < expected {
-			var err error
-			if answer, err = m.nextStoredExpiry(ctx, expected); err != nil {
-				return bus.StoredMessage{}, err
-			}
-			continue
-		}
-		last := c.stream.Last
-		if answer.Sequence != 0 {
-			last = answer.Sequence - 1
-		}
-		if expected > last {
-			return bus.StoredMessage{}, nil
-		}
-		if !m.clk().Now().Before(c.until) {
-			return bus.StoredMessage{}, errExpiryBudgetSpent
-		}
-		last = min(last, expected+expiryWalkReadAhead-1)
-		held, err := m.firstStoredExpiry(ctx, expected, last)
+		read = ahead.next(ctx, missed)
+	}
+	if read.err != nil && !errors.Is(read.err, nats.ErrMsgNotFound) {
+		return read.err
+	}
+	if missed > c.walk.Through {
+		held, err := m.passGoneExpiry(ctx, c, missed)
 		if err != nil {
-			return bus.StoredMessage{}, err
+			return err
 		}
-		if held != 0 {
-			last = held - 1
-		}
-		if last >= expected {
-			if err := m.readExpiryFront(ctx, c); err != nil {
-				return bus.StoredMessage{}, err
-			}
-			if c.walk.Through >= expected {
-				continue
-			}
-			unreadable, err := m.firstUndeletedExpiry(ctx, c, expected, last)
-			if err != nil {
-				return bus.StoredMessage{}, err
-			}
-			if unreadable != 0 {
-				c.walk.Through = unreadable - 1
-				m.reportUnloadableExpiry(session.ExpiryKey{StreamID: c.walk.StreamID, Sequence: unreadable})
-				return bus.StoredMessage{}, fmt.Errorf("%w: %d", errExpiryUnreadable, unreadable)
-			}
-			c.walk.Through = last
-		}
-		if held != 0 {
-			if answer, err = m.nextStoredExpiry(ctx, held); err != nil {
-				return bus.StoredMessage{}, err
-			}
-			if answer.Sequence != held {
-				return bus.StoredMessage{}, fmt.Errorf("%w: %d", errExpiryReadUnproven, held)
-			}
+		if held.asked != 0 {
+			read = held
 		}
 	}
-	return answer, nil
+	if read.asked != c.walk.Through+1 {
+		return nil
+	}
+	return c.take(read)
 }
 
-func (m *sessionRelays) firstStoredExpiry(ctx context.Context, first, last uint64) (uint64, error) {
-	exists := make([]bool, last-first+1)
-	errs := make([]error, len(exists))
-	var wg sync.WaitGroup
-	for i := range exists {
-		wg.Go(func() { exists[i], errs[i] = m.cfg.client.StoredMessageExists(ctx, first+uint64(i)) })
+// passGoneExpiry moves the place over the numbers through last that are gone, after the server has answered each of
+// them with no message. It gives that answer for a message that it cannot load too, and for any message while it loses
+// its lead of the stream. So a number is gone only if the stream's first sequence is past it or the stream's list of
+// deleted numbers has it. The first number with neither proof is read again: held is that read if it answers, and a
+// second miss of a message that the stream still counts is one that the server cannot load.
+func (m *sessionRelays) passGoneExpiry(ctx context.Context, c *expiryCycle, last uint64) (held expiryRead, err error) {
+	if m.firstUndeletedExpiry(c, last) == 0 {
+		c.walk.Through = last
+		return expiryRead{}, nil
 	}
-	wg.Wait()
-	for i, held := range exists {
-		if errs[i] != nil {
-			return 0, errs[i]
-		}
-		if held {
-			return first + uint64(i), nil
-		}
+	if err := m.readExpiryFront(ctx, c); err != nil || c.walk.Through >= last {
+		return expiryRead{}, err
 	}
-	return 0, nil
+	if c.stream.Deleted > expiryDeletedListed {
+		c.walk.Through = last
+		return expiryRead{}, nil
+	}
+	sequence, counted := m.firstUndeletedExpiry(c, last), c.stream.Deleted == 0
+	if sequence != 0 && !counted && !c.listed {
+		if err := m.listDeletedExpiry(ctx, c); err != nil {
+			return expiryRead{}, err
+		}
+		sequence, counted = m.firstUndeletedExpiry(c, last), true
+	}
+	if sequence == 0 {
+		c.walk.Through = last
+		return expiryRead{}, nil
+	}
+	c.walk.Through = sequence - 1
+	again := m.readExpiryAt(ctx, sequence, m.expiry.order.Add(1))
+	if !errors.Is(again.err, nats.ErrMsgNotFound) {
+		return again, nil
+	}
+	if err := m.readExpiryFront(ctx, c); err != nil || c.walk.Through >= sequence {
+		return expiryRead{}, err
+	}
+	if !counted {
+		return expiryRead{}, fmt.Errorf("%w: %d", errExpiryReadUnproven, sequence)
+	}
+	m.reportUnloadableExpiry(session.ExpiryKey{StreamID: c.walk.StreamID, Sequence: sequence})
+	return expiryRead{}, fmt.Errorf("%w: %d", errExpiryUnreadable, sequence)
 }
 
 func (m *sessionRelays) reportUnloadableExpiry(message session.ExpiryKey) {
@@ -320,38 +425,29 @@ func (m *sessionRelays) noteExpiryFront(stream bus.ExpiryStreamState, now time.T
 	}
 }
 
-func (m *sessionRelays) firstUndeletedExpiry(ctx context.Context, c *expiryCycle, first, last uint64) (uint64, error) {
-	if c.stream.Deleted == 0 {
-		return first, nil
-	}
-	if c.stream.Deleted > expiryDeletedListed {
-		return 0, nil
-	}
+// firstUndeletedExpiry is the first number from the place through last that the newest list of deleted ones lacks, or 0.
+func (m *sessionRelays) firstUndeletedExpiry(c *expiryCycle, last uint64) uint64 {
 	if m.expiry.deletedOf != c.walk.StreamID {
 		m.expiry.deleted, m.expiry.deletedOf = nil, c.walk.StreamID
 	}
-	undeleted := func() uint64 {
-		for sequence := first; sequence <= last; sequence++ {
-			if _, deleted := slices.BinarySearch(m.expiry.deleted, sequence); !deleted {
-				return sequence
-			}
+	for sequence := c.walk.Through + 1; sequence <= last; sequence++ {
+		if _, deleted := slices.BinarySearch(m.expiry.deleted, sequence); !deleted {
+			return sequence
 		}
-		return 0
 	}
-	if sequence := undeleted(); sequence == 0 {
-		return 0, nil
-	} else if c.listed {
-		return 0, fmt.Errorf("%w: %d", errExpiryReadUnproven, sequence)
-	}
+	return 0
+}
+
+func (m *sessionRelays) listDeletedExpiry(ctx context.Context, c *expiryCycle) error {
 	streamID, deleted, err := m.cfg.client.DeletedSequences(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if streamID != c.walk.StreamID {
-		return 0, errExpiryStreamMoved
+		return errExpiryStreamMoved
 	}
 	m.expiry.deleted, c.listed = deleted, true
-	return undeleted(), nil
+	return nil
 }
 
 type expiryRead struct {
@@ -361,11 +457,21 @@ type expiryRead struct {
 	err    error
 }
 
+func (m *sessionRelays) readExpiryAt(ctx context.Context, sequence, order uint64) expiryRead {
+	stored, err := m.cfg.client.StoredMessageAt(ctx, sequence)
+	return expiryRead{asked: sequence, order: order, stored: stored, err: err}
+}
+
+type expiryReadStarted struct {
+	asked  uint64
+	answer <-chan expiryRead
+}
+
 type expiryReadAhead struct {
 	relays *sessionRelays
 	last   uint64
 	asked  uint64
-	queue  [expiryWalkReadAhead]<-chan expiryRead
+	queue  [expiryWalkReadAhead]expiryReadStarted
 	head   int
 	count  int
 	wg     sync.WaitGroup
@@ -373,13 +479,16 @@ type expiryReadAhead struct {
 
 func (r *expiryReadAhead) start(ctx context.Context, sequence uint64) {
 	answer := make(chan expiryRead, 1)
-	r.queue[(r.head+r.count)%len(r.queue)] = answer
+	r.queue[(r.head+r.count)%len(r.queue)] = expiryReadStarted{asked: sequence, answer: answer}
 	r.count++
 	order := r.relays.expiry.order.Add(1)
-	r.wg.Go(func() {
-		stored, err := r.relays.nextStoredExpiry(ctx, sequence)
-		answer <- expiryRead{asked: sequence, order: order, stored: stored, err: err}
-	})
+	r.wg.Go(func() { answer <- r.relays.readExpiryAt(ctx, sequence, order) })
+}
+
+func (r *expiryReadAhead) take() <-chan expiryRead {
+	answer := r.queue[r.head].answer
+	r.head, r.count = (r.head+1)%len(r.queue), r.count-1
+	return answer
 }
 
 func (r *expiryReadAhead) refill(ctx context.Context, through uint64) {
@@ -394,21 +503,14 @@ func (r *expiryReadAhead) refill(ctx context.Context, through uint64) {
 }
 
 func (r *expiryReadAhead) next(ctx context.Context, through uint64) expiryRead {
-	for {
-		r.refill(ctx, through)
-		if r.count == 0 {
-			order := r.relays.expiry.order.Add(1)
-			stored, err := r.relays.nextStoredExpiry(ctx, through+1)
-			return expiryRead{asked: through + 1, order: order, stored: stored, err: err}
-		}
-		read := <-r.queue[r.head]
-		r.queue[r.head] = nil
-		r.head = (r.head + 1) % len(r.queue)
-		r.count--
-		if read.asked > through {
-			return read
-		}
+	for r.count > 0 && r.queue[r.head].asked <= through {
+		r.take()
 	}
+	r.refill(ctx, through)
+	if r.count == 0 || r.queue[r.head].asked != through+1 {
+		return r.relays.readExpiryAt(ctx, through+1, r.relays.expiry.order.Add(1))
+	}
+	return <-r.take()
 }
 
 func (m *sessionRelays) passExpiryMessages(ctx, calls context.Context, c *expiryCycle) error {
@@ -423,45 +525,41 @@ func (m *sessionRelays) passExpiryMessages(ctx, calls context.Context, c *expiry
 		m.expiry.floors = map[string]expiryFloorRead{}
 	}
 	readCtx, cancelReads := context.WithCancel(calls)
-	ahead := &expiryReadAhead{relays: m, last: c.stream.Last}
+	ahead := &expiryReadAhead{relays: m}
 	defer func() {
 		cancelReads()
 		ahead.wg.Wait()
 	}()
 	saved := c.walk
 	var walkErr error
-	for passed := 1; walkErr == nil && c.due(); passed++ {
-		var done bool
-		if done, walkErr = m.oweExpiryMessage(calls, c); !done {
-			break
-		}
-		c.walk.Through, c.walk.PassedAt = c.next.Sequence, c.next.Time.UnixMilli()
-		if passed%expiryWalkBatch == 0 {
+	for walkErr == nil {
+		if c.walk.Through-saved.Through >= expiryWalkBatch {
 			if stored, err := m.saveExpiryWalk(ctx, c, m.expiry.revision); err != nil || !stored {
 				return err
 			}
 			saved = c.walk
 		}
-		read := ahead.next(readCtx, c.walk.Through)
-		if walkErr = read.err; walkErr != nil {
+		if !c.read {
+			if c.spent(m.clk()) {
+				break
+			}
+			walkErr = m.nextExpiry(readCtx, c, ahead)
+			continue
+		}
+		if !c.due() {
 			break
 		}
-		var next bus.StoredMessage
-		if next, walkErr = m.proveExpiryNext(calls, c, read.stored); walkErr != nil {
+		var done bool
+		if done, walkErr = m.oweExpiryMessage(calls, c); !done {
 			break
 		}
-		if next.Sequence != read.stored.Sequence {
-			read.order = 0
-		}
-		c.next, c.nextOrder, ahead.last = next, read.order, c.stream.Last
+		c.walk.Through, c.walk.PassedAt = c.next.Sequence, c.next.Time.UnixMilli()
+		c.next, c.nextOrder, c.read = bus.StoredMessage{}, 0, false
 	}
 	cancelReads()
 	m.expiry.stopped = session.ExpiryKey{}
-	if c.due() {
+	if c.behind() {
 		m.expiry.stopped = session.ExpiryKey{StreamID: c.walk.StreamID, Sequence: c.walk.Through}
-	}
-	if errors.Is(walkErr, errExpiryBudgetSpent) {
-		walkErr = nil
 	}
 	if c.walk == saved {
 		return walkErr

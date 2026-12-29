@@ -68,6 +68,8 @@ func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
 type ExpiryCandidate struct {
 	StreamID    string            `json:"stream_id"`
 	Sequence    uint64            `json:"sequence"`
+	StoredAt    int64             `json:"stored_at,omitempty"`
+	DueAt       int64             `json:"due_at,omitempty"`
 	AccessFacts ExpiryAccessFacts `json:"access_facts"`
 }
 
@@ -88,18 +90,18 @@ const (
 // key it has confirmed, and the last message before the front can itself be a loss, so the two never share a key.
 func FrontKeyStream(streamID string) string { return frontKeyPrefix + streamID }
 
-// AfterKeyStream is the key stream of a loss that no message names (KnownExpiry.LoseAfter). Under the stream's own
-// identity it could share a key with a message of a set that the session may not read.
+// AfterKeyStream is the key stream of a possible loss, which no message names: what followed an open set's place can
+// have left the stream before it was handed out. Under the stream's own identity it could share a key with a message
+// of a set that the session may not read.
 func AfterKeyStream(streamID string) string { return afterKeyPrefix + streamID }
 
-// ExpiryOpenSet is a set of access facts whose next stored message is still to be found. Sequence is its place, the
-// last sequence accounted for: a message that was read, the last to leave the stream where a loss is told, or the last
-// that a search has read through. Told says that a loss of the set has been recorded since the session's last answer, so
-// what leaves the stream until the next one joins that notice.
+// ExpiryOpenSet is a set of access facts of which old mail can still wait that the record does not name. Sequence is
+// its place: the session has answered each message of the set through it, or a loss is recorded that stands for it. No
+// message after the place was stored before StoredAt.
 type ExpiryOpenSet struct {
 	StreamID    string            `json:"stream_id"`
 	Sequence    uint64            `json:"sequence"`
-	Told        bool              `json:"told,omitempty"`
+	StoredAt    int64             `json:"stored_at,omitempty"`
 	AccessFacts ExpiryAccessFacts `json:"access_facts"`
 }
 
@@ -122,10 +124,14 @@ func ExpiryReportKey(revision uint64) ExpiryKey {
 }
 
 // KnownExpiry is what a session's record holds of its mail near its end. Owed and Lost hold one message for each set of
-// access facts, and Open the sets whose next message is still to be found. Settled are saved positions, which settle
-// the messages they span. Confirmed is, for each key stream, the last confirmed notice that no message stood behind.
-// One of the stream's front counts as the session's position against the stream's first sequence, and settles nothing.
-// Notices are those still to be confirmed.
+// access facts, and Open the sets of which more can wait. Settled are saved positions, which settle the messages they
+// span. Confirmed is, for each key stream, the last confirmed notice that no message stood behind. One of the stream's
+// front counts as the session's position against the stream's first sequence, and settles nothing. Notices are those
+// still to be confirmed. Told says that the session was told of a loss and has answered no message since, and Stopped
+// that it has stopped since its last notice and its last answer. Judged is the last sequence that had left the stream
+// when a loss was last recorded: each loss through it is on the record, so a message of it that a server hands out all
+// the same is not lost again. Confirming and Returning are only for a registration's
+// request: the notice that it confirms, and that the session is back after a stop.
 type KnownExpiry struct {
 	StreamID        string            `json:"stream_id"`
 	RegisteredAfter uint64            `json:"registered_after,omitempty"`
@@ -137,6 +143,11 @@ type KnownExpiry struct {
 	Confirmed       []ExpiryKey       `json:"confirmed,omitempty"`
 	Notices         []ExpiryKey       `json:"notices,omitempty"`
 	Reports         []ExpiryReport    `json:"reports,omitempty"`
+	Told            bool              `json:"told,omitempty"`
+	Stopped         bool              `json:"stopped,omitempty"`
+	Judged          ExpiryKey         `json:"judged,omitzero"`
+	Confirming      *ExpiryKey        `json:"-"`
+	Returning       bool              `json:"-"`
 }
 
 // ExpiryWalk is how far the expiry walk has read a stream: it has accounted for each sequence from KnownFrom through
@@ -186,6 +197,21 @@ func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedR
 					next.Follows = slices.DeleteFunc(next.Follows, func(f ExpiryFollow) bool { return f.Topic == topic })
 					next.Follows = append(next.Follows, ExpiryFollow{Topic: topic, AfterSequence: requested.RegisteredAfter})
 				}
+			}
+		}
+		if requested.Confirming != nil || requested.Returning || len(requested.Notices) > 0 {
+			next.Lost = slices.Clone(next.Lost)
+			next.Notices = slices.Clone(next.Notices)
+			next.Reports = slices.Clone(next.Reports)
+			next.Confirmed = slices.Clone(next.Confirmed)
+			if requested.Confirming != nil {
+				next.Confirm(*requested.Confirming)
+			}
+			for _, notice := range requested.Notices {
+				next.Notice(notice)
+			}
+			if requested.Returning {
+				next.Stop()
 			}
 		}
 		k.Expiry = &next
@@ -343,27 +369,18 @@ func (s *KnownSessions) UpdateExpiry(ctx context.Context, sessionID string, chan
 	return fmt.Errorf("session: record the expired mail of %s: %w", sessionID, ErrRecordWrittenSince)
 }
 
-// OwedSessions lists the sessions whose record names an owed message.
-func (s *KnownSessions) OwedSessions() []string {
-	return s.expirySessions(func(expiry *KnownExpiry) bool { return len(expiry.Owed) > 0 })
-}
-
-// OpenSessions lists the sessions whose record has a set open.
-func (s *KnownSessions) OpenSessions() []string {
-	return s.expirySessions(func(expiry *KnownExpiry) bool { return len(expiry.Open) > 0 })
-}
-
-func (s *KnownSessions) expirySessions(wanted func(expiry *KnownExpiry) bool) []string {
+// UnsettledSessions lists the sessions whose record a later look at the stream or at their consumer can change.
+func (s *KnownSessions) UnsettledSessions() []string {
 	cutoff := s.cutoff()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var owed []string
+	var unsettled []string
 	for sessionID, row := range s.records.All() {
-		if row.LastSeen >= cutoff && row.extra != nil && row.extra.expiry != nil && wanted(row.extra.expiry) {
-			owed = append(owed, sessionID)
+		if row.LastSeen >= cutoff && row.extra != nil && row.extra.expiry.Unsettled() {
+			unsettled = append(unsettled, sessionID)
 		}
 	}
-	return owed
+	return unsettled
 }
 
 func (s *KnownSessions) CachedExpiryWalk() (ExpiryWalk, bool) {
