@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
+load("@rules_go//go:def.bzl", "nogo")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files", "go_test")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -44,7 +44,6 @@ exports_files(
 
 exports_files(
     [
-        "go-vet-tool.sh",
         "go_build_tags.py",
         "go_name_lists.py",
     ],
