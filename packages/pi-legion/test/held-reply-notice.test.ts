@@ -32,11 +32,11 @@ test("a held reply whose notice never comes, with less than its 30 s bound left,
     await expect(heldUntilNotice(Promise.withResolvers<void>().promise)).rejects.toThrow(
       "settled gave up waiting for the notice that releases the held reply, at the end of the target's budget (LEGION_DEADLINE_END)"
     );
-    if (left <= 500) {
+    if (left <= 250) {
       console.warn(
         `held-reply-notice row 2: ${Math.round(left)} ms were left before the end, too few to check that the wait lasted to it`
       );
     }
-    expect(performance.now()).toBeGreaterThanOrEqual(left > 500 ? at - 250 : Number.NEGATIVE_INFINITY);
+    expect(performance.now()).toBeGreaterThanOrEqual(at - 250);
   });
 }, 60_000);
