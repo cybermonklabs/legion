@@ -1,0 +1,158 @@
+//go:build catchupload
+
+package loadrun
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+)
+
+const (
+	// fullOldSilent is how long the reader waits for its consumer before it makes another one.
+	fullOldSilent = 4 * time.Second
+	// fullOldConsumer is one name for all, so that a reader that starts finds what one before it has left behind.
+	fullOldConsumer = "full-old"
+)
+
+// errFullNoRight says that another reader of old copies has been given the right to read.
+var errFullNoRight = errors.New("this reader of old copies has no right to read any more")
+
+// fullConsumer reads the mailbox forward with the one consumer that the reader may have. It has no filter: with one the
+// server searches, and stores nothing meanwhile.
+type fullConsumer struct {
+	js   jetstream.JetStream
+	c    fullConfig
+	rows *fullRows
+	// bounds is the first and the last number of the mailbox, and right says whether this reader still has the right to read.
+	bounds func(ctx context.Context) (first, last uint64, err error)
+	right  func(ctx context.Context) (bool, error)
+	on     jetstream.Consumer
+	// read is the number of the last copy that came, first the one with which the mailbox began when the consumer was made,
+	// and missing a number that a consumer has left out.
+	read, first, missing uint64
+}
+
+// bringTo has the consumer read from the number from on. It alone knows how that is done, and makes the consumer anew.
+func (f *fullConsumer) bringTo(ctx context.Context, from uint64) error {
+	wait, stop := context.WithTimeout(ctx, 2*fullAnswerWithin)
+	defer stop()
+	// The consumer that stands there can be another reader's by now.
+	right, err := f.right(wait)
+	if err != nil {
+		return fmt.Errorf("whether this reader has the right to read: %w", err)
+	}
+	if !right {
+		return errFullNoRight
+	}
+	first, _, err := f.bounds(wait)
+	if err != nil {
+		return err
+	}
+	deleting, deleted := context.WithTimeout(wait, fullAnswerWithin)
+	// Where the server of the old consumer has died nobody answers this, and it is deleted all the same. If it still stands,
+	// the server refuses the new one.
+	_ = f.js.DeleteConsumer(deleting, plainMail, fullOldConsumer)
+	deleted()
+	making, made := context.WithTimeout(ctx, fullAnswerWithin)
+	defer made()
+	on, err := f.js.CreateConsumer(making, plainMail, jetstream.ConsumerConfig{
+		Name: fullOldConsumer, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: from,
+		AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, Replicas: 1, InactiveThreshold: time.Minute,
+	})
+	if err != nil {
+		return err
+	}
+	f.rows.row("consumers", time.Now(), from)
+	f.on, f.read, f.first = on, from-1, first
+	return nil
+}
+
+func (f *fullConsumer) began() uint64 { return f.first }
+
+// copies reads count copies at most from the number from on, and says up to which number it has looked. Where nothing lies
+// behind them that is until, the last one that somebody waits for.
+//
+// After an error, and where a number is missing, the next call makes another consumer behind the last copy that came. Where
+// that one leaves out the same number, the mailbox does not have it. A copy that cannot be read is left out: the session
+// lacks it then, and nobody else waits for that.
+func (f *fullConsumer) copies(ctx context.Context, from, until uint64, count int) (copies []fullCopy, through uint64, err error) {
+	through = from - 1
+	if f.on == nil || f.read != through {
+		if err := f.bringTo(ctx, from); err != nil {
+			return nil, through, err
+		}
+	}
+	on := f.on
+	f.on = nil
+	batch, err := on.Fetch(count, jetstream.FetchMaxWait(fullOldSilent), jetstream.FetchHeartbeat(fullOldSilent/4))
+	if err != nil {
+		return nil, through, err
+	}
+	pending := uint64(math.MaxUint64)
+	for msg := range batch.Messages() {
+		meta, err := msg.Metadata()
+		if err != nil {
+			return copies, through, err
+		}
+		number := meta.Sequence.Stream
+		if number != f.read+1 && number > f.first && f.missing != f.read+1 {
+			f.missing = f.read + 1
+			return copies, through, nil
+		}
+		if stored, err := f.c.storedAs(number, meta.Timestamp.UnixNano(), msg.Subject(), msg.Headers().Get); err == nil {
+			copies = append(copies, fullCopy{stored, msg.Data()})
+		} else {
+			name, _, _ := strings.Cut(strings.TrimPrefix(msg.Subject(), fullMailPrefix), ".")
+			f.rows.row("alerts", time.Now(), name, fmt.Sprintf("old copy %d: %v", number, err))
+		}
+		f.read, through, pending = number, number, meta.NumPending
+		if pending == 0 {
+			break
+		}
+	}
+	if pending != 0 {
+		if err := batch.Error(); err != nil {
+			return copies, through, err
+		}
+	}
+	if through < from {
+		wait, stop := context.WithTimeout(ctx, fullAnswerWithin)
+		defer stop()
+		info, err := on.Info(wait)
+		if err != nil {
+			return nil, through, err
+		}
+		if pending = info.NumPending; pending != 0 {
+			return nil, through, errors.New("the consumer brings nothing")
+		}
+	}
+	f.on = on
+	if pending == 0 {
+		through = max(through, until)
+	}
+	return copies, through, nil
+}
+
+// fullConsumersAt is how many consumers of the mailbox the reader of old copies has, and how many of all have a filter.
+func fullConsumersAt(ctx context.Context, js jetstream.JetStream) (ofReader, filtered int, err error) {
+	stream, err := js.Stream(ctx, plainMail)
+	if err != nil {
+		return 0, 0, err
+	}
+	all := stream.ListConsumers(ctx)
+	for info := range all.Info() {
+		if strings.HasPrefix(info.Name, fullOldConsumer) {
+			ofReader++
+		}
+		if info.Config.FilterSubject != "" || len(info.Config.FilterSubjects) != 0 {
+			filtered++
+		}
+	}
+	return ofReader, filtered, all.Err()
+}

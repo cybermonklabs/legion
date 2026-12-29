@@ -9,29 +9,82 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
-// fullDesk is a shelf with a reader of old copies beside it. All but the newest 50 copies are old.
+const fullDeskSession, fullDeskOther = 7, 8
+
+// fullDesk is a mailbox in memory with fan-out's rows, and a replica and the reader of old copies in front of it. All but the
+// newest 50 copies are old. It counts what is asked of it.
 type fullDesk struct {
-	*fullShelf
+	t      *testing.T
+	c      fullConfig
+	rows   *fullRows
+	pages  *fullPages
 	reader *fullReader
 	stop   func()
-	// questions counts those to the reader, and silent has it say nothing.
-	questions int
-	silent    bool
+
+	mu          sync.Mutex
+	copies      map[uint64]fullCopy
+	first, last uint64
+	targets     map[int]*fullTarget
+	mailbox     string
+	// takes is how long the leader takes for one copy, and mute until when it does not answer for some.
+	takes time.Duration
+	mute  map[uint64]time.Time
+	// silent has the reader say nothing.
+	silent bool
+	alerts []string
+	// says is what the consumer says to the next calls, and stops counts how often the reader was to stop.
+	says  []error
+	stops int
+
+	// asked counts the questions to the leader for each copy, brought how often the consumer brought it, and questions those to
+	// the reader.
+	asked, brought map[uint64]int
+	questions      int
+	underWay, most int
 }
 
 func fullDeskTest(t *testing.T, run func(t *testing.T, d *fullDesk)) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		d := &fullDesk{fullShelf: newFullShelf(t)}
-		d.ways.near = 50
-		d.ways.reader = func(ctx context.Context, request fullOldRequest) (fullOldAnswer, error) {
+		d := &fullDesk{
+			t: t, c: fullConfigOf(0.01, 1, 1), rows: newFullRows(t.TempDir(), "rules"), copies: map[uint64]fullCopy{}, first: 1, targets: map[int]*fullTarget{}, mailbox: "first",
+			takes: time.Millisecond, mute: map[uint64]time.Time{}, asked: map[uint64]int{}, brought: map[uint64]int{},
+		}
+		defer d.rows.close()
+		d.c.OldHeld = 0
+		d.pages = newFullPages(d.c, 50, &plainReplica{slots: make(chan struct{}, plainHandlers)})
+		bounds := func(context.Context) (uint64, uint64, error) {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.first, d.last, nil
+		}
+		d.pages.bounds = bounds
+		d.pages.copyAt = func(ctx context.Context, _ string, number uint64) (fullCopy, error) {
+			found, _, err := fullKept(ctx, number, 50*time.Millisecond, func(ctx context.Context) (fullCopy, error) { return d.get(ctx, number) }, bounds)
+			return found, err
+		}
+		d.pages.row = func(_ context.Context, request fullReadRequest) (fullRowSays, error) {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			target := d.target(must(d.c.index(request.SID)))
+			return fullRowSays{fullRowOf(fullNumber{Number: target.last()}, target.listed).names(), time.Now().UnixNano()}, nil
+		}
+		d.pages.mailbox = func(context.Context, int) (string, error) {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.mailbox, nil
+		}
+		d.pages.alert = d.alert
+		d.pages.reader = func(ctx context.Context, request fullOldRequest) (fullOldAnswer, error) {
 			d.mu.Lock()
 			d.questions++
 			silent, reader := d.silent, d.reader
@@ -40,7 +93,7 @@ func fullDeskTest(t *testing.T, run func(t *testing.T, d *fullDesk)) {
 				<-ctx.Done()
 				return fullOldAnswer{}, ctx.Err()
 			}
-			answer, _ := reader.answer(ctx, request)
+			answer := reader.answer(ctx, request)
 			reader.answered(len(answer.Texts))
 			return answer, nil
 		}
@@ -50,12 +103,32 @@ func fullDeskTest(t *testing.T, run func(t *testing.T, d *fullDesk)) {
 	})
 }
 
+func (d *fullDesk) alert(what string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.alerts = append(d.alerts, what)
+}
+
+// target is what fan-out knows of a session. The caller holds the lock.
+func (d *fullDesk) target(session int) *fullTarget {
+	if d.targets[session] == nil {
+		d.targets[session] = &fullTarget{}
+	}
+	return d.targets[session]
+}
+
 // open has a reader start that knows nobody.
 func (d *fullDesk) open() {
-	reader := newFullReader(d.ways.c, d.ways.rows)
-	reader.stretch = 40
-	reader.copyAt, reader.mailbox = d.ways.copyAt, d.ways.mailbox
+	reader := newFullReader(d.c, d.rows)
+	reader.mail.alert = func(sid, what string) { d.alert(sid + ": " + what) }
+	reader.copyAt, reader.bounds, reader.consumer = d.get, d.pages.bounds, fullDeskConsumer{d}
 	ctx, stop := context.WithCancel(context.Background())
+	reader.stops = func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.stops++
+		stop()
+	}
 	var serving sync.WaitGroup
 	serving.Go(func() { reader.serve(ctx) })
 	d.mu.Lock()
@@ -66,18 +139,125 @@ func (d *fullDesk) open() {
 	}
 }
 
-// next is one question to a replica that has not seen the session before.
-func (d *fullDesk) next(session int, place uint64) fullWayPage {
+// tells has the consumer say errs to the next calls, and answers how many it has not said before, and how often the reader was
+// to stop.
+func (d *fullDesk) tells(errs ...error) (unsaid, stops int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	unsaid, d.says = len(d.says), errs
+	return unsaid, d.stops
+}
+
+// get is one question to the leader.
+func (d *fullDesk) get(ctx context.Context, number uint64) (fullCopy, error) {
+	d.mu.Lock()
+	d.asked[number]++
+	d.underWay++
+	d.most = max(d.most, d.underWay)
+	takes, mute := d.takes, time.Until(d.mute[number])
+	d.mu.Unlock()
+	if mute > 0 {
+		<-ctx.Done()
+	}
+	fullSleep(ctx, takes)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.underWay--
+	if ctx.Err() != nil {
+		return fullCopy{}, ctx.Err()
+	}
+	found, ok := d.copies[number]
+	if !ok || number < d.first || number > d.last {
+		return fullCopy{}, errPlainNoCopy
+	}
+	return found, nil
+}
+
+// fullDeskConsumer takes the place of the reader's consumer.
+type fullDeskConsumer struct{ *fullDesk }
+
+func (d fullDeskConsumer) began() uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.first
+}
+
+func (d fullDeskConsumer) copies(ctx context.Context, from, until uint64, count int) (copies []fullCopy, through uint64, err error) {
+	fullSleep(ctx, 20*time.Millisecond)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	through = from - 1
+	if len(d.says) != 0 {
+		err, d.says = d.says[0], d.says[1:]
+		return nil, through, err
+	}
+	for number := max(from, d.first); number <= d.last && len(copies) < count; number++ {
+		if found, ok := d.fullDesk.copies[number]; ok {
+			copies = append(copies, found)
+			d.brought[number]++
+		}
+		through = number
+	}
+	if through >= d.last || from > d.last {
+		through = max(through, until)
+	}
+	return copies, through, ctx.Err()
+}
+
+// store adds a copy for each of sessions, which names the session's last one, and answers their numbers.
+func (d *fullDesk) store(sessions ...int) (numbers []uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, session := range sessions {
+		target := d.target(session)
+		d.last++
+		d.copies[d.last] = fullCopy{fullStored{number: d.last, at: time.Now().UnixNano(), session: int32(session), message: d.last, before: target.last()}, fullBody(d.last, time.Now(), 100)}
+		target.lists(target.last(), d.last)
+		numbers = append(numbers, d.last)
+	}
+	return numbers
+}
+
+// mail stores count copies for the session of the tests, each behind one of another session, and answers their numbers.
+func (d *fullDesk) mail(count int) (numbers []uint64) {
+	for range count {
+		numbers = append(numbers, d.store(fullDeskOther, fullDeskSession)[1])
+	}
+	return numbers
+}
+
+// ages has all that is stored be old.
+func (d *fullDesk) ages() {
+	for range 51 {
+		d.store(fullDeskOther)
+	}
+	// The replica knows the mailbox's last number for a second.
+	time.Sleep(1100 * time.Millisecond)
+}
+
+// next is one question of a session to the replica, as this admits it.
+func (d *fullDesk) next(session int, place uint64) fullPage {
 	d.t.Helper()
-	d.ways.mu.Lock()
-	clear(d.ways.kept)
-	d.ways.mu.Unlock()
-	page, err := d.request(session, place, 0, d.ways.next)
+	ctx, stop := context.WithTimeout(context.Background(), fullQuestionIn)
+	defer stop()
+	replica := d.pages.replica
+	replica.slots <- struct{}{}
+	replica.held.Add(1)
+	defer func() {
+		replica.held.Add(-1)
+		<-replica.slots
+	}()
+	request := fullReadRequest{SID: d.c.name(session), Have: place}
+	row, err := d.pages.row(ctx, request)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	page, err := d.pages.next(ctx, request, place, row)
 	if err != nil {
 		d.t.Errorf("the session at %d gets %v", place, err)
 	}
-	if page.wait != 0 && (page.wait > fullOldMost || len(page.texts) != 0) {
-		d.t.Errorf("the session at %d is to wait %s, with %d texts", place, page.wait, len(page.texts))
+	if page.wait != 0 && (page.wait > fullOldMost || len(page.texts) != 0 || page.more || page.why == "") {
+		d.t.Errorf("the session at %d is to wait: %+v", place, page)
 	}
 	// A page follows on what the session has, or on what it is told that it has lost.
 	for i, text := range page.texts {
@@ -85,41 +265,49 @@ func (d *fullDesk) next(session int, place uint64) fullWayPage {
 		if i != 0 {
 			before = page.texts[i-1].Number
 		}
-		if i == 0 && text.Before > before || i != 0 && text.Before != before {
+		if text.Before != before {
 			d.t.Errorf("the session at %d gets copy %d, which names %d as the one before it", before, text.Number, text.Before)
 		}
 	}
 	return page
 }
 
+// fullDeskGot is what a session got until it had all, or was told to have lost.
+type fullDeskGot struct {
+	numbers, beside []uint64
+	gone            uint64
+	questions       int
+	took            time.Duration
+}
+
 // all asks as a session does until it has all. It gives up after ten minutes.
-func (d *fullDesk) all(session int, place uint64) (got []uint64, gone uint64, took time.Duration) {
+func (d *fullDesk) all(session int, place uint64) (got fullDeskGot) {
 	d.t.Helper()
 	for began := time.Now(); time.Since(began) < 10*time.Minute; {
 		page := d.next(session, place)
-		if page.notYet {
-			page.wait = fullRetryAfter
-		}
+		got.questions++
+		got.beside = append(got.beside, page.beside...)
 		if page.gone != 0 {
-			gone, place = page.gone, page.gone
+			got.gone, place = page.gone, page.gone
 		}
 		for _, text := range page.texts {
-			got, place = append(got, text.Number), text.Number
+			got.numbers, place = append(got.numbers, text.Number), text.Number
 		}
 		if page.wait == 0 && !page.more {
-			return got, gone, time.Since(began)
+			got.took = time.Since(began)
+			return got
 		}
-		time.Sleep(page.wait)
+		time.Sleep(page.wait + time.Millisecond)
 	}
-	d.t.Errorf("the session at %d does not come to its end, after %d copies", place, len(got))
-	return got, gone, 0
+	d.t.Errorf("the session at %d does not come to its end, after %d copies", place, len(got.numbers))
+	return got
 }
 
-// fetched has the session ask with place until its first page is ready, and answers that.
-func (d *fullDesk) fetched(place uint64) (page fullWayPage) {
+// fetched has the session ask with place until a page comes, and answers that.
+func (d *fullDesk) fetched(place uint64) (page fullPage) {
 	d.t.Helper()
 	for range 20 {
-		if page = d.next(fullShelfSession, place); page.wait == 0 {
+		if page = d.next(fullDeskSession, place); page.wait == 0 {
 			return page
 		}
 		time.Sleep(page.wait)
@@ -128,205 +316,300 @@ func (d *fullDesk) fetched(place uint64) (page fullWayPage) {
 	return page
 }
 
-func (d *fullDesk) reads(number uint64) int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.asked[number]
+func (d *fullDesk) want(name string, got, want []uint64) {
+	d.t.Helper()
+	if !slices.Equal(got, want) {
+		d.t.Errorf("%s: the session got %d copies, want %d: %v and not %v", name, len(got), len(want), got, want)
+	}
 }
 
-// TestFullReaderAsked has a session with an old place get its copies from the reader page by page. It walks once, no
-// page names a wait, and each copy is fetched once.
+func (d *fullDesk) raised() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.alerts)
+}
+
+func (d *fullDesk) quiet() {
+	d.t.Helper()
+	if alerts := d.raised(); len(alerts) != 0 {
+		d.t.Errorf("there are alerts: %v", alerts)
+	}
+}
+
+// TestFullReaderAsked has a session with an old place get its copies: the old ones from the reader by its consumer, each
+// brought once, and the newest from the replica. No page has copies of both. A page that got lost comes again.
 func TestFullReaderAsked(t *testing.T) {
 	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
 		numbers := d.mail(250)
-		first := d.next(fullShelfSession, 0)
-		if first.wait < fullOldLeast || !first.read {
-			t.Errorf("the first answer is %+v, want a wait of the reader", first)
-		}
-		time.Sleep(first.wait)
-		got, gone, _ := d.all(fullShelfSession, 0)
-		d.want("a session at the reader", got, numbers)
-		if reads, _ := d.counted(); gone != 0 || reads != fullOldSteps+len(numbers) {
-			t.Errorf("%d reads of copies for %d and a walk of %d, and the session is told that %d has gone", reads, len(numbers), fullOldSteps, gone)
-		}
-		if d.reader.held != 50 {
-			t.Errorf("the reader holds %d copies, want the last page alone", d.reader.held)
-		}
-	})
-	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-		d.mail(250)
-		page := d.fetched(0)
-		again := d.next(fullShelfSession, 0)
-		if len(page.texts) != plainPageMax || len(again.texts) != plainPageMax || page.texts[0].Number != again.texts[0].Number || !again.more {
-			t.Errorf("a page that got lost comes again as %d texts, after %d", len(again.texts), len(page.texts))
-		}
-	})
-}
-
-// TestFullReaderLower has a program stop before its agent has handled a page, and the next one start again from the
-// session's place, when the reader has dropped the copies between.
-func TestFullReaderLower(t *testing.T) {
-	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-		numbers := d.mail(350)
-		d.fetched(0)
-		d.next(fullShelfSession, numbers[99])
-		d.next(fullShelfSession, numbers[199])
-		got, _, _ := d.all(fullShelfSession, numbers[49])
-		d.want("a lower place", got, numbers[50:])
-		if again, kept := d.reads(numbers[120]), d.reads(numbers[210]); again != 2 || kept != 1 {
-			t.Errorf("a copy that the reader had dropped was read %d times, and one that it still held %d times", again, kept)
-		}
-	})
-}
-
-// TestFullReaderLate has a slow replica bring an old question after the session has gone on. The session's next page is
-// there all the same.
-func TestFullReaderLate(t *testing.T) {
-	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-		numbers := d.mail(350)
-		d.fetched(0)
-		d.next(fullShelfSession, numbers[99])
-		d.next(fullShelfSession, 0)
-		page := d.next(fullShelfSession, numbers[199])
-		if page.wait != 0 || len(page.texts) != plainPageMax || page.texts[0].Number != numbers[200] {
-			t.Errorf("after a late question the session has to wait %s, and gets %d texts", page.wait, len(page.texts))
-		}
-		got, _, _ := d.all(fullShelfSession, numbers[199])
-		d.want("after a late question", got, numbers[200:])
-		if reads := d.reads(numbers[300]); reads != 1 {
-			t.Errorf("a copy that the reader held was read %d times", reads)
-		}
-	})
-}
-
-// TestFullReaderGone has the oldest copies of a session leave the mailbox. It is told so with its first page, and one
-// whose newest copy has left with an answer of its own.
-func TestFullReaderGone(t *testing.T) {
-	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-		numbers := d.mail(250)
-		d.first = numbers[110]
-		got, gone, took := d.all(fullShelfSession, 0)
-		d.want("the oldest copies have left", got, numbers[110:])
-		if gone != numbers[109] || took > time.Minute {
-			t.Errorf("after %s the session is told that %d is the last copy that has gone, and it is %d", took, gone, numbers[109])
-		}
-	})
-	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-		numbers := d.mail(20)
-		for range 100 {
-			d.store("a", fullShelfOther)
-		}
-		d.first = d.last - 60
-		got, gone, _ := d.all(fullShelfSession, 0)
-		if len(got) != 0 || gone != numbers[19] {
-			t.Errorf("every copy has left, and the session gets %d and is told of %d, want %d", len(got), gone, numbers[19])
-		}
-	})
-}
-
-// TestFullReaderMissed has a server not find a copy that is in the mailbox. The session is not told that it has gone,
-// and the others get theirs meanwhile.
-func TestFullReaderMissed(t *testing.T) {
-	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-		numbers := d.mail(250)
-		d.mu.Lock()
-		hole := d.copies[numbers[120]]
-		delete(d.copies, numbers[120])
-		d.mu.Unlock()
-		d.next(fullShelfSession, 0)
-		if got, _, took := d.all(fullShelfOther, 0); len(got) != 250 || took > time.Minute {
-			t.Errorf("another session has %d copies after %s", len(got), took)
-		}
-		for range 3 {
-			page := d.next(fullShelfSession, 0)
-			if page.wait == 0 || page.gone != 0 {
-				t.Errorf("a copy that is missed: %+v", page)
+		border := d.last - 50
+		place, count := uint64(0), 0
+		for page := d.fetched(0); ; page = d.fetched(place) {
+			if again := d.next(fullDeskSession, place); len(again.texts) != len(page.texts) || again.texts[0].Number != page.texts[0].Number {
+				t.Errorf("behind %d a page that got lost comes again as %d texts, after %d", place, len(again.texts), len(page.texts))
 			}
-			time.Sleep(page.wait)
+			for _, text := range page.texts {
+				if text.Number != numbers[count] || (text.Number < border) != page.read {
+					t.Errorf("copy %d comes as %d from the reader: %t; all below %d are old", numbers[count], text.Number, page.read, border)
+				}
+				place, count = text.Number, count+1
+			}
+			if !page.more {
+				break
+			}
 		}
-		d.mu.Lock()
-		d.copies[numbers[120]] = hole
-		d.mu.Unlock()
-		got, gone, _ := d.all(fullShelfSession, 0)
-		d.want("the copy is there again", got, numbers)
-		if reads := d.reads(numbers[200]); gone != 0 || reads != 1 {
-			t.Errorf("a missed copy is told as a loss up to %d, or what was fetched before it was read %d times", gone, reads)
+		if count != len(numbers) {
+			t.Errorf("the session has %d copies of %d", count, len(numbers))
 		}
+		for _, number := range numbers {
+			if old := number < border; old && (d.brought[number] != 1 || d.asked[number] != 0) || !old && d.asked[number] == 0 {
+				t.Errorf("copy %d was brought %d times and asked for %d times", number, d.brought[number], d.asked[number])
+			}
+		}
+		d.quiet()
 	})
 }
 
-// TestFullReaderRestored has the mailbox be another one before a page goes out, with other copies under its numbers.
-func TestFullReaderRestored(t *testing.T) {
-	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-		numbers := d.mail(250)
-		d.fetched(0)
-		d.restore(numbers[149])
-		for range 100 {
-			d.store("a", fullShelfOther)
-		}
-		later := d.mail(5)
-		d.mu.Lock()
-		d.mailbox = "second"
-		d.mu.Unlock()
-		got, gone, _ := d.all(fullShelfSession, numbers[99])
-		d.want("another mailbox", got, append(slices.Clone(numbers[100:150]), later...))
-		if gone != 0 {
-			t.Errorf("in another mailbox the session is told that %d has gone", gone)
-		}
-	})
-}
-
-// TestFullReaderForgets has a session not come back for its page. The reader has it for fullOldForgets, and then as if
-// it had never asked.
-func TestFullReaderForgets(t *testing.T) {
-	for _, away := range []time.Duration{fullOldForgets - time.Second, fullOldForgets + 2*fullOldLeast} {
+// TestFullPageWhole has a new session with three new copies get all of them from a replica, and the reader is never asked,
+// also where the row does not say that the oldest one is the first. Where another one lies between, the reader has it.
+func TestFullPageWhole(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		cuts int
+		asks bool
+	}{
+		{"the row is whole", 0, false},
+		{"the row does not say what is before the oldest one", 1, false},
+		{"the row lacks the oldest one", 2, true},
+	} {
 		fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-			numbers := d.mail(250)
-			d.fetched(0)
-			time.Sleep(away)
-			d.reader.mu.Lock()
-			held, known := d.reader.held, len(d.reader.waiting)
-			d.reader.mu.Unlock()
-			if stays := away < fullOldForgets; stays != (held == 250) || stays != (known == 1) {
-				t.Errorf("%s after its last question the reader holds %d copies of %d sessions", away, held, known)
+			for range 10 {
+				d.store(fullDeskOther)
 			}
-			got, _, _ := d.all(fullShelfSession, 0)
-			d.want("a session that was away", got, numbers)
+			numbers := d.mail(3)
+			target := d.targets[fullDeskSession]
+			target.listed = target.listed[row.cuts:]
+			got := d.all(fullDeskSession, 0)
+			d.want(row.name, got.numbers, numbers)
+			if asked := d.questions != 0; asked != row.asks || got.gone != 0 {
+				t.Errorf("%s: the reader is asked %d times, and the session is told that %d has gone", row.name, d.questions, got.gone)
+			}
+			d.quiet()
 		})
 	}
 }
 
-// TestFullReaderSilent has no word come from the reader. A session with few copies gets them, and one with more is told
-// to come back later, not at once.
+// TestFullPageGuard has the oldest copy of a page draw no answer for 20 seconds, and nothing is old. Nobody says more in a
+// page without a copy, so the session asks once in five seconds at most, and then has every copy.
+func TestFullPageGuard(t *testing.T) {
+	for _, cuts := range []int{0, 1} {
+		fullDeskTest(t, func(t *testing.T, d *fullDesk) {
+			numbers := d.mail(3)
+			d.targets[fullDeskSession].listed = d.targets[fullDeskSession].listed[cuts:]
+			d.mute[numbers[0]] = time.Now().Add(20 * time.Second)
+			got := d.all(fullDeskSession, 0)
+			d.want("no answer for a while", got.numbers, numbers)
+			if most := int(got.took/fullOldLeast) + 2; got.questions > most || got.took > 20*time.Second+2*fullOldMost {
+				t.Errorf("the session asks %d times in %s, want at most %d times", got.questions, got.took, most)
+			}
+			d.quiet()
+		})
+	}
+}
+
+// TestFullPageHole has a new copy be damaged, one that the row names wrongly, and one that stands beside the chain, all of
+// them near. The replica hands the session to the reader, whose page names the loss.
+func TestFullPageHole(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		change func(d *fullDesk, numbers []uint64)
+		// lost is the index of the lost copy, or below 0, and beside that of the one beside the chain.
+		lost, beside, alerts int
+	}{
+		{"a damaged copy", func(d *fullDesk, numbers []uint64) { delete(d.copies, numbers[4]) }, 4, -1, 1},
+		{"the oldest one is damaged", func(d *fullDesk, numbers []uint64) { delete(d.copies, numbers[0]) }, 0, -1, 1},
+		{"a wrong number in the row", func(d *fullDesk, numbers []uint64) { d.targets[fullDeskSession].listed[5]-- }, -1, -1, 0},
+		{"a copy beside the chain", func(d *fullDesk, numbers []uint64) {
+			next := d.copies[numbers[5]]
+			next.before = numbers[3]
+			d.copies[numbers[5]] = next
+		}, -1, 4, 1},
+	} {
+		fullDeskTest(t, func(t *testing.T, d *fullDesk) {
+			numbers := d.mail(10)
+			row.change(d, numbers)
+			got := d.all(fullDeskSession, 0)
+			want, gone := slices.Clone(numbers), uint64(0)
+			var beside []uint64
+			if row.lost >= 0 {
+				gone, want = numbers[row.lost], slices.Delete(want, row.lost, row.lost+1)
+			}
+			if row.beside >= 0 {
+				beside, want = []uint64{numbers[row.beside]}, slices.Delete(want, row.beside, row.beside+1)
+			}
+			d.want(row.name, got.numbers, want)
+			if got.gone != gone || !slices.Equal(got.beside, beside) || len(d.raised()) != row.alerts {
+				t.Errorf("%s: the session is told that %d has gone, want %d, and that %v stand beside its chain, want %v; alerts: %v", row.name, got.gone, gone, got.beside, beside, d.raised())
+			}
+		})
+	}
+}
+
+// TestFullPageRights has a project turn private while its copies wait, at the reader and at a replica.
+func TestFullPageRights(t *testing.T) {
+	for _, old := range []bool{true, false} {
+		fullDeskTest(t, func(t *testing.T, d *fullDesk) {
+			numbers := d.mail(20)
+			if old {
+				d.ages()
+			}
+			private := false
+			d.pages.withheld = func(_ string, text fullText) bool { return private && text.Number == numbers[10] }
+			before := d.fetched(0)
+			private = true
+			page := d.next(fullDeskSession, 0)
+			if len(before.texts) != 20 || len(page.texts) != 20 || page.read != old {
+				t.Fatalf("the pages have %d and %d copies, and come from the reader: %t", len(before.texts), len(page.texts), page.read)
+			}
+			for i, text := range page.texts {
+				if text.Number != numbers[i] || (text.Body == nil) != (i == 10) || before.texts[i].Body == nil {
+					t.Errorf("copy %d goes out as %d with %d bytes, and with %d before", numbers[i], text.Number, len(text.Body), len(before.texts[i].Body))
+				}
+			}
+		})
+	}
+}
+
+// TestFullPagePlaces has more sessions ask than the replica has places for their copies. It reads no more at once than it
+// has places, whoever finds none within a second is told to wait, and all have their copies.
+func TestFullPagePlaces(t *testing.T) {
+	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
+		const sessions = 150
+		d.takes = 1100 * time.Millisecond
+		d.pages.near = math.MaxUint64
+		all := make([]int, sessions)
+		for i := range all {
+			all[i] = i
+		}
+		for range 3 {
+			d.store(all...)
+		}
+		waits := 0
+		var mu sync.Mutex
+		var asking sync.WaitGroup
+		for session := range sessions {
+			asking.Go(func() {
+				if page := d.next(session, 0); page.wait != 0 {
+					mu.Lock()
+					defer mu.Unlock()
+					if waits++; page.why != fullWaitsForPlace || page.wait < fullOldLeast {
+						t.Errorf("session %d gets %+v", session, page)
+					}
+				}
+			})
+		}
+		asking.Wait()
+		if waits == 0 || d.most > fullPlaces {
+			t.Errorf("%d sessions are told to wait, and %d copies were read at once, want at most %d", waits, d.most, fullPlaces)
+		}
+		for session := range sessions {
+			asking.Go(func() {
+				if got := d.all(session, 0); len(got.numbers) != 3 {
+					t.Errorf("session %d got %d copies of 3", session, len(got.numbers))
+				}
+			})
+		}
+		asking.Wait()
+	})
+}
+
+// TestFullPageEdges has one question for the mailbox's first and last number get no answer for a while. The others go on
+// with those that are known.
+func TestFullPageEdges(t *testing.T) {
+	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
+		d.mail(1)
+		var asked atomic.Int32
+		bounds := d.pages.bounds
+		d.pages.bounds = func(ctx context.Context) (uint64, uint64, error) {
+			if asked.Add(1) == 2 {
+				<-ctx.Done()
+				return 0, 0, ctx.Err()
+			}
+			return bounds(ctx)
+		}
+		must(d.pages.edges(t.Context()))
+		time.Sleep(1500 * time.Millisecond)
+		var asking sync.WaitGroup
+		asking.Go(func() { must(d.pages.edges(t.Context())) })
+		synctest.Wait()
+		for range 50 {
+			must(d.pages.edges(t.Context()))
+		}
+		if asked := asked.Load(); asked != 2 {
+			t.Errorf("%d requests ask for the mailbox's numbers while one answer is awaited", asked-1)
+		}
+		asking.Wait()
+	})
+}
+
+// TestFullReaderRestored has the mailbox be another one while a page waits, with other copies under its numbers.
+func TestFullReaderRestored(t *testing.T) {
+	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
+		numbers := d.mail(250)
+		d.ages()
+		place := numbers[len(d.fetched(0).texts)-1]
+		d.next(fullDeskSession, place)
+		d.mu.Lock()
+		// The mailbox ends with the session's copy 150 again, and the session has its later mail anew.
+		for number := numbers[149] + 1; number <= d.last; number++ {
+			delete(d.copies, number)
+		}
+		d.last, d.mailbox = numbers[149], "second"
+		for _, session := range []int{fullDeskSession, fullDeskOther} {
+			target := d.targets[session]
+			target.listed = slices.DeleteFunc(target.listed, func(number uint64) bool { return number > d.last })
+		}
+		d.mu.Unlock()
+		for range 100 {
+			d.store(fullDeskOther)
+		}
+		later := d.mail(5)
+		d.ages()
+		got := d.all(fullDeskSession, place)
+		had := slices.Index(numbers, place) + 1
+		d.want("another mailbox", got.numbers, append(slices.Clone(numbers[had:150]), later...))
+		if got.gone != 0 {
+			t.Errorf("in another mailbox the session is told that %d has gone", got.gone)
+		}
+		d.quiet()
+	})
+}
+
+// TestFullReaderSilent has no word come from the reader for five minutes. Each session is told to wait, at different moments,
+// the replica raises one alert after two minutes, and then all have their copies.
 func TestFullReaderSilent(t *testing.T) {
 	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
 		d.silent = true
-		numbers := d.mail(fullOldSteps)
-		for range 60 {
-			d.store("a", fullShelfOther)
-		}
-		d.ways.near = uint64(60 + 2*fullOldSteps - 1)
-		began := time.Now()
-		page := d.next(fullShelfSession, 0)
-		if took := time.Since(began); len(page.texts) != len(numbers) || took > fullOldWord+100*time.Millisecond {
-			t.Errorf("without the reader the session gets %d copies of %d after %s", len(page.texts), len(numbers), took)
-		}
-	})
-	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-		d.silent = true
-		d.mail(100)
+		numbers := d.mail(100)
+		d.ages()
 		waits := map[time.Duration]bool{}
-		for range 20 {
-			began := time.Now()
-			page := d.next(fullShelfSession, 0)
-			if page.wait < fullOldLeast || page.wait > fullOldMost || time.Since(began) > fullOldWord+100*time.Millisecond {
-				t.Errorf("without the reader the session is to wait %s, said after %s", page.wait, time.Since(began))
+		for began := time.Now(); time.Since(began) < 5*time.Minute; {
+			asked := time.Now()
+			page := d.next(fullDeskSession, 0)
+			if page.wait < fullOldLeast || page.wait > fullOldMost || page.why != fullWaitsForReader || time.Since(asked) > fullOldWord+100*time.Millisecond {
+				t.Errorf("without the reader the session gets %+v after %s", page, time.Since(asked))
+			}
+			if alerts := d.raised(); time.Since(began) < fullReaderSilent && len(alerts) != 0 || time.Since(began) > fullReaderSilent+2*fullOldMost && len(alerts) != 1 {
+				t.Errorf("after %s there are %d alerts: %v", time.Since(began), len(alerts), alerts)
 			}
 			waits[page.wait] = true
+			time.Sleep(page.wait)
 		}
-		if len(waits) < 10 {
-			t.Errorf("20 sessions come back at %d moments", len(waits))
+		if len(waits) < 5 {
+			t.Errorf("the session is told to wait for %d different times", len(waits))
 		}
+		d.silent = false
+		got := d.all(fullDeskSession, 0)
+		d.want("the reader is there again", got.numbers, numbers)
 	})
 }
 
@@ -339,133 +622,113 @@ func TestFullReaderAnew(t *testing.T) {
 			all[i] = i
 		}
 		for range 150 {
-			d.store("a", all...)
+			d.store(all...)
 		}
 		var asking sync.WaitGroup
 		for session := range sessions {
 			asking.Go(func() {
-				got, gone, took := d.all(session, 0)
-				if len(got) != 150 || gone != 0 || took > 3*fullOldMost {
-					t.Errorf("session %d has %d copies of 150 after %s", session, len(got), took)
+				if got := d.all(session, 0); len(got.numbers) != 150 || got.gone != 0 || got.took > 3*fullOldMost {
+					t.Errorf("session %d has %d copies of 150 after %s", session, len(got.numbers), got.took)
 				}
 			})
 		}
-		time.Sleep(3 * time.Second)
+		time.Sleep(30 * time.Millisecond)
 		d.stop()
 		d.open()
 		asking.Wait()
+		d.quiet()
 	})
 }
 
-// TestFullReaderTurn has more sessions ask at once for pages that are ready than the servers can take in time. Each is
-// answered at once, and each later one is told a later moment.
-func TestFullReaderTurn(t *testing.T) {
-	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-		inTime := int(fullOldHandsOut * fullOldInTime.Seconds())
-		r, last := d.reader, time.Duration(0)
-		for i := range 3 * inTime / plainPageMax {
-			wait := r.turn(plainPageMax)
-			if taken := i < inTime/plainPageMax; taken != (wait == 0) || !taken && wait <= last || wait > fullOldMost {
-				t.Errorf("question %d for a page is to wait %s, the one before it %s", i, wait, last)
-			}
-			last = wait
-		}
-		if most := fullOldInTime + 2*fullOldInTime; last > most {
-			t.Errorf("the last one is to wait %s, want at most %s", last, most)
-		}
-	})
-	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-		numbers := d.mail(250)
-		d.fetched(0)
-		d.reader.mu.Lock()
-		d.reader.answering += int(fullOldHandsOut * fullOldInTime.Seconds())
-		d.reader.mu.Unlock()
-		page := d.next(fullShelfSession, numbers[99])
-		if page.wait != fullOldInTime || page.gone != 0 {
-			t.Errorf("behind a full line the session gets %+v", page)
-		}
-		d.reader.answered(int(fullOldHandsOut * fullOldInTime.Seconds()))
-		got, _, _ := d.all(fullShelfSession, numbers[99])
-		d.want("after its turn", got, numbers[100:])
-	})
-}
-
-// TestFullReaderLimit has three sessions need more copies than the reader may hold. The one with the longest way is
-// forgotten for the others, and has its copies before these are forgotten themselves.
-func TestFullReaderLimit(t *testing.T) {
-	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-		d.reader.c.OldHeld = 150
-		var numbers [3][]uint64
-		for range 100 {
-			for session, number := range d.store("a", 0, 1, 2) {
-				numbers[session] = append(numbers[session], number)
-			}
-		}
-		var asking sync.WaitGroup
-		for session, has := range []int{0, 30, 60} {
-			asking.Go(func() {
-				place := uint64(0)
-				if has != 0 {
-					place = numbers[session][has-1]
-				}
-				got, gone, took := d.all(session, place)
-				d.want("a session at the memory limit", got, numbers[session][has:])
-				if gone != 0 || took >= fullOldForgets {
-					t.Errorf("session %d has its copies after %s, and is told that %d has gone", session, took, gone)
-				}
-			})
-		}
-		asking.Wait()
-		for session, want := range []int{2, 1, 1} {
-			if reads := d.reads(numbers[session][80]); reads != want {
-				t.Errorf("a copy of session %d was fetched %d times, want %d", session, reads, want)
-			}
-		}
-	})
-}
-
-// TestFullReaderWaits has the wait follow how far the reader still has to go.
-func TestFullReaderWaits(t *testing.T) {
-	r := newFullReader(fullConfigOf(1, 1, 1), nil)
-	r.took = 250 * time.Millisecond
-	for _, row := range []struct {
-		position, next, have, gone uint64
-		blocks                     uint64
-		want                       time.Duration
-	}{
-		{0, 1000, 900, 0, 0, fullOldLeast},
-		{0, 0, 0, 0, 40, 41 * 250 * time.Millisecond},
-		{0, 0, 0, 0, 4000, fullOldMost},
-	} {
-		w := &fullWaiting{next: max(row.next, row.blocks*r.stretch), have: row.have, gone: row.gone}
-		r.pass.position = row.position
-		if wait := r.fetches(w); wait != row.want {
-			t.Errorf("%d blocks before the end of its way the session is to wait %s, want %s", row.blocks, wait, row.want)
-		}
-	}
-}
-
-// TestFullReaderStays has the mailbox's leader refuse a read of the reader. The session's copies come all the same, and
-// each once.
+// TestFullReaderStays has the reader's consumer be deleted, not be found and bring nothing, and then has another reader get
+// the right to read. It goes on until then, and stops.
 func TestFullReaderStays(t *testing.T) {
 	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
 		numbers := d.mail(250)
-		d.fails[numbers[100]] = true
-		got, _, _ := d.all(fullShelfSession, 0)
-		d.want("a read failed", got, numbers)
+		d.ages()
+		d.tells(jetstream.ErrConsumerDeleted, jetstream.ErrConsumerNotFound, errors.New("the consumer brings nothing"))
+		got := d.all(fullDeskSession, 0)
+		d.want("the consumer is gone three times", got.numbers, numbers)
+		if unsaid, stops := d.tells(errFullNoRight); stops != 0 || unsaid != 0 {
+			t.Errorf("the reader stops %d times, and %d errors were never said", stops, unsaid)
+		}
+		d.next(fullDeskSession, 0)
+		if _, stops := d.tells(); stops != 1 {
+			t.Errorf("without the right to read the reader stops %d times, want 1", stops)
+		}
+		d.quiet()
 	})
+}
+
+// TestFullReaderLower has a program stop before its agent has handled a page, and the next one start again from the
+// session's place, when the reader has dropped the copies between.
+func TestFullReaderLower(t *testing.T) {
 	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
-		d.mail(100)
-		mailbox := d.reader.mailbox
-		d.reader.mailbox = func(context.Context, int) (string, error) { return "", errors.New("no identity") }
-		if page := d.next(fullShelfSession, 0); page.wait != fullOldLeast {
-			t.Errorf("without the mailbox's identity the session gets %+v", page)
+		numbers := d.mail(200)
+		place := uint64(0)
+		for range 3 {
+			texts := d.fetched(place).texts
+			place = texts[len(texts)-1].Number
 		}
-		d.reader.mailbox = mailbox
-		if got, _, _ := d.all(fullShelfSession, 0); len(got) != 100 {
-			t.Errorf("the session has %d copies of 100", len(got))
-		}
+		got := d.all(fullDeskSession, numbers[9])
+		d.want("a lower place", got.numbers, numbers[10:])
+		d.quiet()
 	})
+}
+
+// TestFullReaderTurn has more sessions ask at once for pages that are ready than the servers can take in time. Those for
+// which there is no room are told to wait.
+func TestFullReaderTurn(t *testing.T) {
+	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
+		numbers := d.mail(250)
+		d.ages()
+		place := numbers[len(d.fetched(0).texts)-1]
+		room := int(fullOldHandsOut * fullOldInTime.Seconds())
+		d.reader.answered(-room)
+		if page := d.next(fullDeskSession, place); page.wait < fullOldLeast || page.why != fullOldReading && page.why != fullOldBusy {
+			t.Errorf("where there is no room the session gets %+v", page)
+		}
+		d.reader.answered(room)
+		got := d.all(fullDeskSession, place)
+		d.want("when there is room again", got.numbers, numbers[slices.Index(numbers, place)+1:])
+	})
+}
+
+// TestFullReaderLeft has a replica wait no longer when its page is ready. The reader does not count these copies as on their way.
+func TestFullReaderLeft(t *testing.T) {
+	fullDeskTest(t, func(t *testing.T, d *fullDesk) {
+		numbers := d.mail(20)
+		d.ages()
+		ctx, stop := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		defer stop()
+		listed := slices.Clone(numbers)
+		slices.Reverse(listed)
+		answer := d.reader.answer(ctx, fullOldRequest{SID: d.c.name(fullDeskSession), Listed: listed, Whole: true, Old: math.MaxUint64, Mailbox: "first"})
+		time.Sleep(time.Second)
+		d.reader.mu.Lock()
+		answering, sent := d.reader.mail.answering, len(d.reader.mail.sessions[fullDeskSession].page)
+		d.reader.mu.Unlock()
+		if answer.RetryAfter == 0 || answering != 0 || sent != len(numbers) {
+			t.Errorf("the replica hears %+v; %d copies are on their way, and the page has %d", answer, answering, sent)
+		}
+		got := d.all(fullDeskSession, 0)
+		d.want("a page that nobody waited for", got.numbers, numbers)
+	})
+}
+
+// TestFullReaderWaits has many sessions be told to wait at one moment.
+func TestFullReaderWaits(t *testing.T) {
+	waits := map[time.Duration]bool{}
+	for range 1000 {
+		wait := fullOldWait()
+		if wait < fullOldLeast || wait > fullOldMost {
+			t.Fatalf("a session is to wait %s", wait)
+		}
+		waits[wait.Round(time.Second)] = true
+	}
+	if len(waits) < 20 {
+		t.Errorf("1000 sessions come back within %d seconds", len(waits))
+	}
 }
 
 // TestFullPause has more live texts come during a wait than the session's buffer holds. It takes note of them and

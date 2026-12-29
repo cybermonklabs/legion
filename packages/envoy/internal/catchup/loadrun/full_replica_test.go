@@ -61,6 +61,8 @@ type fullReadAnswer struct {
 	// Gone is the number of a copy behind Place that has left the mailbox: the session has lost it, and
 	// each one between it and Place.
 	Gone uint64 `json:"gone,omitempty"`
+	// Beside is copies that stand beside the session's chain, which it has lost as well.
+	Beside []uint64 `json:"beside,omitempty"`
 	// Unknown says that fan-out keeps no number for the session, which is never "nothing new".
 	Unknown bool `json:"unknown,omitempty"`
 	// RetryAfter says that the copies behind Place are not there yet, and in how many milliseconds to ask again.
@@ -77,7 +79,7 @@ type fullReplica struct {
 	c     fullConfig
 	fault string
 	rows  *fullRows
-	ways  *fullWays
+	pages *fullPages
 }
 
 // TestFullReplicaProcess is one replica of the read service, and does nothing in an ordinary run.
@@ -94,14 +96,15 @@ func TestFullReplicaProcess(t *testing.T) {
 	if r.fault == "pace" {
 		near = 0
 	}
-	r.ways = newFullWays(r.c, near, &r.plainReplica, r.rows)
-	r.ways.copyAt = func(ctx context.Context, sid string, number uint64) (fullCopy, error) {
+	r.pages = newFullPages(r.c, near, &r.plainReplica)
+	r.pages.copyAt = func(ctx context.Context, sid string, number uint64) (fullCopy, error) {
 		return fullCopyAt(ctx, r.nc, r.c, r.rows, sid, number)
 	}
-	r.ways.bounds = func(ctx context.Context) (uint64, uint64, error) { return fullFirst(ctx, r.nc) }
-	r.ways.newest = r.newest
-	r.ways.mailbox = func(ctx context.Context, session int) (string, error) { return fullMailboxOf(ctx, r.nc, r.c, session) }
-	r.ways.reader = r.askReader
+	r.pages.bounds = func(ctx context.Context) (uint64, uint64, error) { return fullFirst(ctx, r.nc) }
+	r.pages.row = r.row
+	r.pages.mailbox = func(ctx context.Context, session int) (string, error) { return fullMailboxOf(ctx, r.nc, r.c, session) }
+	r.pages.reader = r.askReader
+	r.pages.alert = func(what string) { r.rows.row("alerts", time.Now(), "", what) }
 	must(r.nc.QueueSubscribe(fullReadSubject, "full", r.admit(r.read)))
 	must(r.nc.QueueSubscribe(fullReceiptSubject, "full", r.admit(r.receipt)))
 	must(0, r.nc.Flush())
@@ -116,28 +119,26 @@ func fullMailboxOf(ctx context.Context, nc *natsgo.Conn, c fullConfig, session i
 	return mark.Mailbox, err
 }
 
-// newest is the number of the session's newest copy as fan-out keeps it. The planted fault has a heartbeat
-// look for the copy itself.
-func (r *fullReplica) newest(ctx context.Context, request fullReadRequest) (uint64, error) {
+// row is what fan-out's row says of the session's newest copies. The planted fault has a heartbeat look for the copy itself.
+func (r *fullReplica) row(ctx context.Context, request fullReadRequest) (fullRowSays, error) {
 	if r.fault == "search" && request.Why == "heartbeat" {
 		found, err := fullSearch(ctx, r.nc, r.c, r.rows, request.Why, map[string]any{"last_by_subj": fullMailPrefix + request.SID + ".*"})
 		if errors.Is(err, errPlainNoCopy) {
-			return 0, nil
+			return fullRowSays{}, nil
 		}
-		return found.number, err
+		return fullRowSays{[]uint64{found.number}, found.at}, err
 	}
-	var kept fullNumber
-	_, err := fullRecordOf(ctx, r.nc, fullFanout, fullNumberSubject(request.SID), &kept)
-	return kept.Number, err
+	var kept fullRow
+	_, at, err := fullRecordAt(ctx, r.nc, fullFanout, fullNumberSubject(request.SID), &kept)
+	return fullRowSays{kept.names(), at.UnixNano()}, err
 }
 
-// read compares the session's place with the number of its newest copy, and where that lies behind it hands
-// out the oldest copies between, as far as the way back has come.
+// read compares the session's place with what its row names, and where a copy lies behind it hands out the oldest ones.
 func (r *fullReplica) read(ctx context.Context, msg *natsgo.Msg) any {
 	asked := time.Now()
 	answer := fullReadAnswer{Replica: r.name}
 	var request fullReadRequest
-	var page fullWayPage
+	var page fullPage
 	newest, err := func() (newest uint64, err error) {
 		if err := json.Unmarshal(msg.Data, &request); err != nil {
 			return 0, err
@@ -150,28 +151,26 @@ func (r *fullReplica) read(ctx context.Context, msg *natsgo.Msg) any {
 			}
 			answer.Place = mark.Seq
 		}
-		if newest, err = r.newest(ctx, request); err != nil {
+		row, err := r.row(ctx, request)
+		if err != nil {
 			return 0, err
 		}
-		if newest == 0 {
+		if len(row.numbers) == 0 {
 			answer.Unknown = r.fault != "search"
 			return 0, nil
 		}
-		if page, err = r.ways.next(ctx, request, answer.Place, newest); err != nil {
-			return newest, err
+		if page, err = r.pages.next(ctx, request, answer.Place, row); err != nil {
+			return row.numbers[0], err
 		}
-		answer.Texts, answer.Gone, answer.More, answer.Old = page.texts, page.gone, page.more, page.read
-		if page.notYet {
-			page.wait = fullRetryAfter
-		}
+		answer.Texts, answer.Gone, answer.Beside, answer.More, answer.Old = page.texts, page.gone, page.beside, page.more, page.read
 		answer.RetryAfter = page.wait.Milliseconds()
-		return newest, nil
+		return row.numbers[0], nil
 	}()
 	if err != nil {
 		answer = fullReadAnswer{Replica: r.name, Error: err.Error()}
 	}
 	if request.Why != "heartbeat" || len(answer.Texts) != 0 || time.Since(asked) > 100*time.Millisecond {
-		r.rows.row("reads", request.SID, request.Why, asked, time.Now(), max(newest, request.Reach), answer.Place, len(answer.Texts), page.steps, answer.Old, page.notYet, page.reads, request.Question, answer.RetryAfter)
+		r.rows.row("reads", request.SID, request.Why, asked, time.Now(), max(newest, request.Reach), answer.Place, len(answer.Texts), answer.Old, page.reads, request.Question, answer.RetryAfter, page.why)
 	}
 	return answer
 }
@@ -194,6 +193,5 @@ func (r *fullReplica) receipt(ctx context.Context, msg *natsgo.Msg) any {
 	if answer.Took != 0 {
 		r.rows.row("places", request.SID, request.Number, time.Now(), int64(answer.Took), answer.Before.Seq, answer.After.Seq, answer.Revision)
 	}
-	r.ways.confirmed(request.SID, request.Number, answer)
 	return answer
 }

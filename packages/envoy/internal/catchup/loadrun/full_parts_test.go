@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -77,12 +78,68 @@ func (r *fullRun) startReaders() {
 		r.replicas = append(r.replicas, replica)
 		r.replicasMu.Unlock()
 	}
+	r.startReader()
+}
+
+func (r *fullRun) startReader() {
+	r.t.Helper()
 	r.started++
 	name := fmt.Sprintf("reader%02d", r.started)
+	ctx, stop := context.WithTimeout(r.ctx, 30*time.Second)
+	_, err := r.streams[2].Publish(ctx, fullOldRightSubject, encodePlain(fullOldRight{Reader: name}))
+	stop()
+	if err != nil {
+		r.t.Fatalf("give %s the right to read old copies: %v", name, err)
+	}
 	reader := startPlainProcess(r.t, name, "TestFullReaderProcess", r.artifacts, append(r.environment(r.fault), "FULL_READER="+name)...)
 	r.missingMu.Lock()
 	r.reader = reader
 	r.missingMu.Unlock()
+}
+
+// killReader has the reader of old copies die while it reads: ten seconds after it has a consumer, or after a minute where
+// it makes none. Another one starts at once and knows nobody.
+func (r *fullRun) killReader(phase string) {
+	for began, its := time.Now(), 0; its == 0 && time.Since(began) < time.Minute; fullSleep(r.ctx, time.Second) {
+		its, _, _ = fullConsumersAt(r.ctx, r.streams[0])
+	}
+	fullSleep(r.ctx, 10*time.Second)
+	r.missingMu.Lock()
+	reader := r.reader
+	r.missingMu.Unlock()
+	if reader == nil || r.ctx.Err() != nil {
+		return
+	}
+	if err := reader.send(syscall.SIGKILL); err != nil {
+		r.event("%s: the reader of old copies is not killed: %v", phase, err)
+		return
+	}
+	<-reader.ended
+	r.event("%s: the reader of old copies is killed", phase)
+	r.startReader()
+	r.event("%s: another reader of old copies is there", phase)
+}
+
+// looksAtConsumers looks once a second which consumers the mailbox has, until the function that it answers is called.
+func (r *fullRun) looksAtConsumers(question, phase string) (end func()) {
+	ctx, stop := context.WithCancel(r.ctx)
+	ofReader, filtered, looks := 0, 0, 0
+	var looking sync.WaitGroup
+	looking.Go(func() {
+		for ctx.Err() == nil {
+			if its, others, err := fullConsumersAt(ctx, r.streams[0]); err == nil {
+				ofReader, filtered, looks = max(ofReader, its), max(filtered, others), looks+1
+			}
+			fullSleep(ctx, time.Second)
+		}
+	})
+	return func() {
+		stop()
+		looking.Wait()
+		r.event("%s: the consumers of the mailbox were looked at %d times", phase, looks)
+		r.atMost(question, phase+": consumers of the mailbox that the reader of old copies had at one moment", float64(ofReader), 1, "consumers")
+		r.atMost(question, phase+": consumers of the mailbox with a filter", float64(filtered), 0, "consumers")
+	}
 }
 
 // stopReaders ends them with every read that they still have under way.
@@ -1187,7 +1244,7 @@ var (
 // awaited waits until each of sessions, let in at let, has come to moment, and answers how long the last one took
 // and how many never did. It gives up after limit, and where look is not 0 also once that has passed and less than
 // a quarter of them are through.
-func (r *fullRun) awaited(phase string, sessions []int, back map[int]*fullSession, moment fullMoment, let time.Time, limit, look time.Duration) (longest float64, late int) {
+func (r *fullRun) awaited(phase string, sessions []int, back map[int]*fullSession, moment fullMoment, let time.Time, limit, look time.Duration) (longest, own float64, late int) {
 	ends := time.After(time.Until(let.Add(limit)))
 	var looks <-chan time.Time
 	if look != 0 {
@@ -1225,12 +1282,14 @@ func (r *fullRun) awaited(phase string, sessions []int, back map[int]*fullSessio
 		r.currentRows().row(moment.table, phase, r.c.name(session), let, caught)
 		longest = max(longest, took)
 		if math.IsInf(took, 1) {
+			own = took
 			late++
 		} else {
+			own = max(own, between(back[session].returned, caught))
 			through++
 		}
 	}
-	return longest, late
+	return longest, own, late
 }
 
 // judgeUnread compares the unread copies of the session that has the fewest with what the part has each come
@@ -1272,6 +1331,18 @@ func (r *fullRun) returned(part, phase string, sessions []int, within time.Durat
 		r.t.Fatal(err)
 	}
 	r.judgeUnread(part, phase, sessions, unread, oldest)
+	if r.c.CutOldest {
+		_, last, err := r.bounds()
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		hour := uint64(r.c.Present * r.c.Outage)
+		cut := last - hour + hour/50
+		if err := plainAPI(r.ctx, r.conns[2], "STREAM.PURGE."+plainMail, map[string]any{"seq": cut}, &struct{}{}); err != nil {
+			r.t.Fatal(err)
+		}
+		r.event("%s: the mailbox begins with copy %d and no longer with %d", phase, cut, oldest)
+	}
 	r.startPart(phase, true)
 	began := time.Now()
 	finish := r.beside(phase)
@@ -1282,13 +1353,23 @@ func (r *fullRun) returned(part, phase string, sessions []int, within time.Durat
 	time.Sleep(2 * time.Second)
 	let := time.Now()
 	r.event("%s: %d sessions come back at once", phase, len(sessions))
+	if r.quiet != 0 {
+		r.askAt = let.Add(r.quiet)
+	}
+	if r.c.KillReader {
+		go r.killReader(phase)
+	}
+	looks := r.looksAtConsumers(question, phase)
 	back := r.letIn(sessions)
+	r.askAt = time.Time{}
 	defer letOut(back)
-	r.event("%s: they are connected after %s", phase, time.Since(let).Round(time.Millisecond))
-	longest, late := r.awaited(phase, sessions, back, fullCaught, let, within+5*time.Minute, r.stopAfter)
+	r.event("%s: they are connected after %s, and ask %s after the first one connected", phase, time.Since(let).Round(time.Millisecond), r.quiet)
+	longest, own, late := r.awaited(phase, sessions, back, fullCaught, let, within+5*time.Minute, r.stopAfter)
 	r.event("%s: every session is through after %.1f s, but %d", phase, longest, late)
-	had, _ := r.awaited(phase, sessions, back, fullHad, let, 0, 0)
+	looks()
+	had, ownHad, _ := r.awaited(phase, sessions, back, fullHad, let, 0, 0)
 	r.report(question, phase+": longest time until a session had all of its copies, confirmed or not", had, "s")
+	r.report(question, phase+": the same from its own return on", ownHad, "s")
 	if rest := time.Minute - time.Since(began); rest > 0 {
 		time.Sleep(rest)
 	}
@@ -1305,7 +1386,8 @@ func (r *fullRun) returned(part, phase string, sessions []int, within time.Durat
 	} else {
 		r.startReaders()
 	}
-	r.atMost(question, fmt.Sprintf("%s: time until each of %d sessions has all of its copies", phase, len(sessions)), longest, within.Seconds(), "s")
+	r.atMost(question, fmt.Sprintf("%s: time until each of %d sessions has all of its copies, from its own return on", phase, len(sessions)), own, within.Seconds(), "s")
+	r.report(question, phase+": the same from the first one's return on", longest, "s")
 
 	// What came to these sessions while they were connected counts as well, so the ledger ends here.
 	r.rebase()
@@ -1386,8 +1468,8 @@ func (r *fullRun) bounds() (first, last uint64, err error) {
 	return fullFirst(ctx, r.conns[2])
 }
 
-// judgeReader reports the blocks that the leader read for anybody, and how the reader of old copies went
-// through the mailbox.
+// judgeReader reports the blocks that the leader read for anybody, how the reader of old copies went through the mailbox, and
+// what the sessions asked for meanwhile.
 func (r *fullRun) judgeReader(question, phase string, from time.Time) {
 	loads, _ := r.files[r.lead].loadsBetween(from, time.Now())
 	reads := make([]float64, len(loads))
@@ -1406,8 +1488,9 @@ func (r *fullRun) judgeReader(question, phase string, from time.Time) {
 		}
 	}
 	r.report(question, fmt.Sprintf("%s: of %d different blocks those that it read more than once, one up to %d times", phase, len(times), most), float64(again), "blocks")
+	r.reportQuestions(question, phase, from)
 	var took []float64
-	copies, held := uint64(0), uint64(0)
+	copies, held, ways := uint64(0), uint64(0), uint64(0)
 	var first, last time.Time
 	if err := fullEachRow(r.rowsDir, "stretches", func(_ string, row fullCells) {
 		asked, answered := row.time("asked"), row.time("answered")
@@ -1420,9 +1503,24 @@ func (r *fullRun) judgeReader(question, phase string, from time.Time) {
 		last = answered
 		took = append(took, answered.Sub(asked).Seconds())
 		copies += row.number("copies")
-		held = max(held, row.number("copies_held"))
+		held, ways = max(held, row.number("copies_held")), max(ways, row.number("way"))
 	}); err != nil {
 		r.t.Fatal(err)
+	}
+	for _, count := range []struct{ rows, at, what, unit string }{
+		{"old-gets", "asked", "copies that the reader of old copies asked the leader for one by one", "copies"},
+		{"consumers", "at", "times that it had its consumer read from another number on", "times"},
+		{"consumer-errors", "at", "times that its consumer brought nothing", "times"},
+	} {
+		all := 0
+		if err := fullEachRow(r.rowsDir, count.rows, func(_ string, row fullCells) {
+			if !row.time(count.at).Before(from) {
+				all++
+			}
+		}); err != nil {
+			r.t.Fatal(err)
+		}
+		r.report(question, phase+": "+count.what, float64(all), count.unit)
 	}
 	if len(took) == 0 {
 		r.report(question, phase+": stretches that the reader of old copies went through", 0, "stretches")
@@ -1431,6 +1529,44 @@ func (r *fullRun) judgeReader(question, phase string, from time.Time) {
 	r.report(question, fmt.Sprintf("%s: stretches that the reader of old copies went through a second, %d with %d copies", phase, len(took), copies), float64(len(took))/max(last.Sub(first).Seconds(), 0.001), "a second")
 	r.report(question, phase+": p99 of the time for one", measure(slices.Clone(took), 0, nil).P99Seconds, "s")
 	r.report(question, phase+": most copies that the reader held at once", float64(held), "copies")
+	r.report(question, phase+": ways up that the reader began", float64(ways), "ways")
+}
+
+// reportQuestions reports how often the sessions asked for copies since from, how many of these the replicas read, and what
+// the sessions were told to wait for.
+func (r *fullRun) reportQuestions(question, phase string, from time.Time) {
+	r.t.Helper()
+	seconds, reads := map[int64]int{}, uint64(0)
+	waits := map[string]int{}
+	first, last := time.Time{}, time.Time{}
+	if err := fullEachRow(r.rowsDir, "reads", func(_ string, row fullCells) {
+		asked := row.time("asked")
+		if asked.Before(from) {
+			return
+		}
+		if first.IsZero() || asked.Before(first) {
+			first = asked
+		}
+		if asked.After(last) {
+			last = asked
+		}
+		seconds[asked.Unix()]++
+		reads += row.number("page_reads")
+		if what := row.text("waits_for"); what != "" {
+			waits[what]++
+		}
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	all, most := 0, 0
+	for _, count := range seconds {
+		all, most = all+count, max(most, count)
+	}
+	r.report(question, fmt.Sprintf("%s: questions for copies a second, %d in all and at most %d in one second", phase, all, most), float64(all)/max(last.Sub(first).Seconds(), 1), "a second")
+	r.report(question, phase+": copies that the replicas read for pages", float64(reads), "copies")
+	for _, what := range slices.Sorted(maps.Keys(waits)) {
+		r.report(question, fmt.Sprintf("%s: questions that were told to wait: %s", phase, what), float64(waits[what]), "questions")
+	}
 }
 
 // partAway is part 4: the sessions that were away for long come back.
@@ -1452,8 +1588,16 @@ func (r *fullRun) partBack() {
 	for i := range owed {
 		owed[i] %= r.c.Present
 	}
+	if r.c.StopEarly {
+		for range 200 {
+			for session := range fullStopping {
+				owed = append(owed, session)
+			}
+		}
+		rand.Shuffle(len(owed), func(i, j int) { owed[i], owed[j] = owed[j], owed[i] })
+	}
 	r.storeMail(owed)
-	r.event("%s: an hour of mail, %d copies, is stored after %s", phase, r.c.Present*r.c.Outage, time.Since(began).Round(time.Second))
+	r.event("%s: an hour of mail, %d copies, is stored after %s", phase, len(owed), time.Since(began).Round(time.Second))
 	sessions := make([]int, r.c.Present)
 	for i := range sessions {
 		sessions[i] = i

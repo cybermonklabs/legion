@@ -54,25 +54,27 @@ var fullTables = map[string]string{
 	"searches": "at\tanswered\tsubject\twhy",
 	// One row for each write of a place: when it was answered, and how long it took from its first try.
 	"places": "session\tnumber\tanswered\ttook_ns\tbefore\tafter\trevision",
-	// One row for each read of a session that found something or took long. steps is how far the way back came
-	// while the read waited for it, page_reads the copies that were read for the page, and not_yet says that the
-	// time was over first, so that the session asks again and finds the way where it is then. old says that the page
-	// or the wait is the word of the reader of old copies.
-	"reads": "session\twhy\tasked\tanswered\tnewest\tplace\tcopies\tsteps\told\tnot_yet\tpage_reads\tquestion\twait_ms",
+	// One row for each read of a session that found something or took long. page_reads is the copies that the replica read
+	// for the page. old says that the page or the wait is the word of the reader of old copies, and waits_for what a
+	// wait is for.
+	"reads": "session\twhy\tasked\tanswered\tnewest\tplace\tcopies\told\tpage_reads\tquestion\twait_ms\twaits_for",
 	// One row for each question of a session, but for the heartbeats that found nothing: when it was asked first and
 	// answered at last, and how often it was sent for that.
 	"questions": "session\tquestion\twhy\tasked\tanswered\ttries\tplace\tcopies\twait_ms\told",
-	// One row for each question that the reader of old copies got, and what it said. One that was answered with the same
-	// page before had lost its answer.
+	// One row for each question that the reader of old copies got, and why it said to wait.
 	"old-answers": "session\tquestion\tasked\tanswered\tafter\tcopies\twait_ms\tsaid",
-	// One row for each going back along a way, with the time at which it asked for a place and got one, and the
-	// copies that it read. It ends without an error where it reached the session's place or was too far.
-	"ways": "session\tqueued\tbegan\tended\tsteps\terror",
+	// One row for each time that the reader of old copies asked the leader for a number that the way up did not bring, with
+	// what it found, a fullOldFound.
+	"old-gets": "session\tnumber\tasked\tanswered\tfound\terror",
 	// One row for each copy that the server said it does not have although the mailbox did not begin behind
 	// it, with how often it was asked and whether the copy came.
 	"asked-again": "at\tended\tsession\tnumber\ttries\tcame",
-	// One row for each stretch that the reader of old copies went through.
-	"stretches": "from\tuntil\tasked\tanswered\tcopies\tsessions_waiting\tcopies_held",
+	// Each time that the reader of old copies had its consumer read from another number on, and each time that it brought
+	// nothing.
+	"consumers":       "at\tfrom",
+	"consumer-errors": "at\tfrom\terror",
+	// One row for each stretch that the reader of old copies read, with how often its way up had begun.
+	"stretches": "from\tuntil\tasked\tanswered\tcopies\tsessions_waiting\tcopies_held\tway",
 	// One row for each write of the driver: the moment at which it was due, and when it was sent and
 	// answered. What lies between the first two is the driver's own delay, and in no time that is judged.
 	"publishes": "kind\tdue\tsent\tanswered\tmessage\trecipients\ttries",
@@ -91,6 +93,8 @@ var fullTables = map[string]string{
 	// One row for each live text that the program lost on purpose.
 	"lost": "session\tnumber\tmessage\tat",
 	"gaps": "session\tat\tplace\tgone",
+	// One row for each copy beside its chain of which a session was told.
+	"beside": "session\tat\tnumber",
 	// One row for each live text whose number of the copy before it, by NATS, is not the one in the copy.
 	"nats-last": "session\tnumber\tbefore\tnats_last\trights_changed",
 	// One row for each session that came back: when it was let in, and when it had every copy and each receipt was
@@ -392,6 +396,9 @@ func fullKept(ctx context.Context, number uint64, wait time.Duration, get func(c
 // service asks the other servers then, and after them the paced reader by number. This program has neither.
 var errFullAbsent = errors.New("a hole inside the mailbox")
 
+// errFullUnread says that a copy stands under a number which cannot be read as one of ours.
+var errFullUnread = errors.New("no copy of ours")
+
 // errFullBeyond says that the leader did not come to a number in all the time that there was: it lags, or the
 // mailbox was restored to a state from before that number.
 var errFullBeyond = errors.New("the mailbox ends before this number")
@@ -432,6 +439,9 @@ func fullGet(ctx context.Context, nc *natsgo.Conn, c fullConfig, request map[str
 		return fullCopy{}, err
 	}
 	stored, err := c.stored(fullRecord{number: answer.Message.Number, at: answer.Message.Time.UnixNano(), subject: []byte(answer.Message.Subject), header: answer.Message.Header})
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errFullUnread, err)
+	}
 	return fullCopy{stored, answer.Message.Data}, err
 }
 
@@ -451,24 +461,31 @@ func fullSearch(ctx context.Context, nc *natsgo.Conn, c fullConfig, rows *fullRo
 // fullRecordOf reads the record on subject of stream at its leader, with its revision, which is 0 where it
 // has none. It is for the stores of one record for each subject alone, never for the mailbox.
 func fullRecordOf(ctx context.Context, nc *natsgo.Conn, stream, subject string, into any) (revision uint64, err error) {
+	revision, _, err = fullRecordAt(ctx, nc, stream, subject, into)
+	return revision, err
+}
+
+// fullRecordAt is fullRecordOf, and answers when the record was stored too.
+func fullRecordAt(ctx context.Context, nc *natsgo.Conn, stream, subject string, into any) (revision uint64, at time.Time, err error) {
 	if stream == plainMail {
-		return 0, errors.New("the mailbox is not searched by subject")
+		return 0, at, errors.New("the mailbox is not searched by subject")
 	}
 	var answer struct {
 		Message struct {
-			Seq  uint64 `json:"seq"`
-			Data []byte `json:"data"`
+			Seq  uint64    `json:"seq"`
+			Data []byte    `json:"data"`
+			Time time.Time `json:"time"`
 		} `json:"message"`
 	}
 	err = plainAPI(ctx, nc, "STREAM.MSG.GET."+stream, map[string]any{"last_by_subj": subject}, &answer)
 	var refused *plainAPIError
 	if errors.As(err, &refused) && refused.ErrCode == 10037 {
-		return 0, nil
+		return 0, at, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, at, err
 	}
-	return answer.Message.Seq, json.Unmarshal(answer.Message.Data, into)
+	return answer.Message.Seq, answer.Message.Time, json.Unmarshal(answer.Message.Data, into)
 }
 
 // fullFirst is the number of the first copy that the mailbox still holds.

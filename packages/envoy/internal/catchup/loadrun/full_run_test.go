@@ -138,6 +138,24 @@ func (r *fullRun) runParts(settings []string, away []int) {
 	}
 	// Once every present session has 40 fresh copies none has an old last one, so this comes last.
 	if runs("back") {
+		if *fullBacks != "" {
+			procs := r.c.ServerProcs
+			for i, form := range strings.Split(*fullBacks, ",") {
+				ways := strings.Split(form, "+")
+				r.c.Receipts, r.c.ServerProcs, r.quiet = ways[0], procs, 0
+				r.c.KillReader, r.c.StopEarly, r.c.CutOldest = slices.Contains(ways, "kill"), slices.Contains(ways, "stops"), slices.Contains(ways, "cut")
+				if slices.Contains(ways, "quiet") {
+					r.quiet = time.Minute
+				}
+				if slices.Contains(ways, "wide") {
+					r.c.ServerProcs = 4
+				}
+				r.changeServers()
+				r.begin(fmt.Sprintf("%s %d %s", settings[0], i+1, strings.Join(ways, " ")), settings[0], "", nil)
+				r.partBack()
+			}
+			return
+		}
 		for i := range settings {
 			setting := settings[len(settings)-1-i]
 			if i != 0 {

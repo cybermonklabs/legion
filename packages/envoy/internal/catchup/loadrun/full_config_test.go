@@ -43,11 +43,14 @@ const (
 	// one has a new copy its mailbox is not empty.
 	fullEmpty  = 200
 	fullOutage = 40
-	// fullOldBlocks is how many old blocks the reader reads a second. Its pass goes back for late sessions in
-	// its first 2 minutes: a session that returns asks at once, or at the latest at its next heartbeat after
-	// 90 seconds.
-	fullOldBlocks  = 14
+	// fullOldHeld is 2 GiB of the reader's memory. A copy that it holds takes 7,567 bytes of it, more than twice its size.
+	fullOldHeld = 2 << 30 / 7567
+	// fullOldAhead is as many copies as a consumer brings in the 73 ms that a new one takes.
+	fullOldAhead = 3300
+	// fullOldNear is the mail of 4.6 hours at ten times today's traffic.
+	fullOldNear    = 4_000_000
 	fullNear       = 100_000
+	fullStopping   = 100
 	fullBlockBytes = 8 << 20
 	// The server forgets which subjects a block holds once nobody has asked for 2 minutes, and a restart
 	// can leave it knowing all of them.
@@ -105,6 +108,9 @@ var (
 	fullControls = flag.String("full.control", "", "what is broken on purpose, separated by commas, each run after the parts on the same store, also where these ended early: "+fullAllControls)
 	fullPasses   = flag.Duration("full.passes", fullTwoPasses, "time between a restart and the steady load, long enough for two of the server's passes over its files, which it makes every 2 minutes whatever the length of a part")
 	fullSeenFile = flag.String("full.seen", "", "the controls.tsv that the call with the controls wrote; without one that has each of them seen at full size, a full run does not end as passed")
+	fullNearOf   = flag.Uint64("full.near", 0, "how many of the newest copies a replica reads itself, whatever the size of the run")
+	fullHourOf   = flag.Int("full.outage", 0, "how many copies each session finds when all come back; 0 is an hour")
+	fullBacks    = flag.String("full.backs", "", "how part 3 runs, one time after the other, separated by commas; each is copy, page or collect, what a session confirms, and +quiet has all sessions connect and ask a minute later, +wide gives each server 4 processors, +kill, +stops and +cut are KillReader, StopEarly and CutOldest")
 	fullLook     = flag.Duration("full.look", fullPaceLook, "time after which the control of the pace ends where less than a quarter of the sessions are through; a full run takes no shorter one")
 	fullReturn   = flag.Duration("full.return", fullReturnWithin, "how long the files of a server that part 7 stopped may take until they hold the mailbox; a full run takes no other one")
 	fullHalted   = flag.Duration("full.halted", 0, "how long the server that part 7 stopped is halted as soon as NATS calls it current, so that also a small run has files that are late; 0 halts nothing")
@@ -126,7 +132,9 @@ var (
 	fullProcs    = flag.Int("full.server-procs", plainServerProcs, "how many processors each server uses at most, from the restart before the parts on")
 	fullSharers  = flag.Int("full.often", 0, "how many sessions share the copies that go to few of them, on top of the other sessions; 0 takes the full run's number times the size, which leaves each of them more copies a second than in a full run")
 	fullWriters  = flag.Int("full.writer-procs", fullWriterProcs, "how many processors each writer uses at most")
-	fullHeld     = flag.Int("full.old-held", 0, "how many copies the reader of old copies holds before it forgets the sessions with the longest way still to go; 0 sets no limit")
+	fullHeld     = flag.Int("full.old-held", fullOldHeld, "how many copies the reader of old copies holds before it reads no more until pages have gone out; 0 sets no limit")
+	fullAhead    = flag.Int("full.old-ahead", fullOldAhead, "how many numbers ahead the next copy that somebody waits for can lie before the reader of old copies makes a new consumer there")
+	fullNearest  = flag.Int("full.old-near", fullOldNear, "how many of the mailbox's newest numbers the first one that a session needs is among when the reader of old copies serves it before those that were away for longer")
 	fullQueued   = flag.Duration("full.gate-queued", 0, "the same as -full.gate-least while a session has more than one copy waiting; 0 makes no difference for these")
 	fullGates    = flag.Int("full.gates", 1, "how many gates the writer has for each stream, as so many processes would: 1, or 2 with -full.gate-most. All that belongs to a slice of fan-out goes through the same one. The writer that takes over in the part takeover has one")
 	fullBursting = flag.Bool("full.takeover-burst", false, "the part takeover begins with the burst of many copies for one session, with the distance between two groups that the later writer has")
@@ -156,8 +164,7 @@ type fullConfig struct {
 	Again, OwnWait             time.Duration
 	BurstEvery, BurstFor       time.Duration
 	Burst                      int
-	OldBlocks                  float64
-	OldBack, OldHeld           int
+	OldHeld, OldAhead, OldNear int
 	Drop                       time.Duration
 	Passes, Pause, AwayFor     time.Duration
 	Look, Return, Halted       time.Duration
@@ -190,6 +197,9 @@ type fullConfig struct {
 	Often int
 	// StateEvery is how often the key-value writes beside the copies go, all that wait together. At 0 each goes alone.
 	StateEvery time.Duration
+	// KillReader has the reader of old copies die while it fetches, StopEarly the first fullStopping sessions find 200 copies
+	// more and stop with their second page unhandled, and CutOldest the oldest fiftieth of the hour leave the mailbox.
+	KillReader, StopEarly, CutOldest bool
 }
 
 func fullConfigOf(scale, duration, rate float64) fullConfig {
@@ -206,7 +216,7 @@ func fullConfigOf(scale, duration, rate float64) fullConfig {
 		Steady: long(30 * time.Minute), Busy: long(2 * time.Minute), After: long(3 * time.Minute),
 		Heartbeat: long(plainHeartbeat), Follow: long(fullFollowFor), Lease: fullLease, Renew: fullRenew, Again: fullAgain, OwnWait: fullOwnWait,
 		BurstEvery: long(5 * time.Minute), BurstFor: 10 * time.Second, Burst: max(20, int(1000*rate)),
-		OldBlocks: fullOldBlocks, OldBack: size(fullOldBlocks*120, 20), OldHeld: *fullHeld, Drop: 10 * time.Second,
+		OldHeld: *fullHeld, OldAhead: *fullAhead, OldNear: *fullNearest, Drop: 10 * time.Second,
 		Passes: *fullPasses, Pause: 20 * time.Second, AwayFor: 40 * time.Minute, Look: *fullLook,
 		Return: *fullReturn, Halted: *fullHalted, Stops: *fullStops, BreakOff: *fullBreakOff,
 		Slowed: fullServersOf(*fullSlowed), Floor: *fullFloor, ReadFloor: *fullReading, DiskOnly: *fullDiskOnly, GateLeast: *fullLeast, GateMost: *fullMost, GateLater: *fullLater, GateQueued: *fullQueued, Gates: *fullGates,
@@ -226,6 +236,12 @@ func fullServersOf(list string) (servers []int) {
 
 func fullConfigOfFlags() (fullConfig, error) {
 	c := fullConfigOf(*fullScale, *fullTime, *fullRate)
+	if *fullNearOf != 0 {
+		c.Near = *fullNearOf
+	}
+	if *fullHourOf != 0 {
+		c.Outage = *fullHourOf
+	}
 	return c, c.validate()
 }
 
@@ -241,8 +257,10 @@ func (c fullConfig) validate() error {
 		return fmt.Errorf("-full.gate-least %s, -full.gate-later %s and -full.gate-queued %s lie between 0 and -full.gate-most %s", c.GateLeast, c.GateLater, c.GateQueued, c.GateMost)
 	case c.Gates != 1 && (c.Gates != 2 || c.GateMost == 0):
 		return fmt.Errorf("-full.gates %d is 1, or 2 with -full.gate-most", c.Gates)
-	case c.Often < 0 || c.OldHeld < 0:
-		return fmt.Errorf("-full.often %d and -full.old-held %d are not below 0", c.Often, c.OldHeld)
+	case min(c.Often, c.OldHeld, c.OldAhead, c.OldNear) < 0:
+		return fmt.Errorf("-full.often %d, -full.old-held %d, -full.old-ahead %d and -full.old-near %d are not below 0", c.Often, c.OldHeld, c.OldAhead, c.OldNear)
+	case c.OldHeld != 0 && c.OldHeld < 2*c.sessions():
+		return fmt.Errorf("-full.old-held %d is at least two copies for each of %d sessions: the reader holds the last one of each until it has the next one", c.OldHeld, c.sessions())
 	case c.ServerProcs < 1 || c.WriterProcs < 1 || c.StateEvery < 0:
 		return fmt.Errorf("-full.server-procs %d and -full.writer-procs %d are at least 1, and -full.state-every %s is not below 0", c.ServerProcs, c.WriterProcs, c.StateEvery)
 	case c.Slices < 1 || c.Replicas < 1 || c.Lose < 1 || c.Stops < 1:

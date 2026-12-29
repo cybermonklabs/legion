@@ -11,11 +11,9 @@ import (
 	"flag"
 	"fmt"
 	"math"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -542,13 +540,13 @@ func TestFullPace(t *testing.T) {
 				back[sessions[i]].caught <- time.Now()
 			}
 		})
-		longest, late := r.awaited("control pace", sessions, back, fullCaught, let, limit, row.look)
+		longest, _, late := r.awaited("control pace", sessions, back, fullCaught, let, limit, row.look)
 		took := time.Since(let)
 		later.Stop()
 		if took < row.least || took > row.most || late != row.late {
 			t.Errorf("%s: over after %s with %d late, want %s to %s with %d", row.name, took, late, row.least, row.most, row.late)
 		}
-		r.atMost(r.question("4"), fmt.Sprintf("control pace the long absent come back: time until each of %d sessions has all of its copies", len(sessions)), longest, 2400, "s")
+		r.atMost(r.question("4"), fmt.Sprintf("control pace the long absent come back: time until each of %d sessions has all of its copies, from its own return on", len(sessions)), longest, 2400, "s")
 		if failed, _ := r.sees("pace", "2m", 0); (len(failed) != 0) != row.seen {
 			t.Errorf("%s: seen by %v, want %t", row.name, failed, row.seen)
 		}
@@ -695,68 +693,6 @@ func TestFullOwnDisk(t *testing.T) {
 	}
 	if got := fullOwnOf("", ""); got != (fullOwn{}) {
 		t.Errorf("a process that is gone: %+v", got)
-	}
-}
-
-// TestFullPasses has 400 made-up sessions return with 116 copies each. Where they come at once, but for the
-// first few after the reader has begun, it goes through the mailbox once for all. Where they come one after the
-// other over the whole pass, the first ones wait for no more than that pass and the blocks for which it goes
-// back, and nobody for more than two.
-func TestFullPasses(t *testing.T) {
-	const copies, stretch, sessions, each, back = 4_000_000, 2_323, 400, 116, 168
-	const once = copies/stretch + 1
-	for _, row := range []struct {
-		name                 string
-		come                 int
-		most, first, longest int
-	}{
-		{"40 with each block", 40, once * 11 / 10, once * 11 / 10, once * 11 / 10},
-		{"one with every fourth block", 0, 3 * once, once + back, 2*once + back},
-	} {
-		random := rand.New(rand.NewPCG(1, 2))
-		numbers, waiting := map[string][]uint64{}, map[string]*fullWaiting{}
-		asked, waited := make([]int, sessions), make([]int, sessions)
-		came, reads := 0, 0
-		ask := func(count int) {
-			for ; count > 0 && came < sessions; count-- {
-				name := fmt.Sprint(came)
-				for range each {
-					numbers[name] = append(numbers[name], 1+random.Uint64N(copies))
-				}
-				slices.Sort(numbers[name])
-				waiting[name] = &fullWaiting{sid: name, next: numbers[name][each-1]}
-				asked[came], came = reads, came+1
-			}
-		}
-		ask(3)
-		pass, got := fullPass{back: back}, 0
-		for from := pass.next(waiting); from != 0; from = pass.next(waiting) {
-			reads++
-			until := max(from, stretch+1) - stretch
-			for name, session := range waiting {
-				left := numbers[name]
-				for session.next <= from && len(left) != 0 && left[len(left)-1] >= until {
-					left, got = left[:len(left)-1], got+1
-				}
-				if numbers[name] = left; len(left) != 0 {
-					session.next = left[len(left)-1]
-					continue
-				}
-				waited[must(strconv.Atoi(name))] = reads - asked[must(strconv.Atoi(name))]
-				delete(waiting, name)
-			}
-			pass.passed(until)
-			if count := row.come; count != 0 {
-				ask(count)
-			} else if reads%4 == 0 {
-				ask(1)
-			}
-		}
-		first, longest := slices.Max(waited[:10]), slices.Max(waited)
-		t.Logf("%s: %d blocks read of a mailbox of %d, the first ten waited for %d, the longest for %d", row.name, reads, once, first, longest)
-		if got != sessions*each || reads > row.most || first > row.first || longest > row.longest {
-			t.Errorf("%s: %d of %d copies after %d blocks, want at most %d; the first ten waited for %d, want %d; the longest %d, want %d", row.name, got, sessions*each, reads, row.most, first, row.first, longest, row.longest)
-		}
 	}
 }
 

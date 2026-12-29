@@ -29,6 +29,8 @@ type fullSession struct {
 	wake  chan string
 	stop  context.CancelFunc
 	done  chan struct{}
+	// returned is when the session began to ask.
+	returned time.Time
 	// had has the first moment at which the session had every copy that was there, and caught the one at which the
 	// receipts of all of these were answered as well.
 	had, caught chan time.Time
@@ -47,7 +49,11 @@ type fullSession struct {
 	confirmed uint64
 	known     bool
 	questions uint64
-	rights    string
+	// stopsIn is how many pages of the reader the program still gets before it stops and starts again. Until then its agent
+	// is idle and handles none of what came. handedMu guards idle.
+	stopsIn int
+	idle    bool
+	rights  string
 }
 
 // fullHanded is texts that came together, without their bodies, or with none of them the end of a read that found no
@@ -78,6 +84,9 @@ func (r *fullRun) connect(index int) (*fullSession, error) {
 	if err != nil {
 		return nil, err
 	}
+	if r.c.StopEarly && index < fullStopping {
+		s.stopsIn, s.idle = 2, true
+	}
 	ctx, stop := context.WithCancel(r.ctx)
 	s.stop = stop
 	if _, err := s.nc.Subscribe(fullLivePrefix+name+".*", s.arrived); err != nil {
@@ -86,7 +95,7 @@ func (r *fullRun) connect(index int) (*fullSession, error) {
 	if err := s.nc.FlushTimeout(30 * time.Second); err != nil {
 		return nil, err
 	}
-	go s.serve(ctx)
+	go s.serve(ctx, r.askAt)
 	return s, nil
 }
 
@@ -142,11 +151,15 @@ func (s *fullSession) arrived(msg *natsgo.Msg) {
 	}
 }
 
-func (s *fullSession) serve(ctx context.Context) {
+func (s *fullSession) serve(ctx context.Context, askAt time.Time) {
 	defer close(s.done)
 	defer s.confirming(ctx)()
+	if !askAt.IsZero() {
+		fullSleep(ctx, time.Until(askAt))
+	}
 	timer := time.NewTimer(time.Duration(rand.Int64N(int64(s.run.c.Heartbeat))))
 	defer timer.Stop()
+	s.returned = time.Now()
 	s.signal("connect")
 	for {
 		select {
@@ -204,11 +217,21 @@ func (s *fullSession) read(ctx context.Context, why string) {
 			continue
 		}
 		s.lost(answer.Gone)
+		for _, number := range answer.Beside {
+			s.run.currentRows().row("beside", s.name, time.Now(), number)
+		}
 		how := "read"
 		if answer.Old {
 			how = "old"
 		}
 		s.take(answer.Texts, how)
+		if answer.Old && s.stopsIn != 0 {
+			if s.stopsIn--; s.stopsIn == 0 {
+				s.startsAgain()
+				why = "again"
+				continue
+			}
+		}
 		if !answer.More {
 			select {
 			case s.had <- time.Now():
@@ -219,6 +242,16 @@ func (s *fullSession) read(ctx context.Context, why string) {
 		}
 		why = "more"
 	}
+}
+
+// startsAgain is a program that stops before its agent has handled what it got, and the next one, which knows only the
+// place in the store.
+func (s *fullSession) startsAgain() {
+	s.handedMu.Lock()
+	s.handed, s.idle = nil, false
+	s.handedMu.Unlock()
+	s.run.event("%s starts again after copy %d, and has confirmed copy %d", s.name, s.have, s.confirmed)
+	s.known, s.have, s.reach = false, 0, 0
 }
 
 // pause waits for as long as an answer asks for. A live text that comes meanwhile lies behind copies that the session
@@ -282,7 +315,9 @@ func (s *fullSession) confirming(ctx context.Context) (finish func()) {
 		for range s.owes {
 			s.handedMu.Lock()
 			all := s.handed
-			s.handed = nil
+			if s.handed = nil; s.idle {
+				all = nil
+			}
 			s.handedMu.Unlock()
 			if s.run.c.Receipts == "collect" {
 				s.confirmNewest(ctx, all)
@@ -370,10 +405,13 @@ func (s *fullSession) confirm(ctx context.Context, number uint64) time.Time {
 
 // ask sends request until an answer comes that is neither busy nor an error, and answers how often.
 func (s *fullSession) ask(ctx context.Context, subject string, request, answer any, said func() (busy bool, reason string)) (tries int) {
-	body := encodePlain(request)
+	body, wait := encodePlain(request), s.run.askWait
+	if subject == fullReadSubject {
+		wait = max(wait, fullQuestionIn)
+	}
 	for ctx.Err() == nil {
 		tries++
-		msg, err := plainAsk(ctx, s.nc, subject, body, s.run.askWait)
+		msg, err := plainAsk(ctx, s.nc, subject, body, wait)
 		switch {
 		case err == nil:
 			fullReset(answer)
