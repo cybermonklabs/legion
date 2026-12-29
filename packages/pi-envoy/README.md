@@ -137,7 +137,14 @@ else. It first resolves symlinks to its own file and to the plugin directory, th
 `../pi-dispatch` (an npm install, `omp plugin install <dir>`, the worker image's `/opt/legion`), then
 `../../plugins/pi-dispatch` only when the physical plugin root ends with `packages/pi-envoy` (a
 repository checkout). With neither, it
-exits 127 with one line that names `@sjawhar/pi-dispatch` and how to install it. A pi-envoy linked
+exits 127 with one line that names `@sjawhar/pi-dispatch` and how to install it. For local
+development in the repository checkout, build the command from the pi-dispatch directory:
+
+```sh
+cd plugins/pi-dispatch && bun run build
+```
+
+This writes `dist/dispatch.js`, which `plugins/pi-dispatch/bin/dispatch` runs. A pi-envoy linked
 from one directory with its pi-dispatch in an unrelated one is not found. A later release removes
 the forwarder. The manifest's `omp.bin` names that `bin/`, so an Oh My Pi that
 supports the field puts it on `PATH` under the plugin's installed path, which keeps working when a

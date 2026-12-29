@@ -38,6 +38,20 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_skills",
+    size = "small",
+    srcs = ["src/skills-guard.test.ts"],
+    bun_args = [
+        "--timeout",
+        "50000",
+        "src/skills-guard.test.ts",
+    ],
+    data = _PACK_DATA,
+    script = None,
+    tools = ["omp"],
+)
+
+bun_test(
     name = "bun_test_pack",
     size = "small",
     srcs = ["test/pack.test.ts"],

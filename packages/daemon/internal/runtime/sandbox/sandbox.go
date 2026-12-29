@@ -52,7 +52,7 @@ const apiTimeout = 30 * time.Second
 const recheckInterval = 500 * time.Millisecond
 
 type Runtime struct {
-	imageDispatchPlugin                     atomic.Bool
+	imageDispatchPlugin, blockWorkDispatchPlugin atomic.Bool
 	namespace, project, image, storageClass string
 	dispatchProject                         string
 
@@ -1435,6 +1435,10 @@ func (r *Runtime) deleteFencedOrRefuse(ctx context.Context, s *sandbox, msg stri
 	return nil
 }
 
-// SetImageDispatchPlugin records whether the worker image's probe found pi-dispatch beside pi-envoy,
-// so that a launch from the image's own plugin roots loads it.
+// SetImageDispatchPlugin records whether the default worker image's probe found pi-dispatch beside
+// pi-envoy, so that a launch from the image's own plugin roots loads it.
 func (r *Runtime) SetImageDispatchPlugin(present bool) { r.imageDispatchPlugin.Store(present) }
+
+// SetBlockWorkDispatchPlugin records whether the block-work worker image's probe found pi-dispatch
+// beside pi-envoy. A block-work launch uses this instead of the default image's result.
+func (r *Runtime) SetBlockWorkDispatchPlugin(present bool) { r.blockWorkDispatchPlugin.Store(present) }

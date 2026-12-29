@@ -1174,3 +1174,47 @@ func TestAPodLoadsPiDispatchOnlyWhereItsLaunchCarriesOne(t *testing.T) {
 		})
 	}
 }
+
+func TestABlockWorkLaunchUsesItsOwnImageDispatchResult(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                        string
+		defaultCarries, blockCarries bool
+		want                        bool
+	}{
+		{name: "default only", defaultCarries: true},
+		{name: "block-work only", blockCarries: true, want: true},
+		{name: "both carry", defaultCarries: true, blockCarries: true, want: true},
+		{name: "neither carries"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			vm := testMicroVM()
+			vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}
+			opts := goldenOptions()
+			opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.SetImageDispatchPlugin(tc.defaultCarries)
+			r.SetBlockWorkDispatchPlugin(tc.blockCarries)
+			spec := workerSpec(t)
+			l, err := r.prepare(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			argv := launcherCommand(l, r).Argv
+			var dispatch []string
+			for i := 0; i+1 < len(argv); i++ {
+				if argv[i] == "--extension" && strings.HasSuffix(argv[i+1], "/pi-dispatch") {
+					dispatch = append(dispatch, argv[i+1])
+				}
+			}
+			got := len(dispatch) > 0
+			if got != tc.want {
+				t.Fatalf("block-work launch loads pi-dispatch: %v, want %v (argv extensions with pi-dispatch: %q)", got, tc.want, dispatch)
+			}
+		})
+	}
+}
