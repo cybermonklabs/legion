@@ -37,6 +37,8 @@ Between the two starts, the driver stops the admitted container by its immutable
 Teardown removes only the run's Compose service, helper containers, volumes and staged path.
 Cleanup retains confirmed immutable container IDs when a later inspection fails, and reconciles uncertain acquisitions only when it can read their ownership labels.
 Containers are removed by ID; volumes require fresh ownership validation because their names are not immutable IDs.
+When time permits, the batch of container removals can use more than two seconds.
+It leaves time for the volume ownership check, volume removal, staging path cleanup and staging helper removal within the same teardown deadline.
 The confirmed staging helper attempts marker-checked path removal before helper removal, including when its running state is unknown.
 The staging parent is created exclusively; path removal refuses a symbolic link or a mismatched ownership marker.
 Inspection and cleanup errors remain failures even when other owned resources are removed.

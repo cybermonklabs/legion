@@ -863,9 +863,12 @@ class CredentialProof:
             identities.update(self.container_ids)
             remaining = [identity for name, identity in identities.items() if name != self.stage]
             if remaining:
+                # Allow the batch to use spare time before the four bounded volume and staging calls.
+                removal_cap = max(2, self.final_deadline - time.monotonic() - 8)
                 self.cleanup_command(
                     "removing Compose Dispatch and fixture containers",
-                    ["docker", "rm", "--force", "--volumes", *remaining], missing_ok=True,
+                    ["docker", "rm", "--force", "--volumes", *remaining],
+                    cap=removal_cap, missing_ok=True,
                 )
             if self.volumes:
                 try:

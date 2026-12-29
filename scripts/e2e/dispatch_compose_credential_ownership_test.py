@@ -316,6 +316,36 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.cleanup()
         self.assertEqual(self.backend.volumes, {})
 
+    def test_delayed_container_removal_allows_owned_volume_and_staging_cleanup(self):
+        volume = self.proof.nats_volume
+        self.proof.create_volume(volume)
+        container = self.proof.create("nats", "fixture", "--mount", f"type=volume,source={volume},target=/data")
+        self.proof.start(container)
+        self.proof.stage_tokens()
+        identity = self.proof.container_ids[container]
+        clock = self.proof.started + 36
+
+        def run(arguments, **kwargs):
+            nonlocal clock
+            if arguments[:4] == ["docker", "rm", "--force", "--volumes"] and identity in arguments:
+                delay = 3
+                timeout = kwargs["timeout"]
+                clock += min(delay, timeout)
+                if timeout < delay:
+                    raise subprocess.TimeoutExpired(arguments, timeout)
+            if arguments[:3] == ["docker", "volume", "rm"] and volume in arguments and container in self.backend.containers:
+                return self.backend.result(arguments, 1, stderr="volume is in use\n")
+            return self.backend.run(arguments, **kwargs)
+
+        with mock.patch.object(LIVE.time, "monotonic", side_effect=lambda: clock), \
+                mock.patch.object(LIVE.subprocess, "run", side_effect=run):
+            self.cleanup()
+
+        self.assertEqual(self.proof.cleanup_errors, [])
+        self.assertEqual(self.backend.containers, {})
+        self.assertEqual(self.backend.volumes, {})
+        self.assertFalse(Path(self.proof.stage_path).exists())
+
     def test_uncertain_volume_acquisition_reconciles_marker(self):
         self.backend.uncertain_volume.add(self.proof.nats_volume)
         with self.refused("creating a run-owned volume exceeded the remaining budget"):
