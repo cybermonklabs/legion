@@ -77,6 +77,17 @@ type blockWork struct {
 	summary map[int]string
 }
 
+func (p *planner) documents(asked intent) error {
+	for _, a := range actions {
+		if asked.actions[a.id] && a.plan != nil {
+			if err := a.plan(p, asked); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (p *planner) editDocument(asked intent) error {
 	document, err := p.chooseDocument()
 	if err != nil || document == nil {

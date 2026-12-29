@@ -334,7 +334,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 	}
 }
 
-func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
+func TestAFollowUpNeverPlansAnApprovedRequestAgain(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	for _, tc := range []struct {
@@ -342,8 +342,10 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 		undone, changed, dropped bool
 	}{
 		{"all made", "field", "done", "done", false, true, false},
-		{"one failed", "field", "failed", "done", false, false, false},
-		{"one never written", "field", "approved", "approved", false, false, false},
+		{"one failed", "field", "failed", "done", false, true, false},
+		{"one never written", "field", "approved", "approved", false, true, false},
+		{"all failed", "", "failed", "done", false, true, false},
+		{"waiting for its person", "", "waiting", "waiting", false, false, false},
 		{"one failed after a new issue was made", "create", "failed", "done", false, true, false},
 		{"the rest left out by its person", "field", "skipped", "done", false, true, false},
 		{"turned down by its person", "", "skipped", "rejected", false, false, true},
