@@ -73,6 +73,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_private_record_derivatives_marks_test": [
         "TestAPublicReadChoosesByEachRowsMark",
     ],
+    "telemetry_containers_private_record_derivatives_summaries_test": [
+        "TestThePublicSummariesCountOpenAndWaitingVisitsByEachRowsMark",
+    ],
     "telemetry_containers_private_record_derivatives_migration_test": [
         "TestPrivateRecordPublicDerivativesUpgrade",
     ],
@@ -518,6 +521,7 @@ _PART_BUDGETS = {
     "telemetry_containers_private_credit_refresh_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_late_refresh_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_marks_test": ("small", 60),
+    "telemetry_containers_private_record_derivatives_summaries_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_migration_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_proof_marks_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_stopped_upgrade_test": ("small", 60),
@@ -662,6 +666,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_private_record_derivatives_late_refresh_test": ("clickhouse_before_private_records", 1500),
     "telemetry_containers_private_record_derivatives_marks_test": ("clickhouse_volume_timeline", 2500),
+    "telemetry_containers_private_record_derivatives_summaries_test": ("clickhouse_volume_timeline", 2500),
     "telemetry_containers_private_record_derivatives_migration_test": ("clickhouse_before_private_records", 1500),
     "telemetry_containers_private_record_derivatives_proof_marks_test": ("clickhouse_volume_timeline", 2500),
     "telemetry_containers_private_record_derivatives_stopped_upgrade_test": ("clickhouse_before_private_records", 1500),

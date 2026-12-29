@@ -774,7 +774,14 @@ func assertProofOnlyProgress(t *testing.T, store *telemetrytest.Store, recordCou
 
 func privateDerivativeStep(t *testing.T, id int64, issue, run, role, worker, day, start, end string, private bool) telemetrytest.Message {
 	t.Helper()
-	at, err := time.Parse(time.RFC3339, day+"T"+end+":00Z")
+	payload := map[string]any{
+		"id": run, "issue": issue, "kind": "step", "role": role, "session": worker, "attempt": 1, "started_at": day + "T" + start + ":00Z",
+	}
+	recorded := start
+	if end != "" {
+		recorded, payload["ended_at"], payload["result"] = end, day+"T"+end+":00Z", "passed"
+	}
+	at, err := time.Parse(time.RFC3339, day+"T"+recorded+":00Z")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -782,12 +789,10 @@ func privateDerivativeStep(t *testing.T, id int64, issue, run, role, worker, day
 	if private {
 		modelName = "private-model"
 	}
+	payload["model"] = modelName
 	item, subjects, err := outbox.Envelope(model.Event{
 		ID: id, Project: timelineProject, IssueKey: &issue, Type: "step.recorded", Actor: daemon, CreatedAt: at,
-		Payload: map[string]any{
-			"id": run, "issue": issue, "kind": "step", "role": role, "session": worker, "model": modelName,
-			"attempt": 1, "started_at": day + "T" + start + ":00Z", "ended_at": day + "T" + end + ":00Z", "result": "passed",
-		},
+		Payload: payload,
 	}, "")
 	if err != nil || len(subjects) != 1 {
 		t.Fatalf("encode derivative step %d: %v, subjects %v", id, err, subjects)

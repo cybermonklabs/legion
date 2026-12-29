@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -266,7 +267,71 @@ func TestAPublicReadChoosesByEachRowsMark(t *testing.T) {
 		assertPrivateDerivativeOutputs(t, store, canonical, "withheld")
 	})
 
-	rewrite("issue_timeline_rows", "computed_at", "true AS public_ready")
-	rewrite("visit_segment_rows", "stored_at", "true AS public_ready")
+	const others = "if(issue_key IN ('TL-92', 'TL-94'), "
+	rewrite("issue_timeline_rows", "computed_at", "true AS public_ready, "+others+"visits, []) AS public_visits, "+others+"segments, []) AS public_segments")
+	rewrite("visit_segment_rows", "stored_at", "true AS public_ready, "+others+"segments, []) AS public_segments")
 	t.Run("marked rows with empty public arrays", func(t *testing.T) { all("uncomputed") })
+}
+
+// TestThePublicSummariesCountOpenAndWaitingVisitsByEachRowsMark: a private record opens a second
+// visit of TL-95, and ends the visit of TL-96 that a public hand-off keeps waiting. The public counts
+// one open and one waiting visit from the public records alone, before the private records and after
+// them, and neither while a row without the mark stands beside them. Controls: the summary with each
+// of its two counts taken from every record.
+func TestThePublicSummariesCountOpenAndWaitingVisitsByEachRowsMark(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), publicTimelineVisibility()); err != nil {
+		t.Fatal(err)
+	}
+	const opened, waiting = "TL-95", "TL-96"
+	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
+	f := newTimelineFixture(t)
+	for _, issue := range []string{opened, waiting} {
+		f.issue(issue, "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:proof"}, []string{}, "")
+	}
+	f.record(opened, d("09:10"), map[string]any{"id": "step-95-plan", "kind": "step", "role": "planner", "session": "ses_p95", "attempt": 1, "started_at": d("09:10")})
+	f.comment(waiting, d("10:10"), farm, "Stage started: architect tl-96-architect\nSession: ses_a96\nModel: model-a")
+	f.handoffOf(waiting, d("10:30"), "ses_a96", "architect", `{"waits_for":["TL-95"]}`)
+	f.send(store)
+	refreshTimeline(t, store)
+
+	counts := func(view string) string {
+		t.Helper()
+		var rows []string
+		for _, issue := range []string{opened, waiting} {
+			rows = append(rows, store.Query(t, telemetrytest.Admin, "SELECT sum(open_visits), sum(waiting_visits) FROM events."+view+
+				"(issues = '"+issue+"', since = '2026-12-20 00:00:00', until = '2026-12-21 00:00:00')"))
+		}
+		return strings.Join(rows, " | ")
+	}
+	want := func(state, view, counted string) {
+		t.Helper()
+		if got := counts(view); got != counted {
+			t.Errorf("%s: events.%s counts (open, waiting) of %s and %s as %s, want %s", state, view, opened, waiting, got, counted)
+		}
+	}
+	const public, private = "1\t0 | 0\t1", "2\t0 | 0\t0"
+	want("public records alone", "issue_type_summaries_public", public)
+	want("public records alone", "issue_type_summaries", public)
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.issue_timeline_rows SELECT * REPLACE "+
+		"(false AS public_ready, [] AS public_visits, [] AS public_segments, now64(3, 'UTC') AS computed_at) FROM events.issue_timeline_rows FINAL WHERE project = 'TL'"); err != nil {
+		t.Fatal(err)
+	}
+	want("rows without the mark", "issue_type_summaries_public", public)
+
+	publishDerivative(t, store, privateDerivativeStep(t, 95020, opened, "step-95-build", "implementer", "ses_i95", "2026-12-20", "09:30", "", true))
+	publishDerivative(t, store, privateDerivativeStep(t, 95021, waiting, "step-96-plan", "architect", "ses_a96", "2026-12-20", "10:10", "10:50", true))
+	store.Settle(t)
+	want("rows without the mark beside private records", "issue_type_summaries_public", "0\t0 | 0\t0")
+	refreshTimeline(t, store)
+	want("computed again", "issue_type_summaries_public", public)
+	want("computed again", "issue_type_summaries", private)
+
+	for part, counted := range map[string]string{"open": "2\t0 | 0\t1", "waiting": "1\t0 | 0\t0"} {
+		from := " AS from_all_records\n    SELECT project, issue_type, '" + part + "'"
+		restore := changedView(t, store, "issue_type_summaries", from, " OR true"+from)
+		want("control: the "+part+" visits of every record", "issue_type_summaries_public", counted)
+		restore()
+	}
 }
