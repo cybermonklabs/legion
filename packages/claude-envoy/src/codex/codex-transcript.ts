@@ -672,7 +672,7 @@ function subagentItem(item: Json): CodexSubagentItem | undefined {
 
 const AGENT_RESULTS: readonly (readonly [string, "prefix" | "whole", CodexAgentStatus])[] = [
   ["Agent errored: ", "prefix", "errored"],
-  ["Agent interrupted by Guardian: ", "prefix", "errored"],
+  ["Agent interrupted by Guardian: ", "prefix", "interrupted"],
   ["Agent shut down.", "whole", "shutdown"],
 ]
 

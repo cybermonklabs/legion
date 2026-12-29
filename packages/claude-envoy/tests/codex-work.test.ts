@@ -437,7 +437,7 @@ test("a child whose turn errors fails at its FINAL_ANSWER message (session_prefi
   expect(view.last().subagents).toEqual([])
 })
 
-test("a Guardian stop fails a running child and a shut-down one is incomplete; other senders and ended children change nothing", () => {
+test("a child that Guardian stops (session_prefix.rs:50) or that shuts down is incomplete; other senders and ended children change nothing", () => {
   const ended = (payload: string, change: (entry: Entry) => void = () => {}): Shown => {
     const view = watching(BEFORE_LINES)
     view.feed(through(failedChild, '"kind":"started"'))
@@ -452,7 +452,7 @@ test("a Guardian stop fails a running child and a shut-down one is incomplete; o
     return view.last()
   }
   expect(ended("Agent interrupted by Guardian: too many denials").subagents).toMatchObject([
-    { endedAt: at("23:28:58.100"), state: "failed" },
+    { endedAt: at("23:28:58.100"), state: "incomplete" },
   ])
   expect(ended("Agent shut down.").subagents).toMatchObject([
     { endedAt: at("23:28:58.100"), state: "incomplete" },
