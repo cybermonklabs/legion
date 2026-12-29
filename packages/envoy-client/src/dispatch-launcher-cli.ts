@@ -43,6 +43,7 @@ const TASK_TEXT_NOT_FOUND = "TASK_TEXT_NOT_FOUND";
 const TASK_TEXT_OLD_WAY_MESSAGE = "The daemon sends this task as a message.\n";
 const TASK_TEXT_MAX_RETRIES = 3;
 const TASK_TEXT_BASE_DELAY_MS = 500;
+const TASK_TEXT_REQUEST_TIMEOUT_MS = 30_000;
 
 type TaskReadResult =
   | { readonly ok: true; readonly text: string }
@@ -112,6 +113,7 @@ async function authenticatedTaskRead(
       response = await fetchFn(url, {
         method: "POST",
         headers: { Authorization: `Bearer ${credential}` },
+        signal: AbortSignal.timeout(TASK_TEXT_REQUEST_TIMEOUT_MS),
       });
     } catch (error) {
       if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
@@ -122,7 +124,9 @@ async function authenticatedTaskRead(
     }
 
     if (isRetryableStatus(response.status)) {
-      await response.text();
+      try {
+        await response.text();
+      } catch {}
       if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
       return { ok: false, reason: `task-text: server returned ${response.status} after retries` };
     }
@@ -167,7 +171,7 @@ async function authenticatedTaskRead(
       if (v2.code === TASK_TEXT_NOT_FOUND) {
         return { ok: true, oldWay: true };
       }
-      const detail = v2.error ?? "no error message in response";
+      const detail = v2.error ?? responseBody.slice(0, 200);
       return {
         ok: false,
         reason: `task-text: ${v2.code ?? "404"}: ${detail}`,

@@ -345,6 +345,7 @@ describe("start-task reads task text after may-start", () => {
 
     expect(code).toBe(1);
     expect(stderr.join("")).toContain("404");
+    expect(stderr.join("")).toContain("Not Found");
     expect(stdout.join("")).toBe("");
   });
 
@@ -723,6 +724,88 @@ describe("start-task reads task text after may-start", () => {
     expect(code).toBe(0);
     expect(callCount).toBe(2);
     expect(stdout.join("")).toBe("connected");
+  });
+
+  test("429 with interrupted body stream retries and succeeds", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    let callCount = 0;
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async () => {
+      callCount++;
+      if (callCount === 1) {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("{"));
+              controller.error(new Error("connection reset mid-429"));
+            },
+          }),
+          { status: 429 }
+        );
+      }
+      return new Response(JSON.stringify({ text: "after 429 stream error", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+    };
+
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(0);
+    expect(callCount).toBe(2);
+    expect(stdout.join("")).toBe("after 429 stream error");
+  });
+
+  test("503 with interrupted body stream retries and succeeds", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    let callCount = 0;
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async () => {
+      callCount++;
+      if (callCount === 1) {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("partial"));
+              controller.error(new Error("connection reset mid-503"));
+            },
+          }),
+          { status: 503 }
+        );
+      }
+      return new Response(JSON.stringify({ text: "after 503 stream error", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+    };
+
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(0);
+    expect(callCount).toBe(2);
+    expect(stdout.join("")).toBe("after 503 stream error");
+  });
+
+  test("plain text 404 preserves body in error message", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const { io, stderr, stdout } = collectIo();
+    io.fetchImpl = async () =>
+      new Response("route unavailable", { status: 404 });
+
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.join("")).toContain("route unavailable");
+    expect(stdout.join("")).toBe("");
   });
 
   test("successful repeat: identical bytes both times", async () => {
