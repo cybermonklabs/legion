@@ -33,10 +33,6 @@ func repositoryRowRelations(t *testing.T) []string {
 	return names
 }
 
-// openRepositories stores repositories that HIDE, a private project, and VISA, a public one, name: acme/closed for HIDE
-// alone, acme/linked with no more than a link of VISA, and acme/default, acme/source, acme/spec and acme/issue, each
-// opened by VISA in the way of its name. No project names acme/free. Each repository has one deploy of the commit that its
-// default branch ends at, which is no pull request's head.
 func openRepositories(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
@@ -78,8 +74,6 @@ func readWords(t *testing.T, database *Store, repo string, number int, issue str
 	changeRow(t, database, `select public.refresh_pull_request_item_claims(lower($1), $2)`, repo, number)
 }
 
-// storePullRequest stores a pull request whose own words name issue, or no issue where it is empty. unread leaves out the
-// delivery row that holds those words, and the whole read that proves them.
 func storePullRequest(t *testing.T, database *Store, repo string, number int, issue string, unread bool) {
 	t.Helper()
 	changeRow(t, database, `insert into pull_request_heads (repo, number, head_sha, head_ref, state) values ($1, $2, $3, 'work', 'open')`,
@@ -185,8 +179,6 @@ func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 	}
 }
 
-// storeDeployOfRun stores a deploy of a commit that is no pull request's head, so only its run names the pull request that
-// it is about, and an event that takes its keys from the deploy.
 func storeDeployOfRun(t *testing.T, database *Store) {
 	t.Helper()
 	storePullRequest(t, database, "acme/default", 11, "VISA-1", false)
@@ -200,7 +192,6 @@ func storeDeployOfRun(t *testing.T, database *Store) {
 		from deploys where run_id = 100`)
 }
 
-// TestADeployAndItsEventFollowTheirRun moves the run to another pull request and back.
 func TestADeployAndItsEventFollowTheirRun(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)
@@ -235,7 +226,6 @@ func TestARowStoredBeforeItsPullRequestFollowsEachRecordOfIt(t *testing.T) {
 	for _, table := range tables {
 		rows[table]["repo"] = repo
 		plant(t, database, table, rows[table])
-		// An update stamps a row without keys only as the fill of its table.
 		contentExec(t, database, keyFillTableSetting(table)+"; update public."+table+" set repo = repo")
 	}
 	for _, record := range []struct{ name, stored string }{
@@ -407,8 +397,6 @@ func unsearchedRepositoryRows(t *testing.T, plan json.RawMessage, alias string) 
 	return problems
 }
 
-// longRepositoryHistory gives each indexed relation enough rows that a plan which reads a whole repository costs more than
-// one that searches.
 const longRepositoryHistory = `set local session_replication_role = replica;
 	insert into branch_commits (repo, branch, sha, on_branch) select 'acme/free', 'main', to_hex(n), true from generate_series(1000, 1999) n;
 	insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)

@@ -102,7 +102,6 @@ func seedStampSources(t *testing.T, database *Store) {
 	}
 	contentExec(t, database, `delete from going_requests where id = $1`, unusedID)
 	contentExec(t, database, `delete from search_coverage_issues where key = 'KEYCASE-2'`)
-	// Migrations wrote nodes and facts before any stamp was there.
 	changeRow(t, database, `update graph_nodes set kind = kind where subject_project is null and owner is null;
 		update graph_tuples set kind = kind where project_key is null and owner is null`)
 	seedTargetSources(t, database)
@@ -120,9 +119,6 @@ begin
 end $$`)
 }
 
-// seedTargetSources stores a row of each TargetOnly table under a pull request of SEEDA. Another repository, commit, pull
-// request, run and batch of SEEDB have the values that stampValues writes first, so that a write reaches another
-// project's source and does not only lose the first one.
 func seedTargetSources(t *testing.T, database *Store) {
 	t.Helper()
 	const repo, other = "acme/widgets", "SEEDB"
@@ -136,7 +132,6 @@ func seedTargetSources(t *testing.T, database *Store) {
 		values map[string]any
 	}{
 		{"pull_request_heads", map[string]any{"repo": repo, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-1"}},
-		// An item holds its commits in lower case, so the second one is a value of stampValues in lower case.
 		{"pull_request_heads", map[string]any{"repo": repo, "number": 2, "head_sha": "moved-key", "state": "open", "issue_key": "KEYCASE-2"}},
 		{"pull_request_heads", map[string]any{"repo": repo, "number": 900000001, "head_sha": "far", "state": "open", "issue_key": "KEYCASE-2"}},
 		{"pull_request_heads", map[string]any{"repo": other, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-2"}},
@@ -230,10 +225,8 @@ const fileOfASession = `project_key = null, issue_key = null, session_id = 'cata
 
 const namesOtherIssue = `to_kind = 'issue', to_id = 'KEYCASE-2'`
 
-// A link that says who wrote its source asks for no person, and a link of any other kind to the same person does.
 const namesAuthor = `kind = 'authored_by', to_kind = 'person', to_id = 'stamp-person'`
 
-// The forms of an event that copies a pull request, a lending of two pull requests, and a deploy that is not stored.
 const (
 	copiesPullRequest   = `type = 'issue.deployed', payload = '{"repo":"acme/widgets","number":1}'`
 	copiesLending       = `type = 'merge_window.stack_lending_changed', payload = '{"repo":"acme/widgets","lending":[{"lower":1,"lender":2}]}'`
@@ -242,8 +235,6 @@ const (
 
 const ofUnknownCommit = `head_sha = 'gone'`
 
-// stampStates are further forms of a table's row, for the columns that its seeded form leaves without effect and the
-// sources that it does not name. A form that no one update can reach has its updates joined by "then".
 var stampStates = map[string][]string{
 	"agent_sessions": {`project_key = null`},
 	"messages": {
@@ -414,8 +405,6 @@ var errStampTried = errors.New("the write was tried")
 
 type stampedRow struct{ keys, want, value, written string }
 
-// stampMetadata answers the keys that the stamp of table keeps, and every column that holds its protection. A TargetOnly
-// table has no home metadata while its source is not settled, so its targets alone are judged.
 func stampMetadata(t *testing.T, database *Store, table string) (metadata RowSecurityMetadata, protection []string) {
 	t.Helper()
 	if !RowSecurityClasses[table].TargetOnly {
@@ -616,10 +605,6 @@ var stampPartTests = [stampParts]func(*testing.T){
 	TestEveryWriteThatChangesARowsKeysStampsItInPartSix,
 }
 
-// TestEveryWriteThatChangesARowsKeysStampsItInPartOne and the parts after it write one column at a time and compare the
-// row's keys with the expected ones. The checks, the foreign keys and the guards of the comment lists are off, because
-// they judge a whole row and would refuse most of these writes. An UPDATE OF trigger reads the statement and not what
-// another trigger set, so a table with such a trigger has every column written.
 func TestEveryWriteThatChangesARowsKeysStampsItInPartOne(t *testing.T) {
 	t.Parallel()
 	requireEveryWriteStamps(t, stampPart(0))
@@ -724,8 +709,6 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 	}
 }
 
-// TestAStampListWithoutOneColumnLeavesOtherKeys: the expected keys of a copied source read the stored copy, so a copy
-// that the stamp missed shows as a column that moves nothing.
 func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -766,7 +749,6 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 	}
 }
 
-// The expected keys read the stored writer, so they cannot show that a write failed to record who made it.
 func TestEveryReplacementOfContentRecordsItsCredential(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

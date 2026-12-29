@@ -35,18 +35,12 @@ type taskGateResult struct {
 	joinedProof       *workflowstore.JoinedMergeProof
 }
 
-// taskMergeEvidence calls the one R24 decision, workflowstore's MergeEvidence, on the snapshot w and
-// maps its answer (taskGateResultOf).
 func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.TaskWorkflow, head, repo, base string, number int) (taskGateResult, error) {
 	reads := taskMergeReads{g: g, issue: w.Issue, repo: repo, base: base, number: number}
 	decided, err := w.MergeEvidence(ctx, reads, head, repo, base, number)
 	return taskGateResultOf(w, decided), err
 }
 
-// taskGateResultOf maps the decision made on the snapshot w. It validates the decision's missing
-// evidence first (ValidMissingEvidence): an item of a kind that is not declared, or one that lacks
-// an ID its kind requires, reaches neither IssueResults nor Failing. Its invalid_evidence item
-// stands in its place, so the gate fails. The failing words are the Failing view of that list.
 func taskGateResultOf(w *workflowstore.TaskWorkflow, decided workflowstore.MergeEvidence) taskGateResult {
 	missing := workflowstore.ValidMissingEvidence(decided.Missing)
 	result := taskGateResult{missing: missing, failing: workflowstore.FailingNames(missing), evidenceHead: decided.Head}
@@ -59,7 +53,6 @@ func taskGateResultOf(w *workflowstore.TaskWorkflow, decided workflowstore.Merge
 	return result
 }
 
-// taskMergeReads gives the merge evidence decision the GitHub and acceptance reads of one pull request.
 type taskMergeReads struct {
 	g                 *GateReader
 	issue, repo, base string
@@ -132,18 +125,10 @@ func hasJoinedMerge(w *workflowstore.TaskWorkflow) bool {
 	})
 }
 
-// errEvidenceOwnersChanged reports that the issues whose owners a write that depends on a merge
-// evidence decision locks changed between the decision and the locks. The write took no row, and
-// the caller decides again (restartOnNewOwners).
 var errEvidenceOwnersChanged = errors.New("the owners of the merge evidence changed after the decision")
 
-// maxEvidenceLockRounds bounds the rounds of restartOnNewOwners.
 const maxEvidenceLockRounds = 3
 
-// restartOnNewOwners runs round until it ends without errEvidenceOwnersChanged. Each round
-// discovers again: it reads the snapshot and makes every remote read of the decision before it
-// takes the locks, so it takes the new owner set. After maxEvidenceLockRounds rounds it refuses
-// with errReportStale.
 func restartOnNewOwners[T any](round func() (T, error)) (T, error) {
 	for range maxEvidenceLockRounds {
 		answer, err := round()
@@ -155,13 +140,6 @@ func restartOnNewOwners[T any](round func() (T, error)) (T, error) {
 	return none, errReportStale
 }
 
-// lockMergeEvidence takes, in one sorted store.LockOwners call, the lock of the issue's owner and
-// of each owner that basis names (MergeEvidenceBasis.Owners): each issue that a deciding report
-// depends on, such as a child whose ready result a parent's task uses. It then reads the issue's
-// workflow from stored rows only, the other issues' results among them: no GitHub or other remote
-// read runs under the locks, since the decision made them all before. It answers
-// errEvidenceOwnersChanged when the held workflow names other owners for the deciding reports, and
-// errReportStale when the held workflow no longer holds the basis (MergeEvidenceStands).
 func lockMergeEvidence(ctx context.Context, tx pgx.Tx, issue string, basis workflowstore.MergeEvidenceBasis) (*workflowstore.TaskWorkflow, error) {
 	owners := evidenceOwners(issue, basis.Owners)
 	if err := store.LockOwners(ctx, tx, issueOwners(owners)...); err != nil {
@@ -180,7 +158,6 @@ func lockMergeEvidence(ctx context.Context, tx pgx.Tx, issue string, basis workf
 	return held, nil
 }
 
-// evidenceOwners is issue and owners, sorted and without repeats.
 func evidenceOwners(issue string, owners []string) []string {
 	all := append([]string{issue}, owners...)
 	slices.Sort(all)
@@ -195,8 +172,6 @@ func issueOwners(keys []string) []store.Owner {
 	return owners
 }
 
-// settleJoinedTaskMerges settles the joined merges of issue, again from a new snapshot when the
-// owners of a decision's evidence changed (restartOnNewOwners).
 func (g *GateReader) settleJoinedTaskMerges(ctx context.Context, issue string) error {
 	_, err := restartOnNewOwners(func() (struct{}, error) {
 		return struct{}{}, g.settleJoinedTaskMergesOnce(ctx, issue)
@@ -278,15 +253,6 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 	return nil
 }
 
-// settleMergedJoinedInputs proves, after the protected merge, the joined inputs that the merged
-// pull request does not hold yet (workflowstore.TaskWorkflow.UnheldJoinedInputs). It reads each
-// input's passed commit against the protected merge commit, the tree that landed, from the review
-// base of that input's launch, with the joined read the gate uses (joinedHeadContains), so it needs
-// no forward-merge read. The pull request's head is not enough: the landed tree can drop a file the
-// head still holds. Only when the merge commit preserves every one of them does it record their
-// carry at that merge commit, under the locks of the decision's owners, and the delivery stands. An
-// input the merge commit lacks, or a merge commit that changed after the read, leaves the delivery
-// held and records nothing.
 func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull) error {
 	source := prior.MergeProducer(pull.Repository, pull.Number)
 	proofs := prior.UnheldJoinedInputs(source, pull)
@@ -372,9 +338,6 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 		return err
 	}
-	// The decision read its snapshot and GitHub outside this transaction. Under the locks of the
-	// issue and of each owner of a deciding report, lockMergeEvidence confirms that the stored rows
-	// still hold all the decision was made from.
 	held, err := lockMergeEvidence(ctx, tx, issue, decided)
 	if err != nil {
 		return err

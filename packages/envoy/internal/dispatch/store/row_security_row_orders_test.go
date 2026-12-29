@@ -45,9 +45,6 @@ var statementOrders = map[string][]string{
 	"workflow_task_carried_heads": {"issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha"},
 }
 
-// TestARestampTakesRowsInTheOrderOfTheServersStatements: a table whose rows a statement of the server locks in an order,
-// and that takes its keys from another table, is restamped in the same order, or the registry says why the two need
-// no order.
 func TestARestampTakesRowsInTheOrderOfTheServersStatements(t *testing.T) {
 	t.Parallel()
 	passes := func(parent, child string) bool {
@@ -81,8 +78,6 @@ type restampedRows struct {
 	move   string
 }
 
-// TestAKeyMoveTakesRowsInTheirKeyOrder: for each table with OrdersRestamp, an item with two rows there changes its project
-// while another transaction locks the two in their key order. Both finish. Without OrdersRestamp they deadlock.
 func TestAKeyMoveTakesRowsInTheirKeyOrder(t *testing.T) {
 	t.Parallel()
 	const (
@@ -115,8 +110,6 @@ func TestAKeyMoveTakesRowsInTheirKeyOrder(t *testing.T) {
 	}
 }
 
-// commitRowOrders are the tables of which a batch of CI messages locks several rows of one commit, each with what finds the
-// first and the second of two such rows in the table's key order.
 var commitRowOrders = map[string][2]string{
 	"ci_check_runs":      {"check_run_id = 1", "check_run_id = 2"},
 	"ci_check_suites":    {"check_suite_id = 1", "check_suite_id = 2"},
@@ -125,9 +118,6 @@ var commitRowOrders = map[string][2]string{
 	"ci_workflow_runs":   {"run_id = 1", "run_id = 2"},
 }
 
-// TestAHeadTakesTheRowsOfItsCommitInTheirKeyOrder: the head of a pull request is stored for a commit that has two rows in
-// each CI table, while another transaction locks the two rows of one table in their key order. Both finish. Without the
-// lock that the head's propagation takes first they deadlock.
 func TestAHeadTakesTheRowsOfItsCommitInTheirKeyOrder(t *testing.T) {
 	t.Parallel()
 	for table, rows := range commitRowOrders {
@@ -142,7 +132,7 @@ func TestAHeadTakesTheRowsOfItsCommitInTheirKeyOrder(t *testing.T) {
 
 func proveCommitRowOrder(t *testing.T, table string, rows [2]string, ordered bool) {
 	t.Helper()
-	const number = 900 // openRepositories links HIDE-1 to this pull request of acme/default
+	const number = 900
 	ctx := testwait.Context(t)
 	database, commit := openUnknownCommits(t), commitNumber(number)
 	if !ordered {
@@ -156,7 +146,6 @@ func proveCommitRowOrder(t *testing.T, table string, rows [2]string, ordered boo
 		}
 		changeRow(t, database, lock.ReplaceAllString(propagate, ""))
 	}
-	// A read of the whole table finds the second row of the key order first.
 	changeRow(t, database, `alter sequence ci_rows minvalue 1 maxvalue 2 increment by -1 start 2 restart`)
 	ciRowsOf(t, database, "acme/default", commit, "push", false)
 	changeRow(t, database, `update ci_commit_statuses set context = 'status 2'`)

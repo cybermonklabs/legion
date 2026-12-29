@@ -134,10 +134,6 @@ func unlikeGenerated(t *testing.T, database *Store, statements []string, change 
 	return unlike
 }
 
-// TestTheDatabaseHoldsWhatTheGeneratorRenders compares the functions and triggers of a migrated database with the
-// generator's own, where the test beside it compares files. A file can lose a body that the generator renders, and a later
-// migration can replace a function by hand. Each stamp and each propagation of the database has to be among them.
-// The controls empty the body of one function of each kind, and the comparison names that function alone.
 func TestTheDatabaseHoldsWhatTheGeneratorRenders(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

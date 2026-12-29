@@ -1,6 +1,5 @@
 package store
 
-// judgedRepositoryEdges judges the edges of the rows about a GitHub repository as judgedEdges does those of the content.
 var judgedRepositoryEdges = []judgedEdge{
 	{
 		children: []string{"pull_request_item_heads"},
