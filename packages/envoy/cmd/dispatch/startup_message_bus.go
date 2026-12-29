@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
@@ -33,8 +34,11 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else if runner.allows(jobNATSStreamPresence) {
-		var err error
-		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
+		options, err := dispatchPublisherOptions(boot, env)
+		if err != nil {
+			slog.Error("dispatch: connect NATS", "error", err)
+			state.exitBoot()
+		}
 		if boot.StreamKeepPeriod > 0 {
 			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
 		}
@@ -67,14 +71,17 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	var agentStream agentstream.Source
 	if boot.Roles.Has(dispatchroles.API) {
 		if natsClient == nil {
-			if boot.TestHooksEnabled {
-				agentStream = agentstream.NewMemory()
-				slog.Info("dispatch: agent conversation relay served from the test hook")
-			} else {
+			agentStream = testHookAgentStream()
+			if agentStream == nil {
 				slog.Info("dispatch: agent conversation relay off: it needs NATS")
 			}
 		} else {
-			streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
+			options, err := dispatchRelayOptions(boot)
+			if err != nil {
+				slog.Error("dispatch: connect the agent conversation relay", "error", err)
+				state.exitBoot()
+			}
+			streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, options...)
 			if err != nil {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
@@ -85,13 +92,12 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	}
 
 	var agentPublisher api.AgentPublisher
-	switch {
-	case natsClient != nil:
+	if natsClient != nil {
 		agentPublisher = natsClient
-	case boot.TestHooksEnabled:
-		agentPublisher = api.NewAgentPublishRecorder()
-		slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
-	default:
+	} else {
+		agentPublisher = testHookAgentPublisher()
+	}
+	if agentPublisher == nil {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 	state.natsClient = natsClient
@@ -111,6 +117,34 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 		extra = append(extra, option)
 	}
 	return extra
+}
+
+func dispatchPublisherOptions(boot bootConfig, env settingValues) ([]bus.ConnectOption, error) {
+	credential, err := busCredential(boot.NATSCredential)
+	if err != nil {
+		return nil, err
+	}
+	return serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName("dispatch")), nil
+}
+
+func dispatchRelayOptions(boot bootConfig) ([]bus.DialOption, error) {
+	credential, err := busCredential(boot.NATSCredential)
+	if err != nil {
+		return nil, err
+	}
+	return append(serverBus(), credential), nil
+}
+
+func busCredential(c natscred.Credential) (bus.DialOption, error) {
+	return bus.WithProcessCredential(c)
+}
+
+func subcommandBusCredential(env settingValues) (bus.DialOption, error) {
+	credential, err := resolveNATSCredential(env)
+	if err != nil {
+		return nil, err
+	}
+	return busCredential(credential)
 }
 
 func busGitHubRate(client *bus.Client) githubRateStore {
