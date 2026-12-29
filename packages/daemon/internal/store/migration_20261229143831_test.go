@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -54,6 +55,9 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 			`delete from processed_events where event_id = 'legion-outbox:41:9'`},
 		{"whose message was sent under a key that names no creation time, 30 days ago", `insert into processed_events (source, event_id, processed_at)
 			values ('outbox-notice-published', 'legion-outbox:41', now() - interval '30 days')`, `delete from processed_events where event_id = 'legion-outbox:41' and source = 'outbox-notice-published'`},
+		{"whose message is queued itself", `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error)
+			values (41, 'notice', 'LEGION-1', '{"kind":"catch-up","catch_up":{"generation":4,"launch":1,"kept":{"step":"criteria","approved":3,"latest":4}}}', 0, now(), '')`,
+			`delete from outbox where id = 41`},
 		{"of which a copy is queued", `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('notice', 'LEGION-1', '{"kind":"catch-up","resend_of":41}', 0, now(), '')`, `delete from outbox where payload->>'resend_of' = '41'`},
 	} {
@@ -61,8 +65,8 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 		if err := KeepPublishedNoticeKey(t.Context(), st.Pool(), "legion-outbox:99:1"); err != nil {
 			t.Fatalf("publish another notice, which prunes the keys: %v", err)
 		}
-		if err := runWayBack(t, st, block); err == nil || !strings.Contains(err.Error(), "criteria of LEGION-1") {
-			t.Fatalf("the way back over an approval of an earlier run %s ended with %v, want a refusal that names criteria of LEGION-1", lost.name, err)
+		if err := runWayBack(t, st, block); err == nil || !strings.Contains(err.Error(), "criteria of LEGION-1") || !strings.Contains(err.Error(), "registered on the root") {
+			t.Fatalf("the way back over an approval of an earlier run %s ended with %v, want a refusal that names criteria of LEGION-1 and what ends it", lost.name, err)
 		}
 		marks("after the refusal over an approval "+lost.name, "kept-forgotten", "kept-forgotten-recorded", "kept-told")
 		if applied := migrateThrough(t, st, keptForgottenVersion); applied != 0 {
@@ -71,29 +75,46 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 		execAll(t, st, lost.undo)
 	}
 	kept := func(when, want string) {
+		const owed = "8"
 		t.Helper()
 		if got := rowsAsText(t, st, `select issue || ' ' || step from readmitted_approvals order by 1`); strings.Join(got, ", ") != want {
 			t.Fatalf("the kept approvals %s are %q, want %q", when, got, want)
+		}
+		if got := rowsAsText(t, st, `select count(*)::text from processed_events where source = 'kept-approval-owed'`); !slices.Equal(got, []string{owed}) {
+			t.Fatalf("the records of what a run owed %s are %q, want %s: no way back deletes one", when, got, owed)
 		}
 	}
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, tree_generation)
 		values ('LEGION-2', 'LEGION-2', 'LEGION', 'A root in its third run', 'planning', 3, 'in_progress', 'B', 1, 0)`,
 		`insert into readmitted_approvals (issue, step, approved_version, latest_version) values ('LEGION-1', 'decisions', 1, 2), ('LEGION-2', 'criteria', 3, 4)`,
 		`insert into processed_events (source, event_id) values ('kept-approval-owed', 'LEGION-1 spec 5'), ('kept-approval-owed', 'LEGION-1 criteria 4'),
-			('kept-approval-owed', 'LEGION-2 criteria 3'), ('kept-approval-owed', 'LEGION-2 spec 2'), ('kept-approval-owed', 'LEGION-2 spec x'), ('kept-approval-owed', 'LEGION-2 another 3')`)
-	for _, both := range []struct{ name, state, undo, want string }{
-		{"beside the row of the other", `insert into processed_events (source, event_id) values ('kept-approval-owed', 'LEGION-2 spec 3')`,
-			`delete from processed_events where event_id = 'LEGION-2 spec 3'`, "criteria and spec of LEGION-2"},
-		{"and no row stands", `insert into processed_events (source, event_id) values ('kept-approval-owed', 'LEGION-1 criteria 5')`,
-			`delete from processed_events where event_id = 'LEGION-1 criteria 5' and source = 'kept-approval-owed'`, "criteria and spec of LEGION-1"},
-	} {
-		execAll(t, st, both.state)
-		if err := runWayBack(t, st, block); err == nil || !strings.Contains(err.Error(), both.want) {
-			t.Fatalf("the way back over a run that owed both approvals %s ended with %v, want a refusal that names %s", both.name, err, both.want)
+			('kept-approval-owed', 'LEGION-404 criteria 3'), ('kept-approval-owed', 'LEGION-404 spec 3'), ('kept-approval-owed', 'LEGION-2 spec 2'), ('kept-approval-owed', 'LEGION-2 spec x'), ('kept-approval-owed', 'LEGION-2 another 3')`)
+	refuses := func(over, state, undo, names, ends string) {
+		t.Helper()
+		execAll(t, st, state)
+		if err := runWayBack(t, st, block); err == nil || !strings.Contains(err.Error(), names) || !strings.Contains(err.Error(), ends) {
+			t.Fatalf("the way back over %s ended with %v, want a refusal that names %q and %q", over, err, names, ends)
 		}
-		marks("after the refusal over a run that owed both approvals "+both.name, "kept-forgotten", "kept-forgotten-recorded", "kept-told")
-		kept("after the refusal over a run that owed both approvals "+both.name, "LEGION-1 decisions, LEGION-2 criteria")
-		execAll(t, st, both.undo)
+		marks("after the refusal over "+over, "kept-forgotten", "kept-forgotten-recorded", "kept-told")
+		kept("after the refusal over "+over, "LEGION-1 decisions, LEGION-2 criteria")
+		if applied := migrateThrough(t, st, keptForgottenVersion); applied != 0 {
+			t.Fatalf("the migration ran again %d times after the refusal over %s, want none: its version stands", applied, over)
+		}
+		execAll(t, st, undo)
+	}
+	refuses("a run that owed both approvals, and neither stands", `insert into processed_events (source, event_id) values ('kept-approval-owed', 'LEGION-1 criteria 5')`,
+		`delete from processed_events where event_id = 'LEGION-1 criteria 5' and source = 'kept-approval-owed'`, "criteria and spec of LEGION-1", "once it is admitted again")
+	refuses("a run that owed one approval 30 days ago beside the one that stands", `insert into processed_events (source, event_id, processed_at)
+		values ('kept-approval-owed', 'LEGION-2 spec 3', now() - interval '30 days')`,
+		`update issues set generation = 4 where key = 'LEGION-2'`, "criteria and spec of LEGION-2", "once it is admitted again")
+	catchUp := func(generation, approved int, more string) string {
+		return fmt.Sprintf(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('notice', 'LEGION-2',
+			'{"kind":"catch-up",%s"catch_up":{"generation":%d,"launch":1,"kept":{"step":"criteria","approved":%d,"latest":%d}}}', 0, now(), '')`, more, generation, approved, approved+1)
+	}
+	execAll(t, st, catchUp(4, 3, ""), catchUp(3, 4, ""), `insert into processed_events (source, event_id) values ('kept-approval-decided', 'LEGION-2 criteria 4')`)
+	for name, more := range map[string]string{"a queued message of an earlier run": "", "a queued copy of one": `"resend_of":7,`} {
+		refuses(name, catchUp(3, 3, more), `delete from outbox where payload #>> '{catch_up,generation}' = '3' and payload #>> '{catch_up,kept,approved}' = '3'`,
+			"criteria of LEGION-2", "until the daemon has finished the message")
 	}
 	execAll(t, st, `insert into processed_events (source, event_id) values ('kept-unread', 'legion-outbox:41'), ('kept-approval-decided', 'LEGION-1 criteria 5')`)
 	if err := runWayBack(t, st, strings.ReplaceAll(block, "<PROJECT>", "LEGION")); err != nil {
@@ -104,7 +125,8 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 	if applied := migrateThrough(t, st, keptForgottenVersion); applied != 1 {
 		t.Fatalf("the migration up again applied %d migrations, want one", applied)
 	}
-	execAll(t, st, `delete from processed_events where source in ('kept-unread', 'kept-approval-decided')`)
+	execAll(t, st, `delete from processed_events where source in ('kept-unread', 'kept-approval-decided')`,
+		`insert into processed_events (source, event_id, processed_at) values ('outbox-notice-published', 'legion-outbox:41:8', now() - interval '30 days')`)
 	if err := runWayBack(t, st, block); err != nil {
 		t.Fatalf("the way back over an approval whose message was read more than 7 days ago: %v", err)
 	}

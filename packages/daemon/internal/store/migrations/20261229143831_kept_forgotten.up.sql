@@ -12,20 +12,27 @@
 -- deletes them too, so none is left from before it. After a roll forward each earlier catch-up counts as
 -- told by the older release: a decision can be told twice, and none is lost.
 --
--- It refuses, and changes nothing, while an approval that an earlier run of a tree was told can be lost by
--- the older release, and no admission has decided on its step since. That is so in two cases. Nobody read
--- its message, so the approval came back into a later run: the older release keeps one approval for a root
--- and knows no such return, so a message of the later run could put its own approval in that place. Or the
--- message can still end unread: its row is queued, or its key is kept, which is 7 days for a key that names
--- a creation time and has no end for one that names none. The older release then gives nothing back to a
--- later run. A root that is done counts too, since it can be opened again.
+-- It refuses, and changes nothing, in three cases in which the older release could lose an approval. Each
+-- error names the steps and their roots and says what ends the refusal. A root that is done counts too,
+-- since it can be opened again.
 --
--- It refuses too while the present run of a root owed the approval of both steps, criteria and spec. This
--- release keeps one approval for a root and never owes both. A later release can keep one for each step: it
--- writes a row for each that a run owed (source kept-approval-owed, event "<root> <step> <run>", run being
--- the tree's generation), and its own way back leaves these rows for this one to read. The release before
--- keeps one approval for a root, so a message that nobody read could put one step's approval in the other's
--- place. The refusal ends for a root once it is admitted again and its new run does not owe both.
+-- 1. An earlier run of a tree was told an approval, this release deleted it for that message, and no
+--    admission has decided on its step since. Either nobody read the message, so the approval came back
+--    into a later run: the older release keeps one approval for a root and knows no such return, so a
+--    message of the later run could put its own approval in that place. Or the message can still end unread:
+--    its row is queued, or its key is kept, which is 7 days for a key that names a creation time and has no
+--    end for one that names none. The older release then gives nothing back to a later run.
+--
+-- 2. The present run of a root owed the approval of both steps, criteria and spec. This release keeps one
+--    approval for a root and never owes both. A later release can keep one for each step: it writes a row for
+--    each that a run owed (source kept-approval-owed, event "<root> <step> <run>", run being the tree's
+--    generation), and its own way back leaves these rows for this one to read. The release before keeps one
+--    approval for a root, so a message that nobody read could put one step's approval in the other's place.
+--
+-- 3. A catch-up of an earlier run is still queued, a copy included, and names an approval at the versions of
+--    the one that stands. The older release settles such a row without a look at the run: it deletes the
+--    approval that the later run is owed, and never gives it back. This release finishes the row by itself.
+--    Where no admission has decided on the step since, that can bring case 1.
 --
 -- Where nothing refuses, the way back also deletes the kept approvals of the step decisions, which no
 -- release asks for any more.
@@ -59,6 +66,16 @@
 --             and decided.part[3]::numeric <= run.present end)) back;
 --   if refused is not null then
 --     raise exception 'an earlier run of a tree was told the approval of these steps, and the release before could lose it: %. Keep this release running. The refusal ends for a step once its document is registered on the root and the root is then admitted again. Where the message was read and its key names a creation time, it ends 7 days after the message was sent', refused;
+--   end if;
+--   select string_agg(distinct format('%s of %s', standing.step, root.key), ', ') into refused
+--   from outbox queued join issues root on root.key = queued.issue
+--     join readmitted_approvals standing on standing.issue = root.key
+--       and standing.approved_version = (queued.payload #>> '{catch_up,kept,approved}')::numeric
+--       and standing.latest_version = (queued.payload #>> '{catch_up,kept,latest}')::numeric
+--   where queued.kind = 'notice' and (queued.payload #>> '{catch_up,generation}')::numeric
+--     < case when root.tree_generation > 0 then root.tree_generation else root.generation end;
+--   if refused is not null then
+--     raise exception 'a message of an earlier run that names the approval of these steps is still queued, and the release before would delete the approval: %. Keep this release running until the daemon has finished the message. Where no admission has decided on the step since, the way back can refuse once more, since the message can still end unread', refused;
 --   end if;
 --   select string_agg(format('%s of %s', pair.steps, pair.root), ', ' order by pair.root) into refused from (
 --     select owed.root, string_agg(owed.step, ' and ' order by owed.step) as steps from (
