@@ -353,6 +353,48 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
+# The cases of scripts/check-codex-shared.sh that the pinned Codex can run within a case's 60 s. The script alone runs the others:
+# `ended` watches for 30 s that an unloaded thread gets no message, a `stopped` case that is held or together can end UNKNOWN and
+# then needs another attempt, `own-process` needs a second Codex, `single-mcp` and `concurrent-start` need Codex 0.172.0 or newer.
+[
+    bun_test(
+        name = "bun_test_codex_shared_" + case.replace("-", "_"),
+        size = "small",
+        timeout = "moderate",
+        srcs = ["tests/codex-shared-real.test.ts"],
+        bun_args = [
+            "-t",
+            "' %s(?!-)'" % case,
+        ],
+        data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+            "LEGION_E2E_DISPATCH_STACK": "1",
+            "LEGION_E2E_ENVOY_STACK": "1",
+            "LEGION_TEST_CODEX_SHARED_CASE": case,
+        },
+        script = "test:main",
+        services = ["postgres_bun"],
+        tags = ["cpu:2"],
+        tmpdir_left_empty = True,
+        tools = [
+            "codex",
+            "envoy_stack",
+            "tmux",
+        ],
+    )
+    for case in [
+        "delivered",
+        "ephemeral-first",
+        "first-prompt",
+        "isolated",
+        "listed",
+        "resumed",
+        "stopped",
+        "terminals",
+    ]
+]
+
 bun_test(
     name = "bun_test_codex_no_proc",
     size = "small",
