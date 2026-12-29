@@ -40,11 +40,15 @@ func marksDir() string {
 	if dir == "" {
 		return ""
 	}
-	whole, err := filepath.Abs(dir)
-	if err != nil {
-		panic("rechook: LEGION_RECORD_RAW names " + dir + ", and the process has no directory to read that against: " + err.Error())
+	if !filepath.IsAbs(dir) {
+		// os.Getwd looks at what $PWD names, and that would count as a look of the program.
+		at, err := syscall.Getwd()
+		if err != nil {
+			panic("rechook: LEGION_RECORD_RAW names " + dir + ", and the process has no directory to read that against: " + err.Error())
+		}
+		dir = at + "/" + dir
 	}
-	return whole
+	return filepath.Clean(dir)
 }
 
 type pkgLine struct {
