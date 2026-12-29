@@ -88,7 +88,7 @@ func (s *Postgres) LockCheckWakeLease(ctx context.Context, tx pgx.Tx, issue stri
 
 // ExpediteOutbox makes a waiting row due at now, but never before the time that the last answer to its send named.
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
-	const due = `greatest($2::timestamptz, (send_fault->>'not_before')::timestamptz)`
+	const due = `$2::timestamptz`
 	tag, err := tx.Exec(ctx, "update outbox set next_at = "+due+" where id = $1 and next_at > "+due, row.ID, now)
 	if err != nil {
 		return false, fmt.Errorf("expedite outbox row %d: %w", row.ID, err)
