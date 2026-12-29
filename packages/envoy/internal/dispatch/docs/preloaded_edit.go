@@ -15,14 +15,20 @@ type preloadedEdit struct {
 
 type preloadedEditKey struct{}
 
-// LoadBeforeLock takes artifactID's edit turn and loads the stored document before the request
-// opens its transaction. Conditional edits count toward the shared queue; unconditional edits
-// wait without a queue place. The caller releases the turn when its edit ends. A resident room
-// needs no preload. A failed load releases the turn and returns the error; a nil document falls
-// back to the locked load.
+// LoadBeforeLock takes artifactID's edit turn, asks the other servers to store what their rooms
+// hold of the document, and loads the stored document, all before the request opens its
+// transaction. Conditional edits count toward the shared queue; unconditional edits wait without
+// a queue place. The caller releases the turn when its edit ends. A resident room needs no
+// preload. A failed question or load releases the turn and returns the error; a nil document
+// falls back to the locked load.
 func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error) {
 	release, err := s.acquireEditTurn(ctx, artifactID, conditional)
 	if err != nil {
+		return nil, nil, err
+	}
+	ctx, err = s.askBeforeLock(ctx, artifactID)
+	if err != nil {
+		release()
 		return nil, nil, err
 	}
 	defer s.hooks.parkLiveWrite(s.logger, artifactID, PauseBeforeLock)
