@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -66,7 +66,7 @@ func seedGroupsTimeline(t *testing.T, database *store.Store, firstSessions []str
 
 func readGroupsTimeline(t *testing.T, database *store.Store, query string) groupsTimeline {
 	t.Helper()
-	return testserver.DecodeDeliveryBody[groupsTimeline](t, database, api.DeliveryLiveTimelineForTest, query)
+	return testserver.DecodeDeliveryBody[groupsTimeline](t, database, core.DeliveryLiveTimelineForTest, query)
 }
 
 func (body groupsTimeline) parentAgents() map[string]string {
@@ -97,7 +97,7 @@ func TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs(t *testing.T) {
 	if got := body.parentAgents(); !reflect.DeepEqual(got, wantAgents) {
 		t.Errorf("parent_agent by PR = %v, want %v", got, wantAgents)
 	}
-	wantCounts := map[string]int{value: 2, "Reviewer": 1, api.DeliveryNoSessionForTest: 1}
+	wantCounts := map[string]int{value: 2, "Reviewer": 1, core.DeliveryNoSessionForTest: 1}
 	if got := body.FacetCounts["parent_agent"]; !reflect.DeepEqual(got, wantCounts) {
 		t.Errorf("facet_counts.parent_agent = %v, want %v", got, wantCounts)
 	}
@@ -151,8 +151,8 @@ func TestGroupedMeasuresMatchTheTimelines(t *testing.T) {
 	group := createSessionGroup(t, database, "Planners", "s1", "s2")
 	query := groupsWindow + "&parent_agent=group:" + group.ID
 	timeline := testserver.DecodeDeliveryBody[struct {
-		Measures api.DeliveryMeasuresResponseForTest `json:"measures"`
-	}](t, database, api.DeliveryLiveTimelineForTest, query)
+		Measures core.DeliveryMeasuresResponseForTest `json:"measures"`
+	}](t, database, core.DeliveryLiveTimelineForTest, query)
 	got, want := timeline.Measures, getDeliveryMeasures(t, database, query)
 	got.ComputedAt, want.ComputedAt = time.Time{}, time.Time{}
 	if !reflect.DeepEqual(got, want) {

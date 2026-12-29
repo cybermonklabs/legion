@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
@@ -100,29 +101,29 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 			t.Fatalf("%d days: read the timeline's population: %v", days, err)
 		}
 		every := pop
-		(*api.DeliveryPopulationJobsByRunForTest(&every)) = make(map[int64][]delivery.DeliveryRunJob, len(api.DeliveryPopulationApplyRunsForTest(&pop)))
-		(*api.DeliveryPopulationWindowJobsForTest(&every)) = make(map[int64][]delivery.DeliveryRunJob, len(api.DeliveryPopulationWindowRunsForTest(&pop)))
+		(*core.DeliveryPopulationJobsByRunForTest(&every)) = make(map[int64][]delivery.DeliveryRunJob, len(core.DeliveryPopulationApplyRunsForTest(&pop)))
+		(*core.DeliveryPopulationWindowJobsForTest(&every)) = make(map[int64][]delivery.DeliveryRunJob, len(core.DeliveryPopulationWindowRunsForTest(&pop)))
 		read, held := 0, 0
-		for _, run := range api.DeliveryPopulationApplyRunsForTest(&pop) {
+		for _, run := range core.DeliveryPopulationApplyRunsForTest(&pop) {
 			jobs := loadJobs(run)
-			(*api.DeliveryPopulationJobsByRunForTest(&every))[run.RunID] = jobs
-			read, held = read+len((*api.DeliveryPopulationJobsByRunForTest(&pop))[run.RunID]), held+len(jobs)
+			(*core.DeliveryPopulationJobsByRunForTest(&every))[run.RunID] = jobs
+			read, held = read+len((*core.DeliveryPopulationJobsByRunForTest(&pop))[run.RunID]), held+len(jobs)
 		}
 		if read >= held {
-			t.Errorf("%d days: the timeline read %d jobs of its %d apply runs, which hold %d: want the production and the failed ones alone, fewer than every job", days, read, len(api.DeliveryPopulationApplyRunsForTest(&pop)), held)
+			t.Errorf("%d days: the timeline read %d jobs of its %d apply runs, which hold %d: want the production and the failed ones alone, fewer than every job", days, read, len(core.DeliveryPopulationApplyRunsForTest(&pop)), held)
 		}
 		windowRead, windowHeld := 0, 0
-		for _, run := range api.DeliveryPopulationWindowRunsForTest(&pop) {
+		for _, run := range core.DeliveryPopulationWindowRunsForTest(&pop) {
 			jobs := loadJobs(run)
-			(*api.DeliveryPopulationWindowJobsForTest(&every))[run.RunID] = jobs
-			windowRead, windowHeld = windowRead+len((*api.DeliveryPopulationWindowJobsForTest(&pop))[run.RunID]), windowHeld+len(jobs)
+			(*core.DeliveryPopulationWindowJobsForTest(&every))[run.RunID] = jobs
+			windowRead, windowHeld = windowRead+len((*core.DeliveryPopulationWindowJobsForTest(&pop))[run.RunID]), windowHeld+len(jobs)
 		}
 		if windowRead >= windowHeld {
-			t.Errorf("%d days: the timeline's measures read %d jobs of its %d window deploy runs, which hold %d: want the judged production jobs alone, fewer than every job", days, windowRead, len(api.DeliveryPopulationWindowRunsForTest(&pop)), windowHeld)
+			t.Errorf("%d days: the timeline's measures read %d jobs of its %d window deploy runs, which hold %d: want the judged production jobs alone, fewer than every job", days, windowRead, len(core.DeliveryPopulationWindowRunsForTest(&pop)), windowHeld)
 		}
 
-		got := api.DeliveryTimelineComputeForTest(fixture.Settings, pop, from, to, to)
-		want := api.DeliveryTimelineComputeForTest(fixture.Settings, every, from, to, to)
+		got := core.DeliveryTimelineComputeForTest(fixture.Settings, pop, from, to, to)
+		want := core.DeliveryTimelineComputeForTest(fixture.Settings, every, from, to, to)
 		gotBody, err := json.Marshal(got)
 		if err != nil {
 			t.Fatalf("encode: %v", err)

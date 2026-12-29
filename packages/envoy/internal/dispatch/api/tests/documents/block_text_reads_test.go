@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -80,8 +81,8 @@ func TestTheBlocksOfALargeDocumentAtACutArePickedOnce(t *testing.T) {
 		name, statement string
 		blocks          int
 	}{
-		{"the digests of the blocks at a cut", api.BlockDigestsAtTheCutStatementForTest, large + 1 + len(refstest.Kept(refstest.SeededVersions))},
-		{"the texts of the checks at a cut", api.CheckTextsAtTheCutStatementForTest, large / 8},
+		{"the digests of the blocks at a cut", core.BlockDigestsAtTheCutStatementForTest, large + 1 + len(refstest.Kept(refstest.SeededVersions))},
+		{"the texts of the checks at a cut", core.CheckTextsAtTheCutStatementForTest, large / 8},
 	} {
 		bound, err := asof.Bind(read.statement, asof.CutAt(time.Now().Add(time.Hour)))
 		if err != nil {
@@ -147,8 +148,8 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 	if err != nil {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
-	search := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: textsWords, Limit: api.SearchDefaultLimitForTest, Who: caller.Recorded(), Viewer: viewer})
-	present := api.SearchKindsStatementsForTest(api.SearchKindsForTest(0))
+	search := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: textsWords, Limit: core.SearchDefaultLimitForTest, Who: caller.Recorded(), Viewer: viewer})
+	present := core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))
 	hit := func(row map[string]any) string {
 		if fmt.Sprint(row["id"]) != document.ID {
 			return ""
@@ -167,24 +168,24 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 	return []refstest.BlockTextRead{
 		{
 			Name:  "the blocks of a document at a cut",
-			Read:  sent(func(row map[string]any) string { return fmt.Sprintf("%v: %v", row["block_id"], row["text_sha256"]) }, atTheCut(api.BlockDigestsAtTheCutStatementForTest), document.ID, pin),
+			Read:  sent(func(row map[string]any) string { return fmt.Sprintf("%v: %v", row["block_id"], row["text_sha256"]) }, atTheCut(core.BlockDigestsAtTheCutStatementForTest), document.ID, pin),
 			Want:  strings.Join(digests, "\n"),
 			Takes: digestTakes,
 		},
 		{
 			Name:  "the checks of a document at a cut",
-			Read:  sent(func(row map[string]any) string { return fmt.Sprintf("%v: %v", row["block_id"], row["text"]) }, atTheCut(api.CheckTextsAtTheCutStatementForTest), document.ID, pin),
+			Read:  sent(func(row map[string]any) string { return fmt.Sprintf("%v: %v", row["block_id"], row["text"]) }, atTheCut(core.CheckTextsAtTheCutStatementForTest), document.ID, pin),
 			Want:  textsCheck + ": " + textsCheckText,
 			Takes: checkTakes,
 		},
 		{
 			Name: "the covered block of a search's keyword hit",
-			Read: sent(hit, api.SearchStatementsKeywordForTest(present), testserver.PresentKeywordArguments(t, t.Context(), database, search)...),
+			Read: sent(hit, core.SearchStatementsKeywordForTest(present), testserver.PresentKeywordArguments(t, t.Context(), database, search)...),
 			Want: "document <nil>",
 		},
 		{
 			Name: "the covered block of a search's meaning hit",
-			Read: sent(hit, api.SearchStatementsMeaningEveryForTest(present), testserver.PresentMeaningArguments(t, t.Context(), database, search, apitest.QueryVector(), textsModel)...),
+			Read: sent(hit, core.SearchStatementsMeaningEveryForTest(present), testserver.PresentMeaningArguments(t, t.Context(), database, search, apitest.QueryVector(), textsModel)...),
 			Want: "document " + kept,
 			Takes: []string{
 				refstest.TakeText(refstest.SeededItem(1), refstest.SeededWriter(1, latest)),
@@ -201,7 +202,7 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 					}
 					if body, err := json.Marshal(value); err == nil && json.Unmarshal(body, &readings) == nil &&
 						len(readings) == 1 && readings[0].Block != nil {
-						return *readings[0].Block + ": " + api.DerefForTest(readings[0].Text)
+						return *readings[0].Block + ": " + core.DerefForTest(readings[0].Text)
 					}
 				}
 				return "no reading"
@@ -209,7 +210,7 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 			Want:  kept + ": " + document.Item(3, latest),
 			Takes: takesKept,
 		},
-		{Name: "approvedCheckHistorySQL", Read: sent(approved, api.ApprovedCheckHistorySQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
+		{Name: "approvedCheckHistorySQL", Read: sent(approved, core.ApprovedCheckHistorySQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
 		{Name: "approvedCheckIndexSQL", Read: sent(approved, api.ApprovedCheckIndexSQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
 		{
 			Name: "indexedCheckBlock of a kept block",
@@ -231,7 +232,7 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 			Name: "fallbackMarkedVersionsSQL",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 				var before, now string
-				err := tx.QueryRow(ctx, api.FallbackMarkedVersionsSQLForTest, []string{document.ID}, []string{kept}, []string{"acme/widgets"}, []string{textsCommit}, []int32{3}).
+				err := tx.QueryRow(ctx, core.FallbackMarkedVersionsSQLForTest, []string{document.ID}, []string{kept}, []string{"acme/widgets"}, []string{textsCommit}, []int32{3}).
 					Scan(nil, nil, nil, &before, &now, nil, nil, nil, nil)
 				return before + "\n" + now, err
 			},

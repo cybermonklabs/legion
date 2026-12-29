@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -36,10 +37,10 @@ func podsListener(t *testing.T) string {
 	return listener.URL
 }
 
-func podsHandler(t *testing.T, envoyURL string, reader api.PodReader) http.Handler {
+func podsHandler(t *testing.T, envoyURL string, reader core.PodReader) http.Handler {
 	t.Helper()
 	database := storetest.Open(t)
-	deps := api.Deps{
+	deps := core.Deps{
 		Store:       database,
 		Identity:    apitest.HeaderIdentity(database),
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
@@ -65,7 +66,7 @@ func TestAgentPodsAnswersEachNamedSessionWithABinding(t *testing.T) {
 		if !strings.Contains(response.Body.String(), `"disk_bytes":null`) {
 			t.Errorf("GET %s/agents/pods: body = %s, want disk_bytes null where the reader measured no use", prefix, response.Body.String())
 		}
-		answer := apitest.DecodeBody[api.PageForTest[api.AgentPodRowForTest]](t, response)
+		answer := apitest.DecodeBody[core.PageForTest[api.AgentPodRowForTest]](t, response)
 		if len(answer.Items) != 1 {
 			t.Fatalf("GET %s/agents/pods: items = %+v, want only the session with a binding", prefix, answer.Items)
 		}
@@ -96,7 +97,7 @@ func TestAgentPodsAnswersEmptyWhenTelemetryIsNotConfigured(t *testing.T) {
 				prefix, response.Code, response.Body.String())
 			continue
 		}
-		if items := apitest.DecodeBody[api.PageForTest[api.AgentPodRowForTest]](t, response).Items; len(items) != 0 {
+		if items := apitest.DecodeBody[core.PageForTest[api.AgentPodRowForTest]](t, response).Items; len(items) != 0 {
 			t.Errorf("GET %s/agents/pods: items = %+v, want none", prefix, items)
 		}
 	}
@@ -107,7 +108,7 @@ func TestAgentPodsRefusesWithoutLocationsOrSeries(t *testing.T) {
 	listener := podsListener(t)
 	for _, row := range []struct {
 		name   string
-		reader api.PodReader
+		reader core.PodReader
 		says   string
 	}{
 		{"no locations", &apitest.FakePodReader{BindingErr: podview.ErrNoLocations}, "DISPATCH_POD_VIEW_LOCATIONS names no cluster/namespace pair"},
@@ -165,7 +166,7 @@ func TestAgentPodsIgnoresUntrustedRosterHosts(t *testing.T) {
 					t.Fatalf("%s: status %d: %s", prefix, response.Code, response.Body.String())
 				}
 				var pods []string
-				for _, row := range apitest.DecodeBody[api.PageForTest[api.AgentPodRowForTest]](t, response).Items {
+				for _, row := range apitest.DecodeBody[core.PageForTest[api.AgentPodRowForTest]](t, response).Items {
 					pods = append(pods, row.Pod)
 				}
 				var want []string
@@ -224,7 +225,7 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 							t.Fatal(err)
 						}
 					} else {
-						items = apitest.DecodeBody[api.PageForTest[struct {
+						items = apitest.DecodeBody[core.PageForTest[struct {
 							SessionID string `json:"session_id"`
 						}]](t, response).Items
 					}
@@ -388,7 +389,7 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 		// The v1 full list is an array; every other read here is a page.
 		var items []map[string]any
 		if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
-			items = apitest.DecodeBody[api.PageForTest[map[string]any]](t, response).Items
+			items = apitest.DecodeBody[core.PageForTest[map[string]any]](t, response).Items
 		}
 		var ids []string
 		for _, item := range items {

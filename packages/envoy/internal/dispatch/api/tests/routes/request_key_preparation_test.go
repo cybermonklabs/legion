@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
@@ -24,7 +25,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 	files := &apitest.AgentUploadRepeatFiles{Memory: filestest.NewMemory()}
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Files: files})
 	mounted := api.V1RouteForTest(served, testserver.KeyedRigRoute("/api/v1/projects/{key}/artifacts"))
-	wildcards := api.PatternWildcards(mounted.Pattern)
+	wildcards := core.PatternWildcards(mounted.Pattern)
 	content := strings.Repeat("x", api.KeyedBodyInMemoryForTest+1)
 	if int64(len(content)) > mounted.BodyLimit.Bytes {
 		t.Fatal("the spool fixture exceeds the upload route's body limit")
@@ -66,7 +67,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 		if entries, err := os.ReadDir(spool); err != nil || len(entries) != 0 {
 			t.Errorf("after cleanup: entries=%v err=%v, want no spool", entries, err)
 		}
-		if read, length, ok := api.ReceivingBodiesReceivedForTest(api.ServerReceivingForTest(served), "alice", key); ok {
+		if read, length, ok := core.ReceivingBodiesReceivedForTest(api.ServerReceivingForTest(served), "alice", key); ok {
 			t.Errorf("after cleanup: receiving=%d of %d, want no receiving count", read, length)
 		}
 		if keys := apitest.CountRequestKeys(t, database); keys != wantKeys {
@@ -90,7 +91,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 		var recovered any
 		func() {
 			defer func() { recovered = recover() }()
-			_, prepared, _ := api.ServerPrepareKeyedRequestForTest(served, httptest.NewRecorder(), request(t, key, strings.NewReader(content)), &mounted, wildcards, api.KeyedRouteForTest{}, func(_ *http.Request, discarded bool) (bool, error) {
+			_, prepared, _ := api.ServerPrepareKeyedRequestForTest(served, httptest.NewRecorder(), request(t, key, strings.NewReader(content)), &mounted, wildcards, core.KeyedRouteForTest{}, func(_ *http.Request, discarded bool) (bool, error) {
 				inspected = true
 				if discarded {
 					t.Fatal("the first request was inspected as a discarded repeat")
@@ -114,7 +115,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 		inspected := false
 		func() {
 			var inspectedSpool string
-			r, prepared, ready := api.ServerPrepareKeyedRequestForTest(served, httptest.NewRecorder(), request(t, key, strings.NewReader(content)), &mounted, wildcards, api.KeyedRouteForTest{}, func(_ *http.Request, discarded bool) (bool, error) {
+			r, prepared, ready := api.ServerPrepareKeyedRequestForTest(served, httptest.NewRecorder(), request(t, key, strings.NewReader(content)), &mounted, wildcards, core.KeyedRouteForTest{}, func(_ *http.Request, discarded bool) (bool, error) {
 				inspected = true
 				if discarded {
 					t.Fatal("the first request was inspected as a discarded repeat")
@@ -147,12 +148,12 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 		var recovered any
 		func() {
 			defer func() { recovered = recover() }()
-			_, prepared, _ := api.ServerPrepareKeyedRequestForTest(served, httptest.NewRecorder(), request(t, key, body), &mounted, wildcards, api.KeyedRouteForTest{}, func(_ *http.Request, discarded bool) (bool, error) {
+			_, prepared, _ := api.ServerPrepareKeyedRequestForTest(served, httptest.NewRecorder(), request(t, key, body), &mounted, wildcards, core.KeyedRouteForTest{}, func(_ *http.Request, discarded bool) (bool, error) {
 				inspected = true
 				if !discarded {
 					t.Fatal("the held key was not inspected as a discarded repeat")
 				}
-				if read, length, ok := api.ReceivingBodiesReceivedForTest(api.ServerReceivingForTest(served), "alice", key); !ok || read != 0 || length != int64(len(content)) {
+				if read, length, ok := core.ReceivingBodiesReceivedForTest(api.ServerReceivingForTest(served), "alice", key); !ok || read != 0 || length != int64(len(content)) {
 					t.Fatalf("before the repeat drain: receiving=%d of %d (%v), want 0 of %d", read, length, ok, len(content))
 				}
 				panic(sentinel)

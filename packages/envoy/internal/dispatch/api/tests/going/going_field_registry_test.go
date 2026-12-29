@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
@@ -38,8 +39,8 @@ var fieldRegistryCases = []fieldRegistryCase{
 func TestEveryWriteToolNamesItsRoutes(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{})) {
-		if route.Method != http.MethodGet && route.Read.Writes != api.ReadWritesNothingForTest {
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		if route.Method != http.MethodGet && route.Read.Writes != core.ReadWritesNothingForTest {
 			mounted[route.Method+" "+route.Pattern] = true
 		}
 	}

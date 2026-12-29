@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // A role's name can give a project in three places: before the dot of a claim, in a Legion role, and by the issue that a Legion
@@ -42,7 +42,7 @@ func TestAnAgentIsListedWithoutItsRoleForAHiddenProject(t *testing.T) {
 		if path == "/api/v1/agents" {
 			agents = apitest.DecodeBody[[]agent](t, response)
 		} else {
-			agents = apitest.DecodeBody[api.PageForTest[agent]](t, response).Items
+			agents = apitest.DecodeBody[core.PageForTest[agent]](t, response).Items
 		}
 		if len(agents) != 1 || agents[0].SessionID != session || !slices.Equal(agents[0].Roles, want) {
 			t.Errorf("GET %s as %s lists %+v, want %s with the roles %q", path, login, agents, session, want)

@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func WriteAgentReply(t *testing.T, into api.QueryerForTest, parent, kind, id string, at time.Time) string {
+func WriteAgentReply(t *testing.T, into core.QueryerForTest, parent, kind, id string, at time.Time) string {
 	t.Helper()
 	var written string
 	if err := into.QueryRow(context.Background(), apitest.WriteAgentReplyInsert,
@@ -21,7 +21,7 @@ func WriteAgentReply(t *testing.T, into api.QueryerForTest, parent, kind, id str
 	return written
 }
 
-func DatabaseNow(t *testing.T, into api.QueryerForTest) time.Time {
+func DatabaseNow(t *testing.T, into core.QueryerForTest) time.Time {
 	t.Helper()
 	var at time.Time
 	if err := into.QueryRow(context.Background(), `select now()`).Scan(&at); err != nil {

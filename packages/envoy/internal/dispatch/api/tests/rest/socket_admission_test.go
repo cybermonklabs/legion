@@ -17,7 +17,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -104,7 +105,7 @@ func TestARestrictedMemberIsRefusedEitherSocket(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created).PrimaryArtifactID
 	const restricted = "rita@d.example"
-	testserver.SeedMember(t, database, api.Deps{Events: events.NewBroker()}, restricted, "restricted", "TEST")
+	testserver.SeedMember(t, database, core.Deps{Events: events.NewBroker()}, restricted, "restricted", "TEST")
 	generation, err := sessions.EnsureSession(context.Background(), restricted)
 	if err != nil {
 		t.Fatalf("establish %s's session: %v", restricted, err)

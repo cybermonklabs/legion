@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -69,7 +70,7 @@ func newRoundTripListener(t *testing.T, onList func()) *httptest.Server {
 func storeFreshRouteRoster(t *testing.T, database *store.Store, listenerURL string) http.Handler {
 	t.Helper()
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, EnvoyURL: listenerURL})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = time.Hour
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = time.Hour
 	apitest.RoundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
 	var fresh bool
 	if err := database.Pool.QueryRow(t.Context(), `select answered and expires_at > now() + interval '30 minutes' from route_roster`).Scan(&fresh); err != nil || !fresh {
@@ -105,7 +106,7 @@ func routeIssue(t *testing.T, handler http.Handler, key string) {
 
 func replaceOneListedAskWithARoutedOne(t *testing.T, handler http.Handler) {
 	t.Helper()
-	listed := apitest.RoundTripSeedRead[[]api.InboxAskForTest](t, handler, "/api/v1/inbox?"+projectInboxForm)
+	listed := apitest.RoundTripSeedRead[[]core.InboxAskForTest](t, handler, "/api/v1/inbox?"+projectInboxForm)
 	resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+listed[len(listed)-1].ID+"/resolve", map[string]any{
 		"kind": "resolved", "reason": "Makes room for a routed ask.", "actor": apitest.SessionActor(),
 	})

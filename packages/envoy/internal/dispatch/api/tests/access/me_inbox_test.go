@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -105,7 +106,7 @@ func readAs(t *testing.T, handler http.Handler, target string, trees bool, ifNon
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	if trees {
-		request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 	}
 	if ifNoneMatch != "" {
 		request.Header.Set("If-None-Match", ifNoneMatch)
@@ -305,13 +306,13 @@ func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
 			request.Header.Set("If-None-Match", ifNoneMatch)
 		}
 		response := httptest.NewRecorder()
-		api.WithAPIVersionForTest(api.ApiV2ForTest, func(w http.ResponseWriter, r *http.Request) {
-			api.ServerWriteMeInboxForTest((&api.ServerForTest{}), w, r, body)
+		api.WithAPIVersionForTest(core.ApiV2ForTest, func(w http.ResponseWriter, r *http.Request) {
+			api.ServerWriteMeInboxForTest((&api.ServerForTest{Server: &core.Server{}}), w, r, body)
 		})(response, request)
 		return response
 	}
 	want := httptest.NewRecorder()
-	api.WriteJSON(want, http.StatusOK, body)
+	core.WriteJSON(want, http.StatusOK, body)
 	first := write(body, "")
 	tag := first.Header().Get("ETag")
 	if first.Code != http.StatusOK || first.Body.String() != want.Body.String() || !apitest.StrongETag(tag) {

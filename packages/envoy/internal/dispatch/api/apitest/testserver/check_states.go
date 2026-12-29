@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-var CheckStatesTestSchedule = *api.NewCheckStatesScheduleForTest(api.CheckStatesScheduleFieldsForTest{
+var CheckStatesTestSchedule = *core.NewCheckStatesScheduleForTest(core.CheckStatesScheduleFieldsForTest{
 	MinGap: 50 * time.Millisecond, Retry: 30 * time.Second, RetryMax: 10 * time.Minute,
-	Batch: 20, Rounds: 5, Part: (*api.CheckStatesSchedulePartForTest(&api.CheckStatesProductionForTest)),
+	Batch: 20, Rounds: 5, Part: (*core.CheckStatesSchedulePartForTest(&api.CheckStatesProductionForTest)),
 })
 
 func NewSettlerServer(t *testing.T, database *store.Store) (*api.ServerForTest, *apitest.GitHubTrap) {
@@ -80,10 +81,10 @@ func NewCheckStatesRigOf(t *testing.T, verification string, options apitest.Chec
 
 func (r *CheckStatesRig) NewSettler(t *testing.T, caller string) *api.CheckStatesSettlerForTest {
 	t.Helper()
-	return r.SettlerOf(t, (*api.ServerDepsForTest(r.Served)), caller, api.CheckStatesHooksForTest{})
+	return r.SettlerOf(t, (*api.ServerDepsForTest(r.Served)), caller, core.CheckStatesHooksForTest{})
 }
 
-func (r *CheckStatesRig) SettlerOf(t *testing.T, deps api.Deps, caller string, hooks api.CheckStatesHooksForTest) *api.CheckStatesSettlerForTest {
+func (r *CheckStatesRig) SettlerOf(t *testing.T, deps core.Deps, caller string, hooks core.CheckStatesHooksForTest) *api.CheckStatesSettlerForTest {
 	t.Helper()
 	leases, err := r.Callers.For(caller)
 	if err != nil {
@@ -100,7 +101,7 @@ func (r *CheckStatesRig) CountedSettler(t *testing.T, caller string) (*api.Check
 		options.CiRecords = r.Listener.Reader
 	}
 	served, _ := NewSettlerServerWith(t, storetest.TracedStore(t, r.Database, counter), options)
-	return r.SettlerOf(t, (*api.ServerDepsForTest(served)), caller, api.CheckStatesHooksForTest{}), counter
+	return r.SettlerOf(t, (*api.ServerDepsForTest(served)), caller, core.CheckStatesHooksForTest{}), counter
 }
 
 func (r *CheckStatesRig) FileIssue(t *testing.T, title string) string {

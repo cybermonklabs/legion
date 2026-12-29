@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -234,7 +235,7 @@ func TestARewriteOfAnAskTheCallerCannotReadAnswersAsAMissingAsk(t *testing.T) {
 // it does not require, since no body is a Rewrite with no instructions.
 func TestTheDocumentsDeclareABodyForTheInstructedRewriteAlone(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIVersion(t, func(t *testing.T, version api.ApiVersionForTest) {
+	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
 		var document struct {
 			Paths map[string]map[string]json.RawMessage `json:"paths"`
 		}

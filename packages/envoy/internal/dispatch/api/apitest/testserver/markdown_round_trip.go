@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func RoundTripRefusals(t *testing.T) []apitest.RoundTripRefusal {
@@ -68,16 +68,16 @@ func RoundTripRefusals(t *testing.T) []apitest.RoundTripRefusal {
 
 	pastBytesRows := []string{"text past the bytes one document holds", "a file past the bytes one document holds holding a byte that is not UTF-8"}
 	for _, name := range pastBytesRows {
-		if pastBytes := rowNamed(name).Text; len(pastBytes) <= api.MaxDocumentMarkdownBytesForTest {
-			t.Fatalf("%q is %d bytes, want more than a document's %d", name, len(pastBytes), api.MaxDocumentMarkdownBytesForTest)
+		if pastBytes := rowNamed(name).Text; len(pastBytes) <= core.MaxDocumentMarkdownBytesForTest {
+			t.Fatalf("%q is %d bytes, want more than a document's %d", name, len(pastBytes), core.MaxDocumentMarkdownBytesForTest)
 		}
 	}
 	unended := rowNamed("text at the bytes whose rendering adds a final line feed").Text
-	if len(unended) != api.MaxDocumentMarkdownBytesForTest || strings.HasSuffix(unended, "\n") {
-		t.Fatalf("the text is %d bytes, want a document's %d with no final line feed", len(unended), api.MaxDocumentMarkdownBytesForTest)
+	if len(unended) != core.MaxDocumentMarkdownBytesForTest || strings.HasSuffix(unended, "\n") {
+		t.Fatalf("the text is %d bytes, want a document's %d with no final line feed", len(unended), core.MaxDocumentMarkdownBytesForTest)
 	}
-	if escaped := rowNamed("text whose rendering escapes 1,100 backticks past the bytes").Text; len(escaped) != api.MaxDocumentMarkdownBytesForTest-1_000 {
-		t.Fatalf("the text is %d bytes, want a thousand short of a document's %d", len(escaped), api.MaxDocumentMarkdownBytesForTest)
+	if escaped := rowNamed("text whose rendering escapes 1,100 backticks past the bytes").Text; len(escaped) != core.MaxDocumentMarkdownBytesForTest-1_000 {
+		t.Fatalf("the text is %d bytes, want a thousand short of a document's %d", len(escaped), core.MaxDocumentMarkdownBytesForTest)
 	}
 	if blank := rowNamed("text strings.TrimSpace empties, past the elements one write may make").Text; strings.TrimSpace(blank) != "" {
 		t.Fatal("the no-break space paragraphs are not blank to strings.TrimSpace")

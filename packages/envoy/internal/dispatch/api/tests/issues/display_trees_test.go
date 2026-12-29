@@ -14,9 +14,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -252,7 +252,7 @@ func TestACommentEventCarriesTheTreeOfTheQuestionItReplies(t *testing.T) {
 		t.Fatalf("the event log carried no comment.created: %+v", events)
 	}
 
-	frame := api.EventDisplayTreesForTest(model.Event{Type: "comment.created", Payload: model.CommentEventPayload{
+	frame := core.EventDisplayTreesForTest(model.Event{Type: "comment.created", Payload: model.CommentEventPayload{
 		Comment: model.Comment{Body: reply}, AskQuestion: question,
 	}})
 	if want := pmdoc.DisplayJSON(question, pmdoc.DisplayLatest); !bytes.Equal(frame["payload.ask_question"], want) {
@@ -472,10 +472,10 @@ func commentsToFill() []model.Comment {
 	return comments
 }
 
-func builtShapedComments(comments []model.Comment, trees bool) []api.ShapedCommentForTest {
-	reader := api.BuiltDisplayTreesForTest(trees)
-	reads := api.ShapedCommentsForTest(comments, reader)
-	api.DisplayTreeReaderResolveForTest(reader)
+func builtShapedComments(comments []model.Comment, trees bool) []core.ShapedCommentForTest {
+	reader := core.BuiltDisplayTreesForTest(trees)
+	reads := core.ShapedCommentsForTest(comments, reader)
+	core.DisplayTreeReaderResolveForTest(reader)
 	return reads
 }
 
@@ -506,7 +506,7 @@ func TestReadersOfOneListAtOnceAreAnsweredTheSameTrees(t *testing.T) {
 	t.Parallel()
 	comments := commentsToFill()
 	want := builtShapedComments(comments, true)
-	answers := make([][]api.ShapedCommentForTest, 8)
+	answers := make([][]core.ShapedCommentForTest, 8)
 	var readers sync.WaitGroup
 	for reader := range answers {
 		readers.Add(1)

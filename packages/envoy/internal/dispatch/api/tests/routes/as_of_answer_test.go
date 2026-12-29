@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -38,7 +39,7 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 			}
 		}()
 		api.ServeAtCutForTest(response, request, route, testserver.DeclaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
-			api.LeaveOutForTest(r.Context(), "/route_status", "/title")
+			core.LeaveOutForTest(r.Context(), "/route_status", "/title")
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("ETag", `"the present answer"`)
 			w.WriteHeader(http.StatusOK)
@@ -67,11 +68,11 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	presentBody := `{"route_status":"` + present + `","title":"Name the cut","design_gates":[]}`
 	serve := func(handler http.HandlerFunc) (response *httptest.ResponseRecorder, problems []string, aborted any) {
 		response = httptest.NewRecorder()
-		answer := api.NewPastAnswerForTest(api.PastAnswerFieldsForTest{ResponseWriter: response, Route: route, Absent: testserver.DeclaredAbsent(route), Cut: cut, Misnamed: func(_, problem string) {
+		answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: response, Route: route, Absent: testserver.DeclaredAbsent(route), Cut: cut, Misnamed: func(_, problem string) {
 			problems = append(problems, problem)
 		}})
 		defer func() { aborted = recover() }()
-		api.PastAnswerServeForTest(answer, httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil), handler)
+		core.PastAnswerServeForTest(answer, httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil), handler)
 		return response, problems, nil
 	}
 	writeHeaders := func(w http.ResponseWriter) {
@@ -88,7 +89,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 		{
 			name: "a member the route's list does not hold",
 			handler: func(w http.ResponseWriter, r *http.Request) {
-				api.LeaveOutForTest(r.Context(), "/route_status", "/title")
+				core.LeaveOutForTest(r.Context(), "/route_status", "/title")
 				writeHeaders(w)
 				_, _ = w.Write([]byte(presentBody))
 			},
@@ -97,7 +98,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 		{
 			name: "a body the members cannot be taken out of",
 			handler: func(w http.ResponseWriter, r *http.Request) {
-				api.LeaveOutForTest(r.Context(), "/route_status")
+				core.LeaveOutForTest(r.Context(), "/route_status")
 				writeHeaders(w)
 				_, _ = w.Write([]byte(strings.TrimSuffix(presentBody, "}")))
 			},
@@ -106,9 +107,9 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 		{
 			name: "a member named after the status was decided, with the status held",
 			handler: func(w http.ResponseWriter, r *http.Request) {
-				api.LeaveOutForTest(r.Context(), "/route_status")
+				core.LeaveOutForTest(r.Context(), "/route_status")
 				writeHeaders(w)
-				api.LeaveOutForTest(r.Context(), "/design_gates")
+				core.LeaveOutForTest(r.Context(), "/design_gates")
 				_, _ = w.Write([]byte(presentBody))
 			},
 			problem: "/design_gates",
@@ -136,7 +137,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	t.Run("a member named after the status went out", func(t *testing.T) {
 		response, problems, aborted := serve(func(w http.ResponseWriter, r *http.Request) {
 			writeHeaders(w)
-			api.LeaveOutForTest(r.Context(), "/route_status")
+			core.LeaveOutForTest(r.Context(), "/route_status")
 			_, _ = w.Write([]byte(presentBody))
 		})
 		if aborted != http.ErrAbortHandler {

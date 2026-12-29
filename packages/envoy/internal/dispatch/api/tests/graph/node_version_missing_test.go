@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -120,7 +121,7 @@ func requireVersionMarkdown(t *testing.T, handler http.Handler, artifactID strin
 			t.Errorf("GET %s: status=%d Content-Type=%q body=%s; want 200 JSON", read.path, response.Code, response.Header().Get("Content-Type"), response.Body.String())
 			continue
 		}
-		answered := apitest.DecodeBody[dispatchapi.ArtifactVersionTextForTest](t, response)
+		answered := apitest.DecodeBody[core.ArtifactVersionTextForTest](t, response)
 		want := markdown
 		if strings.HasSuffix(read.path, "?blocks=true") {
 			rendered, _, err := docs.VersionBlocks(versions.Stored{Text: markdown})
@@ -177,7 +178,7 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", planFileType, planText)
 	second := "# Plan\n\n## Goal\n\nShip the service.\n"
 	convertThePlan(t, handler, issue.Key, plan, second)
-	if _, err := dispatchapi.ServerDocumentVersionAtForTest((dispatchapi.NewServerForTest(dispatchapi.ServerFieldsForTest{Deps: deps})), t.Context(), plan, 1); err == nil || !strings.Contains(err.Error(), "version 1") {
+	if _, err := dispatchapi.ServerDocumentVersionAtForTest((dispatchapi.NewServerForTest(core.ServerFieldsForTest{Deps: deps})), t.Context(), plan, 1); err == nil || !strings.Contains(err.Error(), "version 1") {
 		t.Errorf("read footnotes' Markdown from the byte version: error=%v; want an error naming version 1", err)
 	}
 	third := "# Plan\n\n## Goal\n\nShip the service behind a flag.\n\n## Rollout\n\nOne region a day.\n"

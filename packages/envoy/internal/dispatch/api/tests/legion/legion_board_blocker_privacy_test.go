@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -49,7 +50,7 @@ func (world blockedAcrossProjects) liveBoard(t *testing.T, login string) []byte 
 	}
 	caller.Viewer = &viewer
 	frame := testserver.SubscribeFrame(legionIssueSub, testserver.LegionView("SEEN"))
-	frame.Caller, (*api.DeliverySubscriptionReaderEpochForTest(&frame)), frame.Visible = caller, api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(world.rig.Hub)).Epoch(), viewer.Sees
+	frame.Caller, (*core.DeliverySubscriptionReaderEpochForTest(&frame)), frame.Visible = caller, api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(world.rig.Hub)).Epoch(), viewer.Sees
 	conn := testserver.NewFakeLiveConn()
 	world.rig.Hub.Subscribe(conn, frame)
 	passLegionDue(t, world.rig)
@@ -95,7 +96,7 @@ func TestALegionCardThatAHiddenIssueBlocksSaysThatItIsBlocked(t *testing.T) {
 
 			requireBoard := func(what string, body []byte, want map[string]string, hides bool) {
 				t.Helper()
-				var board api.LegionBoardResponseForTest
+				var board core.LegionBoardResponseForTest
 				if err := json.Unmarshal(body, &board); err != nil {
 					t.Fatalf("%s: %v: %s", what, err, body)
 				}
@@ -179,7 +180,7 @@ func TestALegionBoardCountsNoHiddenIssue(t *testing.T) {
 			bodies["GET "+path] = response.Body.Bytes()
 		}
 		for what, body := range bodies {
-			var board api.LegionBoardResponseForTest
+			var board core.LegionBoardResponseForTest
 			if err := json.Unmarshal(body, &board); err != nil {
 				t.Fatalf("%s of %s: %v: %s", what, login, err, body)
 			}
@@ -233,11 +234,11 @@ func TestTheDaemonsSettingsReachOnlyAReaderOfEveryProject(t *testing.T) {
 		}
 		kept := map[string]string{}
 		for what, body := range bodies {
-			var board api.LegionBoardResponseForTest
+			var board core.LegionBoardResponseForTest
 			if err := json.Unmarshal(body, &board); err != nil {
 				t.Fatalf("%s of %s: %v: %s", what, login, err, body)
 			}
-			board.ComputedAt, board.Telemetry = time.Time{}, api.LegionBoardTelemetryForTest{}
+			board.ComputedAt, board.Telemetry = time.Time{}, core.LegionBoardTelemetryForTest{}
 			encoded, err := json.Marshal(board)
 			if err != nil {
 				t.Fatal(err)

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -611,7 +612,7 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			if accept.Code != http.StatusOK {
 				t.Fatalf("accept the retry = %d %s, want 200", accept.Code, accept.Body)
 			}
-			accepted := apitest.DecodeBody[api.AcceptedDeliveryForTest](t, accept)
+			accepted := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, accept)
 			if accepted.AcceptedAt == nil || accepted.AcceptedAs == nil || *accepted.AcceptedAs != api.AcceptedAsUserTurnForTest {
 				t.Fatalf("accepted retry = %+v, want accepted_at and accepted_as user_turn", accepted)
 			}
@@ -811,7 +812,7 @@ func TestEveryStopTheSessionAnswersCallsItsAudienceUnknown(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: the stop the session answered %s = %d %s, want 200", prefix, answer, response.Code, response.Body)
 			}
-			if recipients := apitest.DecodeBody[api.WriteRecipientFieldsForTest](t, response).Recipients; recipients == nil || recipients.Known {
+			if recipients := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, response).Recipients; recipients == nil || recipients.Known {
 				t.Errorf("%s: the stop the session answered %s named the recipients %+v, want an unknown audience", prefix, answer, recipients)
 			}
 		}
@@ -852,7 +853,7 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 					<-reply.Done()
 					return nil, reply.Err()
 				}}
-				served := api.RegisterForTest(http.NewServeMux(), lifetime, api.Deps{AgentStream: source, Clock: fake})
+				served := api.RegisterForTest(http.NewServeMux(), lifetime, core.Deps{AgentStream: source, Clock: fake})
 				outcome := make(chan error, 1)
 				go func() {
 					_, err := api.ServerWaitForAgentStopForTest(served, t.Context(), model.Actor{}, apitest.InterruptTestSession, "pending", start, deadline, pressTimeAt(start))
@@ -1399,7 +1400,7 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 				return agentstream.Frame(stopped), nil
 			}
 		}}
-		served := api.RegisterForTest(http.NewServeMux(), lifetime, api.Deps{AgentStream: source, Clock: fake})
+		served := api.RegisterForTest(http.NewServeMux(), lifetime, core.Deps{AgentStream: source, Clock: fake})
 		type result struct {
 			frame agentstream.Frame
 			err   error

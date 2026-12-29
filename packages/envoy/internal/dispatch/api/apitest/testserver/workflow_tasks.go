@@ -13,7 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
@@ -27,14 +28,14 @@ func NewTaskWorkflowRig(t *testing.T) TaskWorkflowRig {
 	t.Helper()
 	tour := NewRouteTour(t)
 	issue := tour.Issue(t)
-	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), nil).As}
+	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 }
 
 func (rig TaskWorkflowRig) ServeTaskPullIdentity(repo string, number int) {
 	repositoryID, pullID := apitest.TestPullIDs(repo, number)
 	rig.ServeRepositoryRead(repo)
 	rig.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), func(w http.ResponseWriter, _ *http.Request) {
-		api.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": number, "base": map[string]any{
+		core.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": number, "base": map[string]any{
 			"repo": map[string]any{"id": repositoryID, "full_name": repo},
 		}})
 	})
@@ -46,19 +47,19 @@ func (rig TaskWorkflowRig) ServeTaskPullIdentity(repo string, number int) {
 func (rig TaskWorkflowRig) ServeRepositoryRead(repo string) {
 	repositoryID, _ := apitest.TestPullIDs(repo, 0)
 	rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
-		api.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TourInstallation, "app_slug": "dispatch-tour", "permissions": map[string]string{"pull_requests": "read", "metadata": "read"}})
+		core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TourInstallation, "app_slug": "dispatch-tour", "permissions": map[string]string{"pull_requests": "read", "metadata": "read"}})
 	})
 	rig.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation), func(w http.ResponseWriter, _ *http.Request) {
-		api.WriteJSON(w, http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
+		core.WriteJSON(w, http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
 	})
 	rig.Github.Answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
-		api.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": repo, "default_branch": "main"})
+		core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": repo, "default_branch": "main"})
 	})
 }
 
 func (rig TaskWorkflowRig) RequestFor(t *testing.T, method, path string, caller TourCaller, body any) *http.Request {
 	t.Helper()
-	return rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: method, Pattern: "/api/v2/issues/" + rig.Issue.Key + path}}), TourRequest{As: caller, Body: body}, "")
+	return rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: "/api/v2/issues/" + rig.Issue.Key + path}}), TourRequest{As: caller, Body: body}, "")
 }
 
 func (rig TaskWorkflowRig) Call(t *testing.T, method, path string, caller TourCaller, body any) *httptest.ResponseRecorder {
@@ -103,7 +104,7 @@ func (rig TaskWorkflowRig) Worker(t *testing.T, name string) TourCaller {
 	t.Helper()
 	caller := NewBrokerCaller(t)
 	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Projects, answer.Session = []string{api.LegionProjectOfForTest(rig.Issue.Key)}, name
+	answer.Projects, answer.Session = []string{core.LegionProjectOfForTest(rig.Issue.Key)}, name
 	rig.BrokerSays(name, answer)
 	return TourCaller{Token: name, Broker: caller}
 }
@@ -158,7 +159,7 @@ func ManualOutsideTask(t *testing.T) (TaskWorkflowRig, TaskWorkflowRig, string, 
 	t.Helper()
 	source := NewTaskWorkflowRig(t)
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-	SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	apitest.SetIssueStatus(t, source.Handler, source.Issue.Key, "backlog")
 	taker, team := ActiveTaskTeam(t, source.RouteTour)
 	take := func() string {

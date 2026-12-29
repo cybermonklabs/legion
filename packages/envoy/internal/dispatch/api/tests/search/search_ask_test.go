@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -63,7 +63,7 @@ func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 		"selected": []string{"Brass"}, "text": "Brass resists wear.",
 	})
 	apitest.AnswerSearchAsk(t, handler, changed, map[string]any{
-		"text": "Neither metal: use steel.", "expected_answer_at": api.TimestampValueForTest(first.At),
+		"text": "Neither metal: use steel.", "expected_answer_at": core.TimestampValueForTest(first.At),
 	})
 	history := apitest.DecodeBody[apitest.AnswerHistoryRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+changed, nil, "alice"))
 	if len(history.Answers) != 2 {

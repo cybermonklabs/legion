@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,8 +50,8 @@ var callerValueChecks = []callerValueCheck{
 			switch kind := mount.rule().Kind; {
 			case testserver.JudgesItsWriterByBody(kind):
 				return !credential.person
-			case kind == api.CallerOwnSessionForTest:
-				return !api.ApiRouteDecodedForTest(mount.route)
+			case kind == core.CallerOwnSessionForTest:
+				return !core.ApiRouteDecodedForTest(mount.route)
 			}
 			return false
 		},
@@ -169,7 +170,7 @@ var callerValueChecks = []callerValueCheck{
 			if err := v.w.database.Pool.QueryRow(context.Background(), `select session from workflow_run_launches where run_id = $1::uuid`, run).Scan(&bound); err != nil {
 				t.Fatalf("read the session the launch of %s binds: %v", run, err)
 			}
-			if v.mount.method != http.MethodGet && session == api.LegionDaemonSessionOfForTest(v.mount.pathValue(built.send.target, "{key}")) {
+			if v.mount.method != http.MethodGet && session == core.LegionDaemonSessionOfForTest(v.mount.pathValue(built.send.target, "{key}")) {
 				return v.Send(t, callerBodyEdited(t, built.send, func(body map[string]any) { body["session"] = bound }), built.target)
 			}
 			const bind = `update workflow_run_launches set session = $2 where run_id = $1::uuid`
@@ -284,7 +285,7 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 		return "a 2xx", true
 	}
 	rule := v.mount.rule()
-	code := api.CallerRuleRefusalCodeForTest(rule)
+	code := core.CallerRuleRefusalCodeForTest(rule)
 	call, resolves := v.w.callOf(t, v.mount, v.kind, v.sent.send, v.sent.target)
 	if !resolves || !check.ruleAfter || code.IsZero() {
 		return "a 2xx", false
@@ -303,7 +304,7 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 	if ran > 0 || reply.status != moved.status || reply.code != name {
 		return fmt.Sprintf("%s, and through the route's own chain it was answered %s and ran the handler %d times", wanted, reply, ran), false
 	}
-	if api.KeyedMethodForTest(v.mount.route) && (!v.w.keyless(t, moved, v.sent.key) || !v.w.keyless(t, reply, key)) {
+	if core.KeyedMethodForTest(v.mount.route) && (!v.w.keyless(t, moved, v.sent.key) || !v.w.keyless(t, reply, key)) {
 		return fmt.Sprintf("%s, naming no Idempotency-Key and leaving no row under the key its request sent; through the route's own chain it was answered %s", wanted, reply), false
 	}
 	return "the caller rule's own 403 " + name + " from its late part", true
@@ -346,7 +347,7 @@ var callerHandlerChecks = []callerHandlerCheck{
 			issue := v.mount.pathValue(built.send.target, "{key}")
 			key := testserver.NewBrokerCaller(t)
 			token := "wait-architect-republication-" + uuid.NewString()
-			v.w.tour.BrokerSays(token, testserver.LiveDaemonTokenOf(key.Jkt, api.LegionProjectOfForTest(issue)))
+			v.w.tour.BrokerSays(token, testserver.LiveDaemonTokenOf(key.Jkt, core.LegionProjectOfForTest(issue)))
 			daemon := testserver.TourCaller{Token: token, Broker: key}
 			testserver.PublishPeopleArchitect(t, v.w.tour, issue, v.credentialActor(t, built).ID, daemon)
 			return v.Send(t, built.send, built.target)
@@ -479,13 +480,13 @@ func (v callerVary) Send(t *testing.T, send callerSend, target callerTarget) cal
 	return v.w.Send(t, v.mount, request)
 }
 
-func declaresActor(body api.RequestBodyForTest) bool {
+func declaresActor(body core.RequestBodyForTest) bool {
 	types := []any{body.Type}
 	for _, arm := range body.Arms {
 		types = append(types, arm)
 	}
 	for _, value := range types {
-		if value != nil && api.DeclaresMemberForTest(api.MembersDeclaredByForTest(reflect.TypeOf(value)), "actor") {
+		if value != nil && core.DeclaresMemberForTest(core.MembersDeclaredByForTest(reflect.TypeOf(value)), "actor") {
 			return true
 		}
 	}
@@ -524,7 +525,7 @@ func (v callerVary) Recorded(t *testing.T, built callerBuilt) []byte {
 			_ = json.Unmarshal(raw, &body)
 		}
 	}
-	if written, err := api.RecordedActorForTest(presented, actor, human, body.Actor); err == nil {
+	if written, err := core.RecordedActorForTest(presented, actor, human, body.Actor); err == nil {
 		actor = written
 	}
 	encoded, err := json.Marshal(actor.Recorded())

@@ -7,13 +7,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type checksTestOptions struct {
-	CiStamps                     api.CIStamps
+	CiStamps                     core.CIStamps
 	ProcessLiveWindow            time.Duration
 	CiRecords                    delivery.CIRecords
 	checkStatesCurrentHeadExpiry bool

@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -31,14 +31,14 @@ Check inventory labels independently of the repair.
 :::
 `, receipt))
 	planID := uuid.NewString()
-	selectPlan := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.Issue + "/plans/" + planID}})
+	selectPlan := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.Issue + "/plans/" + planID}})
 	body := map[string]any{
 		"source": "owner", "generation": 1, "artifact_id": document.ID, "version": 1,
 		"tasks": []any{apitest.CloseTask("repair", nil), apitest.CloseTask("unrelated", map[string]any{"fixes_defect": receipt})},
 	}
 	apitest.WantStatus(t, "select a stored plan with an authored defect", rig.Serve(rig.Request(t, selectPlan, testserver.TourRequest{As: rig.Daemon, Body: body}, "")), http.StatusOK)
 
-	readWorkflow := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/workflow"}})
+	readWorkflow := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/workflow"}})
 	selected := apitest.DecodeBody[struct {
 		Plan *model.PlanRecord `json:"plan"`
 	}](t, apitest.WantStatus(t, "read the selected authored plan", rig.Serve(rig.Request(t, readWorkflow, testserver.TourRequest{As: testserver.TourPerson("alice")}, "")), http.StatusOK)).Plan

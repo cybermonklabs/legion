@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -39,7 +40,7 @@ func TestTaskPlanReadsNamedOriginalPullThroughGitHubApp(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			const repo = "acme/widgets"
 			const other = 84
-			project := api.LegionProjectOfForTest(rig.Issue.Key)
+			project := core.LegionProjectOfForTest(rig.Issue.Key)
 			rig.ServeRepositoryRead(repo)
 			testserver.SetDefaultRepository(t, rig.Handler, project, repo)
 			apitest.WantStatus(t, "link an unrelated pull request", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
@@ -105,7 +106,7 @@ func TestAssignedReviewConfirmationFreezesOnlyTheObservedPullBase(t *testing.T) 
 			rig := testserver.NewTaskWorkflowRig(t)
 			const repo = "acme/widgets"
 			rig.ServeRepositoryRead(repo)
-			testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 			apitest.SeedExec(t, rig.Database, "record a different repository base tip", `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 				values ($1, 'main', $2, '{}', now())`, repo, strings.Repeat("d", 40))
@@ -152,7 +153,7 @@ func TestUnplannedWorkflowReportsOnlyTheOpeningGitHubReference(t *testing.T) {
 		t.Run(fmt.Sprintf("native import=%t", imported), func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
-			project := api.LegionProjectOfForTest(rig.Issue.Key)
+			project := core.LegionProjectOfForTest(rig.Issue.Key)
 			testserver.SetDefaultRepository(t, rig.Handler, project, "acme/widgets")
 			if imported {
 				created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -195,7 +196,7 @@ func TestUnplannedWorkflowReportsOnlyTheOpeningGitHubReference(t *testing.T) {
 func TestUnplannedWorkflowKeepsOnlyItsAttributedProtectedDelivery(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo = "acme/widgets"
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	apitest.SeedExec(t, rig.Database, "record the repository's protected default branch", `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, repo, apitest.TaskWorkflowHead)
@@ -216,7 +217,7 @@ func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t 
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repository, branch, claim = "acme/widgets", "legion/work", "legion-example-implementer"
 	const unassignedBranch = "legion/unassigned"
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repository)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repository)
 	team := testserver.ActivateTaskTeam(t, rig)
 	other := rig.RouteTour.Issue(t)
 	apitest.WriteHead(t, rig.Database, repository, 73, apitest.HeadCommit, "open", rig.Issue.Key)
@@ -307,7 +308,7 @@ func TestOpeningPullDefaultChecksUseTheSingleBoundSubject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo = "acme/widgets"
-	project := api.LegionProjectOfForTest(rig.Issue.Key)
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
 	rig.ServeRepositoryRead(repo)
 	testserver.SetDefaultRepository(t, rig.Handler, project, repo)
 	var issueReads atomic.Int64
@@ -413,7 +414,7 @@ func testOpeningPullDefaultRefusesAReplacement(t *testing.T, external string) {
 	const repo = "acme/widgets"
 	const number = 73
 	repositoryID, pullID := apitest.TestPullIDs(repo, number)
-	project := api.LegionProjectOfForTest(rig.Issue.Key)
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
 	rig.ServeRepositoryRead(repo)
 	testserver.SetDefaultRepository(t, rig.Handler, project, repo)
 	rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
@@ -501,7 +502,7 @@ func TestTaskWorkflowReadsTheReportedPullInItsOwnRepository(t *testing.T) {
 	const reportRepo = "acme/build"
 	rig.ServeRepositoryRead(originalRepo)
 	rig.ServeTaskPullIdentity(reportRepo, 73)
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), originalRepo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), originalRepo)
 	apitest.WantStatus(t, "link both pull requests to the issue", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
 		"external_links": []map[string]string{
 			{"url": "https://github.com/acme/widgets/pull/73"},
@@ -551,7 +552,7 @@ func TestBoundOriginalPullKeepsItsCanonicalIssueOnAttributionRefresh(t *testing.
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo = "acme/widgets"
 	rig.ServeRepositoryRead(repo)
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	apitest.WriteHead(t, rig.Database, repo, 73, apitest.TaskWorkflowHead, "open", "")
 	apitest.SeedExec(t, rig.Database, "seed exact repository evidence without any issue attribution", `
 		with original as (
@@ -579,7 +580,7 @@ func TestBoundOriginalPullKeepsItsCanonicalIssueOnAttributionRefresh(t *testing.
 	}
 
 	other := rig.RouteTour.Issue(t)
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(other.Key), repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(other.Key), repo)
 	apitest.WantStatus(t, "link the bound pull from another issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+other.Key,
 		map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/73"}}}, "alice"), http.StatusOK)
 	calls := testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
@@ -596,7 +597,7 @@ func TestRejectedTaskPlanDoesNotAttributeTheObservedOriginalPull(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo = "acme/widgets"
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	rig.SetPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
 	prior := testserver.ReadOriginalPullWorkflow(t, rig)
 	calls := testserver.ServeOriginalPullWithBody(t, rig, http.StatusOK, repo, "Dispatch: "+rig.Issue.Key)
@@ -625,7 +626,7 @@ func TestDuplicateTaskPullRefusalNamesOnlyAVisibleBoundTask(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo = "acme/widgets"
-	project := api.LegionProjectOfForTest(rig.Issue.Key)
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
 	rig.ServeRepositoryRead(repo)
 	testserver.SetDefaultRepository(t, rig.Handler, project, repo)
 	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
@@ -642,7 +643,7 @@ func TestDuplicateTaskPullRefusalNamesOnlyAVisibleBoundTask(t *testing.T) {
 		t.Fatalf("duplicate refusal must name the visible bound task: %s", body)
 	}
 	other := rig.RouteTour.Issue(t)
-	otherDaemon := testserver.OutageByItsDaemon(t, rig.RouteTour, api.LegionProjectOfForTest(other.Key), nil).As
+	otherDaemon := testserver.OutageByItsDaemon(t, rig.RouteTour, core.LegionProjectOfForTest(other.Key), nil).As
 	otherRig := testserver.TaskWorkflowRig{RouteTour: rig.RouteTour, Issue: other, Daemon: otherDaemon}
 	apitest.SeedExec(t, rig.Database, "make the original task's project private",
 		`update projects set visibility = 'private' where key = $1`, project)
@@ -676,10 +677,10 @@ func TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs(t *testing.T) {
 			if !test.unrecorded {
 				rig.ServeRepositoryRead(repo)
 			}
-			testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 			var recorded bool
 			if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (select from project_repository_ids
-				where project = $1 and repo = $2 and repository_id is not null)`, api.LegionProjectOfForTest(rig.Issue.Key), repo).Scan(&recorded); err != nil {
+				where project = $1 and repo = $2 and repository_id is not null)`, core.LegionProjectOfForTest(rig.Issue.Key), repo).Scan(&recorded); err != nil {
 				t.Fatal(err)
 			}
 			if recorded == test.unrecorded {

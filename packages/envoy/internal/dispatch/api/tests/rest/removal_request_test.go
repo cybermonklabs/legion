@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -497,7 +498,7 @@ func removalRow18(t *testing.T, rig *removalRig) {
 	person := model.Actor{Kind: "user", ID: "alice"}
 	var made []int64
 	for range count {
-		made = append(made, testserver.SeedUnsubscribeEvent(t, issue.Database, api.IssueOwnerForTest(issue.Key), "subscription.remove_requested", person,
+		made = append(made, testserver.SeedUnsubscribeEvent(t, issue.Database, core.IssueOwnerForTest(issue.Key), "subscription.remove_requested", person,
 			map[string]any{"session_id": program.Session, "by": person, "topics": []string{issue.Topic()}}, time.Time{}).ID)
 	}
 	first := program.AskPage(t, 0)
