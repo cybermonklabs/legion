@@ -301,14 +301,8 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).
 It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so the library and its stand-in cannot share a mistake about the wire.
-It says what the service answers and refuses, and never whether a caller did right: a judge reads each call, its arrivals and its answers in `asked`, and what is stored in `moment()`.
+It also judges its callers, by the calls and by what the test tells it of the host (`callers.ts`), and never by the state of the library.
 Its state is plain data without a function, so a search can copy it at any moment and go on in two ways.
-`listInForce` (`view.ts`) alone says which stored list counts, for every answer, every write and fan-out, also before a call has repaired the stores.
-`serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
-Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
-Both only look.
-`Ledger.settle` writes what follows in the session's record at once, or nothing where no gap can be noted; what goes into the log waits until the log has reached every number known for the session.
-A write rests on the list in force: where the log does not hold that list, it goes back in with its gap, and the caller has to try again.
 
 ## Decisions
 

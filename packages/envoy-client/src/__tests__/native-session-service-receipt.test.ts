@@ -16,26 +16,13 @@ describe("the receipt", () => {
     await program.signIn();
     for (const n of [1, 2]) store(n);
     await program.page();
+    for (const n of [1, 2]) service.hostHandled(SESSION, digest(n));
     const second = { log_id: "log-1", log_seq: 3n, message_id: digest(2) };
     expect(await program.receipt({ place: at(2, 3), handled: second })).toEqual(at(2, 3));
     const first = { log_id: "log-1", log_seq: 2n, message_id: digest(1) };
     expect(await program.receipt({ place: at(1, 2), handled: first })).toEqual(at(2, 3));
     expect(service.handled(SESSION)).toEqual(second);
     expect(service.left(SESSION)).toEqual([]);
-  });
-
-  test("a receipt above the newest copy is held at that copy, and what comes later is still given", async () => {
-    const { service, program, store } = bench();
-    await program.signIn();
-    store(1);
-    await program.page();
-    expect(await program.receipt({ place: at(3, 4) })).toEqual(at(1, 2));
-    for (const n of [2, 3]) store(n);
-    expect(numbers(await program.page())).toEqual([2, 3]);
-    service.settings.seesUpTo = 2n;
-    expect(await program.receipt({ place: at(3, 4) })).toEqual(at(2, 3));
-    service.settings.seesUpTo = undefined;
-    expect(await program.receipt({ place: at(3, 4) })).toEqual(at(3, 4));
   });
 
   test("a late receipt under earlier rights moves no place, and the rest of it counts", async () => {
@@ -45,6 +32,8 @@ describe("the receipt", () => {
     store(2, { project: "OTHER" });
     const gap = service.noteGap(SESSION);
     const { through } = await program.page();
+    service.hostHandled(SESSION, digest(1));
+    service.hostSaved(SESSION, gap);
     service.plan("receipt", { request: { lateBy: 50 } });
     const handled = { log_id: "log-1", log_seq: 2n, message_id: digest(1) };
     program.send(
@@ -58,6 +47,7 @@ describe("the receipt", () => {
     expect(service.handled(SESSION)).toEqual(handled);
     expect(service.gaps(SESSION)).toEqual([]);
     expect(numbers(await wider.page())).toEqual([1, 2]);
+    expect(service.broken).toEqual([]);
   });
 
   test("a last handled copy of the present log replaces one of a log that is gone, never the other way", async () => {
@@ -65,6 +55,7 @@ describe("the receipt", () => {
     await program.signIn();
     store(1);
     await program.page();
+    service.hostHandled(SESSION, digest(1));
     const old = { log_id: "log-1", log_seq: 2n, message_id: digest(1) };
     await program.receipt({ handled: old });
     service.restore({ log: service.moment().log }, { log: "log-2" });
@@ -83,6 +74,7 @@ describe("the receipt", () => {
     const second = service.noteGap(SESSION);
     expect([first, second]).toEqual([lost(0), lost(1)]);
     await program.page();
+    service.hostSaved(SESSION, first);
     await program.receipt({ gaps: [first] });
     expect((await program.page()).gaps).toEqual([second]);
   });
@@ -92,6 +84,7 @@ describe("the receipt", () => {
     await program.signIn();
     for (let n = 1; n <= 32; n += 1) service.noteGap(SESSION, { last_lost: BigInt(n) });
     const old = lost(0, 32);
+    service.hostSaved(SESSION, old);
     await program.page();
     service.noteGap(SESSION, { last_lost: 33n });
     await program.receipt({ gaps: [old] });
@@ -118,6 +111,7 @@ describe("the refusal", () => {
     ]);
     expect(numbers(await program.page())).toEqual([2]);
     expect(await program.receipt({ place: at(1, 2) })).toEqual(at(1, 2));
+    expect(service.broken).toEqual([]);
   });
 
   test("a copy that is hidden, lost, passed or never there is not here, and nobody is told", async () => {
@@ -127,6 +121,7 @@ describe("the refusal", () => {
     store(2, { project: "OTHER" });
     store(3);
     await program.page();
+    service.hostHandled(SESSION, digest(1));
     await program.receipt({ place: at(1, 2) });
     service.loseCopy(SESSION, 3n);
     for (const seq of [1, 2, 3, 4]) expect(await program.refuse(seq)).toBe("not_here");

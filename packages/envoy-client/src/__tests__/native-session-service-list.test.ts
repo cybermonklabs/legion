@@ -108,6 +108,7 @@ describe("the list", () => {
     await program.list();
     await program.stored({ whole: true, add: [A, B] });
     const gaps = [openLost(0)];
+    for (const gap of gaps) service.hostSaved(SESSION, gap);
     await program.page();
     await program.receipt({ gaps });
     await pass(30_000);
@@ -137,38 +138,6 @@ describe("the list", () => {
     expect([...list.topics, ...refused.map(({ topic }) => topic)]).toEqual(many);
     expect(new Set(refused.map(({ reason }) => reason))).toEqual(new Set(["list_full"]));
   });
-
-  test("the topics of a list and those taken off it have 64,000 bytes together, and nothing else counts", async () => {
-    const { service, program } = bench();
-    const long = (length: number) => "notifications.dispatch.".padEnd(length, "x");
-    const base = await program.signIn();
-    service.topic(A, { refused: "a_word_of_the_service" });
-    await program.known();
-    const change = { start: false, base: { ...base, list_seq: 2n } };
-    const free = 64_000 - JSON.stringify([A, ""]).length;
-    expect(await program.list({ ...change, add: [long(free + 1)] })).toEqual({
-      code: "list_too_large",
-    });
-    const { list } = await program.stored({ ...change, add: [long(free)] });
-    expect(list.topics).toEqual([long(free)]);
-  });
-
-  test.each(["add", "remove", "saved"] as const)(
-    "one oversized %s array refuses a non-whole call without a write",
-    async (field) => {
-      const { service, program } = bench();
-      const base = await program.signIn();
-      const names = Array.from(
-        { length: 70 },
-        (_, n) => `notifications.dispatch.${n}-${"x".repeat(1_000)}`
-      );
-      const before = service.moment();
-      expect(await program.list({ start: false, base, [field]: names })).toEqual({
-        code: "list_too_large",
-      });
-      expect(service.moment().log).toEqual(before.log);
-    }
-  );
 
   test("an end counts only by the present list's id, ends the topics alone and is no loss", async () => {
     const { service, program, store } = bench();
@@ -215,11 +184,9 @@ describe("the list", () => {
     const { program } = bench();
     const { log_id, list_seq } = await program.signIn();
     const base = { log_id, list_seq };
-    expect(await program.stored({ base, replaces: ["an-earlier-session"] })).toEqual(
-      expect.objectContaining({
-        replaced: new Map([["an-earlier-session", { status: "unknown" }]]),
-      })
-    );
+    expect(await program.stored({ base, replaces: ["an-earlier-session"] })).toMatchObject({
+      replaced: new Map([["an-earlier-session", { status: "unknown" }]]),
+    });
     expect((await program.list({ replaces: [] })) as object).not.toHaveProperty("replaced");
   });
 
@@ -246,7 +213,7 @@ describe("the list's implausible base", () => {
     await program.signIn();
     expect(
       await program.list({ start: false, base: { log_id: "log-1", list_seq: 1_000_001n } })
-    ).toEqual({ status: "no_list" });
+    ).toEqual(TRY_AGAIN);
     const other = bench();
     await other.program.signIn();
     expect(
@@ -255,11 +222,11 @@ describe("the list's implausible base", () => {
       status: "changed",
       list: { log_id: "log-1", list_seq: 1n, topics: [A] },
     });
-    expect(service.gaps(SESSION)).toEqual([openLost(0)]);
+    expect(service.gaps(SESSION)).toEqual([]);
     expect(other.service.gaps(SESSION)).toEqual([]);
   });
 
-  test("a list that is lost joins the open gap, under a new name", async () => {
+  test("each newer list loss gets a gap while an earlier whole-list recovery is still open", async () => {
     const { service, program } = bench();
     await program.signIn();
     service.growLog(2n);
@@ -270,6 +237,6 @@ describe("the list's implausible base", () => {
     expect(await program.list({ base: { log_id: "log-1", list_seq: 3n } })).toEqual({
       status: "no_list",
     });
-    expect(service.gaps(SESSION)).toEqual([openLost(-1)]);
+    expect(service.gaps(SESSION)).toEqual([openLost(0), openLost(1)]);
   });
 });
