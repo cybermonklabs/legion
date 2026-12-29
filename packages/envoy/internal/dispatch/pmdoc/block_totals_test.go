@@ -126,6 +126,77 @@ func TestDocumentTotalsRetainStoredExceptionsAndIsolateCopies(t *testing.T) {
 	}
 }
 
+func TestDocumentTotalsRetainOriginalSpanTableMeasure(t *testing.T) {
+	t.Parallel()
+	tree := blocksAlone([]*Node{paragraph("First."), spliceSpanTable(), paragraph("Last.")})
+	markdown, _, layout := measuredReadbackLayout(t, tree)
+	totals, held := layout.DocumentTotals()
+	if !held || totals.ReadSpanless != 1 || len(totals.Stored) != 1 {
+		t.Fatalf("original colspan totals: held=%t totals=%+v", held, totals)
+	}
+	want := &StoredBlockMeasure{Spanless: 1, Since: 1}
+	if totals.Stored[0].Block != 1 || !reflect.DeepEqual(totals.Stored[0].Measure, want) {
+		t.Fatalf("retained colspan measure=%+v; want %+v", totals.Stored[0].Measure, want)
+	}
+	parsed, err := Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, parsedLayout := measuredReadbackLayout(t, parsed)
+	parsedTotals, held := parsedLayout.DocumentTotals()
+	if !held || parsedTotals.ReadSpanless != 0 {
+		t.Fatalf("rectangular parsed totals: held=%t totals=%+v", held, parsedTotals)
+	}
+	_, _, unmeasured, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned, err := unmeasured.Schema().MeasureOwnedTotals(unmeasured, markdown, func(index int) (*Node, error) {
+		return tree.Children[index], nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedTotals, held := owned.DocumentTotals()
+	if !held || !reflect.DeepEqual(ownedTotals, totals) {
+		t.Fatalf("source-owned totals=%+v; want %+v", ownedTotals, totals)
+	}
+}
+
+func TestDocumentTotalsOwnExceptionalMeasure(t *testing.T) {
+	t.Parallel()
+	element := Element{Kind: TypedBlockElement, Name: "future"}
+	block := measuredBlock{
+		record: blockRecord{spanless: 3, written: 2, tasks: 2, checked: 1},
+		since: 2, uncreatable: []Element{element},
+		stored: blockStored{found: []misread{{id: "held", differs: "attribute", kind: "paragraph"}}},
+	}
+	var totals DocumentTotals
+	totals.add(block, true, 1)
+	want := &StoredBlockMeasure{Spanless: 3, Written: 2, Tasks: 2, Checked: 1, Since: 2, Uncreatable: []Element{element}}
+	if !totals.valid() || len(totals.Stored) != 1 || !reflect.DeepEqual(totals.Stored[0].Measure, want) {
+		t.Fatalf("retained scalar measure=%+v; want %+v", totals, want)
+	}
+	block.uncreatable[0].Name = "source changed"
+	if !reflect.DeepEqual(totals.Stored[0].Measure, want) {
+		t.Fatal("aggregation retained the source's uncreatable slice")
+	}
+	cloned := totals.clone()
+	cloned.Stored[0].Measure.Tasks = 3
+	cloned.Stored[0].Measure.Uncreatable[0].Name = "clone changed"
+	if !reflect.DeepEqual(totals.Stored[0].Measure, want) {
+		t.Fatal("cloning totals shared the scalar measure or its uncreatable slice")
+	}
+	raw, err := json.Marshal(totals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded DocumentTotals
+	if err := json.Unmarshal(raw, &decoded); err != nil || !decoded.valid() || !reflect.DeepEqual(decoded, totals) {
+		t.Fatalf("scalar measure JSON round trip: %v %+v", err, decoded)
+	}
+}
+
 func TestDocumentTotalsRejectIncompleteStoredExceptionFacts(t *testing.T) {
 	t.Parallel()
 	base := DocumentTotals{Blocks: 2, Written: 2, Reads: 2, Since: []SinceBlocks{{Since: 1, Blocks: 2}}, StoredVersion: 1}
@@ -138,12 +209,12 @@ func TestDocumentTotalsRejectIncompleteStoredExceptionFacts(t *testing.T) {
 	}{
 		{"legacy counts without exception completeness", func(totals *DocumentTotals) { totals.StoredVersion = 0 }},
 		{"future exception format", func(totals *DocumentTotals) { totals.StoredVersion = 2 }},
-		{"out-of-range block", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 2, Spreads: []string{"a"}}} }},
-		{"repeated block", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 1, Spreads: []string{"a"}}, {Block: 1, Spreads: []string{"b"}}}; totals.Spreading = 2 }},
-		{"empty exceptional record", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 1}} }},
+		{"out-of-range block", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 2, Spreads: []string{"a"}, Measure: &StoredBlockMeasure{Since: 1}}}; totals.Spreading = 1 }},
+		{"repeated block", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 1, Spreads: []string{"a"}, Measure: &StoredBlockMeasure{Since: 1}}, {Block: 1, Spreads: []string{"b"}, Measure: &StoredBlockMeasure{Since: 1}}}; totals.Spreading = 2 }},
+		{"empty exceptional record", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 1, Measure: &StoredBlockMeasure{Since: 1}}} }},
 		{"missing spread facts", func(totals *DocumentTotals) { totals.Spreading = 1 }},
-		{"unaccounted spread facts", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 1, Spreads: []string{"a"}}} }},
-		{"missing difference kind", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 1, Misreads: []StoredReadingDifference{{ID: "a", Differs: "custom attr"}}}} }},
+		{"unaccounted spread facts", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 1, Spreads: []string{"a"}, Measure: &StoredBlockMeasure{Since: 1}}} }},
+		{"missing difference kind", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 1, Misreads: []StoredReadingDifference{{ID: "a", Differs: "custom attr"}}, Measure: &StoredBlockMeasure{Since: 1}}} }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			totals := base.clone()
@@ -152,5 +223,51 @@ func TestDocumentTotalsRejectIncompleteStoredExceptionFacts(t *testing.T) {
 				t.Fatalf("incomplete stored facts were accepted: %+v", totals)
 			}
 		})
+	}
+}
+
+func TestDocumentTotalsRejectIncompleteExceptionalMeasure(t *testing.T) {
+	t.Parallel()
+	base := DocumentTotals{
+		Blocks: 1, Written: 1, Reads: 1, Since: []SinceBlocks{{Since: 1, Blocks: 1}}, StoredVersion: 1,
+		Stored: []StoredBlockReading{{
+			Misreads: []StoredReadingDifference{{ID: "held", Differs: "custom attr", Kind: "paragraph"}},
+			Measure: &StoredBlockMeasure{Since: 1},
+		}},
+	}
+	if !base.valid() {
+		t.Fatal("complete exceptional measure is invalid")
+	}
+	for _, row := range []struct {
+		name string
+		mutate func(*StoredBlockMeasure)
+	}{
+		{"spanless below refusal sentinel", func(measure *StoredBlockMeasure) { measure.Spanless = -2 }},
+		{"written below refusal sentinel", func(measure *StoredBlockMeasure) { measure.Written = -2 }},
+		{"negative tasks", func(measure *StoredBlockMeasure) { measure.Tasks = -1 }},
+		{"negative checked", func(measure *StoredBlockMeasure) { measure.Checked = -1 }},
+		{"checked exceeds tasks", func(measure *StoredBlockMeasure) { measure.Checked = 1 }},
+		{"missing schema version", func(measure *StoredBlockMeasure) { measure.Since = 0 }},
+		{"negative schema version", func(measure *StoredBlockMeasure) { measure.Since = -1 }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			totals := base.clone()
+			row.mutate(totals.Stored[0].Measure)
+			if totals.valid() {
+				t.Fatalf("incomplete exceptional measure was accepted: %+v", totals.Stored[0].Measure)
+			}
+		})
+	}
+	missing := base.clone()
+	missing.Stored[0].Measure = nil
+	if missing.valid() {
+		t.Fatal("an exceptional reading without its original measure was accepted")
+	}
+	refused := base.clone()
+	refused.Stored[0].Measure.Spanless = -1
+	refused.Stored[0].Measure.Written = -1
+	refused.Unrenderable = 1
+	if !refused.valid() {
+		t.Fatal("an exceptional reading's render-refusal sentinels were rejected")
 	}
 }

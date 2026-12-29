@@ -50,6 +50,11 @@ func (t DocumentTotals) clone() DocumentTotals {
 	for index := range t.Stored {
 		t.Stored[index].Misreads = slices.Clone(t.Stored[index].Misreads)
 		t.Stored[index].Spreads = slices.Clone(t.Stored[index].Spreads)
+		if measure := t.Stored[index].Measure; measure != nil {
+			copy := *measure
+			copy.Uncreatable = slices.Clone(measure.Uncreatable)
+			t.Stored[index].Measure = &copy
+		}
 	}
 	return t
 }
@@ -93,6 +98,10 @@ func (t DocumentTotals) validWithOrdinals(blocksHeld int64) bool {
 		if stored.Block < 0 || int64(stored.Block) >= blocksHeld || index > 0 && t.Stored[index-1].Block >= stored.Block || len(stored.Misreads) == 0 && len(stored.Spreads) == 0 {
 			return false
 		}
+		measure := stored.Measure
+		if measure == nil || measure.Spanless < -1 || measure.Written < -1 || measure.Tasks < 0 || measure.Checked < 0 || measure.Checked > measure.Tasks || measure.Since < 1 {
+			return false
+		}
 		for _, difference := range stored.Misreads {
 			if difference.Differs == "" || difference.Kind == "" {
 				return false
@@ -112,7 +121,7 @@ func (t *DocumentTotals) add(block measuredBlock, written bool, sign int64) {
 	record := block.record
 	t.StoredVersion = 1
 	if sign < 0 || written {
-		t.addStored(block.stored, sign)
+		t.addStored(&block, sign)
 	}
 	t.Blocks += sign
 	t.Weight += sign * int64(record.weight)
@@ -146,7 +155,8 @@ func (t *DocumentTotals) add(block measuredBlock, written bool, sign int64) {
 	if len(t.Since) == 0 { t.Since = nil }
 }
 
-func (t *DocumentTotals) addStored(stored blockStored, sign int64) {
+func (t *DocumentTotals) addStored(block *measuredBlock, sign int64) {
+	stored := block.stored
 	at, found := slices.BinarySearchFunc(t.Stored, stored.block, func(entry StoredBlockReading, block int32) int {
 		return cmp.Compare(entry.Block, block)
 	})
@@ -163,6 +173,11 @@ func (t *DocumentTotals) addStored(stored blockStored, sign int64) {
 		return
 	}
 	entry := stored.reading()
+	entry.Measure = &StoredBlockMeasure{
+		Spanless: block.record.spanless, Written: block.record.written,
+		Tasks: block.record.tasks, Checked: block.record.checked,
+		Since: block.since, Uncreatable: slices.Clone(block.uncreatable),
+	}
 	if found {
 		t.Stored[at] = entry
 	} else {

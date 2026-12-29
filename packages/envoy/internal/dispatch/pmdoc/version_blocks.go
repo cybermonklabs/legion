@@ -195,7 +195,7 @@ func (s *totalsSince) removed(ordinal int) string {
 	s.labels[0] = append(s.labels[0],FootnoteDefinitionLabels(written)...)
 	s.sources[0] = append(s.sources[0],sourceLabelsAt(own,first)...)
 	block := s.l.measuredBlockAt(written,own,ordinal,s.keys)
-	block.stored = s.priorStored(ordinal,block.stored)
+	block = s.priorBlock(ordinal,block)
 	s.remove(block,s.version.Blocks() == 1 || own != "")
 	return ""
 }
@@ -245,7 +245,7 @@ func (s *totalsSince) kept(ordinal,index int) string {
 	}
 	empty := class == blockEmptyParagraph
 	previous := s.l.measuredBlockAt(written,before,ordinal,s.keys)
-	previous.stored = s.priorStored(ordinal,previous.stored)
+	previous = s.priorBlock(ordinal,previous)
 	s.remove(previous,s.version.Blocks() == 1 || !empty)
 	s.add(s.l.measuredBlockAt(written,own,index,s.keys),index,s.l.writtenAt(index))
 	return ""
@@ -257,16 +257,17 @@ func (s *totalsSince) storedAt(ordinal int) (StoredBlockReading,bool) {
 	return s.stored[at],true
 }
 
-func (s *totalsSince) priorStored(ordinal int, parsed blockStored) blockStored {
-	parsed.block = int32(ordinal)
+func (s *totalsSince) priorBlock(ordinal int, block measuredBlock) measuredBlock {
+	block.stored.block = int32(ordinal)
+	block.stored.found,block.stored.spreads = nil,nil
 	if stored,found := s.storedAt(ordinal); found {
-		parsed.found,parsed.spreads = nil,nil
 		exact := stored.stored()
-		parsed.found,parsed.spreads = exact.found,exact.spreads
-	} else {
-		parsed.found,parsed.spreads = nil,nil
+		block.stored.found,block.stored.spreads = exact.found,exact.spreads
+		block.record.spanless,block.record.written = stored.Measure.Spanless,stored.Measure.Written
+		block.record.tasks,block.record.checked = stored.Measure.Tasks,stored.Measure.Checked
+		block.since,block.uncreatable = stored.Measure.Since,stored.Measure.Uncreatable
 	}
-	return parsed
+	return block
 }
 
 func (s *totalsSince) remove(block measuredBlock,written bool) {
