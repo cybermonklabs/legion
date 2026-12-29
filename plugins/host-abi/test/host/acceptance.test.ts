@@ -27,8 +27,8 @@ const DISPATCH_PLUGIN_DIR = join(FIXTURES, "dispatch-plugin");
 const CLAUDE_BIN = resolveClaudeBin();
 const CODEX_BIN = resolveCodexBin();
 
-const CLAUDE_PIN = readFileSync(join(PROJECT_ROOT, ".claude-code-pin"), "utf8").trim();
-const CODEX_PIN = readFileSync(join(PROJECT_ROOT, ".codex-pin"), "utf8").trim();
+const CLAUDE_PIN = readFileSync(join(PROJECT_ROOT, ".claude-code-pin"), "utf8").trim().split(/\s+/)[0]!;
+const CODEX_PIN = readFileSync(join(PROJECT_ROOT, ".codex-pin"), "utf8").trim().split(/\s+/)[0]!;
 
 function resolveClaudeBin(): string {
   const local = process.env.CLAUDE_BIN;
