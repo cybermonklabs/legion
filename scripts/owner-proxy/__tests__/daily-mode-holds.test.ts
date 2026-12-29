@@ -11,7 +11,7 @@ import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 const owner = "owner@example.test";
 const now = new Date("2026-11-09T03:05:00Z");
 
-function fixture() {
+async function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "proxy-mode-hold-"));
   const configPath = join(directory, "owner-proxy.yaml");
   writeFileSync(
@@ -41,6 +41,19 @@ credentials: {dispatch: TEST_READ}
         ...fields,
       })
     );
+  const start = await append({
+    type: "start",
+    kind: "proxy",
+    at: new Date(now.getTime() - 1_000).toISOString(),
+  });
+  await append({
+    type: "grant_status",
+    kind: "proxy",
+    start_id: start.id,
+    config_at: config.changed_at,
+    write_grants: { TEST_READ: "fixture-grant" },
+    write_grant_expiries: { TEST_READ: null },
+  });
   const notices: string[] = [];
   let answer:
     | {
@@ -131,7 +144,7 @@ credentials: {dispatch: TEST_READ}
 }
 
 test("two distinct confirmed acts overturned by the owner cap all decide projects at shadow until the exact ask is answered", async () => {
-  const f = fixture();
+  const f = await fixture();
   const round = await f.append({
     type: "round",
     kind: "questions",
@@ -222,7 +235,7 @@ test("two distinct confirmed acts overturned by the owner cap all decide project
 });
 
 test("an overturned shadow verdict and a confirmed act cannot make a mode hold", async () => {
-  const f = fixture();
+  const f = await fixture();
   const first = await f.confirmed(1, "TEST");
   const shadow = await f.append({
     type: "verdict",
@@ -247,7 +260,7 @@ test("an overturned shadow verdict and a confirmed act cannot make a mode hold",
 });
 
 test("two later answers on unlisted acts hold only their measured project", async () => {
-  const f = fixture();
+  const f = await fixture();
   for (const project of [undefined, "OTHER"]) {
     const round = await f.append({
       type: "round",
