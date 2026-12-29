@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A rendered text is no longer drawn again when the page gets an equal copy of its display tree, so a reader's selection in it stays. A changed tree, reference or decoration still draws it again.
+  A rendered text keeps its drawn nodes and a reader's selection when the page gets an equal copy of its display tree and its other rendering inputs stay unchanged. A changed tree, reference or decoration still draws it again.
 time: 2026-12-29T20:31:42Z
 custom:
   Issue: INFRA-7366

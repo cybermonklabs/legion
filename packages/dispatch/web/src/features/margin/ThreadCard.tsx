@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { hashKey, type MutationKey, replaceEqualDeep } from "@tanstack/react-query";
+import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
@@ -51,6 +51,7 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { issueArtifactItemPath, itemRoute, type PagedReferenceRoute } from "../refs/routes";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { sameDisplayTree } from "../refs/tree-fragment";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
@@ -416,8 +417,7 @@ export function ThreadCard({
     tree: ThreadComment["body_tree"];
   }>();
   const proseIsWordless =
-    wordlessProse?.body === root.body &&
-    replaceEqualDeep(wordlessProse.tree, root.body_tree) === wordlessProse.tree;
+    wordlessProse?.body === root.body && sameDisplayTree(wordlessProse.tree, root.body_tree);
   const onTextPaint = (hasWords: boolean) => {
     if (hasWords) {
       if (wordlessProse !== undefined) setWordlessProse(undefined);

@@ -1,6 +1,5 @@
 import { drawCellLineWidths, type ProseMirrorNode } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -58,6 +57,7 @@ import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./ref
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
+import { sameDisplayTree } from "./tree-fragment";
 
 const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
@@ -489,7 +489,11 @@ export function useRenderedMarkdown(
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const previousTree = useRef(incomingTree);
-  const tree = useMemo(() => replaceEqualDeep(previousTree.current, incomingTree), [incomingTree]);
+  const tree = useMemo(
+    () =>
+      sameDisplayTree(previousTree.current, incomingTree) ? previousTree.current : incomingTree,
+    [incomingTree]
+  );
   useLayoutEffect(() => {
     previousTree.current = tree;
   }, [tree]);
@@ -613,9 +617,7 @@ export function useRenderedMarkdown(
       drawing.current = undefined;
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
-      const first =
-        painted.current !== markdown ||
-        replaceEqualDeep(paintedTree.current, tree) !== paintedTree.current;
+      const first = painted.current !== markdown || !sameDisplayTree(paintedTree.current, tree);
       let releaseTheirPlace: (() => void) | undefined;
       const releasePlace = (): void => {
         const release = releaseTheirPlace;

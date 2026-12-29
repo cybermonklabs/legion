@@ -1,5 +1,4 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
-import { replaceEqualDeep } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
@@ -10,6 +9,7 @@ import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
 import type { TaskCommentScope } from "./task-comments";
 import type { TextSource } from "./text-references";
+import { sameDisplayTree } from "./tree-fragment";
 import { type DecorateMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
@@ -67,7 +67,7 @@ export function MarkdownPreview({
     const drawn = paint.current;
     const mark =
       drawn?.markdown === markdown &&
-      replaceEqualDeep(drawn.tree, tree) === drawn.tree &&
+      sameDisplayTree(drawn.tree, tree) &&
       drawn.lead === lead &&
       drawn.hasWords
         ? (elementTiming ?? null)
@@ -115,7 +115,7 @@ export function MarkdownPreview({
     {
       pictures: "inline",
       decorate,
-      onRendered: elementTiming === undefined && onTextPaint === undefined ? undefined : textPaint,
+      onRendered: textPaint,
       rawHtml: "text",
       references,
       taskComments,

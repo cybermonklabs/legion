@@ -163,6 +163,86 @@ for (const surface of ["body", "preview"] as const) {
     }
   });
 
+  test(`a ${surface} retains a deep parsed tree's selected text and draws a changed leaf`, async () => {
+    const markdown =
+      ">".repeat(100) +
+      "[^a]: " +
+      ">".repeat(100) +
+      "[^a]: " +
+      ">".repeat(47) +
+      "Nested audit text";
+    const parsed = engine.parse(markdown);
+    if (parsed === undefined) throw new Error("the nested Markdown did not parse");
+    parsed.check();
+    const tree = parsed.toJSON() as DisplayTree;
+    const parseCount = parses;
+    let paints = 0;
+    const onPaint = () => {
+      paints += 1;
+    };
+    const drawCounted = (value: DisplayTree) =>
+      surface === "body" ? (
+        <MarkdownBody
+          markdown={markdown}
+          tree={value}
+          taskComments={WHOLE_TEXT}
+          onRendered={onPaint}
+        />
+      ) : (
+        <MarkdownPreview
+          markdown={markdown}
+          tree={value}
+          taskComments={WHOLE_TEXT}
+          onTextPaint={onPaint}
+          elementTiming="deep-preview"
+          lines={2}
+        />
+      );
+    const view = renderWithQueries(drawCounted(tree));
+    const selection = document.getSelection();
+    try {
+      if (selection === null) throw new Error("the document has no selection");
+      await afterFrameAndTasks();
+      const body = view.container.querySelector(".dispatch-markdown");
+      if (body === null) throw new Error("the nested text has no Markdown body");
+      const paragraph = body.querySelector("p") ?? body;
+      const text = paragraph.firstChild;
+      if (!(text instanceof Text)) throw new Error("the nested text has no selectable words");
+      const start = text.data.indexOf("audit");
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(paints).toBe(1);
+      act(() => selection.setBaseAndExtent(text, start, text, start + "audit".length));
+      const equal = structuredClone(tree);
+
+      view.rerender(drawCounted(equal));
+      await afterFrameAndTasks();
+
+      expect(text.isConnected).toBe(true);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.focusNode).toBe(text);
+      expect(selection.anchorOffset).toBe(start);
+      expect(selection.focusOffset).toBe(start + "audit".length);
+      expect(selection.toString()).toBe("audit");
+      expect(body.textContent).toContain("Nested audit text");
+      expect(paints).toBe(1);
+      if (surface === "preview") {
+        expect(body.getAttribute("elementtiming")).toBe("deep-preview");
+      }
+
+      const changed = JSON.parse(
+        JSON.stringify(tree).replace("Nested audit text", "Changed nested text")
+      ) as DisplayTree;
+      view.rerender(drawCounted(changed));
+      await waitFor(() => expect(body.textContent).toContain("Changed nested text"));
+      expect(body.textContent).not.toContain("Nested audit text");
+      expect(paints).toBe(2);
+      expect(parses).toBe(parseCount);
+    } finally {
+      selection?.removeAllRanges();
+      view.unmount();
+    }
+  });
+
   test(`a stored ${surface} draws a changed tree under unchanged Markdown`, async () => {
     const source = stored("one-paragraph");
     const view = renderWithQueries(draw(source.markdown, source.latest));

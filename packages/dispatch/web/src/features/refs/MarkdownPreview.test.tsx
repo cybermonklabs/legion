@@ -546,6 +546,37 @@ test("an equal tree keeps a preview's timing mark without another paint notifica
   }
 });
 
+test("timing enabled after an unobserved paint marks an equal tree without reporting another paint", async () => {
+  const paints: boolean[] = [];
+  const props: PreviewProps = {
+    lines: 2,
+    markdown: "Deploy safely.",
+    tree: snippetTree("Deploy safely."),
+  };
+  const { preview, rerender, view } = renderPreview(props);
+  try {
+    await afterFrameAndTasks();
+    expect(preview().textContent).toBe("Deploy safely.");
+    expect(preview()).not.toHaveAttribute("elementtiming");
+
+    rerender({
+      ...props,
+      elementTiming: "current",
+      onTextPaint: (hasWords) => {
+        paints.push(hasWords);
+      },
+      tree: structuredClone(props.tree),
+    });
+    await afterFrameAndTasks();
+
+    expect(preview().textContent).toBe("Deploy safely.");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a preview reports changed trees and decoration paints under unchanged Markdown", async () => {
   const paints: boolean[] = [];
   const props: PreviewProps = {
