@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -122,7 +123,12 @@ func twinCases() []twinCase {
 			cases = append(cases, twinCase{"B1", version + " PATCH of an issue with a hidden blocker " + status, waits(status), patch(map[string]any{"title": "Retitled"}), []int{200}, "events", reach})
 		}
 		cases = append(cases,
+			twinCase{"B1", version + " POST records the new issue's open blocker", waits("in_progress"), []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "title": "Waiting work", "force": true, "blocked_by": []string{"PUB-1"}}}}, []int{201}, "events", `"issue.created".*"unmet_blockers": \["PUB-1"\]`},
 			twinCase{"B1", version + " PATCH that drops the visible blocker beside a hidden one", waits("in_progress"), patch(map[string]any{"needs_remove": []string{"PUB-2"}}), []int{200}, "events", `"unmet_blockers": \["PRIV-1"\]`},
+			twinCase{"B1", version + " POST returns the visible holder's hidden blocker decision", func(t *testing.T, d *store.Store) {
+				waits("in_progress")(t, d)
+				seedExec(t, d, "the visible issue's link", `insert into issue_external_links (issue_key, url, kind) values ('PUB-1', 'https://github.com/acme/widgets/issues/8', 'url')`)
+			}, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "external": "acme/widgets#8"}}}, []int{200}, "", ""},
 			twinCase{"B2", version + " PATCH of a priority that lifts a hidden blocker", ordered, patch(map[string]any{"priority": 1}), []int{200}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
 			twinCase{"B2", version + " PATCH of a rank beside a hidden blocker", ordered, patch(map[string]any{"rank": map[string]string{"before": "PUB-2"}}), []int{200}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
 			twinCase{"B2", version + " POST that waits for an issue behind a hidden one", ordered, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "title": "New work", "force": true, "priority": 1, "labels": []string{"legion"}, "blocked_by": []string{"PUB-1"}}}}, []int{201}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
@@ -186,6 +192,29 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 					if response.Code != c.want[index] {
 						t.Errorf("%s %s by %s: %d %.400s, want %d", call.method, call.path, person, response.Code, response.Body, c.want[index])
 					}
+					if person == "bob" {
+						var recipients struct {
+							Audience *struct {
+								EventIDs []int64 `json:"event_ids"`
+							} `json:"write_recipients"`
+						}
+						if err := json.Unmarshal(response.Body.Bytes(), &recipients); err != nil {
+							t.Fatal(err)
+						}
+						if recipients.Audience != nil {
+							for _, id := range recipients.Audience.EventIDs {
+								var project string
+								if err := database.Pool.QueryRow(t.Context(), `select coalesce(i.project_key, a.project_key, e.project_key, '')
+									from events e left join issues i on i.key = e.issue_key
+									left join artifacts a on a.id = e.artifact_id where e.id = $1`, id).Scan(&project); err != nil {
+									t.Fatalf("read the owner of returned event %d: %v", id, err)
+								}
+								if project == "PRIV" {
+									t.Errorf("write_recipients exposes hidden event %d of %s", id, project)
+								}
+							}
+						}
+					}
 					answers = append(answers, twinScrub(response.Body.String()))
 				}
 				mounted.awaitWork(t)
@@ -224,8 +253,30 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 				if strings.Contains(answer, "PRIV") {
 					t.Errorf("LEAK in the outsider's answer: %.600s", answer)
 				}
-				if c.row == "B10" && twinCode(answer) != twinCode(seen[index]) {
-					t.Errorf("the outsider reads %s, the full viewer %s", answer, seen[index])
+				if c.row == "B1" {
+					for _, body := range []string{seen[index], answer} {
+						var decoded any
+						if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+							t.Fatal(err)
+						}
+						fields := map[string]string{}
+						twinEligible(decoded, "", fields)
+						eligible := 0
+						for path, value := range fields {
+							if strings.HasSuffix(path, ".eligible") {
+								eligible++
+								if value != "false" {
+									t.Errorf("the issue has an open blocker but %s = %s in %.600s", path, value, body)
+								}
+							}
+						}
+						if eligible == 0 {
+							t.Errorf("the write answer has no eligibility decision: %.600s", body)
+						}
+					}
+				}
+				if c.row == "B10" && (twinCode(answer) != apicode.ExternalProjectMismatch.Name() || twinCode(seen[index]) != apicode.ExternalProjectMismatch.Name()) {
+					t.Errorf("the outsider reads %s, the full viewer %s; want %s from both", answer, seen[index], apicode.ExternalProjectMismatch.Name())
 				}
 			}
 			slices.Sort(loud)

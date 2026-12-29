@@ -21,7 +21,7 @@ func rankOrderProjects(ctx context.Context, q queryer, seeds []string) ([]string
 		return nil, nil
 	}
 	var projects []string
-	if err := store.AsOwnerIn(ctx, q, store.OwnerComputesAdmittedDeliveryRank, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerMaintainsRankOrders, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select array(select p from delivery_rank_order_projects($1::text[]) p order by p)
 		`, seeds).Scan(&projects)
@@ -49,7 +49,7 @@ func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrde
 	if len(projects) == 0 {
 		return orders, nil
 	}
-	err := store.AsOwner(ctx, tx, store.OwnerComputesAdmittedDeliveryRank, func(tx pgx.Tx) error {
+	err := store.AsOwner(ctx, tx, store.OwnerMaintainsRankOrders, func(tx pgx.Tx) error {
 		for index, project := range projects {
 			order, err := deliveryrank.ReadProjectOrder(ctx, tx, project)
 			if err != nil {
@@ -70,7 +70,7 @@ func (s *server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 		return nil
 	}
 	return ledger.AfterWrites(func(batch *store.WriteBatch) error {
-		return store.AsOwner(ctx, tx, store.OwnerComputesAdmittedDeliveryRank, func(tx pgx.Tx) error {
+		return store.AsOwner(ctx, tx, store.OwnerMaintainsRankOrders, func(tx pgx.Tx) error {
 			for index, project := range orders.projects {
 				if _, err := tx.Exec(ctx, `insert into delivery_rank_project_revisions (project_key, revision)
 					values ($1, 0) on conflict do nothing`, project); err != nil {

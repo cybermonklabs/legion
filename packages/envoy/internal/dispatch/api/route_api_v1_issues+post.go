@@ -11,7 +11,7 @@ import (
 )
 
 var routePostV1Issues = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerComputesAdmittedDeliveryRank, store.OwnerFiltersIssueKeys, store.OwnerRecordsIssueWrites, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerMaintainsRankOrders, store.OwnerRecordsIssueWrites, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/issues",
 	Caller:     callerRule{Kind: callerIssueCreator},

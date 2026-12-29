@@ -490,7 +490,7 @@ func runTaskDependencyOutbox(t *testing.T, tour *routeTour) *bus.Client {
 			Publisher:          client,
 			Broker:             tour.served.deps.Events,
 			Listen:             tour.database.Pool.Listener,
-			RunRankOrders:      tour.served.runRankOrders,
+			RunRankOrders:      func(ctx context.Context, wake <-chan struct{}) { tour.served.runRankOrders(store.WithSystemWork(ctx), wake) },
 			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeys,
 		}).Run(ctx)
 	}()

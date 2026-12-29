@@ -2269,51 +2269,70 @@ func TestBeforeMergeResultStaysUnknownAtAnotherRepositorysHead(t *testing.T) {
 // stands at that head without a webhook ever arriving.
 func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *testing.T) {
 	t.Parallel()
-	pemText := fixtureAppPEM(t)
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
-	})
-	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
-	})
-	mux.HandleFunc("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"id":%d,"full_name":"acme/widgets","default_branch":"main"}`, testRepositoryIDOf("acme/widgets"))
-	})
-	var issueKey string
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, openPullAt(12, issueKey)("acme/widgets", headCommit))
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
-	upstream := httptest.NewServer(mux)
-	testcleanup.Add(t, upstream.Close)
-	handler, database, _ := newTestServer(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: upstream.URL,
-	})
-	createTestProject(t, handler, "REST")
-	setDefaultRepository(t, handler, "REST", "acme/widgets")
-	issue := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "REST", "title": "Read through", "spec": "A spec\n"}, "alice"))
-	issueKey = issue.Key
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+	for _, state := range []string{"open", "merged"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			pemText := fixtureAppPEM(t)
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
+			})
+			mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
+			})
+			mux.HandleFunc("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"id":%d,"full_name":"acme/widgets","default_branch":"main"}`, testRepositoryIDOf("acme/widgets"))
+			})
+			var issueKey string
+			mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				pull := openPullAt(12, issueKey)("acme/widgets", headCommit)
+				if state == "merged" {
+					pull = strings.Replace(pull, `"state":"open","merged":false`,
+						fmt.Sprintf(`"state":"closed","merged":true,"merged_at":"2026-11-05T07:15:08Z","merge_commit_sha":%q`, strings.Repeat("d", 40)), 1)
+				}
+				fmt.Fprint(w, pull)
+			})
+			mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, `[]`)
+			})
+			upstream := httptest.NewServer(mux)
+			testcleanup.Add(t, upstream.Close)
+			handler, database, _ := newTestServer(t, testServerOptions{
+				app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
+				githubAPIBase: upstream.URL,
+			})
+			createTestProject(t, handler, "REST")
+			setDefaultRepository(t, handler, "REST", "acme/widgets")
+			issue := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": "REST", "title": "Read through", "spec": "A spec\n"}, "alice"))
+			issueKey = issue.Key
+			writeMergeWindowRepository(t, database, "main")
+			waiting := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": "REST", "title": "Waits for the merge", "blocked_by": []string{issue.Key}}, "alice"))
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 
-	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
-	var storedIssue *string
-	var state string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select issue_key, state from pull_request_heads where repo = 'acme/widgets' and number = 12
-	`).Scan(&storedIssue, &state); err != nil {
-		t.Fatalf("read the pull request the read-through stored: %v", err)
+			recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
+			var storedIssue *string
+			var stored string
+			if err := database.Pool.QueryRow(context.Background(), `
+				select issue_key, state from pull_request_heads where repo = 'acme/widgets' and number = 12
+			`).Scan(&storedIssue, &stored); err != nil {
+				t.Fatalf("read the pull request the read-through stored: %v", err)
+			}
+			if storedIssue == nil || *storedIssue != issue.Key || stored != state {
+				t.Fatalf("the read-through stored issue=%v state=%q, want %s %s", storedIssue, stored, issue.Key, state)
+			}
+			if state == "merged" {
+				if told := countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, waiting.Key, model.IssueEligibilityChangedEventType); told != 1 {
+					t.Fatalf("the merge that the read-through stored told %s %d times that its blocker moved, want once", waiting.Key, told)
+				}
+				return
+			}
+			standsAt(t, readResults(t, handler, issue.Key), "k1", recorded.Result.ID,
+				"a result at a head the read-through learned", model.CommitAtBasis, false)
+		})
 	}
-	if storedIssue == nil || *storedIssue != issue.Key || state != "open" {
-		t.Fatalf("the read-through stored issue=%v state=%q, want %s open", storedIssue, state, issue.Key)
-	}
-	standsAt(t, readResults(t, handler, issue.Key), "k1", recorded.Result.ID,
-		"a result at a head the read-through learned", model.CommitAtBasis, false)
 }
 
 // The same case at the surface a reviewer reads: a pull request of acme/gadgets whose title

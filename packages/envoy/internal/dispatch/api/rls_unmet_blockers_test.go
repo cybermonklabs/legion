@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type waitingIssue struct {
@@ -214,5 +217,33 @@ func TestACheckedAdmissionCountsTheBlockersItsDaemonDoesNotSee(t *testing.T) {
 				t.Errorf("the check with a blocker in %s, of a project that is private: %t, names it: %t: %s", blocking.status, private, named, checked.Body)
 			}
 		}
+	}
+}
+
+func TestAnIssueEventCountsAHiddenBlockerOnARouteThatStatesNoOwnerRule(t *testing.T) {
+	t.Parallel()
+	held := newHiddenBlockers(t)
+	waiting := held.waiting[0]
+	ctx := store.WithOwnerRules(t.Context(), "POST /no-owner-rule", nil)
+	ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
+	tx, err := storetest.Request(t, held.rig.database).Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var hidden bool
+	if err := tx.QueryRow(ctx, `select not exists (select from issues where key = $1)`, waiting.hidden[0]).Scan(&hidden); err != nil || !hidden {
+		t.Fatalf("the writer sees %s (%v), want it hidden", waiting.hidden[0], err)
+	}
+	event, err := events.NewBroker().Append(ctx, tx, model.Event{
+		IssueKey: &waiting.key, Type: model.IssueEligibilityChangedEventType, Actor: model.Actor{Kind: "user", ID: sightOutsider},
+		Payload: model.IssueEligibilityChangedEventPayload{Key: waiting.key},
+	})
+	if err != nil {
+		t.Fatalf("append an issue event without an owner rule: %v", err)
+	}
+	stored := event.Payload.(model.IssueEligibilityChangedEventPayload)
+	if stored.Eligible == nil || *stored.Eligible || !slices.Equal(stored.UnmetBlockers, waiting.hidden) {
+		t.Errorf("the event of %s stores %+v, want it held by %v", waiting.key, stored.IssueEligibility, waiting.hidden)
 	}
 }

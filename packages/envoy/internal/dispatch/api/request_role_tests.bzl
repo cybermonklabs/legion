@@ -94,6 +94,7 @@ _ISSUE_SURFACE_GROUPS = {
     ],
     "api_issue_unmet_blockers_test": [
         "TestACheckedAdmissionCountsTheBlockersItsDaemonDoesNotSee",
+        "TestAnIssueEventCountsAHiddenBlockerOnARouteThatStatesNoOwnerRule",
         "TestAReadAtACutTakesNoPresentStateOfAHiddenBlocker",
         "TestEveryReadCountsTheBlockersItsReaderDoesNotSee",
         "TestOnlyAReaderWhoMissesABlockerAsksForItsFact",

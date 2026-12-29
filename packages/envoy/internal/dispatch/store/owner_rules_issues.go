@@ -21,6 +21,10 @@ const OwnerFiltersIssueKeys OwnerRule = "withhold the issue keys a caller cannot
 // OwnerPlacesIssueRanks preserves global implicit adjacency and tied-rank rewrites; named targets remain caller-authorized.
 const OwnerPlacesIssueRanks OwnerRule = "place issue ranks in the global order"
 
+// OwnerMaintainsRankOrders works out the delivery-rank order of every project that an issue write moves, stores its
+// revision and appends its event; the write's answer names no hidden project.
+const OwnerMaintainsRankOrders OwnerRule = "maintain the rank order of every project a write moves"
+
 // OwnerComputesAdmittedDeliveryRank preserves the existing decision for one admitted listed project and its existing ranking inputs.
 const OwnerComputesAdmittedDeliveryRank OwnerRule = "compute an admitted project's delivery rank"
 

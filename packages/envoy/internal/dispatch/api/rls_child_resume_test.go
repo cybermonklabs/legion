@@ -22,11 +22,14 @@ func TestAHiddenOpenBlockerHoldsAResumedChild(t *testing.T) {
 			rig.publishRoles(t, root, architectOf(childStatusArchitect))
 			child := rig.issue(t, nil, root, "in_progress")
 			holds := createdIssue(t, "file the blocker", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": "PRIV", "title": "Quartz work", "force": true})).Key
-			seedExec(t, rig.database, "the blocker", `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, child, holds)
-			if parked := route.write(t, rig, architect, child, "backlog", false); parked.Code != http.StatusOK {
-				t.Logf("SKIPPED %s: the architect may not park here: %d %.200s", route.name, parked.Code, parked.Body)
-				continue
+			wantRead := http.StatusOK
+			if private {
+				wantRead = http.StatusNotFound
 			}
+			requireTaken(t, "the session's view of the blocker", architect.send(t, http.MethodGet, "/api/v1/issues/"+holds, nil), wantRead)
+			seedExec(t, rig.database, "the blocker", `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, child, holds)
+			requireTaken(t, "the architect parks its child on "+route.name,
+				route.write(t, rig, architect, child, "backlog", false), http.StatusOK)
 			resumed := route.write(t, rig, architect, child, "todo", false)
 			answer := strings.ReplaceAll(resumed.Body.String(), child, "CHILD")
 			if resumed.Code != http.StatusForbidden || !strings.Contains(answer, "open dependency") {
@@ -41,9 +44,6 @@ func TestAHiddenOpenBlockerHoldsAResumedChild(t *testing.T) {
 				t.Errorf("private %t, %s: once the blocker is done the team may not start the child: %d %.300s", private, route.name, freed.Code, freed.Body)
 			}
 		}
-	}
-	if len(told[false]) == 0 {
-		t.Fatal("VACUOUS: no route let the architect park a child")
 	}
 	for name, open := range told[false] {
 		if told[true][name] != open {

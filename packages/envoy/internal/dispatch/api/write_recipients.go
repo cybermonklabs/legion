@@ -223,7 +223,8 @@ func (s *server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, err
 	defer authTimeOf(ctx).span()()
 	rows, err := s.deps.Store.Pool.Query(ctx, `select e.id
 		from unnest($1::bigint[]) with ordinality written(id, position) join events e on e.id = written.id
-		where e.issue_key is null and e.artifact_id is null or `+access.ItemOwnerClause("e.issue_key", "e.artifact_id", "$2")+`
+		where e.issue_key is null and e.artifact_id is null and (e.project_key is null or `+access.ProjectClause("e.project_key", "$2")+`)
+			or `+access.ItemOwnerClause("e.issue_key", "e.artifact_id", "$2")+`
 		order by written.position`, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
