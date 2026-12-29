@@ -1222,6 +1222,11 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		}
 		r.Logger.Warn("ci verify did not answer a read request: "+what,
 			append(fields, "failures", failed.failures, "retry_in", retry.String(), "error", err)...)
+		// MUTANT t5-silentdelete (never merge): a request whose token GitHub refused is not called
+		// given up, but it is still deleted unread.
+		if unread {
+			r.doneReading(ctx, writer, request)
+		}
 	}
 	defer func() {
 		if context.Cause(ctx) == errVerifyRequestTimeout {
