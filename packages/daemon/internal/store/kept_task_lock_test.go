@@ -28,9 +28,13 @@ func TestATaskThatHoldsADecisionIsWrittenApartFromAPassOverItsRows(t *testing.T)
 		return d
 	}
 	for name, tc := range map[string]struct {
-		approvalAlone bool
-		write         func(r *keptRig, c supervise.Claim, d supervise.Delivery) error
+		approvalAlone, first bool
+		write                func(r *keptRig, c supervise.Claim, d supervise.Delivery) error
 	}{
+		"the write that queues it": {first: true, write: func(r *keptRig, c supervise.Claim, d supervise.Delivery) error {
+			_, err := r.store.PutClaimAndDelivery(r.ctx, c, d)
+			return err
+		}},
 		"its confirmation": {write: func(r *keptRig, c supervise.Claim, d supervise.Delivery) error {
 			return r.store.PutDelivery(r.ctx, c.Token, confirmed(r, d))
 		}},
@@ -51,6 +55,10 @@ func TestATaskThatHoldsADecisionIsWrittenApartFromAPassOverItsRows(t *testing.T)
 			return r.store.PutDelivery(r.ctx, c.Token, d)
 		}},
 		"its retirement": {write: func(r *keptRig, c supervise.Claim, d supervise.Delivery) error {
+			_, err := r.store.RetireDelivery(r.ctx, c, d.ID)
+			return err
+		}},
+		"the retirement of a task that holds the approval alone": {approvalAlone: true, write: func(r *keptRig, c supervise.Claim, d supervise.Delivery) error {
 			_, err := r.store.RetireDelivery(r.ctx, c, d.ID)
 			return err
 		}},
@@ -81,8 +89,10 @@ func TestATaskThatHoldsADecisionIsWrittenApartFromAPassOverItsRows(t *testing.T)
 				}
 				architect := r.architect(tree)
 				task := supervise.Delivery{ID: "outbox:1", Task: "a person decided", Generation: 1, QueuedAt: r.at, Kept: encoded}
-				if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, task); err != nil {
-					t.Fatalf("queue the start's task: %v", err)
+				if !tc.first {
+					if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, task); err != nil {
+						t.Fatalf("queue the start's task: %v", err)
+					}
 				}
 				r.issue(child, other)
 
