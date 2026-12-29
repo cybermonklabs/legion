@@ -83,10 +83,12 @@ export function wordsOf(body: unknown): string {
 
 export function openBar({
   asks = false,
+  canAnswer = asks,
   canChange = true,
   hits = [],
 }: {
   readonly asks?: boolean;
+  readonly canAnswer?: boolean;
   readonly canChange?: boolean;
   readonly hits?: readonly SearchResult[];
 } = {}): Bar {
@@ -129,13 +131,15 @@ export function openBar({
     throw new Error(`nothing answers ${method} ${path}`);
   };
   const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
+  const capability = {
+    answer: { configured: asks, model: asks ? "answer-model" : "" },
+    can_answer: canAnswer,
+    can_change: canChange,
+    model_configured: false,
+  };
   const spies = [
     spyOn(api, "search").mockResolvedValue(searchAnswer([...hits])),
-    spyOn(api, "getGoingCapability").mockResolvedValue({
-      answer: { configured: asks, model: asks ? "answer-model" : "" },
-      can_change: canChange,
-      model_configured: false,
-    }),
+    spyOn(api, "getGoingCapability").mockResolvedValue(capability),
     spyOn(api, "getNewIssueSettings").mockResolvedValue({ label: "", session: "" }),
     spyOn(api, "send").mockImplementation((async (request: WriteRequest) => {
       sent.push({ body: request.body, method: request.method, path: request.path });

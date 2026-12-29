@@ -171,6 +171,10 @@ function doingOf(row: PaletteRow): string {
   return "to open";
 }
 
+function answersQuestions(capability: object | undefined): boolean {
+  return capability !== undefined && "can_answer" in capability && capability.can_answer === true;
+}
+
 const OPTION_SPACING = {
   head: "pt-2 pb-1 pointer-fine:min-h-0",
   line: "flex flex-col justify-center pt-0 pb-1 pointer-fine:min-h-0 touch-floor:pb-0",
@@ -765,7 +769,11 @@ function PaletteDialog({
     });
   const actionNamed = actionOptions.some((option) => option.leads);
   const changeBar = usePlanBar({
-    asks: capability?.can_change === true && configured === true && login !== undefined,
+    asks:
+      answersQuestions(capability) &&
+      capability?.can_change === true &&
+      configured === true &&
+      login !== undefined,
     canChange: capability?.can_change === true,
     context: scope.context,
     inputRef,
