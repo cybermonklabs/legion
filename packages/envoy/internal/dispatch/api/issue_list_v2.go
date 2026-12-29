@@ -924,22 +924,39 @@ var listingValuesSeenV2 = listingValues{
 var issueSummaryColumnsV2 = issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + `,
 	       coalesce(blockers.unmet, '{}')`
 
-var issueKeyedSummaryJoins = `left join lateral (
-		select facts.keys, facts.seen_unmet || case when cardinality(facts.every_unmet) > cardinality(facts.seen_unmet)
-		       then array[null::text] else '{}' end as unmet
-		from (
-			select array_agg(l.target_key order by l.target_key) filter (where b.seen) as keys,
-			       issue_unmet_blockers(jsonb_object_agg(l.target_key, ` + store.IssueBlockerFact("b", "b_delivery", "i.key") + `) filter (where b.seen)) as seen_unmet,
-			       issue_unmet_blockers(jsonb_object_agg(l.target_key, ` + store.IssueBlockerFact("b", "b_delivery", "i.key") + `)) as every_unmet
-			from issue_links l
-			cross join lateral (
-				select blocker.key, blocker.project_key, blocker.status, blocker.parent_key, blocker.last_seq,
-				       ` + issueSeenV2("$19")("blocker") + ` as seen
-				from issues blocker where blocker.key = l.target_key limit 1
-			) b` + store.IssueBlockerDecisionJoin("b") + `
-			where l.issue_key = i.key and l.kind = 'blocked_by'
-		) facts
-	) blockers on true
+func pageBlockerTerms(issueKeyIn, targetColumns string) string {
+	return `page_links as materialized (
+		select l.issue_key, l.target_key
+		from issue_links l
+		where l.kind = 'blocked_by' and ` + issueKeyIn + `
+	), page_targets as materialized (
+		select t.key, t.status, t.parent_key,
+		       t_delivery.integrations, t_delivery.qualified, t_delivery.owed, t_delivery.close_disposition` + targetColumns + `
+		from issues t` + store.IssueBlockerDecisionJoin("t") + `
+		where t.key = any(array(select target_key from page_links))
+	)`
+}
+
+var issueKeyedSummaryJoins = `left join (
+		with ` + pageBlockerTerms(`l.issue_key = any(array(select key from subjects))`, `, `+issueSeenV2("$19")("t")+` as seen`) + `, unmet_links as materialized (
+			select u.link
+			from unnest(issue_unmet_blockers((
+				select jsonb_object_agg(pl.issue_key || ' ' || pl.target_key, ` + store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)
+				from page_links pl
+				join page_targets pt on pt.key = pl.target_key
+			))) as u(link)
+		), page_blockers as materialized (
+			select pl.issue_key,
+			       array_agg(pl.target_key order by pl.target_key) filter (where pt.seen) as keys,
+			       coalesce(array_agg(pl.target_key order by pl.target_key) filter (where pt.seen and u.link is not null), '{}')
+			         || case when bool_or(pt.seen is not true and u.link is not null) then array[null::text] else '{}' end as unmet
+			from page_links pl
+			join page_targets pt on pt.key = pl.target_key
+			left join unmet_links u on u.link = pl.issue_key || ' ' || pl.target_key
+			group by pl.issue_key
+		)
+		select issue_key, keys, unmet from page_blockers
+	) blockers on blockers.issue_key = i.key
 	left join lateral (
 		select a.id::text as id
 		from artifacts a
