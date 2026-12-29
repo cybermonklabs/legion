@@ -19,6 +19,7 @@ const ROLES = [
   ["success", "bg-success"],
   ["progress", "bg-progress"],
   ["merged", "bg-merged"],
+  ["surface-recessed", "bg-surface-recessed"],
   ["badge-info-raised", "bg-badge-info-raised"],
   ["filter-active-ink", "bg-filter-active-ink"],
 ] as const;

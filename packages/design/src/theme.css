@@ -37,6 +37,7 @@
   --color-success: var(--color-emerald-700);
   --color-progress: var(--color-sky-500);
   --color-merged: #57534e;
+  --color-surface-recessed: var(--color-white);
   --color-badge-info-raised: var(--color-sky-100);
   --color-filter-active-ink: var(--color-sky-700);
   /* Issue rings match the issue page's palette. Keep them in @theme so a build that does not
@@ -66,6 +67,7 @@
     --color-danger: var(--color-rose-400);
     --color-success: var(--color-emerald-400);
     --color-merged: #cad5e2;
+    --color-surface-recessed: var(--color-slate-950);
     --color-badge-info-raised: var(--color-sky-900);
     --color-filter-active-ink: var(--color-sky-300);
   }
