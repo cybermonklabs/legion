@@ -116,7 +116,12 @@ test("a claimed issue names its holder and releases the claim from Details", asy
       ).toBe("running")
     );
     expect(screen.queryByText("not running")).not.toBeInTheDocument();
-    await view.user.click(screen.getByRole("button", { name: "Release the claim on CORE-1" }));
+    const releaseControl = screen.getByRole("button", { name: "Release the claim on CORE-1" });
+    expect(
+      releaseControl,
+      "the way back from an error can end on Release, and the next key then presses it"
+    ).toHaveAttribute("data-acts-at-once");
+    await view.user.click(releaseControl);
     await waitFor(() => expect(release).toHaveBeenCalledWith("CORE-1", keyedAttempt));
   } finally {
     view.unmount();

@@ -2051,7 +2051,10 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
       `no live session planner. First tried at ${momentOnPage("2026-12-27T10:02:30Z")}. Dispatch gave up after 24 hours, at ${momentOnPage("2026-12-28T10:02:42Z")}. ${safeRetryGuidance("mention")}`
     );
     expect(failed.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
-    expect(retryOf(failed)).not.toBeNull();
+    expect(
+      retryOf(failed),
+      "the way back from an error can end on Retry, and the next key then presses it"
+    ).toHaveAttribute("data-acts-at-once");
     expect(old.textContent).toContain(DELIVERY_STATE_WORDS.failed);
     expect(retryOf(old)).toBeNull();
     expect(overtaken.textContent).toEndWith("no live session merger");
