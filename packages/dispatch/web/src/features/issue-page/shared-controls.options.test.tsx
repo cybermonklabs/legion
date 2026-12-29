@@ -2927,6 +2927,8 @@ test("inside NoTooltips an editor's Save and Cancel keep the focus while its sav
 
     cancel.focus();
     expectRefusedHoldingFocus(cancel);
+    expect(cancel).toHaveAttribute("aria-busy", "true");
+    expect(cancel).toHaveAccessibleDescription(ANSWER_LINES.saving_field);
     await user.keyboard("{Enter}");
     await settleReads();
     expect(cancels).toBe(0);
@@ -2985,6 +2987,52 @@ test("inside NoTooltips Escape on an editor's Save or Cancel closes the editor a
     }
   }
 });
+
+function ClosingFieldForm({
+  closes,
+  field,
+}: {
+  closes: { run?: () => void };
+  field: IssueField;
+}): ReactNode {
+  const writes = useIssueHeaderWrites(fieldIssue, fieldState);
+  const [closed, setClosed] = useState(false);
+  closes.run = () => setClosed(true);
+  return (
+    <IssueFieldForms
+      field={field}
+      isClosed={closed}
+      issue={fieldIssue}
+      onClose={() => undefined}
+      writes={writes}
+    />
+  );
+}
+
+test.each(FIELD_EDITORS)(
+  "a close made elsewhere leaves the caret in the %s box, which then takes no typing",
+  async (field, label) => {
+    const user = userEvent.setup();
+    const closes: { run?: () => void } = {};
+    const unemulate = emulateChromiumFocusFixup();
+    const view = draw(<ClosingFieldForm closes={closes} field={field} />, "inside");
+    try {
+      const box = within(view.container).getByRole("textbox", { name: label });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      const started = (box as HTMLInputElement).value;
+      await act(async () => closes.run?.());
+      await afterFrameAndTasks();
+      expect(box, `the ${field} box was taken out of reach`).not.toBeDisabled();
+      expect(box).toHaveAttribute("aria-disabled", "true");
+      expect(document.activeElement, `the close moved the caret out of the ${field} box`).toBe(box);
+      await user.type(box, "CORE-2");
+      expect(box).toHaveValue(started);
+    } finally {
+      undraw(view);
+      unemulate();
+    }
+  }
+);
 
 interface DraftControl {
   readonly surface: Surface;

@@ -2,12 +2,13 @@ import { Button, PaletteScope } from "@legion/design/ui";
 import { type ComponentProps, type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
+import { heldField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { focusBorder, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { focusVisibleRing, pageInkText } from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { HELP_LINES, pageChrome, pressLine } from "./page-structure";
-import { CONTROL_LABELS, STATE_LINES } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
@@ -80,7 +81,13 @@ export function FormActions({
         >
           {saveLabel}
         </Button>
-        <Button onClick={cancel} pending={waiting} variant="ghost" {...pageChrome}>
+        <Button
+          onClick={cancel}
+          pending={waiting}
+          refused={waiting ? ANSWER_LINES.saving_field : undefined}
+          variant="ghost"
+          {...pageChrome}
+        >
           {CONTROL_LABELS.cancel}
         </Button>
       </span>
@@ -150,8 +157,8 @@ function RouteForm({
       </label>
       <input
         aria-describedby="issue-route-help"
+        {...heldField(isClosed)}
         className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
-        disabled={isClosed}
         id="issue-route"
         onChange={(event) => drafts.writeRoute(event.target.value)}
         placeholder="role:legion-controller-core"
@@ -216,8 +223,8 @@ function ParentForm({
       </label>
       <input
         aria-describedby="issue-parent-help"
+        {...heldField(isClosed)}
         className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
-        disabled={isClosed}
         id="issue-parent"
         onChange={(event) => drafts.writeParent(event.target.value)}
         placeholder={`${issue.project}-12`}
