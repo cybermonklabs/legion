@@ -840,8 +840,12 @@ Under that lock the attach moves at most one batch, and with more left it goes b
 It counts what is left between that first lock and the owner lock, so that a large project gets its table without waiting and no writer waits for the count.
 Do not count earlier: the count's own lock on the default partition stays until the step commits, and the step would then wait for another server's attach while that one waits for it.
 The statement that moves them counts again under the lock, and moves none if more than a batch is left, because a writer can have committed vectors during the wait.
-Look for the project's vectors in the order of the primary key: the table's statistics are from before the batches, so without `order by` the planner can read the vectors of every other project in the default partition before it finds the few that are left, while the project's writers wait.
-The drop of an emptied partition has the longer limit itself instead, because autovacuum cleans the partition's TOAST table on its own, `lock table` cannot reach that table, and nobody else waits for a detached one.
+On the way back look for the project's vectors in the default partition with a range of `project_key`, not with `project_key = $1`, and `order by project_key, kind, id`, which only the primary key can answer in order.
+The table's statistics are from before the batches and promise many vectors, so with `=` the planner can take the index on `(kind, id)`, or no index, and read the vectors of every other project before it finds the few that are left, while writers wait for the step's locks.
+A batch starts behind the last vector of the batch before, by a row comparison that begins with `project_key`.
+The planner estimates that comparison by `project_key` alone, so its choice hangs on the sizes of the other projects: in a small partition it collected and sorted all vectors of the project for each batch.
+So a batch runs with `enable_seqscan` and `enable_bitmapscan` off.
+The drop of an emptied partition does not lock the table first and asks for its exclusive lock with the longer limit, because autovacuum cleans the partition's TOAST table on its own, `lock table` cannot reach that table, and nobody else waits for a detached one.
 An autovacuum against wraparound is not cancelled, nor is the build of a graph: the step gives up, and a later pass goes on from there.
 So the key of a project made private while its graph is built stands in names until that build ends.
 While a release rolls out, a server of a release without this rule can make the partition again; the next pass of a newer server takes it away.
