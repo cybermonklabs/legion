@@ -30,10 +30,12 @@ const partlyHiddenStatusComment = statusCommentAuthor + `
 // PostgreSQL calls a function that is the argument of unnest while it plans, once for each place that reads the table,
 // so the projects come from a subquery of their own.
 var requestRowViewer = RowSecurityViewer{
-	Projects:  "(select public.dispatch_viewer_projects())",
-	Open:      "(select public.dispatch_viewer_open())",
-	Parties:   "(select public.dispatch_viewer_parties())",
-	AllPublic: "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
+	Projects:                "(select public.dispatch_viewer_projects())",
+	Open:                    "(select public.dispatch_viewer_open())",
+	Parties:                 "(select public.dispatch_viewer_parties())",
+	AllPublic:               "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
+	ClosedRepositories:      "(select public." + viewerClosedRepositories + "())",
+	HiddenNamedRepositories: "(select public." + viewerHiddenNamedRepositories + "())",
 }
 
 func requestReadSQL(name, parameters, arguments, returns, settings, body string) string {

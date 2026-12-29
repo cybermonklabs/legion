@@ -59,7 +59,7 @@ func TestGraphRowSecurityMigrationMatchesRegistry(t *testing.T) {
 
 func TestGraphRowSecurityInstalledStageMatchesCanonicalPolicies(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, 20261225204641)
+	database := openMigratedTestStore(t, 20261225204640)
 	classes := contentSQLRegistry()
 	activateGraphRowSecurity(classes)
 	for _, name := range graphRowSecurityRelations {
@@ -132,7 +132,7 @@ func TestRelationshipMigrationPrefixesPreserveInstalledGoingSources(t *testing.T
 	var retained []goingRows
 	for index, version := range []int{
 		20261225193641,
-		20261225204641,
+		20261225204640,
 		20261225210000,
 		20261225225141,
 		20261226065701,

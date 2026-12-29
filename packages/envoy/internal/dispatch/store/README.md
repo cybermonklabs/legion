@@ -479,13 +479,13 @@ Its request-readable counterpart, `dispatch_issue_inherited_values`, accepts onl
 The request pool holds each statement that calls it to `OwnerReadsIssueInheritance`, and a read at a cut gives it the cut through `asof.CutArgument`.
 
 **`permission denied for table`: a request named a table that only the server's own work uses.**
-Where a table's policy admits `dispatch_app` to no row, that role also holds no `SELECT`, `INSERT`, `UPDATE` or `DELETE` on it.
+Where a table's policy admits `dispatch_app` to no row, that role also holds no `SELECT`, `INSERT`, `UPDATE` or `DELETE` on it, and no right on the sequence of its `id`.
 So a request's statement that names the table fails with SQLSTATE `42501`, where the policy alone would find no row and report nothing.
 Run the server's own work on the system pool.
 Where a request needs such a row, read or write it under an `OwnerRule` that the route declares, or through an owner-run function that answers only what the caller may know.
 A trigger that a request's write fires needs its owner's rights to use such a table.
 Never grant the right back: a request must not read the server's own work, and the policy would hide every row again without an error.
-A migration that makes such a table writes the policy and the revoke together.
+A migration that makes such a table writes the policy and the revoke together, and revokes the sequence by name too: a revoke on the table leaves it, and the default privileges give a new sequence to both request roles.
 
 **A view reads as its caller, and an owner-run function is closed to `PUBLIC`.**
 A view without `security_invoker` reads its tables as its owner, past every policy, so each view sets it, also one that a later migration replaces.
@@ -540,6 +540,7 @@ In four load runs with one seed, one request mix and a 10-minute window, that co
 The append's upsert changes `last_event_id`, which those two indexes cover, so it is never heap-only: it writes an entry into each of the three, as a first insert does.
 
 Migration `20261203094525_events_issue_last_event` creates three functions and three statement triggers on `events`, which keep `issue_last_event` for an insert, a delete and a truncate of `events`.
+All three run as the tables' owner, as the functions that keep `issue_folds` and `issues_never_appended` do (`20261227153001_issue_list_maintenance`): a writer may not see an issue's newest event, and an id kept as the writer would be too low.
 No trigger covers an update of `events.issue_key`, which would move an event to another issue, and the delete trigger takes no lock of the issue, so a delete that races an append of the same issue can leave the row below the issue's newest event.
 No production statement updates `events.issue_key` or deletes an event.
 The `after insert` trigger (`referencing new table as appended`) writes, for each issue the statement inserted events of, the largest id it inserted for that issue, only where the issue has no row or a lower id.
@@ -1091,6 +1092,8 @@ Dispatch's own login may run it, since it owns the table.
 
 One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
+The step `decision_link_signers` gives no key: it signs the link from a decision to the agent that made it with that agent, where somebody else signed it, and the stamp of `graph_tuples` takes the agent's project from the signer.
+A release that adds a step makes the fill unfinished again: `store.KeyFillsDone` answers false until the new step has ended, also in a database where every other step has its `done_at`.
 
 `key_fill_control` holds one row, whose `paused` says whether that job may run.
 Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.

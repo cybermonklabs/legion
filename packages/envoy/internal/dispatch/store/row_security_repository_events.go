@@ -98,6 +98,11 @@ const repositoryEventColumnsHeader = `-- An event that copies a row about a GitH
 set local lock_timeout = '3s';
 `
 
+const repositoryEventPolicyHeader = `-- A request reads an event that copies a row about a GitHub repository where it sees the event's own project and may read
+-- that row. The rule of every other event is what it was, and runs neither of the two repository functions.
+set local lock_timeout = '3s';
+`
+
 // RowSecurityRepositoryEventMigrations renders, in installation order, the columns, the indexes and the policy of the events
 // that copy a row about a repository. The joined stage installs their stamps. Each Down restores what its Up replaced.
 func RowSecurityRepositoryEventMigrations() ([]RowSecurityMigration, error) {

@@ -29,6 +29,7 @@ var keyFillOwnRoots = map[string]string{
 	"artifacts":               "Artifacts",
 	"asks":                    "Asks",
 	"comments":                "Comments",
+	"decision_link_signers":   "DecisionLinkSigners",
 	"embedding_window_states": "EmbeddingWindowStates",
 	"embeddings":              "Embeddings",
 	"events":                  "Events",
@@ -123,6 +124,9 @@ func TestKeyFillsFinishBlocksAndDearestRowsContent3(t *testing.T) { proveKeyFill
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsContent4(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsDecisionLinkSigners(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsDocument1(t *testing.T) { proveKeyFills(t) }
@@ -629,6 +633,8 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 		source("agent_sessions", `t.caller_kind = 'session' and p.id = t.caller_id`)
 	case "search_opened_hits":
 		source("search_records", `p.id = t.search_id`)
+	case "decision_link_signers":
+		source("graph_tuples", `p.from_kind = 'block' and p.from_id = t.id and p.kind = 'decided_by'`)
 	default:
 		for _, held := range RowSecurityClasses.stampSources(fill.over) {
 			source(held.Table, held.On)

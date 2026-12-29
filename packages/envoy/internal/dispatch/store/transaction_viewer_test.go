@@ -87,6 +87,15 @@ func TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext(t *testing.T) 
 	}
 }
 
+func TestAProjectListNeverCarriesTheReservedTarget(t *testing.T) {
+	t.Parallel()
+	for _, sees := range [][]string{{"*"}, {"*", "PUB"}, {"PUB", "*"}} {
+		if prepared, err := Prepare(Viewer{Sees: sees, Open: true}); err == nil || prepared != nil {
+			t.Errorf("Prepare accepted the project list %v, want the reserved key refused", sees)
+		}
+	}
+}
+
 func TestTransactionViewerFailureRollsBackBeforeReturning(t *testing.T) {
 	t.Parallel()
 	background := context.Background()

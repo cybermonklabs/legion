@@ -6,10 +6,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func init() {
-	registerRowSecurityKeyCases("relationships", issueListAndRunKeyCases)
-}
-
 const issueRowsStay = "No request changes an issue's project, so a row below an issue keeps the project it was written with."
 
 func issueListAndRunKeyCases(*testing.T, *Store) []rowSecurityKeyCase {

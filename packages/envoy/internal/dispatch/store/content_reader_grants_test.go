@@ -22,7 +22,7 @@ import (
 
 func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 	t.Parallel()
-	database := openContentReaderGrantStore(t)
+	database := openContentReaderGrantStore(t, 20261225163007)
 	producers := []string{
 		"20261225163007_row_security_switch.up.sql",
 		"20261225163050_key_fills.up.sql",
@@ -211,7 +211,9 @@ func contentReaderGrantColumns(t *testing.T, tx pgx.Tx) map[string]bool {
 	return columns
 }
 
-func openContentReaderGrantStore(t *testing.T) *Store {
+// openContentReaderGrantStore gives a store on a server of its own, without the read login, with every migration before
+// the version first.
+func openContentReaderGrantStore(t *testing.T, first int) *Store {
 	t.Helper()
 	bin := os.Getenv("PGBIN")
 	env := append(os.Environ(), "TZ=UTC")
@@ -284,7 +286,7 @@ func openContentReaderGrantStore(t *testing.T) *Store {
 	t.Cleanup(func() { testwait.Returns(t, "the private producer-grant pool to close", database.Pool.Close) })
 	withTestDeadline(t, database)
 	prerequisites := migrationSubset(t, migrationFiles, func(version int) bool {
-		return version < 20261225163050 && version != 20261224052013 && version != 20261225163007
+		return version < first
 	})
 	if err := database.migrate(ctx, prerequisites); err != nil {
 		t.Fatalf("migrate the actual producer prerequisites: %v", err)

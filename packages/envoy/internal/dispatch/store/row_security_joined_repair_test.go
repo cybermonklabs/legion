@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	graphStageVersion = 20261225204641
+	graphStageVersion = 20261225204640
 
 	joinedSummary = "a8100000-0000-4000-8000-000000000001"
 	joinedQuote   = "a8100000-0000-4000-8000-000000000002"
