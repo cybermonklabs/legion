@@ -226,6 +226,19 @@ exports_files(
     ],
 )
 
+# Each mutant of airlock-mutants.sh checked against the unpatched tree with patch --dry-run, with
+# no test run (--apply-only), so a change that leaves a mutant that no longer applies fails here
+# and names it. Whether each mutant is still caught needs a full run, by hand (README.md).
+tool_harness_test(
+    name = "airlock_mutants_apply_test",
+    size = "small",
+    src = "airlock-mutants.sh",
+    args = ["--apply-only"],
+    data = ["//packages/envoy:tree"],
+    tags = ["block-network"],
+    tools = ["patch"],
+)
+
 # keep
 exports_files(
     [
