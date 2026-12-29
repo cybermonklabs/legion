@@ -877,6 +877,8 @@ var nestedKeys = []memberGroup{
 			Description: "The audience of the projected token the daemon presents to the broker."},
 		{Name: "token_expiry_seconds", Default: "`3600`", RequiredBy: "no",
 			Description: "How long a worker's broker token lives, between 600 and 3600 seconds, the API server issuing none under 600."},
+		{Name: "github_role_sessions", Default: "`false`", RequiredBy: "no",
+			Description: "Route managed gh requests from newly launched pod roles through their signed Cipher GitHub sessions. Enable after the worker image and every serving broker support the role-step protocol and the broker serves each role's GitHub profile. General pod enrollment is independent."},
 		{Name: "launcher_service", Default: "`" + DefaultLauncherService + "`", RequiredBy: "no",
 			Description: "The broker service the daemon's token login names, which must be the service the broker's `BROKER_SERVICE_LOGINS` gives the daemon's ServiceAccount: 1 to 64 lowercase letters, digits and hyphens, starting and ending with a letter or digit, since the login also sends it as a host name, which the broker refuses otherwise. The broker lets that login enroll a pod whose account `BROKER_SERVICES` binds to another service only where its `BROKER_SERVICE_ENROLLERS` lists this service for that one. A daemon release before this key refuses a file that sets it."},
 		{Name: "exchange_audience", Default: "no pod carries an identity the broker's exchange trades", RequiredBy: "no",

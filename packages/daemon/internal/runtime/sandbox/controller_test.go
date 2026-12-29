@@ -152,7 +152,8 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
-	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
+	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour,
+		ExchangeAudience: testExchangeAudience, GitHubRoleSessions: true}
 	opts.DispatchURL, opts.Dispatch = brokerDispatchFor(opts.AgentSecrets)
 	r, err := configure(opts)
 	if err != nil {

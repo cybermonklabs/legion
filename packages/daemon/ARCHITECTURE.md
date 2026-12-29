@@ -386,7 +386,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Each of Legion's roles acts as one App, the implement App or the review App (`AppRoleFor` in `internal/appauth/identity.go`), so no role holds the other App's token; the split is a defence, not a boundary against code one role of the issue plants for another to run.
   A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
-  The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
+  Each managed `gh` request uses the worker's signed Cipher GitHub session when that launch enables the route.
+  The daemon binds the session to the active step, and ending a delivery records an exact role retirement in the same transaction as the delivery's end.
+  The relay may use the target owner's token only after it establishes that Cipher was unreachable before the request was sent.
+  The existing caller credentials and Airlock grants keep their own routes.
+  The jj overlay and `legion git` write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, or to give a fresh session.
   A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.

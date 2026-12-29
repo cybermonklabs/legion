@@ -381,6 +381,10 @@ func (l launch) enrolls(r *Runtime) bool {
 	return r.enrollsIn(nil, l.spec.Role)
 }
 
+func (r *Runtime) githubRoleSessions(enrolled bool) bool {
+	return enrolled && r.agentSecrets != nil && r.agentSecrets.GitHubRoleSessions
+}
+
 func (r *Runtime) exchangeIn() bool {
 	return r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != ""
 }
@@ -1296,6 +1300,8 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	if l.enrolls(r) {
 		add("AGENT_SECRETS_URL", r.agentSecrets.URL)
 		add("AGENT_SECRETS_KEY_DIR", AgentSecretsKeyDir)
+	}
+	if r.githubRoleSessions(l.enrolls(r)) {
 		add(shimwire.GitHubCipherEnabled, "1")
 	}
 	if l.trades(r) {

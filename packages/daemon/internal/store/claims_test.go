@@ -136,6 +136,7 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.Locator.GitHubEnrollmentThumbprint = "fixture-launch-key-thumbprint"
 	want.PodSessionRegistered = want.Locator.Incarnation
 	want.Pending = &supervise.Delivery{
 		ID:          "delivery-1",

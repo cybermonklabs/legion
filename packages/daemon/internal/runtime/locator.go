@@ -18,8 +18,8 @@ type Locator struct {
 	Incarnation                string          `json:"incarnation"`
 	Tmux                       *TmuxLocator    `json:"tmux,omitempty"`
 	Sandbox                    *SandboxLocator `json:"sandbox,omitempty"`
-	GitHubEnrollmentID         string          `json:"githubEnrollmentId,omitempty"`
-	GitHubEnrollmentThumbprint string          `json:"githubEnrollmentThumbprint,omitempty"`
+	GitHubEnrollmentThumbprint string          `json:"-"`
+	GitHubRoleSessions         bool            `json:"-"`
 }
 
 type TmuxLocator struct {

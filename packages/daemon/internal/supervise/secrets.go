@@ -224,27 +224,16 @@ type githubRoleConn interface {
 }
 
 func (m *Machine) gitHubEnrollmentID() string {
-	if loc := m.claim.Locator; loc != nil {
-		if loc.GitHubEnrollmentID != "" {
-			return loc.GitHubEnrollmentID
-		}
-		if e := m.claim.Enrollment; e != nil && loc.Incarnation == e.Incarnation {
-			return e.ID
-		}
+	loc, enrolled := m.claim.Locator, m.claim.Enrollment
+	if m.hasGitHubEnrollmentRoute() && enrolled != nil && enrolled.Incarnation == loc.Incarnation {
+		return enrolled.ID
 	}
 	return ""
 }
 
 func (m *Machine) hasGitHubEnrollmentRoute() bool {
 	loc := m.claim.Locator
-	if loc == nil {
-		return false
-	}
-	if loc.GitHubEnrollmentID != "" || loc.GitHubEnrollmentThumbprint != "" {
-		return true
-	}
-	_, configured := m.deps.Secrets.(githubRoleEnroller)
-	return loc.Runtime == runtime.RuntimeSandbox && configured
+	return loc != nil && (loc.GitHubEnrollmentThumbprint != "" || loc.GitHubRoleSessions)
 }
 
 func githubCipherUnreachable(err error) bool {
@@ -256,9 +245,12 @@ func githubCipherUnreachable(err error) bool {
 }
 
 func (m *Machine) startGitHubRoleStep(ctx context.Context, conn runtime.Conn, step string, role claim.Role) error {
+	if !m.hasGitHubEnrollmentRoute() {
+		return nil
+	}
 	peer, ok := conn.(githubRoleConn)
 	if !ok || !peer.SupportsGitHubRoleStep() {
-		return nil
+		return errors.New("this launch requires a Cipher GitHub session, which the worker does not support")
 	}
 	broker, ok := m.deps.Secrets.(githubRoleEnroller)
 	if !ok || m.deps.GitHubLeaseRole == nil {
@@ -282,7 +274,7 @@ func (m *Machine) startGitHubRoleStep(ctx context.Context, conn runtime.Conn, st
 	}
 	unreachable := id == "" && githubCipherUnreachable(enrollmentErr)
 	if id != "" {
-		if m.claim.Enrollment != nil && !m.enrollmentSent && m.claim.Locator.GitHubEnrollmentID == "" {
+		if m.claim.Enrollment != nil && !m.enrollmentSent {
 			return m.githubRoleStartFailed(ctx, step, id, errors.New("the worker has not taken its Cipher enrollment yet"))
 		}
 		calling, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)

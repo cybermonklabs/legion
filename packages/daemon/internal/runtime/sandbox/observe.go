@@ -74,7 +74,12 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
 		slot, _ := token.Slot()
-		return r.locatorFor(token, claim.Role(slot), pod.UID, generation), true, nil
+		loc := r.locatorFor(token, claim.Role(slot), pod.UID, generation)
+		loc.GitHubRoleSessions, err = s.recordedGitHubRoleSessions(launcherOf(slot), generation)
+		if err != nil {
+			return runtime.Locator{}, false, err
+		}
+		return loc, true, nil
 	}
 	return runtime.Locator{}, false, nil
 }

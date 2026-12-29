@@ -612,7 +612,6 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 
 // GitHubSession configures the worker's separate launch key and Cipher helper.
 type GitHubSession struct {
-	Revoke            func(context.Context, string) error
 	BrokerURL, Binary string
 }
 
@@ -637,23 +636,6 @@ func (r *Runtime) prepareGitHubLaunch(spec runtime.SpawnSpec) (string, string, e
 		return "", "", err
 	}
 	return thumbprint, path, nil
-}
-
-func (r *Runtime) endGitHubLaunch(id string) {
-	if id == "" || r.githubSession == nil {
-		return
-	}
-	if _, err := uuid.Parse(id); err != nil {
-		return
-	}
-	if err := os.Remove(runtime.SecretFilePath(r.stateDir, "gh-enrollment-"+id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		r.log.Warn("remove the pane's GitHub enrollment file", "enrollment", id, "error", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := r.githubSession.Revoke(ctx, id); err != nil {
-		r.log.Warn("revoke the pane's GitHub enrollment", "enrollment", id, "error", err)
-	}
 }
 
 type launchGitHubCredential struct {

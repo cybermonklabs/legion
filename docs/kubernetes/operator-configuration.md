@@ -620,6 +620,12 @@ each issue's pod (every role of it alike) and the image probe's.
   `none` before the first login finishes, `issued` while a credential that has not expired is held (a renewal that failed beside it included), or `failed` (daemon API contract 22).
   Pod enrollment fails closed and retries until a login succeeds.
 
+- **`runtime.kubernetes.agent_secrets.github_role_sessions`** routes managed `gh` calls from new role launches through the role's signed Cipher GitHub session.
+  The default is `false`, so a daemon can deploy alongside a broker that serves enrollment and lacks the GitHub role-step route.
+  Set it to `true` after the worker image supports GitHub role sessions, every broker replica serves the role-step route, and the profiles for every launched role are active.
+  A running worker keeps the setting from its own launch.
+  While the route is enabled, the worker may use its existing target-owner token only after a verified Cipher outage before the request was sent.
+
 - For an off-cluster daemon, put a ServiceAccount token in `token_file`.
   Use a dedicated ServiceAccount that no running daemon uses and that `BROKER_SERVICE_LOGINS` lists for the service `launcher_service` names.
   Mint a token with `kubectl create token <account> -n <namespace> --audience <broker-audience> --duration 1h`.

@@ -554,6 +554,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if spec.WaitForPodRound {
 			return fail("keep the selected issue pod", runtime.ErrTaskPodHeld)
 		}
+		loc.GitHubRoleSessions, err = s.recordedGitHubRoleSessions(launcherOf(l.slot()), spec.Generation)
+		if err != nil {
+			return fail("read the earlier role's GitHub session setting", err)
+		}
 		if err := prepareTaskPodStart(starting, spec, loc); err != nil {
 			return fail("confirm the task in its selected role slot", err)
 		}
@@ -576,6 +580,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	carried := l.secrets[dispatchTokenKey] != ""
+	loc.GitHubRoleSessions = r.githubRoleSessions(l.enrolls(r))
 	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried, spec.RoleProfile()); err != nil {
 		return fail("record the addresses its generation is handed", err)
 	}

@@ -66,6 +66,12 @@ The `agent-secrets` helper must be running, with the machine login a person appr
 That login must be allowed to request both Apps' broker secrets.
 A daemon started from a plain shell is no session: each `token_command` then fails with `NOT_A_SESSION` ([Troubleshooting](site/src/content/docs/broker/guides/troubleshooting.md)).
 
+For managed `gh` calls from new panes, set `LEGION_TMUX_GITHUB_BROKER_URL` to the Cipher origin after the broker serves the GitHub role-step route and the profiles for every role the daemon launches.
+The daemon needs a supported machine identity, and the broker's `BROKER_TMUX_LAUNCHER_THUMBPRINT` must match the daemon's launcher key.
+Keep the broker URL unset until the broker has that pin.
+Each pane signs in for its active step, and an operator must relaunch existing panes to give them the route.
+When Cipher is unreachable before a request is sent, the relay may use the pane's existing token for the target owner.
+
 ## The `legion-implementer` and `legion-reviewer` Apps
 
 The `sjawhar` account owns both Apps.

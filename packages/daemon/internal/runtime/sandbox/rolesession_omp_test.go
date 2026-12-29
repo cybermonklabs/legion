@@ -73,10 +73,13 @@ func TestPodLaunchedWorkerRoutesPathGhThroughItsGitHubSession(t *testing.T) {
 	spec := workerSpec(t)
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Pod.ServiceAccount = "fixture-worker"
-		o.AgentSecrets = &AgentSecrets{URL: testbin.GitHubLaunchBroker, Audience: "agent-secrets", TokenExpiry: time.Hour}
+		o.AgentSecrets = &AgentSecrets{URL: testbin.GitHubLaunchBroker, Audience: "agent-secrets", TokenExpiry: time.Hour, GitHubRoleSessions: true}
 		o.Tools.Legion, o.Tools.GH, o.Tools.AgentSecrets = legion, gh, probe.AgentSecrets
 	}))
 	loc := g.spawn(spec)
+	if !loc.GitHubRoleSessions {
+		t.Fatal("the launched role's locator does not record its configured Cipher route")
+	}
 	start := lastStart(t, g, spec.Claim)
 	mounted := filepath.Join(probe.Dir, "mounts")
 	keys, tokens, owners := filepath.Join(mounted, "keys"), filepath.Join(mounted, "tokens"), filepath.Join(mounted, "owners")
@@ -108,7 +111,7 @@ func TestPodLaunchedWorkerRoutesPathGhThroughItsGitHubSession(t *testing.T) {
 		}
 	}
 	argv, env := replaySandboxRole(t, start, probe.Dir, start.Argv[0], probe.Addr, probe.Script,
-		AgentSecretsKeyDir, keys, AgentSecretsTokenDir, tokens, GHConfigDir, owners,
+		AgentSecretsTokenDir, tokens, AgentSecretsKeyDir, keys, GHConfigDir, owners,
 		StateDir, filepath.Join(mounted, "state"),
 		scratchRoot, filepath.Join(mounted, "scratch"),
 		goBuildCache, filepath.Join(mounted, "go", "build"), goModCache, filepath.Join(mounted, "go", "mod"))

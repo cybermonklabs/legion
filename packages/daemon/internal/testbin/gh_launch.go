@@ -53,7 +53,14 @@ func NewGitHubLaunchProbe(t *testing.T, legion string) *GitHubLaunchProbe {
 	t.Cleanup(func() { _ = listener.Close() })
 	p := &GitHubLaunchProbe{Dir: dir, Legion: legion, Addr: "unix://" + socket, listener: listener,
 		Script: filepath.Join(dir, "role"), AgentSecrets: filepath.Join(dir, "agent-secrets")}
-	if err := os.WriteFile(p.Script, []byte("#!/bin/sh\nread -r prompt || exit 1\nexec gh api "+launchAPI[1:]+" > \"$LEGION_GH_LAUNCH_REPLY\"\n"), 0o700); err != nil {
+	if err := os.WriteFile(p.Script, []byte(`#!/bin/sh
+read -r prompt || exit 1
+gh api `+launchAPI[1:]+` >"$LEGION_GH_LAUNCH_REPLY" || exit $?
+gh run watch 5 -R acme/widgets >/dev/null 2>"$LEGION_GH_LAUNCH_WATCH"
+test "$?" -eq 2 || exit 1
+gh pr checks 1 -R acme/widgets --watch >/dev/null 2>>"$LEGION_GH_LAUNCH_WATCH"
+test "$?" -eq 2
+`), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(p.AgentSecrets, []byte(`#!/bin/sh
@@ -106,16 +113,19 @@ type launchResult struct {
 	socket, direct int
 	log, request   string
 	reply          string
+	watch          string
 	command, shim  error
 }
 
 func (r launchResult) routeError() error {
 	if r.socket == 1 && r.direct == 0 && r.command == nil && r.shim == nil && strings.TrimSpace(r.reply) == launchReply &&
-		r.request == "GET api.github.com "+launchAPI+" Bearer "+launchMarker+"\n" {
+		r.request == "GET api.github.com "+launchAPI+" Bearer "+launchMarker+"\n" &&
+		strings.Contains(r.watch, "notifications.github.<owner>.<repo>.workflow.<file>.completed") &&
+		strings.Contains(r.watch, "notifications.github.<owner>.<repo>.pr.<n>.checks") {
 		return nil
 	}
-	return fmt.Errorf("want one authenticated socket request and zero direct CONNECTs, got socket %d, direct %d, command %v, shim %v, socket request %q\n%s",
-		r.socket, r.direct, r.command, r.shim, r.request, r.log)
+	return fmt.Errorf("want one authenticated socket request, both watch refusals and zero direct CONNECTs, got socket %d, direct %d, command %v, shim %v, socket request %q, watch %q\n%s",
+		r.socket, r.direct, r.command, r.shim, r.request, r.watch, r.log)
 }
 
 func (p *GitHubLaunchProbe) run(t *testing.T, argv, env []string, boot, tmuxKeyDigest, session string) launchResult {
@@ -137,6 +147,7 @@ func (p *GitHubLaunchProbe) run(t *testing.T, argv, env []string, boot, tmuxKeyD
 	state := t.TempDir()
 	receipt := filepath.Join(state, "request")
 	reply := filepath.Join(state, "reply")
+	watch := filepath.Join(state, "watch")
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -154,9 +165,12 @@ func (p *GitHubLaunchProbe) run(t *testing.T, argv, env []string, boot, tmuxKeyD
 		"TMPDIR=" + state,
 		"HTTP_PROXY=" + trap.URL, "HTTPS_PROXY=" + trap.URL, "NO_PROXY=", "http_proxy=", "https_proxy=", "no_proxy=",
 		"LEGION_GH_LAUNCH_TEST_BINARY=" + self, "LEGION_GH_LAUNCH_KEY_DIGEST=" + tmuxKeyDigest, "LEGION_GH_LAUNCH_RECEIPT=" + receipt,
-		"LEGION_GH_LAUNCH_REPLY=" + reply,
+		"LEGION_GH_LAUNCH_REPLY=" + reply, "LEGION_GH_LAUNCH_WATCH=" + watch,
 	})
 	out, err := cmd.CombinedOutput()
+	if err := p.listener.SetDeadline(time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	shimErr := testwait.Receive(t, "the daemon to finish the role's launch", finished)
 	written, readErr := os.ReadFile(receipt)
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
@@ -166,8 +180,12 @@ func (p *GitHubLaunchProbe) run(t *testing.T, argv, env []string, boot, tmuxKeyD
 	if errRead != nil && !errors.Is(errRead, os.ErrNotExist) {
 		t.Fatal(errRead)
 	}
+	refusals, errRead := os.ReadFile(watch)
+	if errRead != nil && !errors.Is(errRead, os.ErrNotExist) {
+		t.Fatal(errRead)
+	}
 	return launchResult{socket: strings.Count(string(written), "\n"), direct: int(direct.Load()), log: string(out),
-		request: string(written), reply: string(body), command: err, shim: shimErr}
+		request: string(written), reply: string(body), watch: string(refusals), command: err, shim: shimErr}
 }
 
 func (p *GitHubLaunchProbe) drive(deadline time.Time, boot, session string, tmux bool) error {

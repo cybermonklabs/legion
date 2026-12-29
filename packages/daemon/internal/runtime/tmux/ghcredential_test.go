@@ -409,7 +409,7 @@ func TestSpawnCanStartTheGitHubWorkerBeforeCipherEnrollsItsKey(t *testing.T) {
 		t.Fatalf("read the launch envelope shape: %v", err)
 	}
 	if envelope.Enrollment != "" || envelope.BrokerURL != "https://cipher.example" || len(envelope.Key) == 0 ||
-		loc.GitHubEnrollmentThumbprint == "" || loc.GitHubEnrollmentID != "" {
+		loc.GitHubEnrollmentThumbprint == "" {
 		t.Fatal("the pane started without both a worker key and a pending daemon enrollment")
 	}
 }
