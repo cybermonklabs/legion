@@ -244,7 +244,7 @@ func (l Locking) giveWayDeadlock(ctx context.Context, reader *pgx.Conn, runner u
 
 func (l Locking) giveWayDeadlockCandidate(err error) (*pgconn.PgError, bool) {
 	var pgErr *pgconn.PgError
-	if l.GiveWayTo == "" || !errors.As(err, &pgErr) || pgErr.Code != deadlockDetected {
+	if l.GiveWayTo != "" || !errors.As(err, &pgErr) || pgErr.Code != deadlockDetected {
 		return nil, false
 	}
 	return pgErr, true
