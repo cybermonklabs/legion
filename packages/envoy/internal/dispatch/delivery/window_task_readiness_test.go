@@ -322,31 +322,64 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 
 func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 	t.Parallel()
+	pulls := []taskReadinessPushPull{
+		{number: 7, task: "first", digit: "a", baseRef: "main", baseTip: "base"},
+		{number: 8, task: "second", digit: "b", baseRef: "main", baseTip: "base"},
+		{number: 9, task: "release", digit: "c", baseRef: "release/1.0", baseTip: "release-tip"},
+	}
+	r := seedTaskReadinessPushPulls(t, pulls)
+	check := func(afterPush bool, wantStates []string) {
+		t.Helper()
+		for i, entry := range pulls {
+			pull := readTaskReadinessPushPull(t, r, entry.number)
+			if want := strings.Repeat(entry.digit, 40); pull.Head != want {
+				t.Errorf("after push: %t, pull #%d head = %q, want verified head %q", afterPush, entry.number, pull.Head, want)
+			}
+			if got, want := pull.GitHubReadiness.State, wantStates[i]; got != want {
+				t.Errorf("after push: %t, pull #%d readiness = %s, want %s", afterPush, entry.number, got, want)
+			}
+		}
+	}
+	check(false, []string{"YES", "YES", "YES"})
+	routeTaskReadinessPush(t, r, "main", "base", "base-2", "")
+	check(true, []string{"UNKNOWN", "UNKNOWN", "YES"})
+}
+
+const taskReadinessPushRepo, taskReadinessPushIssue = "acme/widgets", "LINK-1"
+
+type taskReadinessPushPull struct {
+	number  int
+	task    string
+	digit   string
+	headRef string
+	baseRef string
+	baseTip string
+	needs   []string
+}
+
+func seedTaskReadinessPushPulls(t *testing.T, pulls []taskReadinessPushPull) *WindowReconcile {
+	t.Helper()
 	ctx := t.Context()
 	r, _ := newReadinessTestReconcile(t)
 	seedWindowRepository(t, ctx, r.pool)
-	const repository, issue = "acme/widgets", "LINK-1"
-	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{repository}); err != nil {
+	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{taskReadinessPushRepo}); err != nil {
 		t.Fatal(err)
 	}
 	seedLinkIssues(t, ctx, r.pool, 1)
-	pulls := []struct {
-		number                              int
-		task, digit, branch, base, newState string
-	}{
-		{7, "first", "a", "main", "base", "UNKNOWN"},
-		{8, "second", "b", "main", "base", "UNKNOWN"},
-		{9, "release", "c", "release/1.0", "release-tip", "YES"},
-	}
 	var tasks []workflowstore.PlanTask
 	for _, pull := range pulls {
-		tasks = append(tasks, workflowstore.PlanTask{ID: pull.task, Role: "implementer"})
-		seedReadHead(t, ctx, r.pool, repository, pull.number, "open", issue)
+		task := workflowstore.PlanTask{ID: pull.task, Role: "implementer"}
+		if len(pull.needs) > 0 {
+			task.Needs = &pull.needs
+		}
+		tasks = append(tasks, task)
+		seedReadHead(t, ctx, r.pool, taskReadinessPushRepo, pull.number, "open", taskReadinessPushIssue)
 		head := strings.Repeat(pull.digit, 40)
 		if _, err := r.pool.Exec(ctx, `update pull_request_heads
-			set base_ref = $3, head_sha = $4, verified_repository_head_sha = $4,
-			    verified_head_repository = repo, verified_repository_event_at = now(), event_at = now()
-			where repo = $1 and number = $2`, repository, pull.number, pull.branch, head); err != nil {
+			set base_ref = $3, head_sha = $4, head_ref = coalesce(nullif($5, ''), head_ref),
+			    verified_repository_head_sha = $4, verified_head_repository = repo,
+			    verified_repository_event_at = now(), event_at = now()
+			where repo = $1 and number = $2`, taskReadinessPushRepo, pull.number, pull.baseRef, head, pull.headRef); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -357,20 +390,21 @@ func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 	defer tx.Rollback(ctx)
 	generation, source := int64(1), workflowstore.PlanSourceDefault
 	plan, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
-		ID: "f515dcaf-6e70-4b49-91f8-fd014db0bdea", Issue: issue, Generation: &generation, Source: &source, Tasks: tasks,
+		ID: "f515dcaf-6e70-4b49-91f8-fd014db0bdea", Issue: taskReadinessPushIssue,
+		Generation: &generation, Source: &source, Tasks: tasks,
 	}, model.Actor{Kind: "system", ID: "test"}, windowTestStart)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := workflowstore.SyncTaskPlan(ctx, tx, issue, nil, &plan, nil); err != nil {
+	if err := workflowstore.SyncTaskPlan(ctx, tx, taskReadinessPushIssue, nil, &plan, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, pull := range pulls {
 		if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
-			values ($1, $2, $3, $4)`, repository, pull.number, issue, "default/"+pull.task); err != nil {
+			values ($1, $2, $3, $4)`, taskReadinessPushRepo, pull.number, taskReadinessPushIssue, "default/"+pull.task); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := recordWindowTaskBase(ctx, tx, repository, pull.branch, pull.base, windowTestStart); err != nil {
+		if _, err := recordWindowTaskBase(ctx, tx, taskReadinessPushRepo, pull.baseRef, pull.baseTip, windowTestStart); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
@@ -379,41 +413,182 @@ func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 				'rules', jsonb_build_object('ref', base_ref, 'reviews', '{}'::jsonb, 'checks', '{"read":true}'::jsonb))
 			from pull_request_heads where repo = $1 and number = $2
 			on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
-			repository, pull.number, pull.base); err != nil {
+			taskReadinessPushRepo, pull.number, pull.baseTip); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	check := func(afterPush bool) {
-		t.Helper()
-		snapshot, err := workflowstore.ReadTaskWorkflow(ctx, r.pool, issue)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, pull := range pulls {
-			want := "YES"
-			if afterPush {
-				want = pull.newState
-			}
-			p := snapshot.Pull(repository, pull.number)
-			if p == nil || p.State != "open" || p.Head != strings.Repeat(pull.digit, 40) || p.GitHubReadiness == nil {
-				t.Fatalf("after push: %t, pull #%d = %+v, want the verified open pull", afterPush, pull.number, p)
-			}
-			if got := p.GitHubReadiness.State; got != want {
-				t.Errorf("after push: %t, pull #%d readiness = %s, want %s", afterPush, pull.number, got, want)
-			}
+	for _, entry := range pulls {
+		pull := readTaskReadinessPushPull(t, r, entry.number)
+		if wantHead := strings.Repeat(entry.digit, 40); pull.Head != wantHead || pull.Base != entry.baseRef {
+			t.Fatalf("pull #%d = %+v, want the verified head %s against %s", entry.number, pull, wantHead, entry.baseRef)
 		}
 	}
-	check(false)
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
-		windowRepos: []string{repository}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	push := windowBodyEnvelope(t, "task-base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))
-	if _, err := in.route(ctx, nil, push); err != nil {
+	return r
+}
+
+func readTaskReadinessPushPull(t *testing.T, r *WindowReconcile, number int) *workflowstore.TaskPull {
+	t.Helper()
+	snapshot, err := workflowstore.ReadTaskWorkflow(t.Context(), r.pool, taskReadinessPushIssue)
+	if err != nil {
 		t.Fatal(err)
 	}
-	check(true)
+	pull := snapshot.Pull(taskReadinessPushRepo, number)
+	if pull == nil || pull.State != "open" || pull.GitHubReadiness == nil {
+		t.Fatalf("pull #%d = %+v, want the open pull with typed GitHub readiness", number, pull)
+	}
+	return pull
+}
+
+func routeTaskReadinessPush(t *testing.T, r *WindowReconcile, branch, before, after, topicRepo string) {
+	t.Helper()
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
+		windowRepos: []string{taskReadinessPushRepo}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	body := windowPushBody(before, after, "unrelated.txt")
+	body["ref"] = "refs/heads/" + branch
+	push := windowBodyEnvelope(t, "task-push-"+branch+"-"+after, "push.branch."+branch, "push", body)
+	if topicRepo != "" {
+		push.Topic = strings.Replace(push.Topic, "acme.widgets.", topicRepo+".", 1)
+	}
+	if _, err := in.route(t.Context(), nil, push); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAPushOntoOneTasksBaseMovesOnlyThatTasksRow(t *testing.T) {
+	t.Parallel()
+	const release = "release/1.0"
+	r := seedTaskReadinessPushPulls(t, []taskReadinessPushPull{
+		{number: 7, task: "main", digit: "a", baseRef: "main", baseTip: "base"},
+		{number: 8, task: "release", digit: "b", baseRef: release, baseTip: "release-tip"},
+	})
+	check := func(step, wantMain, wantRelease string) {
+		t.Helper()
+		if got := readTaskReadinessPushPull(t, r, 7).GitHubReadiness.State; got != wantMain {
+			t.Errorf("%s: main pull readiness = %s, want %s", step, got, wantMain)
+		}
+		if got := readTaskReadinessPushPull(t, r, 8).GitHubReadiness.State; got != wantRelease {
+			t.Errorf("%s: release pull readiness = %s, want %s", step, got, wantRelease)
+		}
+	}
+	check("before either push", "YES", "YES")
+	routeTaskReadinessPush(t, r, release, "release-tip", "release-tip-2", "")
+	check("after the release push", "YES", "UNKNOWN")
+	routeTaskReadinessPush(t, r, "main", "base", "base-2", "")
+	check("after the main push", "UNKNOWN", "UNKNOWN")
+}
+
+func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {
+	t.Parallel()
+	testPushOfLinkedHead(t, "")
+}
+
+func TestAPushOfARenamedLinksHeadMovesTheBaseUnderTheRepositoryGitHubPushedTo(t *testing.T) {
+	t.Parallel()
+	testPushOfLinkedHead(t, "acme/widgets-legacy")
+}
+
+func testPushOfLinkedHead(t *testing.T, formerRepo string) {
+	t.Helper()
+	before, after := strings.Repeat("c", 40), strings.Repeat("d", 40)
+	r := seedTaskReadinessPushPulls(t, []taskReadinessPushPull{
+		{number: 7, task: "first", digit: "a", baseRef: "main", baseTip: before},
+		{number: 8, task: "second", digit: "b", baseRef: "main", baseTip: before},
+		{number: 9, task: "release", digit: "c", headRef: "main", baseRef: "release/1.0", baseTip: "release-tip"},
+	})
+	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set base_sha = $2
+		where repo = $1`, taskReadinessPushRepo, before); err != nil {
+		t.Fatal(err)
+	}
+	if formerRepo != "" {
+		bindTaskReadinessPullUnderFormerName(t, r, formerRepo)
+		routeTaskReadinessPush(t, r, "main", before, after, strings.ReplaceAll(formerRepo, "/", "."))
+	}
+	for number := 7; number <= 9; number++ {
+		if pull := readTaskReadinessPushPull(t, r, number); pull.GitHubReadiness.State != "YES" {
+			t.Fatalf("before the main push, pull #%d readiness = %s, want YES", number, pull.GitHubReadiness.State)
+		}
+	}
+	routeTaskReadinessPush(t, r, "main", before, after, "")
+	for number := 7; number <= 8; number++ {
+		if pull := readTaskReadinessPushPull(t, r, number); pull.GitHubReadiness.State != "UNKNOWN" {
+			t.Errorf("after the main push, pull #%d readiness = %s, want UNKNOWN on main", number, pull.GitHubReadiness.State)
+		}
+	}
+	if linked := readTaskReadinessPushPull(t, r, 9); linked.Base != "release/1.0" || linked.GitHubReadiness.State != "YES" {
+		t.Errorf("linked pull whose head is main after the push = %+v, want readiness at the unchanged release/1.0 base", linked)
+	}
+}
+
+func bindTaskReadinessPullUnderFormerName(t *testing.T, r *WindowReconcile, formerRepo string) {
+	t.Helper()
+	ctx := t.Context()
+	const number = 9
+	seedReadHead(t, ctx, r.pool, formerRepo, number, "open", taskReadinessPushIssue)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	moved, err := tx.Exec(ctx, `update pull_request_heads former
+		set pull_repository_id = current.pull_repository_id, pull_request_id = current.pull_request_id,
+		    head_sha = current.head_sha, head_ref = current.head_ref, base_ref = current.base_ref
+		from pull_request_heads current where former.repo = $1 and former.number = $3
+		  and current.repo = $2 and current.number = $3`,
+		formerRepo, taskReadinessPushRepo, number)
+	if err != nil || moved.RowsAffected() != 1 {
+		t.Fatalf("give the old link the same immutable pull identity: rows %d, error %v", moved.RowsAffected(), err)
+	}
+	bound, err := tx.Exec(ctx, `update workflow_task_pull_requests set repo = $1
+		where repo = $2 and number = $3 and issue_key = $4`,
+		formerRepo, taskReadinessPushRepo, number, taskReadinessPushIssue)
+	if err != nil || bound.RowsAffected() != 1 {
+		t.Fatalf("bind the task to the former pull URL: rows %d, error %v", bound.RowsAffected(), err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
+	t.Parallel()
+	const needBranch, dependentBranch = "work/need", "work/dependent"
+	r := seedTaskReadinessPushPulls(t, []taskReadinessPushPull{
+		{number: 7, task: "need", digit: "a", headRef: needBranch, baseRef: "main", baseTip: "base"},
+		{number: 8, task: "dependent", digit: "b", headRef: dependentBranch, baseRef: needBranch, baseTip: strings.Repeat("a", 40), needs: []string{"need"}},
+	})
+	check := func(step, want string) {
+		t.Helper()
+		if need := readTaskReadinessPushPull(t, r, 7); need.GitHubReadiness.State != "YES" {
+			t.Errorf("%s: prerequisite readiness = %s, want YES on the unchanged main base", step, need.GitHubReadiness.State)
+		}
+		if dependent := readTaskReadinessPushPull(t, r, 8); dependent.Base != needBranch || dependent.GitHubReadiness.State != want {
+			t.Errorf("%s: dependent base %s, readiness %s, want %s and %s", step, dependent.Base, dependent.GitHubReadiness.State, needBranch, want)
+		}
+	}
+	readTip := func() string {
+		t.Helper()
+		var tip string
+		if err := r.pool.QueryRow(t.Context(), `select sha from workflow_task_readiness_base_tips
+			where repo = $1 and base_ref = $2`, taskReadinessPushRepo, needBranch).Scan(&tip); err != nil {
+			t.Fatal(err)
+		}
+		return tip
+	}
+	check("before the pushes", "YES")
+	needTip := strings.Repeat("c", 40)
+	routeTaskReadinessPush(t, r, needBranch, strings.Repeat("a", 40), needTip, "")
+	check("after the prerequisite push", "UNKNOWN")
+	if got := readTip(); got != needTip {
+		t.Fatalf("the prerequisite push recorded dependent base tip %s, want %s", got, needTip)
+	}
+	routeTaskReadinessPush(t, r, dependentBranch, strings.Repeat("b", 40), strings.Repeat("d", 40), "")
+	check("after the dependent's own push", "UNKNOWN")
+	if got := readTip(); got != needTip {
+		t.Errorf("the dependent's own push changed its base tip to %s, want %s", got, needTip)
+	}
 }
 
 func TestCurrentHeadApprovalsIgnoreEarlierHeads(t *testing.T) {
