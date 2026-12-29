@@ -313,8 +313,8 @@ So an owner starts a process only once the last one has ended.
 While nobody can read the mark, a new process hears `unavailable` as long as the last one counts as live.
 While nobody can read it and its owner has the answer `none`, a claim of one more role hears `unavailable` too, since the role could get lost while the agent sleeps.
 A role that the agent has handed back is free again once the mark has ended and 5 minutes have passed since the hand-back.
-In the answer of `successors` a session whose mark stands is `unresponsive` once it is silent, and never `gone`, and the whole answer is `unavailable` while nobody can read such a mark.
-A mark that is missing because its store was lost does not show there, since a link names no owner.
+In the answer of `successors` a session whose mark stands is `unresponsive` once it is silent, and never `gone`.
+The whole answer is `unavailable` while nobody can read such a mark, and after a loss of the marks until the owner of the silent session has completed its marks again.
 
 The service answers each mark that stands under `roles.<owner>.<session>` in the bucket `envoy_role_succession`:
 
@@ -342,6 +342,10 @@ Before the first owner sets a mark on a stack:
    Until then no soft claim takes a role from it once it is silent.
 
 Go back to a release that does not read the marks only once no owner sets marks here, and 65 minutes after the last mark has ended: by then this service has deleted the last key of a suspended role.
+Such a release cannot read a link that names an owner either, and a link stands for 30 days.
+There `successors`, and a claim that would write that link again, hear `unavailable`, and no clean-up deletes the link.
+So delete the links once no process of this release runs any more: `nats stream purge KV_envoy_role_succession --subject '$KV.envoy_role_succession.link.>'`.
+A session then no longer has the direct mail of the one that it replaced.
 
 ## HTTP routes
 

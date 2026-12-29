@@ -56,6 +56,7 @@ func spoiledValues(t *testing.T, r *rig, client *nats.Conn) {
 
 	t.Run("each key gets its last good value", func(t *testing.T) { lastGoodStandsAgain(t, r, client) })
 	t.Run("a role keeps its holder", func(t *testing.T) { roleKeepsItsHolder(t, r, client) })
+	t.Run("a newer value comes during the repair", func(t *testing.T) { newerValueStays(t, r) })
 	t.Run("of two claims one wins", func(t *testing.T) { oneOfTwoClaimsWins(t, r, client) })
 	t.Run("a deletion", func(t *testing.T) { deletionStands(t, r, client) })
 	t.Run("a roll-up", func(t *testing.T) { rollUpDeletesNothing(t, r, client) })
@@ -64,6 +65,33 @@ func spoiledValues(t *testing.T, r *rig, client *nats.Conn) {
 	t.Run("a lease that the copy cannot read", func(t *testing.T) { copyHidesNoRole(t, r, client) })
 	t.Run("the list of private projects", func(t *testing.T) { privateStaysPrivate(t, r, client) })
 	t.Run("a reader without the right to write", func(t *testing.T) { readerWritesNothing(t, r) })
+}
+
+func newerValueStays(t *testing.T, r *rig) {
+	r.empty(t, leasesStream)
+	older, newer := storetest.Record("older"), storetest.Record("newer")
+	r.put(t, bus.RoleLeasesBucket, role, older)
+	r.spoil(t, leasesStream, role, "an error")
+	spoiled := r.last(t, leasesStream)
+	written := false
+	relay := testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), leaseReads, func(request []byte) ([]byte, error) {
+		if !written && bytes.Contains(request, []byte("next_by_subj")) && bytes.Contains(request, fmt.Appendf(nil, `"seq":%d`, spoiled)) {
+			written = true
+			r.put(t, bus.RoleLeasesBucket, role, newer)
+		}
+		return request, nil
+	})
+	record, err := r.bucket(t, r.client(t, relay.URL()), bus.RoleLeasesBucket).Read(testwait.Context(t), role)
+	if err != nil || !bytes.Equal(record.Value, newer) {
+		t.Errorf("the read that repairs gets %q (%v), want the newer value", record.Value, err)
+	}
+	last, err := r.js.GetLastMsg(leasesStream, "$KV."+bus.RoleLeasesBucket+"."+role)
+	if err != nil || !bytes.Equal(last.Data, newer) {
+		t.Errorf("then the bucket holds %+v (%v), want the newer value", last, err)
+	}
+	if !written {
+		t.Error("the newer value did not come during the repair")
+	}
 }
 
 func lastGoodStandsAgain(t *testing.T, r *rig, client *nats.Conn) {

@@ -10,11 +10,13 @@ import (
 )
 
 // Link says that Session took the place of Replaced, and that both belong to Principal. It opens the
-// direct mail of Replaced to Session.
+// direct mail of Replaced to Session. Owner is the one that Replaced had: its marks say whether Replaced is
+// suspended.
 type Link struct {
 	Session   string
 	Replaced  string
 	Principal string
+	Owner     string
 	At        time.Time
 }
 
@@ -28,6 +30,9 @@ func (l Link) Key() string { return linkPrefix + l.Session + "." + l.Replaced }
 
 // LinksOf is the filter of the links to the sessions that this one replaced.
 func LinksOf(session string) string { return linkPrefix + session + ".*" }
+
+// LinksTo is the filter of the links that name this session as the replaced one.
+func LinksTo(replaced string) string { return linkPrefix + "*." + replaced }
 
 // Over says that the link counts no longer, and that the clean-up deletes it: after 30 days, which is
 // longer than any message waits.
@@ -73,6 +78,7 @@ type linkWire struct {
 	Session   string `json:"session"`
 	Replaced  string `json:"replaced"`
 	Principal string `json:"principal"`
+	Owner     string `json:"owner"`
 	At        *int64 `json:"at"`
 }
 
@@ -83,18 +89,18 @@ func (l Link) check() error {
 	case l.Principal == "" || l.At.IsZero():
 		return errors.New("it has no principal or no time")
 	}
-	return checkTimes(l.At)
+	return errors.Join(checkOwner(l.Owner), checkTimes(l.At))
 }
 
 // EncodeLink is the stored text of l.
 func EncodeLink(l Link) ([]byte, error) {
-	return encodeRecord("a link", l.check(), linkWire{V: recordVersion, Session: l.Session, Replaced: l.Replaced, Principal: l.Principal, At: millis(l.At)})
+	return encodeRecord("a link", l.check(), linkWire{V: recordVersion, Session: l.Session, Replaced: l.Replaced, Principal: l.Principal, Owner: l.Owner, At: millis(l.At)})
 }
 
 // DecodeLink reads the link that stands at key.
 func DecodeLink(key string, raw []byte) (Link, error) {
 	return decodeRecord("the link at "+key, raw, func(wire linkWire) Link {
-		return Link{Session: wire.Session, Replaced: wire.Replaced, Principal: wire.Principal, At: instant(wire.At)}
+		return Link{Session: wire.Session, Replaced: wire.Replaced, Principal: wire.Principal, Owner: wire.Owner, At: instant(wire.At)}
 	}, func(l Link) ([]byte, error) {
 		if l.Key() != key {
 			return nil, fmt.Errorf("it is the link at %s", l.Key())

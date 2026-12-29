@@ -127,6 +127,29 @@ func TestWhatAProcessKnowsOfALease(t *testing.T) {
 		got := testwait.Receive(t, "the read to end", ended)
 		s.refuses(got.record, got.err)
 	})
+	t.Run("a value under the revision that it had in a former bucket is read by itself", func(t *testing.T) {
+		r.lose(t, leasesStream)
+		s := newMemoryScene(t, r)
+		whole := func(held roleservice.HeldLeases) map[string][]byte {
+			t.Helper()
+			return testwait.Until(t, "the copy to be whole", func() (map[string][]byte, bool) {
+				all, err := held.All(testwait.Context(t))
+				return all, err == nil
+			})
+		}
+		if all := whole(s.stores.Held); !bytes.Equal(all[role], s.older) {
+			t.Fatalf("the copy holds %q, want the lease", all)
+		}
+		r.lose(t, leasesStream)
+		r.spoil(t, leasesStream, role, "an error")
+		if again := r.last(t, leasesStream); again != s.olderRevision {
+			t.Fatalf("the value in the new bucket has revision %d, want %d as before", again, s.olderRevision)
+		}
+		all := whole(s.opens(r.cluster.URL()).Held)
+		if value, listed := all[role]; !listed || value != nil {
+			t.Errorf("the copy of the new bucket holds %q, want a role whose lease nobody can know", all)
+		}
+	})
 	t.Run("one that was asked for before a noted loss is forgotten", func(t *testing.T) {
 		s := newMemoryScene(t, r)
 		s.notes(time.Time{})

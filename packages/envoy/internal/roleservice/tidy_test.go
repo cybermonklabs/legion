@@ -66,7 +66,7 @@ func TestTheCleanUpRunsOnceAnHour(t *testing.T) {
 
 func link(t *testing.T, s *passScene, session, replaced, principal string) {
 	t.Helper()
-	linkAt(t, s.world, rolelease.Link{Session: session, Replaced: replaced, Principal: principal, At: s.world.Now()})
+	linkAt(t, s.world, rolelease.Link{Session: session, Replaced: replaced, Principal: principal, Owner: "owner-1", At: s.world.Now()})
 }
 
 func linkAt(t *testing.T, world *storetest.World, l rolelease.Link) {
