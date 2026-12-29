@@ -1,7 +1,22 @@
-import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
+import { dirname } from "node:path";
 import { Y } from "@legion/proof-editor/sync-wire";
-import { baseUrl } from "./api";
+import { baseUrl, userHeaders } from "./api";
+import {
+  checkedStoredDocument,
+  checkFixtureText,
+  documentTextRequest,
+  expectDocumentScope,
+  measuredLoad,
+  note,
+  type PageScope,
+  paragraphEdit,
+  pollReading,
+  predictDocumentScope,
+  savedEditText,
+  storedReading,
+  unknown,
+} from "./cross-build-test-helpers";
 import { connectedDot, type DocumentTransport, documentEditor, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import {
@@ -9,6 +24,7 @@ import {
   type DispatchProcess,
   entryChunkOf,
   harnessProcessCount,
+  pinnedTo,
   webDistOf,
 } from "./harness-processes";
 import {
@@ -32,21 +48,6 @@ import {
   type PageDocumentSocket,
   watchDocumentSockets,
 } from "./witness/doc-wire";
-import {
-  checkedStoredDocument,
-  checkFixtureText,
-  documentTextRequest,
-  expectDocumentScope,
-  measuredLoad,
-  note,
-  type PageScope,
-  paragraphEdit,
-  pollReading,
-  predictDocumentScope,
-  savedEditText,
-  storedReading,
-  unknown,
-} from "./cross-build-test-helpers";
 
 export const onA = { process: "a" } as const;
 
@@ -63,6 +64,23 @@ export const restoreReplayControl = process.env.DISPATCH_E2E_RESTORE_REPLAY_CONT
 export const generationControl = process.env.DISPATCH_E2E_GENERATION_CONTROL === "1";
 
 export const openFlagControl = process.env.DISPATCH_E2E_OPEN_FLAG_CONTROL === "1";
+
+export async function documentRead(
+  id: string,
+  target: DispatchProcess,
+  token?: string
+): Promise<Response> {
+  const credential =
+    token === undefined ? await userHeaders("alice", target) : { Authorization: `Bearer ${token}` };
+  return fetch(new URL(`/api/v1/artifacts/${id}/text`, baseUrl), {
+    headers: { ...credential, ...pinnedTo(target) },
+  });
+}
+
+export async function expectDeletedRead(response: Response): Promise<void> {
+  expect(response.status, "a deleted document reads 410").toBe(410);
+  expect(await response.json()).toMatchObject({ code: "ARTIFACT_DELETED" });
+}
 
 export function checkedStoredText(
   document: SavedEditDocument,

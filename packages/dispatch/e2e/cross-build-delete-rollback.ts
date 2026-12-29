@@ -3,17 +3,41 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { withoutReadCredentials } from "./acceptance/production-read-receipt";
-import { baseUrl, userHeaders } from "./api";
+import { baseUrl } from "./api";
+import { releaseSmokeDocument } from "./cross-build-delete-smoke";
+import {
+  checkedStoredText,
+  documentRead,
+  editBatch,
+  expectDeletedRead,
+  expectDocumentSocket,
+  expectTypingRefused,
+  generationControl,
+  onA,
+  openWritable,
+  seedQueuedWrite,
+  typedRows,
+  waitForReading,
+} from "./cross-build-document-admission";
+import {
+  builds,
+  checkedStoredDocument,
+  envoyDir,
+  failedRegion,
+  measuredLoad,
+  note,
+  pinContext,
+  predictDocumentScope,
+  readProcessCommit,
+  savedEditDocuments,
+  socketsProxied,
+  splitContext,
+  unknown,
+} from "./cross-build-test-helpers";
 import { pinnedUser } from "./document-delete-processes";
 import { connectedDot, type DocumentTransport, documentEditor, documentTransport } from "./editor";
 import { expectTimeout } from "./expect-timeout";
-import {
-  binaryB,
-  type DispatchProcess,
-  entryChunkOf,
-  pinnedTo,
-  webDistOf,
-} from "./harness-processes";
+import { binaryB, type DispatchProcess, entryChunkOf, webDistOf } from "./harness-processes";
 import { issuePage } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { hasSavedEdit, rowName, type SavedEditDocument, storedRows } from "./kept-edits";
@@ -33,34 +57,6 @@ import { readLiveFleet } from "./schema-admission";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
 import { watchDocumentSockets } from "./witness/doc-wire";
 import { updateMembership } from "./witness/shadow";
-import {
-  builds,
-  checkedStoredDocument,
-  envoyDir,
-  failedRegion,
-  measuredLoad,
-  note,
-  predictDocumentScope,
-  pinContext,
-  readProcessCommit,
-  savedEditDocuments,
-  socketsProxied,
-  splitContext,
-  unknown,
-} from "./cross-build-test-helpers";
-import {
-  checkedStoredText,
-  editBatch,
-  expectDocumentSocket,
-  expectTypingRefused,
-  generationControl,
-  onA,
-  openWritable,
-  seedQueuedWrite,
-  typedRows,
-  waitForReading,
-} from "./cross-build-document-admission";
-import { releaseSmokeDocument } from "./cross-build-delete-smoke";
 
 const rollbackB = { process: "b" } as const;
 
@@ -84,23 +80,6 @@ async function observePreviousRelease(binary: string): Promise<string> {
   expect(served, "Dispatch B serves the commit in its executable archive").toBe(installed);
   note("previous release", served);
   return served;
-}
-
-export async function documentRead(
-  id: string,
-  target: DispatchProcess,
-  token?: string
-): Promise<Response> {
-  const credential =
-    token === undefined ? await userHeaders("alice", target) : { Authorization: `Bearer ${token}` };
-  return fetch(new URL(`/api/v1/artifacts/${id}/text`, baseUrl), {
-    headers: { ...credential, ...pinnedTo(target) },
-  });
-}
-
-export async function expectDeletedRead(response: Response): Promise<void> {
-  expect(response.status, "a deleted document reads 410").toBe(410);
-  expect(await response.json()).toMatchObject({ code: "ARTIFACT_DELETED" });
 }
 
 function runVersions(binary: string) {
