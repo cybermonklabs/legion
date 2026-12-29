@@ -375,3 +375,118 @@ func TestSharedRunACKMaximumKeepsProvenOwnFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestSharedRunPublishedMembershipRejectsInvalidEvidence(t *testing.T) {
+	t.Parallel()
+	compact := `time=2026-12-01T12:04:03.100Z level=INFO msg="dispatch outbox: sent batch" instance=publisher started=2026-12-01T12:04:02.900Z sent=4 published=4 first_id=1 last_id=4 timed_ids=1,3-4 unstamped_ids=2 commit_to_ack_before_commit_ids=2 commit_to_ack_before_commit_gap_ms=425.5 max_commit_to_ack_ms=350 max_commit_to_ack_id=3 commit_to_ack_sent_stamped=3`
+	oldBracket := `time=2026-12-29T13:31:07.044Z level=INFO msg="dispatch outbox: sent batch" instance=11f318bf-20ad-4c94-9d73-fe55e39298d0 sent=4 published=4 first_id=1 last_id=4 started=2026-12-29T13:31:07.025Z max_commit_to_ack_ms=350 max_commit_to_ack_id=3 commit_to_ack_sent_stamped=3 commit_to_ack_before_commit_ids=[2] commit_to_ack_before_commit_gap_ms=425.5 timed_ids=1,3-4 unstamped_ids=2`
+	oldNoSend := `time=2026-12-29T13:31:06.775Z level=INFO msg="dispatch outbox: sent batch" instance=1c922216-a127-4cc6-a3b8-7b732480d4af sent=0 published=1 first_id=0 last_id=0 started=2026-12-29T13:31:06.762Z commit_to_ack_sent_stamped=0 no_send_ids=3`
+	oldAllNoSend := `time=2026-12-29T13:31:06.896Z level=INFO msg="dispatch outbox: sent batch" instance=ce2f7943-5500-4b48-b1ac-61626efd73e8 sent=0 published=4 first_id=0 last_id=0 started=2026-12-29T13:31:06.884Z commit_to_ack_sent_stamped=0 no_send_ids=1-4`
+	narrow := `time=2026-12-01T12:04:03.200Z level=INFO msg="dispatch outbox: sent batch" instance=publisher started=2026-12-01T12:04:03.000Z sent=2 published=2 first_id=2 last_id=3 timed_ids=2-3 max_commit_to_ack_ms=350 max_commit_to_ack_id=3 commit_to_ack_sent_stamped=2`
+	parse := func(text string) outboxSentBatch {
+		t.Helper()
+		fields, err := parseLineFields(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch, ok := outboxSentBatchOf(fields)
+		if !ok {
+			t.Fatal("fixture did not parse as a sent batch")
+		}
+		return batch
+	}
+	for _, tc := range []struct {
+		name, line, reason string
+	}{
+		{"old bracketed diagnostic", oldBracket, "invalid commit_to_ack_before_commit_ids"},
+		{"old no-send zero bounds", oldNoSend, "first_id/last_id"},
+		{"old all-no-send zero bounds", oldAllNoSend, "first_id/last_id"},
+		{"zero gap", strings.Replace(compact, "gap_ms=425.5", "gap_ms=0", 1), "commit_to_ack_before_commit_gap_ms"},
+		{"below threshold gap", strings.Replace(compact, "gap_ms=425.5", "gap_ms=9.999", 1), "commit_to_ack_before_commit_gap_ms"},
+		{"exact threshold gap", strings.Replace(compact, "gap_ms=425.5", "gap_ms=10", 1), "commit_to_ack_before_commit_gap_ms"},
+		{"missing gap", strings.Replace(compact, " commit_to_ack_before_commit_gap_ms=425.5", "", 1), "commit_to_ack_before_commit_gap_ms"},
+		{"nonfinite gap", strings.Replace(compact, "gap_ms=425.5", "gap_ms=NaN", 1), "commit_to_ack_before_commit_gap_ms"},
+		{"infinite gap", strings.Replace(compact, "gap_ms=425.5", "gap_ms=+Inf", 1), "commit_to_ack_before_commit_gap_ms"},
+		{"negative gap", strings.Replace(compact, "gap_ms=425.5", "gap_ms=-1", 1), "commit_to_ack_before_commit_gap_ms"},
+		{"orphan gap", strings.Replace(compact, " commit_to_ack_before_commit_ids=2", "", 1), "commit_to_ack_before_commit_ids"},
+		{"diagnostic outside subset", strings.Replace(compact, "before_commit_ids=2", "before_commit_ids=1", 1), "not a subset"},
+		{"duplicate diagnostic", strings.Replace(compact, "before_commit_ids=2", "before_commit_ids=2,2", 1), "invalid commit_to_ack_before_commit_ids"},
+		{"descending diagnostic", strings.Replace(compact, "before_commit_ids=2", "before_commit_ids=2,1", 1), "invalid commit_to_ack_before_commit_ids"},
+		{"bracketed partition", strings.Replace(compact, "timed_ids=1,3-4", "timed_ids=[1,3,4]", 1), "invalid compact ID ranges"},
+		{"loose lower bound", strings.Replace(narrow, "first_id=2", "first_id=1", 1), "first_id/last_id"},
+		{"loose upper bound", strings.Replace(narrow, "last_id=3", "last_id=4", 1), "first_id/last_id"},
+		{"zero published populated sets", strings.Replace(compact, "published=4", "published=0", 1), "sum to published"},
+		{"zero published empty sets nonzero bounds", `time=2026-12-01T12:04:03.300Z level=INFO msg="dispatch outbox: sent batch" sent=0 published=0 first_id=1 last_id=4 timed_ids=""`, "first_id/last_id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			batch := parse(tc.line)
+			if _, reason := batch.publishedMembership(); !strings.Contains(reason, tc.reason) {
+				t.Fatalf("membership refusal = %q; want %q", reason, tc.reason)
+			}
+			r := attributionPassesRecord{Passes: []attributionPass{{Events: 3, EventIDs: []int64{1, 3, 4}}}}
+			r.withSentBatches([]outboxSentBatch{batch, parse(compact)})
+			r = publicAttribution(r)
+			in := boundaryClockFixture()
+			in.SharedProof, in.AttributionPasses = true, &r
+			got := outboxClockMeasures(in, []measure{attributionAckLine(r, r.largest())})[0]
+			if got.State != measureUnmeasured || got.Value != nil || !strings.Contains(got.Reason, tc.reason) {
+				t.Fatalf("invalid evidence followed by valid coverage = %+v; want absent time and reason %q", got, tc.reason)
+			}
+		})
+	}
+}
+
+func TestSharedRunPublishedMembershipKeepsValidEvidence(t *testing.T) {
+	t.Parallel()
+	compact := `time=2026-12-01T12:04:03.100Z level=INFO msg="dispatch outbox: sent batch" instance=publisher started=2026-12-01T12:04:02.900Z sent=4 published=4 first_id=1 last_id=4 timed_ids=1,3-4 unstamped_ids=2 commit_to_ack_before_commit_ids=2 commit_to_ack_before_commit_gap_ms=425.5 max_commit_to_ack_ms=350 max_commit_to_ack_id=3 commit_to_ack_sent_stamped=3`
+	for _, tc := range []struct {
+		name, line, reason string
+		ids                []int64
+		state              measureState
+		raw, corrected     *float64
+		noSend, unstamped  int
+	}{
+		{name: "compact timed subset", line: compact, ids: []int64{1, 3, 4}, state: measurePass, raw: new(0.35), corrected: new(0.7755)},
+		{name: "before-commit selected event", line: compact, ids: []int64{1, 2, 3, 4}, state: measureUnmeasured, unstamped: 1, reason: "event 2 is unstamped"},
+		{name: "gap just above threshold", line: strings.Replace(compact, "gap_ms=425.5", "gap_ms=10.001", 1), ids: []int64{1, 3, 4}, state: measurePass, raw: new(0.35), corrected: new(0.360001)},
+		{name: "nonadjacent compact diagnostic", line: strings.NewReplacer("sent=4 ", "sent=7 ", "published=4", "published=7", "last_id=4", "last_id=7", "unstamped_ids=2 ", "unstamped_ids=2,5-7 ", "before_commit_ids=2 ", "before_commit_ids=2,5-7 ").Replace(compact), ids: []int64{1, 3, 4}, state: measurePass, raw: new(0.35), corrected: new(0.7755)},
+		{name: "no-send on both sides", line: `time=2026-12-01T12:04:03.100Z level=INFO msg="dispatch outbox: sent batch" sent=2 published=4 first_id=1 last_id=4 timed_ids=2-3 no_send_ids=1,4 max_commit_to_ack_ms=350 max_commit_to_ack_id=3 commit_to_ack_sent_stamped=2`, ids: []int64{1, 2, 3, 4}, state: measurePass, raw: new(0.35), corrected: new(0.35), noSend: 2},
+		{name: "unacked on both sides", line: `time=2026-12-01T12:04:03.100Z level=INFO msg="dispatch outbox: sent batch" sent=2 published=4 first_id=1 last_id=4 timed_ids=2-3 unacked_ids=1,4 max_commit_to_ack_ms=350 max_commit_to_ack_id=3 commit_to_ack_sent_stamped=2`, ids: []int64{1, 2, 3, 4}, state: measureUnmeasured, reason: "event 1 is unacked"},
+		{name: "all no-send absent time", line: `time=2026-12-01T12:04:03.100Z level=INFO msg="dispatch outbox: sent batch" sent=0 published=4 first_id=1 last_id=4 no_send_ids=1-4`, ids: []int64{1, 2, 3, 4}, state: measureUnmeasured, noSend: 4, reason: "no positive timed ACK population"},
+		{name: "empty unpublished batch before coverage", line: "time=2026-12-01T12:04:03.000Z level=INFO msg=\"dispatch outbox: sent batch\" sent=0 published=0 first_id=0 last_id=0 timed_ids=\"\"\n" + compact, ids: []int64{1, 3, 4}, state: measurePass, raw: new(0.35), corrected: new(0.7755)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var batches []outboxSentBatch
+			for text := range strings.SplitSeq(tc.line, "\n") {
+				fields, err := parseLineFields(text)
+				if err != nil {
+					t.Fatal(err)
+				}
+				batch, ok := outboxSentBatchOf(fields)
+				if !ok {
+					t.Fatal("fixture did not parse as a sent batch")
+				}
+				if _, reason := batch.publishedMembership(); reason != "" {
+					t.Fatalf("valid compact membership was refused: %s", reason)
+				}
+				batches = append(batches, batch)
+			}
+			r := attributionPassesRecord{Passes: []attributionPass{{Events: len(tc.ids), EventIDs: tc.ids}}}
+			r.withSentBatches(batches)
+			r = publicAttribution(r)
+			raw := attributionAckLine(r, r.largest())
+			if tc.raw != nil && (raw.Value == nil || math.Abs(*raw.Value-*tc.raw) > 1e-9) {
+				t.Fatalf("raw maximum = %+v; want %g", raw, *tc.raw)
+			}
+			in := boundaryClockFixture()
+			in.SharedProof, in.AttributionPasses = true, &r
+			got := outboxClockMeasures(in, []measure{raw})[0]
+			pass := r.Passes[0]
+			if got.State != tc.state || (got.Value == nil) != (tc.corrected == nil) ||
+				(tc.corrected != nil && math.Abs(*got.Value-*tc.corrected) > 1e-9) || !strings.Contains(got.Reason, tc.reason) ||
+				pass.AckNoSend != tc.noSend || pass.AckUnstamped != tc.unstamped {
+				t.Fatalf("compact membership = %+v, no-send %d, unstamped %d; want %s, corrected %v, reason %q, no-send %d, unstamped %d", got, pass.AckNoSend, pass.AckUnstamped, tc.state, tc.corrected, tc.reason, tc.noSend, tc.unstamped)
+			}
+		})
+	}
+}

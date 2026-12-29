@@ -89,6 +89,10 @@ func (b outboxSentBatch) publishedMembership() ([4]outboxIDSet, string) {
 	if b.Published < 0 || total != int64(b.Published) {
 		return sets, "the four membership cardinalities do not sum to published"
 	}
+	if (len(all) == 0 && (b.FirstID != 0 || b.LastID != 0)) ||
+		(len(all) > 0 && (b.FirstID != all[0].first || b.LastID != all[len(all)-1].last)) {
+		return sets, "a sent batch has invalid first_id/last_id"
+	}
 	if len(sets[0]) > 0 && (!b.Stamped || !sets[0].contains(b.MaxCommitToAckID)) {
 		return sets, "the maximum does not identify an event in timed_ids"
 	}
@@ -98,6 +102,9 @@ func (b outboxSentBatch) publishedMembership() ([4]outboxIDSet, string) {
 	before, _, valid := parseOutboxIDs(b.BeforeCommitIDs)
 	if !valid {
 		return sets, "invalid commit_to_ack_before_commit_ids"
+	}
+	if len(before) > 0 && !(b.BeforeCommitGapMS > 10) {
+		return sets, "the sent batch line has no valid commit_to_ack_before_commit_gap_ms"
 	}
 	for _, r := range before {
 		covered := false
@@ -144,6 +151,11 @@ func (r *attributionPassesRecord) withPublishedMembership(batches []outboxSentBa
 			}
 			seen[b] = true
 			if b.Published == 0 {
+				if b.Membership {
+					if _, why := b.publishedMembership(); why != "" {
+						problems = append(problems, why)
+					}
+				}
 				continue
 			}
 			at, _ := slices.BinarySearch(p.EventIDs, b.FirstID)
