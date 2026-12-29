@@ -1415,7 +1415,11 @@ func stepModelsPlanModels() []string {
 func (r *stepModelsLive) planText(issue *stepModelsIssue) string {
 	return fmt.Sprintf(":::plan_task{#%s role=\"implementer\" agent=\"implementer\" model=%q merges=\"false\"}\nImplement the change %s asks for.\n:::\n\n"+
 		":::plan_task{#%s role=\"tester\" agent=\"tester\" model=%q needs=%q attests=%q}\nCheck the implementation. If the check fails, name the implementation as the failed task.\n:::\n",
-		stepModelsTask, r.implementerModel(issue), issue.key, stepModelsCheckTask, stepModelsClaudeModel, stepModelsTask, stepModelsTask)
+		stepModelsTask, r.implementerModel(issue), issue.key, stepModelsCheckTask, stepModelsClaudeModel, r.blockOf(issue, stepModelsTask), r.blockOf(issue, stepModelsTask))
+}
+
+func (r *stepModelsLive) blockOf(issue *stepModelsIssue, task string) string {
+	return "dispatch://" + issue.key + "/artifact/plan-md#b-" + task
 }
 
 func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
