@@ -192,23 +192,21 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 // not remove.
 var ErrStopNotAdmitted = errors.New("session: the stopper may not remove the registration the stop read")
 
-// ErrStopContended is StopWithinAdmitted's answer when the registration moved under each of its
-// tries: it deleted nothing.
-var ErrStopContended = errors.New("session: the registration changed under each try of the stop, which deleted nothing")
-
-// admittedStopTries bounds the revisions StopWithinAdmitted reads and tries to delete.
-const admittedStopTries = 3
+// ErrStopContended is StopWithinAdmitted's answer when its context ends while writes of revisions
+// its stopper may remove keep winning against the stop: it deleted nothing.
+var ErrStopContended = errors.New("session: the registration changed under each try of the stop until its deadline, and the stop deleted nothing")
 
 // StopWithinAdmitted is StopWithin for a stopper that may remove only some registrations: it
 // deletes only a revision it read and admits judged. Each try reads the registration's newest
-// revision at the leader, judges it with admits before the conditions and beforeDelete see it, and
-// deletes with that revision as the delete's precondition. Stopping.Stands judges the revision it
-// finds as well when that is another one. A delete that loses to a write, or a Stopping that no
-// longer stands, starts the next try, which reads and judges again. The first revision admits
-// refuses ends the stop with ErrStopNotAdmitted, deleting nothing, whatever the conditions would
-// answer; a registration that moves under each of admittedStopTries tries ends it with
-// ErrStopContended, deleting nothing. A key the leader holds no registration under is
-// EntryDeleted.
+// revision at the leader and answers by what it finds: no registration is EntryDeleted; a revision
+// admits refuses ends the stop with ErrStopNotAdmitted, deleting nothing, whatever the conditions
+// would answer; a revision admits admits goes to the conditions and beforeDelete, and the delete
+// takes it as its precondition. Stopping.Stands reads the registration again: a revision admits
+// refuses ends the stop the same way, and no registration or another revision starts the next try,
+// as a delete that loses to a write does. No count bounds the tries, only ctx: each try that loses
+// follows a write that won, so the stop's calls grow only with the writes it meets. A try that
+// fails once ctx has ended after a lost try ends the stop with ErrStopContended, deleting nothing;
+// a delete that did not answer is EntryUnanswered, since it may have landed.
 func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID string, conditions DeleteConditions, admits func(SessionEntry) bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
 	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
@@ -238,13 +236,22 @@ func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID stri
 		}
 		return stored, err == nil, nil
 	}
-	for range admittedStopTries {
+	lost := false
+	// failed answers a try that could not finish: once a try has lost and ctx has ended, the deadline
+	// ended the stop while writes kept winning.
+	failed := func(err error) (DeleteOutcome, error) {
+		if lost && ctx.Err() != nil {
+			return EntryUnanswered, ErrStopContended
+		}
+		return EntryUnanswered, err
+	}
+	for ; ; lost = true {
 		entry, err := read(ctx)
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
 			return EntryDeleted, nil
 		case err != nil:
-			return EntryUnanswered, err
+			return failed(err)
 		}
 		revision := entry.Revision()
 		stored, record, err := judge(entry)
@@ -272,8 +279,10 @@ func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID stri
 			switch {
 			case errors.Is(err, ErrStopRevisionMoved):
 				continue
-			case err != nil:
+			case errors.Is(err, ErrStopNotAdmitted):
 				return EntryUnanswered, err
+			case err != nil:
+				return failed(err)
 			}
 		}
 		_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
@@ -289,7 +298,6 @@ func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID stri
 			return EntryUnanswered, err
 		}
 	}
-	return EntryUnanswered, ErrStopContended
 }
 
 func (r *SessionRegistry) readForStop(ctx context.Context, kv bus.KeyValue, sessionID string, fromLeader bool) (nats.KeyValueEntry, error) {

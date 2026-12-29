@@ -14,8 +14,10 @@ body: |-
   one project, or one made without a broker token and recorded as naming no project, and only
   while each revision the stop reads keeps the scope the stop first read, the credential's
   recorded mark included. The stop deletes only a revision it read and judged. Every other stop
-  gets `403`, as a token gets for acting as another session. A stop whose delete loses to a
-  write at each of its three tries gets `409` and deletes nothing.
+  gets `403`, as a token gets for acting as another session. A later read that finds the
+  registration gone answers `200 {"deleted":true}`. A stop whose deletes keep losing to writes
+  tries again until the request's 3.5 s budget ends, and only then gets `409` and deletes
+  nothing.
 time: 2026-12-27T21:08:39Z
 custom:
     Issue: pr15094

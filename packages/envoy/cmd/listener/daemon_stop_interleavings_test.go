@@ -81,8 +81,9 @@ type stopCaseKey struct{}
 
 // stopSteps wraps the session bucket under the listener's registry. While armed, each leader read
 // and each delete of target made under a request marked with stopCaseKey is one of the stop's steps:
-// before it runs, before(n, isDelete) runs (n counts the stop's steps from 1), so a case can land a
-// competing write at that point, and the step is recorded with what it found.
+// before it runs, before(ctx, n, isDelete) runs with the step's context (n counts the stop's steps
+// from 1), so a case can land a competing write at that point, and the step is recorded with what
+// it found.
 type stopSteps struct {
 	nats.KeyValue
 	inner  bus.KeyValue
@@ -91,7 +92,7 @@ type stopSteps struct {
 	mu     sync.Mutex
 	armed  bool
 	steps  []stopStep
-	before func(n int, isDelete bool)
+	before func(ctx context.Context, n int, isDelete bool)
 }
 
 func (s *stopSteps) wrap(kv bus.KeyValue) bus.KeyValue {
@@ -103,7 +104,7 @@ func (s *stopSteps) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &stopStepsJS{KeyValue: inner, s: s}
 }
 
-func (s *stopSteps) arm(before func(n int, isDelete bool)) {
+func (s *stopSteps) arm(before func(ctx context.Context, n int, isDelete bool)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.armed, s.steps, s.before = true, nil, before
@@ -124,7 +125,7 @@ func (s *stopSteps) own(ctx context.Context, key string, isDelete bool) bool {
 	armed, before, n := s.armed, s.before, len(s.steps)+1
 	s.mu.Unlock()
 	if armed && before != nil {
-		before(n, isDelete)
+		before(ctx, n, isDelete)
 	}
 	return armed
 }
@@ -217,31 +218,54 @@ type stopRun struct {
 	scope  map[uint64]int
 	at     map[uint64]int64
 	cutoff int64
+	// written is the revision the case wrote last, 0 once it removed the registration; final is the
+	// revision the bucket holds once the stop answered, 0 for none.
+	written, final uint64
 }
 
 const keptForItsTime = `{"deleted":false,"reason":"the registration was written after the moment the delete belongs to"}`
 
-// verdict answers what is wrong with one run of the stop, or "" when nothing is: a 200 must follow
-// only reads every one of which found a revision whose scope passes the rule and is the scope the
-// first read found; a deleted answer must name a revision the stop read or a key it read as absent;
-// a kept answer must rest on the revision it read last; any read of a revision that fails the rule
-// or changes the scope, and a first read that finds no registration, must give the binding 403 and
-// delete nothing.
-func (r stopRun) verdict(refusal string) string {
+const (
+	daemonStopTarget  = "ses_daemon_stop_interleaved"
+	daemonStopToken   = "access-token-of-the-INFRA-daemon"
+	daemonStopRefusal = "this access token acts as session legion-daemon:INFRA, so it may not act as " + daemonStopTarget
+)
+
+// verdict answers what is wrong with one run of the stop, or "" when nothing is. It judges the
+// answer by the registration the bucket holds once the stop answered and by the revisions the stop
+// read, never by how many deletes it made:
+//   - a first read that finds no registration, or a read of a revision that fails the rule or
+//     changes the scope the first read found, ends the stop with the binding 403, the bucket still
+//     holding what the case wrote last;
+//   - a registration left in the bucket that fails the rule or changes the scope is one the stop
+//     had to read and refuse;
+//   - one left that passes and was written at or before the stop's moment is one it had to delete;
+//   - one left that passes and was written after the moment is kept for its time, and it is the
+//     revision the stop read last;
+//   - no registration left is 200 {"deleted":true}, after the stop's delete of a revision it read,
+//     of its moment, or after its last read found the key gone.
+//
+// Any other answer fails, 409 among them: at most three writes compete, and only the request's
+// deadline ends the stop's tries.
+func (r stopRun) verdict() string {
 	if len(r.steps) == 0 {
 		return "fixture: the stop made no read of the key"
 	}
 	read := map[uint64]bool{}
 	refuse, first := !r.steps[0].present, -1
-	deleted := false
+	var lastRead stopStep
+	var deleted uint64
 	for _, step := range r.steps {
 		if step.err != nil {
 			return "fixture: a step failed: " + step.err.Error()
 		}
 		if step.delete {
-			deleted = deleted || step.present
+			if step.present {
+				deleted = step.revision
+			}
 			continue
 		}
+		lastRead = step
 		if !step.present {
 			continue
 		}
@@ -258,28 +282,30 @@ func (r stopRun) verdict(refusal string) string {
 		}
 	}
 	if refuse {
-		if r.code != http.StatusForbidden || !strings.Contains(r.body, refusal) || deleted {
-			return fmt.Sprintf("a read found a scope the stop may not remove, or no registration, so the answer must be the binding 403 with nothing deleted (deleted %t)", deleted)
+		if r.code != http.StatusForbidden || !strings.Contains(r.body, daemonStopRefusal) || r.final != r.written {
+			return "a read found no registration first, or a scope the stop may not remove, so the answer must be the binding 403 with the bucket still holding what the case wrote last"
 		}
 		return ""
 	}
-	if r.code != http.StatusOK {
-		return "every read passed and at most two writes competed, so the answer must be 200"
+	if r.final != 0 {
+		scope := r.scope[r.final]
+		switch {
+		case !daemonStopScopes[scope].passes || scope != first:
+			return "the bucket ends holding a scope the stop may not remove, which the stop had to read and refuse with the binding 403"
+		case r.at[r.final] <= r.cutoff:
+			return "the bucket ends holding a registration the stop may remove, written at or before its moment, which the stop had to delete"
+		case r.code != http.StatusOK || r.body != keptForItsTime || !lastRead.present || lastRead.revision != r.final:
+			return "the bucket ends holding a registration the stop may remove, written after its moment, so the answer must keep it for its time, resting on the revision the stop read last"
+		}
+		return ""
 	}
-	last := r.steps[len(r.steps)-1]
-	switch r.body {
-	case `{"deleted":true}`:
-		removed := last.delete && last.present && read[last.revision] && r.at[last.revision] <= r.cutoff
-		absent := !last.delete && !last.present && !deleted
-		if !removed && !absent {
-			return "a deleted answer must follow the delete of a revision the stop read and dated at or before its moment, or a read of an absent key"
-		}
-	case keptForItsTime:
-		if last.delete || !last.present || r.at[last.revision] <= r.cutoff {
-			return "a kept answer must rest on the revision the stop read last, written after its moment"
-		}
-	default:
-		return "a 200 that neither deletes a judged revision nor keeps the last one read for its time"
+	switch {
+	case r.code != http.StatusOK || r.body != `{"deleted":true}`:
+		return `the bucket ends holding no registration, so the answer must be 200 {"deleted":true}`
+	case deleted != 0 && (!read[deleted] || r.at[deleted] > r.cutoff):
+		return "the stop deleted a revision it did not read, or one written after its moment"
+	case deleted == 0 && lastRead.present:
+		return "a deleted answer although the stop neither deleted the registration nor found it gone on its last read"
 	}
 	return ""
 }
@@ -303,24 +329,30 @@ func (r stopRun) readScopes() string {
 	return "[" + strings.Join(names, " -> ") + "]"
 }
 
-// TestADaemonsCleanStopAnswersOnlyForTheRevisionsItJudged runs the INFRA daemon's clean stop of one
-// session under every interleaving of up to two competing writes with the stop's own steps: its
-// reads of the registration and its deletes. Each case starts from one registration of a scope in
-// daemonStopScopes; each competing write writes a registration of one of those scopes, or removes
-// it; a write may land before any step the stop makes, and two writes before the same step land in
-// order. The enumeration is depth-first: a write lands only before a step the run without it made,
-// so every case is a distinct interleaving and none is left out.
-func TestADaemonsCleanStopAnswersOnlyForTheRevisionsItJudged(t *testing.T) {
-	t.Parallel()
-	const target = "ses_daemon_stop_interleaved"
-	const daemon = "access-token-of-the-INFRA-daemon"
-	probe := &stopSteps{target: target}
+// daemonStopRig is a listener rig for the INFRA daemon's clean stop of one session,
+// daemonStopTarget. Each case writes the target's registration straight into the session bucket,
+// copied from registrations the listener's own routes wrote, and lands its competing writes at the
+// stop's steps.
+type daemonStopRig struct {
+	t         *testing.T
+	rig       *privateRig
+	probe     *stopSteps
+	raw       nats.KeyValue
+	templates map[string]map[string]json.RawMessage
+	t0        int64
+	cutoffs   map[string]int64
+}
+
+func newDaemonStopRig(t *testing.T) *daemonStopRig {
+	t.Helper()
+	probe := &stopSteps{target: daemonStopTarget}
 	rig := newPrivateRigWith(t, privateRigOptions{sessions: []session.SessionRegistryOption{session.WithSessionBucketWrap(probe.wrap)}})
-	rig.broker.Says(daemon, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(daemonStopToken, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
 	raw, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bus.SessionBucket, err)
 	}
+	s := &daemonStopRig{t: t, rig: rig, probe: probe, raw: raw, templates: map[string]map[string]json.RawMessage{}}
 	// Each scope copies a registration the listener's own route wrote: a broker token's of INFRA,
 	// of PUB and of no project, and the shared bearer's.
 	registerOn := func(sessionID string, projects ...string) {
@@ -330,7 +362,6 @@ func TestADaemonsCleanStopAnswersOnlyForTheRevisionsItJudged(t *testing.T) {
 		rig.broker.Says(token, answer)
 		requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the registration of "+sessionID)
 	}
-	templates := map[string]map[string]json.RawMessage{}
 	for name, register := range map[string]func(session string){
 		"infra": func(s string) { registerOn(s, "INFRA") },
 		"pub":   func(s string) { registerOn(s, "PUB") },
@@ -339,88 +370,126 @@ func TestADaemonsCleanStopAnswersOnlyForTheRevisionsItJudged(t *testing.T) {
 			requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(s, "epoch-1")), http.StatusOK, "the registration of "+s)
 		},
 	} {
-		s := "ses_daemon_stop_template_" + name
-		register(s)
-		entry, err := raw.Get(s)
+		sessionID := "ses_daemon_stop_template_" + name
+		register(sessionID)
+		entry, err := raw.Get(sessionID)
 		if err != nil {
-			t.Fatalf("read %s's registration: %v", s, err)
+			t.Fatalf("read %s's registration: %v", sessionID, err)
 		}
 		var row map[string]json.RawMessage
 		if err := json.Unmarshal(entry.Value(), &row); err != nil {
-			t.Fatalf("decode %s's registration: %v", s, err)
+			t.Fatalf("decode %s's registration: %v", sessionID, err)
 		}
 		if _, recorded := row["credential_at"]; !recorded {
-			t.Fatalf("control: %s's registration records no credential: %s", s, entry.Value())
+			t.Fatalf("control: %s's registration records no credential: %s", sessionID, entry.Value())
 		}
-		templates[name] = row
+		s.templates[name] = row
 	}
 	// The stopped session's own registration gives it a known-session record, so the stop copies the
 	// registration's scope onto it and reads the registration once more before its delete.
-	registerOn(target, "INFRA")
-	t0 := rig.harness.sessionClock.Now().UnixMilli() - 10_000
-	cutoffs := map[string]int64{
-		"before the first registration":    t0 - 500,
-		"between it and the writes":        t0 + 500,
-		"after every registration written": t0 + 5_000,
+	registerOn(daemonStopTarget, "INFRA")
+	s.t0 = rig.harness.sessionClock.Now().UnixMilli() - 10_000
+	s.cutoffs = map[string]int64{
+		"before the first registration":    s.t0 - 500,
+		"between it and the writes":        s.t0 + 500,
+		"after every registration written": s.t0 + 5_000,
 	}
-	value := func(scope int, at int64) []byte {
-		row := maps.Clone(templates[daemonStopScopes[scope].template])
-		row["session_id"] = json.RawMessage(strconv.Quote(target))
-		row["updated_at"] = json.RawMessage(strconv.FormatInt(at, 10))
-		delete(row, "credential_at")
-		if daemonStopScopes[scope].recorded {
-			row["credential_at"] = row["updated_at"]
-		}
-		encoded, err := json.Marshal(row)
-		if err != nil {
-			t.Fatalf("encode a registration of %s: %v", daemonStopScopes[scope].name, err)
-		}
-		if decoded, err := session.DecodeEntry(target, encoded); err != nil || decoded.CredentialRecorded() != daemonStopScopes[scope].recorded {
-			t.Fatalf("control: a registration of %s decodes as recorded %t (%v)", daemonStopScopes[scope].name, decoded.CredentialRecorded(), err)
-		}
-		return encoded
-	}
-	refusal := "this access token acts as session legion-daemon:INFRA, so it may not act as " + target
-	stop := func(cutoff int64, before func(n int, isDelete bool)) (*httptest.ResponseRecorder, []stopStep) {
-		request := brokerTokenRequest(t, rig.caller, http.MethodDelete, "/v1/sessions/"+target+"?if_not_registered_after="+strconv.FormatInt(cutoff, 10), daemon, "")
-		request = request.WithContext(context.WithValue(request.Context(), stopCaseKey{}, true))
-		recorder := httptest.NewRecorder()
-		probe.arm(before)
-		var once sync.Once
-		var steps []stopStep
-		answered := func() { once.Do(func() { steps = probe.disarm() }) }
-		rig.handler.ServeHTTP(answeredGate{ResponseRecorder: recorder, answered: answered}, request)
-		answered()
-		rig.deps.consumers.deletes.Wait()
-		return recorder, steps
-	}
-	put := func(run *stopRun, scope int, at int64) {
-		revision, err := raw.Put(target, value(scope, at))
-		if err != nil {
-			t.Fatalf("write a registration of %s: %v", daemonStopScopes[scope].name, err)
-		}
-		run.scope[revision], run.at[revision] = scope, at
-	}
-	runCase := func(c stopCase) stopRun {
-		run := stopRun{scope: map[uint64]int{}, at: map[uint64]int64{}, cutoff: cutoffs[c.cutoff]}
-		put(&run, c.initial, t0)
-		answer, steps := stop(run.cutoff, func(n int, _ bool) {
-			for i, w := range c.writes {
-				switch {
-				case w.at != n:
-				case w.variant == removedWrite:
-					if err := raw.Delete(target); err != nil {
-						t.Fatalf("remove the registration: %v", err)
-					}
-				default:
-					put(&run, w.variant, t0+int64(i+1)*1_000)
-				}
-			}
-		})
-		run.code, run.body, run.steps = answer.Code, strings.TrimSpace(answer.Body.String()), steps
-		return run
-	}
+	return s
+}
 
+func (s *daemonStopRig) value(scope int, at int64) []byte {
+	row := maps.Clone(s.templates[daemonStopScopes[scope].template])
+	row["session_id"] = json.RawMessage(strconv.Quote(daemonStopTarget))
+	row["updated_at"] = json.RawMessage(strconv.FormatInt(at, 10))
+	delete(row, "credential_at")
+	if daemonStopScopes[scope].recorded {
+		row["credential_at"] = row["updated_at"]
+	}
+	encoded, err := json.Marshal(row)
+	if err != nil {
+		s.t.Fatalf("encode a registration of %s: %v", daemonStopScopes[scope].name, err)
+	}
+	if decoded, err := session.DecodeEntry(daemonStopTarget, encoded); err != nil || decoded.CredentialRecorded() != daemonStopScopes[scope].recorded {
+		s.t.Fatalf("control: a registration of %s decodes as recorded %t (%v)", daemonStopScopes[scope].name, decoded.CredentialRecorded(), err)
+	}
+	return encoded
+}
+
+// newRun starts a run of the stop dated cutoff from a registration of scope initial written at t0.
+func (s *daemonStopRig) newRun(initial int, cutoff string) *stopRun {
+	run := &stopRun{scope: map[uint64]int{}, at: map[uint64]int64{}, cutoff: s.cutoffs[cutoff]}
+	s.write(run, initial, s.t0)
+	return run
+}
+
+// write lands one write of the registration: of the scope variant, written at at, or its removal.
+func (s *daemonStopRig) write(run *stopRun, variant int, at int64) {
+	if variant == removedWrite {
+		if err := s.raw.Delete(daemonStopTarget); err != nil {
+			s.t.Fatalf("remove the registration: %v", err)
+		}
+		run.written = 0
+		return
+	}
+	revision, err := s.raw.Put(daemonStopTarget, s.value(variant, at))
+	if err != nil {
+		s.t.Fatalf("write a registration of %s: %v", daemonStopScopes[variant].name, err)
+	}
+	run.scope[revision], run.at[revision], run.written = variant, at, revision
+}
+
+// stop makes the daemon's clean stop dated run.cutoff, with before run before each of its steps,
+// and records its answer, its steps and the registration the bucket holds once it answered.
+func (s *daemonStopRig) stop(run *stopRun, before func(ctx context.Context, n int, isDelete bool)) {
+	request := brokerTokenRequest(s.t, s.rig.caller, http.MethodDelete, "/v1/sessions/"+daemonStopTarget+"?if_not_registered_after="+strconv.FormatInt(run.cutoff, 10), daemonStopToken, "")
+	request = request.WithContext(context.WithValue(request.Context(), stopCaseKey{}, true))
+	recorder := httptest.NewRecorder()
+	s.probe.arm(before)
+	var once sync.Once
+	answered := func() { once.Do(func() { run.steps = s.probe.disarm() }) }
+	s.rig.handler.ServeHTTP(answeredGate{ResponseRecorder: recorder, answered: answered}, request)
+	answered()
+	s.rig.deps.consumers.deletes.Wait()
+	run.code, run.body = recorder.Code, strings.TrimSpace(recorder.Body.String())
+	entry, err := s.raw.Get(daemonStopTarget)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
+		run.final = 0
+	case err != nil:
+		s.t.Fatalf("read the registration once the stop answered: %v", err)
+	default:
+		run.final = entry.Revision()
+	}
+}
+
+func (s *daemonStopRig) runCase(c stopCase) *stopRun {
+	run := s.newRun(c.initial, c.cutoff)
+	s.stop(run, func(_ context.Context, n int, _ bool) {
+		for i, w := range c.writes {
+			if w.at == n {
+				s.write(run, w.variant, s.t0+int64(i+1)*1_000)
+			}
+		}
+	})
+	return run
+}
+
+// walkDaemonStops runs the INFRA daemon's clean stop of one session, from a registration of the
+// scope named initial, under every interleaving of up to three competing writes with the stop's
+// own steps (its reads of the registration and its deletes), at each of the rig's cutoffs. Each
+// competing write writes a registration of a scope in daemonStopScopes, or removes it, before one of
+// the stop's steps, and at most one lands before each step: two writes before the same step leave
+// only the second for that step or any later one to find, so a second write there makes no
+// interleaving the stop can tell apart. The enumeration is depth-first: a write lands only before a
+// step the run without it made, after the step the write before it landed at, so every case is a
+// distinct interleaving and none is left out.
+func walkDaemonStops(t *testing.T, initialName string) {
+	t.Parallel()
+	initial := slices.IndexFunc(daemonStopScopes, func(scope stopScope) bool { return scope.name == initialName })
+	if initial < 0 {
+		t.Fatalf("fixture: no scope named %q", initialName)
+	}
+	s := newDaemonStopRig(t)
 	// failures holds, for each distinct verdict and answer, how many interleavings got it and the
 	// first of them.
 	type failure struct {
@@ -429,13 +498,13 @@ func TestADaemonsCleanStopAnswersOnlyForTheRevisionsItJudged(t *testing.T) {
 	}
 	failures := map[string]*failure{}
 	var kinds []string
-	cases, withTwo, mostLost := 0, 0, 0
+	cases, withThree, mostLost := 0, 0, 0
 	var walk func(c stopCase)
 	walk = func(c stopCase) {
-		run := runCase(c)
+		run := s.runCase(c)
 		cases++
-		if len(c.writes) == 2 {
-			withTwo++
+		if len(c.writes) == 3 {
+			withThree++
 		}
 		lost := 0
 		for _, step := range run.steps {
@@ -444,7 +513,7 @@ func TestADaemonsCleanStopAnswersOnlyForTheRevisionsItJudged(t *testing.T) {
 			}
 		}
 		mostLost = max(mostLost, lost)
-		if why := run.verdict(refusal); why != "" {
+		if why := run.verdict(); why != "" {
 			kind := fmt.Sprintf("%s; it read %s, lost %d deletes and answered %d %s", why, run.readScopes(), lost, run.code, run.body)
 			if failures[kind] == nil {
 				failures[kind] = &failure{first: fmt.Sprintf("%s: steps %v", c, run.steps)}
@@ -452,12 +521,12 @@ func TestADaemonsCleanStopAnswersOnlyForTheRevisionsItJudged(t *testing.T) {
 			}
 			failures[kind].count++
 		}
-		if len(c.writes) == 2 {
+		if len(c.writes) == 3 {
 			return
 		}
 		from := 1
 		if len(c.writes) > 0 {
-			from = c.writes[len(c.writes)-1].at
+			from = c.writes[len(c.writes)-1].at + 1
 		}
 		for at := from; at <= len(run.steps); at++ {
 			for variant := 0; variant <= removedWrite; variant++ {
@@ -465,40 +534,109 @@ func TestADaemonsCleanStopAnswersOnlyForTheRevisionsItJudged(t *testing.T) {
 			}
 		}
 	}
-	for initial := range daemonStopScopes {
-		for _, cutoff := range slices.Sorted(maps.Keys(cutoffs)) {
-			walk(stopCase{initial: initial, cutoff: cutoff})
-		}
+	for _, cutoff := range slices.Sorted(maps.Keys(s.cutoffs)) {
+		walk(stopCase{initial: initial, cutoff: cutoff})
 	}
-	t.Logf("%d interleavings, %d with two competing writes; the most deletes one stop lost was %d", cases, withTwo, mostLost)
-	if withTwo == 0 || mostLost < 2 {
-		t.Fatalf("control: the enumeration reached %d cases with two writes and at most %d lost deletes in one stop, want both writes reaching a stop that loses two deletes", withTwo, mostLost)
+	t.Logf("%d interleavings, %d with three competing writes; the most deletes one stop lost was %d", cases, withThree, mostLost)
+	// A registration the stop may remove can lose all three writes' worth of deletes. One it may not
+	// remove is refused at the stop's first read unless a write before that read replaces it, which
+	// leaves two writes to win against its deletes.
+	wantLost := 3
+	if !daemonStopScopes[initial].passes {
+		wantLost = 2
+	}
+	if withThree == 0 || mostLost < wantLost {
+		t.Fatalf("control: the enumeration reached %d cases with three writes and at most %d lost deletes in one stop, want three writes reaching a stop that loses %d deletes", withThree, mostLost, wantLost)
 	}
 	for _, kind := range kinds {
 		t.Errorf("%d interleavings: %s; the first: %s", failures[kind].count, kind, failures[kind].first)
 	}
+}
 
-	t.Run("a registration rewritten before every delete ends the stop with 409 and deletes nothing", func(t *testing.T) {
-		run := stopRun{scope: map[uint64]int{}, at: map[uint64]int64{}, cutoff: cutoffs["after every registration written"]}
-		put(&run, 0, t0)
-		rewrites := 0
-		answer, steps := stop(run.cutoff, func(_ int, isDelete bool) {
-			if isDelete && rewrites < 50 {
-				rewrites++
-				put(&run, 0, t0+int64(rewrites))
-			}
-		})
-		body := strings.TrimSpace(answer.Body.String())
-		if answer.Code != http.StatusConflict || !strings.Contains(body, "nothing was deleted") {
-			t.Errorf("a stop whose every delete lost to a rewrite of the same scope answered %d %s after %d rewrites; want 409 saying nothing was deleted", answer.Code, body, rewrites)
-		}
-		if rewrites < 2 || rewrites == 50 {
-			t.Errorf("the stop made %d deletes before it answered; want it to try again after a lost delete, and to stop trying well before 50", rewrites)
-		}
-		for _, step := range steps {
-			if step.delete && step.present {
-				t.Errorf("the stop deleted revision %d although every delete was to lose", step.revision)
+func TestADaemonsCleanStopFromARecordedINFRARegistration(t *testing.T) {
+	walkDaemonStops(t, "[INFRA] recorded")
+}
+
+func TestADaemonsCleanStopFromAnUnrecordedINFRARegistration(t *testing.T) {
+	walkDaemonStops(t, "[INFRA] unrecorded")
+}
+
+func TestADaemonsCleanStopFromARecordedSharedBearerRegistration(t *testing.T) {
+	walkDaemonStops(t, "[] on the shared bearer, recorded")
+}
+
+func TestADaemonsCleanStopFromABrokerTokenRegistrationOfNoProject(t *testing.T) {
+	walkDaemonStops(t, "[] on a broker token")
+}
+
+func TestADaemonsCleanStopFromAnUnrecordedSharedBearerRegistration(t *testing.T) {
+	walkDaemonStops(t, "[] on the shared bearer, unrecorded")
+}
+
+func TestADaemonsCleanStopFromAPUBRegistration(t *testing.T) {
+	walkDaemonStops(t, "[PUB]")
+}
+
+// TestADaemonsCleanStopThatFindsTheRegistrationGoneAfterTwoLostDeletesAnswersDeleted rewrites the
+// registration before each of the stop's first two deletes, and removes it, as another stop does,
+// before the third try's second read. That read finds the key gone, so the stop answers 200
+// {"deleted":true}.
+func TestADaemonsCleanStopThatFindsTheRegistrationGoneAfterTwoLostDeletesAnswersDeleted(t *testing.T) {
+	t.Parallel()
+	s := newDaemonStopRig(t)
+	run := s.newRun(0, "after every registration written")
+	deletes, readsAfter := 0, 0
+	s.stop(run, func(_ context.Context, _ int, isDelete bool) {
+		switch {
+		case isDelete && deletes < 2:
+			deletes++
+			s.write(run, 0, s.t0+int64(deletes))
+		case !isDelete && deletes == 2:
+			readsAfter++
+			if readsAfter == 2 {
+				s.write(run, removedWrite, 0)
 			}
 		}
 	})
+	if deletes != 2 || readsAfter < 2 {
+		t.Fatalf("control: the stop made %d deletes and %d reads after the second; want the removal to land before the third try's second read (steps %v)", deletes, readsAfter, run.steps)
+	}
+	if why := run.verdict(); why != "" {
+		t.Errorf("%s; it read %s and answered %d %s (steps %v)", why, run.readScopes(), run.code, run.body, run.steps)
+	}
+}
+
+// TestADaemonsCleanStopAnswers409OnlyWhenItsDeadlineEndsWhileRewritesKeepWinning rewrites the
+// registration, in the scope the stop may remove, before each delete the stop makes. No count of
+// tries ends the stop: it reads, judges and deletes again after each lost delete until the request's
+// deadline ends, and only then answers 409, having deleted nothing.
+func TestADaemonsCleanStopAnswers409OnlyWhenItsDeadlineEndsWhileRewritesKeepWinning(t *testing.T) {
+	t.Parallel()
+	// rewrites is more lost deletes than any count the stop could stop at short of its deadline.
+	const rewrites = 5
+	s := newDaemonStopRig(t)
+	run := s.newRun(0, "after every registration written")
+	lost, ended := 0, false
+	s.stop(run, func(ctx context.Context, _ int, isDelete bool) {
+		switch {
+		case isDelete:
+			lost++
+			s.write(run, 0, s.t0+int64(lost))
+		case lost == rewrites && !ended:
+			ended = true
+			s.rig.harness.sessionClock.Advance(listenerSendRequestBudget)
+			if ctx.Err() == nil {
+				s.t.Fatalf("fixture: the route clock reached the request's budget and its context has not ended")
+			}
+		}
+	})
+	if !ended {
+		t.Errorf("the stop answered %d %s after %d lost deletes, before its deadline; want it to try again after each lost delete until the deadline (steps %v)", run.code, run.body, lost, run.steps)
+	}
+	if run.code != http.StatusConflict || !strings.Contains(run.body, "nothing was deleted") {
+		t.Errorf("the stop whose every delete lost to a rewrite until its deadline answered %d %s; want 409 saying nothing was deleted", run.code, run.body)
+	}
+	if lost != rewrites || run.final != run.written {
+		t.Errorf("the stop made %d deletes and the bucket holds revision %d; want %d deletes, one after each rewrite and none past the deadline, and the bucket holding the last rewrite, %d", lost, run.final, rewrites, run.written)
+	}
 }

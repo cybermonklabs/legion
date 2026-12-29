@@ -1000,7 +1000,7 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeJSONError(w, http.StatusForbidden, sessionNotBound(r, logger, sessionID), "session_id")
 			return
 		case errors.Is(err, session.ErrStopContended):
-			writeJSONError(w, http.StatusConflict, "the registration changed under each delete the stop tried; nothing was deleted", "session_id")
+			writeJSONError(w, http.StatusConflict, "the registration changed under each try of the stop until its deadline; nothing was deleted", "session_id")
 			return
 		case err != nil:
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
