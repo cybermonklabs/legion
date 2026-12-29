@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -93,8 +94,15 @@ func TestMailThatAListenerWithoutExpiryRecordsHandsOverIsJudgedByTheConsumer(t *
 			} else {
 				awaitAckState(t, rig.consumers, rig.sessionID, 1, first)
 			}
-			rig.pass(t, walkedAge+presenceInterval)
 			older.relays.setOwned(false)
+			rig.relays.setOwned(true)
+			answered := session.ExpiryKey{StreamID: rig.streamID(t), Sequence: first}
+			testwait.Eventually(t, "the listener that took over to judge the record by the consumer", func() bool {
+				record, held := rig.deps.known.Get(rig.sessionID)
+				return held && !record.Expiry.Owes(answered)
+			})
+			rig.pass(t, walkedAge+presenceInterval)
+			rig.relays.setOwned(false)
 			rig.ageOut(t, second)
 			rig.leave(t)
 			back := expiryReturn{resume: &rig.resume}
