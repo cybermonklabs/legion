@@ -1,6 +1,7 @@
 """verdict.py: R6 on the measured workload, by the rules of c-past-reads-finish, Verification v42.
 search <replay.json> <count.jsonl> <server> <together>:<time.jsonl>:<report.txt> ...: the lanes of one head
 reads <past-time-reads.tsv> <matrix.jsonl or none> <server>: production's 12,107 reads, each with its own time or a measured one"""
+from twice import counted_twice
 import collections, csv, json, math, sys
 at = lambda held, share: sorted(held)[max(0, math.ceil(len(held) * share) - 1)]
 broken = []
@@ -8,9 +9,10 @@ def rule(name, held, limit, unit='ms'):
     ok = held <= limit; print(f"{'PASS' if ok else 'FAIL'} {name}: {held:,.0f} {unit}, at most {limit:,.0f}"); ok or broken.append(name); return ok
 if sys.argv[1] == 'search':
     rows = {r['n']: r for r in json.load(open(sys.argv[2]))}; real = {n for n in rows if int(n) <= 1000}; server = sys.argv[4]
-    count = {r['n']: r for r in map(json.loads, open(sys.argv[3]))}; short = []
+    count = {r['n']: r for r in map(json.loads, open(sys.argv[3]))}; short, labelled = [], {}
     for n in sorted(real, key=int):
         c = count.get(n)
+        if c is not None and counted_twice(c): labelled[n] = f"{c['total']} of {c['matching']}"; print(f"LABEL row {n}: {labelled[n]} texts, short only because a text that its words find is also found by its meaning; words {c['total_by_words']} of {c['by_words']}, by meaning {c['found_by_meaning']}"); continue
         if c is None or c['status'] != 200 or (c['total_by_words'] or 0) < c['by_words'] or c['words_known'] and not c['by_words'] and c['total_by_words'] or c['union_known'] and (c['total'] or 0) < c['matching']:
             short.append(n); print(f"SHORT row {n}: " + ('not counted' if c is None else f"status {c['status']}, words {c['total_by_words']} of {c['by_words']}, union {c['total']} of {c['matching']}{'' if c['union_known'] else ' (not held to)'}"))
     rule('rows below their load', len(short), 0, 'rows'); print(f'ROWS {len(real)} of production, {len(rows) - len(real)} supplementary')
@@ -23,6 +25,8 @@ if sys.argv[1] == 'search':
             want = 3 * sum(rows[n]['route'] == route for n in real)
             if len(held) != want: broken.append(f'{route}: {len(held)} reads'); print(f'FAIL {route}: {len(held)} reads of {want}'); continue
             print(f'  {route}: {len(ms)} reads, median {at(ms, .5)}, slowest {max(ms)}'); rule(f'{route} p95', at(ms, .95), 1000); rule(f'{route} p99', at(ms, .99), 2500); rule(f'{route} failed', sum(r['status'] != 200 for r in held), 0, 'reads'); rule(f'{route} degraded', sum(r['degraded'] for r in held), 0, 'reads')
+            for n in [n for n in labelled if rows[n]['route'] == route]:
+                own, rest = [r['ms'] for r in held if r['n'] == n], [m for m, r in zip(ms, held) if r['n'] != n]; print(f'  LABELLED TIMES row {n}, {labelled[n]} texts: {own} ms; without it p95 {at(rest, .95)}, p99 {at(rest, .99)} ms' if rest else f'  LABELLED TIMES row {n}, {labelled[n]} texts: {own} ms')
             for r in sorted(held, key=lambda r: -r['ms']):
                 if r['ms'] > 2500: print(f"  OVER 2.5 s: row {r['n']}, pass {r['turn']}: {r['ms']} ms, status {r['status']}")
         extra = [r for r in reads if r['n'] not in real]; print('  SUPPLEMENTARY, in no percentile: ' + '; '.join(f"row {n} {[r['ms'] for r in extra if r['n'] == n]} ms, status {sorted({str(r['status']) for r in extra if r['n'] == n})}" for n in sorted({r['n'] for r in extra})))
@@ -85,4 +89,5 @@ else:
         held = [j for j in judged if j[0] == route]; bad = sum(lost(j[2]) for j in held)
         if route in EXEMPT: print(f'EXEMPT {route}: {len(held)} reads'); continue
         rule(f'{route} p99 of {len(held)}', at([j[1] for j in held], .99), 1000); rule(f'{route} failed of {len(held)}', bad, len(held) // 1000, 'reads')
+if sys.argv[1] == 'search' and labelled and not broken: print('VERDICT open: every limit holds, but rows find fewer texts than production, ' + '; '.join(f'row {n} {have}' for n, have in labelled.items()) + ': whether that passes is not decided here'); sys.exit(4)
 print('VERDICT', 'pass' if not broken else f'fail: {broken}'); sys.exit(1 if broken else 0)

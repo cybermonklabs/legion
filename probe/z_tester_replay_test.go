@@ -83,6 +83,7 @@ type zReplayed struct {
 	Target      string    `json:"target"`
 	Route       string    `json:"route"`
 	Raise       float64   `json:"raise"`
+	Redraw      int       `json:"redraw,omitempty"`
 	Joined      string    `json:"joined"`
 	UnionKnown  bool      `json:"union_known"`
 	Vector      []float32 `json:"vector,omitempty"`
@@ -314,8 +315,8 @@ func TestTesterReplayBuild(t *testing.T) {
 		case !one.UnionKnown: // a declared heavy load, no less than the most measured for the row's project and kinds
 			one.ByWords = max(least, one.ByWords, most[one.Project+" "+one.Kinds])
 		}
-		one.Raise = cmp.Or(raised[one.N], 1)
-		same := fmt.Sprint(one.Raise, "|", one.Mode, "|", one.Project, "|", one.Kinds, "|", one.Words, "|", one.Matching, "|", one.ByWords, "|", int(one.Age)/600, "|", planted[one.N].Query)
+		one.Raise, one.Redraw = cmp.Or(raised[one.N], 1), int(raised[one.N+"#redraw"])
+		same := fmt.Sprint(one.Raise, "|", one.Redraw, "|", one.Mode, "|", one.Project, "|", one.Kinds, "|", one.Words, "|", one.Matching, "|", one.ByWords, "|", int(one.Age)/600, "|", planted[one.N].Query)
 		if earlier := made[same]; earlier != nil {
 			one.Query, one.Vector, one.FoundWords, one.FoundNear, one.Distinct, one.Joined = earlier.Query, earlier.Vector, earlier.FoundWords, earlier.FoundNear, earlier.Distinct, earlier.Joined
 			one.NearKinds = earlier.NearKinds
@@ -326,7 +327,7 @@ func TestTesterReplayBuild(t *testing.T) {
 				}
 				seed, _ := strconv.ParseUint(one.N, 10, 64)
 				one.Query, one.FoundWords, one.Distinct, one.Joined = held.Query, held.Found, len(strings.Fields(held.Query)), "planted"
-				zFit(t, conn.Conn(), one, zProjectOf(one, projects), rand.New(rand.NewPCG(7377, 100+seed)))
+				zFit(t, conn.Conn(), one, zProjectOf(one, projects), rand.New(rand.NewPCG(7377, 100+seed+100_000*uint64(one.Redraw))))
 			} else {
 				zMatch(t, conn.Conn(), database, one, items, postings, words, vocabulary, projects, size, used)
 			}
