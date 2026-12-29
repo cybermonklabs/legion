@@ -93,12 +93,14 @@ func compareRefusalRows[T any](t *testing.T, got, want map[string]T) {
 }
 
 // TestEachAPIRefusalKeepsItsBytes holds the status, content type, kept headers and body of each
-// refusal it brings about to its row of testdata/refusal-bytes.json: the refusals of each layer
-// that writes one, on both versions, a kept refusal's replay, and each rich body a handler writes
-// that a request to a test server can bring about with stable bytes. A refusal whose bytes change
-// on every run, as an upstream's error text with a random port does, has no row. Rewrite the file
-// with -updateRefusalGoldens only where an answer is meant to change; the test compares or writes
-// it only once every group of rows ran to its end.
+// refusal it brings about to its row of testdata/refusal-bytes.json. The rows hold refusals of the
+// layers routes share (identity and tokens, the query and body decoders, the body drain, the keyed
+// layer, the closed-issue upload layer and the test hooks), a kept refusal's replay, the refusals
+// the secrets broker answers, and each rich body a handler writes, each on the versions its rows
+// name. A refusal whose bytes change on every run, as an upstream's error text with a random port
+// does, has no row. Rewrite the file with -updateRefusalGoldens only where an answer is meant to
+// change; the test compares or writes it only once every group of rows ran to its end and no row
+// failed.
 func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 	t.Parallel()
 	storetest.SkipWithoutDatabase(t)
@@ -148,11 +150,11 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 		}
 	}
 
+	if t.Failed() {
+		return
+	}
 	const path = "testdata/refusal-bytes.json"
 	if *updateRefusalGoldens {
-		if t.Failed() {
-			return
-		}
 		data, err := json.MarshalIndent(rows, "", "  ")
 		if err != nil {
 			t.Fatal(err)
@@ -391,9 +393,11 @@ func apiDocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 	served.deps.Docs = original
 	rows.record(t, "v1/edit-lost", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409, response)
 	served.deps.Docs = lostSuggestionEdit{original}
-	response = sessionRequest(t, handler, http.MethodPost, path, body)
+	for _, version := range []string{"v1", "v2"} {
+		rows.record(t, version+"/edit-lost-suggestion", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409,
+			sessionRequest(t, handler, http.MethodPost, "/api/"+version+"/artifacts/"+editID+"/edits", body))
+	}
 	served.deps.Docs = original
-	rows.record(t, "v1/edit-lost-suggestion", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409, response)
 
 	seedExec(t, served.deps.Store, "a delete mark at a fixed time",
 		`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
@@ -634,40 +638,52 @@ func apiClaimListenerRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 
 func apiContendedClaimRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	changes := []string{"session-two", "session-three"}
-	live := &liveRegistry{}
-	live.set("session-one", "session-two", "session-three", "session-nine")
-	lookups := make(chan int, 8)
-	held := make([]<-chan struct{}, len(changes))
-	releases := make([]func(), len(changes))
-	for attempt := range changes {
-		held[attempt], releases[attempt] = heldUntilReleased(t)
-	}
-	listener := claimListener(t, live, func(lookup int) {
-		lookups <- lookup
-		if lookup <= len(changes) {
-			<-held[lookup-1]
+	key := ""
+	for _, contention := range []struct {
+		version, method string
+		changes         []string
+	}{
+		{"v1", http.MethodPost, []string{"session-two", "session-three"}},
+		{"v2", http.MethodPut, []string{"session-one", "session-two"}},
+	} {
+		live := &liveRegistry{}
+		live.set("session-one", "session-two", "session-three", "session-nine")
+		lookups := make(chan int, 8)
+		held := make([]<-chan struct{}, len(contention.changes))
+		releases := make([]func(), len(contention.changes))
+		for attempt := range contention.changes {
+			held[attempt], releases[attempt] = heldUntilReleased(t)
 		}
-	})
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, store: database})
-	key := claimIssueKey(t, handler, "todo")
-	claim := func(id string) *httptest.ResponseRecorder {
-		return bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
-			"actor": claimActorBody(id, "worker "+id),
+		listener := claimListener(t, live, func(lookup int) {
+			lookups <- lookup
+			if lookup <= len(held) {
+				<-held[lookup-1]
+			}
 		})
+		handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, store: database})
+		if key == "" {
+			key = claimIssueKey(t, handler, "todo")
+		}
+		claim := func(method, version, id string) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, method, "/api/"+version+"/issues/"+key+"/claim", map[string]any{
+				"actor": claimActorBody(id, "worker "+id),
+			})
+		}
+		if contention.version == "v1" {
+			requireRefusalSetup(t, claim(http.MethodPost, "v1", "session-one"), http.StatusOK)
+		}
+		contested := make(chan *httptest.ResponseRecorder, 1)
+		go func() { contested <- claim(contention.method, contention.version, "session-nine") }()
+		for attempt, next := range contention.changes {
+			awaitLookup(t, lookups, attempt+1)
+			requireRefusalSetup(t, dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", nil, "alice"), http.StatusOK)
+			requireRefusalSetup(t, claim(http.MethodPost, "v1", next), http.StatusOK)
+			seedExec(t, database, "the new holder's claim at a fixed time", `update issues set claimed_at = $1 where key = $2`, refusalFixtureTime, key)
+			releases[attempt]()
+		}
+		rows.record(t, contention.version+"/claim-contended", "CLAIM_CONTENDED", http.StatusConflict,
+			testwait.Receive(t, "the contested claim's answer once every attempt's lookup was let go", contested))
 	}
-	requireRefusalSetup(t, claim("session-one"), http.StatusOK)
-	contested := make(chan *httptest.ResponseRecorder, 1)
-	go func() { contested <- claim("session-nine") }()
-	for attempt, next := range changes {
-		awaitLookup(t, lookups, attempt+1)
-		requireRefusalSetup(t, dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", nil, "alice"), http.StatusOK)
-		requireRefusalSetup(t, claim(next), http.StatusOK)
-		seedExec(t, database, "the new holder's claim at a fixed time", `update issues set claimed_at = $1 where key = $2`, refusalFixtureTime, key)
-		releases[attempt]()
-	}
-	rows.record(t, "v1/claim-contended", "CLAIM_CONTENDED", http.StatusConflict,
-		testwait.Receive(t, "the contested claim's answer once every attempt's lookup was let go", contested))
 }
 
 func apiIssueMapRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
@@ -698,12 +714,21 @@ func apiUploadPreconditionRefusalRows(t *testing.T, rows apiRefusalRows, databas
 			}, "alice"))
 	}
 
-	path := "/api/v1/issues/" + issue.Key + "/artifacts"
-	requireRefusalSetup(t, multipartRequest(t, handler, path, map[string]string{"name": "diagram.png"},
+	requireRefusalSetup(t, multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "diagram.png"},
 		"diagram.png", "image/png", []byte("\x89PNG\r\n\x1a\nfirst"), "alice"), http.StatusCreated)
-	rows.record(t, "v1/file-upload-precondition", "PRECONDITION_FAILED", http.StatusConflict, multipartRequest(t, handler, path,
-		map[string]string{"name": "diagram.png", "precondition": `{"document":"sha256:` + strings.Repeat("0", 64) + `"}`},
-		"diagram.png", "image/png", []byte("\x89PNG\r\n\x1a\nsecond"), "alice"))
+	for _, version := range []string{"v1", "v2"} {
+		rows.record(t, version+"/file-upload-precondition", "PRECONDITION_FAILED", http.StatusConflict,
+			multipartRequest(t, handler, "/api/"+version+"/issues/"+issue.Key+"/artifacts",
+				map[string]string{"name": "diagram.png", "precondition": `{"document":"sha256:` + strings.Repeat("0", 64) + `"}`},
+				"diagram.png", "image/png", []byte("\x89PNG\r\n\x1a\nsecond"), "alice"))
+	}
+
+	closeArtifactIssue(t, handler, issue.Key)
+	for _, version := range []string{"v1", "v2"} {
+		rows.record(t, version+"/upload-issue-closed", "ISSUE_CLOSED", http.StatusConflict,
+			dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/artifacts",
+				map[string]any{"name": "late.md", "content": "# Late\n"}, "alice"))
+	}
 }
 
 func apiOutsideSchemaRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {

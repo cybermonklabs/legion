@@ -567,6 +567,16 @@
     },
     "body": "{\"code\":\"ENVOY_UNSUBSCRIBE_FAILED\",\"error\":\"envoy listener unavailable: POST /v1/interests/unsubscribe returned 503\"}\n"
   },
+  "v1/upload-issue-closed": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/TEST-1/artifacts\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ISSUE_CLOSED\",\"error\":\"issue is closed\"}\n"
+  },
   "v1/upload-precondition": {
     "status": 409,
     "content_type": "application/json",
@@ -611,6 +621,12 @@
     "headers": {},
     "body": "{\"code\":\"AGENT_SECRETS_REFUSAL_UNDECLARED\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING: a code a newer broker answers\",\"answer_id\":\"answer-fixed-2\"}\n"
   },
+  "v2/claim-contended": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"claim\":{\"actor\":{\"kind\":\"session\",\"id\":\"session-two\",\"origin\":{\"session_title\":\"worker session-two\"}},\"at\":\"2026-01-01T00:00:00Z\"},\"code\":\"CLAIM_CONTENDED\",\"error\":\"session session-two (worker session-two) holds the claim on TEST-2 as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again\"}\n"
+  },
   "v2/decode": {
     "status": 400,
     "content_type": "application/json",
@@ -628,6 +644,18 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"the deploy token cannot record this repository and program\"}\n"
+  },
+  "v2/edit-lost-suggestion": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"EDIT_LOST_TO_CONCURRENT_CHANGE\",\"error\":\"the accepted suggestion's text was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"participants\":[{\"kind\":\"user\",\"id\":\"bob\"}],\"suggestion\":\"Changed.\"}\n"
+  },
+  "v2/file-upload-precondition": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
   },
   "v2/infra979/as-of-not-served": {
     "status": 400,
@@ -790,6 +818,12 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"TEST_HOOK_UNAVAILABLE\",\"error\":\"this process's test-hook listener did not take its lock: closed pool\"}"
+  },
+  "v2/upload-issue-closed": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ISSUE_CLOSED\",\"error\":\"issue is closed\"}\n"
   },
   "v2/upload-precondition": {
     "status": 409,
