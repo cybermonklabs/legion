@@ -15,6 +15,7 @@ import {
   session,
 } from "../../test/native/session-bench";
 import { heartbeatFence } from "../native/session";
+import type { SessionEvent } from "../native/session-state";
 
 const MINUTE = 60_000;
 
@@ -140,4 +141,56 @@ for (const what of ["host", "answer"] as const) {
       { kind: "line", what, since: 0, moves: false },
     ]);
   });
+}
+
+/** An idle session that wants one call of `verb` and hears nothing. */
+function unanswered(verb: "list" | "mail" | "receipt"): Rig {
+  const rig = idle();
+  if (verb === "list")
+    rig.event({ kind: "changes", changes: [{ id: "t", topic: "T", kind: "follow" }] });
+  else if (verb === "mail")
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(9n) });
+  else rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(1) } });
+  rig.run();
+  return verb === "receipt" ? rig.word("m1", "handled") : rig;
+}
+
+for (const verb of ["list", "mail", "receipt"] as const) {
+  for (const code of ["unavailable", "bad_request"] as const) {
+    test(`rule 11: after ${code} a late answer to an older ${verb} brings no earlier call`, () => {
+      const rig = unanswered(verb);
+      const older = rig.last(verb);
+      const answered = verb === "receipt" ? currentReceipt(rig).places : undefined;
+      if (verb === "receipt") {
+        const live = { mailbox_id: "m1", copy: copy(2) };
+        rig.event({ kind: "live", own: true, live }).run().word("m2", "handled");
+      }
+      rig.advance(rig.now + 5_000);
+      const newer = rig.last(verb);
+      expect(newer.call).toBeGreaterThan(older.call);
+      const refusal = code === "unavailable" ? { code, retry_after_ms: MINUTE } : { code };
+      const at = rig.now;
+      rig.event({ kind: "answer", call: newer.call, answer: { request_id: "n", refusal } }).run();
+      const result =
+        verb === "list"
+          ? { status: "changed", context_id: "c", list: { ...list, list_seq: 2n } }
+          : verb === "mail"
+            ? page([copy(1)], 1n, { more: true })
+            : { mailbox_id: "m1", log_id: "l1", places: answered };
+      const late = { kind: "answer", call: older.call, answer: { request_id: "o", result } };
+      rig.event(late as SessionEvent).run();
+      saveAll(rig);
+      const calls = rig.calls(verb).length;
+      rig.advance(at + MINUTE - 1);
+      expect(rig.calls(verb)).toHaveLength(calls);
+      expect(rig.last(verb).call).toBe(newer.call);
+      if (code === "unavailable") rig.advance(at + MINUTE);
+      else {
+        const mail = { ...known(9n), list_seq: verb === "list" ? 2n : 1n };
+        rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail });
+        rig.event({ kind: "beat" }).run();
+      }
+      expect(rig.calls(verb).length).toBeGreaterThan(calls);
+    });
+  }
 }

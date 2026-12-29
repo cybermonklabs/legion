@@ -48,6 +48,13 @@ export function idle(before: Pace, now: number): Pace {
     : { wait: { ...wait, since: until, missingSince: until, tries: 0 } };
 }
 
+/** The service has closed the lane for a time. No try went out since, so an answer that comes now is one to an older try. */
+export function isClosed({ wait, blockedAt }: Pace, now: number): boolean {
+  return (
+    blockedAt !== undefined || (wait !== undefined && wait.call === undefined && !isDue(wait, now))
+  );
+}
+
 export function canGo(before: Pace, now: number): boolean {
   return before.blockedAt === undefined && (before.wait === undefined || isDue(before.wait, now));
 }
