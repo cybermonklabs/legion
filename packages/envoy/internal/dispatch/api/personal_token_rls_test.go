@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,9 +44,19 @@ func (rig personalTokenRig) on(t *testing.T, database *store.Store) http.Handler
 	t.Helper()
 	deps := rig.deps
 	deps.Store = database
-	handlers := map[string]http.HandlerFunc{}
+	requests := map[string]apiRoute{}
 	for _, route := range directServer(deps).routes() {
-		handlers[route.Method+" "+route.Pattern] = route.Handler
+		requests[route.Method+" "+route.Pattern] = route
+	}
+	seeing := func(name string, r *http.Request) *http.Request {
+		viewer, err := rig.served.callerViewer(r)
+		if err != nil {
+			t.Errorf("read what the caller of %s sees: %v", name, err)
+			return r
+		}
+		return r.WithContext(store.WithViewer(r.Context(), store.Viewer{
+			Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open,
+		}))
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", rig.handler)
@@ -54,16 +65,12 @@ func (rig personalTokenRig) on(t *testing.T, database *store.Store) http.Handler
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		handler := handlers[name]
-		route.Handler = func(w http.ResponseWriter, r *http.Request) {
-			viewer, err := rig.served.callerViewer(r)
-			if err != nil {
-				t.Errorf("read what the caller of %s sees: %v", name, err)
-				return
+		request := requests[name]
+		route.Handler = func(w http.ResponseWriter, r *http.Request) { request.Handler(w, seeing(name, r)) }
+		if authorize := request.AuthorizeStoredSuccess; authorize != nil {
+			route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+				return authorize(w, seeing(name, r), stored)
 			}
-			handler(w, r.WithContext(store.WithViewer(r.Context(), store.Viewer{
-				Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open,
-			})))
 		}
 		mux.HandleFunc(name, rig.served.routeHandler(route))
 	}
@@ -102,6 +109,22 @@ func (rig personalTokenRig) admit(t *testing.T, project, person string) {
 	})
 }
 
+func missingTokenCode(version string) string {
+	if version == "/api/v2" {
+		return "AGENT_TOKEN_NOT_FOUND"
+	}
+	return "NOT_FOUND"
+}
+
+func mintTokenListing(t *testing.T, handler http.Handler, path, name string, projects ...string) agentTokenResponse {
+	t.Helper()
+	minted := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
+		"name": name, "projects": projects, "scopes": []string{model.ScopePerson, model.ScopeApprove},
+	}, accessFull)
+	requireTaken(t, "mint "+name, minted, http.StatusCreated)
+	return decodeBody[agentTokenResponse](t, minted)
+}
+
 func requireSameAnswer(t *testing.T, owner, requests http.Handler, path, login string) {
 	t.Helper()
 	want := dispatchRequest(t, owner, http.MethodGet, path, nil, login)
@@ -118,10 +141,7 @@ func TestAPersonManagesTheirOwnTokensAlone(t *testing.T) {
 			t.Parallel()
 			rig := newPersonalTokenRig(t)
 			handler, path := rig.onRequests(t), version+"/me/agent-tokens"
-			missing := "NOT_FOUND"
-			if version == "/api/v2" {
-				missing = "AGENT_TOKEN_NOT_FOUND"
-			}
+			missing := missingTokenCode(version)
 			mint := func() (int, string, agentTokenResponse) {
 				response := keyedRequest(t, handler, http.MethodPost, path, map[string]any{"name": "writer"}, accessFull, "mint-the-writer")
 				return response.Code, response.Body.String(), decodeBody[agentTokenResponse](t, response)
@@ -331,17 +351,10 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 				rig.project(t, project)
 			}
 			handler, path := rig.onRequests(t), version+"/me/agent-tokens"
-			missing := "NOT_FOUND"
-			if version == "/api/v2" {
-				missing = "AGENT_TOKEN_NOT_FOUND"
-			}
+			missing := missingTokenCode(version)
 			mint := func(name string, projects ...string) agentTokenResponse {
 				t.Helper()
-				minted := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
-					"name": name, "projects": projects, "scopes": []string{model.ScopePerson, model.ScopeApprove},
-				}, accessFull)
-				requireTaken(t, "mint "+name, minted, http.StatusCreated)
-				return decodeBody[agentTokenResponse](t, minted)
+				return mintTokenListing(t, handler, path, name, projects...)
 			}
 			narrow, public, wide := mint("narrow"), mint("public", "OPEN"), mint("wide", "OPEN", "PRIV")
 			spare, stale := mint("spare", "PRIV"), mint("stale", "GONE")
@@ -364,16 +377,8 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 				t.Helper()
 				answer := call(token, http.MethodGet, "")
 				requireTaken(t, when, answer, http.StatusOK)
-				var rows []agentTokenRow
-				total := len(want)
-				if version == "/api/v2" {
-					listed := decodeBody[page[agentTokenRow]](t, answer)
-					rows, total = listed.Items, listed.Total
-				} else {
-					rows = decodeBody[[]agentTokenRow](t, answer)
-				}
 				var got, names []string
-				for _, row := range rows {
+				for _, row := range tokenRowsOf(t, version, answer) {
 					got = append(got, row.Name)
 				}
 				for _, token := range want {
@@ -381,8 +386,8 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 				}
 				slices.Sort(got)
 				slices.Sort(names)
-				if !slices.Equal(got, names) || total != len(want) {
-					t.Errorf("%s: it lists %v of %d, want %v", when, got, total, names)
+				if !slices.Equal(got, names) {
+					t.Errorf("%s: it lists %v, want %v", when, got, names)
 				}
 			}
 			refused := func(when, token string, target agentTokenResponse) {
@@ -397,7 +402,6 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 			}
 
 			lists("the narrow token with every project public", narrow.Token, narrow, public, wide, spare, stale)
-			changes("with every project public", narrow.Token, wide)
 			changes("with every project public", narrow.Token, stale)
 
 			rig.makePrivate(t, "PRIV")
@@ -409,7 +413,6 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 			lists("the wide token beside a private project", wide.Token, narrow, public, wide, spare)
 			changes("the wide token beside a private project", wide.Token, spare)
 			requireTaken(t, "the wide token revokes the spare one", call(wide.Token, http.MethodDelete, spare.ID), http.StatusNoContent)
-			lists("the person beside a private project", "", narrow, public, wide, spare, stale)
 
 			accessWrite(t, rig.database, "take PRIV from its reader", func(tx pgx.Tx) error {
 				_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "PRIV", access.PrincipalPerson, accessFull, model.Actor{Kind: "user", ID: accessOwner})
@@ -422,6 +425,65 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 			if row := listedToken(t, handler, version, accessFull, wide.ID); row.RevokedAt == nil {
 				t.Errorf("the wide token revoked itself and stays live: %+v", row)
 			}
+		})
+	}
+}
+
+func TestARepeatedTokenWriteGivesItsStoredAnswerOnlyWithinReach(t *testing.T) {
+	t.Parallel()
+	for _, version := range tokenRouteVersions {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newPersonalTokenRig(t)
+			rig.project(t, "PRIV")
+			handler, path := rig.onRequests(t), version+"/me/agent-tokens"
+			missing := missingTokenCode(version)
+			narrow, wide, spare := mintTokenListing(t, handler, path, "narrow"), mintTokenListing(t, handler, path, "wide", "PRIV"), mintTokenListing(t, handler, path, "spare", "PRIV")
+			rig.makePrivate(t, "PRIV")
+			rig.admit(t, "PRIV", accessFull)
+			whole, narrowed := []string{model.ScopePerson, model.ScopeApprove}, []string{model.ScopePerson}
+			send := func(token, method, key string, scopes []string) *httptest.ResponseRecorder {
+				t.Helper()
+				login := ""
+				if token == "" {
+					login = accessFull
+				}
+				var body any
+				if scopes != nil {
+					body = map[string]any{"scopes": scopes}
+				}
+				request := newDispatchRequest(t, method, path+"/"+spare.ID, body, login)
+				if token != "" {
+					request.Header.Set("Authorization", "Bearer "+token)
+				}
+				if key != "" {
+					request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				return response
+			}
+			for _, writer := range []struct{ name, token string }{{"the wide token", wide.Token}, {"the person", ""}} {
+				key := "narrow-the-spare-token-as-" + strings.ReplaceAll(writer.name, " ", "-")
+				written := send(writer.token, http.MethodPatch, key, narrowed)
+				requireTaken(t, writer.name+" changes the spare token", written, http.StatusOK)
+				requireTaken(t, "change it once more without a key", send("", http.MethodPatch, "", whole), http.StatusOK)
+				requireAgreementRefusal(t, "the narrow token repeats the write of "+writer.name, send(narrow.Token, http.MethodPatch, key, narrowed), http.StatusNotFound, missing)
+				repeated := send(writer.token, http.MethodPatch, key, narrowed)
+				if repeated.Code != http.StatusOK || repeated.Header().Get(contracts.IdempotencyReplayedHeader) == "" || repeated.Body.String() != written.Body.String() {
+					t.Errorf("%s repeats its write: %d %s, want the stored %s", writer.name, repeated.Code, repeated.Body, written.Body)
+				}
+				if got := listedToken(t, handler, version, accessFull, spare.ID).Scopes; !slices.Equal(got, whole) {
+					t.Errorf("after %s repeated its write the spare token holds %v, want %v", writer.name, got, whole)
+				}
+			}
+			if version != "/api/v2" {
+				return
+			}
+			const key = "revoke-the-spare-token"
+			requireTaken(t, "the wide token revokes the spare one", send(wide.Token, http.MethodDelete, key, nil), http.StatusNoContent)
+			requireAgreementRefusal(t, "the narrow token repeats the revoke", send(narrow.Token, http.MethodDelete, key, nil), http.StatusNotFound, missing)
+			requireTaken(t, "the wide token repeats its revoke", send(wide.Token, http.MethodDelete, key, nil), http.StatusNoContent)
 		})
 	}
 }

@@ -23,8 +23,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"expires_at. Needs the person and " +
 			"approve scopes. " +
 			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's and one that GET leaves out of this request's list among them.",
-		Handler:  s.updateAgentTokenV2,
-		Resource: "agent-tokens", Kind: kindItem, Key: "{id}",
+		Handler:                s.updateAgentTokenV2,
+		AuthorizeStoredSuccess: s.authorizeStoredAgentTokenV2,
+		Resource:               "agent-tokens", Kind: kindItem, Key: "{id}",
 		Body:     requestBody{Kind: bodyJSON, Type: updateAgentTokenScopesInput{}},
 		Shape:    routeShape{Status: http.StatusOK, Response: model.AgentToken{}},
 		Scope:    scopeSession,
