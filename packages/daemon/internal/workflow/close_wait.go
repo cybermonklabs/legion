@@ -1185,7 +1185,7 @@ func (e *Engine) tellAtOnce(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 	}
-	if len(wait.Tell) > 0 {
+	if len(wait.Tell) > 0 || issue.Key != "" {
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 			"Dispatch's answer for %s lists no check of these checks of the approved Verification document, so its close waits for them:%s\nHave Dispatch read each check block, or have a person approve a version without it.",
 			issue.Key, bulleted(wait.Tell))}); err != nil {
@@ -1211,6 +1211,9 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 }
 
 func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
+	if issue.Key != "" {
+		return nil
+	}
 	now := e.now()
 	s, err := e.mergingScope(ctx, tx, issue)
 	if err != nil {
