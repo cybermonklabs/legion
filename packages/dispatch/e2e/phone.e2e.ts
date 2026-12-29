@@ -895,3 +895,53 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     await setLiveSessions([]);
   }
 });
+
+// SLOW(>=2s): It seeds an issue with a spec, opens it on a 1366 px touch screen and measures the selection bar, the link box and the Edit table menu.
+test("on a wide touch screen the selection bar, the link box and the Edit table menu leave each control a touch of 44 px @phone @phone-only", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: initialMarkdown,
+    title: "Bar buttons by touch",
+  });
+  await page.setViewportSize({ height: 1024, width: 1366 });
+  await page.goto(`/issues/${issue.key}`);
+  await selectEditorText(page, "brown");
+  await expect(actionBar(page)).toHaveAttribute("data-touch", "true");
+  const sizes = await actionBar(page)
+    .getByRole("button")
+    .evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const { width, height } = button.getBoundingClientRect();
+        return { name: button.textContent, width, height };
+      })
+    );
+  expect(sizes.map(({ name }) => name)).toContain("Comment");
+  expect(sizes.filter(({ width, height }) => width < 44 || height < 44)).toEqual([]);
+
+  await page.keyboard.press("Meta+k");
+  const linkBox = page.getByRole("dialog", { name: "Link address", exact: true });
+  const middle = async (control: Locator) => {
+    const box = await control.boundingBox();
+    if (!box) throw new Error("The link box draws no such control");
+    return box.y + box.height / 2;
+  };
+  const address = await middle(linkBox.getByRole("textbox", { name: "Address", exact: true }));
+  const cancel = linkBox.getByRole("button", { name: "Cancel", exact: true });
+  expect((await middle(cancel)) - address).toBeGreaterThanOrEqual(44);
+  await cancel.click();
+  await expect(linkBox).toHaveCount(0);
+
+  await documentEditor(page).getByRole("cell", { name: "3", exact: true }).click();
+  await page.getByRole("button", { name: "Edit table", exact: true }).click();
+  const rows = await page
+    .getByRole("menu", { name: "Edit table", exact: true })
+    .getByRole("menuitem")
+    .evaluateAll((items) =>
+      items.map((item) => ({ name: item.textContent, height: item.getBoundingClientRect().height }))
+    );
+  expect(rows.map(({ name }) => name)).toContain("Delete column");
+  expect(rows.filter(({ height }) => height < 44)).toEqual([]);
+});

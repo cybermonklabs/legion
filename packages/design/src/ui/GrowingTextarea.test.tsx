@@ -32,3 +32,8 @@ test("a growing text area is named by its caller's label and reports what is typ
   fireEvent.change(field, { target: { value: "First line" } });
   expect(change.mock.calls).toEqual([["First line"]]);
 });
+
+test("a growing text area with no visible label is named by its label prop", () => {
+  render(<GrowingTextarea label="Notes" />);
+  expect(screen.getByRole("textbox", { name: "Notes" }).tagName).toBe("TEXTAREA");
+});
