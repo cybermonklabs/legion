@@ -31,6 +31,12 @@
       },
       "type": "array"
     },
+    "plan_needs": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePlanNeed"
+      },
+      "type": "array"
+    },
     "status": {
       "type": "string"
     },
