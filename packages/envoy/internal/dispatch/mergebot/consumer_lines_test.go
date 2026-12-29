@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -88,6 +90,15 @@ func TestTheRunnerConsumerWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the runner durable's lines are %q, want %q", got, want)
+	}
+
+	in := linequery.Input{WindowStart: time.Now().Add(-time.Hour), WindowEnd: time.Now().Add(time.Minute)}
+	for line := range strings.Lines(string(lines.Bytes())) {
+		in.Entries = append(in.Entries, linequery.Entry{Line: line})
+	}
+	acked := []string{fmt.Sprintf(`{"durable":%q,"subject_family":%q,"acks":1}`, bus.DispatchMergeBotRunnerDurable, started)}
+	if rows := linequery.Run(t, "durable_acks.sql", in); !slices.Equal(rows, acked) {
+		t.Errorf("durable_acks.sql over the runner consumer's own lines answers %q, want the event that applied alone: %q", rows, acked)
 	}
 }
 
