@@ -145,7 +145,7 @@ func (r *outbox) workflowEngine() (*workflow.Engine, error) {
 }
 
 func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, write func(context.Context, pgx.Tx) error) error {
-	if err := r.settleUnderFacts(ctx, write); err != nil {
+	if err := store.TransactKept(ctx, r.pool, "write a settlement", write); err != nil {
 		return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", row, root, err)
 	}
 	return nil
