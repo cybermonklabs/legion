@@ -296,6 +296,16 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	invocation, err := readLensInvocation(ctx, pool, reader, key, input)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	tx, err := s.beginReasoningWrite(ctx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -303,11 +313,6 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	}
 	defer tx.Rollback(ctx)
 	at, err := transactionNow(ctx, tx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	invocation, err := readLensInvocation(ctx, tx, reader, key, input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
