@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+//nolint:paralleltest // stored-order installs pmdoc's process-wide block schema.
 func TestStoredOrderSubcommandExitCodes(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	run := func(env map[string]string, args ...string) (int, string) {
 		t.Helper()
@@ -131,5 +131,17 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	}
 	if code, out := run(env, "--artifact", compactedID); code != 1 || !strings.Contains(out, "versions_compacted=1") || !strings.Contains(out, "unchecked=1") {
 		t.Fatalf("stored-order on a document whose only version is below its compaction base: exit %d, want 1 and the document unchecked:\n%s", code, out)
+	}
+
+	for _, statement := range []struct{ query, id string }{
+		{`update doc_updates set content_changed = false where artifact_id = $1 and version = 3`, compactedID},
+		{`delete from artifact_versions where artifact_id = $1 and number = 3`, artifactID},
+	} {
+		if _, err := database.Pool.Exec(ctx, statement.query, statement.id); err != nil {
+			t.Fatalf("%s: %v", statement.query, err)
+		}
+	}
+	if code, out := run(env); code != 1 || !strings.Contains(out, "clean=1 mismatched=1") {
+		t.Fatalf("stored-order on a clean document and one with a mismatched update and no version to compare: exit %d, want 1 and one of each:\n%s", code, out)
 	}
 }

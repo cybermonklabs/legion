@@ -16,6 +16,7 @@ import type {
   AgentStreamCommand,
   AgentStreamFrame,
   AgentStreamPart,
+  AgentStreamPlanFrame,
   AgentStreamSettingsReported,
   AgentStreamTurnFrame,
 } from "@legion/contracts";
@@ -50,6 +51,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
+import { precedes } from "../../__tests__/document-order";
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -103,6 +105,7 @@ import {
   AgentConversationPage,
   LEFT_LIST_TEXT,
   LEFT_LIST_WORDS,
+  LISTS_WAIT_MS,
   MISSED_HEARTBEATS_TEXT,
   NOT_ANSWERING_EMPTY_TEXT,
   NOT_ANSWERING_NOTICE,
@@ -425,7 +428,9 @@ const NO_STOP_ANSWER = new ApiError(409, {
   error: "no answer from session",
 });
 
-function openStopView(options: Partial<Parameters<typeof renderLiveView>[0]> = {}): LiveView {
+function openStopView(
+  options: Partial<Parameters<typeof renderLiveView>[0]> = {}
+): QueryClient & LiveView {
   return renderLiveView({
     agentState: {},
     messages: [],
@@ -500,6 +505,159 @@ function withdrawnRead(id: string, body: string, sessionId = SESSION): AgentConv
     replies: [],
   };
 }
+
+describe("the activity pane", () => {
+  const PLAN = {
+    entries: [
+      { content: "Write the parser", status: "in_progress" },
+      { content: "Write the guide", status: "pending" },
+    ],
+    kind: "plan",
+    seq: 1,
+    v: 1,
+  } as const satisfies AgentStreamPlanFrame;
+
+  function setPageWidth(width: number): void {
+    const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get: () => width,
+    });
+    spies.push({
+      mockRestore: () => {
+        if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+        else Object.defineProperty(HTMLElement.prototype, "clientWidth", own);
+      },
+    });
+  }
+
+  function toggle(): HTMLElement {
+    return screen.getByRole("button", { name: "Activity" });
+  }
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  test("a session that reported no work shows no pane and no pill, and keeps the toggle's room without showing it", async () => {
+    setPageWidth(1_000);
+    const view = openStopView({ replay: [taggedTurn("history", "Earlier conversation")] });
+    view.frame({ ...PLAN, entries: [] });
+    await waitFor(() => expect(connectionStatus()).toEqual(["Live"]));
+    expect(screen.getByTestId("agent-activity-toggle").parentElement).toHaveClass("invisible");
+    expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-activity-pills")).not.toBeInTheDocument();
+
+    view.frame({ ...PLAN, seq: 2 });
+    await screen.findByTestId("agent-activity-pane");
+    expect(toggle().parentElement).not.toHaveClass("invisible");
+  });
+
+  function wakeAtAPlace(): LiveView {
+    setPageWidth(1_000);
+    const view = openStopView();
+    cleanup();
+    const views = liveViewsOf(view);
+    views.show(SESSION);
+    views.setPlace(SESSION, { id: "stream-history", top: -40 });
+    renderPage(view, SESSION);
+    return view;
+  }
+
+  function orderDrawn(...selectors: readonly string[]): () => readonly string[] {
+    const drawn = new Set<string>();
+    const watcher = new MutationObserver((records) => {
+      for (const node of records.flatMap(({ addedNodes }) => [...addedNodes])) {
+        if (!(node instanceof Element)) continue;
+        for (const selector of selectors) {
+          if (node.matches(selector) || node.querySelector(selector) !== null) drawn.add(selector);
+        }
+      }
+    });
+    watcher.observe(document.body, { childList: true, subtree: true });
+    spies.push({ mockRestore: () => watcher.disconnect() });
+    return () => [...drawn];
+  }
+
+  test("a view that wakes at a stored place draws the turn there before its first lists", async () => {
+    const view = wakeAtAPlace();
+    const turn = '[data-message-id="stream-history"]';
+    const pane = '[data-testid="agent-activity-pane"]';
+    const drawn = orderDrawn(turn, pane);
+    act(() => {
+      answer(sockets.latest(), [taggedTurn("history", "Earlier conversation")]);
+      view.frame(PLAN);
+    });
+    await screen.findByTestId("agent-activity-pane");
+    expect(drawn()).toEqual([turn, pane]);
+  });
+
+  test("a view that wakes at a stored place whose replay does not come draws its first lists after a wait", async () => {
+    await onFakeClock(async () => {
+      const view = wakeAtAPlace();
+      answer(sockets.latest(), []);
+      view.frame(PLAN);
+      await tick(LISTS_WAIT_MS / 2);
+      expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
+      await tick(LISTS_WAIT_MS / 2);
+      expect(screen.getByTestId("agent-activity-pane")).toBeInTheDocument();
+    });
+  });
+
+  test("a wide page shows the work beside the conversation, and keeps the pane once the work is cleared", async () => {
+    setPageWidth(768);
+    const view = openStopView();
+    view.frame(PLAN);
+    const pane = await screen.findByTestId("agent-activity-pane");
+    expect(within(pane).getAllByTestId("agent-todo")).toHaveLength(2);
+    expect(screen.queryByTestId("agent-activity-pills")).not.toBeInTheDocument();
+    view.frame({ ...PLAN, entries: [], seq: 2 });
+    expect(pane).toHaveTextContent("No to-do list and no subagents.");
+  });
+
+  test("closing the pane leaves the pills above the message box, and the next view opens as the reader left it", async () => {
+    setPageWidth(1_000);
+    openStopView().frame(PLAN);
+    const pane = await screen.findByTestId("agent-activity-pane");
+    expect(toggle()).toHaveAttribute("aria-expanded", "true");
+    expect(toggle()).toHaveAttribute("aria-controls", pane.id);
+    await userEvent.click(toggle());
+    expect(toggle()).toHaveAttribute("aria-expanded", "false");
+    expect(toggle()).not.toHaveAttribute("aria-controls");
+    expect(toggle()).toHaveFocus();
+    expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
+    const pills = screen.getByTestId("agent-activity-pills");
+    expect(pills).toHaveTextContent("0/2 done · Write the parser");
+    expect(precedes(pills, screen.getByTestId("agent-composer"))).toBe(true);
+
+    cleanup();
+    openStopView().frame(PLAN);
+    await screen.findByTestId("agent-activity-pills");
+    expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
+    await userEvent.click(toggle());
+    expect(screen.getByTestId("agent-activity-pane")).toBeInTheDocument();
+  });
+
+  test("a view that comes back draws its pane before the session reports again", async () => {
+    setPageWidth(1_000);
+    const view = openStopView();
+    view.frame(PLAN);
+    await screen.findByTestId("agent-activity-pane");
+    cleanup();
+    renderPage(view, SESSION);
+    expect(screen.getByTestId("agent-activity-pane")).toHaveTextContent(
+      "Nothing to show until the session reports its work."
+    );
+  });
+
+  test("a narrow page shows the pills and offers no pane it has no room for", async () => {
+    setPageWidth(767);
+    openStopView().frame(PLAN);
+    await screen.findByTestId("agent-activity-pills");
+    expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-activity-toggle")).not.toBeInTheDocument();
+  });
+});
 
 describe("Stop", () => {
   test("1: a replay with no turn frame explains why there is no Stop", async () => {
@@ -1610,6 +1768,209 @@ test("runtime events and Pi cards name their senders and keep their full folded 
   expect(bodyOf(longRow).textContent).toBe(longPreview);
 });
 
+test.each(["live", "on replay", "in earlier turns"])(
+  "Oh My Pi background results remain compact %s",
+  async (where) => {
+    const source = "Oh My Pi async delivery:";
+    const command = (word: string) => `printf '%s' '${"x".repeat(212)}${word}${"y".repeat(212)}'`;
+    const staleCommand = command("CANCELLED-MANAGER");
+    const newCommand = command("FRESH-MANAGER");
+    const failedCommand = command("FAILED-JOB");
+    const clipped = (command: string) => `${command.slice(0, 200)}…${command.slice(-200)}`;
+    const body = [
+      "<system-notice>",
+      "3 background jobs have completed. Resume your work using the results below.",
+      "",
+      `── Job bg_1 (${clipped(newCommand)}) ──`,
+      "build output",
+      `── Job bg_10 (${clipped(failedCommand)}) ──`,
+      "build error",
+      "Command exited with code 7",
+      "── Job bg_11 ──",
+      "last result",
+      "</system-notice>",
+    ].join("\n");
+    const call = (seq: number, at: number, toolCallId: string, command: string) =>
+      ({
+        ...userFrame(seq, at, ""),
+        message: {
+          at,
+          id: `a${at}`,
+          parts: [
+            {
+              argsText: JSON.stringify({ async: true, command }),
+              toolCallId,
+              toolName: "bash",
+              type: "tool-call",
+            },
+          ],
+          role: "assistant",
+          streaming: false,
+        },
+      }) as const satisfies AgentStreamFrame;
+    const start = (seq: number, at: number, toolCallId: string) =>
+      ({
+        kind: "tool-result",
+        result: {
+          at,
+          backgroundJobId: "bg_1",
+          isError: false,
+          output: "Background job bg_1 started.",
+          toolCallId,
+          toolName: "bash",
+        },
+        seq,
+        v: 1,
+      }) as const;
+    const cancelled = userFrame(3, 93, "");
+    const journal = [
+      call(1, 90, "bash-old-manager", staleCommand),
+      start(2, 91, "bash-old-manager"),
+      {
+        ...cancelled,
+        message: {
+          ...cancelled.message,
+          backgroundJobs: [{ jobId: "bg_1", status: "cancelled", toolName: "bash" }],
+          id: "e:omp:cancelled",
+          parts: [
+            { text: source, type: "text" },
+            { text: "The original job was cancelled.", type: "text" },
+          ],
+        },
+      } as const satisfies AgentStreamFrame,
+      call(4, 95, "bash-new-manager", newCommand),
+      start(5, 96, "bash-new-manager"),
+    ];
+    const retainedLaunch = journal.slice(0, 2);
+    const base = userFrame(6, 101, "");
+    const result = {
+      ...base,
+      message: {
+        ...base.message,
+        backgroundJobs: [
+          {
+            durationMs: 8_712,
+            jobId: "bg_1",
+            status: "completed",
+            toolName: "bash",
+          },
+          { jobId: "bg_10", status: "failed", toolName: "bash" },
+          { jobId: "bg_11" },
+        ] as const,
+        ...(where === "in earlier turns" && { backgroundJobsTruncated: true as const }),
+        id: "e:omp:result",
+        parts: [
+          { text: source, type: "text" as const },
+          { text: body, type: "text" as const },
+        ],
+      },
+    };
+    const pasted = userFrame(7, 102, `${source}\n${body}`);
+    const user = userEvent.setup();
+    if (where === "live") {
+      const live = answeringView(retainedLaunch);
+      live.frame(result);
+      live.frame(pasted);
+    } else if (where === "on replay") {
+      answeringView([...retainedLaunch, result, pasted]);
+    } else {
+      const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+        frames: [...journal, result],
+        kind: "history",
+        session_id: SESSION,
+        v: 1,
+      });
+      spies.push(read);
+      answeringView();
+      const socket = sockets.latest();
+      act(() =>
+        socket.receive({
+          type: "agent",
+          sub: agentSubscription(socket),
+          event: "replay",
+          data: { earlier: "before pasted", frames: [pasted], session_id: SESSION, v: 1 },
+        })
+      );
+      await user.click(await screen.findByRole("button", { name: "Load earlier turns" }));
+      expect(read.mock.calls.map((call) => call[1])).toEqual(["before pasted"]);
+    }
+
+    const thread = await screen.findByTestId("agent-thread");
+    const row = await waitFor(() => {
+      const result = thread.querySelector('[data-message-id="e:omp:result"]');
+      if (!(result instanceof HTMLElement)) throw new Error("Missing exact native result");
+      return result;
+    });
+    const chat = screen.getByTestId("agent-message-user");
+    expect(row.compareDocumentPosition(chat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(chat.textContent).toContain("Command exited with code 7");
+    expect(within(chat).queryByRole("button", { name: /Background job/ })).toBeNull();
+    expect(within(row).getByTestId("agent-event-source").textContent).toBe(source);
+    expect(within(row).getByText("Oh My Pi", { exact: true })).toBeVisible();
+    expect(within(row).getByTestId("agent-event-source")).toHaveClass("sr-only");
+    const toggle = within(row).getByRole("button", {
+      name: /^Oh My Pi Completed \[bash\] bg_1 8\.7s/,
+    });
+    expect(toggle).toHaveAccessibleName(
+      /Background job completed.*Background job failed.*Background job result/
+    );
+    expect(toggle).toHaveAccessibleName(new RegExp(source));
+    const success = within(toggle).getAllByTestId("agent-background-job-summary")[0];
+    expect(success).toHaveTextContent("Completed");
+    expect(success).toHaveTextContent("[bash]");
+    expect(success).toHaveTextContent("bg_1");
+    expect(success).toHaveTextContent("8.7s");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(row.textContent).not.toContain("printf");
+    expect(row.textContent).not.toContain("<system-notice>");
+    expect(within(row).queryByText(/background job details were truncated/i)).toBeNull();
+    const detail = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+    expect(detail).not.toBeVisible();
+
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(detail).toBeVisible();
+    await waitFor(() => expect(within(row).getByTestId("agent-event-body").textContent).toBe(body));
+    expect(row.textContent).not.toMatch(/CANCELLED-MANAGER|FRESH-MANAGER|FAILED-JOB/);
+    const truncated = within(row).queryByText(/background job details were truncated/i);
+    if (where === "in earlier turns") {
+      expect(truncated).toBeVisible();
+    } else {
+      expect(truncated).toBeNull();
+    }
+  }
+);
+
+test("trusted legacy Oh My Pi background results fold without inferring a status", async () => {
+  const source = "Oh My Pi background result:";
+  const body =
+    "<system-notice>\nBackground job bg_8 (exit 7) has completed.\nCommand exited with code 7\n</system-notice>";
+  const frame = userFrame(1, 101, "");
+  const legacy = {
+    ...frame,
+    message: {
+      ...frame.message,
+      id: "e:omp:legacy",
+      parts: [
+        { text: source, type: "text" },
+        { text: body, type: "text" },
+      ],
+    },
+  } as const satisfies AgentStreamFrame;
+  answeringView([legacy, userFrame(2, 102, `${source}\n${body}`)]);
+  const row = await screen.findByTestId("agent-message-event");
+  const chat = screen.getByTestId("agent-message-user");
+  const toggle = within(row).getByRole("button", { name: /Background job result/ });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle.textContent).not.toContain("bg_8");
+  expect(toggle.textContent).not.toContain("completed");
+  expect(within(chat).queryByRole("button", { name: /Background job result/ })).toBeNull();
+  expect(chat.textContent).toContain("Command exited with code 7");
+  await userEvent.setup().click(toggle);
+  await waitFor(() => expect(within(row).getByTestId("agent-event-body").textContent).toBe(body));
+});
+
 test("the live thread keeps the transcript's order when it merges stored messages", async () => {
   const at = Date.parse("2026-09-27T21:16:15.120Z");
   const first = userFrame(1, at, "Context first");
@@ -1911,6 +2272,34 @@ test("a shell command's report takes over the person's own message rather than d
   expect(within(thread).queryAllByTestId("agent-message-assistant")).toHaveLength(0);
 });
 
+test.each(["SIGTERM", "36"])(
+  "a replayed report of a shell command killed by %s takes over the person's own message",
+  async (signal) => {
+    const status = `The command was killed by ${signal}.`;
+    renderLiveView({
+      agentState: {},
+      messages: [{ message: message("m1", "!wait"), replies: [] }],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [
+        userFrame(
+          1,
+          Date.parse("2026-09-27T21:16:16Z"),
+          `!wait\n\nThe command printed nothing.\n\n${status}`,
+          "m1"
+        ),
+      ],
+    });
+
+    const thread = await screen.findByTestId("agent-thread");
+    await within(thread).findByText("The command printed nothing.");
+    const own = within(thread).getAllByTestId("agent-message-user");
+    expect(own).toHaveLength(1);
+    expect(own[0].textContent).toContain("!wait");
+    expect(own[0].textContent).toContain(status);
+    expect(own[0].getAttribute("data-message-id")).toBe("dispatch:m1");
+  }
+);
+
 test("a shell report replayed before the first stored read keeps its frame's row and position", async () => {
   const command = "!cat missing.txt";
   const output = "cat: missing.txt: No such file or directory";
@@ -2170,6 +2559,12 @@ test.each([
     "!wait",
     "The command printed nothing.\n\nThe command was killed by SIGTERM.",
     ["The command was killed by SIGTERM."],
+  ],
+  [
+    "numbered signal",
+    "!wait",
+    "The command printed nothing.\n\nThe command was killed by 36.",
+    ["The command was killed by 36."],
   ],
 ] as const)(
   "a %s shell report shows in the command row without replay",
@@ -4721,6 +5116,104 @@ test.each(GAP_ROW_SHAPES)(
     expect(line.nextElementSibling).toBe(holder);
   }
 );
+
+const LATE_CALL = "call_late";
+const LIVE_OUTPUT = "Process exited with code 1";
+const PAGE_OUTPUT = "Exit code 1, read back from the transcript";
+const WHILE_DOWN = "A turn written while the socket was down.";
+
+function commandCall(seq: number, at: number) {
+  return {
+    kind: "message",
+    message: {
+      at,
+      id: `a${at}`,
+      parts: [
+        {
+          argsText: JSON.stringify({ cmd: "make test" }),
+          toolCallId: LATE_CALL,
+          toolName: "exec_command",
+          type: "tool-call",
+        },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq,
+    v: 1,
+  } as const satisfies AgentStreamFrame;
+}
+
+function commandResult(seq: number, at: number, isError: boolean, output: string) {
+  return {
+    kind: "tool-result",
+    result: { at, isError, output, toolCallId: LATE_CALL, toolName: "exec_command" },
+    seq,
+    v: 1,
+  } as const satisfies AgentStreamFrame;
+}
+
+test.each([
+  {
+    held: false,
+    name: "a call that failed while the socket was down says failed once the page that fills the gap arrives",
+    paged: true,
+    shown: { output: PAGE_OUTPUT, word: "failed" },
+  },
+  {
+    held: true,
+    name: "a page that says done leaves a call the view shows as failed as the view drew it",
+    paged: false,
+    shown: { output: LIVE_OUTPUT, word: "failed" },
+  },
+  {
+    held: true,
+    name: "a page that says failed leaves a call the view shows as failed as the view drew it",
+    paged: true,
+    shown: { output: LIVE_OUTPUT, word: "failed" },
+  },
+  {
+    held: false,
+    name: "a page that says done leaves a call the view shows as done as the view drew it",
+    paged: false,
+    shown: { output: LIVE_OUTPUT, word: "done" },
+  },
+])("$name", async ({ held, paged, shown }) => {
+  const callAt = GAP_AT - 3_000;
+  const resultAt = GAP_AT - 2_500;
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: [
+      commandCall(1, callAt),
+      commandResult(1, resultAt, paged, PAGE_OUTPUT),
+      assistantFrame(1, GAP_AT - 2_000, BEFORE_GAP),
+      assistantFrame(1, GAP_AT - 1_000, WHILE_DOWN),
+    ],
+    kind: "history",
+    session_id: SESSION,
+    v: 1,
+  });
+  spies.push(read);
+  answeringView([
+    commandCall(1, callAt),
+    commandResult(2, resultAt, held, LIVE_OUTPUT),
+    assistantFrame(3, GAP_AT - 2_000, BEFORE_GAP),
+  ]);
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const row = within(await thread.findByTestId("agent-tool-call"));
+  const word = (shown: string) => row.findByText(shown, { exact: true });
+  await word(held ? "failed" : "done");
+
+  await replayAfterDrop([assistantFrame(6, GAP_AT + 1_000, AFTER_GAP)], GAP_CURSOR);
+  await thread.findByText(AFTER_GAP);
+  await thread.findByText(WHILE_DOWN);
+  expect(read.mock.calls.map((call) => call[1])).toEqual([GAP_CURSOR]);
+  expect(thread.queryAllByTestId("agent-tool-call")).toHaveLength(1);
+
+  await userEvent.setup().click(row.getByRole("button"));
+  expect(await row.findByTestId("agent-tool-result")).toHaveTextContent(shown.output);
+  expect(await word(shown.word)).toBeVisible();
+  expect(row.queryByText(shown.word === "done" ? "failed" : "done", { exact: true })).toBeNull();
+});
 
 test("a missing-scope refusal shows the view unavailable", async () => {
   const queryClient = renderLiveView({

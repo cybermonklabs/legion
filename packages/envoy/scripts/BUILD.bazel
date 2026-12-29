@@ -28,6 +28,7 @@ tool_harness_test(
         "lib/daemon-release-gate-read-developer-box.sh",
         "lib/daemon-release-gate-read-image-clients.sh",
         "lib/daemon-release-gate-read-vm-hub.sh",
+        "scoped-daemon-proof.py",
     ],
     tags = ["block-network"],
     tools = [
@@ -146,6 +147,7 @@ filegroup(
         "lib/pg-url.sh",
         "lib/project-access-stack.sh",
         "lib/rig-banner.sh",
+        "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
         "//scripts/e2e/lib:credential_guard",
     ],
     visibility = ["//scripts:__pkg__"],
@@ -232,6 +234,7 @@ exports_files(
         "lib/legacy-subjects-gate-callout-publishers.json",
     ],
     visibility = [
+        "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/pgdsn:__pkg__",
@@ -315,11 +318,16 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
 ]
 
 # keep
-harness_test(
+tool_harness_test(
     name = "forced_order_prepare_test",
     size = "small",
     src = "forced-order-prepare.test.sh",
     data = ["forced-order.sh"],
+    tags = ["block-network"],
+    tools = [
+        "go",
+        "jq",
+    ],
 )
 
 # keep
@@ -402,6 +410,7 @@ forced_order_binaries(
             "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
         ] + _FORCED_ORDER_INTAKE,
         data = _FORCED_ORDER_INTAKE_SOURCES + [
+            "go-test-report.sh",
             ":forced_order_intake_binaries",
             "//bazel/go:test2json",
         ],
@@ -434,6 +443,7 @@ with_tools_test(
         "-",
     ] + _FORCED_ORDER_LINKED,
     data = _FORCED_ORDER_LINKED_SOURCES + [
+        "go-test-report.sh",
         ":forced_order_linked_binaries",
         "//bazel/go:test2json",
     ],
@@ -460,6 +470,7 @@ with_tools_test(
             "-",
         ] + packages,
         data = _FORCED_ORDER_DISPATCH_SOURCES + [
+            "go-test-report.sh",
             ":forced_order_dispatch_binaries",
             "//bazel/go:test2json",
         ],
@@ -490,6 +501,7 @@ with_tools_test(
         "-",
     ] + _FORCED_ORDER_V2_10_29,
     data = _FORCED_ORDER_V2_10_29_SOURCES + [
+        "go-test-report.sh",
         ":forced_order_v2_10_29_binaries",
         "//bazel/go:test2json",
     ],
@@ -497,6 +509,28 @@ with_tools_test(
     shard_count = 5,
     tags = ["cpu:2"],
     test = ":forced-order-run.sh",
+    tools = ["jq"],
+)
+
+# keep
+tool_harness_test(
+    name = "go_test_report_test",
+    size = "small",
+    src = "go-test-report.test.sh",
+    data = ["go-test-report.sh"],
+    tools = ["jq"],
+)
+
+# keep
+tool_harness_test(
+    name = "forced_order_report_test",
+    size = "small",
+    src = "forced-order-report.test.sh",
+    data = [
+        "forced-order.sh",
+        "forced-order-run.sh",
+        "go-test-report.sh",
+    ],
     tools = ["jq"],
 )
 
@@ -670,7 +704,7 @@ go_srcs(
 )
 
 # keep
-harness_test(
+tool_harness_test(
     name = "callout_check_stack_test",
     size = "small",
     src = "callout-check.sh",
@@ -685,6 +719,7 @@ harness_test(
         ":callout_stack",
         "//bazel/postgres",
         "//bazel/postgres:bin_postgres",
+        "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     env = {
@@ -693,6 +728,7 @@ harness_test(
     },
     services = ["postgres"],
     tags = ["resources:memory:2000"],
+    tools = ["loopback_libpq"],
 )
 
 # keep
@@ -776,19 +812,6 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
-filegroup(
-    name = "dispatch_build_prepare",
-    srcs = [
-        "build-dispatch-build.sh",
-        "dispatch-build-pins.txt",
-        "dispatch-build-prepare.sh",
-        "newest-public-release.sh",
-    ],
-    visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
-)
-
 exports_files(
     ["dispatch-build-test.sh"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
@@ -801,6 +824,25 @@ sh_binary(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+tool_harness_test(
+    name = "release_source_test",
+    size = "small",
+    src = "release-source.test.sh",
+    data = [
+        "release-install-tar.sh",
+        "release-source.sh",
+        "//bazel/bun:check-optional-packages.mjs",
+        "//bazel/bun:testdata/registry.mjs",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "bun",
+        "git",
+        "tar",
+    ],
+)
+
 filegroup(
     name = "dispatch_release_recipe",
     srcs = DISPATCH_RELEASE_RECIPE_FILES.values(),
@@ -810,6 +852,9 @@ filegroup(
 [
     dispatch_release_build(
         name = "dispatch_%s_release" % build,
+        # That release compiles go-pgquery's parser from WebAssembly at each start, for about 1.5 s of
+        # CPU; with this tag the same module links the C parser.
+        cgo_gotags = ["pgquery_cgo"] if build == "base" else [],
         commit = PINS[pin],
         recipe = dispatch_release_recipe("dispatch_%s_release_source" % build),
         source = "@dispatch_%s_release_source//:release" % build,
@@ -820,11 +865,7 @@ filegroup(
     )
     for build, pin in [
         ("base", "BASE_COMMIT"),
-        ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
-        ("include_parent", "INCLUDE_PARENT_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
-        ("rank_first", "RANK_FIRST_COMMIT"),
-        ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]
@@ -836,11 +877,20 @@ dispatch_release_build(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+genrule(
+    name = "pinned_jq",
+    srcs = ["//bazel/tools:jq"],
+    outs = ["pinned-jq/jq"],
+    cmd = "cp $< $@",
+    executable = True,
+)
+
 sh_binary(
     name = "backend_count_check",
     srcs = ["backend-count-check.sh"],
     data = [
         "backend-count.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
         "//packages/envoy/internal/cipher/secretstore/backends:all_files",
     ],
@@ -855,6 +905,7 @@ sh_binary(
     srcs = ["database-skips-check.sh"],
     data = [
         "database-skips.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
     ],
     visibility = [
@@ -863,7 +914,7 @@ sh_binary(
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
-        "//packages/envoy/internal/dispatch/inbox:__pkg__",
+        "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
@@ -875,6 +926,7 @@ sh_binary(
     data = [
         "database-skips.sh",
         "database-skips-check.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
@@ -889,6 +941,7 @@ tool_harness_test(
         "database-skips.sh",
         "database-skips-check.sh",
         "required-cases-check.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
     ],
     tools = ["jq"],
@@ -923,6 +976,44 @@ harness_test(
         "squawk-migrations.sh",
         "//bazel:change-base.sh",
         "//bazel/sh:test-lib.sh",
+    ],
+)
+
+tool_harness_test(
+    name = "forced_order_test",
+    size = "small",
+    src = "forced-order.test.sh",
+    data = [
+        "forced-order.sh",
+        "go-test-report.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "go_sdk",
+        "go_stdlib",
+        "jq",
+        "patch",
+    ],
+)
+
+tool_harness_test(
+    name = "revocation_check_test",
+    size = "small",
+    src = "revocation-check.test.sh",
+    data = [
+        "lib/go-overlay.sh",
+        "lib/pg-url.sh",
+        "revocation-check.sh",
+        "//bazel/sh:load-function.sh",
+        "//bazel/sh:test-lib.sh",
+        "//scripts/e2e/lib:target_go",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "go_stdlib",
+        "jq",
     ],
 )
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --previous-release --resolve-tag\n       %s --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]\n       %s --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]\n' "$0" "$0" "$0" "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --previous-release --resolve-tag\n       %s --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only | --gotags <tags>] --out <dir> [--receipt <file>]\n       %s --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]\n' "$0" "$0" "$0" "$0" >&2
   exit 2
 }
 
@@ -62,6 +62,7 @@ web_only=
 repo=
 archive=
 node_modules=
+gotags=
 out=
 receipt=
 while (($# > 0)); do
@@ -102,6 +103,11 @@ while (($# > 0)); do
     node_modules=$2
     shift 2
     ;;
+  --gotags)
+    (($# >= 2)) && [[ -n "$2" ]] || usage
+    gotags=$2
+    shift 2
+    ;;
   --out)
     (($# >= 2)) || usage
     out=$2
@@ -126,6 +132,7 @@ done
 [[ -z "$resolve" || -z "$receipt" ]] || usage
 [[ -z "$resolve" || -z "$repo" ]] || usage
 [[ -z "$resolve" || -z "$node_modules" ]] || usage
+[[ -z "$gotags" || -n "$archive" && -z "$web_only" ]] || usage
 [[ -z "$resolve" || -z "$archive" ]] || usage
 
 required=()
@@ -141,12 +148,12 @@ done
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 readonly root
-readonly release_floor=legion-envoy-v30.11.0
+readonly release_floor=legion-envoy-v56.2.3
 source_repo=${repo:-$root}
 readonly source_repo
 
 if [[ -n "$previous_release" ]]; then
-  release_base=${DISPATCH_RELEASE_BASE:-origin/main}
+  release_base=origin/main
   git -C "$root" rev-parse --verify --quiet "${release_base}^{commit}" >/dev/null ||
     fail "this repository has no release base $release_base. Fetch that base and the release tags, then run this script again."
   base=$(git -C "$root" merge-base HEAD "$release_base") || fail "HEAD and $release_base have no merge base."
@@ -177,7 +184,7 @@ if [[ -z "$web_only" && -z "$repo" && -z "$archive" ]]; then
   floor_sha=$(git -C "$root" rev-parse --verify --quiet "$release_floor^{commit}") ||
     fail "this repository has no tag $release_floor, the oldest release a build of this script may be. Fetch the tags, then run this script again."
   git -C "$root" merge-base --is-ancestor "$floor_sha" "$sha" ||
-    fail "$commit ($sha) is older than the release $release_floor. The two-build tests need that release or later as the earlier build: it shares one database with this tree's build and writes the default assignee every project now requires (migration 20261111210103), serves on the socket the browser harness holds for it, and signs cookies with that run's shared dev sign-in key."
+    fail "$commit ($sha) is older than the release $release_floor. It is the rollback floor, so the two-build tests take no earlier release as the earlier build."
 fi
 if [[ -n "$resolve" ]]; then
   if [[ "$resolve" == tag ]]; then sha=$commit; fi
@@ -226,7 +233,7 @@ if [[ -z "$web_only" ]]; then
   bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
   (cd -- "$src/packages/envoy" &&
-    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags "testhooks${gotags:+,$gotags}" -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
     fail "go build ./cmd/dispatch of $sha failed."
 
   readonly dispatch_dir=$src/packages/envoy/internal/dispatch

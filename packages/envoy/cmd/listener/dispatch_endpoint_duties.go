@@ -141,12 +141,12 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	case target.hasEntry && !target.holdsProject(request.Project):
 		return answered(listenerwire.DispatchOutcomeOutsideProjects, listenerwire.SendsResolveAnswer{})
 	}
-	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload}
 	var read legionEntryRead
+	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, read: &read}
 	if request.Project == nil && request.Handoff && !request.ConnectedOnly {
 		duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, &read)
 	}
-	decision, err := decideSend(ctx, d, target, duty)
+	decision, err := decideSend(ctx, d, &target, duty)
 	if errors.Is(err, bus.ErrRefused) {
 		return "", nil, errBadEndpointRequest(err.Error())
 	}
@@ -198,7 +198,9 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 		if target.entry.UpdatedAt != 0 {
 			resolved.State = listenerwire.ResolvedGone
 		}
-		resolved.Handoff = request.Project == nil && d.handoff.handsOffSession(ctx, request.SessionID, session.Gone, nil)
+		if request.Project == nil {
+			_, resolved.Handoff = d.handoff.handsOffSession(ctx, request.SessionID, target.soughtSession, nil)
+		}
 	}
 	answer.Outcome, answer.Session = listenerwire.DispatchOutcomeSession, &resolved
 	return answer.Outcome, answer, nil

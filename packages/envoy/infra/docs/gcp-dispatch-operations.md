@@ -28,7 +28,9 @@ rewritten before it expires, read-only at `/var/run/secrets/envoy-listener/token
 `ENVOY_ACCOUNT_TOKEN_FILE` names and Dispatch reads at every listener call. The component also
 generates a shared bearer, keeps it in the Secret `<hostname>-listener`, and gives it to the
 listener as `ENVOY_API_TOKEN` and to `envoy-dispatch` as `ENVOY_TOKEN`, which Dispatch presents
-only on a read or an unsubscribe that the listener refused `401` on the account token twice: a
+only on a read or an unsubscribe after two tries, on each of which the listener answered `401` or
+Dispatch could not present the account token, because its file could not be read, was empty or held
+a token expired or about to expire. The `401` can come in a roll: a
 listener of the release before this one verifies no account token, and the app does not wait for
 the listener's rollout (in the SOCKS5 mode the listener waits for the front door, which the app
 must come back without), so while both roll a new app pod can reach an old listener pod, and such
@@ -39,7 +41,11 @@ old listener refuses fails its attempt, which the delivery records. The listener
 `dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). With
 `ownReplyInbox`, `envoy-dispatch` gets the same machine id
 ([NATS workload identity](gcp-dispatch-inputs.md#nats-workload-identity)).
-Both Envoy containers mount the NATS
+Dispatch's NATS user holds none of
+the session consumers' calls and no read of their selection bucket, so the listener's environment
+also carries `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, and the listener sends none of them, each of
+which the hub would refuse and log (`packages/envoy/deploy/README.md`); a listener image older than
+that variable ignores it. Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
 outside Pulumi state. The seed reaches both through the Secret Manager add-on's CSI driver, and
 the component sets only the fields the add-on's documentation names: the volume's driver,
@@ -235,8 +241,9 @@ When the new Secret value is known at preview (for example, a new `signInClientS
 of the Deployments that read it; applying the update still rolls those Deployments.
 The listener's bearer, `ENVOY_API_TOKEN` in `<hostname>-listener`, is on both templates,
 since the listener serves with it and `envoy-dispatch` sends it as `ENVOY_TOKEN`:
-the two Deployments roll in the same update, and until both have, a call from the app to a
-listener pod on the other token is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
+the two Deployments roll in the same update. The app presents its own ServiceAccount token first,
+which a listener pod of this release takes, whatever `ENVOY_API_TOKEN` it holds, while it can reach the issuer, so until both have rolled, a call
+that falls back on `ENVOY_TOKEN` can be refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
 output, so a consumer that hands it to its agents passes them the new value too. With
 `sharedAgentToken: false` there is no such value: no Secret and no container carries
 `DISPATCH_AGENT_TOKEN`, and `agentToken` is the empty string.
@@ -313,12 +320,28 @@ resources. Keep `deletionProtection` enabled outside deliberate teardown-and-reb
 deleting the Cloud SQL instance deletes its backups. A teardown therefore takes an `up` with
 `deletionProtection: false` before `destroy`.
 
+### Restoring the database
+
+Stop every Dispatch process before restoring the database.
+Restore it.
+If it still has the tables of the one-time fills, run the query in [Migrations](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) on it before any build starts, and follow that section where the query does not answer `0`: a build that drops the tables does so in its `migrate` or at its first start, and no release can finish the fills after that.
+Otherwise start Dispatch on a build that raises event ids at start: `legion-envoy-v56.0.0` or later.
+Before an older one starts, raise them by hand with the statement in that guide.
+Each start raises the event sequence to the database's clock in milliseconds when it stands more than sixty seconds behind, above every lost event id, so NATS and readers do not treat new events as duplicates.
+No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second, rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie between the last start before the backup and the start after the restore; more than a second lies between the last start of all and that start; a start counts from the moment its raise reads the database's clock, after its migrations, and that clock does not go back; and the first process that writes after the restore runs this build.
+A first start with the sequence ahead of its clock is outside this limit.
+If you do not know when the last start raised its ids, start Dispatch three minutes or more after the last process of Dispatch stopped.
+A start whose raise fails writes no event and exits: a raise waits at most 30 seconds for another one, and all of it ends within 45 seconds.
+Kubernetes starts a server pod again. The `migrateStep` Job has a limited number of retries, so read its log if it gives up on `raise event ids`.
+The same rule applies to repeated restores, including another restore of the same backup.
+
 ### Checking migration versions before an image update
 
 The `migrateStep` Job is part of `pulumi up`; the command below is a separate, read-only check.
 Before an image update, you can run `envoy-dispatch versions` against the database, which writes
 nothing: it says what the image's migration runner would do with each recorded version and exits 1
-where a version would be refused or has no file in that image. Dispatch has no pre-deploy
+where a version would be refused or has no file in that image, or where the table records no
+version or is not on the connection's search_path (`NOTHING CHECKED`). Dispatch has no pre-deploy
 migration census: `envoy-dispatch census` with no flag exits 2. The command reaches the database
 as the app does, so run it in a one-off pod built from the app's own pod template: its account,
 its Cloud SQL Auth Proxy sidecar, the init container `cloud-sql-proxy`, and `DATABASE_URL` as the

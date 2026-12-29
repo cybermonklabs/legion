@@ -156,7 +156,7 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			path = append(path, segment)
 		}
 		callers := []string{"alice"}
-		if len(route.Caller.scopes()) == 0 {
+		if len(callerRuleScopes(route.Caller)) == 0 {
 			callers = append(callers, "agent-token")
 		}
 		for _, caller := range callers {

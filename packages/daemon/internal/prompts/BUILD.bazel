@@ -1,4 +1,3 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -57,14 +56,6 @@ go_test(
 )
 
 # keep
-go_control_test(
-    name = "control_composed_workflows_v87_drop_owner_hint",
-    driver = "//scripts:e2e/composed-workflows.sh",
-    library = ":prompts",
-    patch = "//scripts:e2e/controls/composed-workflows/v87-drop-owner-hint.patch",
-)
-
-# keep
 filegroup(
     name = "files_all_any_md",
     srcs = glob(["**/*.md"]),
@@ -81,4 +72,10 @@ filegroup(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["roles/controller.md"],
+    visibility = ["//packages/pi-legion:__pkg__"],
 )

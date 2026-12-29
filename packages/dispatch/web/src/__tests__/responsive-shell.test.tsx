@@ -5,9 +5,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, IssueDetails, UserAgentState } from "../api/types";
+import type { Agent, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
+import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
 import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock } from "./fake-clock";
@@ -355,6 +356,69 @@ test("a pin write Dispatch refuses leaves the browser's old key as it was", asyn
   }
 });
 
+test("the shell leaves out an old pin of an agent the person cannot see, says nothing of it, and moves the others once", async () => {
+  const user = userEvent.setup();
+  const states: UserAgentStates = {};
+  const putAgentState = answerAgentStates().mockImplementation(async (session, { pinned }) => {
+    if (session === "hidden-session" || pinned !== true) {
+      throw new ApiError(400, { code: "INVALID_STATE", error: "this id cannot be marked" });
+    }
+    const state = { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+    states[session] = state;
+    return state;
+  });
+  const old = ["planner-session", "hidden-session", "reviewer-session"];
+  window.localStorage.setItem(PINS_KEY, JSON.stringify(old));
+  api.getMyAgentState = async () => ({ ...states });
+
+  try {
+    renderShellAt(1280);
+    await waitFor(() => expect(window.localStorage.getItem(PINS_KEY)).toBeNull());
+    expect(putAgentState.mock.calls.map(([session]) => session)).toEqual(old);
+    expect(Object.keys(states)).toEqual(["planner-session", "reviewer-session"]);
+    expect(screen.queryByText(/^Not saved: /)).toBeNull();
+
+    cleanup();
+    renderShellAt(1280, 0, 0, [agent("planner-session", "Planner")]);
+    const unpin = await screen.findByRole("button", { name: "Unpin Planner from the sidebar" });
+    expect(putAgentState).toHaveBeenCalledTimes(3);
+
+    await user.click(unpin);
+    expect(await screen.findByText(/^Not saved: Unpin Planner — /)).toBeTruthy();
+  } finally {
+    window.localStorage.removeItem(PINS_KEY);
+    putAgentState.mockRestore();
+  }
+});
+
+test("an old pin that Dispatch cannot judge now stays in the browser's old key with the later ones", async () => {
+  const putAgentState = answerAgentStates().mockImplementation(async (session) => {
+    if (session === "waiting-session") {
+      throw new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "the listener is silent" });
+    }
+    return { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+  });
+  window.localStorage.setItem(
+    PINS_KEY,
+    JSON.stringify(["planner-session", "waiting-session", "reviewer-session"])
+  );
+  api.getMyAgentState = async () => ({});
+
+  try {
+    renderShellAt(1280);
+    const asked = () => [...new Set(putAgentState.mock.calls.map(([session]) => session))];
+    await waitFor(() => expect(asked()).toContain("waiting-session"));
+    await onFakeClock(() => jump(50));
+    expect(asked()).toEqual(["planner-session", "waiting-session"]);
+    expect(window.localStorage.getItem(PINS_KEY)).toBe(
+      JSON.stringify(["waiting-session", "reviewer-session"])
+    );
+  } finally {
+    window.localStorage.removeItem(PINS_KEY);
+    putAgentState.mockRestore();
+  }
+});
+
 test("a phone finds the pinned agents in the sidebar sheet", async () => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({
@@ -523,3 +587,63 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     for (const read of outlineReads) read.mockRestore();
   }
 });
+
+function answerInboxAndSettings(): void {
+  api.getInbox = async () => [];
+  api.getCredentialCapabilities = async () => ({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  api.getDeliverySettings = async () => null;
+  api.getLegionDaemon = async () => null;
+  api.getPushPublicKey = async () => ({ public_key: null });
+  api.getSignIns = async () => ({ signins: [] });
+  api.listAgentTokens = async () => [];
+  api.listArchitectureSources = async () => [];
+  api.listProjectDefaultAssignees = async () => [];
+}
+
+const GO_TO = [
+  { at: "/", keys: "gi", page: "Inbox", stays: true },
+  { at: "/settings", keys: "gs", page: "Settings", stays: true },
+  { at: "/", keys: "gs", page: "Inbox", stays: false },
+] as const;
+
+for (const { at, keys, page, stays } of GO_TO) {
+  test(`${keys} at ${at}, pressed while a write is out, ${stays ? "leaves the focus to be handed on when the landing takes its control away" : "ends the press before the next page is drawn"}`, async () => {
+    const user = userEvent.setup();
+    answerInboxAndSettings();
+    const client = renderShellAt(1440, 0, 0, [], at);
+    try {
+      await screen.findByRole("heading", { level: 1, name: page });
+      const main = screen.getByRole("main");
+      const line = document.createElement("div");
+      for (const label of ["One", "Two", "Three"]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        line.append(button);
+      }
+      main.append(line);
+      const pressed = within(line).getByRole("button", { name: "Two" });
+      act(() => pressed.focus());
+      expect(pressed).toHaveFocus();
+      armHeldControl(pressed);
+      const landed = pressWriteOut(pressOfWrite());
+
+      await user.keyboard(keys);
+      expect(pressArmed()).toBe(stays);
+
+      await act(async () => {
+        pressed.remove();
+        landed();
+        await nextFrame();
+      });
+      expect(document.activeElement?.textContent === "Three").toBe(stays);
+      line.remove();
+    } finally {
+      cleanup();
+      client.clear();
+    }
+  });
+}
