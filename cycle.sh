@@ -15,7 +15,7 @@ left=; for s in $WANT; do [ -e $(mark $s) ] || left="$left $s"; done; [ -n "$lef
 q() { local db=$1; shift; psql "$(python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' $db)" -v ON_ERROR_STOP=1 -At "$@"; }
 dsn() { python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' z_kept_$N; }
 serve() { local name=$1 bin=$2 port=$3; (cd /work/tmp/base/$A && env Z_DB=z_kept_$N Z_PORT=$port ${4:-Z_X=1} ${5:-Z_Y=1} timeout 20000 /work/tmp/bins/$bin.test -test.v -test.timeout 0 -test.run '^TestTesterServe$' > $O/serve-$T-$name.log 2>&1) &
-  for i in $(seq 900); do python3 -c "import urllib.request as r; r.urlopen('http://127.0.0.1:$port/_count', timeout=2)" 2>/dev/null && return 0; sleep 0.5; done; echo "PROVES NOTHING: server $name"; tail -c 1500 $O/serve-$T-$name.log; rc=1; return 1; }
+  for i in $(seq 900); do python3 -c "import urllib.request as r; r.urlopen('http://127.0.0.1:$port/_count', timeout=2)" 2>/dev/null && return 0; sleep 0.5; done; echo "PROVES NOTHING: server $name"; grep -a -m3 '^panic\|goexit\|_test.go:[0-9]*: ' $O/serve-$T-$name.log | cut -c1-300; tail -c 1500 $O/serve-$T-$name.log; rc=1; return 1; }
 down() { touch $Z_STOP; wait; rm -f $Z_STOP; }
 say() { stdbuf -oL sed "s/^/NAMED $1 /" | stdbuf -oL cut -c1-420; }
 again() { local name=$1; shift; python3 $L/replay.py "$@" 2>&1 | tee $O/$name.txt | say $name; [ ${PIPESTATUS[0]} = 0 ] || { echo "PROVES NOTHING: $name"; rc=1; }; }

@@ -54,7 +54,7 @@ type zSent struct {
 	MS    float64 `json:"ms"`
 	SQL   string  `json:"sql"`
 	at    time.Time
-	whole zKept
+	whole *zKept
 }
 
 type zKept struct {
@@ -96,7 +96,7 @@ func (z *zTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 	if strings.Contains(name, "_candidates as") {
 		name = "the search"
 	}
-	return context.WithValue(ctx, zSent{}, zSent{PID: conn.PgConn().PID(), SQL: name[:min(len(name), 60)], at: time.Now(), whole: zKept{data.SQL, data.Args}})
+	return context.WithValue(ctx, zSent{}, zSent{PID: conn.PgConn().PID(), SQL: name[:min(len(name), 60)], at: time.Now(), whole: &zKept{data.SQL, data.Args}})
 }
 func (z *zTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
 	if sent, ok := ctx.Value(zSent{}).(zSent); ok {
@@ -104,7 +104,7 @@ func (z *zTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQuer
 		z.mu.Lock()
 		z.sent = append(z.sent, sent)
 		if sent.MS > z.longest && !strings.HasPrefix(sent.whole.sql, "explain") {
-			z.longest, z.slow = sent.MS, sent.whole
+			z.longest, z.slow = sent.MS, *sent.whole
 		}
 		z.mu.Unlock()
 	}
