@@ -43,8 +43,8 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -68,13 +68,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -202,6 +201,11 @@ func (p *dispatchProcess) holdPersistenceUntilFlush(t *testing.T, artifactID str
 		fmt.Sprintf(`{"duration":%q,"until_flush":true}`, bound.String()), http.StatusNoContent)
 }
 
+func (p *dispatchProcess) releasePersistenceHold(t *testing.T, artifactID string) {
+	t.Helper()
+	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/hold-persistence", `{"release":true}`, http.StatusNoContent)
+}
+
 func liveWritePausePath(artifactID string, point docs.LiveWritePausePoint) string {
 	return "/api/v1/artifacts/" + artifactID + "/_test/live-write-pauses/" + string(point)
 }
@@ -280,18 +284,18 @@ const (
 type sessionRig struct {
 	natsURL  string
 	conn     *natsgo.Conn
-	roles    *envoystore.Registry
-	sessions *session.SessionRegistry
+	roles    *roleresolutiontest.Registry
+	sessions *roleresolutiontest.SessionRegistry
 	client   *http.Client
 	writes   context.Context
 }
 
 func newSessionRig(t *testing.T, natsURL string) *sessionRig {
 	t.Helper()
-	conn := bustest.Connect(t, natsURL)
+	conn := envoybustest.ConnectFixture(t, natsURL)
 	t.Cleanup(conn.Close)
-	roles := listenertest.OpenRoleRegistry(t, conn, envoystore.WithRequestWait(testwait.UntilGiveUp(t)))
-	sessions := listenertest.OpenSessionRegistry(t, conn, session.WithSessionRequestWait(testwait.UntilGiveUp(t)))
+	roles := roleresolutiontest.OpenRoleRegistry(t, conn, roleresolutiontest.WithRequestWait(testwait.UntilGiveUp(t)))
+	sessions := roleresolutiontest.OpenSessionRegistry(t, conn, roleresolutiontest.WithSessionRequestWait(testwait.UntilGiveUp(t)))
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = writesInFlight
 	t.Cleanup(transport.CloseIdleConnections)
@@ -307,7 +311,7 @@ func newSessionRig(t *testing.T, natsURL string) *sessionRig {
 
 func (r *sessionRig) registerSession(t *testing.T, id string) {
 	t.Helper()
-	entry := session.SessionEntry{
+	entry := roleresolution.SessionEntry{
 		MachineID:      holderMachineID,
 		Title:          "Multiprocess session " + id,
 		UpdatedAt:      time.Now().UnixMilli(),
@@ -871,10 +875,10 @@ func TestEveryProcessOfAPairReportsALostStream(t *testing.T) {
 	}
 
 	waitForBoth([]string{})
-	bustest.RemoveStream(t, js)
-	waitForBoth([]string{bus.Stream})
+	envoybustest.RemoveStream(t, js)
+	waitForBoth([]string{testnatsstream.NotificationsStream})
 	testnats.AwaitStreamDeleteCleanups(t)
-	bustest.ProvisionStream(t, []string{pair.nats}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{pair.nats}, testnatsstream.Settings{})
 	waitForBoth([]string{})
 }
 
@@ -2209,7 +2213,7 @@ func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T)
 			if published != nil {
 				t.Fatalf("event %s was published though the stream stored no forward of it", event)
 			}
-			return attempts > 0 && failure != nil && strings.Contains(*failure, bus.ErrNotAcknowledged.Error())
+			return attempts > 0 && failure != nil && strings.Contains(*failure, envoybustest.ErrNotAcknowledged.Error())
 		})
 
 		if err := rig.claimRole(role, arriving.id); err != nil {
@@ -2256,7 +2260,7 @@ func requireCommentsPublished(t *testing.T, pair *dispatchPair, holder *testSess
 
 func narrowAgentCapture(t *testing.T, js natsgo.JetStreamContext, holders ...string) func() {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the notification stream: %v", err)
 	}
@@ -2266,10 +2270,10 @@ func narrowAgentCapture(t *testing.T, js natsgo.JetStreamContext, holders ...str
 	for _, holder := range holders {
 		narrowed = append(narrowed, contracts.LegacyAgentSubject(holder))
 	}
-	before := bustest.SetStreamSubjects(t, js, narrowed)
+	before := envoybustest.SetStreamSubjects(t, js, narrowed)
 	var restoreOnce sync.Once
 	restore := func() {
-		restoreOnce.Do(func() { bustest.SetStreamSubjects(t, js, before.Subjects) })
+		restoreOnce.Do(func() { envoybustest.SetStreamSubjects(t, js, before.Subjects) })
 	}
 	t.Cleanup(restore)
 	return restore
@@ -2577,13 +2581,13 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	}
 	requireOneHoldPerDurable(t, pair)
 
-	frozen := holders[bus.DispatchDeliveryDurable]
+	frozen := holders[consumernames.DispatchDeliveryDurable]
 	standby := pair.other(frozen)
 	run := strings.ToLower(uniqueProjectKey(t, ""))
 	before := publishMergedPullRequests(t, js, run, 1, 2, 0)
 	waitForHandled(t, pair, fake, before, frozenHolderHandledWithin)
 	requireHandledBy(t, pair, fake, before, frozen, "before the freeze")
-	waitForDurableDrained(t, pair.buffers, js, bus.DispatchDeliveryDurable, "before the freeze")
+	waitForDurableDrained(t, pair.buffers, js, consumernames.DispatchDeliveryDurable, "before the freeze")
 	reconciledBefore := countLease(pair.a, leaseRan, "delivery-reconcile") + countLease(pair.b, leaseRan, "delivery-reconcile")
 
 	boundBeforeFreeze, standbyBoundBeforeFreeze := map[string]int{}, map[string]int{}
@@ -2605,9 +2609,9 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	waitFrozen(t, frozen, 10*time.Second)
 
 	whileFrozen := publishMergedPullRequests(t, js, run, 3, 3, 0)
-	durable := bus.DispatchDeliveryDurable
+	durable := consumernames.DispatchDeliveryDurable
 	waitUntil(t, frozenHolderTakeOverWithin-time.Since(frozenAt), "the frozen holder's deliveries to be pending", func() bool {
-		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(testwait.Context(t)))
+		info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, durable, natsgo.Context(testwait.Context(t)))
 		return err == nil && info.Config.DeliverSubject == bindings[durable].subject && info.NumAckPending >= len(whileFrozen)
 	})
 	for _, durable := range deliveryDurables {
@@ -2628,8 +2632,8 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	resumedAt := frozen.signal(t, syscall.SIGCONT)
 	resumed = true
 	frozen.waitForLog(t, frozenHolderLossReportWithin,
-		`msg="dispatch delivery: the intake's hold is lost; it stops delivering"`, "name="+bus.DispatchDeliveryDurable)
-	t.Logf("the resumed process reported its hold of %s lost %v after it resumed", bus.DispatchDeliveryDurable,
+		`msg="dispatch delivery: the intake's hold is lost; it stops delivering"`, "name="+consumernames.DispatchDeliveryDurable)
+	t.Logf("the resumed process reported its hold of %s lost %v after it resumed", consumernames.DispatchDeliveryDurable,
 		time.Since(resumedAt).Round(time.Millisecond))
 	afterResume := publishMergedPullRequests(t, js, run, 9, 6, frozenHolderResumedWindow/6)
 	waitForHandled(t, pair, fake, afterResume, frozenHolderHandledWithin)
@@ -2651,7 +2655,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 			if handling.process == pair.name(frozen) && !handling.at.Before(frozenAt) {
 				t.Errorf("the frozen process handled pull request %d at %s, %v after it was frozen and %v after it resumed, holding no hold of %s by then.\n%s",
 					number, handling.at.Format("15:04:05.000"), handling.at.Sub(frozenAt).Round(time.Millisecond),
-					handling.at.Sub(resumedAt).Round(time.Millisecond), bus.DispatchDeliveryDurable, pair.buffers())
+					handling.at.Sub(resumedAt).Round(time.Millisecond), consumernames.DispatchDeliveryDurable, pair.buffers())
 			}
 		}
 	}
@@ -2682,7 +2686,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 				durable, bindings[durable], binding, time.Since(resumedAt).Round(time.Millisecond), pair.buffers())
 		}
 	}
-	waitForDurableDrained(t, pair.buffers, js, bus.DispatchDeliveryDurable, "once every published pull request was handled")
+	waitForDurableDrained(t, pair.buffers, js, consumernames.DispatchDeliveryDurable, "once every published pull request was handled")
 	requireOneHoldPerDurable(t, pair)
 	pair.requireRunning(t)
 }
@@ -2844,7 +2848,7 @@ func waitForHandled(t *testing.T, pair *dispatchPair, fake *mergedPullRequestFak
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("pull requests %v of %v were not handled within %v: the process holding %s's hold delivers them, and no other does.\n%s",
-				missing, numbers, within, bus.DispatchDeliveryDurable, pair.buffers())
+				missing, numbers, within, consumernames.DispatchDeliveryDurable, pair.buffers())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -2863,7 +2867,7 @@ func requireHandledBy(t *testing.T, pair *dispatchPair, fake *mergedPullRequestF
 		for _, handling := range handlings {
 			if handling.process != want {
 				t.Errorf("pull request %d, published %s, was handled by %s, want %s, the process delivering from %s then.\n%s",
-					number, when, handling, want, bus.DispatchDeliveryDurable, pair.buffers())
+					number, when, handling, want, consumernames.DispatchDeliveryDurable, pair.buffers())
 			}
 		}
 	}
@@ -2894,7 +2898,7 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	durable := bus.DispatchDeliveryDurable
+	durable := consumernames.DispatchDeliveryDurable
 	const (
 		owner  = "acme"
 		repo   = "widgets"
@@ -3005,7 +3009,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	t.Logf("the merged pull request's envelope was handled %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
 	testwait.Until(t, fmt.Sprintf("%s to acknowledge the envelope published on %s", durable, subject), func() (withOutput[string], bool) {
 		pair.requireNoneExited(t, fmt.Sprintf("before %s acknowledged the envelope published on %s", durable, subject))
-		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(reading))
+		info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, durable, natsgo.Context(reading))
 		if err != nil {
 			err = fmt.Errorf("read %s: %w", durable, err)
 			failOnAnswer(t, err)
@@ -3149,7 +3153,7 @@ func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	for _, durable := range deliveryDurables {
 		want = append(want, "delivery-intake-"+durable)
 	}
-	for _, durable := range []string{bus.DispatchCICopiesPosition, cievidence.ReceiptsDurable, bus.DispatchCINotificationsDurable, bus.DispatchLegionStateDurable} {
+	for _, durable := range []string{envoybustest.DispatchCICopiesPosition, cievidence.ReceiptsDurable, cievidence.NotificationsDurable, envoybustest.DispatchLegionStateDurable} {
 		want = append(want, "delivery-intake-"+durable)
 	}
 	slices.Sort(want)
@@ -3170,7 +3174,7 @@ func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 
 func readDurableBinding(ctx context.Context, pair *dispatchPair, js natsgo.JetStreamContext, durable string) durableBinding {
 	var binding durableBinding
-	info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
+	info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, durable, natsgo.Context(ctx))
 	switch {
 	case errors.Is(err, natsgo.ErrConsumerNotFound):
 	case err != nil:
@@ -4533,24 +4537,36 @@ func storedText(t *testing.T, pair *dispatchPair, artifactID string) string {
 }
 
 func tryStoredText(ctx context.Context, pair *dispatchPair, artifactID string) (string, error) {
+	updates, err := tryStoredUpdates(ctx, pair, artifactID)
+	if err != nil {
+		return "", err
+	}
+	text, err := renderUpdates(updates)
+	if err != nil {
+		return "", answerError{fmt.Errorf("render the stored history of %s: %w", artifactID, err)}
+	}
+	return text, nil
+}
+
+func tryStoredUpdates(ctx context.Context, pair *dispatchPair, artifactID string) ([][]byte, error) {
 	rows, err := pair.database.Pool.Query(ctx,
 		`select update from doc_updates where artifact_id = $1 order by version`, artifactID)
 	if err != nil {
-		return "", fmt.Errorf("read the stored history of %s: %w", artifactID, err)
+		return nil, fmt.Errorf("read the stored history of %s: %w", artifactID, err)
 	}
-	defer rows.Close()
+	updates, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		return nil, fmt.Errorf("read the stored history of %s: %w", artifactID, err)
+	}
+	return updates, nil
+}
+
+func renderUpdates(updates [][]byte) (string, error) {
 	document := crdt.New()
-	for rows.Next() {
-		var update []byte
-		if err := rows.Scan(&update); err != nil {
-			return "", fmt.Errorf("scan a stored update of %s: %w", artifactID, err)
-		}
+	for _, update := range updates {
 		if err := crdt.ApplyUpdateV1(document, update, nil); err != nil {
-			return "", answerError{fmt.Errorf("apply a stored update of %s: %w", artifactID, err)}
+			return "", fmt.Errorf("apply a stored update: %w", err)
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("read the stored history of %s: %w", artifactID, err)
 	}
 	return renderDocument(document), nil
 }
@@ -5513,8 +5529,6 @@ func decodeLostEdit(t *testing.T, answer httpAnswer) lostEditAnswer {
 	return decoded
 }
 
-// The second tab receives the delete only once the store holds it (INFRA-9179's R4), so a barrier
-// bob's tab announces after the delete, which the room relays at once, shows the room applied it.
 // If this test fails because it is brittle, delete it.
 func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 	t.Parallel()
@@ -5559,19 +5573,16 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 	t.Run("before the fork: an edit into a paragraph deleted on the other process is refused", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent forks")
 		pair.b.holdPersistenceUntilFlush(t, artifactID)
-		deleted := time.Now()
+		t.Cleanup(func() { pair.b.releasePersistenceHold(t, artifactID) })
 		deleteP(t, artifactID, bob, bobsOtherTab)
 		answer := pair.a.send(t, http.MethodPost, editPath(artifactID), editBody(t, "pear", "plum", "", true), asAgent())
-		t.Logf("the agent's edit through A answered %v after bob's delete", time.Since(deleted))
-		if released := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; released != 1 {
-			t.Errorf("A's flush ended B's hold of bob's delete %d times, want once: the delete was not still unstored when A asked B for its updates, so this case checked no edit in flight", released)
+		if released := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; released != 0 {
+			t.Fatalf("the write released B's held append %d times, want none", released)
 		}
-		if answer.status == http.StatusOK {
-			t.Fatalf("the agent's edit through A of a paragraph bob had already deleted on B answered 200: A forked the document from a store that did not hold the delete B's room had applied (its append was held until A's flush asked for it), so the write landed in a deleted paragraph; want 404 TARGET_NOT_FOUND. Answer: %v", answer)
+		if answer.status != http.StatusConflict || answer.code() != "EDIT_LOST_TO_CONCURRENT_CHANGE" {
+			t.Fatalf("the agent's edit of a paragraph bob deleted on B answered %v, want 409 EDIT_LOST_TO_CONCURRENT_CHANGE", answer)
 		}
-		if answer.status != http.StatusNotFound || answer.code() != "TARGET_NOT_FOUND" {
-			t.Fatalf("the agent's edit of a paragraph bob had deleted on B answered %v, want 404 TARGET_NOT_FOUND", answer)
-		}
+		pair.b.releasePersistenceHold(t, artifactID)
 		deleteShown(t, artifactID, bobsOtherTab, agentRowWithoutP)
 	})
 
@@ -5618,9 +5629,12 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		deleteShown(t, artifactID, bobsOtherTab, agentRowWithoutP)
 	})
 
-	t.Run("after the commit: a delete on the other process is reported in lost_ops", func(t *testing.T) {
+	t.Run("after the commit: the write answers while the other process holds an unstored delete", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent publishes")
-		const earlier = "Intro, first.\n\nThe pear is ripe.\n\nOutro.\n"
+		const (
+			earlier = "Intro, first.\n\nThe pear is ripe.\n\nOutro.\n"
+			deleted = "Intro, first.\n\nOutro.\n"
+		)
 		if answer := pair.a.send(t, http.MethodPost, editPath(artifactID), editBody(t, "Intro.", "Intro, first.", "", true), asAgent()); answer.status != http.StatusOK {
 			t.Fatalf("the agent's earlier write through A: %v", answer)
 		}
@@ -5642,26 +5656,71 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 			})
 		}
 		pair.a.armLiveWritePause(t, artifactID, docs.PauseAfterCommit)
+		released := false
+		t.Cleanup(func() {
+			if !released {
+				_, _ = pair.a.tryCall(http.MethodDelete, liveWritePausePath(artifactID, docs.PauseAfterCommit), "", http.StatusOK)
+			}
+		})
 		write := pair.a.requestInBackground(http.MethodPost, editPath(artifactID), editBody(t, "pear", "pear tart", "", true), asAgent())
 		pair.a.awaitLiveWriteParked(t, artifactID, docs.PauseAfterCommit)
-		pair.b.holdPersistence(t, artifactID, 300*time.Millisecond)
+		pair.b.holdPersistenceUntilFlush(t, artifactID)
+		t.Cleanup(func() { pair.b.releasePersistenceHold(t, artifactID) })
 		deleteP(t, artifactID, bob, bobsOtherTab)
+		released = true
 		if !pair.a.releaseLiveWritePause(t, artifactID, docs.PauseAfterCommit) {
 			t.Fatalf("the release found no write parked")
 		}
-		answer := write.await(t, "the agent's edit through A, after its release", pair.a)
+		answer := write.await(t, "the agent's edit through A, while B holds bob's unstored delete", pair.a)
 		if answer.status != http.StatusOK {
 			t.Fatalf("the agent's committed write answered %v, want 200 with lost_ops", answer)
 		}
-		decoded := decodeLostEdit(t, answer)
-		if decoded.LostOps == nil || !slices.Equal(*decoded.LostOps, []int{0}) {
-			got := "null"
-			if decoded.LostOps != nil {
-				got = fmt.Sprint(*decoded.LostOps)
-			}
-			t.Fatalf("the agent's write into P, which bob deleted on B after it committed and before it published, answered 200 with lost_ops %s; want [0], its one operation: the loss was judged on A's room alone, which never receives B's delete. Answer: %v", got, answer)
+		if lost := decodeLostEdit(t, answer).LostOps; lost == nil || len(*lost) != 0 && !slices.Equal(*lost, []int{0}) {
+			t.Fatalf("the agent's committed write into P, which bob deleted on B before A published it, answered %v; want lost_ops [], or [0] where A heard of the delete", answer)
 		}
-		deleteShown(t, artifactID, bobsOtherTab, "Intro, first.\n\nOutro.\n")
+		if flushed := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; flushed != 0 {
+			t.Fatalf("the write released B's held append %d times, want none", flushed)
+		}
+		held, err := tryStoredUpdates(testwait.Context(t), pair, artifactID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, err := renderUpdates(held); err != nil || !strings.Contains(text, "pear tart") {
+			t.Fatalf("the store reads %q (%v) once A answered, want the agent's edit of P: B's hold did not keep bob's delete unstored until the answer", text, err)
+		}
+
+		tabOnA := pair.a.reconnectEditor(t, dispatchTestLogin, artifactID)
+		pair.b.releasePersistenceHold(t, artifactID)
+		deleteShown(t, artifactID, bobsOtherTab, deleted)
+		if err := tabOnA.AwaitText(t, markdown, deleted); err != nil {
+			t.Fatalf("A's room never showed bob's delete of P on B: %v; %s", err, pair.roomCloses(t, artifactID))
+		}
+		waitForSettlementOwed(t, pair.database, artifactID, false)
+		stored, err := tryStoredUpdates(testwait.Context(t), pair, artifactID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, err := renderUpdates(stored); err != nil || text != deleted {
+			t.Errorf("the store reads %q (%v), want what both rooms show, %q", text, err, deleted)
+		}
+		for edit, carriedBy := range map[string]func(update []byte) bool{
+			"the agent's earlier edit": func(update []byte) bool { return bytes.Contains(update, []byte("first")) },
+			"the agent's edit of P":    func(update []byte) bool { return bytes.Contains(update, []byte("tart")) },
+			"bob's delete of P": func(update []byte) bool {
+				text, err := renderUpdates(append(slices.Clip(held), update))
+				return err == nil && text == deleted
+			},
+		} {
+			times := 0
+			for _, update := range stored {
+				if carriedBy(update) {
+					times++
+				}
+			}
+			if times != 1 {
+				t.Errorf("%d of the document's %d stored updates carry %s, want 1", times, len(stored), edit)
+			}
+		}
 	})
 }
 

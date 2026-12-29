@@ -330,6 +330,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		for index, update := range updates {
 			update.Credit.held(first + persistence.Version(index))
 		}
+		p.publishRoomRelay(room, read.generation, first, last, updates)
 		return first, nil
 	}
 	flush.appendedRun(taking[:admitted], updates, persistence.Version(head+1))
@@ -343,6 +344,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		credit.landed()
 	}
 	flush.service.appendFigures.committed(len(updates))
+	p.publishRoomRelay(room, read.generation, first, last, updates)
 	return first, nil
 }
 

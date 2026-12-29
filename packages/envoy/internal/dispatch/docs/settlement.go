@@ -60,6 +60,25 @@ type settlement struct {
 	readHead       int64
 	snapshotCursor int64
 	published      []model.Event
+	release        func()
+}
+
+func (st *settlement) writeRoom(ctx context.Context, mutate func(doc *crdt.Doc, origin any) error) (*suppressSlot, []byte, error) {
+	if st.release == nil {
+		release, open := st.service.srv.holdOpen(st.room, st.doc)
+		if !open {
+			return nil, nil, errRoomReplaced
+		}
+		st.release = release
+	}
+	return st.service.applyHeld(ctx, st.room, st.doc, mutate)
+}
+
+func (st *settlement) letClose() {
+	if st.release != nil {
+		st.release()
+		st.release = nil
+	}
 }
 
 func (st *settlement) savedNothing(versioning bool) bool {
@@ -134,6 +153,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	}
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
+	defer settle.letClose()
 	settle.cursor = s.cursorOf(settle.doc)
 	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor))
 	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
@@ -242,8 +262,8 @@ func (st *settlement) abandon(err error) settleOutcome {
 		return st.endOnRefusedUpdate()
 	}
 	if len(st.slots) > 0 {
-		st.service.discardSuppressedPersistence(st.room, st.slots...)
 		st.service.failRoom(st.room, err)
+		st.service.discardSuppressedPersistence(st.room, st.slots...)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
 	return st.stoppedShort(err)
@@ -255,7 +275,7 @@ func endsOnRefusal(err error) bool {
 
 func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	s := st.service
-	s.discardSuppressedPersistence(st.room, st.slots...)
+	defer s.discardSuppressedPersistence(st.room, st.slots...)
 	instance := s.instanceOf(st.doc)
 	if instance != nil && instance.cursor.droppedRefusal() && instance.refusedAppendClose.Load() != appendCloseIssue {
 		s.log().Info("dispatch: document settlement ended on a room update the store will never hold; the room closes and the document settles from the store",
@@ -287,7 +307,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		rendering := s.renderingOf(st.doc)
 		read := settlementRead{point: roomPoint{cursor: st.cursor}, through: state.creditSeq.Load()}
 		positioned := false
-		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
+		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
 			var stampErr error
 			st.reconciled, _, st.renamed, stampErr = stampBlockIDs(doc, origin, func() {
 				if rendering != nil {
@@ -418,7 +438,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 	}
 	if len(st.reconciliation.repairs) > 0 {
-		slot, update, err := s.applySuppressed(ctx, room, st.doc, st.reconciliation.writeLive)
+		slot, update, err := st.writeRoom(ctx, st.reconciliation.writeLive)
 		st.keep(slot, update)
 		if err != nil {
 			return settleDone, st.abandon(fmt.Errorf("write reconciled typed blocks: %w", err))

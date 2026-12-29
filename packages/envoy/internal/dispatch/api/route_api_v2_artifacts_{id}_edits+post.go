@@ -23,7 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, " +
 			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
-			editDecodeCapDescription + ": 413 REQUEST_TOO_LARGE, and it writes nothing.",
+			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
 		Handler:  s.editArtifactV2,
 		Resource: "edits", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: editArtifactInput{}},
@@ -43,6 +43,7 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			documentPreconditionRefusal, quoteAmbiguousRefusal, editLostRefusal, targetMissingRefusal, earlierPageRefusedRefusal,
 			deletedSinceReadRefusal, askBlockRefusedRefusal, ciCheckRuleBrokenRefusal, checkBranchesInvalidRefusal, documentPastSizeBoundRefusal,
+			documentLiveRefusal,
 			apicode.Refusal{Condition: apicode.EditOpInvalid, Code: apicode.InvalidOp},
 			apicode.Refusal{Condition: apicode.ReplaceFieldsInvalid, Code: apicode.ReplaceFields},
 			apicode.Refusal{Condition: apicode.QuoteSpansBlocks, Code: apicode.TargetSpansBlocks},
@@ -59,4 +60,5 @@ var editDecodeCapDescription = routeDescriptionNumbers.Sprintf("A live document 
 	"deleted, so an edit can leave a live state past the %d items ygo decodes in one update even with small text. When "+
 	"no process may hold the document's room, Dispatch then replaces the stored history with a single update, keeps "+
 	"saved versions, block IDs, anchors and margin records, and applies the edit. When a process may hold the room, or "+
-	"another rebuild of the document runs, the edit is refused with the cause and the next step", docs.MaxUpdateItems())
+	"another rebuild of the document runs, the edit is refused with the cause and the next step. An unanswered or "+
+	"refused room question returns 409 DOCUMENT_LIVE and writes nothing.", docs.MaxUpdateItems())

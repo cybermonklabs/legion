@@ -454,7 +454,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 
 		awaitCatchUpLane(t, pair.taskA)
 		reached, resume = decisions.hold(t, pair.artifactID)
-		if err := pair.taskB.persistence.PruneAfter(ctx, pair.artifactID, persistence.Version(written.Head-1), nil); err != nil {
+		if err := takeFromAnyOwner(pair.taskB.persistence.pgVersioned()).PruneAfter(ctx, pair.artifactID, persistence.Version(written.Head-1), nil); err != nil {
 			t.Fatalf("prune the document's history as process B: %v", err)
 		}
 		testwait.Receive(t, "the prune's head notification to be decided on process A's lane", reached)

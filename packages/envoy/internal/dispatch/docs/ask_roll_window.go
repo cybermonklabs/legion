@@ -39,10 +39,8 @@ func anotherBuildServes(ctx context.Context, q store.Queryer) (bool, error) {
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
 type blockWriteReads struct {
-	ledger  *Ledger
-	room    string
-	live    []processes.Process
-	members *roomMembersRead
+	ledger *Ledger
+	live   []processes.Process
 }
 
 // kept for one release: roll-window-attributes
@@ -56,25 +54,15 @@ func readAheadOfBlockWrite(ctx context.Context, tx pgx.Tx, artifactID string) (*
 	if err != nil || owner.Retired {
 		return nil, err
 	}
-	return &blockWriteReads{ledger: ledger, room: artifactID}, nil
+	return &blockWriteReads{ledger: ledger}, nil
 }
 
 func (r *blockWriteReads) queue(b *pgx.Batch) {
 	processes.QueueLive(b, &r.live)
-	if r.ledger.liveWriteFor(r.room) == nil {
-		r.members = &roomMembersRead{}
-		queueRoomQueryMembers(b, r.room, true, r.members)
-	}
 }
 
 func (r *blockWriteReads) keep() {
 	r.ledger.liveAhead = &r.live
-	if r.members != nil {
-		if r.ledger.membersAhead == nil {
-			r.ledger.membersAhead = make(map[string]roomMembersRead, 1)
-		}
-		r.ledger.membersAhead[r.room] = *r.members
-	}
 }
 
 // kept for one release: roll-window-attributes
@@ -86,25 +74,6 @@ func (l *Ledger) takeLiveAhead() ([]processes.Process, bool) {
 	live := *l.liveAhead
 	l.liveAhead = nil
 	return live, true
-}
-
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-func (l *Ledger) takeMembersAhead(room string) (roomMembersRead, bool) {
-	if l == nil || l.writes.Sealed() {
-		return roomMembersRead{}, false
-	}
-	read, ahead := l.membersAhead[room]
-	delete(l.membersAhead, room)
-	return read, ahead
-}
-
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-func (l *Ledger) dropMembersAhead(room string) {
-	if l != nil {
-		delete(l.membersAhead, room)
-	}
 }
 
 // kept for one release: roll-window-attributes

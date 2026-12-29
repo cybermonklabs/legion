@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -19,6 +20,7 @@ type docsTestOptions struct {
 	browserPeers          bool
 	noCompactionQueue     bool
 	documentRoomIdle      time.Duration
+	rooms                 roombus.Transport
 }
 
 func docsTestPersistence(options docsTestOptions, database *store.Store) docs.VersionedStore {
@@ -41,5 +43,6 @@ func docsTestServiceDeps(options docsTestOptions, deps docs.Deps) docs.Deps {
 	deps.NoCompactionQueue = options.noCompactionQueue
 	deps.TestHooks = options.documentTestHooks
 	deps.RoomIdleTimeout = options.documentRoomIdle
+	deps.Rooms = options.rooms
 	return deps
 }

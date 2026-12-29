@@ -1,0 +1,67 @@
+//go:build testhooks
+
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"testing"
+)
+
+func TestTheCompactionHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
+	t.Parallel()
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			t.Parallel()
+			handler, _, _ := newTestServer(t, testServerOptions{testHooks: enabled, documentTestHooks: enabled})
+			issue := createArtifactIssue(t, handler)
+			document := createIssueDocument(t, handler, issue.Key, "compaction.md", "One stored document.\n")
+			for _, version := range []string{"v1", "v2"} {
+				base := "/api/v1/artifacts/" + document.ID + "/_test/"
+				if version == "v2" {
+					base = testHookV2Pattern(base)
+				}
+				for _, request := range []struct {
+					method, suffix string
+					body           any
+				}{
+					{http.MethodPut, "compaction-pauses/after-fold", nil},
+					{http.MethodGet, "compaction-pauses/after-fold?wait=1ms", nil},
+					{http.MethodDelete, "compaction-pauses/after-fold", nil},
+					{http.MethodPost, "compactions", map[string]any{}},
+				} {
+					login, want := "alice", http.StatusNotFound
+					if enabled {
+						login, want = "", http.StatusUnauthorized
+					}
+					answer := dispatchRequest(t, handler, request.method, base+request.suffix, request.body, login)
+					if answer.Code != want {
+						t.Fatalf("%s %s: status=%d body=%s, want %d", request.method, base+request.suffix, answer.Code, answer.Body.String(), want)
+					}
+				}
+				if !enabled {
+					continue
+				}
+				pause := base + "compaction-pauses/after-fold"
+				if answer := dispatchRequest(t, handler, http.MethodPut, pause, nil, "alice"); answer.Code != http.StatusNoContent {
+					t.Fatalf("arm compaction: %d %s", answer.Code, answer.Body.String())
+				}
+				for _, hold := range []int{-1, 60001} {
+					answer := dispatchRequest(t, handler, http.MethodPost, base+"compactions", map[string]any{"hold_ms": hold}, "alice")
+					if code, _ := refusalOf(t, answer); answer.Code != http.StatusBadRequest || code != "DURATION_INPUT" {
+						t.Fatalf("hold_ms=%d: status=%d body=%s, want 400 DURATION_INPUT", hold, answer.Code, answer.Body.String())
+					}
+				}
+				if answer := dispatchRequest(t, handler, http.MethodGet, pause+"?wait=1ms", nil, "alice"); answer.Code != http.StatusOK || decodeBody[writePauseState](t, answer).Parked {
+					t.Fatalf("an invalid hold changed the armed pause: %d %s", answer.Code, answer.Body.String())
+				}
+				if answer := dispatchRequest(t, handler, http.MethodDelete, pause, nil, "alice"); answer.Code != http.StatusOK {
+					t.Fatalf("release compaction: %d %s", answer.Code, answer.Body.String())
+				}
+				if answer := dispatchRequest(t, handler, http.MethodPut, base+"compaction-pauses/misspelled", nil, "alice"); answer.Code != http.StatusBadRequest {
+					t.Fatalf("an unknown pause point was accepted: %d %s", answer.Code, answer.Body.String())
+				}
+			}
+		})
+	}
+}
