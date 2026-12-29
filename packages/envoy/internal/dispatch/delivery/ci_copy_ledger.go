@@ -129,7 +129,7 @@ func judgeCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, floor uint64,
 			continue
 		}
 		gaps = append(gaps, ciGap{epoch: epoch, firstSeq: uint64(seq), lastSeq: uint64(seq), count: 1,
-			from: published, to: published, reason: ciGapFetchedNotApplied, proved: true})
+			from: published, to: published, reason: ciGapFetchedNotApplied})
 	}
 	return gaps, rows.Err()
 }
