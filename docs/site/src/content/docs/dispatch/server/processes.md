@@ -146,7 +146,6 @@ Closing the backend connection first can race the balancer's next request and pr
 
 Set `preStopSeconds` long enough for endpoint removal to reach the proxies and load balancers before SIGTERM stops new connections.
 The kubelet runs the hook before sending SIGTERM, but spends both the hook and the server's `stopGrace` inside `terminationGracePeriodSeconds`, so raise that grace period when raising the wait.
-The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md) define these controls.
 
 ### Two builds at once
 
@@ -286,7 +285,6 @@ A receipt with `declared` set carries no tree status: trust it only from a Bazel
 Matching hashes bind the consumed bytes but do not prove their source commit or which sources the compiler read.
 Bazel's fixed test stamp preserves build caching; reading the checkout's real commit into that stamp would give each commit a different cache key.
 The stamp is a commit that no release has, so every row still tells this tree from each release.
-[Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) gives the commands.
 
 The cacheable targets (`dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test`) declare this tree's side instead, so their key holds what it runs and no fact of the checkout or of git: `ENVOY_TEST_BINARIES` hands `cmdtest.BuildStamped` and `cmdtest.Build` their Bazel builds of `envoy-dispatch`, and of `envoy-dispatch-rank-cutover`, the delivery-rank cutover row's stamped build; `DISPATCH_CURRENT_CLI` names the `dispatch.js` of `//plugins/pi-dispatch:dispatch_cli_bundle`, `DISPATCH_CURRENT_BROKER` names `//packages/envoy/cmd/cipherd:cipherd_twobuild` for the forward-repair broker, and `DISPATCH_CURRENT_COMMIT` is the commit the stamped server carries and the rows read as this tree's (`twoBuildCurrentSource` in `twobuild_consumption_test.go`).
 That commit is a constant of the BUILD file, `1111111111111111111111111111111111111111`, which names no release, so every row still tells this tree from each release; a commit read from git would give each commit a key of its own.

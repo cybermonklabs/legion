@@ -2,7 +2,7 @@
 -- its eligible session recipients.
 --
 -- Parameters: window_start and window_end, the window; entries, the copy; stream, the stream
--- read; consumers, the consumer-list reads (schemas.md).
+-- read; consumers, the consumer-list reads.
 -- Answers one row for each family of the messages the stream stored in the window: their number,
 -- their data bytes, their session recipients and the sum of data bytes times session recipients.
 --

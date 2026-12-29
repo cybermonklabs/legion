@@ -67,7 +67,7 @@ export interface AgreementDeps {
 }
 
 const USAGE = `usage:
-  graph-agreement backtest --clone <dir> --server <ctx server> --person <name> --github <login> --email <addr> --records-project <P> --since <t> --until <t> --seed <n> --model <id> --reference <graph-items.md> --out <report.md> [--always-ask <kind of change>]... [--per-class <n>] [--work <dir>] [--no-cut] [--omp <binary>]
+  graph-agreement backtest --clone <dir> --server <ctx server> --person <name> --github <login> --email <addr> --records-project <P> --since <t> --until <t> --seed <n> --model <id> --reference <file> --out <report.md> [--always-ask <kind of change>]... [--per-class <n>] [--work <dir>] [--no-cut] [--omp <binary>]
   graph-agreement outcome --state <dir> --repository <owner/repo> --server <ctx server> --person <name> --github <login> --email <addr> --since <t> --until <t>`;
 
 const PERCENT = `${Math.round(DEFAULT_CONFIDENCE * 100)}%`;
