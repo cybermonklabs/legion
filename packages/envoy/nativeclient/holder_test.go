@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -23,12 +24,170 @@ func loneHolder() *holder {
 	}, Role{Project: "ACME", Name: "reviewer"})
 }
 
+func TestNewRightsStopWhatWaitsBeforeTheyAreGiven(t *testing.T) {
+	t.Parallel()
+	h := loneHolder()
+	h.s.roles, h.s.turn = map[Role]*holder{h.role: h}, make(chan struct{}, 1)
+	h.row.flow()
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
+	h.s.SetRights(Rights{Context: "another"})
+	if _, started, _, _ := h.row.next(); started != nil {
+		t.Errorf("once SetRights has returned the host is given message %q, which was read under the older rights", started.id)
+	}
+}
+
+func TestNewRightsAreSeenOnlyOnceEveryRowStands(t *testing.T) {
+	t.Parallel()
+	first, second := loneHolder(), loneHolder()
+	second.role.Name = "tester"
+	for _, run := range []struct {
+		name       string
+		busy, next *holder
+	}{{"the first row is busy", first, second}, {"the second row is busy", second, first}} {
+		t.Run(run.name, func(t *testing.T) {
+			s := &Session{turn: make(chan struct{}, 1), roles: map[Role]*holder{first.role: first, second.role: second}}
+			set, flows := make(chan struct{}), make(chan struct{})
+			run.busy.row.mu.Lock()
+			go func() {
+				defer close(set)
+				s.SetRights(Rights{Context: "another"})
+			}()
+			go func() {
+				defer close(flows)
+				for _, change := s.present(); change == 0; _, change = s.present() {
+					runtime.Gosched()
+				}
+				run.next.row.flow()
+			}()
+			select {
+			case <-flows:
+			case <-time.After(200 * time.Millisecond):
+			}
+			run.busy.row.mu.Unlock()
+			<-set
+			<-flows
+			if !run.next.row.flows {
+				t.Error("a connection under the new rights has let the row flow, and SetRights stops it after that")
+			}
+		})
+	}
+}
+
+type closes struct {
+	Connection
+	close func()
+}
+
+func (c closes) Close() { c.close() }
+
+func TestNothingGoesOutOnceTheConnectionCloses(t *testing.T) {
+	t.Parallel()
+	h := loneHolder()
+	h.s.roles = map[Role]*holder{h.role: h}
+	h.row.flow()
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
+	closed := false
+	h.s.down(&link{s: h.s, stop: func() {}, conn: closes{close: func() {
+		closed = true
+		if _, started, _, _ := h.row.next(); started != nil {
+			t.Errorf("while the connection closes the host is given message %q, which was read over it", started.id)
+		}
+	}}}, false)
+	if !closed {
+		t.Error("the connection is not closed")
+	}
+}
+
+func TestAPageOfOlderRightsStillEndsItsEpoch(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		answer native.RoleCatchupAnswer
+		ends   bool
+	}{
+		{native.RoleCatchupAnswer{Result: native.RoleCatchupResultSuperseded}, true},
+		{native.RoleCatchupAnswer{Result: native.RoleCatchupResultClaimAgain}, true},
+		{native.RoleCatchupAnswer{Result: native.RoleCatchupResultNotAllowed}, false},
+		{native.RoleCatchupAnswer{Result: native.RoleCatchupResultPage, GapAt: 1000}, false},
+	} {
+		t.Run(run.answer.Result, func(t *testing.T) {
+			t.Parallel()
+			h, now := loneHolder(), time.Now()
+			h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
+			h.link = &link{s: h.s}
+			h.s.changes = 1
+			c := h.newRead(now)
+			c.open, c.went = 1, now
+			h.reading = c
+			raw, err := native.EncodeRoleCatchupAnswer(run.answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.answered(c, 1, raw, nil)
+			if h.hasLease() == run.ends || h.forbidden {
+				t.Errorf("a page of older rights says %s, and the epoch is usable %t and the role forbidden %t, want it to end %t and never forbidden", run.answer.Result, h.hasLease(), h.forbidden, run.ends)
+			}
+			if n := len(h.row.entries); n != 0 {
+				t.Errorf("a page of older rights brings %d items for the host, want none", n)
+			}
+		})
+	}
+}
+
+func TestAPageOfOlderRightsThatWasGivenUpEndsNoLaterEpoch(t *testing.T) {
+	t.Parallel()
+	for _, result := range []string{native.RoleCatchupResultSuperseded, native.RoleCatchupResultClaimAgain} {
+		t.Run(result, func(t *testing.T) {
+			t.Parallel()
+			h, now := loneHolder(), time.Now()
+			h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
+			h.link = &link{s: h.s}
+			h.s.changes = 1
+			c := h.newRead(now)
+			c.open, c.went = 1, now
+			c.stop()
+			h.epoch = 8
+			raw, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Result: result})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.answered(c, 1, raw, nil)
+			if !h.hasLease() || h.epoch != 8 {
+				t.Errorf("a page of epoch 7 that was given up says %s, and epoch %d is usable %t, want epoch 8 usable", result, h.epoch, h.hasLease())
+			}
+		})
+	}
+}
+
+func TestAReceiptOfOlderRightsEndsNoEpoch(t *testing.T) {
+	t.Parallel()
+	for _, result := range []string{native.RoleEndResultSuperseded, native.RoleEndResultClaimAgain} {
+		t.Run(result, func(t *testing.T) {
+			t.Parallel()
+			h, now := loneHolder(), time.Now()
+			h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
+			h.link = &link{s: h.s}
+			h.s.changes = 1
+			c := h.newEnd("one", 1, nil)
+			c.open, c.went = 1, now
+			h.ends["one"] = c
+			raw, err := native.EncodeRoleEndAnswer(native.RoleEndAnswer{Result: result})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.answered(c, 1, raw, nil)
+			if !h.hasLease() || h.ends["one"] == nil {
+				t.Errorf("a receipt of older rights is answered %s, and the epoch is usable %t and the receipt still owed %t, want both", result, h.hasLease(), h.ends["one"] != nil)
+			}
+		})
+	}
+}
+
 func TestAReleaseWaitsForAnAnswerThatIsNotTakenIn(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	_, started, given, _ := h.row.next()
 	h.release(7, now.Add(time.Minute))
 	h.takeAnswers(now)
@@ -94,7 +253,7 @@ func TestAnAnswerThatIsNotTakenInHasItsTimeOnANewConnection(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	_, started, given, _ := h.row.next()
 	h.release(7, now.Add(-time.Minute))
 	h.row.answer(started, given, Handled)
@@ -127,7 +286,7 @@ func TestAnAnswerThatIsNotTakenInGoesBeforeAReleaseThatIsOut(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	_, started, given, _ := h.row.next()
 	h.release(7, now.Add(-time.Minute))
 	h.asking = h.nextAsk(now)

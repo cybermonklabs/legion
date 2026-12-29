@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -699,7 +700,11 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 			OriginSubject: c.OriginSubject, OriginProject: c.OriginProject, Body: c.Body, Envelope: envelope,
 		}}})
 	}
-	h.row.add(copies, anew)
+	reached := h.next
+	if !a.More {
+		reached = math.MaxUint64
+	}
+	h.row.add(copies, reached, anew)
 	if !a.More {
 		h.row.readToTheEnd()
 	}

@@ -209,6 +209,16 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	if c.open != mine {
 		return
 	}
+	if h.link != nil && h.link.replaced() {
+		if err != nil || c.verb != native.RoleCallVerbCatchup {
+			return
+		}
+		if v, err := c.read(raw); err == nil && (v.do == askHolder || v.do == claimAgain) {
+			c.stop()
+			c.react(v)
+		}
+		return
+	}
 	c.open = 0
 	h.lastCall = lastCall{verb: c.verb, at: h.now()}
 	c.paused = false
@@ -411,7 +421,7 @@ func (h *holder) newRead(now time.Time) *call {
 			return
 		}
 		if at := time.UnixMilli(int64(page.GapAt)); page.GapAt != 0 && at.After(h.savedGap) && !c.over {
-			h.row.owes(Item{Role: h.role, Gap: at})
+			h.row.owes(Item{Role: h.role, Gap: at}, after)
 		}
 		if !c.stale {
 			h.page(page, after, anew)

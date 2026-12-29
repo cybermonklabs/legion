@@ -282,6 +282,9 @@ func (s *Session) SetRights(rights Rights) {
 	s.rights = rights
 	if !same {
 		s.changes++
+		for _, h := range s.roles {
+			h.row.stop()
+		}
 	}
 	s.mu.Unlock()
 	if !same {
@@ -454,10 +457,11 @@ func (s *Session) down(l *link, lasted bool) {
 	s.link = nil
 	s.mu.Unlock()
 	l.stop()
-	l.conn.Close()
 	for _, h := range s.holders() {
+		h.row.stop()
 		h.post(func() { h.disconnected(lasted) })
 	}
+	l.conn.Close()
 	l.work.Wait()
 }
 
@@ -566,6 +570,12 @@ func (l *link) warnOnce(what string, err error) {
 	if !known {
 		l.s.log.Warn(what, "error", why)
 	}
+}
+
+func (l *link) replaced() bool {
+	l.s.mu.Lock()
+	defer l.s.mu.Unlock()
+	return l.change != l.s.changes
 }
 
 func (l *link) call(verb string, body []byte) (Pending, error) {

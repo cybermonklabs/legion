@@ -394,6 +394,131 @@ func TestCase_A3(t *testing.T) {
 	}
 }
 
+type slowClose struct {
+	nativeclient.Connection
+	takes time.Duration
+}
+
+func (c slowClose) Close() {
+	time.Sleep(c.takes)
+	c.Connection.Close()
+}
+
+func TestCase_A3_APageComesWhileTheOldConnectionCloses(t *testing.T) {
+	t.Parallel()
+	for _, overtaken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the host's answer has overtaken the page %t", overtaken), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(g *given) *nativeclient.Answer {
+					if g.Text == "one" {
+						return nil
+					}
+					return &nativeclient.Handled
+				}
+				dial, dials := r.config.Dial, 0
+				r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+					c, err := dial(ctx, rights, events)
+					if dials++; err != nil || dials != 2 {
+						return c, err
+					}
+					return slowClose{c, 3 * time.Second}, nil
+				}
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				after(20 * time.Second)
+				r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Truncate(time.Millisecond) })
+				reads := 0
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb != native.RoleCallVerbCatchup {
+						return nil
+					}
+					if reads++; reads == 1 {
+						return &treatment{delay: time.Second}
+					}
+					delete(r.svc.gaps, reviewer)
+					return nil
+				}
+				r.svc.store(reviewer, "two")
+				r.svc.lose(nil)
+				after(200 * time.Millisecond)
+				if overtaken {
+					r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
+				}
+				before := len(r.host.of(reviewer))
+				r.SetRights(rights("other"))
+				after(2 * time.Second)
+				var asked int
+				r.svc.with(func() { asked = reads })
+				if got := r.host.of(reviewer)[before:]; asked != 1 || len(got) != 0 {
+					t.Fatalf("after %d reads the host gets %+v while the old connection closes, want nothing by the page of the older rights", asked, got)
+				}
+				after(time.Minute)
+				readingWantsGaps(t, r, reviewer)
+				if got := r.host.of(reviewer)[before:]; !slices.ContainsFunc(got, func(g *given) bool { return g.Text == "two" }) {
+					t.Errorf("under the new rights the host gets %+v, want the message that the older page named", got)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_A3_NothingThatWaitsGoesOutWhileTheOldConnectionCloses(t *testing.T) {
+	t.Parallel()
+	for name, breaks := range map[string]func(*rig){
+		"new rights, and the host answers in the same moment": func(r *rig) { r.SetRights(rights("other")) },
+		"new rights": func(r *rig) {
+			r.SetRights(rights("other"))
+			after(time.Second)
+		},
+		"a lost connection": func(r *rig) {
+			r.svc.lose(nil)
+			after(time.Second)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = nil
+				dial := r.config.Dial
+				r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+					c, err := dial(ctx, rights, events)
+					if err != nil {
+						return nil, err
+					}
+					return slowClose{c, 3 * time.Second}, nil
+				}
+				for i := range 18 {
+					r.svc.store(reviewer, fmt.Sprint(i))
+				}
+				r.start(t)
+				after(20 * time.Second)
+				open := r.host.open(reviewer)
+				if len(open) != 16 {
+					t.Fatalf("the host has %d messages, want 16", len(open))
+				}
+				broke := time.Now()
+				breaks(r)
+				for _, g := range open[:2] {
+					r.host.answer(g, nativeclient.Handled)
+				}
+				after(time.Minute)
+				got := r.host.of(reviewer)[16:]
+				if len(got) != 2 {
+					t.Fatalf("the host gets %+v after its two answers, want the two messages that waited, once each", got)
+				}
+				for _, g := range got {
+					if since := g.At.Sub(broke); since < 3*time.Second {
+						t.Errorf("the host gets %s %s after the break, while the old connection closes, want it by the next read", g.Text, since)
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestCase_A3_SixteenStayTheLimit(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
