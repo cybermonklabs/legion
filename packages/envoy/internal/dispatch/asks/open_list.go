@@ -26,11 +26,10 @@ type OpenList struct {
 }
 
 // ListOpen reads the open asks of the scope that the reader with the credential may open
-// (access.CredentialArgument). Its statement reads the reader once for the whole access rule, since
-// each naming of ask_visibility in the rule would be a subplan of its own.
+// (access.CredentialArgument).
 func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope, since *time.Time) (OpenList, error) {
 	clock, args := `statement_timestamp()`, []any{scope.Session, since, scope.Project, credential}
-	inScope := `(select ` + access.OwnedRowClause(`coalesce(i.project_key, ar.project_key)`, `ar.session_id`, `viewer.arg`) + ` from ask_visibility viewer)
+	inScope := access.OwnedRowClause(`coalesce(i.project_key, ar.project_key)`, `ar.session_id`, `(select arg from ask_visibility)`) + `
 				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
 				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3))`
 	ofScope := `
