@@ -215,7 +215,7 @@ fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf
     let Watch { given, accepted, .. } = load_watch(options);
     let starts = move |stamps| {
         let (given, accepted) = (given.clone(), accepted.clone());
-        let watch = Watch { given, accepted, stamps, unmarked: true };
+        let watch = Watch { given, accepted, stamps, unmarked: true, ..Watch::default() };
         let program = recorder(watch).and_then(|starter| Program::launch(starter, command.clone(), root.clone()));
         program.map_err(|error| error.to_string())
     };
