@@ -224,6 +224,27 @@ describe("dispatch followers --issue", () => {
     expect(result.text).toBe(["LEG-1: 1 subscribers", "ses-gone - -"].join("\n"));
   });
 
+  test("marks a subscriber with an open request to end its subscription, and no other", async () => {
+    const leaving: Subscriber = {
+      ...subscriber,
+      session_id: "ses-leaving",
+      live: false,
+      state: "stopped",
+      unsubscribe_requested: true,
+    };
+    const dispatch = fakeDispatchFetch({ routes: { [ISSUE_SUBSCRIBERS]: [subscriber, leaving] } });
+
+    const result = await runFollowers(dispatch, { issue: "LEG-1" });
+
+    expect(result.text).toBe(
+      [
+        "LEG-1: 2 subscribers",
+        "ses-subscriber live Watch LEG-1 land",
+        "ses-leaving stopped Watch LEG-1 land (unsubscribe requested)",
+      ].join("\n")
+    );
+  });
+
   test("an external reference prints the key Dispatch resolves it to", async () => {
     const dispatch = fakeDispatchFetch({
       routes: { "/api/v1/issues/resolve": { key: "LEG-1" }, [ISSUE_SUBSCRIBERS]: [subscriber] },

@@ -18,8 +18,8 @@ type RuleSet string
 
 // The rule sets.
 const (
-	// RuleNoslop is ce-noslop's tests, its pattern catalog and its terminology: skills/plain-words
-	// without the six phrases (plainwords).
+	// RuleNoslop is the tests and pattern catalog of Legion's plain-words skill, adapted from
+	// ce-noslop: skills/plain-words without the six phrases (plainwords).
 	RuleNoslop RuleSet = "noslop"
 	// RulePhrases is the six phrase shapes skills/plain-words tells agents to stop: the last
 	// section of that skill.
@@ -41,24 +41,33 @@ var DefaultRules = []RuleSet{RuleNoslop, RulePhrases, RuleReaderWords, RuleAskPa
 // phrasesHeading is the heading of skills/plain-words' section of the six phrases.
 const phrasesHeading = "## The phrases to stop"
 
-// noslopText and phrasesText are skills/plain-words split into the two rule sets: ce-noslop's
-// SKILL.md body with its pattern catalog and its terminology, and the table of the six phrases.
+// noslopText and phrasesText are skills/plain-words split into the two rule sets: its SKILL.md
+// body with its references (the pattern catalog, presentation, editing and terminology), and the
+// table of the six phrases.
 var noslopText, phrasesText = splitSkill(plainwords.Skill)
 
 // splitSkill is skill, SKILL.md after its frontmatter, as the noslop rule set's text, with
-// plainwords' two references after it, and the text of the six phrases' section. A skill with
-// no such section is noslop's whole.
+// plainwords' references after it, and the text of the six phrases' section. A skill with no
+// such section is noslop's whole.
 func splitSkill(skill string) (noslop, phrases string) {
 	before, rest, found := strings.Cut(skill, "\n"+phrasesHeading+"\n")
 	if !found {
-		return strings.TrimSpace(skill) + "\n\n" + plainwords.Patterns + "\n" + plainwords.Terminology, ""
+		return strings.TrimSpace(skill) + "\n\n" + references(), ""
 	}
 	section, after, more := strings.Cut(rest, "\n## ")
 	noslop = strings.TrimSpace(before)
 	if more {
 		noslop += "\n\n## " + strings.TrimSpace(after)
 	}
-	return noslop + "\n\n" + strings.TrimSpace(plainwords.Patterns) + "\n\n" + strings.TrimSpace(plainwords.Terminology), strings.TrimSpace(section)
+	return noslop + "\n\n" + references(), strings.TrimSpace(section)
+}
+
+func references() string {
+	texts := []string{plainwords.Patterns, plainwords.Presentation, plainwords.Editing, plainwords.Terminology}
+	for i, text := range texts {
+		texts[i] = strings.TrimSpace(text)
+	}
+	return strings.Join(texts, "\n\n")
 }
 
 // prompts are the templates of every prompt this package sends.

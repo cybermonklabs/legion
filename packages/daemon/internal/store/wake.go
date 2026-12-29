@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-const wakeClaimSelect = `select token, project, tree, issue, role, session, serving_generation, state, release_stopped
+const wakeClaimSelect = `select token, project, tree, issue, role, session, serving_generation, state, release_stopped,
+	last_start_row, stopped_start_row
 	from claims where project = $1`
 
 func scanWakeClaims(rows pgx.Rows) ([]supervise.Claim, error) {
@@ -23,7 +24,8 @@ func scanWakeClaims(rows pgx.Rows) ([]supervise.Claim, error) {
 	for rows.Next() {
 		var c supervise.Claim
 		var generation int64
-		if err := rows.Scan(&c.Token, &c.Project, &c.Tree, &c.Issue, &c.Role, &c.Session, &generation, &c.State, &c.ProjectReleaseStopped); err != nil {
+		if err := rows.Scan(&c.Token, &c.Project, &c.Tree, &c.Issue, &c.Role, &c.Session, &generation, &c.State, &c.ProjectReleaseStopped,
+			&c.LastStartRow, &c.StoppedStartRow); err != nil {
 			return nil, err
 		}
 		if generation > 0 {

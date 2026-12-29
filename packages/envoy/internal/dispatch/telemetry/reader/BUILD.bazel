@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# keep
+exports_files(
+    ["redpanda-connect.yaml"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+go_library(
+    name = "reader",
+    srcs = ["config.go"],
+    embedsrcs = ["redpanda-connect.yaml"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/reader",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
