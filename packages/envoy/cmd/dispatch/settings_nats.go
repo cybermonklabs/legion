@@ -51,9 +51,10 @@ var _ = declareSettingGroup(settingGroup{
 				"Dispatch then logs `dispatch outbox: role sends wait`, and at ERROR `dispatch outbox: role sends are not taken`, with its reason: for a right that the deployment lacks at once, and for a service that does not answer after five minutes. " +
 				"Any other value refuses startup, `config check` and `migrate`."},
 		{Name: machineIDSetting, Required: "no",
-			Description: "The id of this Dispatch in the NATS auth service, as its `dispatch/<id>/*` entry in `BROKER_NATS_SERVICES` writes it. Dispatch reads it at `DISPATCH_ROLE_DELIVERY=service` alone, and there it is required: " +
-				"it asks the role service on `envoy.roles.v1.send.dispatch.<id>` and takes the answers under `_INBOX_envoy.dispatch.<id>.roles`. " +
-				"An unset id, or one that holds a dot, a wildcard or a space, then refuses startup, `config check` and `migrate`."},
+			Description: "The id of this Dispatch in the NATS auth service, as its `dispatch/<id>/*` entry in `BROKER_NATS_SERVICES` writes it. At `DISPATCH_ROLE_DELIVERY=service` it is required: " +
+				"Dispatch asks the role service on `envoy.roles.v1.send.dispatch.<id>` and takes the answers under `_INBOX_envoy.dispatch.<id>.roles`. " +
+				"An unset id, or one that holds a dot, a wildcard or a space, then refuses startup, `config check` and `migrate`. " +
+				"At `listener` a server with the `api` or the `worker` role asks the role service at its start, under this id, whether a group of roles has moved, and refuses startup where one has. Without the id it does not ask."},
 	},
 })
 

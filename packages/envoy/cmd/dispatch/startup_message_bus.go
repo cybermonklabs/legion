@@ -84,7 +84,10 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		}
 	}
 
-	if boot.RoleDelivery == roleDeliveryService && runner.allows(jobOutboxPublisher) {
+	if boot.RoleDelivery == roleDeliveryListener && !boot.NATSDisabled && runner.allows(jobNATSAccess) {
+		state.checkWhoServesRoles()
+	}
+	if boot.RoleDelivery == roleDeliveryService && runner.allows(jobNATSAccess) {
 		client, err := connectRoleService(boot.RoleCaller, envoyConfig.Envoy.NatsURLs, env.lookup)
 		if err != nil {
 			slog.Error("dispatch: connect the role service", "error", err)
@@ -96,7 +99,10 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		access.awaitStart(state.ctx, clk)
 		runner.startJob(jobNATSAccess, func() { access.follow(state.ctx, clk, logger) })
 		state.natsAccess = access
-		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
+		state.roleHolders = dispatchenvoy.NewRoleReader(boot.RoleCaller, client, clk, logger)
+		if runner.allows(jobOutboxPublisher) {
+			state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
+		}
 	}
 
 	var agentPublisher api.AgentPublisher
