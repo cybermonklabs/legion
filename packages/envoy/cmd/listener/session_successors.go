@@ -42,7 +42,10 @@ func sessionSuccessorsHandler(d *listenerDeps, logger *logging.Logger) http.Hand
 
 func sessionSuccessors(ctx context.Context, d *listenerDeps, sessionID string, scope *edgeScope, hold *privateHold, forDispatch bool, logger *logging.Logger) (listenerwire.SessionSuccessors, error) {
 	var none listenerwire.SessionSuccessors
-	hidden, err := hold.hidesSession(d.sessions, d.known, sessionID)
+	hidden, err := hold.hidesNamed(d.sessions, d.known, sessionID)
+	if err == nil && !hidden {
+		hidden, err = scope.hidesNamed(d.sessions, d.known, sessionID)
+	}
 	if err != nil {
 		return none, err
 	}

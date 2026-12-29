@@ -115,11 +115,6 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	return newClusteredHubListener(ctx, s, classRead, child...)
 }
 
-// newClusteredHubChart registers the hub's nats chart, the component's child, from values, once
-// the chart's values pass the JetStream domain rule (core.ChartJetStreamDomainRefusal): the
-// flow-control deny names the domain token a server with no domain writes, so values the bundled
-// chart would give a domain, or that the rule cannot read, are refused, naming the path, and no
-// chart registers. It passes values to the chart unchanged.
 func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pulumi.Map, opts ...pulumi.ResourceOption) error {
 	plain, err := plainChartValues(values)
 	if err == nil {
@@ -142,8 +137,6 @@ func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pu
 	return err
 }
 
-// plainChartValues is values, the chart's values the hub builds, as the plain values the chart
-// reads (plainChartValue).
 func plainChartValues(values pulumi.Map) (map[string]any, error) {
 	plain, err := plainChartValue(values, "")
 	if err != nil {
@@ -152,9 +145,6 @@ func plainChartValues(values pulumi.Map) (map[string]any, error) {
 	return plain.(map[string]any), nil
 }
 
-// plainChartValue is value, a chart value at path, as the plain value the chart reads: a map, a
-// list, a string, a bool or a number. Any other input, an unknown or computed one among them, is
-// refused as opaque, since the domain rule cannot read what it holds.
 func plainChartValue(value pulumi.Input, path string) (any, error) {
 	at := func(key string) string {
 		if path == "" {
@@ -302,9 +292,15 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 			"maxSkew": pulumi.Int(1), "whenUnsatisfiable": pulumi.String("DoNotSchedule"), "minDomains": pulumi.Int(clusteredHubServers),
 		}},
 	}
-	podMerge := pulumi.Map{}
+	podMerge, podSpec := pulumi.Map{}, pulumi.Map{}
 	if s.priorityClassName != "" {
-		podMerge["spec"] = pulumi.Map{"priorityClassName": pulumi.String(s.priorityClassName)}
+		podSpec["priorityClassName"] = pulumi.String(s.priorityClassName)
+	}
+	if s.natsComputeClassName != "" {
+		podSpec["nodeSelector"] = pulumi.Map{"cloud.google.com/compute-class": pulumi.String(s.natsComputeClassName)}
+	}
+	if len(podSpec) > 0 {
+		podMerge["spec"] = podSpec
 	}
 	annotations := pulumi.Map{clusteredHubMaxFileStoreAnnotation: gibibytes(s.size.maxFileStoreGb)}
 	for key, value := range s.podAnnotations {
@@ -343,6 +339,9 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"config":           config,
 		"configMap":        pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
 		"container": pulumi.Map{
+			"startupProbe": pulumi.Map{
+				"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(540),
+			},
 			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
 			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
 			"env":       env,

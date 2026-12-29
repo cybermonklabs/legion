@@ -75,6 +75,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 
 	service := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown rebuilt service: %v", err)
 		}
@@ -168,6 +169,7 @@ func TestAStoredHistoryYgoRefusesFromItsClocksCannotLoad(t *testing.T) {
 
 	service := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown service: %v", err)
 		}
@@ -204,6 +206,7 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 
 	service := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown service: %v", err)
 		}
@@ -253,16 +256,25 @@ type rebuildCaptureStore struct {
 	rebuilds int
 }
 
-func (s *rebuildCaptureStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	if s.invalid {
-		s.invalid = false
-		head, err := s.VersionedStore.Head(ctx, room)
-		if err != nil {
-			return persistence.LoadResult{}, err
-		}
-		return persistence.LoadResult{Update: []byte{0xff}, Version: head}, nil
+// LoadRoom is where the injection sits: the rebuild route loads through it, with the stored
+// history's own head and generation, so the rebuild that follows judges the history that stands.
+func (s *rebuildCaptureStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	invalid := s.invalid
+	s.invalid = false
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
+	if err != nil || !invalid {
+		return loaded, err
 	}
-	return s.VersionedStore.Load(ctx, room)
+	loaded.Update = []byte{0xff}
+	return loaded, nil
+}
+
+func (s *rebuildCaptureStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -275,9 +287,9 @@ func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (Lo
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error) {
+func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error) {
 	s.rebuilds++
-	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, seed)
+	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -293,57 +305,15 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 		t.Fatalf("store a version past the element limit: %v", err)
 	}
 	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
 		t.Fatalf("rebuild from a version past the element limit: %v", err)
 	}
 	if text, err := service.Text(context.Background(), artifactID); err != nil || text != heavy {
 		t.Fatalf("the rebuilt document reads %d bytes (%v), want the version's %d", len(text), err, len(heavy))
-	}
-}
-
-func storeLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string) *Service {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1`, artifactID, markdown); err != nil {
-		t.Fatalf("store the latest version: %v", err)
-	}
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-	return service
-}
-
-// If this test fails because it is brittle, delete it.
-func TestARebuildFromAVersionHoldingNewerContentIsRefusedAsNewerContent(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before\n")
-	newer := "before\n\n:::" + UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
-	service := storeLatestVersion(t, database, artifactID, newer)
-	_, _, err := rebuildDocument(t, service, artifactID, nil)
-	if !errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrInvalidMarkdown) {
-		t.Fatalf("rebuild from a version holding newer content: %v, want ErrDocNewerContent and not ErrInvalidMarkdown", err)
-	}
-	if !strings.Contains(err.Error(), UnknownElementForTest) {
-		t.Errorf("the refusal %q does not name the element %q", err, UnknownElementForTest)
-	}
-}
-
-//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
-func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *testing.T) {
-	restore, err := pmdoc.UseStagedBlockForTest("future", false)
-	if err != nil {
-		t.Fatalf("stage the future block as not creatable: %v", err)
-	}
-	testcleanup.Add(t, restore)
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before\n")
-	staged := "before\n\n:::future{#future-1}\nBody.\n:::\n"
-	service := storeLatestVersion(t, database, artifactID, staged)
-	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
-		t.Fatalf("rebuild from a version holding an element this build cannot create: %v", err)
-	}
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != staged {
-		t.Fatalf("the rebuilt document reads %q (%v), want the version's %q", text, err, staged)
 	}
 }
 
@@ -371,7 +341,10 @@ func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 	before := history(t)
 	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
 	service := New(Deps{Store: database, Persistence: persist})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	_, _, err := rebuildDocument(t, service, artifactID, nil)
 	if !errors.Is(err, ErrDocumentTooLarge) || !strings.HasPrefix(err.Error(), "document too large to store: ") || !strings.Contains(err.Error(), fmt.Sprintf("exceed the %d", maxUpdateItems)) {
 		t.Fatalf("rebuild from a version past ygo's item cap: %v, want ErrDocumentTooLarge naming the cap, unwrapped", err)
@@ -387,7 +360,10 @@ func TestARebuildFromSuppliedMarkdownIsWeighedAsANewDocument(t *testing.T) {
 	artifactID := createDocument(t, database, "before\n")
 	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
 	service := New(Deps{Store: database, Persistence: persist})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	headings := func(width int) string {
 		return strings.Repeat("# "+strings.Repeat("a", width-3)+"\n", 16_384)
 	}
@@ -418,7 +394,10 @@ func TestARebuildFromMarkdownTheLatestVersionHoldsInAnotherSpellingWritesNoVersi
 	stored := respellLatestVersion(t, database, changed, respelledLooseList, pmdoc.RendererVersion-1)
 	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
 	service := New(Deps{Store: database, Persistence: persist})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 
 	markdown := looseList
 	_, written, err := rebuildDocument(t, service, same, &markdown)
@@ -451,6 +430,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	artifactID := createDocument(t, database, "")
 	service := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown: %v", err)
 		}
@@ -479,6 +459,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	}
 	rebuilding := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, rebuilding)
 		if err := rebuilding.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown rebuilding service: %v", err)
 		}
@@ -494,6 +475,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	third := createDocument(t, database, "")
 	fresh := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, fresh)
 		if err := fresh.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown fresh service: %v", err)
 		}

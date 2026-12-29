@@ -22,6 +22,9 @@ go_library(
 go_test(
     name = "testwait_test",
     size = "small",
-    srcs = ["idle_test.go"],
+    srcs = [
+        "idle_test.go",
+        "margin_test.go",
+    ],
     embed = [":testwait"],
 )

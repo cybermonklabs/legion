@@ -80,6 +80,7 @@ var liveChecks = []liveCheck{
 	{"respawn-before-register", (*liveRig).checkRespawnBeforeRegister, nil},
 	{"independent-provision", (*liveRig).checkIndependentProvision, nil},
 	{"second-owner", (*liveRig).checkSecondOwner, nil},
+	{"outside-source-repository", (*liveRig).checkOutsideSourceRepository, nil},
 	{"repository-cache", (*liveRig).checkRepositoryCache, nil},
 	{"cache-second-pod", (*liveRig).checkCacheSecondPod, nil},
 	{"cache-lost-volume", (*liveRig).checkCacheLostVolume, nil},
@@ -760,6 +761,9 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		RepositoryCache:       liveRepositoryCache(),
 		CacheRepositories:     r.cacheRepositories,
 	}
+	opts.GitHubRepositoryCredential = appauth.GitHubRepositoryCredential(r.tokens.apps, func(repo ghrepo.Repository) ghrepo.Repository {
+		return repo
+	})
 	if r.env.agentSecretsURL != "" {
 		opts.AgentSecrets = &AgentSecrets{URL: r.env.agentSecretsURL, Audience: r.env.agentSecretsAudience, TokenExpiry: time.Hour}
 	}
@@ -867,8 +871,9 @@ func (r *liveRig) kubectl(args ...string) (string, error) {
 }
 
 const roleEnter = `role=$1; shift
-found=
+found= last=
 for d in /proc/[0-9]*; do
+  [ "$d" != "$last" ] || continue; last=$d
   args=$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null) || continue
   [ "$(printf '%s\n' "$args" | sed -n 2,3p | tr '\n' ' ')" = "launcher role-init " ] || continue
   [ "$(printf '%s\n' "$args" | sed -n '/^--$/q; /^--role$/{n;p;q;}')" = "$role" ] || continue
@@ -878,8 +883,9 @@ done
 [ -n "$found" ] || { echo "role $role runs no role-init in this container" >&2; exit 125; }
 [ "$1" != pid ] || { echo "$found"; exit 0; }
 exec nsenter -t "$found" -U -m -p -i --preserve-credentials -- sh -c '
-shim=
+shim= last=
 for d in /proc/[0-9]*; do
+  [ "$d" != "$last" ] || continue; last=$d
   [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$d/status" 2>/dev/null)" = 1 ] || continue
   [ "$(tr "\0" "\n" <"$d/cmdline" 2>/dev/null | sed -n 2p)" = worker-shim ] || continue
   [ -z "$shim" ] || { echo "the role runs two worker-shims under its role-init" >&2; exit 125; }
@@ -889,11 +895,13 @@ done
 exec nsenter -t "$shim" -U --preserve-credentials -- "$@"' role "$@"`
 
 func (r *liveRig) exec(c *liveClaim, command ...string) (string, error) {
-	return r.execPod(c, append([]string{"sh", "-c", roleEnter, "role-enter", string(c.role)}, command...)...)
+	slot, _ := c.token.Slot()
+	return r.execPod(c, append([]string{"sh", "-c", roleEnter, "role-enter", string(slot)}, command...)...)
 }
 
 func (r *liveRig) rolePid(c *liveClaim) (string, error) {
-	return r.execPod(c, "sh", "-c", roleEnter, "role-enter", string(c.role), "pid")
+	slot, _ := c.token.Slot()
+	return r.execPod(c, "sh", "-c", roleEnter, "role-enter", string(slot), "pid")
 }
 
 func (r *liveRig) execPod(c *liveClaim, command ...string) (string, error) {

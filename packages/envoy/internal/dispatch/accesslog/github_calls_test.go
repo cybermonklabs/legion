@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"slices"
 	"strconv"
 	"sync"
@@ -26,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
-
-// githubCalls is the github_calls an access-log line writes.
-var githubCalls = regexp.MustCompile(` github_calls=(\d+)(?: |$)`)
 
 // The access line counts, as github_calls, the requests its request sent to GitHub on its own
 // context through Dispatch's GitHub clients, the App's (githubapp) and the account link's
@@ -171,12 +167,12 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("want one access-log line, got %d: %q", len(lines), lines)
 			}
-			match := githubCalls.FindStringSubmatch(lines[0])
-			if match == nil {
+			field := accesslogtest.Field(lines[0], "github_calls")
+			if field == "" {
 				t.Fatalf("access-log line %q writes no github_calls", lines[0])
 			}
-			if calls, _ := strconv.Atoi(match[1]); calls != row.calls {
-				t.Errorf("github_calls = %d, want %d: %q", calls, row.calls, lines[0])
+			if calls, err := strconv.Atoi(field); err != nil || calls != row.calls {
+				t.Errorf("github_calls = %q, want %d: %q", field, row.calls, lines[0])
 			}
 			mu.Lock()
 			defer mu.Unlock()

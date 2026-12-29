@@ -171,14 +171,14 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 		{"a mode that the record refuses", stoppedBtw, steerPayload, sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: "session " + stoppedBtw + " (a checked session) does not advertise steer", wakeOwed: true}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			target, err := readSendTarget(ctx, rig.deps, row.sessionID, sendRequestBound(sendSessionReadTimeout), notGone)
+			target, err := readDispatchTarget(ctx, rig.deps, row.sessionID, sendRequestBound(sendSessionReadTimeout), nil)
 			if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 				t.Fatalf("read %s: %v", row.sessionID, err)
 			}
 			item := dispatchItem(row.sessionID)
 			var read legionEntryRead
-			got, err := decideSend(ctx, rig.deps, target, sendDuty{
-				address: row.sessionID, subject: item.Topic, payload: cmp.Or(row.payload, item.Payload),
+			got, err := decideSend(ctx, rig.deps, &target, sendDuty{
+				address: row.sessionID, subject: item.Topic, payload: cmp.Or(row.payload, item.Payload), read: &read,
 				handOff: legionHandOff(rig.deps, row.sessionID, item.Topic, item, &read),
 			})
 			if err != nil || got != row.want {
@@ -193,7 +193,7 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 		})
 	}
 	t.Run("an id that fits no key", func(t *testing.T) {
-		if _, err := readSendTarget(ctx, rig.deps, "ses fits no key", sendRequestBound(sendSessionReadTimeout), notGone); !errors.Is(err, bus.ErrRefused) {
+		if _, err := readDispatchTarget(ctx, rig.deps, "ses fits no key", sendRequestBound(sendSessionReadTimeout), nil); !errors.Is(err, bus.ErrRefused) {
 			t.Fatalf("the read of an id that fits no key answers %v, want a refusal", err)
 		}
 	})

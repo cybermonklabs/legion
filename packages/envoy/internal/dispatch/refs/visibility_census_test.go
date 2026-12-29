@@ -8,7 +8,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -56,20 +55,17 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	linked := seedBlockLink(t, ctx, database)
 	families := graphReads(t, WithResultNodes(ctx), database, linked)
 	var (
-		mu       sync.Mutex
 		recorded = map[string]bool{}
 		finished int
 	)
 	t.Run("reads", func(t *testing.T) {
 		for _, family := range families {
 			t.Run(family.name, func(t *testing.T) {
-				t.Parallel()
+				// Not parallel: run in parallel, each family queues for a slot behind the binary's other tests, and that queue counts as this case's time.
 				reads := family.record(t, database)
 				for _, read := range reads {
 					checkGraphRead(t, read, declared)
 				}
-				mu.Lock()
-				defer mu.Unlock()
 				for _, read := range reads {
 					recorded[read.function] = true
 				}
@@ -171,7 +167,7 @@ var readsWithoutAViewer = map[string]string{
 		"they end, under those checks' owner lock, to retract each; its writer signs the retractions and views nothing",
 	"ProjectRepositories": noNode + " - the names of the repositories a project's issues and their pull requests resolve " +
 		"to, which GET /api/v2/access/projects/{key}/repositories answers to the subjects DISPATCH_PROJECT_REPOSITORY_READERS lists alone",
-	"QueueAskPartIDs":           nodeDetail,
+	"QueueAskPartRows":          nodeDetail,
 	"QueueBlockEmbeddingStates": nodeDetail,
 	"QueueHeldTargets":          serverWork + " - HeldTargets' read, queued in a write's read phase with its other reads",
 	"QueueItemIndex":            serverWork + " - ReadItemIndex's first read, queued in a write's read phase with its other reads",
@@ -262,7 +258,7 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 				index+1, read.call, statementTests, statementMarks, statement)
 		}
 		for _, kind := range markedKinds(statement) {
-			if kind == "every kind" || kind == "the row's own kind" {
+			if kind == "every kind" || kind == "the row's own kind" || kind == "the kinds a scope reads" {
 				continue
 			}
 			if !slices.Contains(declared, kind) {
@@ -323,6 +319,9 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})
 	}
+	sendQueued := func(recorder *recordingQueryer, batch *pgx.Batch) error {
+		return recorder.SendBatchInOneTrip(ctx, batch).Close()
+	}
 	family("Edges", func(recorder *recordingQueryer, record recordCall) {
 		for _, query := range []Query{
 			{Direction: "in", Kind: "issue", ID: "CORE-1"},
@@ -364,10 +363,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
 					return err
 				}
-				for _, queued := range batch.QueuedQueries {
-					recorder.statements = append(recorder.statements, queued.SQL)
-				}
-				return database.Pool.SendBatch(ctx, batch).Close()
+				return recorder.SendBatch(ctx, batch).Close()
 			})
 		})
 	}
@@ -377,10 +373,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			if err := QueueAskBacklinkCounts(ctx, batch, who, []string{"00000000-0000-4000-8000-000000000003"}, map[string]int{}); err != nil {
 				return err
 			}
-			for _, queued := range batch.QueuedQueries {
-				recorder.statements = append(recorder.statements, queued.SQL)
-			}
-			return database.Pool.SendBatch(ctx, batch).Close()
+			return recorder.SendBatch(ctx, batch).Close()
 		})
 	})
 	everyKind := make([]Target, len(nodeKinds))
@@ -513,12 +506,36 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 				_, err := ScopeOf(ctx, recorder, who, kind, "00000000-0000-4000-8000-000000000002")
 				return err
 			})
+			record("QueueScopeOf", "QueueScopeOf of kind "+kind, func() error {
+				batch := &pgx.Batch{}
+				scope := ScopeMeta{Document: "unread"}
+				QueueScopeOf(batch, who, kind, "00000000-0000-4000-8000-000000000002", &scope)
+				if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
+					return err
+				}
+				if scope.Document == "unread" {
+					return fmt.Errorf("the queued scope was not read")
+				}
+				return nil
+			})
 		}
 	})
 	family("QuestionMap", func(recorder *recordingQueryer, record recordCall) {
 		record("QuestionMap", "QuestionMap of a document", func() error {
 			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache())
 			return err
+		})
+		record("QueueQuestionMap", "QueueQuestionMap of a document", func() error {
+			batch := &pgx.Batch{}
+			var meta QuestionMapMeta
+			QueueQuestionMap(ctx, batch, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache(), &meta)
+			if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+			if meta.document != "00000000-0000-4000-8000-000000000001" {
+				return fmt.Errorf("the queued question map was not read")
+			}
+			return nil
 		})
 	})
 	family("QuestionMapCopies", func(recorder *recordingQueryer, record recordCall) {
@@ -529,6 +546,22 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
 			})
 			return err
+		})
+		record("QueueQuestionMapCopies", "QueueQuestionMapCopies of a map holding one copy", func() error {
+			batch := &pgx.Batch{}
+			meta := QuestionMapMeta{
+				Questions:     map[string]text.Ref{},
+				document:      "00000000-0000-4000-8000-000000000001",
+				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
+			}
+			QueueQuestionMapCopies(batch, who, &meta)
+			if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+			if meta.HasPendingCopies() {
+				return fmt.Errorf("the queued question-map copies were not read")
+			}
+			return nil
 		})
 	})
 	family("StoredExcerpts", func(recorder *recordingQueryer, record recordCall) {
@@ -542,6 +575,18 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			record("ReplyBlocks", "ReplyBlocks of kind "+string(kind), func() error {
 				_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil)
 				return err
+			})
+		}
+	})
+	family("QueueReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
+		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
+			record("QueueReplyBlocks", "QueueReplyBlocks of kind "+string(kind), func() error {
+				var batch pgx.Batch
+				var blocks map[string]*model.ReplyBlock
+				if err := QueueReplyBlocks(&batch, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil, &blocks); err != nil {
+					return err
+				}
+				return sendQueued(recorder, &batch)
 			})
 		}
 	})
@@ -609,7 +654,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 var writerSigned = []string{"PreventionRetractions"}
 
 type recordingQueryer struct {
-	inner      BatchQueryer
+	inner      *store.Pool
 	statements []string
 }
 
@@ -628,4 +673,11 @@ func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.
 		r.statements = append(r.statements, queued.SQL)
 	}
 	return r.inner.SendBatch(ctx, batch)
+}
+
+func (r *recordingQueryer) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.statements = append(r.statements, queued.SQL)
+	}
+	return r.inner.SendBatchInOneTrip(ctx, batch)
 }

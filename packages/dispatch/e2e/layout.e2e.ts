@@ -1,4 +1,5 @@
 /** @stack real Navigation and review controls remain reachable at non-default browser font sizes. */
+import { inboxList } from "./inbox-pane";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -112,13 +113,16 @@ test("at a 20 px default font the navigation is reachable and the shell draws no
         await expect(sidebar, `${at}: the sidebar beside the compact bar`).toBeHidden();
         await expect(rail, `${at}: the rail beside the compact bar`).toBeHidden();
         const bar = await edgesOf(page.locator("header").filter({ has: menu }), "the compact bar");
-        expect(overlap(bar, await edgesOf(main, "main")), `${at}: the compact bar over main`).toBe(
-          false
-        );
-        expect(
-          overlap(bar, await edgesOf(firstRow, "the page's first row")),
-          `${at}: the compact bar over the page's first row`
-        ).toBe(false);
+        const inPage = (await main.locator("header").filter({ has: menu }).count()) === 1;
+        const covered = inPage
+          ? [["the Inbox's list", inboxList(page)] as const]
+          : [["main", main] as const, ["the page's first row", firstRow] as const];
+        for (const [what, content] of covered) {
+          expect(
+            overlap(bar, await edgesOf(content, what)),
+            `${at}: the compact bar over ${what}`
+          ).toBe(false);
+        }
         await menu.click();
         const drawer = page.getByRole("dialog", { name: "Navigation" });
         await expect(
