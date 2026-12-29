@@ -116,6 +116,14 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
 
+      - name: Set disk-backed Bazel sandbox base
+        shell: bash
+        run: |
+          set -euo pipefail
+          sandbox_base=$(mktemp -d "$RUNNER_TEMP/dispatch-bazel-sandbox.XXXXXXXX")
+          printf 'test --sandbox_base=%s\n' "$sandbox_base" | tee -a "$HOME/.bazelrc"
+          df -h -- "$sandbox_base"
+
       - name: Start isolated test Docker
         id: test-docker
         run: |
