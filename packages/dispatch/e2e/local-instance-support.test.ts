@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { databaseUrlRefusal } from "./local-instance-support";
+import { databaseUrlRefusal, otherRunRefusal } from "./local-instance-support";
 import { sqlAt } from "./psql";
 
 test.each([
@@ -30,6 +30,16 @@ test.each([
   ["postgres:///dispatch", "no host"],
 ])("it refuses %s", (url, reason) => {
   expect(databaseUrlRefusal(url)).toContain(reason);
+});
+
+test.each([
+  ["DISPATCH_E2E_STACKS", '[{"DATABASE_URL":"postgres://db.example.com/dispatch"}]'],
+  ["PLAYWRIGHT_BASE_URL", "https://dispatch.example.com"],
+])("it refuses to start while %s names another run's database", (variable, value) => {
+  expect(otherRunRefusal({ [variable]: value })).toContain(`unset ${variable}`);
+  expect(
+    otherRunRefusal({ [variable]: "", DATABASE_URL: "postgres://localhost/x" })
+  ).toBeUndefined();
 });
 
 const before = { ...process.env };

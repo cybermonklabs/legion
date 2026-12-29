@@ -9,6 +9,7 @@ import {
   awaitPostgres,
   databaseUrlRefusal,
   Interrupted,
+  otherRunRefusal,
   type PostgresProbe,
   Supervisor,
 } from "./local-instance-support";
@@ -53,9 +54,8 @@ async function ensureLocalPostgres(boundMs: number): Promise<string> {
 let harness: Harness | undefined;
 
 async function main(): Promise<void> {
-  if (process.env.PLAYWRIGHT_BASE_URL) {
-    throw new Error("unset PLAYWRIGHT_BASE_URL: this command starts its own servers");
-  }
+  const otherRun = otherRunRefusal(process.env);
+  if (otherRun !== undefined) throw new Error(otherRun);
   if (harnessProcessCount !== 1) {
     throw new Error(
       "unset DISPATCH_E2E_PROCESSES: this command runs one Dispatch server; " +

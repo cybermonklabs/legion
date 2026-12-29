@@ -4,6 +4,7 @@ import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
 import type { Ask, InboxRow } from "../web/src/api/types";
+import { stacksVariable } from "./harness-ports";
 import { groupKey, reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
 import { type DatabaseAddress, DatabaseUrlRefused, databaseAddress } from "./pg-url";
 
@@ -294,6 +295,12 @@ export function startCheck(
       throw error;
     }
   };
+}
+
+export function otherRunRefusal(env: NodeJS.ProcessEnv): string | undefined {
+  const named = ["PLAYWRIGHT_BASE_URL", stacksVariable].find((variable) => env[variable]);
+  if (named === undefined) return undefined;
+  return `unset ${named}: it names the servers and the database of another run, and this command truncates its database`;
 }
 
 const loopbackHosts = ["127.0.0.1", "localhost", "::1"];
