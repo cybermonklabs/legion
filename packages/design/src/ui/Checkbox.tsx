@@ -1,6 +1,6 @@
 import { Checkbox as BaseCheckbox } from "@base-ui/react/checkbox";
 import { useId } from "react";
-import { CHOICE } from "./control-size";
+import { CHOICE, CONTROL_TARGET } from "./control-size";
 import { usePaletteMark } from "./PaletteScope";
 import { passSendKey } from "./send-key";
 
@@ -10,17 +10,22 @@ export type CheckboxProps = Omit<
 > & {
   readonly label: string;
   readonly labelHidden?: boolean;
+  readonly touchSlot?: boolean;
   readonly weight?: "normal" | "medium";
 };
+
+const TOUCH_SLOT = "inline-flex shrink-0 items-center justify-center any-pointer-coarse:size-11";
 
 export function Checkbox({
   label,
   labelHidden = false,
   id,
   onKeyDown,
+  touchSlot = false,
   weight = "normal",
   ...props
 }: CheckboxProps) {
+  const slotted = labelHidden && touchSlot;
   const ownId = useId();
   const controlId = id ?? ownId;
   const palette = usePaletteMark();
@@ -29,7 +34,7 @@ export function Checkbox({
       {...props}
       {...palette}
       aria-label={labelHidden ? label : props["aria-label"]}
-      className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary disabled:cursor-default disabled:opacity-60 aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary data-[indeterminate]:border-primary data-[indeterminate]:bg-primary"
+      className={`${slotted ? CONTROL_TARGET : "relative"} inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary disabled:cursor-default disabled:opacity-60 aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary data-[indeterminate]:border-primary data-[indeterminate]:bg-primary`}
       data-checkbox-alone={labelHidden ? "" : undefined}
       data-design-focus=""
       id={controlId}
@@ -53,7 +58,7 @@ export function Checkbox({
       </BaseCheckbox.Indicator>
     </BaseCheckbox.Root>
   );
-  if (labelHidden) return box;
+  if (labelHidden) return slotted ? <span className={TOUCH_SLOT}>{box}</span> : box;
   return (
     <label
       {...palette}

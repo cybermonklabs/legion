@@ -360,6 +360,8 @@ function exchangesAfter(
   return exchanges.filter((read) => compareTimestamps(exchangeActivityAt(read), clearedBefore) > 0);
 }
 
+const BOX_PLACE = "flex shrink-0 any-pointer-coarse:-my-2 any-pointer-coarse:-ml-3";
+
 /** What a conversation says when its read failed, and before why its read has not settled. */
 const CONVERSATION_NOT_LOADED = "Could not load this conversation.";
 
@@ -673,13 +675,14 @@ function AgentRow({
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
-          <span className="flex shrink-0 max-md:any-pointer-coarse:me-2">
+          <span className={`${BOX_PLACE} md:any-pointer-coarse:-mr-2`}>
             <Checkbox
               checked={selected}
               data-agent-select=""
               label={`Select ${label} for broadcast`}
               labelHidden
               onCheckedChange={(checked) => onSelect(checked)}
+              touchSlot
             />
           </span>
           {/* The row's toggle keeps the name; `AgentName` draws the running state before it and
@@ -1130,24 +1133,27 @@ function SelectionHeader({
     () => null
   );
   return (
-    // Reserve 44 px for Clear selection on touch below 1280 px so selecting a row does not
-    // move the list. With a mouse alone, the header stays 32 px from 768 px.
+    // Reserve 44 px on touch for the check box's press area and for Clear selection, so selecting
+    // a row does not move the list. With a mouse alone, the header stays 32 px from 768 px.
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
-      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 touch-floor:min-h-11"
+      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 any-pointer-coarse:min-h-11"
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={header}
     >
-      <Checkbox
-        aria-describedby={countId}
-        checked={state === "all"}
-        disabled={matching.length === 0}
-        indeterminate={state === "some"}
-        label="Select all matching agents"
-        labelHidden
-        onCheckedChange={() => onToggle()}
-      />
+      <span className={`${BOX_PLACE} any-pointer-coarse:-mr-2`}>
+        <Checkbox
+          aria-describedby={countId}
+          checked={state === "all"}
+          disabled={matching.length === 0}
+          indeterminate={state === "some"}
+          label="Select all matching agents"
+          labelHidden
+          onCheckedChange={() => onToggle()}
+          touchSlot
+        />
+      </span>
       <span className={`min-w-0 flex-1 text-xs ${textMutedOnCanvas}`} id={countId}>
         {selectionSummary(selection)}
       </span>
