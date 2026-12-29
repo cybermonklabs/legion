@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
@@ -8,7 +9,6 @@ import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { chipRemoveButton } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { requestedFirst, subscriberProperty } from "../issue/SubscribedAgents";
@@ -286,17 +286,19 @@ export function AskRecipients({
               <span title={tooltips ? follower.session_id : undefined}>
                 <AgentName sessionId={follower.session_id} storedTitle={undefined} />
               </span>
-              <button
-                className={chipRemoveButton}
-                {...heldPress(unfollowHeld, () =>
-                  setConfirming({ askId, kind: "follower", sessionId: follower.session_id })
-                )}
-                type="button"
+              <Button
+                onClick={
+                  heldPress(unfollowHeld, () =>
+                    setConfirming({ askId, kind: "follower", sessionId: follower.session_id })
+                  ).onClick
+                }
+                pending={unfollowHeld}
+                variant="secondary-compact"
               >
                 {unfollow.isPending && unfollowing === follower.session_id
                   ? "Unfollowing…"
                   : "Unfollow"}
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
@@ -348,22 +350,24 @@ export function AskRecipients({
                 {subscriber.unsubscribe_requested === true ? (
                   <span className="text-xs italic">{UNSUBSCRIBE_REQUESTED}</span>
                 ) : subscriber.removable ? (
-                  <button
-                    className={chipRemoveButton}
-                    {...heldPress(unsubscribeHeld, () =>
-                      setConfirming({
-                        askId,
-                        kind: "subscriber",
-                        sessionId: subscriber.session_id,
-                        subscription,
-                      })
-                    )}
-                    type="button"
+                  <Button
+                    onClick={
+                      heldPress(unsubscribeHeld, () =>
+                        setConfirming({
+                          askId,
+                          kind: "subscriber",
+                          sessionId: subscriber.session_id,
+                          subscription,
+                        })
+                      ).onClick
+                    }
+                    pending={unsubscribeHeld}
+                    variant="secondary-compact"
                   >
                     {unsubscribe.isPending && unsubscribing === subscriber.session_id
                       ? UNSUBSCRIBE_SENDING
                       : UNSUBSCRIBE}
-                  </button>
+                  </Button>
                 ) : (
                   <span
                     className="text-xs italic"

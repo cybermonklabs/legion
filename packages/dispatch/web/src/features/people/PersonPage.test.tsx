@@ -1,6 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
@@ -279,3 +280,51 @@ for (const whole of [true, false]) {
     }
   });
 }
+
+test("Show more is busy and takes no second press while the next page is out, and leaves its focus on the page once the last one is in", async () => {
+  const user = userEvent.setup();
+  const next = Promise.withResolvers<PersonNodes>();
+  const first: PersonNodes = { limit: 1, offset: 0, person: "alice", rows: [node], total: 2 };
+  const listPersonNodes = spyOn(api, "listPersonNodes").mockImplementation(async (_login, page) =>
+    page?.offset === 0 ? first : next.promise
+  );
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(named);
+  const view = render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <MemoryRouter initialEntries={["/people/alice"]}>
+        <main>
+          <ReferenceNamesProvider>
+            <Routes>
+              <Route element={<PersonPage />} path="/people/:login" />
+            </Routes>
+          </ReferenceNamesProvider>
+        </main>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const more = await view.findByRole("button", { name: "Show more" });
+    expect(more).not.toHaveAttribute("aria-busy");
+    await user.click(more);
+    expect(more).toHaveTextContent("Loading…");
+    expect(more).toHaveAttribute("aria-busy", "true");
+    expect(more).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(listPersonNodes).toHaveBeenCalledTimes(2);
+
+    next.resolve({ ...first, offset: 1, rows: [{ ...node, id: "comment-2" }] });
+    await waitFor(() => expect(more).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(view.getByRole("list", { name: "Person nodes" })).toContainElement(
+        document.activeElement as HTMLElement
+      )
+    );
+  } finally {
+    next.resolve(first);
+    view.unmount();
+    listPersonNodes.mockRestore();
+    getIssueSummary.mockRestore();
+  }
+});
