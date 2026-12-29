@@ -259,6 +259,9 @@ func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo st
 		if !atCommit(result) || standingCommit(*result) != model.CommitAtBasis || derivedAtAnotherHead(*result, ci) {
 			continue
 		}
+		if basis.Merged && basis.LearnedAt != nil && result.Verdict == "pass" && result.OrderTime().Before(basis.LearnedAt.At) {
+			continue
+		}
 		switch {
 		case result.Verdict != "pass":
 			if newestFail == "" {
