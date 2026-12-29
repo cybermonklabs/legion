@@ -17,6 +17,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { withBlock } from "../refs/block-reference";
 import { postDeletion } from "../refs/post-marks";
@@ -98,46 +99,71 @@ function RunDisclosure({
   addressedTask,
   children,
   label,
-  loading,
+  placement,
   onOpen,
 }: {
   addressed: boolean;
   addressedTask?: string | undefined;
   children: ReactNode;
   label: string;
-  loading: boolean;
+  placement: "loading" | "before-text" | "ready";
   onOpen: () => void;
 }): ReactNode {
   const disclosure = useRef<HTMLDetailsElement>(null);
-  const [open, setOpen] = useState(false);
+  const placed = useRef<{ target: HTMLElement; readerMoved: boolean } | null>(null);
+  const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(null);
   useEffect(() => {
     if (!addressed) return;
-    setOpen(true);
+    setOpenedBy("address");
     if (addressedTask === undefined) disclosure.current?.scrollIntoView?.({ block: "start" });
   }, [addressed, addressedTask]);
   useLayoutEffect(() => {
+    const previous = placed.current;
+    placed.current = null;
     const container = disclosure.current;
-    if (!open || loading || container === null) return;
+    if (openedBy === null || container === null) return;
+    // Back can remove the task address before the first Steps response arrives.
+    if (openedBy === "address" && !addressed) return;
     const landing =
       addressedTask === undefined
         ? container
         : [...container.querySelectorAll<HTMLElement>("[data-step-task]")].find(
             (section) => section.dataset.stepTask === addressedTask
           );
-    landing?.scrollIntoView?.({ block: "start" });
-  }, [addressedTask, loading, open]);
+    if (landing === undefined) return;
+    // The reader can leave while either Steps or the document above it is loading.
+    const position = {
+      target: landing,
+      readerMoved: previous?.target === landing && previous.readerMoved,
+    };
+    placed.current = position;
+    if (position.readerMoved) return;
+    if (placement !== "loading") landing.scrollIntoView?.({ block: "start" });
+    if (placement === "ready") return;
+    const stop = watchTheReadersScroll((scrolled) => {
+      position.readerMoved ||= scrolled;
+    });
+    return () => {
+      position.readerMoved ||= theReaderIsScrolling();
+      stop();
+    };
+  }, [addressed, addressedTask, openedBy, placement]);
   return (
     <details
       className="min-w-0 scroll-mt-20 space-y-2"
-      open={open}
+      open={openedBy !== null}
       onToggle={({ currentTarget }) => {
-        setOpen(currentTarget.open);
-        if (currentTarget.open) onOpen();
+        if (currentTarget.open) {
+          setOpenedBy((source) => source ?? (addressed ? "address" : "reader"));
+          onOpen();
+        } else {
+          setOpenedBy(null);
+        }
       }}
       ref={disclosure}
     >
       <summary className="w-fit cursor-pointer text-sm font-medium">{label}</summary>
-      {open ? children : null}
+      {openedBy !== null ? children : null}
     </details>
   );
 }
@@ -211,11 +237,13 @@ function Tasks({
   active,
   artifact,
   issueKey,
+  documentPending = false,
   markEmpty,
 }: {
   active: boolean;
   artifact: Artifact | undefined;
   issueKey: string;
+  documentPending?: boolean;
   markEmpty: boolean;
 }): ReactNode {
   const { pathname } = usePageAddress();
@@ -303,17 +331,23 @@ function Tasks({
       (unmatchedTargetFailed ||
         (legacy && (artifact === undefined || (query.data !== undefined && tasks.length === 0)))));
   const notice = <StepReadNotice issueKey={issueKey} query={query} />;
+  const awaitingTarget =
+    legacy && artifact !== undefined && target === undefined && query.data === undefined;
+  const disclosureNotice = awaitingTarget ? null : notice;
   const loadingRuns = query.data === undefined && !query.isError;
+  // The editor above the cards can gain its height after the runs arrive.
+  const placement = (addressed: boolean) =>
+    loadingRuns ? "loading" : addressed && documentPending ? "before-text" : "ready";
   const variant = query.data === undefined ? null : stepVariant(query.data);
   const other = (
     <RunDisclosure
       addressed={otherAddressed}
       addressedTask={otherTarget}
       label="Other task runs"
-      loading={loadingRuns}
       onOpen={receiveRuns}
+      placement={placement(otherAddressed)}
     >
-      {notice}
+      {disclosureNotice}
       {query.data === undefined ? null : <StepHistory tasks={otherTasks} />}
     </RunDisclosure>
   );
@@ -354,10 +388,10 @@ function Tasks({
                 <RunDisclosure
                   addressed={active && target === task.id}
                   label="Steps and runs"
-                  loading={loadingRuns}
                   onOpen={receiveRuns}
+                  placement={placement(active && target === task.id)}
                 >
-                  {notice}
+                  {disclosureNotice}
                   {query.data === undefined ? null : (
                     <TaskSection
                       task={runs ?? { needs: null, planned: [], rows: [], task: task.id }}
@@ -377,6 +411,7 @@ function Tasks({
   return (
     <>
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
+      {awaitingTarget ? notice : null}
       {cards}
       {other}
     </>
@@ -418,6 +453,7 @@ export function PlanTab({
       <Tasks
         active={active}
         artifact={artifact}
+        documentPending={documentHasWords === undefined}
         issueKey={issueKey}
         markEmpty={documentHasWords === false}
       />

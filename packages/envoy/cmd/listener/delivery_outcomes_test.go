@@ -133,6 +133,12 @@ func outcomeRigOver(rig *relayRig) *outcomeRig {
 	return &outcomeRig{relayRig: rig, met: met, fake: fake}
 }
 
+func newOutcomeRigOnAStillBus(t *testing.T, url, deliveryURL string) *outcomeRig {
+	t.Helper()
+	still := []bus.ConnectOption{bus.WithClock(heldToTheGiveUpOn(t, clocktest.Held()))}
+	return outcomeRigOver(startUnownedRelayRig(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, deliveryURL, nil, still), url, nil))
+}
+
 func startOutcomeRig(t *testing.T) *outcomeRig {
 	t.Helper()
 	rig := newOutcomeRig(t)
@@ -1692,7 +1698,9 @@ func consumerInfoReads(t *testing.T, rig *outcomeRig, sessionID string) func() i
 // session-consumer connection over the whole window, the relay's pass included.
 func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAFullRegistrationsFloor(t *testing.T) {
 	t.Parallel()
-	rig := startOutcomeRig(t)
+	url := testnats.URL(t)
+	rig := newOutcomeRigOnAStillBus(t, url, url)
+	rig.relays.setOwned(true)
 	const odd, even, completions = "ses_floor_odd", "ses_floor_even", 8
 	oddIn := startSessionStandIn(t, rig.url, odd, answerByPrefix)
 	evenIn := startSessionStandIn(t, rig.url, even, answerByPrefix)
@@ -1792,7 +1800,8 @@ func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *tes
 		heldRounds    = 8
 		interval      = time.Minute
 	)
-	rig := newOutcomeRig(t)
+	url := testnats.URL(t)
+	rig := newOutcomeRigOnAStillBus(t, url, url)
 	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, interval
 	rig.relays.setOwned(true)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
@@ -1883,7 +1892,7 @@ func TestAFloorReadAnsweredForAConsumerMadeSinceItBeganOffersNothing(t *testing.
 	name, _ := bus.SessionConsumerName(sessionID)
 	url := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name)
-	rig := outcomeRigOver(startUnownedRelayRig(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, relay.URL(), nil, nil), url, nil))
+	rig := newOutcomeRigOnAStillBus(t, url, relay.URL())
 	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
 	rig.relays.setOwned(true)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
