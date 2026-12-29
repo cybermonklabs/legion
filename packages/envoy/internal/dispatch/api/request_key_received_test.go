@@ -23,29 +23,29 @@ import (
 func TestReceivingBodiesAnswerTheLatestBodyOfAKeyUntilItStops(t *testing.T) {
 	t.Parallel()
 	var bodies receivingBodies
-	if _, _, ok := bodies.received("alice", "k"); ok {
+	if _, _, ok := bodies.received(receivingKey{login: "alice", key: "k"}); ok {
 		t.Fatal("a key no body began reports one")
 	}
-	first, stopFirst := bodies.start("alice", "k", io.NopCloser(strings.NewReader("abcdef")), 6)
-	second, stopSecond := bodies.start("alice", "k", io.NopCloser(strings.NewReader("xyz")), 3)
+	first, stopFirst := bodies.start(receivingKey{login: "alice", key: "k"}, io.NopCloser(strings.NewReader("abcdef")), 6)
+	second, stopSecond := bodies.start(receivingKey{login: "alice", key: "k"}, io.NopCloser(strings.NewReader("xyz")), 3)
 	if _, err := io.CopyN(io.Discard, first, 4); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.CopyN(io.Discard, second, 1); err != nil {
 		t.Fatal(err)
 	}
-	if read, length, ok := bodies.received("alice", "k"); !ok || read != 1 || length != 3 {
+	if read, length, ok := bodies.received(receivingKey{login: "alice", key: "k"}); !ok || read != 1 || length != 3 {
 		t.Fatalf("received = %d of %d (%v), want the later body's 1 of 3", read, length, ok)
 	}
-	if _, _, ok := bodies.received("bob", "k"); ok {
+	if _, _, ok := bodies.received(receivingKey{login: "bob", key: "k"}); ok {
 		t.Fatal("another login's key reports alice's body")
 	}
 	stopSecond()
-	if read, length, ok := bodies.received("alice", "k"); !ok || read != 4 || length != 6 {
+	if read, length, ok := bodies.received(receivingKey{login: "alice", key: "k"}); !ok || read != 4 || length != 6 {
 		t.Fatalf("received once the later body stopped = %d of %d (%v), want the first's 4 of 6", read, length, ok)
 	}
 	stopFirst()
-	if _, _, ok := bodies.received("alice", "k"); ok {
+	if _, _, ok := bodies.received(receivingKey{login: "alice", key: "k"}); ok {
 		t.Fatal("a key whose every body stopped still reports one")
 	}
 }
@@ -55,13 +55,13 @@ func TestReceivingBodiesAnswerTheLatestBodyOfAKeyUntilItStops(t *testing.T) {
 func TestReceivingBodiesForgetABodyOnceItEndsOrIsClosedBeforeItsStop(t *testing.T) {
 	t.Parallel()
 	var bodies receivingBodies
-	reading, stopReading := bodies.start("alice", "k", io.NopCloser(strings.NewReader("abcdef")), 6)
+	reading, stopReading := bodies.start(receivingKey{login: "alice", key: "k"}, io.NopCloser(strings.NewReader("abcdef")), 6)
 	if _, err := io.CopyN(io.Discard, reading, 2); err != nil {
 		t.Fatal(err)
 	}
 	stillReading := func(after string) {
 		t.Helper()
-		if read, length, ok := bodies.received("alice", "k"); !ok || read != 2 || length != 6 {
+		if read, length, ok := bodies.received(receivingKey{login: "alice", key: "k"}); !ok || read != 2 || length != 6 {
 			t.Fatalf("received %s = %d of %d (%v), want the body still read's 2 of 6", after, read, length, ok)
 		}
 	}
@@ -76,8 +76,8 @@ func TestReceivingBodiesForgetABodyOnceItEndsOrIsClosedBeforeItsStop(t *testing.
 			err: io.ErrUnexpectedEOF},
 	}
 	for _, end := range ends {
-		ended, stopEnded := bodies.start("alice", "k", io.NopCloser(end.body), 3)
-		if read, length, ok := bodies.received("alice", "k"); !ok || read != 0 || length != 3 {
+		ended, stopEnded := bodies.start(receivingKey{login: "alice", key: "k"}, io.NopCloser(end.body), 3)
+		if read, length, ok := bodies.received(receivingKey{login: "alice", key: "k"}); !ok || read != 0 || length != 3 {
 			t.Fatalf("%s: received before its first read = %d of %d (%v), want the later body's 0 of 3", end.name, read, length, ok)
 		}
 		got, err := io.ReadAll(ended)
@@ -88,11 +88,11 @@ func TestReceivingBodiesForgetABodyOnceItEndsOrIsClosedBeforeItsStop(t *testing.
 		stopEnded()
 		stillReading("once " + end.name + " and its stop ran")
 	}
-	closed, stopClosed := bodies.start("alice", "k", io.NopCloser(strings.NewReader("uvw")), 3)
+	closed, stopClosed := bodies.start(receivingKey{login: "alice", key: "k"}, io.NopCloser(strings.NewReader("uvw")), 3)
 	if _, err := io.CopyN(io.Discard, closed, 1); err != nil {
 		t.Fatal(err)
 	}
-	if read, length, ok := bodies.received("alice", "k"); !ok || read != 1 || length != 3 {
+	if read, length, ok := bodies.received(receivingKey{login: "alice", key: "k"}); !ok || read != 1 || length != 3 {
 		t.Fatalf("received = %d of %d (%v), want the later body's 1 of 3", read, length, ok)
 	}
 	if err := closed.Close(); err != nil {
@@ -104,19 +104,20 @@ func TestReceivingBodiesForgetABodyOnceItEndsOrIsClosedBeforeItsStop(t *testing.
 	if err := reading.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok := bodies.received("alice", "k"); ok {
+	if _, _, ok := bodies.received(receivingKey{login: "alice", key: "k"}); ok {
 		t.Fatal("a key whose every body ended or was closed still reports one")
 	}
 	stopReading()
-	if _, _, ok := bodies.received("alice", "k"); ok {
+	if _, _, ok := bodies.received(receivingKey{login: "alice", key: "k"}); ok {
 		t.Fatal("a stop after its body was closed brought a body back")
 	}
 }
 
 // An upload's keyed body is counted as it arrives: GET /api/v1/request-keys/{key}/received, and
 // its /api/v2 path, answers its owner how much of it Dispatch has read while it still comes,
-// answers anyone else 404, and answers 404 once the upload has been answered. The body comes
-// through a pipe, so the test decides how much of it has arrived.
+// answers anyone else 404, and answers 404 once the upload has been answered. An invocation's step
+// that arrives under the same name is not that key's upload. The body comes through a pipe, so the
+// test decides how much of it has arrived.
 func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -163,6 +164,28 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 	}
 	if response, read := asked("v2", "alice"); response.Code != http.StatusOK || read != answer {
 		t.Fatalf("the /api/v2 path: status=%d body=%s, want the /api/v1 path's %+v", response.Code, response.Body.String(), answer)
+	}
+	step, stepWriter := io.Pipe()
+	stepRequest := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", step)
+	stepRequest.ContentLength = int64(len(whole)) + 1
+	stepRequest.Header = request.Header.Clone()
+	stepRequest.Header.Set("Dispatch-Invocation-Id", "arriving-call")
+	stepRequest.Header.Set("Dispatch-Invocation-Digest", strings.Repeat("a", 64))
+	stepEnded := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, stepRequest)
+		stepEnded <- response
+	}()
+	testcleanup.Add(t, func() {
+		stepWriter.CloseWithError(io.ErrUnexpectedEOF)
+		testwait.Receive(t, "the step's upload to end", stepEnded)
+	})
+	if _, err := stepWriter.Write(whole[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if response, read := asked("v2", "alice"); response.Code != http.StatusOK || read != answer {
+		t.Fatalf("beside a step of the same name: status=%d body=%s, want the plain key's %+v", response.Code, response.Body.String(), answer)
 	}
 	if other, _ := asked("v1", "bob"); other.Code != http.StatusNotFound {
 		t.Fatalf("bob asking of alice's key: status=%d body=%s, want 404", other.Code, other.Body.String())

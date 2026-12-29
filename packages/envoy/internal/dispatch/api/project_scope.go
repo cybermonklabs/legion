@@ -386,13 +386,13 @@ func addressesOneSession(route apiRoute) bool {
 }
 
 func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	deploysScope := route.DeploysScope
+	admitsDeploys := route.DeploysScope || route.CallerIntrospection
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.admittedCaller(w, r)
 		if !ok {
 			return
 		}
-		if !deploysScope && caller.Credential != nil && caller.Credential.DeploysOnly {
+		if !admitsDeploys && caller.Credential != nil && caller.Credential.DeploysOnly {
 			writeError(w, r, apicode.DeploysOnlyToken, s.deploysRefusal)
 			return
 		}

@@ -11,6 +11,9 @@ What a repeat answers on most routes, and when a kept answer is not replayed, is
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
+A replay of a status change leaves out of `changed` each issue that the present caller may not see, because a token for fewer projects can repeat the write of its person.
+A replayed refusal of such a write keeps its code, and its text names only issues that the present caller may see.
+Dispatch makes these cuts when it reads the stored answer, so the person's own repeat is still the first answer.
 A repeat of a write to a comment, a message, an ask or a check result asks again whether its credential may read the row, and answers as for an id that no row has where it may not, because the stored answer could show the row.
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
@@ -29,8 +32,25 @@ Keep `Dispatch-Token-Expires` out of a stored answer: a repeat can come from ano
 
 To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's retention window (`IdempotencyKeyTTL`), use a new key: replaying the verdict must not write the handoff after its check states settle.
 
-A document that is no longer a project's owns no receipt, so the settle of an owed delivery attempt on it fails and logs an ERROR line: the attempt stays pending, and is never sent, until an operator deletes its rows or restores its document in time (`model.IntentMaxRetryAge` for an attempt with a delivery intent).
+A document that is no longer a project's owns no receipt, so the settle of an owed delivery attempt on it fails and logs an ERROR line: the attempt stays pending, and is never sent, until an operator deletes its rows or restores its document in time (`model.DeliveryIntent.RetryDeadline` for an attempt with a delivery intent).
 
 Do not remove the `Idempotency-Key` echo from a judged answer: the agents' client needs the exact key to settle an uncertain write's success or final refusal.
 The `403 THREAD_FORBIDDEN` of a comment with no issue and no document names no key and is not stored, so that the client does not take it as final: a later build can still run the write under the same key.
+
+`PUT /api/v2/issues/{key}/state` refuses a `reason` longer than an event carries whole instead of cutting it, as a message's body is cut in its event: a reader can fetch a whole message by its id, but the event's `reason` names no message to fetch.
+Where the write moves another issue too, that issue's event names in `cause` the issue that the reason was given on, and a reader who may not see that issue gets neither.
+
+## Named invocations
+
+A command that makes several writes can name them as one invocation, so that a rerun finds what the first run did.
+The [HTTP API reference](/legion/dispatch/reference/api/) describes the invocation headers and the read, `GET /api/v2/me/invocations/{id}`.
+
+An invocation and all its steps expire together, 24 hours after its first step, so a rerun finds either every step or none.
+The key rows behind the steps outlive that moment, so that a handler that was admitted late, and the delivery it owes, can still finish.
+An id used again after that starts a new invocation, which cannot reach the steps of the old one.
+
+Set `DISPATCH_INVOCATIONS=on` only once every replica handles invocations, because a replica that ignores the headers runs each step as a plain key.
+The setting changes only what the served OpenAPI document declares: this build handles the headers while it is off.
+A client reads that declaration before its first write and keeps the mode it chose for the whole call, retries included, because a plain key and a step key with the same text are two requests.
+Once clients send invocations, the rollback floor must leave out every build that ignores the headers.
 

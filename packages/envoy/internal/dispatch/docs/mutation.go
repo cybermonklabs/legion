@@ -1337,22 +1337,25 @@ func ReadStoredVersion(stored versions.Stored) (*pmdoc.Node, error) {
 
 var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a64560898")
 
-func VersionRenderingBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error) {
-	if err := stored.Admit(); err != nil {
-		return "", nil, documentSchemaError(err)
-	}
-	sum := sha256.Sum256([]byte(stored.Text))
+func repeatableBlockIDs(namespace uuid.UUID, sum [sha256.Size]byte) func() string {
 	const prefix = 2*sha256.Size + 1
 	name := make([]byte, prefix, prefix+20)
 	hex.Encode(name, sum[:])
 	name[prefix-1] = '\n'
 	n := 0
-	mint := func() string {
+	return func() string {
 		name = strconv.AppendInt(name[:prefix], int64(n), 10)
 		n++
-		return uuid.NewSHA1(versionBlockIDNamespace, name).String()
+		return uuid.NewSHA1(namespace, name).String()
 	}
-	tree, err := pmdoc.ParseRenderingWithBlockIDs(pmdoc.LineFeeds(stored.Text), mint)
+}
+
+func VersionRenderingBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error) {
+	if err := stored.Admit(); err != nil {
+		return "", nil, documentSchemaError(err)
+	}
+	tree, err := pmdoc.ParseRenderingWithBlockIDs(pmdoc.LineFeeds(stored.Text),
+		repeatableBlockIDs(versionBlockIDNamespace, sha256.Sum256([]byte(stored.Text))))
 	if err != nil {
 		return "", nil, documentSchemaError(err)
 	}

@@ -126,9 +126,24 @@ const seedExpiredSweepKeys = `
 	select 'alice', 'sweep-' || n, 'digest', 'POST', '/api/v1/issues', now() - interval '2 days'
 	from generate_series(1, $1) n`
 
+const seedExpiredInvocationSteps = `
+	with calls as (
+		insert into request_invocations (login, invocation_id, generation, digest, created_at)
+		select 'alice', 'call-' || n, gen_random_uuid(), repeat('a', 64), now() - interval '25 hours'
+		from generate_series(1, 2) n returning login, generation
+	), steps as (
+		select login, generation, 'step-' || n as step_key, '/' || generation || '/step-' || n as physical_key
+		from calls, generate_series(1, $1::int / 2) n
+	), keys as (
+		insert into request_keys (login, idempotency_key, request_digest, method, path)
+		select login, physical_key, 'digest', 'POST', '/api/v2/issues' from steps
+	)
+	insert into request_invocation_steps (login, generation, step_key, physical_key)
+	select login, generation, step_key, physical_key from steps`
+
 func TestAMaintenancePassStartsNoSweepStatementAfterItsCutoff(t *testing.T) {
 	t.Parallel()
-	for _, after := range []string{"delete from request_keys", "delete from dpop_proofs", "from going_requests r", "delete from going_requests"} {
+	for _, after := range []string{"delete from request_keys", "delete from request_invocation_steps", "delete from request_invocations", "delete from dpop_proofs", "from going_requests r", "delete from going_requests"} {
 		t.Run(after, func(t *testing.T) {
 			t.Parallel()
 			_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -176,6 +191,9 @@ func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 		{"request_keys", seedExpiredSweepKeys},
 		{"dpop_proofs", `insert into dpop_proofs
 			select n::text, 'https://dispatch.test/', now() - interval '1 hour' from generate_series(1, $1) n`},
+		{"request_invocations", `insert into request_invocations (login, invocation_id, generation, digest, created_at)
+			select 'alice', 'call-' || n, gen_random_uuid(), repeat('a', 64), now() - interval '25 hours' from generate_series(1, $1) n`},
+		{"request_invocation_steps", seedExpiredInvocationSteps},
 	} {
 		t.Run(test.table, func(t *testing.T) {
 			t.Parallel()

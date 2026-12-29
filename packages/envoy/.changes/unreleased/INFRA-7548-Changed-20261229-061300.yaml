@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `GET /api/v1/issues` reads which issues were closed as cancelled for a run of up to 40,000 issues at once,
+  through a new index on `events` (`events_cancelled_close`), in place of a lookup for each done
+  issue. The migration builds the index without holding off reads or writes of `events`.
+time: 2026-12-29T06:13:00Z
+custom:
+  Issue: INFRA-7548

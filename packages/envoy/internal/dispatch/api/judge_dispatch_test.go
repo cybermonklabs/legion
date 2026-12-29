@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -30,7 +32,9 @@ import (
 	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,15 +44,18 @@ import (
 )
 
 const (
-	judgeFixtureService   = "dispatch-judge"
-	judgeFixtureAccount   = serviceTokenSubject
-	readerFixtureAccount  = "system:serviceaccount:example:reader"
-	judgeExchangeAudience = "example-broker-exchange"
+	judgeFixtureService     = "dispatch-judge"
+	judgeFixtureAccount     = serviceTokenSubject
+	publisherFixtureService = "legion-full-suite-publisher"
+	publisherFixtureAccount = "system:serviceaccount:example:publisher"
+	readerFixtureAccount    = "system:serviceaccount:example:reader"
+	judgeExchangeAudience   = "example-broker-exchange"
 )
 
 type judgeDispatchFixture struct {
 	rig          *privateProjectRig
 	judge, other *http.Client
+	services     map[string]*cipherclient.Client
 	dispatch     judge.Dispatch
 	issuer       *serviceTokenIssuer
 }
@@ -61,6 +68,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 		Issuers: issuers, ExchangeIssuers: issuers, ExchangeAudience: judgeExchangeAudience,
 		Reads: []kubernetes.ReadEntry{
 			{Account: judgeFixtureAccount, Service: judgeFixtureService, Session: judgeFixtureService},
+			{Account: publisherFixtureAccount, Service: publisherFixtureService, Session: publisherFixtureService},
 			{Account: readerFixtureAccount, Service: "example-reader", Session: "example-reader"},
 		},
 	})
@@ -123,7 +131,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 	for _, project := range []string{brokerTestProject, privateTestProject} {
 		requireTaken(t, "create project "+project, rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}), http.StatusCreated)
 	}
-	client := func(account string) *http.Client {
+	exchange := func(account string) *cipherclient.Client {
 		claims := issuer.Claims(account, judgeExchangeAudience)
 		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": "judge-fixture-pod"}}
 		projected := accountTokenFile(t, issuer.Mint(t, issuer.signing, claims))
@@ -137,12 +145,28 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 		if err != nil {
 			t.Fatal(err)
 		}
+		return trade
+	}
+	client := func(trade *cipherclient.Client) *http.Client {
 		return &http.Client{Transport: cipherclient.NewTokenTransport(trade, nil), Timeout: 10 * time.Second}
 	}
-	judgeHTTP := client(judgeFixtureAccount)
-	return judgeDispatchFixture{rig: rig, judge: judgeHTTP, other: client(readerFixtureAccount), issuer: issuer,
+	judgeTrade := exchange(judgeFixtureAccount)
+	judgeHTTP := client(judgeTrade)
+	return judgeDispatchFixture{rig: rig, judge: judgeHTTP, other: client(exchange(readerFixtureAccount)), issuer: issuer,
+		services: map[string]*cipherclient.Client{judgeFixtureService: judgeTrade, publisherFixtureService: exchange(publisherFixtureAccount)},
 		dispatch: judge.Dispatch{BaseURL: dispatchServer.URL, HTTP: judgeHTTP},
 	}
+}
+
+func (f judgeDispatchFixture) serviceRequest(t *testing.T, service, method, path string, body any) *http.Request {
+	t.Helper()
+	client := f.services[service]
+	token, err := client.Token(t.Context())
+	if err != nil {
+		t.Fatalf("trade for the broker's %s token: %v", service, err)
+	}
+	signed := ciphertokentest.NewCallerWith(t, client.Key()).Signed(t, method, f.dispatch.BaseURL+path, token.AccessToken)
+	return brokerRequest(t, method, path, body, signed.Header.Get("Authorization"), signed.Header.Get("DPoP"))
 }
 
 func (f judgeDispatchFixture) answeredAsk(t *testing.T, issue, question string) string {
@@ -380,7 +404,6 @@ func TestTheJudgeCredentialServesOnlyJudgeReads(t *testing.T) {
 	}
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v2/me"},
-		{http.MethodGet, OpenAPIV2Path},
 		{http.MethodGet, "/api/v1/issues"},
 		{http.MethodGet, "/api/v1/issues/" + issue + "/artifacts/other/text"},
 		{http.MethodPatch, "/api/v1/issues/" + issue},
@@ -389,9 +412,224 @@ func TestTheJudgeCredentialServesOnlyJudgeReads(t *testing.T) {
 	} {
 		f.expectStatus(t, f.judge, tc.method, tc.path, http.StatusUnauthorized)
 	}
+	f.expectStatus(t, f.judge, http.MethodGet, OpenAPIV2Path, http.StatusOK)
 	f.expectStatus(t, f.other, http.MethodGet, "/api/v2/me", http.StatusOK)
 	f.expectStatus(t, f.other, http.MethodGet, OpenAPIV2Path, http.StatusOK)
 	f.expectStatus(t, f.other, http.MethodGet, "/api/v1/issues/"+issue, http.StatusOK)
+}
+
+var serviceTokenRefusals = map[string]handlerRefusal{
+	judgeFixtureService:     {status: http.StatusUnauthorized, code: "UNAUTHORIZED", message: "invalid bearer token"},
+	publisherFixtureService: {status: http.StatusForbidden, code: "READ_ONLY_TOKEN", message: "this credential reads only Legion merge-bot staging records"},
+}
+
+func refusalAnswered(response *httptest.ResponseRecorder) handlerRefusal {
+	refusal := gateRefusalOf(response)
+	return handlerRefusal{status: response.Code, code: refusal.Code, message: refusal.Error}
+}
+
+func mountedIntrospectionRoutes(t *testing.T, served *server) []apiRoute {
+	t.Helper()
+	var marked []apiRoute
+	for _, route := range served.routes() {
+		if route.CallerIntrospection {
+			marked = append(marked, route)
+		}
+	}
+	if len(marked) == 0 {
+		t.Fatal("the server mounts no caller-introspection route")
+	}
+	return marked
+}
+
+func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	type routeProbe struct {
+		method, path string
+		body         any
+	}
+	for _, row := range []struct {
+		name, service, scope, projectScope string
+		projects                           []string
+		readOnly                           bool
+	}{
+		{name: "judge-not-read-only", service: judgeFixtureService, projectScope: ciphertoken.ProjectScopePublic},
+		{name: "judge-project-scoped", service: judgeFixtureService, scope: ciphertoken.ScopeRead,
+			projectScope: oauthwire.ProjectScopeReadPerson, readOnly: true},
+		{name: "judge-named-project", service: judgeFixtureService,
+			projectScope: ciphertoken.ProjectScopeNamed, projects: []string{brokerTestProject}},
+		{name: "publisher-not-read-only", service: publisherFixtureService, projectScope: ciphertoken.ProjectScopePublic},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answer := readOnlyToken(caller.jkt)
+			answer.Session, answer.Service, answer.Scope = row.name, row.service, row.scope
+			answer.ProjectScope, answer.Person, answer.Projects = row.projectScope, "", row.projects
+			rig.broker.Says(row.name, answer)
+			actor, _, err := rig.served.brokerTokenActor(caller.presenting(t, http.MethodGet, "/api/v2/me", row.name, nil))
+			if err != nil || actor.Service == nil || *actor.Service != row.service || actor.Credential == nil {
+				t.Fatalf("the verifier resolved %+v (%v), want the %s service before its shape gate", actor, err, row.service)
+			}
+			if credential := actor.Credential; credential.ReadOnly != row.readOnly ||
+				credential.ProjectScope != oauthwire.BaseProjectScope(row.projectScope) || !slices.Equal(credential.Projects, row.projects) {
+				t.Fatalf("the verifier resolved credential %+v, not the malformed shape under test", credential)
+			}
+			var probes []routeProbe
+			for _, route := range mountedIntrospectionRoutes(t, rig.served) {
+				probes = append(probes, routeProbe{route.Method, readOnlyProbePath(route.Pattern), routeProbeBodyValue(route)})
+			}
+			reads := []string{"/api/v2/merge-bot/staging?day=2026-12-07&repo=cybermonklabs%2Flegion"}
+			if row.service == judgeFixtureService {
+				reads = judgeFixturePaths(brokerTestProject+"-1", "00000000-0000-0000-0000-000000000001")
+			}
+			for _, path := range reads {
+				probes = append(probes, routeProbe{http.MethodGet, path, nil})
+			}
+			want := serviceTokenRefusals[row.service]
+			for _, probe := range probes {
+				t.Run(probe.method+" "+probe.path, func(t *testing.T) {
+					response := rig.serve(caller.presenting(t, probe.method, probe.path, row.name, probe.body))
+					if got := refusalAnswered(response); got != want {
+						t.Errorf("the mounted route answered %+v, want %+v", got, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestCallerIntrospectionKeepsEachServiceShapeCondition(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	for _, row := range []struct {
+		name, service string
+		change        func(*model.Credential)
+	}{
+		{"judge-not-read-only", judgeFixtureService, func(credential *model.Credential) { credential.ReadOnly = false }},
+		{"judge-project-scoped", judgeFixtureService, func(credential *model.Credential) { credential.ProjectScope = ciphertoken.ProjectScopePerson }},
+		{"judge-named-project", judgeFixtureService, func(credential *model.Credential) { credential.Projects = []string{brokerTestProject} }},
+		{"publisher-not-read-only", publisherFixtureService, func(credential *model.Credential) { credential.ReadOnly = false }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			actor, _, err := f.rig.served.brokerTokenActor(f.serviceRequest(t, row.service, http.MethodGet, "/api/v2/me", nil))
+			if err != nil || actor.Service == nil || *actor.Service != row.service || actor.Credential == nil ||
+				!actor.Credential.ReadOnly || actor.Credential.ProjectScope != ciphertoken.ProjectScopeNone || len(actor.Credential.Projects) != 0 {
+				t.Fatalf("the real broker's %s token resolved to %+v (%v), want its valid read-only shape", row.service, actor, err)
+			}
+			credential := *actor.Credential
+			row.change(&credential)
+			actor.Credential = &credential
+			want := serviceTokenRefusals[row.service]
+			for _, route := range mountedIntrospectionRoutes(t, f.rig.served) {
+				name := route.Method + " " + route.Pattern
+				t.Run(name, func(t *testing.T) {
+					request := httptest.NewRequest(route.Method, readOnlyProbePath(route.Pattern), nil)
+					request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor}))
+					ran := 0
+					gate := f.rig.served.refuseLimitedToken(route, func(http.ResponseWriter, *http.Request) { ran++ })
+					response := httptest.NewRecorder()
+					withAPIVersion(route.Version, gate).ServeHTTP(response, request)
+					if got := refusalAnswered(response); got != want || ran != 0 {
+						t.Errorf("the shape gate answered %+v and ran its handler %d times, want %+v and no handler run", got, ran, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestTheJudgeTokenIsRefusedOnEveryRouteButItsReadsAndCallerIntrospection(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	issue := f.rig.issue(t, brokerTestProject, "Judge route walk", map[string]any{"spec": "# Walk"})
+	ask := f.answeredAsk(t, issue, "Which routes answer this token?")
+	requireServiceTokenHeldToItsRoutes(t, f, judgeFixtureService, map[string]string{
+		"GET /api/v1/issues/{key}":                       "/api/v1/issues/" + issue,
+		"GET /api/v1/issues/{key}/artifacts/{slug}/text": "/api/v1/issues/" + issue + "/artifacts/spec/text",
+		"GET /api/v1/asks/{id}":                          "/api/v1/asks/" + ask,
+	})
+	request := f.serviceRequest(t, judgeFixtureService, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/other/text", nil)
+	if got, want := refusalAnswered(f.rig.serve(request)), serviceTokenRefusals[judgeFixtureService]; got != want {
+		t.Errorf("another artifact's text answered the judge's token %+v, want %+v", got, want)
+	}
+}
+
+func TestTheLegionPublisherTokenIsRefusedOnEveryRouteButItsStagingAndCallerIntrospection(t *testing.T) {
+	t.Parallel()
+	requireServiceTokenHeldToItsRoutes(t, newJudgeDispatchFixture(t), publisherFixtureService, map[string]string{
+		"GET /api/v2/merge-bot/staging": "/api/v2/merge-bot/staging?day=2026-12-07&repo=cybermonklabs%2Flegion",
+	})
+}
+
+func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, service string, own map[string]string) {
+	t.Helper()
+	served := f.rig.served
+	admitted, refused := handlerRefusal{status: http.StatusNoContent}, serviceTokenRefusals[service]
+	actor, _, err := served.brokerTokenActor(f.serviceRequest(t, service, http.MethodGet, "/api/v2/me", nil))
+	if err != nil || actor.Service == nil || *actor.Service != service {
+		t.Fatalf("the broker's %s token resolved to %+v (%v), want that service", service, actor, err)
+	}
+
+	ran := 0
+	standIn := func(w http.ResponseWriter, _ *http.Request) {
+		ran++
+		w.WriteHeader(http.StatusNoContent)
+	}
+	answer := func(handler http.Handler, request *http.Request) handlerRefusal {
+		ran = 0
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return refusalAnswered(response)
+	}
+
+	table := readOnlyTable()
+	if mounted := len(served.routeIndex) + len(served.routeIndexV2); mounted == 0 || len(table) < mounted {
+		t.Fatalf("the walk holds %d rows, want every one of the %d the server mounts", len(table), mounted)
+	}
+	reads := 0
+	var introspection []string
+	for _, route := range table {
+		name := route.Method + " " + route.Pattern
+		want, runs, path := refused, 0, readOnlyProbePath(route.Pattern)
+		if target, reader := own[name]; reader {
+			want, runs, path = admitted, 1, target
+			reads++
+		} else if route.CallerIntrospection {
+			want, runs = admitted, 1
+			introspection = append(introspection, name)
+		}
+		route.Handler = standIn
+		mux := http.NewServeMux()
+		mux.Handle(name, served.routeHandler(route))
+		if got := answer(mux, f.serviceRequest(t, service, route.Method, path, routeProbeBodyValue(route))); got != want || ran != runs {
+			t.Errorf("%s answered the %s token %+v and ran its handler %d times, want %+v and %d runs", name, service, got, ran, want, runs)
+		}
+	}
+	if reads != len(own) {
+		t.Errorf("the walk met %d of the %s token's own reads, want %d", reads, service, len(own))
+	}
+	for _, name := range []string{introspectionDocument, introspectionInvocation} {
+		if !slices.Contains(introspection, name) {
+			t.Errorf("the walk met no caller-introspection route %s, only %v", name, introspection)
+		}
+	}
+
+	sockets := http.NewServeMux()
+	liveSocketPath.Handle(sockets, served.liveSocketHandler(standIn))
+	documentSocketPath.Handle(sockets, served.documentSocketHandler(socketStandIn(standIn)))
+	for _, path := range []string{liveSocketPattern, "/ws/doc/00000000-0000-0000-0000-000000000001"} {
+		for _, chain := range []struct {
+			name    string
+			handler http.Handler
+		}{{"its chain around a stand-in", sockets}, {"the mounted server", f.rig.handler}} {
+			if got := answer(chain.handler, f.serviceRequest(t, service, http.MethodGet, path, nil)); got != refused || ran != 0 {
+				t.Errorf("GET %s on %s answered the %s token %+v and ran its handler %d times, want %+v and no handler run", path, chain.name, service, got, ran, refused)
+			}
+		}
+	}
+	t.Logf("%s: walked %d rows and both sockets: %d own reads, %d for caller introspection, %d rows refused",
+		service, len(table), reads, len(introspection), len(table)-reads-len(introspection))
 }
 
 func (f judgeDispatchFixture) expectStatus(t *testing.T, client *http.Client, method, path string, want int) {

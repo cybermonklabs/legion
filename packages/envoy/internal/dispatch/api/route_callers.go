@@ -571,6 +571,7 @@ func admittedCallerOf(r *http.Request) (actor model.Actor, human, ok bool) {
 
 func admitCaller(r *http.Request, caller resolvedCaller) *http.Request {
 	ctx := r.Context()
+	noteRefusalCaller(ctx, caller)
 	if _, decided := ctx.Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 		ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	}

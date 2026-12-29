@@ -158,6 +158,24 @@ func (s *server) admitTaskPlanWriter(r *http.Request, key string, input planReco
 	return requireTaskPlanSelection(r.Context(), s.deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession)
 }
 
+func (s *server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	input := v2Body[planRecordInput](r)
+	if input.PreviousVersion == nil {
+		return true
+	}
+	writer, err := s.requestWriter(r, input.Actor)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	key := r.PathValue("key")
+	if err := requireTaskPlanSelection(r.Context(), s.deps.Store.Pool, writer, key, legionProjectOf(key), input.PlanAttempt, input.ArchitectSession); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	input, ok := r.Context().Value(admittedPlanBodyKey{}).(planRecordInput)
 	if !ok {

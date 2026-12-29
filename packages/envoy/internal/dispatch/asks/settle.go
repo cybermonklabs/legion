@@ -97,6 +97,12 @@ func PlanSettle(ctx context.Context, q store.Queryer, askID string, change Chang
 	return planSettle(askID, change, held)
 }
 
+// PlanSettleNew plans the first answer-state change of an ask whose insert has not run.
+// marked is the result of graphstore.AskFacts for that insert.
+func PlanSettleNew(askID string, marked bool, change Change) (Settled, error) {
+	return planSettle(askID, change, heldAnswer{marked: marked, state: StateOpen})
+}
+
 func PlanSettleAfter(earlier Settled, change Change) (Settled, error) {
 	return planSettle(earlier.askID, change, earlier.leaves)
 }

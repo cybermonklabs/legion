@@ -41,6 +41,7 @@ type IDRoute struct {
 	NoNotFound      bool
 	BlockNotFound   apicode.Code
 	Reason          string
+	Opaque          bool
 }
 
 func resolves(route IDRoute) bool { return route.Kind != "" || route.Blocks }
