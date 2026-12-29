@@ -56,7 +56,7 @@ func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string) {
 	}
 	if !s.takePlace() {
 		s.failed(errNoPlace)
-		s.send(p, reply, unavailable(request.RequestID))
+		s.sendAway(p, msg, reply, request.RequestID)
 		return outcomeNoPlace
 	}
 	defer func() { <-s.places }()
@@ -70,7 +70,7 @@ func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string) {
 	}
 	if err := s.write(p, sid, request); err != nil {
 		s.failed(err)
-		answer = unavailable(request.RequestID)
+		return s.sendAway(p, msg, reply, request.RequestID)
 	}
 	return s.send(p, reply, answer)
 }
@@ -131,6 +131,13 @@ func unavailable(requestID string) native.HeartbeatAnswer {
 		RequestID: requestID,
 		Refusal:   &native.HeartbeatRefusal{Code: native.HeartbeatRefusalUnavailable, RetryAfterMs: uint64(wait.Milliseconds())},
 	}
+}
+
+func (s *Service) sendAway(p *logins, msg *nats.Msg, reply, requestID string) (outcome string) {
+	if msg.Sub.Queue == "" {
+		return string(native.HeartbeatRefusalUnavailable)
+	}
+	return s.send(p, reply, unavailable(requestID))
 }
 
 func (s *Service) send(p *logins, reply string, answer native.HeartbeatAnswer) (outcome string) {
