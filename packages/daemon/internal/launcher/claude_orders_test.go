@@ -417,7 +417,9 @@ func (r *keeperOrderRig) runSteps(s *keeperOrderState, step func(string, func(r 
 	}
 }
 
-func (r *keeperOrderRig) write(text string, how int, at time.Time) { r.writeTo(r.main(), text, how, at) }
+func (r *keeperOrderRig) write(text string, how int, at time.Time) {
+	r.writeTo(r.main(), text, how, at)
+}
 
 func (r *keeperOrderRig) writeTo(file int, text string, how int, at time.Time) {
 	out, err := os.OpenFile(r.paths[file], os.O_WRONLY|os.O_CREATE|how, 0o600)
