@@ -23,9 +23,8 @@ class FollowerEvidenceTests(unittest.TestCase):
                 dict(kind="database", fsync="on", full_page_writes="on", synchronous_commit="on"),
                 dict(kind="no_update", side="candidate", sessions=100, admitted=100,
                      refused=0, causes={}, list_changed=0),
-                dict(kind="changed_guard", side="candidate", refused=1,
-                     causes={"list_changed": 1}, list_changed=1,
-                     apply_ns=10, retry_admitted=True)]
+                dict(kind="changed_guard", side="candidate", admitted=1, attempts=1, refused=0,
+                     causes={}, list_changed=1, apply_ns=10)]
         for phase in ("first", "stored"):
             rows += [self.round("baseline", phase), self.round("candidate", phase, last=110,
                      apply_ns=10), self.round("pool1", phase, last=180,
@@ -89,9 +88,9 @@ class FollowerEvidenceTests(unittest.TestCase):
         del rows[3]
         self.assertFalse(self.judge.judge(rows)["passed"])
 
-    def test_stale_verdict_must_be_refused_then_admitted(self):
+    def test_stale_verdict_must_enter_on_the_same_connection(self):
         rows = self.evidence()
-        rows[3]["retry_admitted"] = False
+        rows[3].update(admitted=1, attempts=2, refused=1, causes={"list_changed": 1})
         self.assertFalse(self.judge.judge(rows)["passed"])
 
     def test_only_production_binding_can_qualify(self):

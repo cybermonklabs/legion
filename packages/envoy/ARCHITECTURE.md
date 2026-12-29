@@ -835,6 +835,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Source verification belongs to `accesswire`, outside the state-row lock; a generation check retries a concurrent application against the new state.
   Its pure `rights` leaf compares token-neutral authority without token encodings, database access or NATS.
   Requested keys include verified issuer omissions beside retained keys and never grant omitted authority.
+  `projectaccess.ClassifyMember` gives admission and the member-word writer one interpretation of Dispatch's member kind.
+  A `none` answer is full only for a valid address on an exact configured Workspace domain; other `none` answers and restricted members are limited.
+  An unanswered or unknown kind establishes no membership, and the existing kept-full evidence keeps its own bound.
+  Old stored facts without a kind are compared as a full member's, but a personless session has no member kind to lose.
   Contact counts from the database's request-send time, and with cuts enabled a newer contact cannot extend admission or confirm Dispatch until its durable closure work has begun.
   The preceding usable deadline remains in force meanwhile.
   The prepared path statement reads the current list hash and remaining database-clock contact without another trip or a state-row lock.

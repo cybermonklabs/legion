@@ -39,7 +39,7 @@ func changed(change func(*accesswire.List)) rights.View {
 }
 
 func colleague(name string, member rights.Member, granted ...string) rights.Subject {
-	return rights.Subject{Person: name, Colleague: true, Scope: rights.ScopePerson, Member: member, Granted: granted}
+	return rights.Subject{Person: name, Scope: rights.ScopePerson, Member: member, Granted: granted}
 }
 
 func requireNoLoss(t *testing.T, loss rights.Loss, when string) {
@@ -72,25 +72,25 @@ func TestEffectiveRightsMatchTheSourceRule(t *testing.T) {
 		{"a limited person whose token says limited", colleague(kim, rights.MemberLimited, "KITE", "LARK"), nil},
 		{"a full person whose token still says limited", colleague(ana, rights.MemberLimited, "KITE"), nil},
 		{"on hold without a project", colleague(linus, rights.MemberFull), rights.ErrHeld},
-		{"an outsider in an open project", rights.Subject{Person: guest, Scope: rights.ScopePerson, Granted: []string{"MOTH"}}, rights.ErrRenew},
-		{"an outsider in a project that names them", rights.Subject{Person: guest, Scope: rights.ScopePerson, Granted: []string{"KITE"}}, nil},
-		{"an outsider whose token says full", rights.Subject{Person: guest, Scope: rights.ScopePerson, Member: rights.MemberFull}, rights.ErrRenew},
-		{"the person behind a machine", rights.Subject{Person: ana, Service: "example-box", Colleague: true, Scope: rights.ScopeNamed, Granted: []string{"KITE"}}, nil},
-		{"the person behind a machine is on hold", rights.Subject{Person: linus, Service: "example-box", Colleague: true, Scope: rights.ScopeNamed}, rights.ErrHeld},
+		{"an outsider in an open project", rights.Subject{Person: guest, Member: rights.MemberLimited, Scope: rights.ScopePerson, Granted: []string{"MOTH"}}, rights.ErrRenew},
+		{"an outsider in a project that names them", rights.Subject{Person: guest, Member: rights.MemberLimited, Scope: rights.ScopePerson, Granted: []string{"KITE"}}, nil},
+		{"a verified full member without projects", rights.Subject{Person: guest, Scope: rights.ScopePerson, Member: rights.MemberFull}, nil},
+		{"the person behind a machine", rights.Subject{Person: ana, Service: "example-box", Member: rights.MemberFull, Scope: rights.ScopeNamed, Granted: []string{"KITE"}}, nil},
+		{"the person behind a machine is on hold", rights.Subject{Person: linus, Service: "example-box", Member: rights.MemberFull, Scope: rights.ScopeNamed}, rights.ErrHeld},
 		{"a job in an open project", rights.Subject{Service: "another-job", Scope: rights.ScopeNamed, Granted: []string{"MOTH"}}, nil},
 		{"a job in a private project that does not name it", rights.Subject{Service: "another-job", Scope: rights.ScopePublic, Granted: []string{"KITE"}}, rights.ErrRenew},
 		{"a job in a private project that names it", rights.Subject{Service: job, Scope: rights.ScopePublic, Granted: []string{"KITE"}}, nil},
 		{"a shared machine in an open project", rights.Subject{Service: job, SharedMachine: true, Scope: rights.ScopeNamed, Granted: []string{"LARK"}}, nil},
 		{"a shared machine in a private project that names it", rights.Subject{Service: job, SharedMachine: true, Scope: rights.ScopeNamed, Granted: []string{"KITE"}}, rights.ErrRenew},
-		{"a shared machine in a private project of the person who uses it", rights.Subject{Person: ana, Colleague: true, SharedMachine: true, Scope: rights.ScopeNamed, Granted: []string{"KITE"}}, rights.ErrRenew},
-		{"a shared machine whose person is on hold", rights.Subject{Person: linus, Colleague: true, SharedMachine: true, Scope: rights.ScopeNamed}, rights.ErrHeld},
-		{"a Dispatch sign-in", rights.Subject{Person: ana, Colleague: true, Scope: rights.ScopeConsented, Granted: []string{"KITE"}}, nil},
-		{"a token that only reads", rights.Subject{Person: ana, Colleague: true, Scope: "read-person", Granted: []string{"KITE"}}, rights.ErrScope},
-		{"a token that only writes results", rights.Subject{Person: ana, Colleague: true, Scope: "results", Granted: []string{"KITE"}}, rights.ErrScope},
-		{"an approval-only token", rights.Subject{Person: ana, Colleague: true, Scope: rights.ScopePerson, ApproveOnly: true, Granted: []string{"KITE"}}, rights.ErrScope},
-		{"a read-only token with its base scope", rights.Subject{Person: ana, Colleague: true, Scope: rights.ScopePerson, ReadOnly: true, Granted: []string{"KITE"}}, rights.ErrScope},
+		{"a shared machine in a private project of the person who uses it", rights.Subject{Person: ana, Member: rights.MemberFull, SharedMachine: true, Scope: rights.ScopeNamed, Granted: []string{"KITE"}}, rights.ErrRenew},
+		{"a shared machine whose person is on hold", rights.Subject{Person: linus, Member: rights.MemberFull, SharedMachine: true, Scope: rights.ScopeNamed}, rights.ErrHeld},
+		{"a Dispatch sign-in", rights.Subject{Person: ana, Member: rights.MemberFull, Scope: rights.ScopeConsented, Granted: []string{"KITE"}}, nil},
+		{"a token that only reads", rights.Subject{Person: ana, Member: rights.MemberFull, Scope: "read-person", Granted: []string{"KITE"}}, rights.ErrScope},
+		{"a token that only writes results", rights.Subject{Person: ana, Member: rights.MemberFull, Scope: "results", Granted: []string{"KITE"}}, rights.ErrScope},
+		{"an approval-only token", rights.Subject{Person: ana, Member: rights.MemberFull, Scope: rights.ScopePerson, ApproveOnly: true, Granted: []string{"KITE"}}, rights.ErrScope},
+		{"a read-only token with its base scope", rights.Subject{Person: ana, Member: rights.MemberFull, Scope: rights.ScopePerson, ReadOnly: true, Granted: []string{"KITE"}}, rights.ErrScope},
 		{"an unknown membership word", colleague(ana, "future", "KITE"), rights.ErrScope},
-		{"no scope", rights.Subject{Person: ana, Colleague: true, Granted: []string{"KITE"}}, rights.ErrScope},
+		{"no scope", rights.Subject{Person: ana, Member: rights.MemberFull, Granted: []string{"KITE"}}, rights.ErrScope},
 		{"nobody", rights.Subject{Scope: rights.ScopePerson}, rights.ErrScope},
 		{"a personless platform session", rights.Subject{Service: "example-platform", Scope: rights.ScopePerson}, nil},
 		{"a non-job personless session cannot name projects", rights.Subject{Service: "example-platform", Scope: rights.ScopePerson, Granted: []string{"LARK"}}, rights.ErrScope},
@@ -206,8 +206,10 @@ func TestMissingMemberDoesNotInventALoss(t *testing.T) {
 		{"full, and the first list has the person limited", rights.View{}, after, rights.MemberFull, true},
 		{"full, and the person was limited before", after, after, rights.MemberFull, false},
 		{"full, and the person becomes full", after, before, rights.MemberFull, false},
-		{"unknown, and the person becomes limited", before, after, rights.MemberUnknown, false},
-		{"unknown, and the first list has the person limited", rights.View{}, after, rights.MemberUnknown, false},
+		{"unknown, and the person becomes limited", before, after, rights.MemberUnknown, true},
+		{"unknown, and the first list has the person limited", rights.View{}, after, rights.MemberUnknown, true},
+		{"unknown, and the list is unchanged", before, before, rights.MemberUnknown, false},
+		{"unknown, and the person was limited before", after, after, rights.MemberUnknown, false},
 		{"limited, and the person becomes limited", before, after, rights.MemberLimited, false},
 	} {
 		loss := row.before.Losses(row.after, colleague(ana, row.member, "KITE"))
@@ -221,8 +223,11 @@ func TestMissingMemberDoesNotInventALoss(t *testing.T) {
 	if err := after.Check(colleague(ana, rights.MemberUnknown, "MOTH")); !errors.Is(err, rights.ErrRenew) {
 		t.Errorf("an old token of a limited person, with an open project: %v, want %v", err, rights.ErrRenew)
 	}
-	if loss := before.Losses(after, colleague(ana, rights.MemberUnknown, "MOTH")); !slices.Equal(loss.Projects, []string{"MOTH"}) || loss.Membership {
-		t.Errorf("an old token with an open project whose person becomes limited: loss %+v, want MOTH", loss)
+	if loss := before.Losses(after, colleague(ana, rights.MemberUnknown, "MOTH")); !slices.Equal(loss.Projects, []string{"MOTH"}) || !loss.Membership {
+		t.Errorf("an old login with an open project whose person becomes limited: loss %+v, want MOTH and membership", loss)
+	}
+	if err := after.Check(colleague(ana, rights.MemberLimited, "KITE")); err != nil {
+		t.Errorf("a replacement token after the kind changes is refused: %v", err)
 	}
 	requireNoLoss(t, before.Losses(rights.View{}, colleague(ana, rights.MemberFull, "KITE")), "no list can be read")
 }
@@ -236,9 +241,9 @@ func TestAlreadyAdmittedAuthorityStillLosesWithUnknownWords(t *testing.T) {
 		name    string
 		subject rights.Subject
 	}{
-		{"future scope", rights.Subject{Person: ana, Colleague: true, Scope: "future", Member: rights.MemberFull, Granted: []string{"LARK"}}},
+		{"future scope", rights.Subject{Person: ana, Scope: "future", Member: rights.MemberFull, Granted: []string{"LARK"}}},
 		{"future membership", colleague(ana, "future", "LARK")},
-		{"old metadata", rights.Subject{Person: ana, Colleague: true, Granted: []string{"LARK"}}},
+		{"old metadata", rights.Subject{Person: ana, Granted: []string{"LARK"}}},
 	} {
 		if loss := before.Losses(held, row.subject); !loss.Hold {
 			t.Errorf("%s hid a new hold: %+v", row.name, loss)
@@ -246,5 +251,33 @@ func TestAlreadyAdmittedAuthorityStillLosesWithUnknownWords(t *testing.T) {
 		if loss := before.Losses(private, row.subject); !slices.Equal(loss.Projects, []string{"LARK"}) {
 			t.Errorf("%s hid a project loss: %+v", row.name, loss)
 		}
+	}
+}
+
+func TestVerifiedMemberIsTheOnlyColleagueEvidence(t *testing.T) {
+	t.Parallel()
+	view := rights.New(sourceList())
+	for _, row := range []struct {
+		name      string
+		member    rights.Member
+		project   string
+		admitted  bool
+		dependent bool
+	}{
+		{"full-public", rights.MemberFull, "MOTH", true, false},
+		{"limited-public-unnamed", rights.MemberLimited, "MOTH", false, true},
+		{"limited-private-named", rights.MemberLimited, "KITE", true, true},
+		{"old-public", rights.MemberUnknown, "MOTH", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			subject := rights.Subject{Person: ana, Member: row.member, Scope: rights.ScopePerson, Granted: []string{row.project}}
+			if err := view.Check(subject); (err == nil) != row.admitted {
+				t.Errorf("member %q with %s: verdict %v, admitted want %t", row.member, row.project, err, row.admitted)
+			}
+			if got := view.Dependent(subject); got != row.dependent {
+				t.Errorf("member %q with %s: dependent %t, want %t", row.member, row.project, got, row.dependent)
+			}
+			requireNoLoss(t, view.Losses(view, subject), "unchanged authority")
+		})
 	}
 }

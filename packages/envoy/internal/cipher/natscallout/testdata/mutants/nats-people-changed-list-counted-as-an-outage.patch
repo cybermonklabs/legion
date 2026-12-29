@@ -1,0 +1,14 @@
+# nats-people-changed-list-counted-as-an-outage: a changed access snapshot is counted as a failed read instead of a retry.
+# package: ./cmd/cipherd/
+# must fail: TestTheConfiguredSourceJudgesBothLoginStoresAndCountsAChangedList
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -147,7 +147,7 @@
+ 	ended := p.metrics.Reading(ctx, natscallout.ReadProjectList)
+ 	id, differs, err := p.lists.Hold(ctx, session, list, lasts)
+ 	if errors.As(err, new(*people.Changed)) {
+-		ended(natscallout.ReadChanged, nil)
++		ended(natscallout.ReadOK, err)
+ 		return id, differs, err
+ 	}
+ 	ended(natscallout.ReadOK, err)

@@ -1,0 +1,14 @@
+# nats-people-changed-list-refuses-the-connection: a changed list sends the same admitted authority back for a new connection instead of judging it again.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAListThatChangedIsJudgedAgainInTheSameSignIn/the_right_stands
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -130,7 +130,7 @@
+ 		id, differs, err := deps.Lists(ctx, answer.Session, list, ends.Sub(asked))
+ 		var changed *people.Changed
+ 		switch {
+-		case errors.As(err, &changed):
++		case errors.As(err, &changed) && false:
+ 			state = &changed.State
+ 			if valid.right == nil {
+ 				return "", time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)

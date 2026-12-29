@@ -17,4 +17,4 @@
 +}
  
  func (s Store) selectRowAndNewestChange() string {
- 	return `select p.session is not null, ` + pathColumns + `,
+ 	return `with access as (` + people.SelectReading(s.Schema, "$4") + `)

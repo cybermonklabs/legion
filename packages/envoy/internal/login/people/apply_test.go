@@ -268,7 +268,7 @@ func TestCutOffPollingContinuesThroughLossAndLift(t *testing.T) {
 	body := accessList(t, true)
 	apply(t, a, 10, body)
 	lost := apply(t, a, 11, accessList(t, false, "person@example.com"))
-	subject := rights.Subject{Person: "person@example.com", Colleague: true, Scope: rights.ScopePerson, Granted: []string{"P"}}
+	subject := rights.Subject{Person: "person@example.com", Member: rights.MemberFull, Scope: rights.ScopePerson, Granted: []string{"P"}}
 	if state := readApplied(t, a); !state.Usable || !errors.Is(state.Source.Rights.Check(subject), rights.ErrHeld) {
 		t.Fatalf("cut-off loss did not refuse authority while keeping contact usable: %+v", state)
 	}
