@@ -48,6 +48,23 @@ function sameRequest(first: ReviewRequest, second: ReviewRequest) {
   );
 }
 
+async function originalQuestion(ask: Record<string, unknown>, id: string) {
+  if (ask.edited_at == null) return ask.question;
+  const response = await learningDispatchGet(`/api/v1/asks/${id}`);
+  const body = asObject(response.body);
+  const current = asObject(body?.ask);
+  const edits = body?.edits;
+  const original = asObject(asObject(Array.isArray(edits) ? edits[0] : undefined)?.previous);
+  if (
+    response.status !== 200 ||
+    current?.id !== id ||
+    current.kind !== "question" ||
+    typeof original?.question !== "string"
+  )
+    throw new Error(`Cannot verify the original wording of review ask ${id}`);
+  return original.question;
+}
+
 async function findReviewAsk(intents: readonly ReviewIntent[]) {
   const first = intents[0];
   if (!first) return;
@@ -61,7 +78,6 @@ async function findReviewAsk(intents: readonly ReviewIntent[]) {
     const author = asObject(ask?.author);
     if (
       ask?.kind !== "question" ||
-      ask.question !== first.question ||
       String(ask.asked_of ?? ask.waiting_on_person ?? "").toLowerCase() !== first.owner ||
       author?.kind !== "session" ||
       author.proven !== true ||
@@ -69,7 +85,8 @@ async function findReviewAsk(intents: readonly ReviewIntent[]) {
     )
       continue;
     const ref = `${first.ref}/ask/${String(ask.id)}`;
-    if (reviewAskId(ref)) matches.add(ref);
+    const id = reviewAskId(ref);
+    if (id && (await originalQuestion(ask, id)) === first.question) matches.add(ref);
   }
   if (matches.size > 1)
     throw new Error(`More than one native learning review ask exists for ${first.ref}`);

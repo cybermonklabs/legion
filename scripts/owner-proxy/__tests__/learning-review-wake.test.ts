@@ -21,7 +21,7 @@ const dispatch = `#!/usr/bin/env bun
 const args = process.argv.slice(2);
 const route = new URL(args[args.indexOf('--path') + 1], 'http://dispatch.fixture.invalid');
 const state = await Bun.file(process.env.LEARNING_REVIEW_FIXTURE).json();
-const { review, ordinary, parent, closed, unreadable } = state;
+const { review, ordinary, parent, closed, unreadable, history } = state;
 let body;
 if (route.pathname === '/api/v1/events/log') {
   body = route.searchParams.get('after') === '20' ? [
@@ -42,6 +42,13 @@ if (route.pathname === '/api/v1/events/log') {
   }
   body = ordinary.issue_key === review.issue_key && ordinary.artifact_id === review.artifact_id
     ? [ordinary, review] : [review];
+} else if (route.pathname.startsWith('/api/v1/asks/')) {
+  const id = route.pathname.split('/').at(-1);
+  const ask = [review, ordinary].find((candidate) => candidate.id === id);
+  const edits = history?.[id];
+  if (!ask || !edits || route.search)
+    throw new Error('The ask history request did not bind the native ask ID');
+  body = { ask, edits };
 } else {
   throw new Error('Unserved Dispatch fixture request ' + route.pathname);
 }
@@ -70,6 +77,7 @@ for (const scenario of [
   "published file",
   "pending document",
   "answered before receipt",
+  "answered after a wording edit",
   "unreadable document listing",
 ] as const) {
   test(`wake leaves ${scenario} review ask with the owner`, async () => {
@@ -79,7 +87,8 @@ for (const scenario of [
       const config = join(dir, "config.yaml");
       const state = join(dir, "dispatch.json");
       const file = scenario === "published file";
-      const closed = scenario === "answered before receipt";
+      const edited = scenario === "answered after a wording edit";
+      const closed = scenario === "answered before receipt" || edited;
       const unreadable = scenario === "unreadable document listing";
       const parent = file ? directParent : documentParent;
       const ref = file ? directRef : documentRef;
@@ -92,10 +101,10 @@ for (const scenario of [
         id: reviewId,
         kind: "question",
         created_at: opened,
-        question,
+        question: edited ? "Restore the old text if this principle is incorrect." : question,
         asked_of: owner,
         author,
-        edited_at: null,
+        edited_at: edited ? new Date(now.getTime() - 1000).toISOString() : null,
         state: closed ? "answered" : "open",
         waiting_on: "human",
         ...(closed && { answer: { user: owner, at: now.toISOString(), selected: ["Revert"] } }),
@@ -104,14 +113,31 @@ for (const scenario of [
         ...review,
         id: ordinaryId,
         state: "open",
-        author: { ...author, proven: false },
+        author: edited ? author : { ...author, proven: false },
+        question,
+        answer: undefined,
         ...(unreadable && { artifact_id: undefined, issue_key: "SMOKE-297" }),
       };
       await symlink(process.execPath, join(dir, "bun"));
       await writeFile(join(dir, "dispatch"), dispatch, { mode: 0o700 });
       await writeFile(join(dir, "envoy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
       await writeFile(join(dir, "agent-secrets"), broker, { mode: 0o700 });
-      await writeFile(state, JSON.stringify({ review, ordinary, parent, closed, unreadable }));
+      const history = edited
+        ? {
+            [reviewId]: [
+              { previous: { question } },
+              { previous: { question: "Confirm the earlier text can be restored." } },
+            ],
+            [ordinaryId]: [
+              { previous: { question: "Review the handoff notes." } },
+              { previous: { question } },
+            ],
+          }
+        : undefined;
+      await writeFile(
+        state,
+        JSON.stringify({ review, ordinary, parent, closed, unreadable, history })
+      );
       const ledger = openLedger(path);
       const agent = { session: author.id, actor: `agent:${author.id}` };
       const round = await ledger.append(
