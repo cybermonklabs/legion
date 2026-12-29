@@ -16,6 +16,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { timeLeft, until } from "@legion/test-fixtures/wait";
 import { SQL, type Subprocess } from "bun";
 import { z } from "zod";
+import { dispatchJsonLogLine } from "../../../scripts/e2e/lib/dispatch-log-line";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
 import {
   checkoutBinaries,
@@ -73,7 +74,7 @@ export const PROBE_CHECK = "probe-passes";
 const OTHER_JOBS_CHECK = "second-probe-passes";
 
 const DPOP_KEY_LINE = "broker: the proxy's DPoP key";
-const ACCESS_MESSAGE = "dispatch: request";
+const ACCESS_LINE = "dispatch: request";
 const LOG_READ_AGENT = "ci-results-stack-log-read/";
 
 const PROBE_SPEC = `---
@@ -279,6 +280,15 @@ function linesAfter(file: string, from: number): string[] {
   const end = text.lastIndexOf(0x0a) + 1;
   if (end <= from) return [];
   return text.subarray(from, end).toString("utf8").split("\n").slice(0, -1);
+}
+
+function accessLinesAfter(file: string, from: number): Record<string, unknown>[] {
+  return linesAfter(file, from).flatMap((line) => {
+    const read = dispatchJsonLogLine(line);
+    return read?.message === ACCESS_LINE
+      ? [{ ...read.fields, message: read.message, severity: read.severity }]
+      : [];
+  });
 }
 
 interface Front {
@@ -532,7 +542,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       );
       await until(
         "Dispatch's log to hold the line of the stack's own read, which it writes after each line of a request answered before",
-        () => loggedLine(dispatchLog, ACCESS_MESSAGE, { user_agent: agent })
+        () => accessLinesAfter(dispatchLog, 0).find((line) => line.user_agent === agent)
       );
     };
 
@@ -604,10 +614,8 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
           brokers: brokerLogs.map((log, i) =>
             records(linesAfter(log, mark.brokers[i] ?? 0).join("\n"))
           ),
-          access: records(linesAfter(dispatchLog, mark.dispatch).join("\n")).filter(
-            (record) =>
-              record.message === ACCESS_MESSAGE &&
-              !String(record.user_agent).startsWith(LOG_READ_AGENT)
+          access: accessLinesAfter(dispatchLog, mark.dispatch).filter(
+            (line) => !String(line.user_agent).startsWith(LOG_READ_AGENT)
           ),
         };
       },

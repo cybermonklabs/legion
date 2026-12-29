@@ -418,6 +418,19 @@ The parent records each direct message a subagent took in its own session file (
 The tools use the parent's address only after a successful registration with a listener that has never advertised direct subagent support.
 Once the listener advertises that support, failed registration or a missing capability returns an error instead of using the parent's address.
 
+A subagent that cannot be woken is given up when it has taken none of its direct messages for 30 seconds, counted from the first one it could not take.
+So is one that ends for good while a message for it waits.
+A subagent that is at work and slow to write a message keeps its address, and the listener sends the message again.
+The parent then gets one card with the subagent's name, each sender and what they wrote, and the plugin answers those messages as delivered only once the card is in the conversation.
+Later mail for the address reaches the parent in short cards.
+Mail that comes in the first 30 seconds after the end shares one card at the end of that time, because the listener can hold a refused message back that long.
+Once no mail has come for 60 seconds of one unbroken connection, the plugin takes the address out of the registration, and the listener answers a send to it with 404.
+A subagent that comes back to work ends the count.
+One that comes back later takes its address back, and with it the mail that no card to its parent holds.
+A text the card had to cut is whole in the session file, in an `envoy-ended-subagent-mail` entry.
+After a restart the plugin keeps the addresses of the subagents that ran before it until each comes back, or until its waiting mail has reached the parent the same way.
+That card names the subagent by its address when it has not been back since the restart, since names are not recorded.
+
 `envoy_publish` uses the parent's session as the source when it can find the parent.
 The listener forwards a role message to no holder that is the message's own source, so a
 subagent's `envoy_publish` to a role its parent holds reaches no session.
