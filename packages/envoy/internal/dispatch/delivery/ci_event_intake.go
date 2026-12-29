@@ -141,7 +141,7 @@ func newCILane(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, lea
 	intake := &CIIntake{
 		tuning: tuning, nats: client, pool: pool, leases: leases, registry: registry, holder: uuid.New(),
 		stream: stream, durable: durable, positionKey: positionKey, held: map[uint64]bool{}, pending: map[uint64][]func(cievents.HeldMessage){},
-		openHeads: openHeadMarks{pool: pool, log: tuning.log, durable: durable},
+		openHeads: openHeadMarks{pool: pool, log: tuning.log.With("durable", durable), intake: "dispatch ci intake"},
 	}
 	if durable == bus.DispatchCIDurable {
 		intake.replayer = cievents.NewReplayer(registry, intake.publishReplay)

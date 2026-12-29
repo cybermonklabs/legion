@@ -12,13 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // An issue routed to a role no session holds keeps the route's copy of a new comment for that
@@ -122,7 +122,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			if route == nil || route.postIntentComment == "" {
 				t.Fatalf("the event's destinations hold no route copy decided by the comment's intents: %+v", to.list)
 			}
-			route.forward = forwardOf(role, item, roles.Resolution{State: roles.Unclaimed}, nil, time.Now())
+			route.forward = forwardOf(role, item, roleresolution.Resolution{State: roleresolution.Unclaimed}, nil, time.Now())
 			if route.forward.keptFor != role {
 				t.Fatalf("the route's forward for an unclaimed role keeps for %q, want %q", route.forward.keptFor, role)
 			}
@@ -228,7 +228,7 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 
 		rig.published.setRefuse(func(item contracts.Envelope) error {
 			if strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix) {
-				return bus.ErrNotAcknowledged
+				return envoybustest.ErrNotAcknowledged
 			}
 			return nil
 		})
@@ -412,10 +412,9 @@ func TestTheRelaysSettleFencesItsHoldAfterItsWrites(t *testing.T) {
 	}
 }
 
-// The relay stamps first_tried_at on the try that first reaches the listener and never again: the
-// listener take-over window is counted from it (intentShouldRetry). A reader of delivery_intents
-// that leaves the column out reads every intent as never tried, which is what the rig's own reader
-// did (the simplify pass's reuse finding on the test helpers).
+// The relay stamps first_tried_at right before the send that first reaches the listener, after the
+// claims that try makes, and never again: the listener take-over window is counted from it
+// (intentShouldRetry).
 func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 	t.Parallel()
 	const session = "s-first-tried"
@@ -433,11 +432,11 @@ func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 		t.Fatalf("the mention's intent settled as %+v, want sent", settled)
 	}
 	if settled.FirstTriedAt == nil {
-		t.Fatalf("the settled intent %+v names no first try, want the moment the relay took its claim for the send: "+
+		t.Fatalf("the settled intent %+v names no first try, want the moment right before the relay's send: "+
 			"the listener take-over window is counted from it", settled)
 	}
-	if settled.ClaimedAt == nil || settled.FirstTriedAt.After(*settled.ClaimedAt) {
-		t.Fatalf("the settled intent's first try %v is after its claim %v, want the claim of the try that stamped it",
+	if settled.ClaimedAt == nil || !settled.FirstTriedAt.After(*settled.ClaimedAt) {
+		t.Fatalf("the settled intent's first try %v is not after its claim %v, want it stamped once the try that sent it had claimed it",
 			settled.FirstTriedAt, settled.ClaimedAt)
 	}
 }
