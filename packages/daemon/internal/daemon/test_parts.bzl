@@ -189,6 +189,7 @@ def daemon_test_parts(daemon_test_env):
         srcs = PLUGIN_SOURCES + [
             "//:bazel_pins",
             "//packages/claude-envoy:tree",
+            "//plugins/host-abi:tree",
         ],
         command = [
             "bash",

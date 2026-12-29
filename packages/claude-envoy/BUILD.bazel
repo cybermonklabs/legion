@@ -434,6 +434,7 @@ filegroup(
     srcs = _PACKAGE + [
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
+        "//plugins/host-abi:srcs",
     ],
     visibility = [
         "//packages/envoy-client:__pkg__",
