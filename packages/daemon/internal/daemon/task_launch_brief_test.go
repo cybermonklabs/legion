@@ -288,7 +288,7 @@ Use the work delivered by the original child.
 	if editedAt < 0 {
 		t.Fatalf("the acceptance brief omitted edited instructions %q:\n%s", newText, brief)
 	}
-	briefParagraphWith(t, brief[editedAt+len(newText):], "Dependency "+child+".", "/api/v1/issues/"+child+"/events?ids="+evidence)
+	briefParagraphWith(t, brief[editedAt+len(newText):], "Dependency "+child+".", "/api/v1/issues/"+child+"/events?ids="+evidence+")")
 }
 
 func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
