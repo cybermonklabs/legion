@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -79,15 +80,16 @@ func TestInboxReaderSeedsTheReadersInbox(t *testing.T) {
 			types[entry.Type]++
 		}
 	}
-	if types[inbox.TypeQuestion] != 20 || types[inbox.TypeDecision] != 20 || types[inbox.TypeApproval] != 20 || len(page.Asks) != 60 {
-		t.Errorf("ask entries by type %v (%d), want 20 of each of question, decision and approval; the reader's asks not listed: %s",
-			types, len(page.Asks), unlistedReaderAsks(t, database, small.reader, page.Asks))
+	each := small.reader.AsksOfEachType
+	if types[inbox.TypeQuestion] != each || types[inbox.TypeDecision] != each || types[inbox.TypeApproval] != each || len(page.Asks) != 3*each {
+		t.Errorf("ask entries by type %v (%d), want %d of each of question, decision and approval; the reader's asks not listed: %s",
+			types, len(page.Asks), each, unlistedReaderAsks(t, database, small.reader, page.Asks))
 	}
 	if len(page.Threads) != 14 || len(page.Agents) != 6 {
 		t.Errorf("%d thread entries and %d agent entries, want 14 and 6", len(page.Threads), len(page.Agents))
 	}
-	if page.Counts.AsksWaiting != 60 || page.Counts.ThreadsUnread != 11 {
-		t.Errorf("counts %+v, want 60 asks waiting and 11 unread threads (10 comment threads, 1 conversation)", page.Counts)
+	if page.Counts.AsksWaiting != 3*each || page.Counts.ThreadsUnread != 11 {
+		t.Errorf("counts %+v, want %d asks waiting and 11 unread threads (10 comment threads, 1 conversation)", page.Counts, 3*each)
 	}
 	var dismissed, answered, mentions int
 	if err := database.Pool.QueryRow(ctx, `
@@ -100,7 +102,7 @@ func TestInboxReaderSeedsTheReadersInbox(t *testing.T) {
 	if dismissed != 8 || answered != 4 || mentions != 2 {
 		t.Errorf("%d dismissed threads, %d answered asks' threads, %d comments mentioning the reader; want 8, 4, 2", dismissed, answered, mentions)
 	}
-	if !bytes.Contains(report.Bytes(), []byte("inbox reader "+reader+": 60 open asks waiting, 14 Inbox threads (10 unread), 12 dismissed threads, 6 conversations")) {
+	if line := fmt.Sprintf("inbox reader %s: %d open asks waiting, 14 Inbox threads (10 unread), 12 dismissed threads, 6 conversations", reader, 3*each); !strings.Contains(report.String(), line) {
 		t.Errorf("the report names no inbox reader line:\n%s", report.String())
 	}
 }
@@ -126,6 +128,9 @@ func TestTheInboxReadersAsksAndCommentsAreOfOpenPublicIssues(t *testing.T) {
 		t.Fatalf("the plan holds %d closed public issues and %d open private ones, want at least one of each", closedPublic, openPrivate)
 	}
 	check := func(kind string, k, issue, document int) {
+		if issue < 0 && document < 0 {
+			t.Errorf("the reader's %s %d is of no issue and no document", kind, k)
+		}
 		if issue >= 0 && (p.issues[issue].closed() || private(p.issues[issue].Project)) {
 			t.Errorf("the reader's %s %d is of issue %s, which is closed or private", kind, k, p.issues[issue].Key)
 		}
@@ -138,6 +143,38 @@ func TestTheInboxReadersAsksAndCommentsAreOfOpenPublicIssues(t *testing.T) {
 	}
 	for k, comment := range p.comments[p.reader.firstComment:] {
 		check("comment", k, comment.Issue, comment.Document)
+	}
+}
+
+func TestTheInboxReadersPlanHoldsWhatItsHelpPromises(t *testing.T) {
+	t.Parallel()
+	r := seedRun{sizes: seedSizes(expertPressProfile, 0.001, "inbox-reader@example.com")}
+	if err := r.startDraw(); err != nil {
+		t.Fatal(err)
+	}
+	reader := r.plan.reader
+	questions, decisions, approvals := len(reader.questions), len(reader.decisions), len(reader.approvals)
+	if questions != decisions || decisions != approvals {
+		t.Errorf("the plan holds %d questions, %d decisions and %d approvals, want as many of each", questions, decisions, approvals)
+	}
+	mentions := 0
+	for _, comment := range r.plan.comments[reader.firstComment:] {
+		if comment.MentionsPerson == reader.Login {
+			mentions++
+		}
+	}
+	if mentions != 30 {
+		t.Errorf("%d planned comments mention the reader, want 30", mentions)
+	}
+	var help bytes.Buffer
+	if code := run(t.Context(), []string{"-h"}, io.Discard, &help); code != 2 {
+		t.Fatalf("run -h = %d, want 2", code)
+	}
+	dismissed := len(reader.roots) - reader.Threads
+	planned := fmt.Sprintf("%d open asks waiting on it, %d Inbox threads (%d unread), %d agent conversations (%d unread), %d,%03d dismissed threads and %d answered asks",
+		questions+decisions+approvals, reader.Threads, reader.Unread, reader.Conversations, reader.UnreadConversations, dismissed/1000, dismissed%1000, len(reader.answered))
+	if !strings.Contains(help.String(), planned) {
+		t.Errorf("the plan holds %s, and the help of --inbox-reader promises another reader:\n%s", planned, help.String())
 	}
 }
 
