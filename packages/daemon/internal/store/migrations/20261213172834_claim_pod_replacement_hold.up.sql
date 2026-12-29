@@ -8,8 +8,8 @@
 -- departure from that process, clears them. No earlier row proves a preparation, so all three
 -- columns start empty. This adds no run row, backfill, outbox kind or public wire field.
 --
--- Before rollback, resolve every preparation while all daemons still understand these fields,
--- as docs/rollbacks/20261213172834_claim_pod_replacement_hold.md requires. An older daemon does
+-- Before rollback, resolve every preparation while all daemons still understand these fields.
+-- An older daemon does
 -- not honor them. If an actual act cannot be resolved, retain this schema and the newer daemon
 -- and report the unresolved state; do not clear the preparation to permit downgrade. Once the
 -- read is empty, stop every daemon on the database and run this way back before older ones.

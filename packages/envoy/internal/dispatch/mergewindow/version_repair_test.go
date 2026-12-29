@@ -103,6 +103,7 @@ func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	x := newPair(t)
+	x.h.Evaluator.FactWait = -1
 	h, w := x.h, x.w
 	h.Approve(2, x.q)
 	h.Evaluator.Worker = cleanWorker(t, conflicts.MethodVersion+1)
@@ -119,6 +120,7 @@ func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
 	worker, requests := countingWorker(t, h)
 	h.Evaluator.Worker = worker
