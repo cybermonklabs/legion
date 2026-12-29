@@ -1166,7 +1166,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		if deref(attempt.SessionID) != actor.ID {
 			dropDirectRefusal(r.Context(), comment)
 		}
-		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
+		writeError(w, r, apicode.ReplyForbidden, outcomeOfAnotherSession)
 		return
 	}
 	var followsUp *model.Comment

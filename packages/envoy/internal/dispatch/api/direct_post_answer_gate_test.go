@@ -154,7 +154,7 @@ func withMember(body map[string]any, name string, value any) map[string]any {
 // 403. W, which wrote in the conversation, passes the gate and no more: it takes no attempt, by a
 // token of its session or of the person, is given S's stored answer, which it may read, and never
 // S's stored take; naming S it is 403 ACTOR_SESSION_MISMATCH. S's confirmed successor answers, and
-// takes nothing and reports no command's outcome. No refusal of what a session may do is kept, so S
+// takes nothing and reports no command's outcome, not even by repeating S's under its key. No refusal of what a session may do is kept, so S
 // is judged for itself under the key T, W or its successor was refused under. The shared agent token
 // answers and takes as the session its body names. While the listener does not answer, the
 // successor's request is 503 on every route.
@@ -254,6 +254,12 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 					return rig.sendGated(t, route, successor, command, 1, outcomeKey, ran)
 				}, http.StatusForbidden, "REPLY_FORBIDDEN", text, answer)
 				requireGatePassed(t, "S's outcome", rig.sendGated(t, route, s, command, 1, outcomeKey, ran))
+				for _, other := range []struct{ name, token string }{{"the successor", successor}, {"W", w}} {
+					rig.requireStopped(t, other.name+"'s repeat of S's outcome", command, func() *httptest.ResponseRecorder {
+						return rig.sendGated(t, route, other.token, command, 1, outcomeKey, ran)
+					}, http.StatusForbidden, "REPLY_FORBIDDEN", text, answer)
+				}
+				requireGatePassed(t, "S's repeat of its outcome", rig.sendGated(t, route, s, command, 1, outcomeKey, ran))
 			} else {
 				taken := rig.post(t, "v1", directSession, text)
 				takenKey := uuid.NewString()

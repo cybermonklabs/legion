@@ -1219,6 +1219,38 @@ func TestAPostToOneAgentWhoseTextNamesAnotherIsThatAgentsMessageOnEveryRoute(t *
 	}
 }
 
+// An edit that names the post's agent again leaves the agent's callback on the message route: the
+// post's recipient is the one it was sent to, whatever an edit does to its mentions.
+func TestAnEditThatNamesTheRecipientAgainLeavesTheMessageCallback(t *testing.T) {
+	t.Parallel()
+	rig := newMessageRouteRig(t)
+	link := "[@S](dispatch://agent/" + directSession + ")"
+	for name, input := range map[string]map[string]any{
+		"a post sent to one agent": {"body": "Can this ship?", "delivery": "steer", "mentions": []map[string]any{{"target": "session:" + directSession}}},
+		"a comment that names one": {"body": link + " can this ship?"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			created := sendAs(t, rig.handler, "/api/v1/issues/"+rig.issue+"/comments", input)
+			if created.Code != http.StatusCreated {
+				t.Fatalf("the post: status=%d body=%s", created.Code, created.Body.String())
+			}
+			id := postID(t, created)
+			awaitIntentsSettled(t, rig.database, id)
+			for _, body := range []string{"Can this ship today?", link + ", can this ship today?"} {
+				edited := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": body}, "alice")
+				if edited.Code != http.StatusOK {
+					t.Fatalf("the edit to %q: status=%d body=%s", body, edited.Code, edited.Body.String())
+				}
+			}
+			awaitIntentsSettled(t, rig.database, id)
+			answered := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+id+"/reply", sessionAnswer(directSession, "It can."))
+			if answered.Code != http.StatusCreated {
+				t.Errorf("S's answer after the edits: status=%d body=%s, want 201", answered.Code, answered.Body.String())
+			}
+		})
+	}
+}
+
 // A page of the build before release 1 that stays open sends a person's reply as {body, reply_to},
 // with delivery where its text names an agent and never with mentions, whether its thread is an old
 // message's or a New thread. The reply goes to the agent that the
