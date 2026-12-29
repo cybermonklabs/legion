@@ -16,11 +16,12 @@ const compareShownMost = 100
 // CompareSnapshotServers reads the databases of two servers, each named by its socket directory, and
 // fails where they differ. It is the compare command of a postgres_snapshot builder whose action
 // checks its archive (check = True, bazel/postgres/pg_snapshot_check.sh): the archive restored as a
-// test's service restores it, against a second build on a test service's settings. It reads every
-// database but postgres and the two templates PostgreSQL makes, so Open's template and each Snapshot
-// template (snapshotDatabaseFacts). A server with no such database, or whose databases hold no table
-// or no planner statistic, fails it too, since an equality of nothing proves nothing. Open's
-// template alone, a migrated schema that nothing analyzed, holds no statistic.
+// test's service restores it, against a second build on the settings the snapshot build runs at
+// (pg_snapshot.sh's: its fixed clock, autovacuum off). It reads every database but postgres and the
+// two templates PostgreSQL makes, so Open's template and each Snapshot template
+// (snapshotDatabaseFacts). A server with no such database, or whose databases hold no table or no
+// planner statistic, fails it too, since an equality of nothing proves nothing. Open's template
+// alone, a migrated schema that nothing analyzed, holds no statistic.
 func CompareSnapshotServers(socketA, socketB string) error {
 	ctx := context.Background()
 	type side struct {

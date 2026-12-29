@@ -66,7 +66,6 @@ type listCorpus struct {
 	stating    int
 	trees      int
 	depth      int
-	vacuums    int
 	census     speedcorpus.ListCensus
 }
 
@@ -77,7 +76,7 @@ func (c listCorpus) String() string {
 		"issues %d heap pages and %d TOAST pages, whole row avg %.0f (p50 %d, p90 %d, p99 %d) B, "+
 		"search avg %.0f (p50 %d, p90 %d, p99 %d, max %d; %d/%d > 2000 B), "+
 		"title_lexemes %.0f, title %.0f, labels %.0f, created_by %.0f, claimed_by %.0f B; "+
-		"written at %s, settled after %d vacuums",
+		"written at %s",
 		listCorpusIssues, listCorpusProjects, c.done, c.parented, listCorpusPriorities,
 		listCorpusAdvancing, c.stating, c.trees, c.depth, listCorpusLargest, c.priorities[0], listCorpusLargestOpen,
 		c.census.PrimaryArtifacts, c.census.HeapPages, c.census.ToastPages,
@@ -85,7 +84,7 @@ func (c listCorpus) String() string {
 		c.census.SearchAvg, c.census.SearchP50, c.census.SearchP90, c.census.SearchP99, c.census.SearchMax,
 		c.census.SearchOver2000, c.census.Issues,
 		c.census.TitleLexemesAvg, c.census.TitleAvg, c.census.LabelsAvg, c.census.CreatedByAvg, c.census.ClaimedByAvg,
-		c.written.Format(time.RFC3339), c.vacuums)
+		c.written.Format(time.RFC3339))
 }
 
 // seedListCorpus clones the list corpus's template (speedcorpus.ListFilled): on a server restored
@@ -102,7 +101,7 @@ func seedListCorpus(t *testing.T) listCorpus {
 	corpus := listCorpus{
 		database: database, written: written.Written, priorities: written.Priorities, gone: written.Gone,
 		done: written.Done, parented: written.Parented, stating: written.Stating, trees: written.Trees,
-		depth: written.Depth, vacuums: written.Vacuums, census: written.Census,
+		depth: written.Depth, census: written.Census,
 	}
 	corpus.hold(t)
 	return corpus
