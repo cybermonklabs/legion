@@ -989,10 +989,11 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 	var micros *int64
 	if err := o.deps.Store.Pool.QueryRow(ctx, `
 		select (extract(epoch from min(next_attempt_at) - now()) * 1000000)::bigint
-		from events
+		from events e
 		where published_at is null
 		  and next_attempt_at is not null
 		  and (payload ->> 'pending') is distinct from 'true'
+		  and `+architectFactReady+`
 	`).Scan(&micros); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)

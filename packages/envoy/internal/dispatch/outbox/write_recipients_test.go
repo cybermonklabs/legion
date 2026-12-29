@@ -1,12 +1,17 @@
 package outbox
 
 import (
+	"context"
 	"maps"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify(t *testing.T) {
@@ -50,6 +55,129 @@ func TestTheReportOfAnUnsubscribeNamesNobody(t *testing.T) {
 		if named := len(chosen[0].Subjects)+len(chosen[0].Items) > 0; named != tc.names {
 			t.Errorf("%s: the write's answer names topics %q and recipients %+v, want some: %v", tc.name, chosen[0].Subjects, chosen[0].Items, tc.names)
 		}
+	}
+}
+
+type architectScopeReader struct {
+	heldRoles
+	read func(context.Context, string) (roleresolution.SessionEntry, error)
+}
+
+func (r architectScopeReader) Holder(ctx context.Context, id string) (roleresolution.SessionEntry, error) {
+	return r.read(ctx, id)
+}
+
+func TestWriteRecipientSelectionReadsArchitectScopeOncePerPass(t *testing.T) {
+	ctx := t.Context()
+	first := childArchitectScope{"PUB-1", "PRIV"}
+	second := childArchitectScope{"PUB-2", "PRIV"}
+	scopes := map[childArchitectScope]struct{}{first: {}, second: {}}
+	look := &lookups{
+		privateArchitectProjects: map[string]bool{"PRIV": true},
+		architects: map[string]architectRoute{
+			first.issue: {session: "holder"}, second.issue: {session: "holder"},
+		},
+	}
+	for _, tc := range []struct {
+		name    string
+		stamp   int64
+		err     error
+		pending bool
+	}{
+		{name: "unreadable", stamp: 2, err: context.DeadlineExceeded, pending: true},
+		{name: "registered service", stamp: 2},
+		{name: "stale service", stamp: 1, pending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			deps := Deps{Sessions: architectScopeReader{read: func(gotCtx context.Context, id string) (roleresolution.SessionEntry, error) {
+				if gotCtx != ctx || id != "holder" {
+					t.Fatalf("scope lookup selected %q with original context = %t", id, gotCtx == ctx)
+				}
+				reads++
+				return roleresolution.SessionEntry{UpdatedAt: 2, CredentialAt: tc.stamp}, tc.err
+			}}}
+			look.checkChildArchitectScopes(ctx, deps.readArchitectScope, scopes)
+			for scope := range scopes {
+				route, err := look.issueArchitect(scope.issue, scope.childProject)
+				if err != nil || route.scopePending != tc.pending {
+					t.Errorf("%s scope pending = %t, error = %v, want pending = %t", scope.issue, route.scopePending, err, tc.pending)
+				}
+			}
+			if reads != 1 {
+				t.Errorf("read holder registration %d times for two facts, want 1", reads)
+			}
+		})
+	}
+}
+
+func TestAPrivateChildFactWaitsForAnArchitectWhoCanReadIt(t *testing.T) {
+	t.Parallel()
+	for _, next := range []string{"limited", "authorized"} {
+		t.Run(next, func(t *testing.T) {
+			privateChildFactWaitsForArchitect(t, next)
+		})
+	}
+}
+
+func privateChildFactWaitsForArchitect(t *testing.T, next string) {
+	t.Helper()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "TT-1", new("session:limited"))
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'Private', 'alice', 'private')`)
+	exec(`insert into issues (key, project_key, number, title, created_by, rank, parent_key)
+		values ('PRIV-1', 'PRIV', 1, 'Private child', '{"kind":"user","id":"alice"}', 'V', 'TT-1')`)
+	exec(`insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven)
+		values ('TT-1', 'architect', 'limited', 'parent-architect', true)`)
+	fact := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("TT-1"), Type: contracts.DispatchChildStatus, Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{contracts.DispatchChildKeyField: "PRIV-1", "from": "todo", "to": "in_progress"},
+	})
+	publisher := &recordingPublisher{}
+	expanded := false
+	deps := Deps{Store: database, Broker: broker, Publisher: publisher, Sessions: architectScopeReader{
+		read: func(_ context.Context, holder string) (roleresolution.SessionEntry, error) {
+			projects := []string{"TT"}
+			if expanded && holder == next {
+				projects = append(projects, "PRIV")
+			}
+			return roleresolution.SessionEntry{Projects: projects, BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}, nil
+		},
+	}}
+	outbox := holding(t, deps)
+	outbox.scan(ctx, unfenced{})
+	var owed []string
+	var published bool
+	if err := database.Pool.QueryRow(ctx, `select owed_keys, published_at is not null from events where id = $1`,
+		fact.ID).Scan(&owed, &published); err != nil {
+		t.Fatal(err)
+	}
+	ownerTopics := []string{"notifications.dispatch.issue.TT-1.child.status", "notifications.dispatch.issue.TT.TT-1.child.status"}
+	topics := func() []string {
+		var got []string
+		for _, envelope := range publisher.all() {
+			got = append(got, envelope.Topic)
+		}
+		return got
+	}
+	if got := topics(); published || !slices.Equal(owed, []string{model.OwedIssueArchitect}) || !slices.Equal(got, ownerTopics) {
+		t.Fatalf("private fact reached %v, published=%t, owed=%v. Want only %v with custody retained", got, published, owed, ownerTopics)
+	}
+	exec(`update issue_role_session_holders set session = $1 where issue_key = 'TT-1' and role = 'architect'`, next)
+	expanded = true
+	exec(`update events set next_attempt_at = now() - interval '1 second' where id = $1`, fact.ID)
+	outbox.scan(ctx, unfenced{})
+	want := append(ownerTopics, contracts.LegacyAgentSubject(next))
+	if got := topics(); !slices.Equal(got, want) || publishedAt(t, database, fact.ID) == nil {
+		t.Fatalf("private fact reached %v after the handover, want %v and the original fact settled", got, want)
 	}
 }
 

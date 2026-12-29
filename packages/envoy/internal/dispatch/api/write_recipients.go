@@ -236,9 +236,7 @@ func (s *server) visibleCommittedWriteIDs(ctx context.Context, ids []int64, view
 	if viewerErr != nil || s.deps.Store == nil {
 		return []int64{}
 	}
-	if access.SeesEveryRow(viewer) {
-		return ids
-	}
+	allRows := access.SeesEveryRow(viewer)
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select e.id, coalesce(e.project_key, i.project_key, a.project_key, ''),
 		       e.type, coalesce(e.payload->>'`+contracts.DispatchChildKeyField+`', '')
@@ -246,7 +244,8 @@ func (s *server) visibleCommittedWriteIDs(ctx context.Context, ids []int64, view
 		join events e on e.id = wanted.id
 		left join issues i on i.key = e.issue_key
 		left join artifacts a on a.id = e.artifact_id
-		order by wanted.position`, ids)
+		where e.type <> $2
+		order by wanted.position`, ids, model.ControllerFeedEventType)
 	if err != nil {
 		return []int64{}
 	}
@@ -258,7 +257,7 @@ func (s *server) visibleCommittedWriteIDs(ctx context.Context, ids []int64, view
 		if err := rows.Scan(&id, &project, &kind, &child); err != nil {
 			return []int64{}
 		}
-		if writeEventVisible(viewer, project, kind, child) {
+		if allRows || writeEventVisible(viewer, project, kind, child) {
 			visible = append(visible, id)
 		}
 	}
@@ -269,6 +268,9 @@ func (s *server) visibleCommittedWriteIDs(ctx context.Context, ids []int64, view
 }
 
 func writeEventVisible(viewer model.Viewer, project, kind, child string) bool {
+	if kind == model.ControllerFeedEventType {
+		return false
+	}
 	if project != "" && !viewerReads(viewer, project) {
 		return false
 	}
@@ -336,7 +338,9 @@ func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 				hidden = make(map[int64]bool)
 			}
 			hidden[event.Event.ID] = true
-			answer.Known = false
+			if event.Event.Type != model.ControllerFeedEventType {
+				answer.Known = false
+			}
 			continue
 		}
 		if event.AwaitingArchitect {

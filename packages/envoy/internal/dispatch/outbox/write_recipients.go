@@ -82,7 +82,11 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	if err != nil {
 		return nil, err
 	}
-	resolved := map[string]roleResolution{}
+	found.checkChildArchitectScopes(ctx, deps.readArchitectScope, want.childArchitects)
+	resolved := prepareRecipientRoles(ctx, deps, want, found)
+	if resolved == nil {
+		resolved = map[string]roleResolution{}
+	}
 	result := make([]model.WriteEventDestinations, 0, len(items))
 	var failures []error
 	for _, item := range items {
@@ -92,10 +96,26 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			continue
 		}
 		selected, selectErr := eventDestinations(item, found)
+		answer.AwaitingArchitect = selected.awaitingArchitect != architectAvailable
 		if selectErr != nil {
 			failures = append(failures, selectErr)
 		}
 		for _, dest := range selected.list {
+			if dest.messageReplyID != "" {
+				sessionID, _ := subjectnames.AgentSession(dest.subject)
+				decision, err := decideMessageReplyCopy(ctx, deps, item.event.ID, dest.messageReplyID, sessionID)
+				if err != nil {
+					failures = append(failures, err)
+					continue
+				}
+				switch decision {
+				case skipped:
+					continue
+				case waiting:
+					answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: sessionID, State: "pending"})
+					continue
+				}
+			}
 			if dest.role == "" {
 				routedTo(&answer, dest.subject)
 				continue

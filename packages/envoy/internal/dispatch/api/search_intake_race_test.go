@@ -74,7 +74,7 @@ func TestSearchIntakeDoesNotSendToASessionThatJustBecameController(t *testing.T)
 		post := rig.createdMessage(t, body, response)
 		intents := awaitIntentsSettled(t, rig.database, post)
 		if len(intents) != 1 || intents[0].Reason != reason || intents[0].State != state {
-			t.Fatalf("intent for %q = %+v, want one %s intent in state %s", body, intents, reason, state)
+			t.Errorf("intent for %q = %+v, want one %s intent in state %s", body, intents, reason, state)
 		}
 	}
 	const ordinary = "Search capture for an ordinary session"
@@ -97,6 +97,7 @@ func TestSearchIntakeDoesNotSendToASessionThatJustBecameController(t *testing.T)
 	if sends := rig.listened.sendsOf(direct); len(sends) != 1 || sends[0].session != session {
 		t.Fatalf("addressed message reached %v, want exactly one send to %s", sends, session)
 	}
+	t.Logf("the deliberate message reached %s", session)
 }
 
 func TestSearchIntakeRequiresAReasonCapablePublisher(t *testing.T) {

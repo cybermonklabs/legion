@@ -113,6 +113,11 @@ type roleResolution struct {
 
 var errControllerVacant = errors.New("no live session holds the controller role")
 
+func isControllerRole(role string) bool {
+	_, ok := bus.ControllerNoticeLane(role)
+	return ok
+}
+
 func eventRoleForward(eventType, role string, item contracts.Envelope, result roleResolution) *roleForward {
 	forward := forwardOf(role, item, result.resolution, result.err, result.at)
 	if eventType == model.ControllerFeedEventType && forward.keptFor != "" {
@@ -166,7 +171,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 	}
 	for _, event := range events {
 		for _, dest := range event.destinationsOf {
-			if event.delivered.has(dest.subject) {
+			if event.delivered.has(dest.subject) || dest.forward != nil {
 				continue
 			}
 			if dest.intent != nil {
@@ -189,7 +194,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 				}
 				continue
 			}
-			if result, ok := resolved[dest.role]; ok {
+			if result, ok := resolved[dest.role]; ok && dest.forward == nil {
 				dest.forward = eventRoleForward(event.event.Type, dest.role, event.item, result)
 			}
 		}

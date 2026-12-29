@@ -45,6 +45,7 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 	rootMessage := seedMessage(t, rig.database, issue, controller, "Controller message", nil)
 	messageReply := seedMessage(t, rig.database, issue, person, "Person's reply", &rootMessage)
 	deliveredReply := seedMessage(t, rig.database, issue, person, "Reply delivered to the controller", &rootMessage)
+	legacyDeliveredReply := seedMessage(t, rig.database, issue, person, "Reply delivered by an older writer", &rootMessage)
 	doc := seedDocument(t, rig.database, new(issue), "notes", controller, []model.Actor{controller, agent})
 
 	outbox := holding(t, rig.deps())
@@ -57,7 +58,9 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 	}{
 		{"issue route", "comment.created", person, true, nil, 0},
 		{"document credit", "artifact.human_edited", person, true, map[string]any{"artifact_id": doc}, 0},
-		{"subscription change", "subscription.removed", person, true, map[string]any{"session_id": feedHolder}, 0},
+		{"unsubscribe request", "subscription.remove_requested", person, true, map[string]any{
+			"session_id": feedHolder, "topics": []any{"notifications.dispatch.issue.TT-1.>"},
+		}, 1},
 		{"followed answer", "ask.answered", person, true, map[string]any{"id": followedAsk}, 0},
 		{"restored answer", "ask.answered", person, false, map[string]any{"id": controllerAsk, "restored": true}, 0},
 		{"carried approval", "ask.answered", person, true, map[string]any{"id": controllerAsk, "kind": "approval", "answer": map[string]any{"text": "A carried review"}}, 0},
@@ -77,6 +80,9 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 		}, 1},
 		{"message reply with a receipt for its controller author", "message.answered", person, false, map[string]any{
 			"id": deliveredReply, "in_reply_to": rootMessage, "target": "session:" + feedHolder, "thread_target": "session:" + feedHolder,
+		}, 0},
+		{"legacy message reply already delivered to its controller author", "message.answered", person, false, map[string]any{
+			"id": legacyDeliveredReply, "in_reply_to": rootMessage, "target": "session:" + feedHolder, "thread_target": "session:" + feedHolder,
 		}, 0},
 		{"message reply targeting its controller author without a receipt", "message.answered", person, false, map[string]any{
 			"in_reply_to": rootMessage, "target": "session:" + feedHolder, "thread_target": "session:" + feedHolder,
@@ -103,7 +109,7 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 			} else {
 				event = appendEvent(t, rig.database, rig.broker, answer)
 			}
-			if tc.payload["id"] == deliveredReply {
+			if id := tc.payload["id"]; id == deliveredReply || id == legacyDeliveredReply {
 				if _, err := rig.database.Pool.Exec(t.Context(), `
 					with receipt as (
 						insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by)
@@ -113,8 +119,18 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 					insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_seq, addressee, reason, delivery, dedupe_id, state, settled_at)
 					select 'message', message_id, 'session:' || $2, attempt, $3, $4, $2, 'direct', 'aside', message_id::text || ':aside', 'sent', now()
 					from receipt
-				`, deliveredReply, feedHolder, event.ID, event.Seq); err != nil {
+					where $5
+				`, id, feedHolder, event.ID, event.Seq, id == deliveredReply); err != nil {
 					t.Fatal(err)
+				}
+				selected, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
+				if err != nil || len(selected) != 1 {
+					t.Fatalf("select the already delivered reply's destinations: %+v, %v", selected, err)
+				}
+				for _, to := range selected[0].Items {
+					if to.Kind == "session" && to.ID == feedHolder {
+						t.Errorf("write selection names a second controller copy after its receipt: %+v", to)
+					}
 				}
 			}
 			outbox.scan(t.Context(), unfenced{})
