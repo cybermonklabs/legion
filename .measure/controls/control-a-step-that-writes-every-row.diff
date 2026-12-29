@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/dispatch/store/key_fill.go
++++ b/packages/envoy/internal/dispatch/store/key_fill.go
+@@ -43,14 +43,17 @@
+ 	// The rows that wait for the walk of their source rule stay without it until then, and the graph's tuples take days.
+ 	tuples := len(fills) - 1
+ 	return slices.Concat(fills[:tuples], sourceRuleKeyFills(fills), fills[tuples:],
+-		[]keyFill{{table: "write_suggestions", progress: "write_suggestions_nodes", rows: suggestionsOfNodes, last: true}})
++		[]keyFill{{table: "write_suggestions", progress: "write_suggestions_nodes", statement: suggestionsOfNodes, last: true}})
+ }
+ 
+ // suggestionsOfNodes selects the suggestions of graph nodes. The first stamps of the table were installed before a node had
+ // keys, so a suggestion from then holds complete keys without those of its node, and the fill of its table passes over it.
+-const suggestionsOfNodes = `select t.ctid as row_place, t.* from public.write_suggestions t
+-	where exists (select from public.graph_nodes p
+-		where p.kind = case t.suggested_kind when 'lens_block' then 'block' else t.suggested_kind end and p.id = t.suggested_id)`
++const suggestionsOfNodes = `with changed as (
++	update public.write_suggestions t set suggested_id = t.suggested_id
++	where t.ctid >= $1::tid and t.ctid < $2::tid and exists (select from public.graph_nodes p
++		where p.kind = case t.suggested_kind when 'lens_block' then 'block' else t.suggested_kind end and p.id = t.suggested_id)
++	returning 1
++) select count(*) from changed`
+ 
+ // statementOf writes only the rows whose keys change: a walk that writes a row each time never ends.
+ func (l RowSecurityList) statementOf(fill keyFill) (string, error) {
