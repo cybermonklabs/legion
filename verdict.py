@@ -47,13 +47,13 @@ else:
             kind = LIST if c['kind'] == 'list' else (c['route'], c['shape']); one = (max(c['ms']), next((s for s in c['status'] if s != '200'), '200'), c['shape'], c['size'], c['at'])
             if one[1] != '200' and lost(one[1]): one = (max(one[0], 10_000), *one[1:])
             if c['kind'] == 'list' and c['bytes'] > MOST and c['gzip_bytes'] > MOST: left.append((one, c['bytes'], c['gzip_bytes'])); continue
-            if c['kind'] == 'list': lists[(one[2], one[4])] = one
+            if c['kind'] == 'list': lists[one[2]] = max(lists.get(one[2], one), one)
             if c['size'] == 'typical': typical[kind] = max(typical.get(kind, one), one)
             worst[kind] = max(worst.get(kind, one), one)
         for one, plain, packed in sorted(left, reverse=True): print(f'LEFT OUT list {one[2]}, {one[4]} back: {one[0]} ms, status {one[1]}, {plain} bytes, {packed} with gzip')
         judged, moved, counted = [], collections.Counter(), []
-        middle = sorted(lists.values())[(len(lists) - 1) // 2] if lists else None
-        if middle: print(f'LISTS {len(lists)} kept cases, the median one {middle[2]}, {middle[4]} back: {middle[0]} ms; the slowest {max(lists.values())[2]}, {max(lists.values())[4]} back: {max(lists.values())[0]} ms')
+        times = sorted(o[0] for o in lists.values()); middle = (times[(len(times) - 1) // 2] + times[len(times) // 2]) / 2 if times else None
+        if times: print(f"LISTS {len(times)} kept cases, each at its slowest read and past time: the median {middle:.0f} ms (of an even number, the mean of the middle two), the slowest {max(lists.values())[2]}, {max(lists.values())[4]} back, {times[-1]} ms; " + ', '.join(f'{o[2]} {o[0]}' for o in sorted(lists.values())))
         logged = lambda route: at([float(r['elapsed_ms']) for r in rows if r['route'] == route], .99)
         for (route, shape, size, back), held in sorted(sides.items()):
             if route in REPAIRED: continue
@@ -70,7 +70,7 @@ else:
             elif route in REPAIRED: new = (w[0], w[1], f'worst: {w[2]}, {w[3]}, {w[4]}')
             elif fine: new = (ms, status, 'its own, slow')
             else: new = (max(ms, t[0]), status if lost(status) else t[1], f'the slower of its own and typical: {t[2]}, {t[4]}')
-            counted.append(middle[0] if route == LIST and new[2].startswith('worst') and middle else new[0]); judged.append((route, new[0], new[1], r)); moved[(route, r['read_shape'], f'{new[2]}' + ('' if new[2].startswith('its own') else f' = {new[0]:.0f} ms, status {new[1]}'))] += 1
+            counted.append(middle if route == LIST and new[2].startswith('worst') and middle is not None else new[0]); judged.append((route, new[0], new[1], r)); moved[(route, r['read_shape'], f'{new[2]}' + ('' if new[2].startswith('its own') else f' = {new[0]:.0f} ms, status {new[1]}'))] += 1
         for (route, shape, what), n in sorted(moved.items()): print(f'  {n} reads of {route} | {shape}: {what}')
         if any(k[2] == 'NO FIXTURE' for k in moved): broken.append('a shape without a fixture'); print('FAIL a shape without a fixture')
     if sys.argv[3] == 'none': counted = [j[1] for j in judged]
