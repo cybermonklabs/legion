@@ -777,6 +777,30 @@ CASES = {
         lake=False,
     ),
     "shut-meanwhile": look_meanwhile("nobody may read a directory any more, after a module opened it", OPEN("seeds", "read"), mode("seeds", 0o111), rights=True),
+    "hidden-meanwhile": look_meanwhile(
+        "nobody may search a directory any more, after a module found a file in it",
+        SAY('← System.FilePath.pathExists "seeds/bean"'),
+        mode("seeds", 0o000),
+        rights=True,
+    ),
+    "read-below-meanwhile": look_meanwhile(
+        "nobody may search a directory any more, after a module read a file in it",
+        SAY('← IO.FS.readFile "seeds/bean"'),
+        mode("seeds", 0o000),
+        rights=True,
+    ),
+    "listed-meanwhile": look_meanwhile(
+        "nobody may list a directory any more, after a module listed it",
+        SAY('(← System.FilePath.readDir "seeds").size'),
+        mode("seeds", 0o333),
+        rights=True,
+    ),
+    "added-and-shut-meanwhile": look_meanwhile(
+        "nobody may read a directory any more, and then it gets another entry, after a module opened it",
+        OPEN("seeds", "read"),
+        lambda one: (mode("seeds", 0o333)(one), time.sleep(0.05), write("seeds/pea", "")(one)),
+        rights=True,
+    ),
     "rights-meanwhile": look_meanwhile(
         "nobody may write a file any more, after a module opened it to read and to write, and its text stays as it was",
         OPEN("notes.txt", "readWrite"),
