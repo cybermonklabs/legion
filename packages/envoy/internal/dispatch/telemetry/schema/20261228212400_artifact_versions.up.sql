@@ -43,10 +43,13 @@ DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT project, issue_key, event_id, artifact_id, name, version, body, body_stored, at, author
 FROM events.artifact_version_rows FINAL;
 
+-- The rule stands in PREWHERE on the table, as in the raw lanes' public views
+-- (20261227173000_public_views_prewhere): ClickHouse takes no PREWHERE on a view.
 CREATE OR REPLACE VIEW events.artifact_versions_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.artifact_versions
-WHERE project IN (SELECT project_key FROM events.public_projects);
+SELECT project, issue_key, event_id, artifact_id, name, version, body, body_stored, at, author
+FROM events.artifact_version_rows FINAL
+PREWHERE project IN (SELECT project_key FROM events.public_projects);
 
 GRANT ON CLUSTER events SELECT ON events.artifact_version_rows, SELECT ON events.artifact_versions TO legion_dispatch_reader;
 

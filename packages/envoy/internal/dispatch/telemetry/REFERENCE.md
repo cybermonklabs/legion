@@ -3544,7 +3544,7 @@ The snapshots of every issue's blocker waits, which `events.issue_blocker_wait_r
 
 ### events.artifact_versions_public
 
-`events.artifact_versions`' rows of projects marked public: no row of a private project and no row of no project, such as a document an agent's conversation owns.
+`events.artifact_versions`' rows of projects marked public: no row of a private project and no row of no project, such as a document an agent's conversation owns. It keeps those rows in `PREWHERE`, as the raw lanes' public views do (migration `20261227173000_public_views_prewhere`).
 
 | Column | Type | Meaning |
 | --- | --- | --- |
