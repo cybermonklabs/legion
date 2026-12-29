@@ -1578,6 +1578,451 @@ func TestATransientWholeReadFailureLeavesTheRowUnread(t *testing.T) {
 	}
 }
 
+func TestARefusedHistoryUnderAnUnknownRepositoryIDClearsOnlyACutListCredit(t *testing.T) {
+	t.Parallel()
+	storeOwn := func(t *testing.T, r *wholeHistoryRig, unread bool) string {
+		t.Helper()
+		seedHistoryHead(t, r, unread)
+		r.legacyExec(t, `update pull_request_heads set issue_key = '`+r.issues.own+`', attribution_source = 'commit_message' where repo = $1 and number = $2`)
+		seedProjectRepositoryID(t, r.ctx, r.pool, "GDGT", gadgetsRepo, 0)
+		return r.issues.own
+	}
+	for _, row := range []struct {
+		name     string
+		stored   string
+		credited func(t *testing.T, r *wholeHistoryRig) string
+		origin   creditOrigin
+		cleared  bool
+		envelope bool
+		rule     int
+	}{
+		{name: "an unread issue of unknown origin", rule: attributionRuleUnidentified,
+			credited: func(t *testing.T, r *wholeHistoryRig) string { return storeOwn(t, r, true) }},
+		{name: "an issue read before its id became unknown", rule: attributionRuleUnidentified,
+			credited: func(t *testing.T, r *wholeHistoryRig) string { return storeOwn(t, r, false) }},
+		{name: "an older rule's issue at another head commit", stored: "head_sha = repeat('d', 40), attribution_rule = 7", rule: 7,
+			credited: func(t *testing.T, r *wholeHistoryRig) string { return storeOwn(t, r, false) }},
+		{name: "an issue that a read of the cut list kept", rule: attributionRuleUnidentified,
+			credited: func(t *testing.T, r *wholeHistoryRig) string {
+				own := storeOwn(t, r, true)
+				r.readThrough(t, events.NewBroker())
+				if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != own || !head.complete || !head.read {
+					t.Fatalf("the read of the cut list left the head %+v, want %s kept, complete and read", head, own)
+				}
+				return own
+			}},
+		{name: "a cut list's credit", origin: creditCut, cleared: true, rule: attributionRuleUncredited,
+			credited: func(t *testing.T, r *wholeHistoryRig) string {
+				r.wantCutListStamp(t)
+				seedProjectRepositoryID(t, r.ctx, r.pool, "GDGT", gadgetsRepo, 0)
+				return r.issues.bystander
+			}},
+		{name: "an envelope over a cut list's credit", origin: creditCut, cleared: true, rule: attributionRuleUncredited, envelope: true,
+			credited: func(t *testing.T, r *wholeHistoryRig) string {
+				r.wantCutListStamp(t)
+				seedProjectRepositoryID(t, r.ctx, r.pool, "GDGT", gadgetsRepo, 0)
+				return r.issues.bystander
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22611, true)
+			seedProjectRepositoryID(t, r.ctx, r.pool, "OTHR", gadgetsRepo, testRepositoryID(gadgetsRepo))
+			if _, err := r.pool.Exec(r.ctx, `update project_repository_ids set recorded_at = now() - interval '1 day'`); err != nil {
+				t.Fatal(err)
+			}
+			credited := row.credited(t, r)
+			held, err := readHeadCredit(r.ctx, r.pool, gadgetsRepo, r.h.number)
+			if err != nil || held.origin != row.origin {
+				t.Fatalf("the head's credit has origin %d, %v, want %d", held.origin, err, row.origin)
+			}
+			storeListedDelivery(t, r, nil)
+			if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+				t.Fatal(err)
+			}
+			r.wantCredit(t, "after the stored walk", credited)
+			if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+				t.Fatal(err)
+			}
+			if row.stored != "" {
+				r.legacyExec(t, `update pull_request_heads set `+row.stored+` where repo = $1 and number = $2`)
+			}
+			before := readHead(t, r.ctx, r.pool, gadgetsRepo, r.h.number)
+			r.refuseTheWholeHistory()
+			if row.envelope {
+				r.labeled(t, "refused-cut-history", "2026-11-28T14:00:00Z")
+			} else {
+				r.legacyBackfill(t)
+				if !r.legacyBackedOff(t) {
+					t.Error("the refused delivery does not back off")
+				}
+			}
+			if row.cleared {
+				credited = ""
+			}
+			r.wantCredit(t, "after the refused history", credited)
+			offered := func() bool {
+				t.Helper()
+				stale, err := ListStalePullRequestHeads(r.ctx, r.pool, PullRequestHeadBatch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return slices.ContainsFunc(stale, func(head PullRequestHead) bool { return head.Number == r.h.number })
+			}
+			head, due := readHead(t, r.ctx, r.pool, gadgetsRepo, r.h.number), row.stored != ""
+			if head.CheckedAt == nil || head.attributionRule != row.rule || offered() != due {
+				t.Errorf("after the refused history the head is read at %v under rule %d, offered %t; want it read under rule %d, offered %t",
+					head.CheckedAt, head.attributionRule, offered(), row.rule, due)
+			}
+			if !row.cleared && before.CheckedAt != nil && (head.CheckedAt == nil || !head.CheckedAt.Equal(*before.CheckedAt)) {
+				t.Errorf("the refused history moved the head's read time from %v to %v", before.CheckedAt, head.CheckedAt)
+			}
+			seedProjectRepositoryID(t, r.ctx, r.pool, "GDGT", gadgetsRepo, testRepositoryID(gadgetsRepo))
+			if !offered() {
+				t.Error("once the project's id is recorded the reconcile does not offer the head a refresh")
+			}
+		})
+	}
+}
+
+func TestARefusedHistoryStampsOnlyTheMergedHeadItNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, stored string
+		answer       func(t *testing.T, r *wholeHistoryRig)
+		cut          bool
+		stillRefused bool
+		refreshes    int
+	}{
+		{name: "the same merged pull request"},
+		{name: "a row still open", stored: "state = 'open', merge_commit_sha = default, merged_at = null", refreshes: 1},
+		{name: "another head commit", stored: "head_sha = repeat('d', 40)", refreshes: 2},
+		{name: "another base", stored: "base_ref = 'release'", refreshes: 2},
+		{name: "another repository's id", stored: "pull_repository_id = pull_repository_id + 1", refreshes: 2},
+		{name: "another pull request's id", stored: "pull_request_id = pull_request_id + 1", refreshes: 2},
+		{name: "another head commit whose refresh is still refused", stored: "head_sha = repeat('d', 40)", stillRefused: true, refreshes: 1},
+		{name: "another pull request's id whose refresh is still refused", stored: "pull_request_id = pull_request_id + 1", stillRefused: true, refreshes: 1},
+		{name: "held through a fork", stored: "held_repository_id = pull_repository_id + 7", refreshes: 2},
+		{name: "no ids", stored: "pull_repository_id = null, pull_request_id = null", refreshes: 1},
+		{name: "a cut list's credit with no ids in the row or answer", stored: "pull_repository_id = null, pull_request_id = null, held_repository_id = null", cut: true, refreshes: 1,
+			answer: func(t *testing.T, r *wholeHistoryRig) {
+				r.h.fail = func(w http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+					if what != "pull" {
+						return false
+					}
+					answer := r.h.pullJSON(false)
+					answer["id"] = 0
+					answer["base"].(map[string]any)["repo"] = map[string]any{"id": 0, "full_name": gadgetsRepo}
+					mustEncode(t, w, answer)
+					return true
+				}
+			}},
+		{name: "an answer that is not the merge", refreshes: 1,
+			answer: func(_ *testing.T, r *wholeHistoryRig) { r.h.merged = false }},
+		{name: "a cut list's credit at another head commit", stored: "head_sha = repeat('d', 40)", cut: true, refreshes: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22612, true)
+			var credited *string
+			if row.cut {
+				r.wantCutListStamp(t)
+				credited = &r.issues.bystander
+			} else {
+				seedHistoryHead(t, r, true)
+			}
+			stampLegacyAttributionRule(t, r.ctx, r.pool, gadgetsRepo, r.h.number)
+			if row.stored != "" {
+				r.legacyExec(t, `update pull_request_heads set `+row.stored+` where repo = $1 and number = $2`)
+			}
+			if row.cut {
+				r.legacyExec(t, fmt.Sprintf(`update pull_request_heads set credit_origin = %d where repo = $1 and number = $2`, creditCut))
+			}
+			storeListedDelivery(t, r, credited)
+			if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+				t.Fatal(err)
+			}
+			offered := func() bool {
+				t.Helper()
+				stale, err := ListStalePullRequestHeads(r.ctx, r.pool, PullRequestHeadBatch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return slices.ContainsFunc(stale, func(head PullRequestHead) bool { return head.Number == r.h.number })
+			}
+			r.refuseTheWholeHistory()
+			if row.answer != nil {
+				row.answer(t, r)
+			}
+			moves := len(attributionEvents(t, r.ctx, r.pool, r.issues.bystander))
+
+			if got := r.legacyBackfill(t); got != (historyCallCounts{pull: 1, list: 3, compare: 1}) {
+				t.Fatalf("the backfill made %+v calls, want one read of the history GitHub refuses for good", got)
+			}
+			read, rule, moved := false, attributionRuleUnidentified, 0
+			if row.refreshes == 0 {
+				read, rule = true, AttributionRuleVersion
+			}
+			if row.cut {
+				moved = 1
+			}
+			if head := readHead(t, r.ctx, r.pool, gadgetsRepo, r.h.number); (head.CheckedAt != nil) != read || head.attributionRule != rule || offered() == read {
+				t.Errorf("after the refusal the head is read at %v under rule %d, offered %t; want read %t under rule %d, offered %t",
+					head.CheckedAt, head.attributionRule, offered(), read, rule, !read)
+			}
+			r.wantCredit(t, "after the refusal", "")
+			if got := len(attributionEvents(t, r.ctx, r.pool, r.issues.bystander)) - moves; got != moved {
+				t.Errorf("the refusal appended %d attribution events, want %d", got, moved)
+			}
+			if !r.legacyBackedOff(t) {
+				t.Error("the refused delivery does not back off")
+			}
+			if got := r.legacyBackfill(t); got != (historyCallCounts{}) {
+				t.Errorf("the next backfill made %+v calls of the refused history, want none", got)
+			}
+
+			if !row.stillRefused {
+				r.h.commits, r.h.total = nil, nil
+			}
+			r.h.fail, r.h.merged = nil, true
+			for refresh := 1; refresh <= row.refreshes; refresh++ {
+				r.refresh(t)
+				held, err := readHeadCredit(r.ctx, r.pool, gadgetsRepo, r.h.number)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if held.state != "merged" || held.head != r.h.headSHA() || held.base != "main" ||
+					!samePullIdentity(held.ids, heldIdentity(gadgetsRepo, gadgetsRepo, r.payload(t))) {
+					t.Errorf("refresh %d left the head %+v, want the merge GitHub answers", refresh, held)
+				}
+				settled := refresh == row.refreshes
+				if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.complete != (settled && !row.stillRefused) || head.read != settled || offered() == settled {
+					t.Errorf("refresh %d of %d left the head %+v, offered %t; want it complete %t, read and no longer offered: %t",
+						refresh, row.refreshes, head, offered(), settled && !row.stillRefused, settled)
+				}
+			}
+			if row.stillRefused {
+				r.wantCredit(t, "after the refused refresh", "")
+				if got := r.legacyBackfill(t); got != (historyCallCounts{}) || offered() {
+					t.Errorf("the next reconcile made %+v calls and offered the refused head %t, want no calls and no offered head", got, offered())
+				}
+			} else if row.refreshes > 0 {
+				r.wantBothRows(t, "after the refreshes", r.issues.own)
+			}
+		})
+	}
+}
+
+type storedHeadState struct {
+	read, offered, unordered bool
+	base, issue              string
+	origin                   creditOrigin
+}
+
+func (r *wholeHistoryRig) wantHeadState(t *testing.T, step string, want storedHeadState) {
+	t.Helper()
+	var got storedHeadState
+	if err := r.pool.QueryRow(r.ctx, `select checked_at is not null, base_sha_unordered, coalesce(base_sha, ''), coalesce(issue_key, ''), coalesce(credit_origin, 0)
+		from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, r.h.number).
+		Scan(&got.read, &got.unordered, &got.base, &got.issue, &got.origin); err != nil {
+		t.Fatalf("%s: read #%d's head row: %v", step, r.h.number, err)
+	}
+	stale, err := ListStalePullRequestHeads(r.ctx, r.pool, PullRequestHeadBatch)
+	if err != nil {
+		t.Fatalf("%s: list the stale heads: %v", step, err)
+	}
+	got.offered = slices.ContainsFunc(stale, func(head PullRequestHead) bool { return head.Number == r.h.number })
+	if got != want {
+		t.Errorf("%s: #%d's head row is %+v, want %+v", step, r.h.number, got, want)
+	}
+}
+
+func (r *wholeHistoryRig) linkTo(t *testing.T, issue string) {
+	t.Helper()
+	if _, err := r.pool.Exec(r.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, issue, r.h.url()); err != nil {
+		t.Errorf("link %s to #%d: %v", issue, r.h.number, err)
+	}
+	if err := NewAttributor().LeaveLinkedHeadsUnread(r.ctx, r.pool, []string{r.h.url()}); err != nil {
+		t.Errorf("leave #%d's head row unread: %v", r.h.number, err)
+	}
+}
+
+func TestARefusedEnvelopeThatClearsACutListCreditKeepsTheUnreadMark(t *testing.T) {
+	t.Parallel()
+	const stored, older, newer = "2026-11-28T15:00:00Z", "2026-11-28T14:00:00Z", "2026-11-28T16:00:00Z"
+	for _, row := range []struct {
+		name, at               string
+		unread, otherBase, due bool
+	}{
+		{name: "the same second over a read row", at: stored},
+		{name: "an older event over a read row", at: older},
+		{name: "a newer event over an unread row", at: newer, unread: true},
+		{name: "the same second over an unread row", at: stored, unread: true, due: true},
+		{name: "an older event over an unread row", at: older, unread: true, due: true},
+		{name: "the same second and another base commit over a read row", at: stored, otherBase: true, due: true},
+	} {
+		for _, cut := range []bool{true, false} {
+			credit := "a credit of unknown origin"
+			if cut {
+				credit = "a cut list's credit"
+			}
+			t.Run(row.name+"/"+credit, func(t *testing.T) {
+				t.Parallel()
+				r := newWholeHistoryRig(t, 22613, true)
+				r.h.setUpdated(stored)
+				r.wantCutListStamp(t)
+				before := storedHeadState{read: !row.unread, offered: row.unread, base: wholeHistoryBase, issue: r.issues.bystander, origin: creditCut}
+				issue, moved := "", 1
+				if !cut {
+					r.legacyExec(t, `update pull_request_heads set credit_origin = null where repo = $1 and number = $2`)
+					before.origin, issue, moved = 0, r.issues.bystander, 0
+				}
+				if row.unread {
+					if err := NewAttributor().LeaveLinkedHeadsUnread(r.ctx, r.pool, []string{r.h.url()}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.wantHeadState(t, "before the event", before)
+				moves := len(attributionEvents(t, r.ctx, r.pool, r.issues.bystander))
+
+				r.refuseTheWholeHistory()
+				if row.otherBase {
+					r.h.base = strings.Repeat("e", 40)
+				}
+				r.labeled(t, "refused", row.at)
+				r.wantHeadState(t, "after the refused event",
+					storedHeadState{read: !row.due, offered: row.due, unordered: row.otherBase, base: wholeHistoryBase, issue: issue})
+
+				if row.due {
+					r.h.setUpdated(stored)
+					r.refresh(t)
+					r.wantHeadState(t, "after one refused refresh", storedHeadState{read: true, base: r.h.base, issue: issue})
+					if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.complete {
+						t.Errorf("the refresh completed #%d's head row, whose history GitHub refuses", r.h.number)
+					}
+				}
+				if cut {
+					r.wantNoBystander(t, "after the refusals")
+				}
+				appended := attributionEvents(t, r.ctx, r.pool, r.issues.bystander)[moves:]
+				if len(appended) != moved {
+					t.Fatalf("the refusals appended %d attribution events, want %d", len(appended), moved)
+				}
+				if cut && (creditedTo(appended[0].Payload.From) != r.issues.bystander || appended[0].Payload.To != nil) {
+					t.Errorf("the refusal moved #%d from %q to %q, want from %s to nobody", r.h.number,
+						creditedTo(appended[0].Payload.From), creditedTo(appended[0].Payload.To), r.issues.bystander)
+				}
+			})
+		}
+	}
+}
+
+func TestARefusedDeliveryReadLeavesUnreadAHeadItDoesNotSettle(t *testing.T) {
+	t.Parallel()
+	const at = "2026-11-28T15:00:00Z"
+	for _, link := range []bool{true, false} {
+		name := "a base commit its events leave ambiguous"
+		if link {
+			name = "a link added since the head was read"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22614, true)
+			r.refuseTheWholeHistory()
+			r.labeled(t, "first", at)
+			r.wantHeadState(t, "after the first event", storedHeadState{read: true, base: wholeHistoryBase})
+			storeListedDelivery(t, r, nil)
+			if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+				t.Fatal(err)
+			}
+			due := storedHeadState{offered: true, base: wholeHistoryBase}
+			settled := storedHeadState{read: true, base: wholeHistoryBase}
+			if link {
+				r.linkTo(t, r.issues.own)
+				settled.issue, settled.origin = r.issues.own, creditDirect
+			} else {
+				r.h.base = strings.Repeat("e", 40)
+				r.labeled(t, "second", at)
+				due.unordered, settled.base = true, r.h.base
+			}
+			r.wantHeadState(t, "before the refused read", due)
+
+			if got := r.legacyBackfill(t); got != (historyCallCounts{pull: 1, list: 3, compare: 1}) {
+				t.Fatalf("the backfill made %+v calls, want one read of the history GitHub refuses for good", got)
+			}
+			r.wantHeadState(t, "after the refused read", due)
+			if !r.legacyBackedOff(t) {
+				t.Error("the refused delivery does not back off")
+			}
+
+			r.refresh(t)
+			r.wantHeadState(t, "after one refresh", settled)
+			r.wantCredit(t, "after one refresh", settled.issue)
+		})
+	}
+}
+
+func TestALinkMadeDuringAHeadsReadOutlivesItsWrite(t *testing.T) {
+	t.Parallel()
+	const at = "2026-11-28T15:00:00Z"
+	for _, row := range []struct {
+		name, body             string
+		link, refused, refresh bool
+		want                   storedHeadState
+	}{
+		{name: "a refused envelope", link: true, refused: true,
+			want: storedHeadState{offered: true, base: wholeHistoryBase}},
+		{name: "a refused envelope whose body mentions an issue", body: "Follows GDGT-647", refused: true,
+			want: storedHeadState{read: true, base: wholeHistoryBase}},
+		{name: "a whole envelope", link: true,
+			want: storedHeadState{read: true, base: wholeHistoryBase, issue: "GDGT-647", origin: creditWhole}},
+		{name: "a refused refresh", link: true, refused: true, refresh: true,
+			want: storedHeadState{offered: true, base: wholeHistoryBase}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22615, true)
+			r.h.body = row.body
+			seedHistoryHead(t, r, true)
+			r.wantHeadState(t, "before the read", storedHeadState{offered: true})
+			if row.refused {
+				r.refuseTheWholeHistory()
+			}
+			var linked atomic.Bool
+			r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+				if row.link && what == "compare" && linked.CompareAndSwap(false, true) {
+					r.linkTo(t, r.issues.bystander)
+				}
+				return false
+			}
+			if row.refresh {
+				r.h.setUpdated(at)
+				r.refresh(t)
+			} else {
+				r.labeled(t, "event", at)
+			}
+			if linked.Load() != row.link {
+				t.Fatalf("the read made the link %t, want %t", linked.Load(), row.link)
+			}
+			r.wantHeadState(t, "after the write", row.want)
+			if row.want.offered {
+				r.refresh(t)
+				r.wantHeadState(t, "after the next refresh",
+					storedHeadState{read: true, base: wholeHistoryBase, issue: r.issues.bystander, origin: creditDirect})
+			}
+		})
+	}
+}
+
+func (r *wholeHistoryRig) wantCredit(t *testing.T, step, issue string) {
+	t.Helper()
+	head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number)
+	delivery := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number)
+	if head.issue != issue || delivery.issue != issue {
+		t.Errorf("%s: #%d's head row is credited to %q and its delivery row to %q, want %q", step, r.h.number, head.issue, delivery.issue, issue)
+	}
+}
+
 func TestABackfillWhoseWholeWriteIsRefusedMarksNoInputsRead(t *testing.T) {
 	t.Parallel()
 	for _, partial := range []bool{false, true} {

@@ -2,7 +2,7 @@
 alter table delivery_pull_requests
     add column attribution_keys_head text,
     add column attribution_keys_base text,
-    add column attribution_keys_version integer,
+    add column attribution_keys_version bigint,
     add column attribution_keys_repository_id bigint,
     add column attribution_keys_pull_request_id bigint,
     add column attribution_keys_held_repository_id bigint;
@@ -40,7 +40,7 @@ create trigger delivery_pull_requests_whole_identity_follow
     before update of attribution_keys_head, attribution_keys_base, attribution_keys_version on delivery_pull_requests
     for each row execute function delivery_pull_requests_whole_identity_follow();
 
-alter table pull_request_heads add column credit_origin smallint;
+alter table pull_request_heads add column credit_origin bigint;
 
 create function pull_request_heads_credit_origin_follow() returns trigger
 language plpgsql as $$

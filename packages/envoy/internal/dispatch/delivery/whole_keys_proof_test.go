@@ -597,11 +597,22 @@ func TestAnUnprovedWriteClearsTheWholeReadIdentity(t *testing.T) {
 				t.Fatal("the unproved write kept the whole read's identity")
 			}
 			if !change.moves {
-				if _, err := a.AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
-					t.Fatal(err)
-				}
-				if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != "" {
-					t.Errorf("after invalidation the row credits %q, want nobody", row.issue)
+				for _, stored := range []struct{ step, issue string }{
+					{"with the stored issue", r.issues.own},
+					{"with no stored issue", ""},
+				} {
+					if stored.issue == "" {
+						if _, err := r.pool.Exec(r.ctx, `update delivery_pull_requests set issue_key = null where repo = $1 and number = $2`,
+							gadgetsRepo, r.h.number); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if _, err := a.AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+						t.Fatal(err)
+					}
+					if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != stored.issue {
+						t.Errorf("after invalidation the walk over the row %s credits %q, want %q", stored.step, row.issue, stored.issue)
+					}
 				}
 			}
 		})

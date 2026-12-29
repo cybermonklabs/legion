@@ -101,13 +101,22 @@ func TestAPullRequestStoredUnderTwoSpellingsRecordsOneMove(t *testing.T) {
 			m.copyDeliveryRow(tc.number, "Acme/Gadgets")
 			before := m.moves()
 
-			elsewhere := "GDGT-649"
-			m.reparentOwn(&elsewhere)
+			if !tc.headed {
+				elsewhere := "GDGT-649"
+				m.reparentOwn(&elsewhere)
+				m.pass()
+				if got := m.spelledIssue(tc.number, "acme/gadgets"); got != m.issues.own || !sameCounts(m.moves(), before) {
+					t.Fatalf("after the reparent, with no head row to hold a GitHub id, the pull request is credited to %q with %v events, want %s and %v",
+						got, m.moves(), m.issues.own, before)
+				}
+				m.reparentOwn(nil)
+			}
+			m.defaultRepository(nil)
 			m.pass()
 			m.pass()
 			for _, spelling := range []string{"acme/gadgets", "Acme/Gadgets"} {
 				if got := m.spelledIssue(tc.number, spelling); got != "" {
-					t.Errorf("after the reparent %s#%d is credited to %q, want nobody", spelling, tc.number, got)
+					t.Errorf("after the project's loss of its repository %s#%d is credited to %q, want nobody", spelling, tc.number, got)
 				}
 			}
 			want := map[string]int{m.issues.own: before[m.issues.own] + 1}
@@ -117,7 +126,7 @@ func TestAPullRequestStoredUnderTwoSpellingsRecordsOneMove(t *testing.T) {
 				}
 			}
 			if got := m.moves(); !sameCounts(got, want) {
-				t.Fatalf("after the reparent and two passes the issues carry %v attribution events, want %v: one move", got, want)
+				t.Fatalf("after the project's loss of its repository and two passes the issues carry %v attribution events, want %v: one move", got, want)
 			}
 			found := attributionEvents(t, m.ctx, m.pool, m.issues.own)
 			move := found[len(found)-1].Payload
@@ -281,19 +290,15 @@ func TestAProjectsDefaultRepositoryMovesAMergedPullRequestWithItsEvents(t *testi
 		title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"},
 	})
 	m.credited(number, "the merge", m.issues.own)
-	defaultRepository := func(repo string) {
-		t.Helper()
-		if _, err := m.pool.Exec(m.ctx, `update projects set default_repo = $1 where key = 'GDGT'`, repo); err != nil {
-			t.Fatalf("set GDGT's default repository to %s: %v", repo, err)
-		}
-	}
-	defaultRepository("acme/elsewhere")
+	seedProjectRepositoryID(t, m.ctx, m.pool, "GDGT", "acme/elsewhere", testRepositoryID("acme/elsewhere"))
+	gadgets, elsewhere := "acme/gadgets", "acme/elsewhere"
+	m.defaultRepository(&elsewhere)
 	m.pass()
 	m.credited(number, "the default repository moved", "")
 	m.moved("the default repository moved", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 2})
 	m.pass()
 	m.moved("a pass that changes nothing", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 2})
-	defaultRepository("acme/gadgets")
+	m.defaultRepository(&gadgets)
 	m.pass()
 	m.credited(number, "the default repository back", m.issues.own)
 	m.moved("the default repository back", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 3})
@@ -448,7 +453,7 @@ func TestARowThatStartsFollowingAnotherHeadRowDuringAWalkMovesNothing(t *testing
 	}
 	written := time.Now()
 	if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, other, number, firstSourceHead(number), pull.branch, "main",
-		"merged", &written, nil, AttributionRuleVersion, nil, string(sourceNone)); err != nil {
+		"merged", &written, nil, AttributionRuleVersion, nil, string(sourceNone), AttributionRuleVersion); err != nil {
 		t.Fatalf("store the second head row: %v", err)
 	}
 	close(pause.release)
@@ -662,7 +667,7 @@ func TestDroppingALegacyDuplicateHeadRowRecordsTheMove(t *testing.T) {
 			m.merge(tc.number, pull)
 			stored := time.Now().Add(-time.Hour)
 			if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, "Acme/Gadgets", tc.number, firstSourceHead(tc.number), pull.branch, "main",
-				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody)); err != nil {
+				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody), AttributionRuleVersion); err != nil {
 				t.Fatalf("store the legacy head row: %v", err)
 			}
 			var survivor string
@@ -742,7 +747,7 @@ func TestADropBesideAnotherOwnerLockerDoesNotDeadlock(t *testing.T) {
 			m.merge(tc.number, pull)
 			stored := time.Now().Add(-time.Hour)
 			if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, "Acme/Gadgets", tc.number, firstSourceHead(tc.number), pull.branch, "main",
-				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody)); err != nil {
+				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody), AttributionRuleVersion); err != nil {
 				t.Fatalf("store the legacy head row: %v", err)
 			}
 			var survivor string

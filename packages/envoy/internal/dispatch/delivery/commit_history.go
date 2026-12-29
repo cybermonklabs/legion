@@ -71,9 +71,9 @@ var errHistoryUnidentified = errors.New("GitHub's answer names another pull requ
 var errHistoryUnread = errors.New("the pull request's whole history could not be read")
 
 type historyReadFailure struct {
-	cause error
-	prior headCredit
-	ids   pullIdentity
+	cause   error
+	prior   headCredit
+	payload pullRequestPayload
 }
 
 func (failure *historyReadFailure) Error() string { return failure.cause.Error() }
@@ -572,7 +572,7 @@ func (a *Attributor) prepareHistory(ctx context.Context, waits pageClock, logger
 	messages, calls, err := readPullRequestHistory(ctx, waits, logger, client,
 		func() (string, error) { return client.RepositoryToken(ctx, owner, name) }, owner, name, number, historyOf(payload), reserve)
 	if err != nil {
-		err = &historyReadFailure{cause: errors.Join(errHistoryUnread, err), prior: prior, ids: heldIdentity(repo, repo, payload)}
+		err = &historyReadFailure{cause: errors.Join(errHistoryUnread, err), prior: prior, payload: payload}
 		noteWholeReadFailed(ctx, repo, number, err)
 		return nil, calls, err
 	}

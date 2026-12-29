@@ -244,7 +244,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
-  The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read.
+  The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read or a write fails, also where that write used up the time of the pass.
+  The repository that has waited longest goes first, so failing repositories cannot keep the others out.
   GitHub reads finish before Dispatch opens the transaction that stores a default branch and its finalized-event corrections.
   The repository lock and correction writes share that transaction's 15-second deadline.
 
@@ -781,13 +782,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - An accepted head write separately certifies direct, cut-list or whole-history credit at the identity, head, base and credit its guarded statement returned, after its input and key writes; any statement naming its credit, attribution inputs or coordinates invalidates that certificate, including an older build's same-value write.
   Legacy credit remains unknown, not cut: recovery requires matching current payload metadata and the captured head version, and reuses immutable verified history rather than walking it again.
   A credit from the whole history replaces certified cut-list credit whatever their event times, while a genuinely short complete history retains same-kind event ordering.
-  A failed history read clears certified cut credit and its affected delivery inputs together, a cut negative included, but never clears unknown legacy credit by guess.
+  A failed history read clears certified cut credit and its affected delivery inputs together, a cut negative included, whether or not the pull request's repository IDs are known, but never clears unknown legacy credit by guess.
+  Any other stored issue stays while a repository ID is unknown, under a rule that offers it a read once the ID is recorded; a write that only keeps an issue also keeps its earlier credit origin.
   A stored walk cannot restore unproved delivery credit over a head certified by the whole history; a walk using matching verified delivery proof can decide a changed link and recertifies its accepted write.
   A results read, and the read-through of a recorded result, reads no whole-history comparison; where stored whole-history keys credit another issue than the list, the read follows that issue's merge, and a side merge's landing costs it one comparison call.
   A plan's read of the pull request a task names reads no whole-history comparison either: it takes the keys a whole read stored at the merged head and base, and otherwise credits from the list and files no keys from it.
   A pull request that has not merged is credited from the commits its writes read, and its keys are filed and taken under the parser's version.
   An intake event or reconcile pass retains immutable verified history separately from an application's outcome, so same-pass backfill and replay defer after rejection, while a distinct completion can reuse messages after fresh metadata validates the same immutable identity, head, base and held-repository identity and a new guarded application wins.
-  A history that GitHub refuses for good, of 10,000 commits or more or whose comparison counts another number of commits than the merged pull request, leaves its rows incomplete, stamps the head row read and credits nobody from the cut list, and the backfill asks again only after a back-off of 15 minutes to a day, with the row still listed; a page that fails, or a walk that ends short of the comparison's count, leaves them unread for the next pass.
+  A history that GitHub refuses for good, of 10,000 commits or more or whose comparison counts another number of commits than the merged pull request, leaves its rows incomplete and credits nobody from the cut list.
+  A delivery step stamps only the matching merged head read, with the same head, base and positive immutable pull and held-repository identities, while its judgement still depends on commits and its base is unambiguous.
+  An unmatched head, an ambiguous base or a newly linked issue remains eligible for an ordinary refresh, which judges the non-commit evidence even when the history remains permanently refused.
+  An envelope that clears a cut-list credit preserves the unread mark its guarded head write left, including an older event's refusal and an ambiguous base in the same second.
+  A permanently refused envelope rejudges attribution in the write transaction, so a direct issue link added during its GitHub read is applied or keeps the head due for a refresh.
+  The delivery backfill asks again only after a back-off of 15 minutes to a day, with the row still listed, whether or not the head matched; a page that fails, or a walk that ends short of the comparison's count, leaves the rows unread for the next pass.
   A redelivered merge whose effect a handling already stored reads the pull request again and drops its row where it left the delivery population, but reads no history and writes no second effect, because the effect's claim commits only with its delivery row.
 
 - The order of Dispatch's subjects is held by depguard: `checks/subject-order/depguard.yml` names, for each subject, the subjects whose packages it may not import, and refuses every subject to each other folder of `internal/dispatch`, a new one too, but the folders that it excepts because they still import one.
