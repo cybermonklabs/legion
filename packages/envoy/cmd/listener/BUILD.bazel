@@ -1049,7 +1049,6 @@ go_test(
         "session_consumer_reap_wiring_test.go",
         "session_consumer_restore_test.go",
         "session_consumer_sweep_test.go",
-        "session_consumer_unanswered_delete_test.go",
         "session_consumer_unanswered_registration_test.go",
         "session_delivery_drain_test.go",
         "session_delivery_test.go",

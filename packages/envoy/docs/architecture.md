@@ -1430,17 +1430,6 @@ answer, no responders and a lost connection end the read at once. A read that as
 `consumer read asked again, since no server had answered it` at INFO, with `consumer`, `requests`,
 `waited_ms` and `answered`.
 
-A `CONSUMER.DELETE` can stay unanswered in the same way, and holds the session's lock too. The call does
-not send it again, since a second delete could arrive after the session's next registration and take its
-new consumer. A later sweep sends a failed one again, under the session's lock and only where the session
-has no record (`retryFailedDeletes`). Where no server has answered a delete after 2 s
-(`bus.Client.consumerDelete`), the listener reads the consumer once instead. An answer that the consumer is not found says that the delete was carried
-out, and ends the call. A consumer that is still there, a read that no server answers and any other
-error leave the call waiting for the delete's own answer until its budget ends. The read takes a place
-among the two open repeats, waits at most 250 ms for one, and is else not sent. An answered read logs
-`consumer delete not answered, so the consumer was read` at INFO, with `consumer`, `gone` and
-`waited_ms`.
-
 In the fixed naming mode a registration does not wait for as long as the hub takes over the create
 of a missing consumer (`sendCreate`). Its start and gap are fixed under the session's lock
 (`bus.SessionConsumers.Prepare`), the create is sent on its own 5 s bound, and the registration

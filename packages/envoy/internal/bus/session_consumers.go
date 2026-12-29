@@ -1576,33 +1576,11 @@ var (
 	openConsumerReadRepeats  = make(chan struct{}, 2)
 )
 
-const (
-	consumerReadRepeatWait  = 250 * time.Millisecond
-	consumerDeleteReadAfter = 2 * time.Second
-)
+const consumerReadRepeatWait = 250 * time.Millisecond
 
 type consumerRead struct {
 	response consumerResponse
 	err      error
-}
-
-func awaitRepeat[T any](clk clock.Clock, due time.Time, answers <-chan T) (answer T, answered, placed bool) {
-	timer := clk.NewTimerAt(due)
-	defer timer.Stop()
-	select {
-	case answer = <-answers:
-		return answer, true, false
-	case <-timer.C():
-	}
-	timer.ResetAt(due.Add(consumerReadRepeatWait))
-	select {
-	case answer = <-answers:
-		return answer, true, false
-	case openConsumerReadRepeats <- struct{}{}:
-		return answer, false, true
-	case <-timer.C():
-		return answer, false, false
-	}
 }
 
 func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
@@ -1616,78 +1594,52 @@ func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.Cons
 	}
 	clk := c.ownClock()
 	began := clk.Now()
-	go ask()
-	requests := 1
-	var read consumerRead
-	answered := false
-	for _, after := range consumerReadRepeatsAfter {
-		var placed bool
-		if read, answered, placed = awaitRepeat(clk, began.Add(after), reads); answered {
-			break
+	repeats := consumerReadRepeatsAfter[:]
+	timer := clk.NewTimerAt(began.Add(repeats[0]))
+	defer timer.Stop()
+	var places chan<- struct{}
+	endRepeat := func() {
+		places = nil
+		if repeats = repeats[1:]; len(repeats) > 0 {
+			timer.ResetAt(began.Add(repeats[0]))
+		} else {
+			timer.Stop()
 		}
-		if placed {
+	}
+	go ask()
+	for requests := 1; ; {
+		select {
+		case read := <-reads:
+			if requests > 1 {
+				c.log().Info("consumer read asked again, since no server had answered it",
+					slog.String("consumer", name),
+					slog.Int("requests", requests),
+					slog.Int64("waited_ms", clk.Now().Sub(began).Milliseconds()),
+					slog.Bool("answered", read.err == nil))
+			}
+			if read.err != nil {
+				return nil, read.err
+			}
+			if read.response.Error != nil {
+				return nil, read.response.Error
+			}
+			return &read.response.ConsumerInfo, nil
+		case <-timer.C():
+			if places != nil {
+				endRepeat()
+				continue
+			}
+			places = openConsumerReadRepeats
+			timer.ResetAt(began.Add(repeats[0] + consumerReadRepeatWait))
+		case places <- struct{}{}:
 			requests++
 			go func() {
 				defer func() { <-openConsumerReadRepeats }()
 				ask()
 			}()
+			endRepeat()
 		}
 	}
-	if !answered {
-		read = <-reads
-	}
-	if requests > 1 {
-		c.log().Info("consumer read asked again, since no server had answered it",
-			slog.String("consumer", name),
-			slog.Int("requests", requests),
-			slog.Int64("waited_ms", clk.Now().Sub(began).Milliseconds()),
-			slog.Bool("answered", read.err == nil))
-	}
-	if read.err != nil {
-		return nil, read.err
-	}
-	if read.response.Error != nil {
-		return nil, read.response.Error
-	}
-	return &read.response.ConsumerInfo, nil
-}
-
-func (c *Client) consumerDelete(ctx context.Context, name string, response any) (gone bool, err error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	answers := make(chan error, 1)
-	go func() { answers <- c.consumerRequest(ctx, consumerAPI("DELETE", name), nil, response) }()
-	clk := c.ownClock()
-	began := clk.Now()
-	err, answered, placed := awaitRepeat(clk, began.Add(consumerDeleteReadAfter), answers)
-	if answered {
-		return false, err
-	}
-	if !placed {
-		return false, <-answers
-	}
-	read := make(chan bool, 1)
-	go func() {
-		defer func() { <-openConsumerReadRepeats }()
-		var info consumerResponse
-		if err := c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &info); err != nil {
-			return
-		}
-		read <- info.Error != nil && info.Error.ErrorCode == jetstream.JSErrCodeConsumerNotFound
-	}()
-	select {
-	case err := <-answers:
-		return false, err
-	case gone := <-read:
-		c.log().Info("consumer delete not answered, so the consumer was read",
-			slog.String("consumer", name),
-			slog.Bool("gone", gone),
-			slog.Int64("waited_ms", clk.Now().Sub(began).Milliseconds()))
-		if gone {
-			return true, nil
-		}
-	}
-	return false, <-answers
 }
 
 var errDeleteUnanswered = errors.New("bus: the delete of a session consumer brought no answer")
@@ -1704,10 +1656,7 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error
 		err = sendFault(name)
 	}
 	if err == nil {
-		var gone bool
-		if gone, err = s.client.consumerDelete(ctx, name, &response); gone {
-			return true, nil
-		}
+		err = s.client.consumerRequest(ctx, consumerAPI("DELETE", name), nil, &response)
 		if err == nil {
 			s.pendingMu.Lock()
 			fault := s.deleteAnswerFault
