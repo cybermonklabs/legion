@@ -315,10 +315,39 @@ func (m *projectMove) unheldProcesses(t *testing.T, tokens []claim.Token) string
 			t.Fatalf("read the task launch holding the process of %s: %v", token, err)
 		}
 		if held == 0 {
-			behind = append(behind, fmt.Sprintf("%s at generation %d in session %s", token, c.generation, c.session))
+			behind = append(behind, fmt.Sprintf("%s at generation %d in session %s holds %s",
+				token, c.generation, c.session, m.taskLaunchRows(t, token)))
 		}
 	}
 	return strings.Join(behind, "; ")
+}
+
+func (m *projectMove) taskLaunchRows(t *testing.T, token claim.Token) string {
+	t.Helper()
+	rows, err := m.rig.pool.Query(t.Context(), `select issue, task_key, launch, session, process_generation, ended_at is null
+		from task_agent_launches where claim_token = $1 order by launch desc limit 4`, string(token))
+	if err != nil {
+		t.Fatalf("read the task launches of %s: %v", token, err)
+	}
+	defer rows.Close()
+	read := []string{}
+	for rows.Next() {
+		var issue, task, session string
+		var launch, generation int64
+		var open bool
+		if err := rows.Scan(&issue, &task, &launch, &session, &generation, &open); err != nil {
+			t.Fatalf("read a task launch of %s: %v", token, err)
+		}
+		read = append(read, fmt.Sprintf("%s/%s launch %d session %q process generation %d open %t",
+			issue, task, launch, session, generation, open))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the task launches of %s: %v", token, err)
+	}
+	if len(read) == 0 {
+		return "no task launch"
+	}
+	return strings.Join(read, ", ")
 }
 
 func (m *projectMove) unsettledStarts(t *testing.T, held ...idleRigIssue) string {
