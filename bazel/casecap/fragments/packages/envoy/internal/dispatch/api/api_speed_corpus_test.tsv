@@ -1,5 +1,0 @@
-["TestAPriorityListAnswersAsTheMergeBaseAnswers"]	300
-["TestAPriorityPageAnswersAsTheGeneralListing"]	300
-["TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex"]	300
-["TestNoListingRequestReadsMoreOnTheGenericPlan"]	300
-["TestNoListingShapeReadsMoreThanMainsText"]	300
