@@ -69,6 +69,8 @@ func TestADoneForARetainedProbeSendsTheRoleReceipt(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_relay_receipt_probe", "relay-receipt-probe", "legion-outbox:26"
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
+	met := countOutcomes(rig)
+	rig.relays.cfg.outcomes = rig.deps.consumers.outcomes
 	rig.relays.setOwned(true)
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
@@ -86,6 +88,7 @@ func TestADoneForARetainedProbeSendsTheRoleReceipt(t *testing.T) {
 	session.reply(probe, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, holder, seq)
 	requireReceipt(t, rig, item, id, key, holder, role)
+	requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeDone): 1, outcomeSeries(outcomeDeadLetter): 0})
 }
 
 func TestARetainedProbeWaitsForTheReceiptRetryDelayBeforeRewind(t *testing.T) {

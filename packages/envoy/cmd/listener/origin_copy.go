@@ -128,6 +128,7 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 			attrs = append(attrs, slog.String("dead_letter_refused", refusal.Error()))
 		} else {
 			level = slog.LevelWarn
+			cfg.outcomes.count(outcomeDeadLetter)
 			attrs = append(attrs, slog.String("dead_letter_event_id", letter.EventID))
 		}
 	}

@@ -78,9 +78,12 @@ func startPresenceObserver(ctx context.Context, relays *sessionRelays, reads pre
 }
 
 func (o *presenceObserver) cycle(ctx context.Context) {
-	o.walkExpiry(ctx)
 	since := o.relays.presenceReadStarts()
 	state, err := o.reads.StreamPresence(ctx)
+	if err == nil {
+		o.relays.holdStreamFront(state.StreamID, state.FirstSeq)
+	}
+	o.walkExpiry(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			o.logger.Warn("presence observer could not read the stream's state; no owed message is judged this cycle",
@@ -88,7 +91,6 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 		}
 		return
 	}
-	o.relays.holdStreamFront(state.StreamID, state.FirstSeq)
 	if state != o.state {
 		if state.StreamID != o.state.StreamID {
 			o.readTo, o.sweepTo, o.again = 0, 0, nil

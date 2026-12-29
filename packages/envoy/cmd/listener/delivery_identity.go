@@ -203,7 +203,7 @@ func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun, caus
 		m.records[record] = struct{}{}
 		record.looks = m.looks.relayBegins(sessionID, record.id)
 	}
-	joined := record.owner != nil && record.started
+	joined := record.owner != nil
 	record.owner, run.relay = run, record
 	return record, joined
 }
@@ -809,7 +809,7 @@ func (r *relayRun) releaseEndedLocked() {
 }
 
 func (m *sessionRelays) finish(record *relayRecord, cause relayCancelReason) {
-	started, runID := record.started, record.owner.id
+	runID := record.owner.id
 	recreations := m.looks.relayEnds(record.sessionID, record.looks)
 	for i, recreation := range recreations {
 		recreations[i] = record.onItsStream(recreation)
@@ -818,9 +818,7 @@ func (m *sessionRelays) finish(record *relayRecord, cause relayCancelReason) {
 	m.framesMu.Unlock()
 	m.log.consumersRecreated(recreations)
 	m.outcomes().relayEnded(open)
-	if started {
-		m.log.relayEnd(record.sessionID, record.id, runID, cause, open)
-	}
+	m.log.relayEnd(record.sessionID, record.id, runID, cause, open)
 }
 
 func (m *sessionRelays) finishLocked(record *relayRecord) int {

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -404,6 +405,139 @@ func relayEndCauseOf(name string) (string, bool) {
 		return "", false
 	}
 	return found[0], true
+}
+
+// A relay writes each replacement of its run and its end before any run of it has started the
+// session's consumer too, and no start where none did. A new epoch comes while the first run has
+// recorded its restart and not yet its start; a run ends on a missing consumer, and a registration
+// resumes the relay; and a relay ends after such a run, or while its first run waits for its turn to
+// restart. With the setting off it writes nothing. Control: record a replacement and an end only
+// once the relay has started.
+func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *testing.T) {
+	t.Parallel()
+	deleteConsumer := func(t *testing.T, rig *outcomeRig, sessionID string) {
+		t.Helper()
+		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+		name, _ := bus.SessionConsumerName(sessionID)
+		if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, name, natsgo.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("delete the consumer of %s: %v", sessionID, err)
+		}
+	}
+	unstarted := func(t *testing.T, rig *outcomeRig, sessionID string) {
+		t.Helper()
+		if view, held := rig.relayOf(sessionID); !held || view.started {
+			t.Fatalf("UNKNOWN: the relay is %+v (held: %t), want one that has not started its consumer", view, held)
+		}
+	}
+	returnsWithNoConsumer := func(t *testing.T, rig *outcomeRig, sessionID string) (runID string) {
+		t.Helper()
+		deleteConsumer(t, rig, sessionID)
+		rig.relays.setOwned(true)
+		rig.awaitRelay(t, sessionID, "have a run", func(relayView) bool { return true })
+		run := rig.ownerOf(t, sessionID)
+		awaitEnded(t, run)
+		unstarted(t, rig, sessionID)
+		return run.id
+	}
+	losesTheBinding := func(t *testing.T, rig *outcomeRig, sessionID string) {
+		t.Helper()
+		rig.relays.setOwned(false)
+		testwait.Eventually(t, "the relay of "+sessionID+" to end", func() bool { return len(rig.relayIDs(sessionID)) == 0 })
+	}
+	for _, row := range []struct {
+		name  string
+		off   bool
+		drive func(t *testing.T, rig *outcomeRig, sessionID string) (runs []string)
+		want  []string
+	}{
+		{name: "a new epoch between the first run's restart and its start",
+			drive: func(t *testing.T, rig *outcomeRig, sessionID string) []string {
+				locks, held := &rig.deps.consumers.locks, make(chan struct{})
+				rig.deps.consumers.afterStoredRowRead = sync.OnceFunc(func() { locks.mu.Lock(); close(held) })
+				release := sync.OnceFunc(locks.mu.Unlock)
+				rig.relays.setOwned(true)
+				testwait.Receive(t, "the first run to read the session's topics under its lock", held)
+				t.Cleanup(release)
+				first := rig.awaitRelay(t, sessionID, "record its restart", func(view relayView) bool { return view.restarted })
+				unstarted(t, rig, sessionID)
+				rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
+				second := rig.awaitRelay(t, sessionID, "pass to the new epoch's run", func(view relayView) bool { return view.owner != first.owner })
+				unstarted(t, rig, sessionID)
+				release()
+				rig.awaitRelay(t, sessionID, "restart in the new run", func(view relayView) bool { return view.started && view.restarted })
+				losesTheBinding(t, rig, sessionID)
+				return []string{first.owner, second.owner}
+			},
+			want: []string{"run 1 relay_start binding", "run 2 relay_end binding_lost", "run 2 run_replaced new_epoch"}},
+		{name: "a registration after the first run found no consumer",
+			drive: func(t *testing.T, rig *outcomeRig, sessionID string) []string {
+				first := returnsWithNoConsumer(t, rig, sessionID)
+				rig.register(t, sessionID)
+				second := rig.awaitStarted(t, sessionID)
+				losesTheBinding(t, rig, sessionID)
+				return []string{first, second.owner}
+			},
+			want: []string{"run 2 relay_end binding_lost", "run 2 relay_start binding", "run 2 run_replaced resumed_after_end"}},
+		{name: "the binding lost after the only run found no consumer",
+			drive: func(t *testing.T, rig *outcomeRig, sessionID string) []string {
+				only := returnsWithNoConsumer(t, rig, sessionID)
+				losesTheBinding(t, rig, sessionID)
+				return []string{only}
+			},
+			want: []string{"run 1 relay_end binding_lost"}},
+		{name: "the listener's stop while the only run waits to restart",
+			drive: func(t *testing.T, rig *outcomeRig, sessionID string) []string {
+				deleteConsumer(t, rig, sessionID)
+				for range cap(rig.relays.restarts) {
+					rig.relays.restarts <- struct{}{}
+				}
+				rig.relays.setOwned(true)
+				only := rig.awaitRelay(t, sessionID, "have a run", func(relayView) bool { return true })
+				unstarted(t, rig, sessionID)
+				return []string{only.owner}
+			},
+			want: []string{"run 1 relay_end listener_stopping"}},
+		{name: "the binding lost after the only run found no consumer, with the setting off", off: true,
+			drive: func(t *testing.T, rig *outcomeRig, sessionID string) []string {
+				only := returnsWithNoConsumer(t, rig, sessionID)
+				losesTheBinding(t, rig, sessionID)
+				return []string{only}
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, sessionID := newOutcomeRig(t), "ses_log_unstarted_"+id.New()
+			log, lines := withRelayLog(t, rig)
+			if row.off {
+				rig.relays.setLog(newRelayLog(false, logging.NewWithWriter(relayLogMachine, lines), metrics.NewProcessIdentity()))
+			}
+			rig.register(t, sessionID)
+			runs := row.drive(t, rig, sessionID)
+			stopOutcomeRelays(t, rig)
+
+			var events []string
+			relays := map[any]bool{}
+			for _, record := range linesIn(lines.String(), relayLogRecord, map[string]any{"session_id": sessionID}) {
+				requireRecordIdentity(t, log, record)
+				event := record["event"].(string)
+				if event == relayEventEnd && recordNumber(t, record, "open_receipts") != 0 {
+					t.Errorf("the relay's end %v counts open receipts, want none", record)
+				}
+				if event != relayEventStart && event != relayEventRunReplaced && event != relayEventEnd {
+					continue
+				}
+				relays[record["relay_id"]] = true
+				events = append(events, fmt.Sprintf("run %d %s %s", 1+slices.Index(runs, record["run_id"].(string)), event, record["cause"]))
+			}
+			slices.Sort(events)
+			if !slices.Equal(events, row.want) {
+				t.Errorf("the relay wrote %q, want %q", events, row.want)
+			}
+			if len(relays) > 1 {
+				t.Errorf("the records name %d relays, want one: %v", len(relays), relays)
+			}
+		})
+	}
 }
 
 func relayEndRecords(t *testing.T) {

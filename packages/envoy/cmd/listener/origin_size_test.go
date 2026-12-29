@@ -46,6 +46,7 @@ func newSizedRig(t *testing.T) *sizedRig {
 	t.Helper()
 	url := testnats.URL(t)
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, bus.WithMaxPayloadCap(sizedCap)))
+	harness.config.outcomes = newDeliveryOutcomes(harness.metrics)
 	cfg := wireTestRoleForwarder(t, harness.config)
 	cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
 	return &sizedRig{harness: harness, cfg: cfg, writer: setupPublishTestClientOn(t, url)}
@@ -670,6 +671,7 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 			if got := counterValue(t, metricsBody(t, rig.harness), `envoy_origin_copies_too_large_total{path="lane"}`); got != 2 {
 				t.Errorf("the lane counts %d messages ended, want one for each listener", got)
 			}
+			requireCounts(t, rig.harness.metrics, outcomeCounts{outcomeSeries(outcomeDeadLetter): float64(2 * row.letters)})
 		})
 	}
 }
@@ -908,6 +910,7 @@ func TestADeadLetterThatTheBusRefusesEndsItsMessageAndHoldsBackNoneBehindIt(t *t
 			if lines := linesIn(rig.harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": "ERROR", "path": row.path, "event_id": large.EventID}); len(lines) != 1 || lines[0]["dead_letter_refused"] == nil {
 				t.Errorf("the pass logged %v, want one ERROR line that says the dead letter was refused", lines)
 			}
+			requireCounts(t, rig.harness.metrics, outcomeCounts{outcomeSeries(outcomeDeadLetter): 0})
 		})
 	}
 }
