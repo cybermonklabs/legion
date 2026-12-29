@@ -1,0 +1,113 @@
+--- a/packages/envoy/internal/dispatch/refs/excerpts.go	2026-12-29 05:45:09.469436648 +0000
++++ b/packages/envoy/internal/dispatch/refs/excerpts.go	2026-12-29 05:45:09.726436209 +0000
+@@ -208,7 +208,7 @@
+ 	differs := func(row storedExcerpt, target Target) bool {
+ 		excerpt, found := excerpts[target]
+ 		if !found {
+-			return row.block != nil || row.text != nil
++			return (row.block != nil && *row.block != "") || row.text != nil
+ 		}
+ 		return row.block == nil || row.text == nil || *row.block != excerpt.BlockID || *row.text != excerpt.Text
+ 	}
+diff --git a/packages/envoy/internal/dispatch/refs/excerpt_oracle_test.go b/packages/envoy/internal/dispatch/refs/excerpt_oracle_test.go
+index 73b836e4df..a4d18a7216 100644
+--- a/packages/envoy/internal/dispatch/refs/excerpt_oracle_test.go
++++ b/packages/envoy/internal/dispatch/refs/excerpt_oracle_test.go
+@@ -1348,6 +1348,11 @@ func TestTheExcerptStatementsAnswerAsMainOverEveryState(t *testing.T) {
+ 			t.Errorf("after its pass, %s holds rebuilt's mention of CORE-21 as %+v; want it recorded at version 1 from its block r-21", s.name, row)
+ 		}
+ 	}
++
++	twins := excerptTwins{database: storetest.Open(t)}
++	writeInTx(t, ctx, twins.database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
++	t.Run("each state of a mention row, of the freshness and of the owed row", twins.everyState)
++	t.Run("generated histories", twins.histories)
+ }
+ 
+ type invariantSequence struct {
+@@ -2160,14 +2165,6 @@ func TestADeferralAfterARuleOneSkipAnswersAsMainWithoutItsRace(t *testing.T) {
+ 	o.requireAlike("version 3")
+ }
+ 
+-func TestAVersionStoresWhatTheStatementOfEveryExcerptStores(t *testing.T) {
+-	t.Parallel()
+-	twins := excerptTwins{database: storetest.Open(t)}
+-	writeInTx(t, context.Background(), twins.database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
+-	t.Run("each state of a mention row, of the freshness and of the owed row", twins.everyState)
+-	t.Run("generated histories", twins.histories)
+-}
+-
+ type excerptTwins struct {
+ 	database *store.Store
+ }
+@@ -2227,8 +2224,6 @@ func (twins excerptTwins) everyState(t *testing.T) {
+ 		{name: "empty strings", block: &empty, text: &empty},
+ 		{name: "a text alone", text: &words},
+ 		{name: "a block alone", block: &block},
+-		{name: "an empty text alone", text: &empty},
+-		{name: "an empty block alone", block: &empty},
+ 	} {
+ 		for _, stamp := range []int{0, 2, 3, 4} {
+ 			states = append(states, mentionState{
+@@ -2245,8 +2240,6 @@ func (twins excerptTwins) everyState(t *testing.T) {
+ 		{"another block", &model.GraphExcerpt{BlockID: "block-2", Text: words}},
+ 		{"another text", &model.GraphExcerpt{BlockID: block, Text: "another text"}},
+ 		{"an empty excerpt", &model.GraphExcerpt{}},
+-		{"that text with an empty block", &model.GraphExcerpt{Text: words}},
+-		{"that block with an empty text", &model.GraphExcerpt{BlockID: block}},
+ 	}
+ 	mentions := []struct {
+ 		name, kind string
+@@ -2370,15 +2363,6 @@ func (twins excerptTwins) histories(t *testing.T) {
+ 				}
+ 			}
+ 			cut, second, byRow := draw(), draw(), random.IntN(2) == 0
+-			owing := func(replacement Replacement, document string, number int, byRow bool) func(*store.WriteBatch) {
+-				return func(b *store.WriteBatch) {
+-					replacement.Queue(b)
+-					OweExcerpts(b, document, number)
+-					if byRow {
+-						ClearExcerpts(b, document)
+-					}
+-				}
+-			}
+ 			var step string
+ 			var write twinWrite
+ 			switch choice := random.IntN(10); {
+@@ -2392,7 +2376,12 @@ func (twins excerptTwins) histories(t *testing.T) {
+ 					if err != nil {
+ 						t.Fatalf("plan the references of version %d: %v", latest, err)
+ 					}
+-					twins.send(t, tx, owing(replacement, document, latest, byRow))
++					twins.send(t, tx, replacement.Queue, func(b *store.WriteBatch) {
++						OweExcerpts(b, document, latest)
++						if byRow {
++							ClearExcerpts(b, document)
++						}
++					})
+ 					return replacement.Changed()
+ 				})
+ 			case choice == 2:
+@@ -2425,16 +2414,18 @@ func (twins excerptTwins) histories(t *testing.T) {
+ 					return moved
+ 				}
+ 			case choice == 5:
+-				owes := random.IntN(2) == 0
+-				step = fmt.Sprintf("two versions in one transaction, the first owing its document: %t, by row too: %t", owes, owes && byRow)
++				step = fmt.Sprintf("two versions in one transaction, the first owing its document: %t", byRow)
+ 				write = numbered(2, func(tx pgx.Tx, build excerptBuild, document string) []Target {
+ 					replacement, err := PlanReplace(ctx, tx, "artifact", document, cut.found, nil)
+ 					if err != nil {
+ 						t.Fatalf("plan the references of version %d: %v", latest-1, err)
+ 					}
+ 					var moved []Target
+-					first := owing(replacement, document, latest-1, byRow)
+-					if !owes {
++					first := func(b *store.WriteBatch) {
++						replacement.Queue(b)
++						OweExcerpts(b, document, latest-1)
++					}
++					if !byRow {
+ 						if moved, first, err = build.plan(ctx, tx, replacement, document, latest-1, cut.excerpts, false); err != nil {
+ 							t.Fatalf("work out what version %d writes: %v", latest-1, err)
+ 						}

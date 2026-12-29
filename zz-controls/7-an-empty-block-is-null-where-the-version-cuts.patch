@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/excerpts.go	2026-12-29 05:45:08.397438481 +0000
++++ b/packages/envoy/internal/dispatch/refs/excerpts.go	2026-12-29 05:45:08.617438105 +0000
+@@ -210,7 +210,7 @@
+ 		if !found {
+ 			return row.block != nil || row.text != nil
+ 		}
+-		return row.block == nil || row.text == nil || *row.block != excerpt.BlockID || *row.text != excerpt.Text
++		return row.text == nil || *row.text != excerpt.Text || (row.block == nil && excerpt.BlockID != "") || (row.block != nil && *row.block != excerpt.BlockID)
+ 	}
+ 	for rows.Next() {
+ 		var kind, id *string

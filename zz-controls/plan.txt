@@ -1,0 +1,8 @@
+head-new	-	pass	./internal/dispatch/refs	^TestAVersionStoresWhatTheStatementOfEveryExcerptStores$
+head-main	-	pass	./internal/dispatch/refs	^TestTheExcerptStatementsAnswerAsMainOverEveryState$
+control-7	7-an-empty-block-is-null-where-the-version-cuts.patch	fail	./internal/dispatch/refs	^TestAVersionStoresWhatTheStatementOfEveryExcerptStores$
+control-8	8-an-empty-block-is-null-where-it-cuts-none.patch	fail	./internal/dispatch/refs	^TestAVersionStoresWhatTheStatementOfEveryExcerptStores$
+control-9	9-the-second-version-is-planned-from-the-stored-rows.patch	fail	./internal/dispatch/refs	^TestAVersionStoresWhatTheStatementOfEveryExcerptStores$
+old-oracle-7	old-oracle-7.patch	pass	./internal/dispatch/refs	^TestTheExcerptStatementsAnswerAsMainOverEveryState$
+old-oracle-8	old-oracle-8.patch	pass	./internal/dispatch/refs	^TestTheExcerptStatementsAnswerAsMainOverEveryState$
+head-package	-	pass	./internal/dispatch/refs	.	-timeout 30m

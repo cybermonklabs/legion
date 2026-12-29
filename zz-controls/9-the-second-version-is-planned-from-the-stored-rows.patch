@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/refs/excerpts.go	2026-12-29 05:45:10.505434877 +0000
++++ b/packages/envoy/internal/dispatch/refs/excerpts.go	2026-12-29 05:45:10.616434687 +0000
+@@ -86,7 +86,6 @@
+ // transaction that queued an earlier version of the document needs it: ExcerptsMoved read none of
+ // the rows that the earlier version writes.
+ func (r ExcerptRecord) Whole() ExcerptRecord {
+-	r.whole = true
+ 	return r
+ }
+ 

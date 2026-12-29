@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/excerpts.go	2026-12-29 05:45:09.469436648 +0000
++++ b/packages/envoy/internal/dispatch/refs/excerpts.go	2026-12-29 05:45:09.726436209 +0000
+@@ -208,7 +208,7 @@
+ 	differs := func(row storedExcerpt, target Target) bool {
+ 		excerpt, found := excerpts[target]
+ 		if !found {
+-			return row.block != nil || row.text != nil
++			return (row.block != nil && *row.block != "") || row.text != nil
+ 		}
+ 		return row.block == nil || row.text == nil || *row.block != excerpt.BlockID || *row.text != excerpt.Text
+ 	}
