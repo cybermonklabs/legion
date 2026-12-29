@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The shared publisher-source table is version 6 in Go and TypeScript. It adds the
+  lanes for Dispatch's CI repair, Envoy's wake, notices and GitHub CI receipts, Slack,
+  WhatsApp and Ghost Wispr. These rows do not turn on a source check in the listener.
+time: 2026-12-29T07:30:00Z
+custom:
+    Issue: INFRA-9529
