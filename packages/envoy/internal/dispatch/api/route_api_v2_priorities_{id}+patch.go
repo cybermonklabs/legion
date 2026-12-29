@@ -12,8 +12,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/priorities/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		RefusalForm: RefusalProblem,
-		Sight:       sightUntilPrivate,
+		Sight: sightUntilPrivate,
 		Description: fmt.Sprintf("Write one priority's title, description or owner, and move its order, "+
 			"a bearer naming its session in actor: each field named is "+
 			"written and each left out is left alone. rank is the priority this one lands above and "+
@@ -36,10 +35,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"one whose priority is gone.", contracts.IssueTitleMax, priorityChangedQuoteMax),
 		Handler:  s.patchPriorityV2,
 		Resource: "priorities", Kind: kindItem, Key: "{id}",
-		Body:     requestBody{Kind: bodyJSON, Type: patchPriorityInput{}},
-		Shape:    routeShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
-		Scope:    scopeDeployment,
-		IDs:      &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, rankInvalidRefusal, priorityWrittenRefusal},
+		Body:        requestBody{Kind: bodyJSON, Type: patchPriorityInput{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
+		Scope:       scopeDeployment,
+		IDs:         &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, rankInvalidRefusal, priorityWrittenRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

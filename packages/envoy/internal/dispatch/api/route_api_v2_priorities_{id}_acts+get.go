@@ -9,9 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/priorities/{id}/acts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		RefusalForm: RefusalProblem,
-		Sight:       sightUntilPrivate,
-		Read:        s.declaredRead("GET /api/v1/priorities/{id}/history"),
+		Sight: sightUntilPrivate,
+		Read:  s.declaredRead("GET /api/v1/priorities/{id}/history"),
 		Description: "One priority's own acts. " +
 			"field is what was stated - title, description, owner and rank, state (live when " +
 			"it was made, gone when it was deleted) and visibility; advances is the relation an issue states on it. " +
@@ -22,9 +21,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"404 PRIORITY_NOT_FOUND for an id no priority carries.",
 		Handler:  s.listPriorityActsV2,
 		Resource: "acts", Kind: kindCollection,
-		Query:    priorityActsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.PriorityAct]{}},
-		IDs:      &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals: listRefusals(priorityMissingRefusal),
+		Query:       priorityActsV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[displaymodel.PriorityAct]{}},
+		IDs:         &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		Refusals:    listRefusals(priorityMissingRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

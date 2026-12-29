@@ -12,8 +12,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/priorities", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		RefusalForm: RefusalProblem,
-		Sight:       sightUntilPrivate,
+		Sight: sightUntilPrivate,
 		Description: fmt.Sprintf("Write one priority, a bearer naming its session "+
 			"in actor: title is required, and a title with nothing in it or over %[1]d characters is 400 "+
 			"PRIORITY_INPUT. A body that names no id takes the title written as a slug (lowercase ASCII letters and "+
@@ -28,9 +27,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"is refused, since a priority belongs to none. Answers 201 the priority.", contracts.IssueTitleMax, priorityIDMax),
 		Handler:  s.createPriorityV2,
 		Resource: "priorities", Kind: kindCollection, Key: "{id}",
-		Body:     requestBody{Kind: bodyJSON, Type: createPriorityInput{}},
-		Shape:    routeShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
-		Scope:    scopeDeployment,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
+		Body:        requestBody{Kind: bodyJSON, Type: createPriorityInput{}},
+		Shape:       routeShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
+		Scope:       scopeDeployment,
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

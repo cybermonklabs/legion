@@ -9,9 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/definitions/{id}/stream", Caller: callerRule{Kind: callerPerson},
-		RefusalForm: RefusalProblem,
-		Sight:       sightOwn,
-		Read:        readNoHistory,
+		Sight: sightOwn,
+		Read:  readNoHistory,
 		Description: "A person's own Define draft, as server-sent events. A draft frame carries the meanings so far " +
 			"as {\"definitions\":[{\"words\",\"meaning\"}]}, or null when a new attempt starts. The end frame carries {}. " +
 			"Read GET /definitions/{id} for the completed result. An absent definition or one kept for another person " +
@@ -23,7 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 			Opaque:             "the draft is a text/event-stream of event:/data: frames, not one JSON body",
 			OpaqueContentTypes: []string{"text/event-stream"},
 		},
-		IDs:      &idRoute{Reason: "a uuid of one person's definition, of no kind a prefix resolves"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, actingSessionMismatchRefusal, definitionMissingRefusal},
+		IDs:         &idRoute{Reason: "a uuid of one person's definition, of no kind a prefix resolves"},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, actingSessionMismatchRefusal, definitionMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

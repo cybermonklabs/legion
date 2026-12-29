@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -124,7 +123,8 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	sessions, err := s.resolveBroadcastSessions(r.Context(), requested)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			slog.Warn("dispatch: the Envoy listener did not answer for every session a broadcast names", apirefusal.LogFields(err)...)
+			s.log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
+				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", routeName(r.Context())}, apirefusal.LogFields(err)...)...)
 			writeError(w, r, apicode.EnvoyUnavailable, "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again")
 			return
 		}

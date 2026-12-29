@@ -57,38 +57,15 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 
 func TestRemainingV2RoutesAnswerProblems(t *testing.T) {
 	t.Parallel()
-	handler, _ := newTestHandlerWithStore(t)
-	for _, row := range []struct {
-		method string
-		path   string
-	}{
-		{http.MethodGet, ""},
-		{http.MethodGet, "/broadcasts"},
-		{http.MethodPost, "/broadcasts"},
-		{http.MethodGet, "/broadcasts/00000000-0000-0000-0000-000000000001"},
-		{http.MethodPost, "/definitions"},
-		{http.MethodGet, "/definitions/00000000-0000-0000-0000-000000000001"},
-		{http.MethodGet, "/definitions/00000000-0000-0000-0000-000000000001/stream"},
-		{http.MethodGet, "/events"},
-		{http.MethodGet, "/events/pages"},
-		{http.MethodGet, "/lens-kinds"},
-		{http.MethodGet, "/lenses"},
-		{http.MethodGet, "/limit-set"},
-		{http.MethodGet, "/members"},
-		{http.MethodPut, "/members/alice@example.test"},
-		{http.MethodGet, "/openapi"},
-		{http.MethodGet, "/priorities"},
-		{http.MethodPost, "/priorities"},
-		{http.MethodDelete, "/priorities/absent"},
-		{http.MethodPatch, "/priorities/absent"},
-		{http.MethodGet, "/priorities/absent/acts"},
-		{http.MethodGet, "/request-keys/absent/received"},
-		{http.MethodGet, "/server-processes"},
-		{http.MethodGet, "/source-maps/absent"},
-		{http.MethodGet, "/users"},
-	} {
-		t.Run(row.method+" "+row.path, func(t *testing.T) {
-			response := dispatchRequest(t, handler, row.method, "/api/v2"+row.path+"?unknown_parameter=1", nil, "alice")
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	problems := 0
+	for _, route := range served.routes() {
+		if route.Version != apiV2 || route.RefusalForm != RefusalProblem {
+			continue
+		}
+		problems++
+		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
+			response := dispatchRequest(t, handler, route.Method, readOnlyProbePath(route.Pattern)+"?unknown_parameter=1", nil, "alice")
 			body := decodeBody[struct {
 				Type   string `json:"type"`
 				Title  string `json:"title"`
@@ -105,11 +82,23 @@ func TestRemainingV2RoutesAnswerProblems(t *testing.T) {
 			}
 		})
 	}
-	for _, path := range []string{"/api/v1/broadcasts", "/api/v2/agents"} {
-		response := dispatchRequest(t, handler, http.MethodGet, path+"?unknown_parameter=1", nil, "")
+	if problems == 0 {
+		t.Fatal("the route table has no problem-form API v2 route to exercise")
+	}
+	plain := mountRow(routeRow{
+		Method: http.MethodGet, Pattern: "/g5-plain-control", Versions: onlyV2, RefusalForm: RefusalPlain,
+	})[0]
+	for _, control := range []struct {
+		path    string
+		handler http.Handler
+	}{
+		{"/api/v1/broadcasts", handler},
+		{plain.Pattern, withMountedRoute(plain, loneCRWarner{}, writesCode(apicode.InternalError))},
+	} {
+		response := dispatchRequest(t, control.handler, http.MethodGet, control.path+"?unknown_parameter=1", nil, "")
 		if response.Code < 400 || response.Header().Get("Content-Type") != "application/json" {
 			t.Errorf("unswitched %s = %d %s %s, want a plain refusal",
-				path, response.Code, response.Header().Get("Content-Type"), response.Body.String())
+				control.path, response.Code, response.Header().Get("Content-Type"), response.Body.String())
 		}
 	}
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2", nil, "alice")

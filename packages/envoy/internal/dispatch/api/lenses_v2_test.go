@@ -236,8 +236,10 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 
 	v1Refused := rig.lensesResponse("person/alice", "alice")
 	v2Refused := rig.lensesV2Response(url.Values{"on": {"person/alice"}}, "alice")
+	v1Code, v1Error := refusalOf(t, v1Refused)
+	v2Code, v2Error := refusalOf(t, v2Refused)
 	if v1Refused.Code != http.StatusNotFound || v2Refused.Code != http.StatusNotFound ||
-		!jsonEqual(t, v2Refused.Body.Bytes(), v1Refused.Body.String()) {
+		v1Code != v2Code || v1Error != v2Error {
 		t.Fatalf("refused kind mismatch: v1=%d %s; v2=%d %s", v1Refused.Code, v1Refused.Body.String(), v2Refused.Code, v2Refused.Body.String())
 	}
 

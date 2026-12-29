@@ -12,8 +12,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/definitions", Caller: callerRule{Kind: callerPerson},
-		RefusalForm: RefusalProblem,
-		Sight:       sightUntilPrivate,
+		Sight: sightUntilPrivate,
 		Description: "Define words a person selected {ask_id?, document?, version?, words}: the words are in " +
 			"the ask ask_id names, a decision block's included, or in the document document names, of an issue or a project, " +
 			"read at version, else at its latest version; name one of the two (400 DEFINITION_INPUT for neither, both, a file " +
@@ -60,5 +59,6 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, defineModelRefusal,
 			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal, documentDeletedRefusal, definitionMissingRefusal,
 		},
+		RefusalForm: RefusalProblem,
 	}
 })
