@@ -251,7 +251,7 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 		count := metricSample(t, scrapeMetrics(t, p), abandoned)
 		return count, count > 0
 	})
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, p.url("/api/v1/issues/"+issue), nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url("/api/v1/issues/"+issue), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -456,6 +456,51 @@ func TestLinesBoundsTheBuffersItHolds(t *testing.T) {
 	})
 }
 
+func TestLinesReleasesAbandonedBuffersAfterALateWrite(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const maxLines, maxBytes = 4096, 8 << 20
+		gate := make(chan struct{})
+		lines := NewLines(writerFunc(func(p []byte) (int, error) {
+			<-gate
+			return len(p), nil
+		}), nil, maxLines, maxBytes)
+		defer func() {
+			if gate != nil {
+				close(gate)
+			}
+			lines.Close(time.Minute)
+		}()
+
+		short := make([]byte, 512)
+		for range maxLines {
+			_, _ = lines.Write(short)
+			synctest.Wait()
+		}
+		close(gate)
+		synctest.Wait()
+
+		gate = make(chan struct{})
+		_, _ = lines.Write(short)
+		synctest.Wait()
+		long := make([]byte, 4096)
+		for range maxBytes / len(long) {
+			_, _ = lines.Write(long)
+		}
+		if abandoned := lines.Close(0); abandoned != 2049 {
+			t.Fatalf("Close abandoned %d lines, want the blocked line and 2048 queued lines", abandoned)
+		}
+		close(gate)
+		gate = nil
+		synctest.Wait()
+		<-lines.stopped
+
+		if held := heldBufferBytes(lines); held > maxBytes+maxBytes/maxLines {
+			t.Fatalf("after abandonment and a late write return, the writer held %d bytes of buffers, want at most %d", held, maxBytes+maxBytes/maxLines)
+		}
+	})
+}
+
 // A request answers while the log pipe is blocked, and no request's answer waits on it: 1,000
 // requests through Handler, over a Lines of 64 lines on a writer blocked until the test releases
 // it, each answer within a second (a request that waited on the writer would wait until the

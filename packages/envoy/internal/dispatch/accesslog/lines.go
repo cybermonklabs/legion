@@ -112,7 +112,9 @@ func (l *Lines) Write(line []byte) (int, error) {
 	}
 	var queued *slot
 	if n := len(l.free); n > 0 {
-		queued, l.free = l.free[n-1], l.free[:n-1]
+		queued = l.free[n-1]
+		l.free[n-1] = nil
+		l.free = l.free[:n-1]
 	} else {
 		queued = new(slot)
 	}
