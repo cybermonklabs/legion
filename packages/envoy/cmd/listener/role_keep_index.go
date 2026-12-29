@@ -279,8 +279,13 @@ func storedAtStands(ctx context.Context, client *bus.Client, seq uint64, at time
 // stream shows that its sequences went back past it or that age took it: another message holds seq,
 // the stream ends before seq, or its first sequence lies past seq. A leader that answers that it
 // holds nothing at seq, in a stream that holds seq's place, shows only that it cannot read the
-// message: the message can be damaged on that leader's disk alone.
+// message: the message can be damaged on that leader's disk alone. Sequence 0 is no message: an
+// index or a record that rests on it rests on nothing a leader could fail to read, so it counts as
+// gone, with no read, since the server refuses a read at sequence 0.
 func storedAtGone(ctx context.Context, client *bus.Client, seq uint64, at time.Time) (bool, error) {
+	if seq == 0 {
+		return true, nil
+	}
 	stored, err := client.StoredMessageAt(ctx, seq)
 	switch {
 	case err == nil:
