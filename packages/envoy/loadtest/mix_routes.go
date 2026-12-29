@@ -347,7 +347,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                     {},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":        {},
 	"GET /api/v1/issues/{key}/asks":                                      {Browser: "state=all"},
-	"GET /api/v1/issues/{key}/comments":                                  {Query: "artifact=spec", Browser: "limit=100&order=activity"},
+	"GET /api/v1/issues/{key}/comments":                                  {Browser: "limit=100&order=activity"},
 	"GET /api/v1/issues/{key}/decisions":                                 {},
 	"GET /api/v1/issues/{key}/events":                                    {Query: "after=0&limit=200"},
 	"GET /api/v1/issues/{key}/handoffs/bodies":                           {Subject: []string{"ids"}, Query: "ids={handoff_ids}"},
