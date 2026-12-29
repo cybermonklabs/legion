@@ -816,10 +816,7 @@ _gh_read_class() {
           return 0
           ;;
       esac
-      if ! code=$(_gh_read_said_status "$2"); then
-        _gh_read_names_limit "$2" || return 0
-        code=said
-      fi
+      return 0
       ;;
   esac
   case $code in
