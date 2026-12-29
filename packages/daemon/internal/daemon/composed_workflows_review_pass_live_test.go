@@ -719,7 +719,13 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 	}
 	keepEarly("dependent-during-input-repair")
 	earlyHead := f.gitHome.Commit(t, "dependent", map[string]string{"during-repair.txt": "own work during input repair\n"}, "Continue the original dependent during repair")
-	fixed := f.nextWorkerDelivery(input)
+	var fixed composedWorker
+	defer func() {
+		if fixed.start.Attempt == "" {
+			f.logComposedInputReturn(input.start, failure)
+		}
+	}()
+	fixed = f.nextWorkerDelivery(input)
 	next := f.workflow("return-input-for-correction", issue.Key)
 	f.assertStart(fixed, issue.Key, next.slot(t, "input"))
 	if a := composedReviewAttemptAt(t, next, fixed.start.Attempt); !slices.Contains(a.Findings, failure.ID) {
@@ -778,4 +784,50 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 	f.assertStart(downstream, issue.Key, f.workflow("corrected-dependent-releases-downstream", issue.Key).slot(t, "finish"))
 	f.finish([]composedWorkerStart{input.start, early.start, reviewer.start, fixed.start, recheck.start, retry.start, downstream.start},
 		[]report.Receipt{firstReport, failure, fixedReport, passed, stale, accepted})
+}
+
+func (f *composedOutside) logComposedInputReturn(producer composedWorkerStart, failure report.Receipt) {
+	t := f.t
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var daemonState string
+	err := f.home.pool.QueryRow(ctx, `select jsonb_build_object(
+		'claim', (select jsonb_build_object('state', c.state, 'generation', c.generation, 'session', c.session,
+			'delivery', d.delivery_id, 'delivery_launch', d.task_launch, 'confirmed_at', d.confirmed_at,
+			'last_turn_start', c.last_turn_start, 'last_turn_end', c.last_turn_end)
+			from claims c left join pending_task_deliveries d on d.claim_token = c.token where c.token = $1),
+		'launches', (select coalesce(jsonb_agg(jsonb_build_object('attempt', l.attempt, 'launch', l.launch,
+			'claim', l.claim_token, 'generation', l.process_generation, 'session', l.session, 'binding', l.binding_id,
+			'ended_at', l.ended_at) order by l.attempt, l.launch), '[]'::jsonb)
+			from task_agent_launches l where l.issue = $2 and l.task_key = $3))::text`,
+		producer.Claim, producer.Issue, producer.Task).Scan(&daemonState)
+	if err != nil {
+		t.Logf("810 producer return daemon state UNKNOWN for claim %s: %v", producer.Claim, err)
+	} else {
+		t.Logf("810 producer return daemon state for task %s on claim %s: %s", producer.Task, producer.Claim, daemonState)
+	}
+
+	var snapshot dispatch.WorkflowSnapshot
+	body := f.call("input-return-at-timeout", http.MethodGet, "/api/v2/issues/"+producer.Issue+"/workflow", nil, http.StatusOK)
+	if err := json.Unmarshal(body, &snapshot); err != nil || snapshot.Issue != producer.Issue || len(snapshot.Tasks) == 0 {
+		t.Logf("810 producer return Dispatch state UNKNOWN for %s: %v", producer.Issue, err)
+		return
+	}
+	t.Logf("810 producer return Dispatch workflow %s revision %d open=%t status=%s failure=%s rounds=%+v",
+		snapshot.Issue, snapshot.Revision, snapshot.Open, snapshot.Status, failure.ID, snapshot.FailureRounds)
+	slotIndex := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == producer.Task })
+	if slotIndex < 0 {
+		t.Logf("810 producer return Dispatch slot UNKNOWN for %s at revision %d", producer.Task, snapshot.Revision)
+	} else {
+		slot := snapshot.Tasks[slotIndex]
+		t.Logf("810 producer return Dispatch slot %s attempt=%s readiness=%d ready=%t launch_ready=%t release_required=%t closed=%t",
+			slot.Key, slot.Attempt, slot.ReadinessRevision, slot.Ready, slot.LaunchReady, slot.ReleaseRequired, slot.ClosedAt != nil)
+	}
+	for _, a := range snapshot.Attempts {
+		if a.TaskKey == producer.Task || a.ID == failure.Run {
+			t.Logf("810 producer return Dispatch attempt %s task=%s previous=%s current=%t decision=%s delivered=%t findings=%v launches=%+v",
+				a.ID, a.TaskKey, a.Previous, a.Current, a.Decision, a.Delivered, a.Findings, a.Launches)
+		}
+	}
 }
