@@ -96,6 +96,7 @@ import { createClaimSession } from "../src/claim-session";
 import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
 import { controllerProcess } from "../src/controller-process";
 import { createControllerSession } from "../src/controller-session";
+import { firstReflection, hasMemoryArm, reflectionContext } from "../src/first-reflection";
 import { createGoalContextHook, GOAL_CONTEXT_DEADLINE_MS } from "../src/goal-context-hook";
 import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
@@ -758,6 +759,17 @@ export default function legionExtension(pi: PiApi): void {
     return blocks ? { systemPrompt: blocks, replaceSystemPromptPrefix: true } : undefined;
   });
 
+  const memoryArm = hasMemoryArm(process.env.OTEL_RESOURCE_ATTRIBUTES);
+  if (memoryArm) {
+    const reflect = firstReflection();
+    pi.on("before_agent_start", async (event, context) => {
+      if (event.reason !== "prompt" || subagentEvent(context) || !reminderSession(context)) {
+        return undefined;
+      }
+      return reflect(event.prompt, context);
+    });
+  }
+
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (recreatedNotice === undefined) return undefined;
@@ -793,9 +805,11 @@ export default function legionExtension(pi: PiApi): void {
       resentNoticeId === undefined
         ? undefined
         : withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
-    const goal = await rereadArchitectGoal(messages ?? event.messages, context);
-    const sent = goal ?? messages;
-    return sent === undefined ? undefined : { messages: sent };
+    const sent = (await rereadArchitectGoal(messages ?? event.messages, context)) ?? messages;
+    return (
+      reflectionContext(sent ?? event.messages, memoryArm) ??
+      (sent === undefined ? undefined : { messages: sent })
+    );
   });
 
   const hostCompacting = async (sessionID: string): Promise<boolean> => {

@@ -146,9 +146,9 @@ same step before and after its change, and compares the two rows.
 | `polls-limits.sh` | The polls' limits at a base and a head commit on one seed, and the negative control (The polls run, below) |
 | `polls-check.sh` | The polls steps' `--before-window` check: the poll fixtures' counts in the database that takes the load (The polls run, below) |
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
-| `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). The seed's writes in their order (`seed_writes`, with `run_dispatch_seed` and `dispatch_seed_tree` for `--corpus dispatch-seed`, and the corpora `--corpus` takes, `SEED_CORPORA`: `dispatch-seed` and `issue-lists`; The seed, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
+| `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). The seed's writes in their order (`seed_writes`, with `run_dispatch_seed` and `dispatch_seed_tree` for `--corpus dispatch-seed`, and the corpora `--corpus` takes, `SEED_CORPORA`: `dispatch-seed` and `issue-lists`; The seed, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call, and the refusal of a selected commit's export whose `go.mod`, the one `go` would build `packages/envoy` with, is missing or resolves outside the export, or whose `go.sum` beside that `go.mod` is present but resolves outside the export or to no regular file (`in_tree_go_module`), which `stack.sh` and `cluster/cluster.sh` check before they build a commit |
 | `cmd/webhook-corpus/` | The signed webhook input generator and its `mix` subcommand. It writes 10,000 mixed GitHub/Slack deliveries plus check-run minute templates and a 604,604,194-byte CI-lane volume. Its [README](cmd/webhook-corpus/README.md) gives fixture paths, flags, phase selection and 61-minute replay rules, schema inventory and exclusions, named tests, staging and read-back verification. The committed mix is provisional. An action-labelled session-listener capture is committed, and the production reading remains to be taken. |
-| `*_test.go` | Unit tests, conditional reads, route-cost reporting and the credential and private-name protection tests among them. They need no NATS, and no Postgres but the tests that read `DISPATCH_TEST_DATABASE_URL` or `LEGION_TEST_PG_DSN`; the two that read Production's corpus also skip without `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, which the Job's `scale-tests` mode sets and CI never does; `heaponly_test.go` runs `job/issue-list-run.sh` with `bash` and `jq`: `cd packages/envoy && go test ./loadtest/`, but for the three files that only Bazel builds |
+| `*_test.go` | Unit tests, conditional reads, route-cost reporting and the credential and private-name protection tests among them. They need no NATS, and no Postgres but the tests that read `DISPATCH_TEST_DATABASE_URL` or `LEGION_TEST_PG_DSN`; the two that read Production's corpus also skip without `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, which the Job's `scale-tests` mode sets and CI never does; `heaponly_test.go` runs `job/issue-list-run.sh` with `bash` and `jq`: `cd packages/envoy && go test -tags testhooks ./loadtest/`, but for the three files that only Bazel builds |
 | `testdata/opendocs/` | Captured, scrubbed fixtures used by credential and private-name protection checks: Cloud Logging and Cloud Monitoring pages and an artifact answer. Its `README.md` gives the capture commands and what the scrub replaced. |
 | `testdata/route-cost/` | The `route-cost` tests' fixtures: access lines of a real stack step on the synthetic seed, priming's 304s among them, the fields of its `meta.json` the reducer reads, a priming window drawn around the real lines, and expected rows computed apart from the reducer; its `README.md` gives the capture, the selection and the versions. |
 | `stack.test.sh` | The stack's migration, startup, readiness, seed-reuse and replay-manifest checks, and the shell readers of Dispatch build records, using fake Dispatch, Postgres, NATS and curl. |
@@ -157,7 +157,7 @@ same step before and after its change, and compares the two rows.
 | `cluster/manifests/drive.yaml` | The Job the open-documents drive runs in on the cluster copy: one pod of 4 CPUs and 8Gi, apart from the runner (Open documents, below) |
 | `cluster/render-nats.sh`, `cluster/nats-values.yaml`, `cluster/nats-2.15.1.tgz` | The render of `manifests/nats.yaml` from the chart's archive, vendored here so that no render downloads it and checked against its published sha256 before helm reads it, and from its values, with every image pinned by digest |
 | `cluster/replay-residual.md` | What the replay on the copy does not reproduce: `loadgen codepaths -residual-notes` lists it under each replay's residual |
-| `cluster/cluster.test.sh` | The test of `cluster.sh`. It fakes `kubectl`, `gh`, `curl`, `go`, `git`, `uv`, `dispatch`, `hostname` and `sleep` and needs no cluster: `cd packages/envoy && bash loadtest/cluster/cluster.test.sh <part>`. From `packages/envoy`, `bash loadtest/cluster/cluster.test.sh --parts` lists `refusals`, `path`, `typing`, `open-docs`, `units`, `daemons` and `waits`. With no part or an unknown one, the harness exits 2. To run every part, each alone, and fail if any part fails, run from `packages/envoy`: `rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" \|\| rc=1; done; [ "$rc" = 0 ]` |
+| `cluster/cluster.test.sh` | The test of `cluster.sh`. It fakes `kubectl`, `gh`, `curl`, `go`, `git`, `uv`, `dispatch`, `hostname` and `sleep` and needs no cluster: `cd packages/envoy && bash loadtest/cluster/cluster.test.sh <part>`. The `render` part runs the real `helm`; `module-archives` and `stored-order-overlays` build fixture commits with the real `git` and `go`, and `stored-order-overlays` needs `python3` 3.9 or later too. From `packages/envoy`, `bash loadtest/cluster/cluster.test.sh --parts` lists `refusals`, `path`, `typing`, `open-docs`, `units`, `daemons`, `waits`, `render`, `module-archives` and `stored-order-overlays`. With no part or an unknown one, the harness exits 2. To run every part, each alone, and fail if any part fails, run from `packages/envoy`: `rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" \|\| rc=1; done; [ "$rc" = 0 ]` |
 | `vm/vm.sh` | The load test on the deployment of virtual machines (Running on the deployment, below) |
 | `vm/sample.sh` | The sampler that runs on a load-test VM: one reading per watched container from its cgroup v2 files, and one for the machine from `/proc`, every `-i` seconds. `loadgen vm-sample` embeds it and sends it on ssh's standard input, so a VM needs nothing installed. |
 | `vm/vm.test.sh` | Credential and private-name protection tests of `vm.sh`. It fakes `ssh`, `docker`, `curl`, `psql`, `nc`, `loadgen`, `sleep` and the profiling tunnel's `ssh -N -L`, and needs no VM, no instance and no network. It runs in parts: `bash loadtest/vm/vm.test.sh --parts` prints them, and `bash loadtest/vm/vm.test.sh` with no part prints the loop that runs them all, each alone. A part runs the shared setup and its own cases in a temporary directory of its own, so parts can run beside each other: `cd packages/envoy && bash loadtest/vm/vm.test.sh <part>` |
@@ -996,7 +996,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 
 | Command | What it does |
 | --- | --- |
-| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, the build's record, whose `dispatch_src` names the `packages/envoy` tree the build was made from and whose `migrate_step` says whether the built tree supports `migrate`. Builds `nats-server` there too, on every run, from the module `packages/envoy/go.mod` pins for it. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
+| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, the build's record, whose `dispatch_src` names the `packages/envoy` tree the build was made from and whose `migrate_step` says whether the built tree supports `migrate`. Builds `nats-server` there too, on every run, from the module `packages/envoy/go.mod` links for it: the nats-server fork's release its `replace` names. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. NATS starts on a fresh store, and `fixturebuckets` gives it the buckets a listener copies before the listener starts; where `$LOADTEST_ROOT/bin` holds no `fixturebuckets`, `start` stops and says to run `stack.sh setup` first. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N] [--polls] [--corpus dispatch-seed\|issue-lists]` | Makes the seed template `dispatch_seed` (The seed, below). When `dispatch_seed` and `seed.meta.json` exist, it seeds nothing: it checks the actual template's migration ledger, and the corpus it holds where `--corpus` names one, before reusing it. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). `--corpus dispatch-seed` seeds the ten-times corpus beneath the stack's own seed, and the list seed with the people's tokens (The ten-times corpus and the list seed, below); `--corpus issue-lists` seeds the issue list's corpus beneath the stack's own seed, and the people's tokens (The issue list's corpus, below); an existing seed of no corpus, or of another, is refused naming both until `--force`, while a call with no `--corpus` (`run-step.sh`'s) takes whichever corpus the template holds. |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
@@ -4699,7 +4699,7 @@ gained for the issue list (a stream with `first_byte_ms`, an early end of each c
 client closed, a line with `query_keys`), as `TestTheRequestLineShapesForTheJudge` prints them:
 
 ```bash
-cd packages/envoy && go test -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep 'msg="dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes.txt
+cd packages/envoy && go test -tags testhooks -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep 'msg="dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes.txt
 ```
 
 `issue-list-advances-forms.txt` holds the lines of `advances=<id>`, `advances=any`,
@@ -5096,7 +5096,7 @@ mode, which the script's header describes in full:
   It checks the title-mutation control, rejects the one-sided timestamp change and restores equal clock inputs.
   These clock requirements apply only to the issue-list proof.
   `TestTheSharedV1ReadsAnswerTheBaseBytes` keeps its ordinary local head build, writes and real-time cut;
-  its only proof input is `DISPATCH_BASE_SERVER`, naming an ordinary base build.
+  its only proof input is `DISPATCH_BASE_SERVER`, naming an ordinary base build with `-tags testhooks`.
 
   The full comparison retains trees/no-trees, identity/gzip, present/cut, filters, roster partitions and refused rows.
   Decoded bodies are compared without rewriting any byte.
@@ -5124,8 +5124,8 @@ mode, which the script's header describes in full:
   bash packages/envoy/loadtest/job/v1-evidence-build.sh "$h" "$head" "$now" "$e/head" "$h/envoy-dispatch" "$h/envoy-dispatch-plus-1ns"
   export DISPATCH_HEAD_SERVER="$h/envoy-dispatch" DISPATCH_BASE_SERVER="$b/envoy-dispatch"
   export DISPATCH_LATER_SERVER="$h/envoy-dispatch-plus-1ns"
-  GOWORK=off go -C packages/envoy test -count=1 -v -run '^TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange$' ./cmd/dispatch/ &&
-    ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go -C packages/envoy test -count=1 -v -timeout 3h20m \
+  GOWORK=off go -C packages/envoy test -tags testhooks -count=1 -v -run '^TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange$' ./cmd/dispatch/ &&
+    ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go -C packages/envoy test -tags testhooks -count=1 -v -timeout 3h20m \
       -run '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$' ./cmd/dispatch/
   ```
 
@@ -5439,12 +5439,9 @@ Pass `--attribute-spend` to `up` or `all` when the deployment requires attributi
 If an existing run's `state.json` has a session and lacks the billing key field, supply the deployment's existing key in `LOADTEST_BILLING_LABEL_KEY` to each command that renders a manifest for that run.
 This includes `db-size`, `redeploy`, `open-docs`, and `step` or `replay` with `--open-docs`.
 
-#2402's server change serves `/metrics` at `DISPATCH_METRICS_ADDR` (`:6062`, the Service
-`dispatch-metrics`). The copy passes that address as `-metrics` to its `loadgen` commands. On a
-build with that change, each step's `samples.json` and tables carry the per-pool and admission
-series (admitted units in flight, queues, and the request pool's in-use and waiting connections).
-This tree's Dispatch does not serve that endpoint. The harness records each scrape as a failed
-read, so those metric columns stay empty.
+The copy passes `http://dispatch.<namespace>.svc:8766` as `-metrics` to its `loadgen` commands:
+Dispatch serves `/metrics` on its HTTP port, and the manifest sets no `DISPATCH_METRICS_ADDR`,
+which no settings row reads and `envoy-dispatch config check` refuses.
 
 ### Prerequisites
 
@@ -5509,11 +5506,12 @@ read, so those metric columns stay empty.
   while it runs (Open documents, above). No Service is a LoadBalancer or a NodePort, and no pod
   has a priority class.
 - **The tools on the worker's `PATH`:** `kubectl`, `jq`, `curl`, `gh`, `go`, `git` (`up`'s
-  stored-order checker and `--browsertype-commit`), `setsid`, `timeout`, `tar`, `gzip` and
-  `base64` (the stored-order evidence), `sha256sum`, `uv` (collect's zstd compression) and
-  `dispatch` (only for `--upload-issue`). `gh` must read the deployment repository that
-  `--production-repo` names: `up` reads its main's `dispatch/main.go` (`databaseVersion`) and
-  `dispatch/Pulumi.prod.yaml` (`<project>:listenerImage`).
+  stored-order checker and `--browsertype-commit`), `python3` 3.9 or later (`up
+  --stored-order-source`, whose overlay reads the selected tree's Go module path), `setsid`,
+  `timeout`, `tar`, `gzip` and `base64` (the stored-order evidence), `sha256sum`, `uv`
+  (collect's zstd compression) and `dispatch` (only for `--upload-issue`). `gh` must read the
+  deployment repository that `--production-repo` names: `up` reads its main's `dispatch/main.go`
+  (`databaseVersion`) and `dispatch/Pulumi.prod.yaml` (`<project>:listenerImage`).
 - **For the replay:** `LOADTEST_REPLAY_ISSUE`, the issue the parts are file artifacts of (the
   manifest names none), and `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` (a token that may read that
   issue's artifacts), from which `replay-prepare` downloads the parts, as
@@ -5841,10 +5839,11 @@ applied to the scratch copy only: it copies that commit's
 `packages/envoy/cmd/dispatch/storedorder.go` into it, and inserts that commit's `stored-order`
 entry of the subcommand table (`packages/envoy/cmd/dispatch/subcommands.go`, from its
 `{"stored-order", func(` line to the `}},` that closes it) on the line after the dispatch tree's
-table opener `var subcommands = []subcommand{`. `up` refuses a source without that entry, and a
-dispatch table that holds the opener on other than exactly one line, naming the anchor. For
-9b92ac14 with INFRA-707's head, nothing else is needed: the build compiles, and the binary's
-`stored-order` without `DATABASE_URL` answers `stored-order: DATABASE_URL is required`.
+table opener `var subcommands = []subcommand{`. `up` refuses a source without that entry, a source
+whose copied file is a link or no regular file, and a dispatch table that holds the opener on
+other than exactly one line, naming the anchor. For 9b92ac14 with INFRA-707's head, nothing else
+is needed: the build compiles, and the binary's `stored-order` without `DATABASE_URL` answers
+`stored-order: DATABASE_URL is required`.
 
 The escape `--stored-order-checker-commit <sha>` builds the checker wholly from another commit
 whose tree has the command. `up` warns that its renderer may differ from Dispatch's, so a mismatch
