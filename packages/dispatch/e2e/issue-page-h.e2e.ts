@@ -85,6 +85,7 @@ import {
   TWENTY_LABELS,
   UNPINNED_COMMENT,
 } from "./issue-page-h";
+import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { assigneeTrigger } from "./issue-page-p";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
@@ -785,6 +786,72 @@ test("Add brings a control it reaches into view, so its popover opens under Deta
       headBottom - 1
     );
     await page.keyboard.press("Escape");
+  });
+});
+
+test("Add's menu opens where it is in view, and End, a name and Tab move in it as in every shared menu", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    const add = addControl(page);
+    await add.evaluate((control) => control.scrollIntoView({ block: "end" }));
+    await add.focus();
+    await page.keyboard.press("Enter");
+    const entries = openMenu(page).getByRole("menuitem");
+    await expect(entries.first(), "Enter on Add does not reach the first entry").toBeFocused();
+    await expect(openMenu(page), "Add's menu opens out of view").toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("End");
+    await expect(entries.last(), "End does not reach the last entry").toBeFocused();
+    await page.keyboard.type(PROPERTY_LABELS.labels.slice(0, 3));
+    await expect(
+      openMenu(page).getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.labels }),
+      "typing a name does not reach its entry"
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(openMenu(page), "Tab leaves Add's menu open").toHaveCount(0);
+  });
+});
+
+test("on a touch screen 1024 px wide each entry of Add's menu is 44 px high", async ({
+  browser,
+}) => {
+  const seeded = await seedDetailsIssue();
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1024 },
+  });
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).tap();
+    const entries = openMenu(page).getByRole("menuitem");
+    await expect(entries.first()).toBeVisible();
+    const heights = await entries.evaluateAll((all) =>
+      all.map((entry) => (entry instanceof HTMLElement ? entry.offsetHeight : 0))
+    );
+    expect(heights).toEqual(heights.map(() => 44));
+  } finally {
+    await context.close();
+  }
+});
+
+test("a press in the composer while Add's menu is open shuts the menu and leaves the focus in the composer", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).click();
+    await expect(openMenu(page)).toBeVisible();
+    const words = composerField(page);
+    await words.click({ position: { x: 10, y: 8 } });
+    await expect(openMenu(page)).toHaveCount(0);
+    await nextFrames(page);
+    await expect(words, "Add's menu took the focus from the pressed composer").toBeFocused();
   });
 });
 

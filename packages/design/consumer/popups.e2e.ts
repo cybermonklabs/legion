@@ -435,3 +435,32 @@ for (const width of [1440, 390]) {
     }
   });
 }
+
+test.describe("with a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  for (const width of [1024, 390]) {
+    test(`at ${width} px each row of a Menu, a Select and a Combobox is 44 px high`, async ({
+      page,
+    }) => {
+      await open(page, width);
+      const heights = (rows: Locator) =>
+        rows.evaluateAll((all) =>
+          all.map((row) => (row instanceof HTMLElement ? row.offsetHeight : 0))
+        );
+      const expectTall = async (rows: Locator, surface: string) => {
+        await expect(rows.first(), surface).toBeVisible();
+        const read = await heights(rows);
+        expect(read, surface).toEqual(read.map(() => 44));
+        await page.keyboard.press("Escape");
+        await expect(rows, surface).toHaveCount(0);
+      };
+      await activate(button(page, "Actions"));
+      await expectTall(page.getByRole("menuitem"), "Menu");
+      await activate(page.getByRole("combobox", { name: "Priority" }));
+      await expectTall(page.getByRole("option"), "Select");
+      await page.getByRole("combobox", { name: "Search labels" }).press("ArrowDown");
+      await expectTall(page.getByRole("option"), "Combobox");
+    });
+  }
+});
