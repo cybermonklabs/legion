@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -50,6 +52,7 @@ type turnRequest struct {
 	name, method, target string
 	body                 any
 	login, key           string
+	file                 string
 }
 
 type commitHold struct {
@@ -248,6 +251,14 @@ func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	call.response, call.done = httptest.NewRecorder(), make(chan struct{})
 	call.conns = map[uint32]*turnTransaction{}
 	request := newDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	if call.file != "" {
+		body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": call.file}, call.file, "text/plain", []byte("the text of "+call.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Body, request.ContentLength = io.NopCloser(body), int64(body.Len())
+		request.Header.Set("Content-Type", bodyType)
+	}
 	if call.key != "" {
 		request.Header.Set("Idempotency-Key", call.key)
 	}
@@ -390,6 +401,40 @@ func turnReview(artifactID, name string) turnRequest {
 	return turnRequest{
 		name: name, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/reviews",
 		body: map[string]any{"state": "changes_requested", "reason": name},
+	}
+}
+
+func turnEdit(artifactID, paragraph string) turnRequest {
+	return turnRequest{
+		name: "edit of " + paragraph + " in " + artifactID, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/edits",
+		body: map[string]any{"ops": []map[string]string{{"op": "replace", "find": paragraph, "with": paragraph + ", edited"}}},
+	}
+}
+
+func turnVersion(artifactID, summary string) turnRequest {
+	return turnRequest{
+		name: summary + " of " + artifactID, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/versions",
+		body: map[string]any{"summary": summary},
+	}
+}
+
+func turnUpload(target, name, content string) turnRequest {
+	return turnRequest{
+		name: "upload of " + name + ", " + strings.TrimSpace(content), method: http.MethodPost, target: target + "/artifacts",
+		body: map[string]any{"name": name, "content": content},
+	}
+}
+
+func turnRename(artifactID, name string) turnRequest {
+	return turnRequest{
+		name: "rename to " + name, method: http.MethodPatch, target: "/api/v1/artifacts/" + artifactID,
+		body: map[string]any{"name": name},
+	}
+}
+
+func turnFile(name string) turnRequest {
+	return turnRequest{
+		name: "file " + name, method: http.MethodPost, target: "/api/v1/agents/" + agentSession + "/artifacts", file: name,
 	}
 }
 

@@ -20,6 +20,22 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+const roomSyncMembersStatement = `
+	select application_name ` + roomSyncMembership + `
+	order by application_name`
+
+func roomSyncMembers(ctx context.Context, q store.Queryer) ([]string, error) {
+	rows, err := q.Query(ctx, roomSyncMembersStatement)
+	if err != nil {
+		return nil, fmt.Errorf("read the room-sync members: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the room-sync members: %w", err)
+	}
+	return roomSyncMemberIDs(names), nil
+}
+
 func newListenerHub(service *Service) *pglisten.Hub {
 	return &pglisten.Hub{
 		Owner: "dispatch test",

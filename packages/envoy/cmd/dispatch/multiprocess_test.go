@@ -5851,68 +5851,6 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 		}
 	})
 
-	t.Run("33 conditional edits across A and B: 32 queue and one answers 429 EDIT_QUEUE_FULL", func(t *testing.T) {
-		_, artifactID := pair.a.createIssueIn(t, project, "Queued on both", "alpha")
-		_, token := pair.a.textAndToken(t, artifactID)
-		pair.a.armLiveWritePause(t, artifactID, docs.PauseAfterFirstAppend)
-		first := pair.a.requestInBackground(http.MethodPost, editPath(artifactID), editBody(t, "alpha", "beta", token, false), asUser("alice"))
-		pair.a.awaitLiveWriteParked(t, artifactID, docs.PauseAfterFirstAppend)
-		const queued = 32
-		later := make([]backgroundRequest, queued)
-		for index := range later {
-			process := pair.a
-			if index%2 == 1 {
-				process = pair.b
-			}
-			later[index] = process.requestInBackground(http.MethodPost, editPath(artifactID), editBody(t, "alpha", "gamma", token, false), asUser("alice"))
-		}
-		answered := make([]*httpAnswer, queued)
-		refused := 0
-		deadline := time.Now().Add(15 * time.Second)
-		for refused == 0 && time.Now().Before(deadline) {
-			for index, request := range later {
-				if answered[index] != nil {
-					continue
-				}
-				select {
-				case answer := <-request.answered:
-					answered[index] = &answer
-					if answer.status == http.StatusTooManyRequests {
-						refused++
-					}
-				case err := <-request.failed:
-					t.Fatalf("conditional edit %d: %v", index+2, err)
-				default:
-				}
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		if refused == 0 {
-			t.Errorf("33 conditional edits of one document were in flight at once - the first parked holding it, 16 queued behind it on A and 16 on B - and none answered 429 EDIT_QUEUE_FULL within 15 s: each process held its own queue to 32, so the two together queued 33")
-		}
-		if !pair.a.releaseLiveWritePause(t, artifactID, docs.PauseAfterFirstAppend) {
-			t.Fatalf("the release found no edit parked")
-		}
-		first.await(t, "the first conditional edit", pair.a)
-		refused = 0
-		for index, request := range later {
-			answer := answered[index]
-			if answer == nil {
-				awaited := request.await(t, fmt.Sprintf("conditional edit %d", index+2), pair.a)
-				answer = &awaited
-			}
-			if answer.status == http.StatusTooManyRequests {
-				if answer.code() != "EDIT_QUEUE_FULL" {
-					t.Errorf("conditional edit %d answered %v, want the 429 to be EDIT_QUEUE_FULL", index+2, answer)
-				}
-				refused++
-			}
-		}
-		if refused != 1 {
-			t.Errorf("%d of the 33 conditional edits answered 429 EDIT_QUEUE_FULL, want exactly one: 32 may queue across both processes", refused)
-		}
-	})
-
 	t.Run("an agent write through A, which holds no room, leaves none resident there", func(t *testing.T) {
 		_, artifactID := pair.b.createIssueIn(t, project, "Written cold", "before")
 		if pair.a.holdsRoom(t, artifactID) {
