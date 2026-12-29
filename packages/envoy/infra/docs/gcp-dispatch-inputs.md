@@ -573,9 +573,22 @@ runs two by default, since with one pod every node drain,
 upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
 Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in
 `docs/site/src/content/docs/dispatch/server/processes.md` (below). Raise `listenerReplicas` above 1 only on an envoy
-image whose listener holds a delivery lease: there a standby pod is ready and serves `/v1` and the
-webhooks while only the lease holder delivers, a stopping holder hands the lease over in about a
-second, and a killed holder's lease is taken over in about six.
+image whose listener does all of this:
+
+- It holds a delivery lease. A standby pod is then ready and serves `/v1` and the webhooks while
+  only the lease holder delivers, a stopping holder hands the lease over in about a second, and a
+  killed holder's lease is taken over in about six.
+- Its session relays and its consumer deletes end with the pod's delivery term
+  (cybermonklabs/legion#6206).
+- Its relay restart keeps the session's consumer (cybermonklabs/legion#14818), and a restart that
+  still deletes the consumer stores the session's floor first.
+- After a take-over from a lost node, an idle session gets its next message in time and in order: the
+  lost pod's pull request takes none (`packages/envoy/cmd/listener/README.md`, "Hard stop"). No build
+  does this yet.
+
+This repository's listener does the first alone, so keep one replica per machine id. A pod that
+stops while it restarts a relay can leave that session without messages until its next registration
+(`packages/envoy/cmd/listener/README.md`, "Two builds of the listener").
 
 `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (The pods).
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
