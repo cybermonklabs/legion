@@ -66,5 +66,4 @@ function resolveProcessCount(): 1 | 2 {
 
 export const harnessProcessCount = resolveProcessCount();
 
-/** False where acceptance/release-smoke.sh runs a release's production build, which has no hook. */
 export const serversHaveTestHooks = process.env.DISPATCH_E2E_NO_TEST_HOOKS !== "1";
