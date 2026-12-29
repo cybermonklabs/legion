@@ -42,7 +42,7 @@ type ConversationPage struct {
 const (
 	kindRequirement = "requirement"
 	kindCheck       = "check"
-	attributeRank   = "rank"
+	attributeRank   = graphstore.AttributePlace
 	tupleOfIssue    = "of_issue"
 	tupleInformedBy = "informed_by"
 )

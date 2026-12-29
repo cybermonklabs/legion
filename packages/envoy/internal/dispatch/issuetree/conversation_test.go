@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -137,7 +138,7 @@ func seedRankedConversation(t *testing.T, ctx context.Context, tx pgx.Tx) map[st
 		ids[n.name] = n.id
 		exec("the node "+n.name, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
 			values ($1, $2, $1, 'project', 'proposed', '{}'::jsonb, $3, $4::jsonb, 0, 'CONV')`, n.kind, n.id, start.Add(n.at), conversationScaleAgent)
-		for _, value := range [][2]string{{"text", "The line " + n.name + "."}, {"rank", n.rank}, {"state", "proposed"}, {"visibility", "project"}, {"project", "CONV"}} {
+		for _, value := range [][2]string{{"text", "The line " + n.name + "."}, {graphstore.AttributePlace, n.rank}, {"state", "proposed"}, {"visibility", "project"}, {"project", "CONV"}} {
 			tuple(n.kind, n.id, value[0], "value", value[1], true)
 		}
 		tuple(n.kind, n.id, "of_issue", "issue", conversationScaleIssue, true)
@@ -148,7 +149,7 @@ func seedRankedConversation(t *testing.T, ctx context.Context, tx pgx.Tx) map[st
 	}
 	tuple("requirement", ids["moved"], "part_of", "comment", ids["other"], false)
 	tuple("requirement", ids["moved"], "part_of", "comment", ids["post"], true)
-	tuple("requirement", ids["moved"], "rank", "value", "b", true)
+	tuple("requirement", ids["moved"], graphstore.AttributePlace, "value", "b", true)
 	return ids
 }
 
