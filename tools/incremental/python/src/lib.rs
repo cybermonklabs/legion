@@ -41,7 +41,7 @@ create_exception!(
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Said {
-    Ran(Ran),
+    Ran(Box<Ran>),
     Done(u64),
 }
 
@@ -157,9 +157,9 @@ impl Inside {
                         &self.root,
                         &BTreeMap::new(),
                         &mut self.events,
-                        ran,
+                        *ran,
                     ),
-                    None => Event::Ran(ran),
+                    None => Event::Ran(*ran),
                 }
             }
             Said::Done(id) => match self.open.remove(&id) {
