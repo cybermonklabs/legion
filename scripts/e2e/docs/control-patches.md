@@ -47,6 +47,8 @@ A control that reaches its library through that module fails: with `the test pas
 | | `pod-name` | The receiver's `pod-name` target above |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
+| | `accept-dependency-cycle`, `access-bypass`, `drop-removal-notice`, `management-fence`, `parent-approval` | `//packages/envoy/internal/dispatch/api:control_composed_workflows_*` |
+| | `live-manager` | `//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager` |
 
 ## The controls without a test
 

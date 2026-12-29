@@ -15,7 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/sessiontiming"
 )
 
 // What an event still owes, as the record writes it to events.owed_keys, for each kind of
@@ -95,6 +96,13 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 			name:  "a role route with no holder known",
 			event: batchEvent{destinationsOf: []destination{{subject: roleTopic, role: "reviewer"}}},
 			want:  []string{roleTopic},
+		},
+		{
+			name: "a role route under a project, recorded as the old form of its role topic",
+			event: batchEvent{destinationsOf: []destination{
+				{subject: contracts.RoleSubject("TEST", "legion-test-x-planner"), role: "legion-test-x-planner"},
+			}},
+			want: []string{contracts.RoleTopicPrefix + "legion-test-x-planner"},
 		},
 		{
 			name: "a copy that waits on a mention",
@@ -184,7 +192,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			ctx := context.Background()
 			rig := newRoleRig(t)
 			const role, stale, next = "reviewer", "ses_stale_holder", "ses_next_holder"
-			rig.claimRegisteredAt(t, role, stale, session.LiveWindow+time.Minute)
+			rig.claimRegisteredAt(t, role, stale, sessiontiming.LiveWindow+time.Minute)
 			recv := rig.receiver(t, next)
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			earlier := rig.routedEvent(t, "T-1", role, alice)
@@ -203,7 +211,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			}
 
 			if !tc.afterRecord {
-				rig.claim(t, role, next, session.SessionEntry{SelfSubscribed: true})
+				rig.claim(t, role, next, roleresolution.SessionEntry{SelfSubscribed: true})
 			}
 			body := "@session:" + next + " look"
 			commentID := seedComment(t, rig.database, "T-1", alice, body, nil)
@@ -234,7 +242,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			}
 			t.Logf("after the record as of the comment: the earlier event owes %v; T-1's last_seq %d", owed, lastSeq)
 			if tc.afterRecord {
-				rig.claim(t, role, next, session.SessionEntry{SelfSubscribed: true})
+				rig.claim(t, role, next, roleresolution.SessionEntry{SelfSubscribed: true})
 				var after int
 				if err := rig.database.Pool.QueryRow(ctx, `select last_seq from issues where key = 'T-1'`).Scan(&after); err != nil || after != lastSeq {
 					t.Fatalf("the role's move wrote an event of T-1 (last_seq %d, was %d; %v), want none", after, lastSeq, err)

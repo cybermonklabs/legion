@@ -12,6 +12,10 @@ This file owns the interface between those two plugins and the rules both follow
 - The Legion modules: the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
   pi-legion and claude-envoy's MCP server both run them, so each host is a thin adapter.
   They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
+  A regular completion with the current task's report identity goes directly to Dispatch with the host's session credential.
+  The identity belongs to the task message, not to the claim or the session: a reused session can receive the next task before the previous turn ends.
+  A bound merger can send the head and merge commit of its protected delivery in the same report, which Dispatch checks against the recorded merge.
+  A completion without a task report identity goes to the daemon, as do production checks.
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
 
@@ -47,6 +51,7 @@ This file owns the interface between those two plugins and the rules both follow
 
 - A person's Dispatch post becomes the user's own turn only through `acceptUserTurn`, which every host runs.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
+  An accept refused with `ACCEPT_ALREADY_ACCEPTED` counts as one that did not land: Dispatch took another attempt, or an earlier request of this session whose answer was lost, and neither showed this frame's message.
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.

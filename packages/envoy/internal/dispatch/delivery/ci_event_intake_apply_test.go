@@ -14,10 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func writingRegistry(calls *recordingCI, answer func(context.Context, pgx.Tx, cievents.Message) error) *cievents.Registry {
@@ -288,7 +288,7 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 			r := newCIRig(t, cievents.NewRegistry(handler), ciRigOptions{})
 			r.rowsTable()
 			naks := make(chan *natsgo.Msg, 1024)
-			sub, err := r.admin.ChanSubscribe("$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED."+bus.Stream+"."+ciRigDurable, naks)
+			sub, err := r.admin.ChanSubscribe("$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED."+testnatsstream.NotificationsStream+"."+ciRigDurable, naks)
 			if err != nil {
 				t.Fatalf("subscribe to the durable's hand-back advisories: %v", err)
 			}
@@ -303,7 +303,7 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 			case <-testwait.Context(t).Done():
 				t.Fatalf("the message SQLSTATE %s ended %d times never reached an apply after them", code, conflicts)
 			}
-			if _, err := r.js.GetMsg(bus.Stream, 7); err != nil {
+			if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, 7); err != nil {
 				t.Errorf("while its first successful apply waits before its commit, the broker holds no message 7 (%v), want it unacknowledged", err)
 			}
 			if info := r.consumer(); info.AckFloor.Stream >= 7 {
@@ -451,7 +451,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		if info := r.consumer(); info.AckFloor.Stream >= 7 {
 			t.Fatalf("%s, the durable's ack floor is %d, want below 7: message 7 is still unacknowledged", step.name, info.AckFloor.Stream)
 		}
-		if _, err := r.js.GetMsg(bus.Stream, 7); err != nil {
+		if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, 7); err != nil {
 			t.Fatalf("%s, the broker holds no message 7 (%v), want it unacknowledged", step.name, err)
 		}
 	}
@@ -740,8 +740,8 @@ func TestABindThatCannotBindTheDurableMarksNothing(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store octo-org/octo-repo#43 at %s: %v", head, err)
 	}
-	if err := r.js.DeleteStream(bus.Stream); err != nil {
-		t.Fatalf("delete %s, so no bind can read it: %v", bus.Stream, err)
+	if err := r.js.DeleteStream(testnatsstream.NotificationsStream); err != nil {
+		t.Fatalf("delete %s, so no bind can read it: %v", testnatsstream.NotificationsStream, err)
 	}
 	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
 		t.Fatalf("clear the marks the head's own write made: %v", err)

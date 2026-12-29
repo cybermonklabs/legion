@@ -64,7 +64,7 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 			if check == "ci-ok" || check == "pr-title" {
 				observation.AppID = contracts.GithubActionsAppID
 			}
-			if err := ci.Record(t.Context(), observation); err != nil {
+			if _, err := ci.Record(t.Context(), observation); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -84,13 +84,13 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 					app = runtimeActionsApp
 				}
 				completed := started.Add(30 * time.Second).Format(time.RFC3339Nano)
-				if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: number, SHA: p.Head, AppID: strconv.FormatInt(app, 10),
+				if _, err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: number, SHA: p.Head, AppID: strconv.FormatInt(app, 10),
 					CheckName: contracts.CheckNameKey(run.Name), CheckRunID: uint64(id), SuiteID: strconv.FormatInt(suite, 10), Status: "completed", Conclusion: run.Conclusion,
 					ObservedAt: completed, StartedAt: started.Format(time.RFC3339Nano), CompletedAt: completed}); err != nil {
 					t.Fatal(err)
 				}
 				if app == runtimeActionsApp && !run.NoWorkflowRun {
-					if err := ci.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{Owner: runtimeOwner, Repo: runtimeName, Number: number, SHA: p.Head, SuiteID: strconv.FormatInt(suite, 10),
+					if _, err := ci.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{Owner: runtimeOwner, Repo: runtimeName, Number: number, SHA: p.Head, SuiteID: strconv.FormatInt(suite, 10),
 						Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: strconv.FormatInt(suite, 10), Attempt: attempt,
 						RunStartedAt: started.Add(-time.Second).Format(time.RFC3339Nano)}); err != nil {
 						t.Fatal(err)
@@ -131,7 +131,7 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 			suite.Count++
 			suite.StartedAt = started.Add(-time.Second)
 			completed := started.Add(30 * time.Second)
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: number, SHA: p.Head, AppID: strconv.FormatInt(app, 10),
+			if _, err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: number, SHA: p.Head, AppID: strconv.FormatInt(app, 10),
 				CheckName: contracts.CheckNameKey(run.Name), CheckRunID: uint64(id), SuiteID: strconv.FormatInt(suite.ID, 10), Status: "completed", Conclusion: run.Conclusion,
 				ObservedAt: completed.Format(time.RFC3339Nano), StartedAt: started.Format(time.RFC3339Nano), CompletedAt: completed.Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)
@@ -154,7 +154,7 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 		p := h.pulls[number-1]
 		overflowed := false
 		for i := 0; i < 200 && !overflowed; i++ {
-			err := ci.Record(t.Context(), contracts.CIObservation{Owner: strings.ToUpper(runtimeOwner), Repo: strings.ToUpper(runtimeName), Number: strconv.Itoa(number), SHA: p.Head,
+			_, err := ci.Record(t.Context(), contracts.CIObservation{Owner: strings.ToUpper(runtimeOwner), Repo: strings.ToUpper(runtimeName), Number: strconv.Itoa(number), SHA: p.Head,
 				CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(100000 + i), Status: "completed", Conclusion: "success",
 				ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)})
 			overflowed = errors.Is(err, bus.ErrTooLarge)
@@ -199,7 +199,7 @@ func (h *mergeBotRuntime) failRecordedRun(number int, name string) contracts.CIO
 		AppID: strconv.FormatInt(run.App.ID, 10), CheckName: contracts.CheckNameKey(name), CheckRunID: uint64(run.ID),
 		SuiteID: strconv.FormatInt(run.Suite.ID, 10), Status: "completed", Conclusion: "failure",
 		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-	if err := h.ci.Record(h.t.Context(), written); err != nil {
+	if _, err := h.ci.Record(h.t.Context(), written); err != nil {
 		h.t.Fatalf("write the folded record's failed run: %v", err)
 	}
 	return written

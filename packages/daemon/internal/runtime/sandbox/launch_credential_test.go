@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -15,9 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -296,5 +299,254 @@ func TestARefreshLeavesTheSlotOfAKeptPodsLaunchOnTheStartsToken(t *testing.T) {
 				t.Errorf("the next refresh left %q, want the new lease", got)
 			}
 		})
+	}
+}
+
+func TestOutsideWorkerCredentialsStayOnTheSourceRepositoryAcrossRefresh(t *testing.T) {
+	t.Parallel()
+	const source = "acme/source"
+	leases := []string{"ghs_source_first", "ghs_source_second"}
+	leaseNumber := 0
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubRepositoryCredential = func(_ context.Context, who appauth.RepositoryLeaseRole, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			if who.App != appauth.Review || who.Profile != "tester" || repo.String() != source {
+				t.Errorf("credential request = %+v on %s, want the tester's App/profile on %s", who, repo, source)
+			}
+			token := leases[leaseNumber]
+			return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
+				"acme": ghconfig.Render(token, string(who.App), staticCredentialExpiry),
+			}}, nil
+		}
+	}))
+	root := g.spawn(rootSpec(t))
+	name := roleSecretName(root.Sandbox.Name, claim.RoleTester)
+	worker := workerSpec(t)
+	worker.TaskScope = true
+	worker.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: "review", Profile: "tester"}
+	worker.Repository = ghrepo.MustParse(source)
+	l, err := g.r.prepare(worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := g.pod(root.Sandbox.Name)
+	verify := func(want string) {
+		t.Helper()
+		secret := g.secret(name)
+		sourceToken, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey("acme")])
+		if err != nil || sourceToken != want {
+			t.Fatalf("the exact slot did not project its source credential: %v", err)
+		}
+		for dir := range secret.Data {
+			if exposed, named := GitHubHostsDir(dir); named && exposed != "acme" {
+				if got, err := ghconfig.TokenFromHosts(secret.Data[dir]); err == nil && got != want {
+					t.Errorf("outside slot still exposes another credential at %s", exposed)
+				}
+			}
+		}
+	}
+	start, _, release, err := g.r.writeLaunchCredential(g.ctx, pod, &l, true, time.Now().Add(time.Minute))
+	release()
+	if err != nil || start == nil || start.TokenDigest != shimwire.GitHubTokenDigest(leases[0]) {
+		t.Fatalf("credential handoff did not wait for the scoped token: %v", err)
+	}
+	verify(leases[0])
+	leaseNumber++
+	g.r.refreshGitHubCredentials(g.ctx)
+	verify(leases[1])
+	if got := slotHostsToken(t, g, root.Sandbox.Name, claim.RoleArchitect); got != staticCredentialToken(claim.RoleArchitect) {
+		t.Fatal("the outside worker changed the architect's ordinary GitHub credential")
+	}
+	ordinary := workerSpec(t)
+	ordinary.Generation++
+	l, err = g.r.prepare(ordinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, release, err = g.r.writeLaunchCredential(g.ctx, pod, &l, true, time.Now().Add(time.Minute))
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := slotHostsToken(t, g, root.Sandbox.Name, claim.RoleTester); got != staticCredentialToken(claim.RoleTester) {
+		t.Fatal("the next ordinary worker inherited the previous task's GitHub credential")
+	}
+}
+
+func TestOutsideSpawnKeepsTheSelectedTeamPodAndItsArchitect(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubRepositoryCredential = func(_ context.Context, role appauth.RepositoryLeaseRole, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			if repo.String() != "acme/source" || role.App != appauth.Review {
+				t.Errorf("launch requested the wrong source role credential: %v %s", role, repo)
+			}
+			return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
+				"acme": ghconfig.Render("ghs_task_source", string(role.App), staticCredentialExpiry),
+			}}, nil
+		}
+	}))
+	architect := g.spawn(rootSpec(t))
+	worker := workerSpec(t)
+	worker.TaskScope, worker.TaskPodUID = true, architect.Sandbox.PodUID
+	worker.Repository = ghrepo.MustParse("acme/source")
+	worker.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: "review", Profile: "tester"}
+	var bound runtime.Locator
+	worker.PrepareTaskPodStart = func(_ context.Context, loc runtime.Locator) error {
+		bound = loc
+		return nil
+	}
+	loc := g.spawn(worker)
+	if loc.Sandbox.PodUID != architect.Sandbox.PodUID || bound.Claim != worker.Claim || bound.Incarnation != loc.Incarnation {
+		t.Fatalf("placed worker = %+v, reserved worker = %+v, architect = %+v", loc, bound, architect)
+	}
+	start := lastStart(t, g, worker.Claim)
+	if env := startEnv(start); env[workspace.TaskRepositoryVariable] != "acme/source" || env["LEGION_WORKSPACE"] == "" {
+		t.Fatalf("the selected slot did not receive its workspace inputs: %+v", env)
+	}
+	if old, err := g.r.Probe(g.ctx, architect); err != nil || old.Kind != runtime.Alive {
+		t.Fatalf("outside launch interrupted the team architect: %v, %v", old.Kind, err)
+	}
+	busy := worker
+	busy.Generation++
+	busy.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+		t.Error("a busy slot reached process reservation")
+		return nil
+	}
+	if _, err := g.r.Spawn(g.ctx, busy); !errors.Is(err, runtime.ErrTaskPodHeld) {
+		t.Fatalf("outside spawn into the same occupied slot = %v, want a placement hold", err)
+	}
+	if last := lastStart(t, g, worker.Claim); last.Generation != worker.Generation {
+		t.Fatalf("busy slot received another start at generation %d", last.Generation)
+	}
+}
+
+func TestLocalOwnerReviewReservesTheSelectedRoleBeforeItsStart(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the exact review lost its launch")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "bind the exact role", want: "start 1"},
+		{name: "a refused binding sends no start", err: refused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil)
+			spec := rootSpec(t)
+			spec.TaskScope, spec.ReviewTask = true, new(true)
+			g.launcher(spec.Claim)
+			var prepared []runtime.Locator
+			spec.PrepareTaskPodStart = func(_ context.Context, loc runtime.Locator) error {
+				prepared = append(prepared, loc)
+				if commandsOf(g.sent(spec.Claim)) != "" {
+					t.Error("the launcher started before the task bound its role")
+				}
+				return tc.err
+			}
+			loc, err := g.r.Spawn(g.ctx, spec)
+			if !errors.Is(err, tc.err) || tc.err != nil && !errors.Is(err, runtime.ErrTaskPreparation) {
+				t.Fatalf("spawn = %v, want %v", err, tc.err)
+			}
+			if commands := commandsOf(g.sent(spec.Claim)); commands != tc.want ||
+				len(prepared) != 1 || prepared[0].Sandbox == nil || prepared[0].Claim != spec.Claim ||
+				prepared[0].Sandbox.Generation != spec.Generation {
+				t.Fatalf("start commands = %q, prepared = %+v, want %q and one binding for %s generation %d",
+					commands, prepared, tc.want, spec.Claim, spec.Generation)
+			}
+			if tc.err == nil && (loc.Sandbox == nil || prepared[0].Sandbox.PodUID != loc.Sandbox.PodUID ||
+				prepared[0].Incarnation != loc.Incarnation) {
+				t.Fatalf("reserved role = %+v, started role = %+v", prepared[0], loc)
+			}
+		})
+	}
+}
+
+func TestAnArchitectStoppedWhileItsPodPreparesSendsNoStartFrame(t *testing.T) {
+	t.Parallel()
+	stop := errors.New("the architect lost its admission while its pod prepared")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "a stopped issue sends no command", err: stop},
+		{name: "the same eligible issue starts once", want: "start 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil)
+			spec := rootSpec(t)
+			g.launcher(spec.Claim)
+			checks := 0
+			spec.CheckProcessStart = func(_ context.Context) error {
+				checks++
+				if len(g.requests()) == 0 || commandsOf(g.sent(spec.Claim)) != "" {
+					t.Error("the check must run after pod provision and before the first launcher command")
+				}
+				return tc.err
+			}
+			_, err := g.r.Spawn(g.ctx, spec)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("spawn = %v, want %v", err, tc.err)
+			}
+			if got := commandsOf(g.sent(spec.Claim)); got != tc.want || checks != 1 {
+				t.Fatalf("the architect received %q with %d final checks, want %q and one check", got, checks, tc.want)
+			}
+		})
+	}
+}
+
+func TestArchitectStopBeforeAuthenticatedStart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := rootSpec(t)
+	g.launcher(spec.Claim)
+	var checked, finished bool
+	var revoke func(context.Context) (bool, error)
+	spec.CheckProcessStart = func(context.Context) error {
+		checked = true
+		return nil
+	}
+	spec.OrderProcessStart = func(_ context.Context, issue string, cut func(context.Context) (bool, error)) (runtime.FinishProcessStart, error) {
+		if issue != spec.Issue || !checked || cut == nil {
+			t.Fatalf("the start of %s did not register after its callback", issue)
+		}
+		revoke = cut
+		return func(unknown func(context.Context) error) { finished = unknown == nil }, nil
+	}
+	g.r.launchers.beforeStart = func(ctx context.Context, _ claim.Token) {
+		if revoked, err := revoke(ctx); !revoked || err != nil {
+			t.Fatalf("stop before the authenticated write = %t, %v", revoked, err)
+		}
+	}
+	if _, err := g.r.Spawn(g.ctx, spec); !errors.Is(err, runtime.ErrProcessStartStopped) || !finished {
+		t.Fatalf("spawn = %v, confirmed refusal = %t", err, finished)
+	}
+	if got := commandsOf(g.sent(spec.Claim)); got != "" {
+		t.Fatalf("the launcher received %q for a start that was never issued", got)
+	}
+}
+
+func TestUnansweredArchitectStartNeedsItsGenerationStop(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withTestBootTimeout())
+	spec := rootSpec(t)
+	g.spawn(spec)
+	dropLauncher(t, g, spec.Claim)
+	lost := redial(t, g, spec.Claim, 0, true)
+	spec = nextGeneration(spec, 2)
+	var settle func(context.Context) error
+	spec.OrderProcessStart = func(context.Context, string, func(context.Context) (bool, error)) (runtime.FinishProcessStart, error) {
+		return func(retry func(context.Context) error) { settle = retry }, nil
+	}
+	done := awaitLaunch(t, spawnAsync(g, spec))
+	if got := lost.commands(); got != "start 2" || done.err == nil || settle == nil {
+		t.Fatalf("the disconnected launcher got %q, launch = %v, unresolved = %t", got, done.err, settle != nil)
+	}
+	again := redial(t, g, spec.Claim, 2, false)
+	if err := settle(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := again.commands(); got != "stop 2" {
+		t.Fatalf("reconnected launcher got %q, want only the unanswered generation stopped", got)
 	}
 }

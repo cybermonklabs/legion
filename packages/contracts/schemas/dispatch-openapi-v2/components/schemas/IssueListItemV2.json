@@ -35,6 +35,10 @@
         "null"
       ]
     },
+    "cancelled_close_seq": {
+      "format": "int64",
+      "type": "integer"
+    },
     "claim": {
       "anyOf": [
         {
@@ -90,6 +94,9 @@
         "null",
         "string"
       ]
+    },
+    "eligible": {
+      "type": "boolean"
     },
     "key": {
       "type": "string"
@@ -217,6 +224,12 @@
     },
     "title": {
       "type": "string"
+    },
+    "unmet_blockers": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "updated_at": {
       "format": "date-time",
