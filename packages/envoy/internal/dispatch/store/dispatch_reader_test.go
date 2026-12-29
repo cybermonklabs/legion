@@ -113,6 +113,14 @@ var readerRunReportColumns = []string{
 	"workflow_run_reports.verdict",
 }
 
+var readerSearchColumns = []string{
+	"related_checks.cross_project_drop_reason",
+	"related_checks.cross_project_dropped",
+	"related_checks.cross_project_ms",
+	"search_records.degraded",
+	"search_records.degraded_cause",
+}
+
 // readerTaskWorkflowColumnsBeforeTheAdditiveGrant are the task workflow's columns that fresh
 // version order makes before readerTaskRunStartsGrantVersion. Only
 // 20261228210345_dispatch_reader_task_workflow_columns grants them, so they are unread until it
@@ -327,8 +335,10 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	if unread := unreadColumns(columns); !slices.Equal(unread, readerColumnsBeforeTheCutover) {
-		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, readerColumnsBeforeTheCutover)
+	want := slices.Concat(readerSearchColumns, readerColumnsBeforeTheCutover)
+	slices.Sort(want)
+	if unread := unreadColumns(columns); !slices.Equal(unread, want) {
+		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, want)
 	}
 	if !columns["schema_migrations.version"] {
 		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
@@ -400,6 +410,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"pull_request_heads.commit_trailer_keys",
 				"pull_request_heads.read_inputs_digest",
 			})
+			wantUnread = append(wantUnread, readerSearchColumns...)
 			slices.Sort(wantUnread)
 			columns := readColumnCensus(t, tx)
 			if unread := unreadColumns(columns); !slices.Equal(unread, wantUnread) {

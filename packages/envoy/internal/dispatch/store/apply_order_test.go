@@ -973,11 +973,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"related_checks": {
 		meets: "related_checks_check, an issue's check; related_checks_check1 and related_checks_check2, of no ask and no block; " +
-			"related_checks_check3 and related_checks_search_check, one made with its search and one not made with its reason",
+			"related_checks_check3 and related_checks_search_check, one made with its search and one not made with its reason; " +
+			"related_checks_cross_project_drop_reason_check and related_checks_cross_project_dropped_check, one leg dropped with its reason and one kept",
 		rows: []map[string]string{
 			{"source_kind": "'issue'", "source_artifact_id": "null", "source_ask_id": "null", "source_block_id": "null",
-				"outcome": "'found'", "search": "'keywords_only'", "reason": "null"},
-			{"source_kind": "'issue'", "source_issue_key": "(select max(key) from issues)", "outcome": "'not_made'", "reason": "'blank_text'"},
+				"outcome": "'found'", "search": "'keywords_only'", "reason": "null",
+				"cross_project_dropped": "true", "cross_project_drop_reason": "'grace_ended'"},
+			{"source_kind": "'issue'", "source_issue_key": "(select max(key) from issues)", "outcome": "'not_made'", "reason": "'blank_text'",
+				"cross_project_dropped": "false", "cross_project_drop_reason": "null"},
 		},
 	},
 	"request_keys": {

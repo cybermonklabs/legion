@@ -46,6 +46,7 @@ var censusExempt = []artifactColumn{
 	{table: "question_document_revisions", column: "artifact_id"},
 	{table: "question_owner_revisions", column: "artifact_id"},
 	{table: "question_version_revisions", column: "artifact_id"},
+	{table: "search_term_queue", column: "artifact_id"},
 }
 
 var roomStateColumn = artifactColumn{table: "doc_room_state", column: "artifact_id"}

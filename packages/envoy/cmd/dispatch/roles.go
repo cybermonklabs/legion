@@ -38,6 +38,7 @@ const (
 	jobBM25CountsFill
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
+	jobEmbedderKeepWarm
 	jobSchemaAdmission
 	jobGitHubRateReading
 	jobHorizonObserver
@@ -123,6 +124,7 @@ var jobs = [...]struct {
 	jobBM25CountsFill:                 {"BM25 counts fill", apiRole, []string{"BM25 counts fill"}, []string{"search-items-fill"}},
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
+	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},

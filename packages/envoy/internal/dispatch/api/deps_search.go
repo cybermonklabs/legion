@@ -7,6 +7,20 @@ import (
 )
 
 type searchDeps struct {
+	// HedgeEmbedder is where a query embedding's second call goes (queryEmbedders): another
+	// deployment of Embedder's model and version on Embedder's endpoint and credential
+	// (cmd/dispatch: DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT), whose answer is compared as Embedder's.
+	// The embedding queue never calls it. Nil, which every deployment that has not set it runs,
+	// sends the second call to Embedder.
+	HedgeEmbedder embed.Embedder
+	// EmbedKeepWarmInterval and EmbedKeepWarmIdentity are the embedder's keep-warm's interval and
+	// the identity of the one deployment it calls (cmd/dispatch: DISPATCH_EMBED_KEEP_WARM_INTERVAL
+	// and DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT), both zero, the default, where it does not run. The
+	// command runs the keep-warm (embed.KeepWarm), not the API: search reads neither, but the
+	// keep-warm changes how long its query embeddings take, so its pipeline version names both
+	// (searchPipelineInputs).
+	EmbedKeepWarmInterval time.Duration
+	EmbedKeepWarmIdentity string
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -26,6 +40,9 @@ type searchDeps struct {
 
 func newSearchDeps(input SearchDepsInput) searchDeps {
 	return searchDeps{
+		HedgeEmbedder:         input.HedgeEmbedder,
+		EmbedKeepWarmInterval: input.EmbedKeepWarmInterval,
+		EmbedKeepWarmIdentity: input.EmbedKeepWarmIdentity,
 		SearchHedgeAfter:      input.SearchHedgeAfter,
 		SearchAddedIssues:     input.SearchAddedIssues,
 		SearchItemsWorkerRuns: input.SearchItemsWorkerRuns,
@@ -35,6 +52,14 @@ func newSearchDeps(input SearchDepsInput) searchDeps {
 type SearchDepsInput struct {
 	// Embedder embeds a search request's query for meaning search; nil turns it off.
 	Embedder embed.Embedder
+	// HedgeEmbedder is where a query embedding's second call goes; nil sends it to Embedder. See
+	// Deps.HedgeEmbedder.
+	HedgeEmbedder embed.Embedder
+	// EmbedKeepWarmInterval and EmbedKeepWarmIdentity are the keep-warm's interval
+	// (DISPATCH_EMBED_KEEP_WARM_INTERVAL) and the identity of the deployment it calls, both zero
+	// where it does not run. See Deps.EmbedKeepWarmInterval.
+	EmbedKeepWarmInterval time.Duration
+	EmbedKeepWarmIdentity string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool
