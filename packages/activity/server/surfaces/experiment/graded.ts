@@ -50,7 +50,8 @@ export function readGraded(
   db: Database,
   repositories: readonly string[],
   from: number,
-  to: number
+  to: number,
+  replicaStatusUnavailable = false
 ): Graded {
   if (repositories.length === 0)
     return unknownOf("the experiment has no repository of its own, so no grade of it is known");
@@ -110,5 +111,14 @@ export function readGraded(
       : listed.some((repository) => repository.added === null)
         ? "no grade was pushed in the window"
         : null;
-  return { repositories: listed, functionsAdded, pointsAdded, coversWindow, reason };
+  return {
+    repositories: listed,
+    functionsAdded,
+    pointsAdded,
+    coversWindow,
+    reason:
+      replicaStatusUnavailable && reason !== null
+        ? "replica status is unavailable for events.graded_runs"
+        : reason,
+  };
 }

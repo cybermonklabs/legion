@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { replicaStatusUnavailable } from "../../../shared/contract";
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import {
@@ -308,7 +309,11 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
       : [...costs.values()].reduce((sum, value) => sum + value.usd, 0);
   // A cost per graded function needs cost read over the same window as the grades.
   const wholeWindow = toolsRead && toolFrom === firstHour;
-  const graded = readGraded(db, repositories, read.from, read.to);
+  const gradeReplicaUnavailable = read.receipt.coverage.some(
+    ({ source, state, detail }) =>
+      source === "events.graded_runs" && state === "unknown" && detail === replicaStatusUnavailable
+  );
+  const graded = readGraded(db, repositories, read.from, read.to, gradeReplicaUnavailable);
   // Work and cost per graded function need the change to cover the window they are summed over.
   const added = graded.coversWindow ? graded.functionsAdded : null;
 

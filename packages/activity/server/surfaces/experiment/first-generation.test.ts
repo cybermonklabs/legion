@@ -13,7 +13,7 @@ import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { migrations as pullsMigrations } from "../pulls/schema";
 import { experimentSchema } from "./contract";
-import { gradeMigrations } from "./grades";
+import { gradeMigrations, gradesRefresh, gradesSql } from "./grades";
 import { routes as experimentRoutes } from "./index";
 import { readExperiment, readExperimentList } from "./read";
 import { migrations, refresh } from "./storage";
@@ -228,6 +228,94 @@ test("the first Experiment page gives the tools and cost of its new member host"
     usd: 2.75,
   });
 });
+
+test.each([
+  [true, true],
+  [false, true],
+  [true, false],
+  [false, false],
+])(
+  "the Experiment API explains missing grades (replica unchecked: %s, saved grade: %s)",
+  async (statusMissing, hasEarlierGrade) => {
+    const experiment = "linux-exp-fixture";
+    const pushedAt = cut.from - 3_600_000;
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const form = await request.formData();
+        const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+        const headers = { "X-ClickHouse-Server-Display-Name": "fixture" };
+        if (sql.includes("FROM system.replicas")) {
+          const rows = replicaStatusRows(sql, (source) =>
+            statusMissing && source === "events.graded_runs" ? null : {}
+          );
+          return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
+        }
+        if (sql !== gradesSql) return new Response(null, { status: 422 });
+        if (!hasEarlierGrade) return storeAnswer("", { headers });
+        return storeAnswer(
+          JSON.stringify({
+            repo: `example/${experiment}`,
+            ciRun: "grade-1",
+            commit: "earlier",
+            pushedAt,
+            gradedAt: pushedAt + 1,
+            functions: 3,
+            proofs: 3,
+            links: 3,
+            points: null,
+            verifiedBytes: null,
+          }),
+          { headers }
+        );
+      },
+    });
+    const model = openModel(":memory:", [...migrations, ...gradeMigrations, ...pullsMigrations]);
+    try {
+      const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: upstream.url.href });
+      const sources = sourcesFor([{ ...member, experimentId: experiment }]);
+      const signal = new AbortController().signal;
+      await model.refresh(sources, cut, signal);
+      await model.refresh(
+        { ...sources, proveReplica: store.proveReplica },
+        { ...cut, observedAt: cut.observedAt + 1 },
+        signal,
+        gradesRefresh(store)
+      );
+      const handle = createHandler(experimentRoutes({ model, store, sources }));
+      const selection = new URLSearchParams({
+        experiment,
+        from: new Date(cut.from).toISOString(),
+        to: new Date(cut.to).toISOString(),
+      });
+      const reply = await handle(
+        new Request(`http://localhost/api/experiment?${selection}`, {
+          headers: { [callerHeader]: "fixture@example.test" },
+        })
+      );
+      expect(reply.status).toBe(200);
+      const page = experimentSchema.parse(await reply.json());
+      expect(page.graded.functionsAdded).toBeNull();
+      expect(page.graded.repositories.map(({ before }) => before?.commit)).toEqual(
+        hasEarlierGrade ? ["earlier"] : []
+      );
+      const noGrade = /no grade was pushed in the window/i;
+      if (statusMissing) {
+        expect(page.graded.reason).toMatch(/replica status.*events\.graded_runs/i);
+        expect(page.notes.join(" ")).not.toMatch(noGrade);
+        expect(page.notes.join(" ")).not.toContain("the telemetry pipeline holds no grade");
+      } else if (hasEarlierGrade) {
+        expect(page.graded.reason).toMatch(noGrade);
+      } else {
+        expect(page.graded.reason).toContain(`holds no grade of ${experiment}`);
+      }
+    } finally {
+      model.close();
+      await upstream.stop(true);
+    }
+  }
+);
 
 test.each(["before", "after", "after, then committed"] as const)(
   "Experiment withholds a previously read tool and cost total if a host has an open load (%s)",
