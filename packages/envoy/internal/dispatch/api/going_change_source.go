@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,22 +31,44 @@ const (
 	changeQueryUnits   = 500
 	changeCommentsRead = 50
 	changeTextUnits    = 24000
-	changeAgentsRead   = 50
+	changeAgentsRead   = 200
+	changeAgentPages   = 25
 )
 
 var _ changeplan.Source = (*changeWork)(nil)
 
 func (w *changeWork) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+	answer, err := w.answer(ctx, path, query)
+	if err != nil {
+		return false, err
+	}
+	return w.decode(ctx, path, answer, into)
+}
+
+func (w *changeWork) answer(ctx context.Context, path string, query url.Values) (agentwire.CallAnswer, error) {
 	caller, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute))
 	if refusal != nil {
-		return false, refusal
+		return agentwire.CallAnswer{}, refusal
 	}
 	caller.actor = goingVisibilityActor(caller.actor)
 	asked := path
 	if len(query) != 0 {
 		asked += "?" + query.Encode()
 	}
-	answer := w.a.serveRead(ctx, caller, asked)
+	return w.a.serveRead(ctx, caller, asked), nil
+}
+
+// readListed reads a list that the route may refuse the person (403), such as the projects, the
+// people or the agents a restricted member may not list; a refused list reads as empty.
+func (w *changeWork) readListed(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+	answer, err := w.answer(ctx, path, query)
+	if err != nil || answer.Status == http.StatusForbidden {
+		return false, err
+	}
+	return w.decode(ctx, path, answer, into)
+}
+
+func (w *changeWork) decode(ctx context.Context, path string, answer agentwire.CallAnswer, into any) (bool, error) {
 	switch {
 	case ctx.Err() != nil:
 		return false, ctx.Err()
@@ -236,59 +259,88 @@ func (w *changeWork) comments(ctx context.Context, key string, offset int) (chan
 	return found, err
 }
 
+// Agents reads the agents on an issue from every page of its collaborators, or, for no issue,
+// the agents the person may list. A person who may not list agents (403), or a listener that
+// does not answer (503), leaves the list empty, so the agents on the person's issues still count.
 func (w *changeWork) Agents(ctx context.Context, issue string) ([]changeplan.Agent, error) {
-	limit := url.Values{"limit": {strconv.Itoa(changeAgentsRead)}}
 	if issue == "" {
-		var page struct {
-			Items []struct {
-				SessionID string   `json:"session_id"`
-				Title     string   `json:"title"`
-				State     string   `json:"state"`
-				Roles     []string `json:"roles"`
-			}
-		}
-		_, err := w.read(ctx, "/api/v2/agents", limit, &page)
-		agents := make([]changeplan.Agent, 0, len(page.Items))
-		for _, agent := range page.Items {
-			agents = append(agents, changeplan.Agent{ID: agent.SessionID, Title: agent.Title, State: agent.State, Role: strings.Join(agent.Roles, ", ")})
-		}
-		return agents, err
+		return w.listedAgents(ctx)
 	}
-	var worked struct {
-		Items []struct {
-			Kind      string `json:"kind"`
-			SessionID string `json:"session_id"`
-			Title     string `json:"title"`
-			Legion    *struct {
-				Role       string  `json:"role"`
-				ReplacedBy *string `json:"replaced_by"`
-			} `json:"legion"`
-		}
-	}
-	_, err := w.read(ctx, "/api/v2/issues/"+url.PathEscape(issue)+"/collaborators", limit, &worked)
+	size := cmp.Or(w.agentPage, changeAgentsRead)
 	var agents []changeplan.Agent
-	for _, one := range worked.Items {
-		if one.Kind != "session" || one.Legion != nil && one.Legion.ReplacedBy != nil {
-			continue
+	for page := range changeAgentPages {
+		var worked struct {
+			Items []struct {
+				Kind      string `json:"kind"`
+				SessionID string `json:"session_id"`
+				Title     string `json:"title"`
+				Legion    *struct {
+					Role       string  `json:"role"`
+					ReplacedBy *string `json:"replaced_by"`
+				} `json:"legion"`
+			}
+			Total int `json:"total"`
 		}
-		agent := changeplan.Agent{ID: one.SessionID, Title: one.Title, Issues: []string{issue}}
-		if one.Legion != nil {
-			agent.Role = one.Legion.Role
+		query := url.Values{"limit": {strconv.Itoa(size)}, "offset": {strconv.Itoa(page * size)}}
+		found, err := w.read(ctx, "/api/v2/issues/"+url.PathEscape(issue)+"/collaborators", query, &worked)
+		if err != nil || !found {
+			return agents, err
 		}
-		agents = append(agents, agent)
+		for _, one := range worked.Items {
+			if one.Kind != "session" || one.Legion != nil && one.Legion.ReplacedBy != nil {
+				continue
+			}
+			agent := changeplan.Agent{ID: one.SessionID, Title: one.Title, Issues: []string{issue}}
+			if one.Legion != nil {
+				agent.Role = one.Legion.Role
+			}
+			agents = append(agents, agent)
+		}
+		if read := (page + 1) * size; len(worked.Items) < size || read >= worked.Total {
+			return agents, nil
+		}
 	}
-	return agents, err
+	return agents, w.Note(ctx, fmt.Sprintf("Read the first %d people and agents on %s", changeAgentPages*size, issue))
+}
+
+func (w *changeWork) listedAgents(ctx context.Context) ([]changeplan.Agent, error) {
+	const path = "/api/v2/agents"
+	answer, err := w.answer(ctx, path, url.Values{"limit": {strconv.Itoa(changeAgentsRead)}})
+	switch {
+	case err != nil:
+		return nil, err
+	case answer.Status == http.StatusForbidden:
+		return nil, nil
+	case answer.Status == http.StatusServiceUnavailable:
+		return nil, w.Note(ctx, "Could not read the list of agents")
+	}
+	var page struct {
+		Items []struct {
+			SessionID string   `json:"session_id"`
+			Title     string   `json:"title"`
+			State     string   `json:"state"`
+			Roles     []string `json:"roles"`
+		}
+	}
+	if _, err := w.decode(ctx, path, answer, &page); err != nil {
+		return nil, err
+	}
+	agents := make([]changeplan.Agent, 0, len(page.Items))
+	for _, agent := range page.Items {
+		agents = append(agents, changeplan.Agent{ID: agent.SessionID, Title: agent.Title, State: agent.State, Role: strings.Join(agent.Roles, ", ")})
+	}
+	return agents, nil
 }
 
 func (w *changeWork) People(ctx context.Context) ([]changeplan.Person, error) {
 	var people []changeplan.Person
-	_, err := w.read(ctx, "/api/v1/people", nil, &people)
+	_, err := w.readListed(ctx, "/api/v1/people", nil, &people)
 	return people, err
 }
 
 func (w *changeWork) Projects(ctx context.Context) ([]string, error) {
 	var answer struct{ Items []struct{ Key, Name string } }
-	_, err := w.read(ctx, "/api/v2/projects", url.Values{"limit": {strconv.Itoa(changePageLimit)}}, &answer)
+	_, err := w.readListed(ctx, "/api/v2/projects", url.Values{"limit": {strconv.Itoa(changePageLimit)}}, &answer)
 	keys := make([]string, len(answer.Items))
 	for i, project := range answer.Items {
 		keys[i] = strings.TrimSpace(project.Key + " " + project.Name)

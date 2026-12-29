@@ -1,0 +1,178 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"testing"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// planOf waits for the run to show a plan, and fails with the bar's reply when it ends without one.
+func (w commandWitness) planOf(t *testing.T, path string) goingplan.Plan {
+	t.Helper()
+	run := testwait.Until(t, "the run to show a plan or end", func() (goingRunWithPlan, bool) {
+		res := dispatchRequest(t, w.alice, http.MethodGet, path, nil, "")
+		requireCommandStatus(t, "read the run", res, http.StatusOK)
+		run := decodeBody[goingRunWithPlan](t, res)
+		return run, run.State == "waiting" || run.State == "done" || run.State == "failed"
+	})
+	if run.State != "waiting" || run.Plan == nil {
+		t.Fatalf("the run is %s with no plan; the bar said %q", run.State, w.replies(t, path))
+	}
+	return *run.Plan
+}
+
+func TestCommandBarMessagesAnAgentFromThePersonsWords(t *testing.T) {
+	t.Parallel()
+	const (
+		implementer = "ses-impl-02"
+		triage      = "ses-triage-01"
+		body        = "Keep the winter times."
+	)
+	listed := `[{"session_id":"` + triage + `","title":"triage","last_seen":200}]`
+	working := func(t *testing.T, w commandWitness, issue string) {
+		t.Helper()
+		wantStatus(t, "the implementer posts on the issue", bearerRequest(t, w.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+			map[string]any{"body": "Started on the timetable.", "actor": claimActorBody(implementer, "impl-02")}), http.StatusCreated)
+	}
+	send := func(t *testing.T, w commandWitness, words, session, issue string) {
+		t.Helper()
+		startChangePlanner(t, w.server, &scriptedDecisions{
+			yes:   []string{"op:send", "pick:send:" + session},
+			picks: map[string]string{"val:send:" + session + ":delivery": "aside"},
+		}, `{"items":[{"id":"send:`+session+`","body":"`+body+`"}]}`)
+		path := w.ask(t, goingRunInput{Words: words, Line: "do"})
+		plan := w.planOf(t, path)
+		var args struct{ Session, Issue string }
+		if len(plan.Rows) != 1 || plan.Rows[0].Tool != "dispatch_send_to_agent" || json.Unmarshal(plan.Rows[0].Arguments, &args) != nil ||
+			args.Session != session || args.Issue != issue {
+			t.Fatalf("the plan does not send the message to %s on %q: %+v", session, issue, plan.Rows)
+		}
+		requireCommandStatus(t, "approve the message", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+		w.requireRowsDone(t, w.reaches(t, path, "done"), 1)
+		var on, author, agent, run string
+		if err := w.db.Pool.QueryRow(t.Context(), `select coalesce(issue_key, ''), author->>'id', author->'act'->>'agent', author->'act'->>'run'
+			from messages where target = $1 and body = $2 and deleted_at is null`, "session:"+session, body).Scan(&on, &author, &agent, &run); err != nil {
+			t.Fatalf("no message to %s: %v", session, err)
+		}
+		if on != issue || author != commandWitnessAlice || agent != model.ActAgentCommandBar || commandBarRuns+"/"+run != path {
+			t.Fatalf("the message is on %q by %q through %q in run %q; want %q by %s through the command bar in %s",
+				on, author, agent, run, issue, commandWitnessAlice, path)
+		}
+	}
+
+	t.Run("to_the_agent_on_the_issue", func(t *testing.T) {
+		url, _ := sessionsListener(t, listed)
+		w := newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{envoyURL: url})
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable")
+		working(t, w, issue)
+		send(t, w, "tell the agent on "+issue+" to keep the winter times", implementer, issue)
+	})
+
+	t.Run("to_an_agent_on_no_issue", func(t *testing.T) {
+		url, _ := sessionsListener(t, listed)
+		w := newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{envoyURL: url})
+		send(t, w, "message the triage agent: keep the winter times", triage, "")
+	})
+
+	t.Run("from_a_restricted_member_to_the_agent_on_their_issue", func(t *testing.T) {
+		url, _ := sessionsListener(t, listed)
+		w := newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{envoyURL: url})
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable")
+		createTestIssue(t, w.bob, "VAULT", "Vault audit")
+		seedExec(t, w.db, "alice owns the ferry project", `update projects set owner = $1 where key = $2`, commandWitnessAlice, commandWitnessProject)
+		seedExec(t, w.db, "the vault is private", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, commandWitnessBob)
+		seedExec(t, w.db, "a restricted member", `update people set member_kind = 'restricted' where email = $1`, commandWitnessAlice)
+		if listed := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/agents", nil, ""); listed.Code != http.StatusForbidden {
+			t.Fatalf("a restricted member lists the agents: HTTP %d %s; this case needs the 403", listed.Code, listed.Body)
+		}
+		working(t, w, issue)
+		send(t, w, "tell the agent on "+issue+" to keep the winter times", implementer, issue)
+	})
+}
+
+// A busy issue lists its people before its agents, so the planner reads every page of them.
+func TestThePlannerFindsTheAgentOnALaterPageOfAnIssue(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable")
+	wantStatus(t, "bob comments", dispatchRequest(t, w.bob, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Noted."}, ""), http.StatusCreated)
+	wantStatus(t, "the implementer posts on the issue", bearerRequest(t, w.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "Started.", "actor": claimActorBody("ses-impl-02", "impl-02")}), http.StatusCreated)
+	created := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "tell the agent", Line: "do"}, "")
+	requireCommandStatus(t, "start a run", created, http.StatusCreated)
+	planner := w.server.changePlanner(ctx)
+	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "page-witness"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	work := &changeWork{a: planner, run: *claim.Run, agentPage: 1}
+	agents, err := work.Agents(ctx, issue)
+	if err != nil || len(agents) != 1 || agents[0].ID != "ses-impl-02" {
+		t.Fatalf("read one row a page, the planner finds %+v (%v); want the implementer after the two people", agents, err)
+	}
+}
+
+// Each read the planner makes goes through a route the read list mounts, and a read of a route it
+// does not mount is an error, never an answer that there is nothing there.
+func TestEveryReadOfThePlannerIsMounted(t *testing.T) {
+	t.Parallel()
+	for _, restricted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a_member", true: "a_restricted_member"}[restricted], func(t *testing.T) {
+			t.Parallel()
+			readsEverything(t, restricted)
+		})
+	}
+}
+
+func readsEverything(t *testing.T, restricted bool) {
+	url_, _ := sessionsListener(t, `[{"session_id":"ses-triage-01","title":"triage","last_seen":200}]`)
+	ctx, w := t.Context(), newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{envoyURL: url_})
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable")
+	if restricted {
+		createTestIssue(t, w.bob, "VAULT", "Vault audit")
+		seedExec(t, w.db, "alice owns the ferry project", `update projects set owner = $1 where key = $2`, commandWitnessAlice, commandWitnessProject)
+		seedExec(t, w.db, "the vault is private", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, commandWitnessBob)
+		seedExec(t, w.db, "a restricted member", `update people set member_kind = 'restricted' where email = $1`, commandWitnessAlice)
+	}
+	created := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "read everything", Line: "do"}, "")
+	requireCommandStatus(t, "start a run", created, http.StatusCreated)
+	planner := w.server.changePlanner(ctx)
+	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "read-witness"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	work := &changeWork{a: planner, run: *claim.Run}
+	reads := map[string]func() error{
+		"Issue":  func() error { _, _, err := work.Issue(ctx, issue); return err },
+		"Issues": func() error { _, _, err := work.Issues(ctx, changeplan.Filter{}); return err },
+		"Issues of a project": func() error {
+			_, _, err := work.Issues(ctx, changeplan.Filter{Project: commandWitnessProject})
+			return err
+		},
+		"Labels":            func() error { _, err := work.Labels(ctx, commandWitnessProject); return err },
+		"Closest":           func() error { _, err := work.Closest(ctx, commandWitnessProject, "ferry"); return err },
+		"Text":              func() error { _, err := work.Text(ctx, issue); return err },
+		"Agents on issue":   func() error { _, err := work.Agents(ctx, issue); return err },
+		"Agents everywhere": func() error { _, err := work.Agents(ctx, ""); return err },
+		"People":            func() error { _, err := work.People(ctx); return err },
+		"Projects":          func() error { _, err := work.Projects(ctx); return err },
+	}
+	for name, read := range reads {
+		if err := read(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	var into any
+	if found, err := work.read(ctx, "/api/v2/asks", url.Values{}, &into); err == nil || found {
+		t.Errorf("a read of a route the list does not mount answers found=%v, err=%v; want an error", found, err)
+	}
+}

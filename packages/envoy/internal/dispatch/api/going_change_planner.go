@@ -108,10 +108,11 @@ var (
 )
 
 type changeWork struct {
-	a      *AgentListener
-	run    agentwire.ClaimedRun
-	step   int
-	tokens int
+	a         *AgentListener
+	run       agentwire.ClaimedRun
+	step      int
+	tokens    int
+	agentPage int
 }
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
