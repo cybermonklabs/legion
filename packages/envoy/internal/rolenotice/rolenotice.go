@@ -159,7 +159,7 @@ const readRole = "You can use envoy_role_get to see which session holds the role
 func (d Drop) explanation() string {
 	switch d.Reason {
 	case KeyConflict:
-		return "Envoy could not send this copy. Its key belongs to another message or another role's withdrawn forward. Send this message again under a new key." + d.earlierForward()
+		return "Envoy could not send this copy. Its key belongs to another message or another role's withdrawn forward." + d.earlierForward()
 	case TooLarge:
 		return "Envoy adds a header that names where the message was first published. With that header, the message is too large for the message bus, so Envoy could not send it." + d.earlierForward()
 	case DeliveryMode:

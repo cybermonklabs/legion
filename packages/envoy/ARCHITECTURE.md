@@ -537,7 +537,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener reads the mark on a kept role lane alone, and the mark does not prove that a listener wrote the copy: the sessions that share a host's NATS user can publish on `notifications.>` (`natsgrant.Host`).
   A copy whose caller-chosen key holds another message goes out under its own event id, unless the host deduplicates that key by its minted-looking form.
   That collision ends with a `key_conflict` letter telling the sender to use a new key, since changing the storage id alone would leave the host suppressing the message.
-  A copy that is too large under the caller's key, or has no mark, uses the existing event-id fallback and fitting envelope form; a repeat can arrive a second time.
+  An ordinary caller key that does not fit uses the existing event-id fallback and fitting envelope form; a repeat can arrive a second time.
+  A minted-looking key uses a keyed storage id even without the mark, because the host deduplicates that key regardless of its storage id.
+  Where the marked form of such a copy is too large, the drain sends the unmarked form under that form's own keyed storage id and compares a duplicate in the same way.
+  Where that form does not fit either, the copy waits and ends with the expiry letter.
   A listener's record of a forward under a logical caller-chosen key points to the actual stored holder copy; the record alone does not prove that a matching copy exists.
   The drain validates that copy's stored key form, holder and sequence, then compares its sender, words and reply metadata before suppressing a repeat, even where the caller chose a minted-looking key.
   Two role topics do not distinguish the same message for one holder, even across projects; the comparison grants no access to either copy.

@@ -207,7 +207,7 @@ func (p *rolePass) showLocked() {
 	}
 	p.confirmed = rolePassLifetime{}
 	p.running.TryGo(func() {
-		p.logger.Info("role pass interrupted: the NATS connection that this listener took role sends on has ended; it takes none from the role service until NATS has confirmed a new subscription",
+		p.logger.Info("role pass interrupted: the NATS connection that this listener took role sends on has ended; it takes none from the role service until it has subscribed again on a connection whose server asks for a credential",
 			slog.String("subject", native.RolePassSubject), slog.String("queue", native.RolePassQueue))
 	})
 }

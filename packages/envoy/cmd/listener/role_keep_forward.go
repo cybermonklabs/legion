@@ -111,10 +111,19 @@ func sequenceGone(ctx context.Context, client *bus.Client, seq uint64) bool {
 }
 
 func sameKeptMessage(item contracts.Envelope, keep bus.Keep, held contracts.Envelope) bool {
+	return sameMessage(item, held) && sameKeptSender(item, keep, held)
+}
+
+func sameKeptSender(item contracts.Envelope, keep bus.Keep, held contracts.Envelope) bool {
 	_, toRole := roleframe.RoleOfTopic(item.Topic)
 	_, heldToRole := roleframe.RoleOfTopic(held.Topic)
-	return sameMessage(item, held) && (item.Topic == held.Topic || toRole && heldToRole) &&
+	return (item.Topic == held.Topic || toRole && heldToRole) &&
 		(item.SourceSession == held.SourceSession || held.SourceSession == "" && provenDaemons(item, keep))
+}
+
+func sameKeptEvent(item contracts.Envelope, keep bus.Keep, held contracts.Envelope) bool {
+	return item.EventID != "" && item.EventID == held.EventID && item.Source == held.Source &&
+		item.SourceEventID == held.SourceEventID && sameKeptSender(item, keep, held)
 }
 
 func provenDaemons(item contracts.Envelope, keep bus.Keep) bool {
@@ -133,41 +142,34 @@ func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, handed.item)
 		return cfg.forwardAndWait(ctx, subject, item, msgID, roleForwardBound(), keep)
 	}
-	msgID := handed.msgID(subject)
-	var ack bus.StoredAck
-	var err error
-	if keptUnderCallersKey(stored, handed.item) {
-		keyed := bus.KeyedMsgID(forward, subject)
-		ack, err = send(forward, keyed)
-		taken := false
-		if err == nil && ack.Duplicate && !publisherNamesMessage(handed.item) {
-			taken, err = keyTakenByAnother(ctx, cfg, role, handed.sessionID, keep, forward, ack.Sequence)
-			if err != nil {
-				return contracts.Envelope{}, 0, true, err
-			}
-			if taken && bus.KeyNamesTheMessage(handed.item) {
-				return contracts.Envelope{}, 0, true, errKeptKeyConflict
-			}
-		}
-		if !taken && !errors.Is(err, bus.ErrTooLarge) {
-			msgID = keyed
-		} else {
-			msgID = bus.ForwardMsgID(handed.item.EventID, subject)
-			if errors.Is(err, bus.ErrTooLarge) {
-				forward.DedupeKey = contracts.RoleForwardDedupeKey(handed.item, handed.sessionID)
-			}
+	hostDedupes := bus.KeyNamesTheMessage(handed.item)
+	marked := keptUnderCallersKey(stored, handed.item)
+	var msgID string
+	if marked {
+		msgID = bus.KeyedMsgID(forward, subject)
+	} else {
+		msgID = handed.msgID(subject)
+	}
+	byKey := marked || hostDedupes
+	ack, err := send(forward, msgID)
+	if marked && errors.Is(err, bus.ErrTooLarge) {
+		forward.DedupeKey = contracts.RoleForwardDedupeKey(handed.item, handed.sessionID)
+		byKey = hostDedupes
+		if actual := handed.msgID(subject); actual != msgID {
+			msgID = actual
 			ack, err = send(forward, msgID)
 		}
-	} else {
-		ack, err = send(forward, msgID)
-		if err == nil && ack.Duplicate && !publisherNamesMessage(handed.item) && bus.KeyNamesTheMessage(handed.item) {
-			taken, readErr := keyTakenByAnother(ctx, cfg, role, handed.sessionID, keep, forward, ack.Sequence)
-			if readErr != nil {
-				return contracts.Envelope{}, 0, true, readErr
-			}
-			if taken {
-				return contracts.Envelope{}, 0, true, errKeptKeyConflict
-			}
+	}
+	if err == nil && ack.Duplicate && byKey && !publisherNamesMessage(handed.item) {
+		taken, readErr := keyTakenByAnother(ctx, cfg, role, handed.sessionID, keep, forward, ack.Sequence)
+		switch {
+		case readErr != nil:
+			return contracts.Envelope{}, 0, true, readErr
+		case taken && hostDedupes:
+			return contracts.Envelope{}, 0, true, errKeptKeyConflict
+		case taken:
+			msgID = bus.ForwardMsgID(handed.item.EventID, subject)
+			ack, err = send(forward, msgID)
 		}
 	}
 	if err != nil || !ack.Duplicate {
@@ -182,7 +184,7 @@ func keyTakenByAnother(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	if err != nil {
 		return false, err
 	}
-	if !sameKeptMessage(forward, keep, held) {
+	if !sameKeptMessage(forward, keep, held) && !sameKeptEvent(forward, keep, held) {
 		return true, nil
 	}
 	heldRole := frameRole(held, role)

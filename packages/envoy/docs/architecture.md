@@ -1764,6 +1764,7 @@ deduplicates by ends with `key_conflict`, as does another role's withdrawn-forwa
 The dead letter to the sender, or notice to Dispatch, identifies the conflicting copy and tells its
 sender to use a new key. If the copy names no sender session and is not Dispatch's, the listener
 logs the drop at ERROR and counts one failed delivery. The drain continues with the next copy.
+Where the marked forward of a caller-chosen minted-looking key is too large for the bus, the drain tries the unmarked forward form under its own key id and checks duplicates the same way; if that form does not fit either, the message waits and ends with the expiry letter.
 
 A retry under the same key is the same request, which can be answered as the first send was. So when a frame's
 copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame
