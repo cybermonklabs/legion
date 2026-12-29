@@ -32,7 +32,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the answer says pending. An accept without it leaves write_receipt null, which says nothing of whether the " +
 			"session has the message. The same session accepting an attempt it already accepted answers 200 the same and " +
 			"writes nothing when the repeat leaves write_receipt out or the attempt already holds a receipt; a repeat " +
-			"that adds required to an accept made without it is 409 ACCEPT_ALREADY_ACCEPTED. {state: written}, from the " +
+			"that adds required to an accept made without it, while the attempt holds no receipt, is 409 " +
+			"ACCEPT_ALREADY_ACCEPTED. {state: written}, from the " +
 			"session that accepted the attempt, records that the message's row is " +
 			"saved in its conversation, never only that its host took it: write_receipt written at write_receipt_at, " +
 			"whether or not the accept promised it, appends message.written, and answers as the accept does; again once " +

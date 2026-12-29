@@ -100,8 +100,17 @@ func (s *server) recordWrittenDelivery(w http.ResponseWriter, r *http.Request, a
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if deref(written.WriteReceipt) == deref(attempt.WriteReceipt) {
-		WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body})
+	unchanged := deref(written.WriteReceipt) == deref(attempt.WriteReceipt)
+	if unchanged {
+		written = attempt
+	}
+	answer, err := timedMessageAttempt(ctx, tx, written)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if unchanged {
+		WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: answer, Body: message.Body})
 		return
 	}
 	appended, err := s.appendEvent(ctx, tx, messageEvent(message, "message.written", actor, model.MessageWrittenEventPayload{
@@ -117,5 +126,5 @@ func (s *server) recordWrittenDelivery(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	s.publish(ctx, appended)
-	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: written, Body: message.Body})
+	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: answer, Body: message.Body})
 }
