@@ -99,7 +99,6 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The changes that the library made itself (`libraryChanges`) stand in front of every open change of the host, although they are saved later: the last change of a topic counts, and an end that the agent made while the list was on its way has to stay the last.
   A change that is saved again while it waits replaces the earlier copy whole and keeps its place, also in `libraryChanges`, since the last change of a topic counts.
   So the save that tells the agent of a topic that was added again can take `wasFollowed` off every follow of it that waits.
-  Only the library's word (`wholeList: "over"`) ends `wholeListAsked`, and a saved gap does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.
   Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
   A completion names the time in Envoy's log only for mail of the session's own mailbox, and a refused message does not move `lastHandledStoredAt`: a later time would hide unread mail from the notice about missing messages (`missingSince`).
@@ -115,6 +114,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   `connectedAtUnsure` says that the session can have read mail before `connectedAt`, as after a lost record: nothing later can show that it had not, so no later record takes the mark off.
   Until the session has handled its own mail, `missingSince` says "or earlier" by that mark, and for a replaced session by the one in its entry.
   Only a new session replaces another, at its own first start, so a replaced session that the record already names is the same replacement written again, and keeps its answer.
+
+- On the native path only the library's word (`wholeList: "over"`) ends `wholeListAsked`, and a saved gap does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.
 
 - A follow that was ended, as a host ends the topics of a role that it no longer holds, keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.
   `adoptFollows` restores listener-only topics with follow time 0 so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an undrained topic; only an actual follow calls `resumeFollows`.
