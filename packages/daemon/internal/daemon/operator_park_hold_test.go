@@ -30,6 +30,11 @@ func (b *operatorParkBoard) IssueRow(_ context.Context, key string) (dispatch.Is
 	return b.issue, nil
 }
 
+func (b *operatorParkBoard) ListChildren(ctx context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	_, err := b.IssueRow(ctx, parent)
+	return nil, err
+}
+
 func (b *operatorParkBoard) SetStatusAtKeyed(_ context.Context, reading dispatch.Issue, status, _ string) (dispatch.Issue, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
