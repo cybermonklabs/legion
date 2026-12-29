@@ -4,6 +4,7 @@ go_library(
     name = "recipients",
     srcs = [
         "arms.go",
+        "control.go",
         "reads.go",
         "recipients.go",
         "statement.go",
@@ -12,6 +13,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/listenerwire/native",
         "@com_github_google_uuid//:uuid",
     ],
