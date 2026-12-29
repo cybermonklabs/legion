@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A request on an issue's page that files new issues and changes \"this issue\" no longer gives the new issues the priority, assignee, due date or label meant for this issue, unless the request says them of the new issues too. Such a request no longer says that a new issue cannot get its status when the status was for this issue."
+time: 2026-12-29T01:16:27Z
+custom:
+  Issue: INFRA-1588
