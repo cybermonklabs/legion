@@ -216,13 +216,14 @@ test("a failed save keeps the dialog and the typed summary and shows the error i
     />
   );
   try {
-    expect(within(view.container).getByRole("alert")).toHaveTextContent(
-      "Could not name this version"
-    );
-    expect(within(view.container).getByRole("button", { name: "Save" })).toHaveAttribute(
-      "aria-disabled",
-      "true"
-    );
+    expect(
+      within(screen.getByRole("dialog", { name: "Name this version" })).getByRole("alert")
+    ).toHaveTextContent("Could not name this version");
+    expect(
+      within(screen.getByRole("dialog", { name: "Name this version" })).getByRole("button", {
+        name: "Save",
+      })
+    ).toHaveAttribute("aria-disabled", "true");
   } finally {
     view.unmount();
   }
@@ -239,7 +240,10 @@ test("a version the reader stopped says it may have been named, not that it fail
     />
   );
   try {
-    expect(within(view.container).getByRole("alert").textContent).toBe(
+    expect(
+      within(screen.getByRole("dialog", { name: "Name this version" })).getByRole("alert")
+        .textContent
+    ).toBe(
       stoppedWriteNote("the new version", "made", {
         anew: "Saving it again names a new version.",
       })

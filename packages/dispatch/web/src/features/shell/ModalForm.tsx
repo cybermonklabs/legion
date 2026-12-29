@@ -1,8 +1,8 @@
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import type { FormEvent, ReactNode, RefObject } from "react";
 
 import { textPrimaryOnSurface } from "../../theme/classes";
-import { backdrop50, borderDefault, card } from "../../theme/shell-classes";
-import { useDialog } from "./useDialog";
+import { usePackageDialog } from "./useDialog";
 
 export function ModalForm({
   children,
@@ -17,27 +17,23 @@ export function ModalForm({
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   title: string;
 }): ReactNode {
-  const dialog = useDialog<HTMLFormElement>({ initialFocusRef, onClose: onCancel, open: true });
+  const dialog = usePackageDialog({ initialFocusRef, onClose: onCancel });
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onCancel} />
-      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        <form
-          aria-label={title}
-          aria-modal="true"
-          className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-lg xl:rounded-lg ${card} ${borderDefault}`}
-          onSubmit={onSubmit}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <h2
-            className={`text-base font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}
-          >
-            {title}
-          </h2>
-          {children}
-        </form>
-      </div>
-    </>
+    <Dialog {...dialog.root}>
+      <DialogPopup
+        {...dialog.popup}
+        aria-label={title}
+        backdrop={50}
+        className="space-y-3"
+        placement="top"
+        render={<form onSubmit={onSubmit} />}
+        width="lg"
+      >
+        <h2 className={`text-base font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>
+          {title}
+        </h2>
+        {children}
+      </DialogPopup>
+    </Dialog>
   );
 }
