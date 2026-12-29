@@ -3,6 +3,7 @@
 The probe of Envoy's delivery.
 It holds a test session of its own on a listener, as a session plugin does, and sends that session a direct message and a role message every interval, as a second session of its own.
 For each path it serves on `/metrics` the time of its last accepted send, the send time of its oldest message with no receipt, the count of messages with no receipt the receipt bound after their send, judged by its own clock, and a send-to-receipt histogram.
+Where its settings name one more session, it also holds that one on the native path, as an agent's program does with the library `nativeclient`, and serves since when the read service has not said that the session's presence stands.
 Its target listener and hub are settings, so it runs against any cluster.
 
 The envoy image carries it as `/usr/local/bin/envoy-probe`.
@@ -23,9 +24,12 @@ Every setting is a variable of its environment; the probe takes no command-line 
 | `ENVOY_PROBE_RECEIPT_BOUND` | How long after its send a message with no receipt is overdue, a Go duration. Default `60s`. |
 | `ENVOY_PROBE_METRICS_ADDR` | Required. The address `/metrics` is served on, such as `:9090`; port 0 binds a port of the system's choosing, which the probe writes. |
 | `ENVOY_PROBE_TOKEN_FILE` | The file holding a bearer the listener admits (its `ENVOY_API_TOKEN`), presented by both sessions and read again for each request. Unset, each session presents a broker session credential instead. |
+| `ENVOY_PROBE_NATIVE_SESSION_ID` | The session the probe holds on the native path, a third id. Unset, the probe holds none, and serves, writes and logs nothing of it. It needs broker credentials, so it is refused beside `ENVOY_PROBE_TOKEN_FILE`. |
+| `ENVOY_MACHINE_ID`, `ENVOY_MACHINE_LABEL` | The machine and its label in that session's presence, as an agent's plugin reads them. The machine is the host's name by default, and the label is left out. |
 | `ENVOY_PROBE_CONTROL_ADDR` | The observation build's control server, a loopback address; every other build refuses it at the start. |
 
 A session id must be one a session consumer can be named for: no `.`, `*`, `>`, `/`, `\` or white space.
+The session on the native path has an id of at most 1,905 letters, digits, `-`, `_`, `=` and `/`, which is neither of the other two.
 Settings parsing and refused observation settings end the probe at once, exit 2, with a line on standard error naming the setting.
 Runtime setup failures, including an unreadable token file, a socket that cannot bind or NATS setup that fails, exit 1.
 
@@ -52,6 +56,26 @@ The probe dials the hub with `bus.Dial` (`internal/bus`), so the hub's rules are
 
 A hub it cannot connect to within the bus's ten first tries ends the probe, exit 1.
 
+### The credential of the session on the native path
+
+That session trades at the same broker as the other two, for the same machine identity and projects and under a key of its own, and each trade says that its program can run the path `native` and no other.
+The broker's answer names the session's path, and what the session may do.
+The probe makes the first of these trades once it has connected its first session and subscribed for it, and no refusal of it ends the probe.
+
+The probe dials the hub for this session only while the broker names the path `native`, since the hub stores the path of a session at its first login for good.
+It then connects as the session, on a connection of its own to one server of `NATS_URLS` at a time, through the same proxy and with the same rule on other machines as above.
+A new token brings the session's new rights, and other rights bring a new connection.
+The hub ends each login after at most ten minutes, and the session dials again at once.
+
+Before a deployment sets `ENVOY_PROBE_NATIVE_SESSION_ID`:
+
+- the broker admits that id for the machine identity of the probe, as it admits the other two;
+- the read service answers heartbeats at the hub;
+- the auth service offers the path `native` to that id and stores it for the session: a stack that starts each new session on it does so by itself, and otherwise the operator moves this one session there (`infra/docs/nats-hub.md`, "A session's mail path").
+
+Until the last of these is true the session is `not_offered`, which raises no alert.
+The library carries no session mail yet, so nothing that is sent to this session reaches anyone.
+
 ## What it does
 
 At its start the probe serves `/metrics`, dials the hub, subscribes its session's relay subject (`bus.DeliverSubject`), registers both sessions in consumer delivery (`POST /v1/interests/subscribe`) under one client instance id it makes for this run, and claims its role for its session as that instance (`POST /v1/roles/set`).
@@ -77,9 +101,23 @@ An overdue scan every second of the probe's clock, from its start, counts each a
 A receipt that comes after the message was counted still records its send-to-receipt time, lowers the overdue gauge and leaves the count.
 The probe keeps each awaited message until its receipt, and of the received ones only their numbers, as ranges.
 
+The session on the native path runs beside all this, and what becomes of it changes no send, no receipt and no exit code.
+It holds no role and takes no mail.
+It sends the read service a heartbeat at each new connection and every 90 s, waits 10 s for the answer, and sends one with no answer again after 1 to 30 s, which are the library's own times.
+The probe says of it what the last heartbeat, connection or sign-in showed:
+
+- `stands`: the read service answered that the session's presence stands.
+- `lost`: no answer came, or none that can be read, or there is no connection or no sign-in.
+- `refused`: the broker, the hub or the read service refused, with its code.
+- `not_offered`: the broker does not name the path `native` for the session.
+
+A sign-in that fails is tried again every 30 s until the first one lands, and after it at the broker client's own times; a hub that refuses the login twice makes the session trade for a new token.
+A renewal that fails changes nothing while the session stands on the connection it has.
+At SIGTERM the session tells the read service that its process ends and waits for the answer, for up to 5 s, so the probe can take that much longer to exit than one without the session.
+
 ## Series
 
-Every series is by `path`, `direct` or `role`, with `other` for neither, which the probe never writes; every series of these lists is served from the start, at 0.
+Every series of the two sends is by `path`, `direct` or `role`, with `other` for neither, which the probe never writes; every series of these lists is served from the start, at 0.
 
 | Series | Type | Meaning |
 | --- | --- | --- |
@@ -92,7 +130,15 @@ Every series is by `path`, `direct` or `role`, with `other` for neither, which t
 | `envoy_probe_sends_total` | counter | Each send, by `path` and `result`: `accepted`, `refused`, `failed`, or `other`. |
 | `envoy_probe_duplicate_receipts_total` | counter | Copies of a message the probe had already received. |
 
-`testdata/served-series.txt` lists each series' `# TYPE` line, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what the probe serves and writes with `-update`.
+A probe with a session on the native path serves three more, with no `path`:
+
+| Series | Type | Meaning |
+| --- | --- | --- |
+| `envoy_probe_native_heartbeat_missing_since_timestamp_seconds` | gauge | Since when the session has no standing heartbeat, on the probe's clock, in whole Unix seconds: the send time of its first heartbeat with no answer that it stands, or the moment from which it could send none, whichever came first. 0 while the last heartbeat stands. No sample until the broker's first answer or failure, and none while the session is not offered the path. |
+| `envoy_probe_native_heartbeats_total` | counter | Each heartbeat, by `result`: `stands`, `refused`, `unanswered`, or `other` for an answer that cannot be read and for a heartbeat whose connection ended, or that the session gave up, while it waited. |
+| `envoy_probe_native_changes_total` | counter | Each change of what the probe says of the session, by `state`: `stands`, `lost`, `refused`, `not_offered`, or `other`, which the probe never writes. |
+
+`testdata/served-series.txt` lists each series' `# TYPE` line, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less these three.
 
 ## Standard output
 
@@ -109,13 +155,20 @@ Each object has `event`; times are RFC 3339 on the probe's clock.
 | `duplicate` | `path`, `id`, `source_session` | a copy of a received message arrived |
 | `held` | `path`, `id`, `sent_at`, `at`, `copies` | the observation build's control holds a message's first frame; `at` is the age's moment for a hold to an age |
 | `foreign` | `topic`, `source_session` | a frame of no message of this run was answered |
+| `native` | `session`, `result` (`stands`, `lost`, `refused`, `not_offered`), `code`, `since`, `at`, `detail` | the session on the native path changed, once for each change of `result` or `code`; `since` is the gauge's time, for `lost` and `refused` |
+
+The `code` of `lost` is `connection`, `sign_in`, `unanswered` or `unreadable`.
+The `code` of `refused` is the broker's or the read service's own word, or `authorization_violation` for the hub.
+The `code` of `not_offered` is what the broker named instead, such as `legacy`, and is left out where it named nothing.
+The log on standard error has one line for each of these changes.
+A login that the hub ends shows as `lost` with the code `connection` and `stands` right after it, every ten minutes or so.
 
 The probe exits 0 at SIGTERM or an interrupt.
 
 ## The observation build
 
 The build tag `envoy_observation_test`, which only tests build (`clock_observation.go`), replaces the probe's clock with a `clocktest.Fake` that moves only through a control server, on the loopback address `ENVOY_PROBE_CONTROL_ADDR` names, port 0 allowed; it refuses any other address, and starts no probe without one.
-The probe's sends, overdue scans, receipt ages, maximum gauge and the retries of a registration or claim that did not land run on that clock; its heartbeat registrations, the broker's proofs, NATS and every network deadline run on the real clock, so a clock held still never lets the sessions lapse.
+The probe's sends, overdue scans, receipt ages, maximum gauge and the retries of a registration or claim that did not land run on that clock, and so do the heartbeats, the gauge, the dials and the wait after a failed sign-in of the session on the native path; its heartbeat registrations, the broker's proofs, NATS and every network deadline run on the real clock, so a clock held still never lets the sessions lapse.
 Settings, credentials, registrations, the dial and `/metrics` run the same code as the normal build.
 The normal build refuses `ENVOY_PROBE_CONTROL_ADDR` at its start, exit 2, and serves no `/test/` route.
 
@@ -123,7 +176,7 @@ The control routes, each taking and answering JSON:
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `GET /test/clock` | | `{"now", "armed"}`: the clock's present and every deadline armed on it, earliest first: always the next overdue scan, a second on, and the next send, besides each held receipt's release |
+| `GET /test/clock` | | `{"now", "armed"}`: the clock's present and every deadline armed on it, earliest first: always the next overdue scan, a second on, and the next send, besides each held receipt's release and what the session on the native path waits for |
 | `POST /test/clock` | `{"advance": "15s"}` or `{"set": "<time>"}` | moves the clock, firing each timer due by then in deadline order, each second's overdue scan among them, and waiting for what each does, a send and its answer, an overdue count or a held receipt's release; then answers as `GET` does |
 | `POST /test/sends` | `{"paused": true}` | pauses the sends, or resumes them with `false`: each interval passes with no send while paused; 204 |
 | `POST /test/holds` | `{"paths": ["direct", "role"]}` | holds each path's frames of awaited messages unanswered and unrecorded, the newest copy of each kept; 204 |
