@@ -236,9 +236,12 @@ describe("renew", () => {
     jest.advanceTimersByTime(300_000);
     const renewed = await brokerTokenFor(env, "ses_renewed_elsewhere")();
     expect(renewed.token.accessToken).toBe(broker.state.minted[1]?.value ?? "no second token");
+    expect(credential.authenticator("nonce-held")).toMatchObject({ auth_token: first?.auth_token });
+    const heldGeneration = credential.tokenGeneration();
     jest.advanceTimersByTime(300_000);
     const next = credential.authenticator("nonce-2") as { auth_token?: string } | undefined;
     expect(next?.auth_token).toBe(renewed.token.accessToken);
+    expect(credential.tokenGeneration()).not.toBe(heldGeneration);
     expect(broker.state.minted).toHaveLength(2);
   });
 });
