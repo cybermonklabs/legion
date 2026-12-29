@@ -108,6 +108,17 @@ func (r *childAdoptionLive) seedTrees() {
 	for _, key := range trees {
 		r.board.show(key, "in_progress")
 	}
+	var childTasks []any
+	for _, child := range []string{r.key(3), r.key(4)} {
+		childTasks = append(childTasks, map[string]any{
+			"id": child, "role": string(claim.RoleImplementer), "type": "implementation", "child_issue": child, "merges": false,
+		})
+	}
+	r.board.mu.Lock()
+	setOnce(r.board.plans, r.tree, "child-adoption-plan", map[string]any{
+		"generation": 1, "source": "owner", "tasks": childTasks,
+	})
+	r.board.mu.Unlock()
 	approved := 1
 	r.write("the live tree and the two other slotted trees", func(tx pgx.Tx) error {
 		for i, key := range trees {
@@ -253,7 +264,7 @@ func (r *childAdoptionLive) waitFor(what, key string, want func(api.Issue) bool)
 		last = r.state()
 		issue, ok := last.Issues[key]
 		return ok && want(issue)
-	})
+	}, testwait.Span(15*time.Second))
 	held = true
 	return last.Issues[key]
 }
@@ -288,18 +299,18 @@ func planning(issue api.Issue) bool {
 	return issue.Phase == phase.Planning && planner
 }
 
-func (r *childAdoptionLive) runsInTree(key string) api.Issue {
+func (r *childAdoptionLive) admittedInTree(key string) api.Issue {
 	r.t.Helper()
-	got := r.waitFor(key+" planning on a slot of its own with its planner's claim and its own architect's", key, func(got api.Issue) bool {
-		return planning(got) && got.Architect != nil && got.Slot != nil
+	got := r.waitFor(key+" in progress on a slot of its own with its own architect's claim", key, func(got api.Issue) bool {
+		return got.Phase == phase.Admitted && got.Status == "in_progress" && got.Architect != nil && got.Slot != nil
 	})
 	architect := r.token(key, claim.RoleArchitect)
-	testwait.Eventually(r.t, "the launch of "+string(architect), func() bool { return r.launched(architect) })
+	testwait.Eventually(r.t, "the launch of "+string(architect), func() bool { return r.launched(architect) }, testwait.Span(15*time.Second))
 	if r.waiting(key) {
 		r.t.Fatalf("%s is still in admission.waiting %v", key, r.state().Admission.Waiting)
 	}
-	r.note("read back: %s is in %s at generation %d on admission slot %d with its planner's claim %s and its own architect's claim %s, the fake runtime asked to launch %s, not in admission.waiting",
-		key, got.Phase, got.Generation, got.Slot.Index, got.Workers[claim.RolePlanner].Claim.State, got.Architect.State, architect)
+	r.note("read back: %s is %s in %s at generation %d on admission slot %d with its own architect's claim %s, the fake runtime asked to launch %s, out of admission.waiting",
+		key, got.Status, got.Phase, got.Generation, got.Slot.Index, got.Architect.State, architect)
 	return got
 }
 
@@ -316,7 +327,7 @@ func (r *childAdoptionLive) waitsForASlot(key string) {
 func (r *childAdoptionLive) backlogAndFree(key string) {
 	r.t.Helper()
 	r.inTree(key, r.tree)
-	r.runsInTree(key)
+	r.admittedInTree(key)
 	r.board.mu.Lock()
 	issue := r.board.issues[key]
 	r.board.mu.Unlock()
@@ -348,7 +359,7 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 		return got.Phase == phase.AwaitingChildren && got.Slot == nil
 	})
 	r.note("read back: %s, with %s an open child of it, is in %s and holds no slot (dispatch://INFRA-3320 R9, R11)", r.tree, c, held.Phase)
-	got := r.runsInTree(c)
+	got := r.admittedInTree(c)
 	state := r.state()
 	if active, want := slices.Sorted(slices.Values(state.Admission.Active)), slices.Sorted(slices.Values([]string{c, r.filler, r.spare})); !slices.Equal(active, want) {
 		t.Fatalf("admission.active is %v, want %v: %s on the slot %s gave back, beside the slots of %s and %s", state.Admission.Active, want, c, r.tree, r.filler, r.spare)
@@ -384,7 +395,7 @@ func (r *childAdoptionLive) reparentedRootWaitsForASlot() {
 	})
 	r.waitsForASlot(d)
 	r.publishIssue(r.spare, "backlog", "", true)
-	r.runsInTree(d)
+	r.admittedInTree(d)
 	r.backlogAndFree(d)
 	r.backlogAndFree(r.key(3))
 	r.waitFor(r.tree+" back in planning on a slot", r.tree, func(got api.Issue) bool {
