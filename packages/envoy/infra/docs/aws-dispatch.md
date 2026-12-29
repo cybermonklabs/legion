@@ -133,6 +133,9 @@ service's and the backup's log groups with their logs, as the preview shows. To 
 Dispatch, scale its service to zero; the next apply that changes its task definition, as a new
 `image` does, starts it again.
 
+The container's own health check, on which ECS also replaces a task, reads `/livez`, which answers
+while the process listens, so the database and NATS never fail it.
+
 ### The event store
 
 With `eventStore`, Dispatch's container gets `DISPATCH_CLICKHOUSE_URL` (`url`) and

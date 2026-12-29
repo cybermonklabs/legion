@@ -15,7 +15,7 @@
 -- The release before reads no told_pod and writes its rows without it, which the column's null
 -- takes, so a rollback to that release needs nothing of this migration. A rollback to a release
 -- before 20261123050533, whose way back drops idle_release_declines, runs this way back first
--- in the grouped transaction of docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md.
+-- in the grouped transaction.
 -- It drops the column and deletes this migration's version row, so a roll forward runs it again.
 --
 -- -- Only in a rollback past 20261123050533_idle_release_keeps_no_workspace, not to contract 217.
