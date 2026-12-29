@@ -32,6 +32,7 @@ type unreadHead struct {
 	wholeAsked  bool
 	expired     bool
 	via         string
+	installed   bool
 }
 
 const (
@@ -42,12 +43,15 @@ const (
 	// key: the head's commit repository (pull_request_head_repository: head_repo, else read_via),
 	// whose record each reader takes the head's CI from and asks the whole read for. The read lists
 	// that repository (takeUpWholeReadVia) and keeps the row's key for its lock, its mark and its
-	// clear. A row whose head is its own repository's is read under its key (takeUpHead).
+	// clear. A row whose head is its own repository's is read under its key (takeUpHead), as is an
+	// installed row (no read_via) whose own key's record holds the head without a whole run list
+	// (ownRecordPartial).
 	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo))`
 	headsQuerySelect = `
 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
 	  h.ci_read_whole_sha is not distinct from h.head_sha, coalesce(h.ci_record_expires_at <= now(), false),
-	  case when ` + wholeReadVia + ` then pull_request_head_repository(h.repo, h.head_repo, h.read_via) else '' end
+	  case when ` + wholeReadVia + ` then pull_request_head_repository(h.repo, h.head_repo, h.read_via) else '' end,
+	  h.read_via is null
 	from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
 	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha` + headsOpen
@@ -96,7 +100,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.expired, &head.via); err != nil {
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.expired, &head.via, &head.installed); err != nil {
 			return nil, err
 		}
 		heads = append(heads, head)
@@ -572,8 +576,26 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 	return nil, ""
 }
 
+// ownRecordPartial says whether a whole read that a row whose head is another repository's asks is
+// of the row's own record: an installed row (no read_via) whose key's record holds the head
+// without a whole run list (RunsWhole false). That read lists the row's repository at the head
+// under its key with its token, as main read a parent's pull request under the parent. Else the
+// read is of the head's commit repository (takeUpWholeReadVia), whose record each reader takes
+// the head's CI from where the row's key holds no record of it.
+func (r *Reconciler) ownRecordPartial(writer Writer, head unreadHead) bool {
+	if !head.installed {
+		return false
+	}
+	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
+	if err != nil {
+		return false
+	}
+	record, err := writer.ReadHead(owner, name, strconv.Itoa(head.number), head.sha)
+	return err == nil && record.Found && !record.RunsWhole()
+}
+
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
-	if head.via != "" {
+	if head.via != "" && !r.ownRecordPartial(writer, head) {
 		return r.takeUpWholeReadVia(ctx, writer, head, c)
 	}
 	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))

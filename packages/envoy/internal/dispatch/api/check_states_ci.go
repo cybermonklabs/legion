@@ -221,11 +221,29 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 			overflowed = err
 		}
 		maps.Copy(answers, group)
-		if strings.EqualFold(repo, head.repo) {
-			whole = groupWhole
+		whole = whole.with(groupWhole)
+	}
+	whole.clear = slices.DeleteFunc(whole.clear, func(row checkStatePRRow) bool { return slices.Contains(whole.ask, row) })
+	return answers, expiry, whole, overflowed
+}
+
+// with is w and other together: every row either asks a whole read of its pull request or clears
+// one, from the record of whichever repository the row's checks read. A row that any record asks
+// a read for asks one: the request repairs a record that holds no whole run list, and the record
+// repaired is the row's own where the row's key holds one (cireconcile ownRecordPartial), else the
+// head's commit repository's.
+func (w ciWholeReads) with(other ciWholeReads) ciWholeReads {
+	for _, row := range other.ask {
+		if !slices.Contains(w.ask, row) {
+			w.ask = append(w.ask, row)
 		}
 	}
-	return answers, expiry, whole, overflowed
+	for _, row := range other.clear {
+		if !slices.Contains(w.clear, row) {
+			w.clear = append(w.clear, row)
+		}
+	}
+	return w
 }
 
 // with is e and other together: of a pull request both hold, the earlier of their earliest expiries

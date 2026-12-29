@@ -683,18 +683,41 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 			}
 		}
 		atHeads[index].answers = answers
-		if reader.readOnly || s.deps.CIRecords == nil || len(pulls.open) == 0 || recordErr != nil || recorded.Overflowed ||
-			!ciListsUnheldSuite(read.runs, recorded.HeldSuites) {
+		if reader.readOnly || s.deps.CIRecords == nil || len(pulls.open) == 0 {
 			continue
 		}
 		open := pulls.open[0]
 		if i := slices.IndexFunc(pulls.open, func(row delivery.AttributedHead) bool { return row.Number == head.Number }); i >= 0 {
 			open = pulls.open[i]
 		}
-		wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: open.Repo, Number: open.Number, SHA: head.HeadSHA})
+		if recordErr == nil && !recorded.Overflowed && ciListsUnheldSuite(read.runs, recorded.HeldSuites) ||
+			ciRowRecordPartial(ctx, s.deps.CIRecords, open, head) {
+			wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: open.Repo, Number: open.Number, SHA: head.HeadSHA})
+		}
 	}
 	reader.wholeReads = wholeReads
 	return atHeads, nil
+}
+
+// ciRowRecordPartial says whether open's row, keyed under another repository than head's commit
+// repository (a parent's, read with its own installation), holds a record of head under its key
+// that holds no whole run list: the whole read it asks repairs that record, which the reconcile
+// reads under the row's key (cireconcile ownRecordPartial). A row with no record there asks
+// nothing of it.
+func ciRowRecordPartial(ctx context.Context, records delivery.CIRecords, open delivery.AttributedHead, head delivery.NewestHead) bool {
+	if strings.EqualFold(open.Repo, head.CommitRepo()) {
+		return false
+	}
+	owner, name, err := refs.SplitGitHubRepo(open.Repo)
+	if err != nil {
+		return false
+	}
+	reads, err := readCIRecords(ctx, records, owner, name, []int{open.Number}, head.HeadSHA)
+	if err != nil {
+		return false
+	}
+	recorded := ciRecordedHeadOf(reads)
+	return recorded.Found && !recorded.Overflowed && !recorded.RunsWhole
 }
 
 type ciPulls struct {
