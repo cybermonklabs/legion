@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +38,62 @@ func (s timedLoadStore) LoadRoom(ctx context.Context, room string) (docs.StoredL
 func (s timedLoadStore) LoadDocument(ctx context.Context, room string) (docs.LoadedDocument, error) {
 	s.loading()
 	return s.VersionedStore.LoadDocument(ctx, room)
+}
+
+type observedDocumentStore struct {
+	docs.VersionedStore
+	after func(string)
+}
+
+func (s *observedDocumentStore) LoadDocument(ctx context.Context, id string) (docs.LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadDocument(ctx, id)
+	if err == nil && s.after != nil {
+		after := s.after
+		s.after = nil
+		after(id)
+	}
+	return loaded, err
+}
+
+func TestAnEditsRequestLineKeepsItsFirstObservedOpenState(t *testing.T) {
+	t.Parallel()
+	requests := clocktest.New(time.Now())
+	logged, logger := jsonServerLog()
+	var observed *observedDocumentStore
+	handler, _, deps := newTestServer(t, testServerOptions{
+		clock: requests, documentClock: clocktest.New(time.Now()), logger: logger,
+		noCompactionQueue: true, browserPeers: true,
+		persistence: func(database *store.Store) docs.VersionedStore {
+			observed = &observedDocumentStore{VersionedStore: docs.NewPgVersioned(database)}
+			return observed
+		},
+	})
+	_, artifactID := createEditedIssue(t, handler, "FIRST")
+	blocks := readDocumentPreconditionBlocks(t, handler, artifactID)
+	body := map[string]any{
+		"ops":          []map[string]any{{"op": "delete_row", "block": blocks[len(blocks)-1].ID, "index": 1}},
+		"precondition": uploadBase(t, handler, artifactID),
+	}
+	opened := false
+	observed.after = func(id string) {
+		if id != artifactID {
+			t.Fatalf("load hook for %s, want %s", id, artifactID)
+		}
+		requests.Advance(200 * time.Millisecond)
+		testcleanup.Add(t, connectBrowserPeer(t, deps.Docs.(*docs.Service), artifactID).close)
+		opened = true
+	}
+	before := len(accessLines(t, logged))
+	if response := editDocument(t, handler, artifactID, body); response.Code != http.StatusOK {
+		t.Fatalf("edit = %d: %s", response.Code, response.Body.String())
+	}
+	if !opened {
+		t.Fatal("the page did not open between the two reads")
+	}
+	got := editLineFields(oneAccessLogLine(t, logged, before))
+	if got["edit_document_open"] != "false" || got["edit_load_ms"] != "200" {
+		t.Errorf("first closed read followed by an open page = %v, want open=false and load=200", got)
+	}
 }
 
 func jsonServerLog() (*logBuffer, *slog.Logger) {
@@ -204,20 +261,41 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 
 func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 	t.Parallel()
-	const load = 200 * time.Millisecond
+	const (
+		load   = 200 * time.Millisecond
+		copied = 30 * time.Millisecond
+	)
 	requests := clocktest.New(time.Now())
 	logged, logger := jsonServerLog()
-	handler, database, _ := newTestServer(t, testServerOptions{
+	var decoding atomic.Bool
+	var opens atomic.Pointer[func()]
+	handler, database, deps := newTestServer(t, testServerOptions{
 		clock: requests, documentClock: clocktest.New(time.Now()), logger: logger, noCompactionQueue: true,
 		persistence: func(database *store.Store) docs.VersionedStore {
-			return timedLoadStore{VersionedStore: docs.NewPgVersioned(database), loading: func() { requests.Advance(load) }}
+			return timedLoadStore{VersionedStore: docs.NewPgVersioned(database), loading: func() {
+				if open := opens.Swap(nil); open != nil {
+					(*open)()
+					return
+				}
+				requests.Advance(load)
+			}}
 		},
+	})
+	documents := deps.Docs.(*docs.Service)
+	documents.OnForkPointPositionForTest(func(string) { requests.Advance(copied) })
+	documents.OnColdForkDecodedForTest(func(string) {
+		if decoding.Load() {
+			requests.Advance(copied)
+		}
 	})
 	for _, test := range []struct {
 		name        string
 		project     string
 		ops         func(table string) []map[string]any
 		conditional bool
+		opens       bool
+		status      int
+		decode      bool
 		want        map[string]string
 	}{
 		{
@@ -231,6 +309,27 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 				return []map[string]any{{"op": "delete_row", "block": table, "index": 1}}
 			},
 		},
+		{
+			name: "a refused row prevalidation", project: "REFUSED", conditional: true, status: http.StatusBadRequest,
+			want: map[string]string{"edit_queue_wait_ms": "0", "edit_lock_held_ms": "200", "edit_load_ms": "200"},
+			ops: func(table string) []map[string]any {
+				return []map[string]any{{"op": "delete_row", "block": table, "index": 99}}
+			},
+		},
+		{
+			name: "a page opens while the cold load is in progress", project: "COPY", opens: true,
+			want: map[string]string{"edit_lock_held_ms": "230", "edit_load_ms": "230"},
+			ops: func(string) []map[string]any {
+				return []map[string]any{{"op": "replace", "find": "Second.", "with": "Changed."}}
+			},
+		},
+		{
+			name: "a cold load includes decoding", project: "DECODE", decode: true,
+			want: map[string]string{"edit_lock_held_ms": "230", "edit_load_ms": "230"},
+			ops: func(string) []map[string]any {
+				return []map[string]any{{"op": "replace", "find": "Second.", "with": "Changed."}}
+			},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, artifactID := createEditedIssue(t, handler, test.project)
@@ -239,11 +338,24 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			if test.conditional {
 				body["precondition"] = uploadBase(t, handler, artifactID)
 			}
+			if test.opens {
+				open := func() {
+					if _, err := documents.BlockForQuote(context.Background(), artifactID, "Second."); err != nil {
+						t.Errorf("open the page during the cold load: %v", err)
+					}
+				}
+				opens.Store(&open)
+			}
 			test.want["edit_lock_wait_ms"], test.want["edit_document_open"] = "0", "false"
 			test.want["edit_history_bytes"] = storedHistoryBytesOf(t, database, artifactID)
+			decoding.Store(test.decode)
 			before := len(accessLines(t, logged))
-			if response := editDocument(t, handler, artifactID, body); response.Code != http.StatusOK {
-				t.Fatalf("edit = %d: %s", response.Code, response.Body.String())
+			status := test.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			if response := editDocument(t, handler, artifactID, body); response.Code != status {
+				t.Fatalf("edit = %d, want %d: %s", response.Code, status, response.Body.String())
 			}
 			requireEditLineFields(t, oneAccessLogLine(t, logged, before), test.want)
 		})

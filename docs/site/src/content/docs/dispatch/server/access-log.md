@@ -41,20 +41,23 @@ The line of a `POST` to a document's `edits` route also has these fields:
 
 - `edit_queue_wait_ms`: the wait of an edit with a `precondition` for its turn among the other such edits of its document in this process.
 
-- `edit_lock_wait_ms`: its wait for the lock that all writes to the document's issue share, or all writes to the document where it has no issue.
+- `edit_lock_wait_ms`: its wait for the lock that all writes to the document's issue share, or all writes to the document where it has no issue, from the request for the lock to the database's answer.
 
-- `edit_lock_held_ms`: how long it held that lock, to the end of its commit or its rollback.
+- `edit_lock_held_ms`: the time from that answer to the end of its commit or its rollback, with its waits for any further locks.
+  The database can release the lock earlier when it aborts the transaction.
 
-- `edit_load_ms`: its load of the document from the database, with the decode.
+- `edit_load_ms`: its loads of the document from the database, with decoding and construction of the copy that the edit changes, including a check or copy of a document already in memory during the load.
 
-- `edit_servers_wait_ms`: its wait for the other Dispatch processes to say what they hold of the document.
+- `edit_servers_wait_ms`: its questions to the other Dispatch processes about what they hold of the document, from the start of each send to the last answer or the end of the wait, including queueing and failed sends.
 
-- `edit_document_open`: whether this process had the document open.
+- `edit_document_open`: whether this process had the document open when the edit first read it, including prevalidation.
 
-- `edit_history_bytes`: the size of the document's stored history.
+- `edit_history_bytes`: the size of the document's stored history, read before the edit waits for the lock.
+  A write that commits during that wait is not in it.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
-An edit of an open document loads nothing: a true `edit_document_open` beside an `edit_load_ms` means that the open copy was behind the database.
+An edit of an open document usually loads nothing.
+A true `edit_document_open` beside an `edit_load_ms` means that a later read needed the stored history: the open copy was behind the database, or it closed in between.
 The load and the wait for the other processes are part of `edit_lock_held_ms` when they happen under the lock, so do not add them to it.
 After its commit, an edit that added text asks the other processes once more and can load the document again: that time is in `elapsed_ms` alone.
 

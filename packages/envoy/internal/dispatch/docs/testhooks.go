@@ -708,6 +708,14 @@ func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
 	s.commitHooks.afterForkPointPosition.Store(&hook)
 }
 
+func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.afterColdForkDecoded.Store(nil)
+		return
+	}
+	s.commitHooks.afterColdForkDecoded.Store(&hook)
+}
+
 // OnReadPointDrainForTest sets the hook drainReadPoint runs once a read of the room at an exact
 // commit position (atPoint, a settlement's stamp read) has returned and before its drain under
 // deliver. nil clears it.

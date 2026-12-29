@@ -2307,8 +2307,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
 }
 
-// editTx is an edit's transaction, whose end tells the request's line that the edit gave back the
-// lock of its document's owner: PostgreSQL holds that lock for as long as the transaction.
 type editTx struct {
 	pgx.Tx
 	onLine accesslog.Edit
@@ -2326,8 +2324,7 @@ func (tx editTx) Rollback(ctx context.Context) error {
 
 const storedHistoryBytesStatement = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
 
-// noteStoredHistory reads the size of the document's stored history before the edit takes its lock,
-// so the reading lengthens no other write's wait. An edit goes on without it.
+// This sample is outside the transaction so reading it adds no time to the owner's held lock.
 func (s *server) noteStoredHistory(ctx context.Context, onLine accesslog.Edit, artifactID string) {
 	var bytes int64
 	if err := s.deps.Store.Pool.QueryRow(ctx, storedHistoryBytesStatement, artifactID).Scan(&bytes); err != nil {

@@ -249,7 +249,6 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	return s.coldFork(ctx, write, stored, deletes)
 }
 
-// noteDocumentOpen puts on an edit's request line whether this process has the document's room open.
 func (s *Service) noteDocumentOpen(ctx context.Context, artifactID string) (open bool) {
 	open = s.srv.GetDoc(artifactID) != nil
 	accesslog.EditOf(ctx).FoundDocument(open)
@@ -343,6 +342,9 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 	if err != nil {
 		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
 		return nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
+	}
+	if hook := s.commitHooks.afterColdForkDecoded.Load(); hook != nil {
+		(*hook)(write.artifactID)
 	}
 	write.clientID = fork.ClientID()
 	write.fork, write.point, write.forkSeq, write.cold = fork, roomPoint{}, 0, true

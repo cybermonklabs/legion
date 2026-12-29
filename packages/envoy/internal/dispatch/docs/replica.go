@@ -269,6 +269,7 @@ type commitHooks struct {
 	afterClassDelivered        atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote)]
 	afterClassQueued           atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool)]
 	afterForkPointPosition     atomic.Pointer[func(room string)]
+	afterColdForkDecoded       atomic.Pointer[func(room string)]
 	beforeReadPointDrain       atomic.Pointer[func(room string)]
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
 	beforeStoredTextCounts     atomic.Pointer[func(room string)]

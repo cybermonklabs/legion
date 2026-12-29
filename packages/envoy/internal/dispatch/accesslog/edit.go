@@ -19,7 +19,7 @@ type Edit struct{ rec *recorder }
 type editFacts struct {
 	started                                         bool
 	queueWait, lockWait, lockHeld, load, serverWait *time.Duration
-	locked                                          time.Time
+	locked                                          *time.Time
 	documentOpen                                    *bool
 	historyBytes                                    *int64
 }
@@ -60,9 +60,8 @@ func (e Edit) AwaitTurn() (answered func()) {
 }
 
 // AwaitLock records that the edit asks for its document owner's lock now, for edit_lock_wait_ms.
-// The caller calls answered when the database has answered, with whether it granted the lock: a
-// wait that ended with no lock is named too. Only the first lock counts, since the edit takes the
-// same lock again below the route and waits for nothing there.
+// The caller calls answered at the lock batch's reply boundary with whether it granted the lock.
+// Only the first lock counts; waits for other locks after it are part of edit_lock_held_ms.
 func (e Edit) AwaitLock() (answered func(granted bool)) {
 	if e.rec == nil {
 		return func(bool) {}
@@ -78,14 +77,14 @@ func (e Edit) AwaitLock() (answered func(granted bool)) {
 		}
 		facts.lockWait = new(now.Sub(asked))
 		if granted {
-			facts.locked = now
+			facts.locked = &now
 		}
 	}
 }
 
-// ReleaseLock records that the edit's transaction ended now, which gave its lock back, for
-// edit_lock_held_ms. Only the first call after a grant counts, so a rollback deferred past a commit
-// changes nothing.
+// ReleaseLock records edit_lock_held_ms through the return of the edit's commit or rollback.
+// PostgreSQL can release the lock earlier if it aborts the transaction. Only the first call after
+// a grant counts, so a rollback deferred past a commit changes nothing.
 func (e Edit) ReleaseLock() {
 	if e.rec == nil {
 		return
@@ -94,14 +93,14 @@ func (e Edit) ReleaseLock() {
 	e.rec.mu.Lock()
 	defer e.rec.mu.Unlock()
 	facts := &e.rec.edit
-	if !facts.locked.IsZero() && facts.lockHeld == nil {
-		facts.lockHeld = new(now.Sub(facts.locked))
+	if facts.locked != nil && facts.lockHeld == nil {
+		facts.lockHeld = new(now.Sub(*facts.locked))
 	}
 }
 
-// Load records that the edit starts to load its document from the store now, for edit_load_ms. The
-// caller calls loaded once the document is decoded or the load failed. A second load adds to the
-// first.
+// Load records edit_load_ms through the store read, decoding and fork construction, including
+// a resident-room check or copy during that load. The caller calls loaded once the load ends or
+// fails. A second load adds to the first.
 func (e Edit) Load() (loaded func()) {
 	return e.timed(func(facts *editFacts) **time.Duration { return &facts.load })
 }
@@ -130,14 +129,16 @@ func (e Edit) timed(part func(*editFacts) **time.Duration) (done func()) {
 	}
 }
 
-// FoundDocument records whether this process had the edit's document open when the edit read it, as
-// edit_document_open. True beside an edit_load_ms is a room that was behind the stored document.
+// FoundDocument records whether this process had the edit's document open at its first read,
+// including prevalidation, as edit_document_open.
 func (e Edit) FoundDocument(open bool) {
 	if e.rec == nil {
 		return
 	}
 	e.rec.mu.Lock()
-	e.rec.edit.documentOpen = &open
+	if e.rec.edit.documentOpen == nil {
+		e.rec.edit.documentOpen = &open
+	}
 	e.rec.mu.Unlock()
 }
 
@@ -150,16 +151,6 @@ func (e Edit) ReadHistory(bytes int64) {
 	e.rec.edit.historyBytes = &bytes
 	e.rec.mu.Unlock()
 }
-
-const (
-	fieldEditQueueWaitMS   = "edit_queue_wait_ms"
-	fieldEditLockWaitMS    = "edit_lock_wait_ms"
-	fieldEditLockHeldMS    = "edit_lock_held_ms"
-	fieldEditLoadMS        = "edit_load_ms"
-	fieldEditServersWaitMS = "edit_servers_wait_ms"
-	fieldEditDocumentOpen  = "edit_document_open"
-	fieldEditHistoryBytes  = "edit_history_bytes"
-)
 
 func (facts editFacts) attrs(attrs []slog.Attr) []slog.Attr {
 	for _, part := range []struct {
