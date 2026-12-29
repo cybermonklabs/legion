@@ -270,91 +270,65 @@ func unaddressed(err error) bool {
 }
 
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	switch route.Scope {
-	case scopeProject:
-		resolve, addressed := s.resolverOf(route.ProjectOf)
-		second := s.secondProjectResolverFor(route)
-		namesDocumentByID := readsDocumentByID(route, documentRowOf(route))
-		if !addressed {
-			return func(w http.ResponseWriter, r *http.Request) {
-				covers, scoped, err := s.callerProject(r)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if !scoped {
-					handler(w, r)
-					return
-				}
-				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
-			}
-		}
-		return func(w http.ResponseWriter, r *http.Request) {
-			caller, broker, err := s.brokerCredentialActor(r)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if !broker || caller.Project == nil || *caller.Project == "" {
-				handler(w, r)
-				return
-			}
-			covers := *caller.Project
-			r = requestWithViewer(r, caller)
-			viewer, err := s.requestViewer(r.Context())
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
-			delegated := caller.Credential != nil && caller.Credential.Delegated && !route.DelegationRead
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted || delegated || route.OwnProjectOnly}
-			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
-			if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {
-				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
-				return
-			}
-			if (route.HidesRow != nil || namesDocumentByID && private) && !viewerReads(viewer, belongsTo) {
-				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
-				return
-			}
-			if second != nil {
-				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
-					route.HidesRow != nil && !viewerReads(viewer, checkProject) {
-					s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
-					return
-				}
-			}
-			handler(w, r)
-		}
-	case scopeDeployment:
-		return func(w http.ResponseWriter, r *http.Request) {
-			covers, scoped, err := s.callerProject(r)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if !scoped {
-				handler(w, r)
-				return
-			}
-			writeError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
-				"this request's credential names project %s, and %s %s belongs to the deployment rather than to a project",
-				covers, route.Method, route.Pattern))
-		}
-	default:
+	if route.Scope != scopeProject && route.Scope != scopeDeployment {
 		return handler
 	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, broker, err := s.brokerCredentialActor(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !broker || caller.Project == nil || *caller.Project == "" {
+			handler(w, r)
+			return
+		}
+		r = requestWithViewer(r, caller)
+		if err := s.projectScopeRefusal(r, *caller.Project, caller.Credential, &route); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		handler(w, r)
+	}
+}
+
+func (s *server) projectScopeRefusal(r *http.Request, callerProject string, token *model.Credential, route *apiRoute) error {
+	if route.Scope == scopeDeployment {
+		return errorf(apicode.ProjectScopeDeployment,
+			"this request's credential names project %s, and %s %s belongs to the deployment rather than to a project",
+			callerProject, route.Method, route.Pattern)
+	}
+	delegatedWrite := token != nil && token.Delegated && !route.DelegationRead
+	resolve, addressed := s.resolverOf(route.ProjectOf)
+	if !addressed {
+		return outsideScopeRefusal(callerProject, delegatedWrite)
+	}
+	reads, err := s.requestViewer(r.Context())
+	if err != nil {
+		return err
+	}
+	credential := access.Credential{Listed: []string{callerProject}, Restricted: (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly}
+	belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
+	if err != nil {
+		return err
+	}
+	if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {
+		return outsideScopeRefusal(callerProject, delegatedWrite)
+	}
+	if (route.HidesRow != nil || private && readsDocumentByID(*route, documentRowOf(*route))) && !viewerReads(reads, belongsTo) {
+		return outsideScopeRefusal(callerProject, delegatedWrite)
+	}
+	if second := s.secondProjectResolverFor(*route); second != nil {
+		checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)
+		if err != nil {
+			return err
+		}
+		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
+			route.HidesRow != nil && !viewerReads(reads, checkProject) {
+			return outsideScopeRefusal(callerProject, delegatedWrite)
+		}
+	}
+	return nil
 }
 
 // name and an invented one would say something about what exists. withinProjectScope answers it

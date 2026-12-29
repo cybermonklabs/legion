@@ -37,13 +37,11 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func isDispatchJudge(r *http.Request) bool {
-	actor, ok := resolvedActor(r.Context())
-	return ok && actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
+func isDispatchJudge(actor model.Actor) bool {
+	return actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
 }
 
-func (admission *JudgeAdmission) admits(r *http.Request) bool {
-	credential := resolvedCredential(r.Context())
+func (admission *JudgeAdmission) admits(r *http.Request, credential *model.Credential) bool {
 	if admission == nil || r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
 		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {
 		return false
