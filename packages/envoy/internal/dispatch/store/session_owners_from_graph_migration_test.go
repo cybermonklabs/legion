@@ -60,11 +60,6 @@ func TestTheSessionOwnersBackfillTiesEachSessionTheGraphProvedToItsPerson(t *tes
 		t.Fatalf("seed the tie a broker token wrote: %v", err)
 	}
 
-	// The step applies the backfill alone, from the migration set the template was built from
-	// (migratedTemplates), which this binary has loaded already. Loading the shipped set again
-	// (shippedMigrations, pgmigrate.Load) took about 10 s with -race, as long as the template, and
-	// walking it from version 0 rechecked each of the ~850 recorded migrations in a transaction of
-	// its own: together they put this test past the 60 s case limit on a loaded runner.
 	var applied []string
 	applyAboveWith(t, st, migratedTemplates.migrations(t), sessionOwnersFromGraphVersion-1, sessionOwnersFromGraphVersion,
 		func(s *Store, ctx context.Context, all []pgmigrate.Migration, migration pgmigrate.Migration) error {
