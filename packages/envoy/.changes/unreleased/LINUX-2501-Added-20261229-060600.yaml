@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The live agent view draws the pictures that an Oh My Pi session lists in a message or a tool result, in
+  place of their `[image]` text, and says in words how many it does not show. It reads a picture when its
+  row is on the page, and does not read it again while the page is open. A picture of a type the view
+  does not draw, or larger than 3,750,000 bytes, shows its type and size. When the session does not answer
+  a picture's read, the view subscribes to the session once more and reads the picture from the cursor
+  that the new replay or an earlier page gives its row. A picture whose row neither lists again says that
+  it cannot be shown.
+time: 2026-12-29T06:06:00Z
+custom:
+  Issue: LINUX-2501
