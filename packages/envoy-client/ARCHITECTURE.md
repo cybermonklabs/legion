@@ -28,9 +28,12 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
   That line has the id of each of them, so a kill before the write shows none twice.
   At a start the library gets back the saved list and the changes that have no answer yet.
-  It also gets the last time that Envoy confirmed the session's list.
-  Without one it gets the time at which the host noticed that its record was lost, or else that of the first connection: either can be too early, and never too late.
+  It always gets a time from which mail can be missing too: the last saved one at which Envoy confirmed the session's list, also without a saved list.
+  Before any such time it is the one at which the host noticed that its record was lost, or else that at which the session first opened its mail: each can be too early, and never too late.
+  The host saves that first time before it opens the mail, and does not open it while the save fails: a program that stopped before its first list would otherwise leave a later time to its next start.
   The host never saves such a time as a confirmed one, so a line on missing mail still says "or earlier" where nothing was confirmed.
+  A record with that first time, but with no list and no handled message, counts as begun after a loss if Envoy names a last handled message: the start that found no record can have stopped before Envoy named it.
+  The loss then has that first time, so a command from between the two starts still runs.
   The host remembers in memory who told that no messages arrive: the controller, the library's heartbeat or the library's mail.
   The agent reads one line when the first of them tells it, and that messages arrive again once each has told its end: a heartbeat can be answered while the session's mail still stands still.
   The controller tells a silence only while no transport runs, so it also ends what the library told: a library that has stopped tells no end.
