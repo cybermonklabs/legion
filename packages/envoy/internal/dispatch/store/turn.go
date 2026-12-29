@@ -248,7 +248,7 @@ func (r *turnRequest) limited() bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return !r.committed
+	return true
 }
 
 func (r *turnRequest) writer() string {

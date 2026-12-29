@@ -3359,7 +3359,7 @@ func (s *server) beginProjectWrite(ctx context.Context, key string) (pgx.Tx, err
 }
 
 func (s *server) beginMarkInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	return s.beginInTurn(store.WithoutTurnRequest(ctx), opening)
+	return s.beginInTurn(ctx, opening)
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the
