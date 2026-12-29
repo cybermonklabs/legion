@@ -259,24 +259,27 @@ export function saveNews(state: Follows, id: number): Follows {
   };
 }
 
+function heard(state: Follows, word: Extract<HeartbeatMail, { readonly state: "known" }>): Follows {
+  if (state.due === "whole") return state;
+  if (state.base !== undefined && state.base.log_id !== word.log_id) return signIn(state, "log");
+  if ((word.list_seq === null || word.replaces_wanted) && state.due === undefined)
+    return signIn(state, "start");
+  if (
+    state.base === undefined ||
+    word.list_seq === null ||
+    word.list_seq === state.base.list_seq ||
+    state.otherList !== undefined
+  )
+    return state;
+  return { ...state, otherList: { list_seq: word.list_seq, after: state.calls } };
+}
 export function heartbeat(
   state: Follows,
   listAnswers: number,
   word: Extract<HeartbeatMail, { readonly state: "known" }>
 ): Follows {
   if (state.endIsOut || listAnswers !== state.listAnswers) return state;
-  let next = state;
-  if (state.base !== undefined && state.base.log_id !== word.log_id) next = signIn(state, "log");
-  else if ((word.list_seq === null || word.replaces_wanted) && state.due === undefined)
-    next = signIn(state, "start");
-  else if (
-    state.due !== "whole" &&
-    state.base !== undefined &&
-    word.list_seq !== null &&
-    word.list_seq !== state.base.list_seq &&
-    state.otherList === undefined
-  )
-    next = { ...state, otherList: { list_seq: word.list_seq, after: state.calls } };
+  const next = heard(state, word);
   return queueNews(next, { takenOff: unsavedRemovals(next, word.taken_off) });
 }
 
