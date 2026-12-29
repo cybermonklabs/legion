@@ -26,7 +26,7 @@ func repositoryRowRelations(t *testing.T) []string {
 	t.Helper()
 	names := slices.DeleteFunc(relationshipSurfaceRelations(t), func(name string) bool { return !RowSecurityClasses[name].sourceRuled() })
 	for name, table := range RowSecurityClasses {
-		if slices.Contains(table.Parents, repositoryOf) != slices.Contains(names, name) {
+		if hasRepositoryParent(table) != slices.Contains(names, name) {
 			t.Fatalf("%s holds rows of a repository and the source rule=%t, want both or neither", name, table.sourceRuled())
 		}
 	}
@@ -429,7 +429,11 @@ const longRepositoryHistory = `set local session_replication_role = replica;
 		select 'acme/free', gen_random_uuid(), gen_random_uuid(), 'b', jsonb_build_array(jsonb_build_object('number', n)), '[]', to_hex(n), now()
 		from generate_series(1000, 1999) n;
 	insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
-		select 'acme/free', to_hex(n), 'refs/heads/gh-readonly-queue/main/pr-' || n || '-base', 'base' from generate_series(1000, 1999) n`
+		select 'acme/free', to_hex(n), 'refs/heads/gh-readonly-queue/main/pr-' || n || '-base', 'base' from generate_series(1000, 1999) n;
+	insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		select 'acme/free', n, 'VISA-1', 'task/' || n from generate_series(1000, 1999) n;
+	insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
+		select 'VISA-1', md5(n::text)::uuid, 'acme/free', n, 'main', repeat('b', 40), lpad(to_hex(n), 40, '0') from generate_series(1000, 1999) n`
 
 func TestAChangedPullRequestSearchesForItsRowsOfALongHistory(t *testing.T) {
 	t.Parallel()
@@ -442,6 +446,10 @@ func TestAChangedPullRequestSearchesForItsRowsOfALongHistory(t *testing.T) {
 	}
 	indexed := map[string]bool{}
 	for _, index := range repositoryRowIndexes {
+		indexed[index.table] = true
+		changeRow(t, database, "analyze public."+index.table)
+	}
+	for _, index := range taskWorkflowIndexes {
 		indexed[index.table] = true
 		changeRow(t, database, "analyze public."+index.table)
 	}
