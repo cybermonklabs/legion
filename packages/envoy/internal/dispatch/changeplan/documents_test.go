@@ -267,3 +267,18 @@ func TestADoubtedBlockIsAskedAboutAgain(t *testing.T) {
 		t.Fatalf("want the doubted block changed, got %+v", rows)
 	}
 }
+
+func TestAPlanNamesTheSpecByItsIssue(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	source.owned["DEMO-16"][0].Name = "spec.md"
+	source.choices["do:1"] = "change"
+	source.written = `{"parts":[{"id":"1","summary":"This keeps exports for 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]}]}`
+	outcome, err := Plan(t.Context(), source, Request{Words: "in the spec, say exports keep 30 days, not 7", Issue: "DEMO-16", Project: "DEMO"})
+	if err != nil || outcome.Proposal == nil {
+		t.Fatalf("no plan: %+v, %v", outcome, err)
+	}
+	if want := "Suggest changes to the spec of DEMO-16"; outcome.Proposal.Summary != want {
+		t.Fatalf("summary = %q, want %q", outcome.Proposal.Summary, want)
+	}
+}
