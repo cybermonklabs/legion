@@ -493,6 +493,10 @@ pub struct Ran<Q = Question> {
     /// The files that it or its process opened and that it used only in part.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<Part<Q>>,
+    /// The questions of the plug-in whose answer this run itself changed, as the one of which run of this unit was the last,
+    /// for a unit that adds to its last result. `asked` has the answer of after the run, and the next run compares with it.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<Q>,
     /// The names of the [`Reply::Shared`] lines that count for it, before or after this line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,

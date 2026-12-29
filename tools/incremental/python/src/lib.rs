@@ -5,6 +5,7 @@
 //! is another: [`Inside`] stands where `plugin::Program` stands, and the recorder starts with the first unit that runs.
 
 mod contents;
+mod unchanged;
 
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
@@ -426,12 +427,8 @@ fn settle(
     loaded_since: (u64, u64),
 ) -> PyResult<Vec<Told>> {
     let began = Instant::now();
-    let (age, then) = (
-        Duration::from_nanos(loaded_since.0),
-        Duration::from_nanos(loaded_since.1),
-    );
-    let since = began.checked_sub(age).unwrap_or(began);
-    let loaded = (since, SystemTime::UNIX_EPOCH + then, depythonize(&loaded)?);
+    let (since, then) = moment(loaded_since);
+    let loaded = (since, then, depythonize(&loaded)?);
     profile::begin();
     let (to, from) = channel();
     let clock = Times::default();
@@ -485,6 +482,44 @@ fn pickle_digests(
         places: &places,
     };
     contents::contents(pickle, leaves).map_err(PyValueError::new_err)
+}
+
+/// Notes a run of `settle` in which nothing ran and nothing was put back, for [`unchanged`]: `asked` is what `settle` was
+/// given and what the host answered ([`unchanged::Asked`]), and `read` what the host read since `read_since`. False where
+/// something that it read changed since, or can have.
+#[pyfunction]
+#[pyo3(signature = (path, asked, *, read, read_since))]
+fn note_unchanged(
+    py: Python,
+    path: PathBuf,
+    asked: Bound<PyAny>,
+    read: Bound<PyAny>,
+    read_since: (u64, u64),
+) -> PyResult<bool> {
+    let (then, at) = moment(read_since);
+    let (asked, read) = (depythonize(&asked)?, depythonize(&read)?);
+    py.detach(|| unchanged::note(&path, asked, read, then, at))
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// What the host said of the run that is noted at `path`, where a run now would keep every unit too. It needs no host, and
+/// gives `None` where it can't tell ([`unchanged::unchanged`]).
+#[pyfunction]
+fn unchanged_since(py: Python, path: PathBuf, key: Vec<String>) -> PyResult<Option<String>> {
+    profile::begin();
+    let began = Instant::now();
+    let said = py.detach(|| unchanged::unchanged(&path, &key));
+    if profile::is_on() {
+        profile::write(began);
+    }
+    said.map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// The moment so many nanoseconds ago, which the system's clock gave as the second number.
+fn moment((age, then): (u64, u64)) -> (Instant, SystemTime) {
+    let now = Instant::now();
+    let since = now.checked_sub(Duration::from_nanos(age)).unwrap_or(now);
+    (since, SystemTime::UNIX_EPOCH + Duration::from_nanos(then))
 }
 
 // The words of the program (`main.rs`), so that a run says the same in both forms.
@@ -577,5 +612,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_class::<Sink>()?;
     module.add("ReadTooEarly", module.py().get_type::<ReadTooEarly>())?;
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
+    module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;
+    module.add_function(wrap_pyfunction!(unchanged_since, module)?)?;
     module.add_function(wrap_pyfunction!(settle, module)?)
 }

@@ -157,6 +157,12 @@ Your program lives until the engine ends, so it can keep workers warm between re
 A unit in the request has the outputs of its newest result, for work that can go on from there.
 Use them only if the new result is the same as one from nothing.
 
+- `sets` names questions of your own whose answer the run itself changes.
+  A unit that adds to its last result needs one: which run of it was the last, such as the digest of a file that each run writes anew.
+  Ask it in `asks`, give the answer of after the run in `asked`, and name it in `sets`.
+  Then only the newest result of the unit is kept, and only while that file is there: without it, the unit begins from nothing.
+  Name the output that it reads of its last run in `parts`.
+
 An output that is a symbolic link is kept as what it points to.
 
 Before you write the `ran` line of a unit with a `path` output, wait until the clock of each output's file system has moved past the unit's last write.

@@ -121,6 +121,7 @@ impl Names {
             outputs: ran.outputs,
             asked: self.asked(ran.asked)?,
             parts: parts.collect::<Result<_>>()?,
+            sets: ran.sets.into_iter().map(|one| self.question(one)).collect::<Result<_>>()?,
             shared: ran.shared,
             complete: ran.complete,
             observed_by: ran.observed_by,

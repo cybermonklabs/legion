@@ -310,6 +310,7 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         outputs: BTreeMap::new(),
         asked,
         parts: Vec::new(),
+        sets: Vec::new(),
         shared: Vec::new(),
         complete: Complete::Yes,
         observed_by: Some(Observer::PlugIn),

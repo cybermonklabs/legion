@@ -375,17 +375,33 @@ impl<'a> Engine<'a> {
     /// Notes how that is now which the plug-in read before this run and answers from ([`Plugin::loaded`]).
     pub fn note_loaded(&mut self) -> Result<()> {
         let Some((then, at, questions)) = self.plugin.as_deref().and_then(Plugin::loaded) else { return Ok(()) };
-        let since = self.begin_looks()?.back_to(then, at);
-        let world = &self.world;
-        let is_same = |question: &Question| world.since(question, since, false) == Since::Same;
-        let as_read = |question: Question| {
-            let answer = world.answer(&question).filter(|_| is_same(&question));
-            (question, answer)
-        };
-        let loaded = questions.into_iter().map(as_read).collect();
+        let loaded = self.as_read(then, at, questions)?;
         self.set_loaded(loaded);
         self.loaded_with = self.world.looks_number();
         Ok(())
+    }
+
+    /// The answer to each of these questions as somebody read it who began at this moment, or `None` where it can have
+    /// changed since.
+    pub fn as_read(
+        &self,
+        then: Instant,
+        at: SystemTime,
+        questions: Vec<Question>,
+    ) -> Result<Vec<(Question, Option<Answer>)>> {
+        let since = self.begin_looks()?.back_to(then, at);
+        let as_read = |question: Question| {
+            let is_same = self.world.since(&question, since, false) == Since::Same;
+            let answer = if is_same { self.world.answer(&question) } else { None };
+            (question, answer)
+        };
+        Ok(questions.into_iter().map(as_read).collect())
+    }
+
+    /// Whether each of these questions still has this answer.
+    pub fn are_as<'f>(&self, facts: impl IntoIterator<Item = &'f (Question, Answer)>) -> Result<bool> {
+        self.begin_looks()?;
+        Ok(facts.into_iter().all(|(question, was)| self.world.answer(question).is_some_and(|now| holds(was, &now))))
     }
 
     /// Why the plug-in may answer from what is no longer so, where a unit of this run made something anew after the plug-in
@@ -1811,9 +1827,16 @@ impl<'a> Engine<'a> {
         lists: &mut SharedLists,
         changed: Option<&Map<Key, Since>>,
     ) -> Result<Record> {
-        let unit = ran.unit;
+        let (unit, sets) = (ran.unit, ran.sets);
         let held = self.held.get(&unit).ok_or_else(|| Error::new(format!("nobody asked whether {unit} holds")))?;
-        let (under, asker, before) = (held.number, held.asker, held.before.clone());
+        let (under, asker) = (held.number, held.asker);
+        // Of what the run itself changed, only the answer of after it counts, which the plug-in gives.
+        let is_set = |note: &NoteNo| {
+            let question = self.store.facts.question(*note);
+            let says = |one: &Asked| matches!(one, Asked::Got(of, _) | Asked::Said(of, ..) if of == question);
+            sets.contains(question) && ran.asked.iter().any(says)
+        };
+        let before: Vec<NoteNo> = held.before.iter().copied().filter(|note| !is_set(note)).collect();
         let asks_all = held.asks.complete == Complete::Yes;
         let mut parts: Vec<String> = ran.parts.iter().flat_map(|part| part.files.iter().cloned()).collect();
         parts.sort_unstable();
@@ -1915,7 +1938,7 @@ impl<'a> Engine<'a> {
             }
         }
         if asks_all {
-            let known: Set<QuestionNo> = before.iter().map(|note| facts.notes.get(*note).question).collect();
+            let known: Set<QuestionNo> = held.before.iter().map(|note| facts.notes.get(*note).question).collect();
             for note in notes.iter().flat_map(|list| list.iter()) {
                 let question = facts.question(*note);
                 // A place is no input that the plug-in forgot. The engine found that the unit knows it.
