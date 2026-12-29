@@ -1,9 +1,14 @@
 package ompsessions
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"log"
+	"log/slog"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -248,6 +253,142 @@ func TestFindByIDReadsTheIDTableByItsIndexAndEachCandidatesHeader(t *testing.T) 
 		putSession(t, fixture, want, id, podSessionWritten)
 		if path, found, unlisted, err := FindByID(ctx, conn, id); err != nil || !found || !unlisted || path != want {
 			t.Errorf("FindByID(%q) = %q, %t, unlisted %t, %v; want %s, found by its name", id, path, found, unlisted, err, want)
+		}
+	})
+}
+
+type loggedCopy struct {
+	Path    string `json:"path"`
+	MtimeMS int64  `json:"mtime_ms"`
+}
+
+type copiesLine struct {
+	Level       string       `json:"level"`
+	Session     string       `json:"session"`
+	SessionFile string       `json:"sessionFile"`
+	Copies      []loggedCopy `json:"copies"`
+	Error       string       `json:"error"`
+}
+
+func linesLoggedBy(t *testing.T, call func()) []copiesLine {
+	t.Helper()
+	var written bytes.Buffer
+	previous, output, flags := slog.Default(), log.Writer(), log.Flags()
+	defer func() {
+		slog.SetDefault(previous)
+		log.SetOutput(output)
+		log.SetFlags(flags)
+	}()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&written, nil)))
+	call()
+	var lines []copiesLine
+	for text := range strings.Lines(written.String()) {
+		var line copiesLine
+		if err := json.Unmarshal([]byte(text), &line); err != nil {
+			t.Fatalf("the log line %q: %v", text, err)
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+//nolint:paralleltest // it swaps the process's default logger (slog.SetDefault), to which a test beside it would write.
+func TestFindByIDLogsEachFileThatNamesTheSessionWhereTheIDTableListsSeveral(t *testing.T) {
+	ctx := context.Background()
+	_, fixture := connectWithKeys(t, idTable)
+	trace := &tracer{}
+	conn := tracedConn(t, fixture.Config().ConnString(), trace)
+	file := func(folder, id string) string {
+		return podSessions + "/--" + folder + "--/2026-11-19T22-12-27-829Z_" + id + ".jsonl"
+	}
+	list := func(t *testing.T, id, path, headerID string, mtimeMs int64) {
+		t.Helper()
+		putSession(t, fixture, path, headerID, mtimeMs)
+		if _, err := fixture.Exec(ctx, "INSERT INTO public.omp_session_files_ids (path, session_id) VALUES ($1, $2)", path, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	threeCopies := func(t *testing.T, id string) []loggedCopy {
+		t.Helper()
+		copies := []loggedCopy{
+			{file("newest", id), podSessionWritten + 2}, {file("second", id), podSessionWritten + 1}, {file("oldest", id), podSessionWritten},
+		}
+		for _, stored := range copies {
+			list(t, id, stored.Path, id, stored.MtimeMS)
+		}
+		return copies
+	}
+	atHeaderRead := func(t *testing.T, n int, act func(conn *pgx.Conn)) {
+		t.Helper()
+		read := 0
+		trace.hook(func(conn *pgx.Conn, sql string) {
+			if sql != headOf {
+				return
+			}
+			if read++; read == n {
+				act(conn)
+			}
+		})
+		t.Cleanup(func() { trace.hook(nil) })
+	}
+	logs := func(t *testing.T, ctx context.Context, id, want string) []copiesLine {
+		t.Helper()
+		return linesLoggedBy(t, func() {
+			if path, found, unlisted, err := FindByID(ctx, conn, id); err != nil || !found || unlisted || path != want {
+				t.Errorf("FindByID(%q) = %q, %t, unlisted %t, %v; want %s through its id row", id, path, found, unlisted, err, want)
+			}
+		})
+	}
+
+	t.Run("several files name the session, two of them written at one time, beside other sessions' files", func(t *testing.T) {
+		const id = "copied"
+		tieA, tieB, oldest := file("tie-a", id), file("tie-b", id), file("oldest", id)
+		list(t, id, file("newer-foreign", id), "another", podSessionWritten+3)
+		list(t, id, tieB, id, podSessionWritten+2)
+		list(t, id, tieA, id, podSessionWritten+2)
+		list(t, id, file("older-foreign", id), "another", podSessionWritten+1)
+		list(t, id, oldest, id, podSessionWritten)
+		want := []copiesLine{{Level: "WARN", Session: id, SessionFile: tieA, Copies: []loggedCopy{
+			{tieA, podSessionWritten + 2}, {tieB, podSessionWritten + 2}, {oldest, podSessionWritten},
+		}}}
+		if got := logs(t, ctx, id, tieA); !reflect.DeepEqual(got, want) {
+			t.Errorf("FindByID logged %+v; want one line of the three files that name the session: %+v", got, want)
+		}
+	})
+
+	t.Run("one file names the session, beside other sessions' files", func(t *testing.T) {
+		const id = "single"
+		list(t, id, file("newer-foreign", id), "another", podSessionWritten+2)
+		list(t, id, file("right", id), id, podSessionWritten+1)
+		list(t, id, file("older-foreign", id), "another", podSessionWritten)
+		if got := logs(t, ctx, id, file("right", id)); len(got) != 0 {
+			t.Errorf("FindByID logged %+v; want no line where one file names the session", got)
+		}
+	})
+
+	t.Run("the connection ends between the headers", func(t *testing.T) {
+		const id = "reconnected"
+		copies := threeCopies(t, id)
+		atHeaderRead(t, 3, func(conn *pgx.Conn) { endBackend(t, fixture, conn.PgConn().PID()) })
+		want := []copiesLine{{Level: "WARN", Session: id, SessionFile: copies[0].Path, Copies: copies}}
+		if got := logs(t, ctx, id, copies[0].Path); !reflect.DeepEqual(got, want) {
+			t.Errorf("FindByID logged %+v; want one line that holds each file once: %+v", got, want)
+		}
+	})
+
+	t.Run("a header after the picked file's cannot be read", func(t *testing.T) {
+		const id = "unreadable"
+		copies := threeCopies(t, id)
+		cut, cancel := context.WithCancel(ctx)
+		defer cancel()
+		atHeaderRead(t, 3, func(*pgx.Conn) { cancel() })
+		got := logs(t, cut, id, copies[0].Path)
+		if len(got) != 1 || !strings.Contains(got[0].Error, copies[2].Path) {
+			t.Fatalf("FindByID logged %+v; want one line whose error names %s", got, copies[2].Path)
+		}
+		got[0].Error = ""
+		if want := (copiesLine{Level: "WARN", Session: id, SessionFile: copies[0].Path, Copies: copies[:2]}); !reflect.DeepEqual(got[0], want) {
+			t.Errorf("FindByID logged %+v; want the picked file and the files read before the failure: %+v", got[0], want)
 		}
 	})
 }
