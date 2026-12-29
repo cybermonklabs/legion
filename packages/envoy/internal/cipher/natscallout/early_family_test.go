@@ -66,19 +66,15 @@ func TestEarlyFamilyCallout(t *testing.T) {
 					}),
 				}, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed"})
 				switch kind {
-				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
+				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSEdgeListener:
 					require.Subset(t, denied, families)
 				default:
-					var own []string
-					if kind == config.NATSEdgeListener {
-						own = []string{"notifications.envoy.hold.barrier"}
-					}
 					for _, family := range families {
-						require.Equal(t, slices.Contains(own, family), slices.Contains(denied, family), "%s's deny of %s", kind, family)
+						require.NotContains(t, denied, family, "%s's deny of %s", kind, family)
 					}
 				}
 				for _, family := range listenerWritten {
-					require.NotContains(t, denied, family)
+					require.Equal(t, kind == config.NATSEdgeListener, slices.Contains(denied, family), "%s's deny of %s", kind, family)
 				}
 			})
 		}

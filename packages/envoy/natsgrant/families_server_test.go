@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -19,25 +20,58 @@ const earlyFamilyStream = "EARLY_FAMILIES"
 
 func earlyFamilySubjects() map[string][]string {
 	return map[string][]string{
-		"notifications.envoy.mailbox.>":          {"notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b"},
-		"notifications.envoy.agentinput.cut":     {"notifications.envoy.agentinput.cut"},
-		"notifications.envoy.context.>":          {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
-		"notifications.envoy.retire.>":           {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
-		"notifications.envoy.list.>":             {"notifications.envoy.list.s", "notifications.envoy.list.a.b"},
-		"notifications.envoy.fanout.>":           {"notifications.envoy.fanout.owner.0", "notifications.envoy.fanout.x"},
-		"notifications.envoy.authority.>":        {"notifications.envoy.authority.pass", "notifications.envoy.authority.repository.a.b"},
-		"notifications.envoy.deadletter.*.*":     {"notifications.envoy.deadletter.s.c"},
-		"notifications.envoy.deadletter.r.*.*":   {"notifications.envoy.deadletter.r.INFRA.r"},
-		"notifications.envoy.catchup.witness":    {"notifications.envoy.catchup.witness"},
-		"notifications.envoy.catchup.visibility": {"notifications.envoy.catchup.visibility"},
-		"notifications.envoy.control.>":          {"notifications.envoy.control.catchup.witness", "notifications.envoy.control.fanout.fence.0"},
-		"notifications.envoy.hold.barrier":       {"notifications.envoy.hold.barrier"},
-		"notifications.envoy.brokerwake.>":       {"notifications.envoy.brokerwake.s", "notifications.envoy.brokerwake.a.b"},
-		"notifications.envoy.mark.*.*":           {"notifications.envoy.mark.INFRA.s"},
-		"notifications.envoy.mark.owner.>":       {"notifications.envoy.mark.owner.o.s.x"},
-		"notifications.envoy.ownerwake.>":        {"notifications.envoy.ownerwake.o", "notifications.envoy.ownerwake.a.b"},
-		"notifications.envoy.kept.session.>":     {"notifications.envoy.kept.session.s", "notifications.envoy.kept.session.a.b"},
-		"notifications.envoy.kept.daemon.>":      {"notifications.envoy.kept.daemon.k", "notifications.envoy.kept.daemon.a.b"},
+		"notifications.envoy.mailbox.>":              {"notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b"},
+		"notifications.envoy.agentinput.cut":         {"notifications.envoy.agentinput.cut"},
+		"notifications.envoy.context.>":              {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
+		"notifications.envoy.retire.>":               {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
+		"notifications.envoy.list.>":                 {"notifications.envoy.list.s", "notifications.envoy.list.a.b"},
+		"notifications.envoy.fanout.>":               {"notifications.envoy.fanout.owner.0", "notifications.envoy.fanout.x"},
+		"notifications.envoy.authority.>":            {"notifications.envoy.authority.pass", "notifications.envoy.authority.repository.a.b"},
+		"notifications.envoy.deadletter.*.*":         {"notifications.envoy.deadletter.s.c"},
+		"notifications.envoy.deadletter.r.*.*":       {"notifications.envoy.deadletter.r.INFRA.r"},
+		"notifications.envoy.catchup.witness":        {"notifications.envoy.catchup.witness"},
+		"notifications.envoy.catchup.visibility":     {"notifications.envoy.catchup.visibility"},
+		"notifications.envoy.control.>":              {"notifications.envoy.control.catchup.witness", "notifications.envoy.control.fanout.fence.0"},
+		"notifications.envoy.hold.barrier":           {"notifications.envoy.hold.barrier"},
+		"notifications.envoy.brokerwake.>":           {"notifications.envoy.brokerwake.s", "notifications.envoy.brokerwake.a.b"},
+		"notifications.envoy.mark.*.*":               {"notifications.envoy.mark.INFRA.s"},
+		"notifications.envoy.mark.owner.>":           {"notifications.envoy.mark.owner.o.s.x"},
+		"notifications.envoy.ownerwake.>":            {"notifications.envoy.ownerwake.o", "notifications.envoy.ownerwake.a.b"},
+		"notifications.envoy.kept.session.>":         {"notifications.envoy.kept.session.s", "notifications.envoy.kept.session.a.b"},
+		"notifications.envoy.kept.daemon.>":          {"notifications.envoy.kept.daemon.k", "notifications.envoy.kept.daemon.a.b"},
+		"notifications.envoy.kept.cursor.>":          {"notifications.envoy.kept.cursor.example"},
+		"notifications.envoy.kept.for.*.cursor.>":    {"notifications.envoy.kept.for.5.cursor.example"},
+		"notifications.legion.*.input.v1.>":          {"notifications.legion.example.input.v1.ses_a.instruction", "notifications.legion.example.input.v1.a.b.control"},
+		"notifications.envoy.github_rate.>":          {"notifications.envoy.github_rate.example.scope"},
+		"notifications.envoy.refused_message_end.>":  {"notifications.envoy.refused_message_end.ses_example"},
+		"notifications.envoy.mailbox.session.>":      {"notifications.envoy.mailbox.session.example.ses_a"},
+		"notifications.envoy.mailbox.role.>":         {"notifications.envoy.mailbox.role.0.example"},
+		"$KV.envoy_session_records.>":                {"$KV.envoy_session_records.ses_a"},
+		"$KV.envoy_fanout.>":                         {"$KV.envoy_fanout.readiness"},
+		"$KV.envoy_fanout_liveness.>":                {"$KV.envoy_fanout_liveness.example"},
+		"$KV.envoy_role_leases.>":                    {"$KV.envoy_role_leases.example", "$KV.envoy_role_leases.accounts.moved"},
+		"$KV.envoy_role_succession.>":                {"$KV.envoy_role_succession.example"},
+		"$KV.envoy_role_outcomes.>":                  {"$KV.envoy_role_outcomes.example"},
+		"$KV.envoy_role_groups.>":                    {"$KV.envoy_role_groups.group.small"},
+		"$KV.envoy_role_groups_copy.>":               {"$KV.envoy_role_groups_copy.group.small"},
+		"$KV.envoy_role_groups.proof.pod_logins":     {"$KV.envoy_role_groups.proof.pod_logins"},
+		"$KV.envoy_transfers.>":                      {"$KV.envoy_transfers.ses_a"},
+		"$KV.envoy_private_projects.>":               {"$KV.envoy_private_projects.EXAMPLE"},
+		"$KV.envoy_privacy_answer.>":                 {"$KV.envoy_privacy_answer.answer"},
+		"$KV.envoy_access_list.>":                    {"$KV.envoy_access_list.example"},
+		"$KV.envoy_session_marks.>":                  {"$KV.envoy_session_marks.mark.example.ses_a"},
+		"$KV.envoy_interests.hold.barrier":           {"$KV.envoy_interests.hold.barrier"},
+		"$KV.envoy_interests.hold.barrier.*":         {"$KV.envoy_interests.hold.barrier.example"},
+		"$KV.envoy_roles.hold.barrier":               {"$KV.envoy_roles.hold.barrier"},
+		"$KV.envoy_roles.hold.barrier.*":             {"$KV.envoy_roles.hold.barrier.example"},
+		"$KV.envoy_sessions.hold.barrier":            {"$KV.envoy_sessions.hold.barrier"},
+		"$KV.envoy_sessions.hold.barrier.*":          {"$KV.envoy_sessions.hold.barrier.example"},
+		"$KV.envoy_known_sessions.hold.barrier":      {"$KV.envoy_known_sessions.hold.barrier"},
+		"$KV.envoy_known_sessions.hold.barrier.*":    {"$KV.envoy_known_sessions.hold.barrier.example"},
+		"$KV.envoy_ci_state.hold.barrier":            {"$KV.envoy_ci_state.hold.barrier"},
+		"$KV.envoy_ci_state.hold.barrier.*":          {"$KV.envoy_ci_state.hold.barrier.example"},
+		"$KV.envoy_session_consumers.hold.barrier":   {"$KV.envoy_session_consumers.hold.barrier"},
+		"$KV.envoy_session_consumers.hold.barrier.*": {"$KV.envoy_session_consumers.hold.barrier.example"},
 	}
 }
 
@@ -49,10 +83,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 			continue
 		}
 		require.NotEmpty(t, subjects[row.deny], "no subject of %s", row.deny)
-		alone := subjects[row.deny][0]
-		for _, other := range earlyFamilyRows() {
-			require.Equal(t, other.deny == row.deny, natsserver.SubjectMatchesFilter(alone, other.deny), "%s against %s", alone, other.deny)
-		}
+		require.True(t, natsserver.SubjectMatchesFilter(subjects[row.deny][0], row.deny), "%s is outside %s", subjects[row.deny][0], row.deny)
 	}
 	const notice, fence = "notifications.envoy.notice._.s", "notifications.envoy.kept.fence.r"
 
@@ -70,7 +101,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	add("ListenerHost", listener(natsgrant.ListenerHost(machine)))
 	add("WebhookListener", listener(natsgrant.WebhookListener(machine)))
 	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine)))
-	add("Dispatch", listener(natsgrant.Dispatch(machine)))
+	add("Dispatch", natsgrant.FamilyDeny(natsgrant.Dispatch(machine), natsgrant.FamilyGrantDispatch))
 	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
 	six := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "Host"}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
@@ -84,7 +115,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: earlyFamilyStream, Storage: nats.MemoryStorage,
-		Subjects: []string{"notifications.envoy.>", "notifications.legion.*.wake", "private.>"}})
+		Subjects: []string{"notifications.envoy.>", "notifications.legion.>", "private.>", "$KV.>"}})
 	require.NoError(t, err)
 	stored := func(subject string) bool {
 		_, err := js.GetLastMsg(earlyFamilyStream, subject, nats.Context(testnats.Context(t)))
@@ -104,6 +135,9 @@ func TestEarlyFamilyServer(t *testing.T) {
 	for _, name := range six {
 		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
 		for _, row := range earlyFamilyRows() {
+			if slices.Contains(row.writers, name) {
+				continue
+			}
 			for _, subject := range subjects[row.deny] {
 				require.Nil(t, publishAnswer(t, conn, errs, subject, name), "%s publishes %s", name, subject)
 				require.False(t, stored(subject), "%s's %s is stored", name, subject)
@@ -176,6 +210,12 @@ func TestEarlyFamilyServer(t *testing.T) {
 			if strings.HasPrefix(name, "Operator") {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 			}
+			if name == "WithinProjects(Daemon)" {
+				options = append(options, nats.CustomInboxPrefix(natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon")))
+			}
+			if name == "Edge" {
+				options = append(options, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("fixture")))
+			}
 			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
 			publish(conn, errs, "exported "+name, candidates[index])
 			published[name+" "+candidates[index]] = true
@@ -194,4 +234,110 @@ func TestEarlyFamilyServer(t *testing.T) {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}
 	}
+}
+
+func TestDaemonInstructionsRefuseStrangers(t *testing.T) {
+	const (
+		stream       = "DAEMON_INSTRUCTIONS"
+		account      = "system:serviceaccount:example:daemon"
+		instructions = "notifications.legion.example.input.v1.>"
+	)
+	own, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"EXAMPLE"}, account)
+	require.NoError(t, err)
+	other, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"OTHER"}, "system:serviceaccount:other:daemon")
+	require.NoError(t, err)
+	edge, err := natsgrant.Edge("example-edge", []string{"EXAMPLE"})
+	require.NoError(t, err)
+	clients := []struct {
+		name  string
+		grant natsgrant.Permissions
+		inbox string
+		seed  string
+	}{
+		{name: "other-daemon", grant: other, inbox: natsgrant.InboxPrefix("system:serviceaccount:other:daemon")},
+		{name: "listener", grant: natsgrant.FamilyDeny(natsgrant.Listener("example-listener"), natsgrant.FamilyGrantListener)},
+		{name: "dispatch", grant: natsgrant.FamilyDeny(natsgrant.Dispatch("example-dispatch"), natsgrant.FamilyGrantDispatch)},
+		{name: "edge", grant: natsgrant.FamilyDeny(edge, natsgrant.FamilyGrantEdge), inbox: natsgrant.EdgeInboxPrefix("example-edge")},
+		{name: "own-daemon", grant: own, inbox: natsgrant.InboxPrefix(account)},
+	}
+	var users []testnats.GrantedUser
+	for i := range clients {
+		seed, public := testnats.User(t)
+		clients[i].seed = seed
+		users = append(users, testnats.GrantedUser{Public: public, Grant: intakeTestGrant(clients[i].grant)})
+	}
+	writerSeed, writerPublic := testnats.User(t)
+	users = append(users, testnats.GrantedUser{Public: writerPublic, Grant: intakeTestGrant(natsgrant.Permissions{
+		Publish: []string{instructions}, Subscribe: []string{"_INBOX.>"},
+	})})
+	server := testnats.StartGranted(t, users...)
+	admin := testnats.Connect(t, server.AdminURL)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: stream, Storage: nats.MemoryStorage, Subjects: []string{"notifications.legion.*.input.v1.>"}})
+	require.NoError(t, err)
+	count := func() uint64 {
+		info, err := js.StreamInfo(stream, nats.Context(testnats.Context(t)))
+		require.NoError(t, err)
+		return info.State.Msgs
+	}
+	daemon, daemonErrors := intakeSeedConnection(t, server.URL(), clients[len(clients)-1].seed, nats.CustomInboxPrefix(natsgrant.InboxPrefix(account)))
+	messages := make(chan *nats.Msg, len(own.Subscribe))
+	var subjects []string
+	for _, entry := range own.Subscribe {
+		pattern := strings.Fields(entry)[0]
+		subject := strings.NewReplacer(">", "request", "*", "example").Replace(pattern)
+		subjects = append(subjects, subject)
+		_, err := daemon.ChanSubscribe(subject, messages)
+		require.NoError(t, err)
+	}
+	require.NoError(t, daemon.FlushWithContext(testnats.Context(t)))
+	writer, writerErrors := intakeSeedConnection(t, server.URL(), writerSeed)
+	refused, reached := 0, 0
+	for _, client := range clients {
+		t.Run(client.name, func(t *testing.T) {
+			var opts []nats.Option
+			if client.inbox != "" {
+				opts = append(opts, nats.CustomInboxPrefix(client.inbox))
+			}
+			conn, errs := intakeSeedConnection(t, server.URL(), client.seed, opts...)
+			target := "notifications.legion.example.input.v1.ses_" + client.name + ".instruction"
+			before := count()
+			require.Nil(t, publishAnswer(t, conn, errs, target, "stranger"), "%s publishes instructions", client.name)
+			require.Equal(t, before, count())
+			require.NotNil(t, publishAnswer(t, writer, writerErrors, target, "project writer"))
+			require.Equal(t, before+1, count())
+			if client.name == "own-daemon" {
+				return
+			}
+			for _, subject := range subjects {
+				t.Run(subject, func(t *testing.T) {
+					before := count()
+					require.NoError(t, conn.PublishRequest(subject, target, []byte("request")))
+					require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+					var request *nats.Msg
+					ctx := testnats.Context(t)
+					select {
+					case err := <-errs:
+						require.ErrorIs(t, err, nats.ErrPermissionViolation)
+						require.Contains(t, err.Error(), subject)
+						refused++
+						require.NoError(t, admin.PublishRequest(subject, target, []byte("admin request")))
+						require.NoError(t, admin.FlushWithContext(testnats.Context(t)))
+						request = testwait.Receive(t, "the administrator reaches "+subject, messages)
+					case request = <-messages:
+						reached++
+					case <-ctx.Done():
+						t.Fatalf("%s neither reached %s nor received a publish refusal: %v", client.name, subject, ctx.Err())
+					}
+					require.Equal(t, subject, request.Subject)
+					require.Equal(t, target, request.Reply)
+					intakePublishRefused(t, daemon, daemonErrors, request.Reply, "answer")
+					require.Equal(t, before, count(), "the daemon answered onto input.v1")
+				})
+			}
+		})
+	}
+	require.Positive(t, refused, "no daemon subscription refused a stranger")
+	require.Positive(t, reached, "no stranger reached a daemon subscription")
 }

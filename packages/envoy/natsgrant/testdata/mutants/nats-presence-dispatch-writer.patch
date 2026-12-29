@@ -1,0 +1,10 @@
+# nats-presence-dispatch-writer: Dispatch's listener is incorrectly allowed to write session presence.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyGrants
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -67,3 +67,3 @@
+ 	presence.Writers = slices.DeleteFunc(presence.Writers, func(writer string) bool {
+-		return writer == "Dispatch" || writer == "static:dispatch" || writer == "static:dispatch-stg"
++		return writer == "static:dispatch" || writer == "static:dispatch-stg"
+ 	})

@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Login level 2 protects daemon instructions, kept cursors, GitHub rate reports,
+  refused-message ends, mailbox families and store keys. Listener, Dispatch,
+  shared-host and edge logins lose writes outside their named families; only a
+  project's scoped daemon is exempt for its instructions, whose publish right
+  and crossing remain closed. Dispatch cannot write presence or refused-message
+  ends. Level 1 is unchanged, and the image's login-level label includes level 2.
+
+  Upgrading a hub with rendered static users rolls its clustered pods once, or
+  replaces its VM once with NATS unavailable until the replacement starts.
+time: 2026-12-29T09:30:00Z
+custom:
+  Issue: INFRA-9582

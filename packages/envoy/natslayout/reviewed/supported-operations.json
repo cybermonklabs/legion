@@ -32,6 +32,12 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.for.5.cursor.r1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.kept.expired.r1",
     "crosses": true
   },
@@ -476,6 +482,12 @@
   {
     "kind": "webhook-listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.for.5.cursor.r1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.kept.expired.r1",
     "crosses": true
   },
@@ -815,6 +827,12 @@
     "kind": "dispatch",
     "operation": "stored-publish",
     "subject": "notifications.envoy.kept.cursor.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.for.5.cursor.r1",
     "crosses": true
   },
   {

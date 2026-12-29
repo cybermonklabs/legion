@@ -168,14 +168,19 @@ func objectAt(t *testing.T, document any, path []string) map[string]any {
 	return object
 }
 
-func TestTheWakeRowsNameBothWriters(t *testing.T) {
+func TestTheWakeRowsNameTheirWriters(t *testing.T) {
 	for _, pattern := range []string{"notifications.legion.*.wake", "private.*.notifications.legion.*.wake"} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
 			t.Fatalf("no family row for %s", pattern)
 		}
-		if err := namesBothWakeWriters(family); err != nil {
+		if err := namesWakeWriters(family); err != nil {
 			t.Error(err)
+		}
+		withoutRole := family
+		withoutRole.Writers = slices.DeleteFunc(slices.Clone(family.Writers), func(writer string) bool { return writer == IdentityRoleStorage })
+		if namesWakeWriters(withoutRole) == nil {
+			t.Error("a wake row without role storage passed")
 		}
 	}
 	listenersAlone := Family{
@@ -183,13 +188,13 @@ func TestTheWakeRowsNameBothWriters(t *testing.T) {
 		Writers:        listenerProcesses,
 		WriterAccounts: map[string][]string{"first-hold": {"CLIENTS"}, "containment": {"CLIENTS"}},
 	}
-	if namesBothWakeWriters(listenersAlone) == nil {
+	if namesWakeWriters(listenersAlone) == nil {
 		t.Error("a wake row naming the listener processes alone passed")
 	}
 }
 
-func namesBothWakeWriters(family Family) error {
-	want := append(slices.Clone(listenerProcesses), IdentityFanout)
+func namesWakeWriters(family Family) error {
+	want := append(slices.Clone(listenerProcesses), IdentityFanout, IdentityRoleStorage)
 	if !sameSet(family.Writers, want) {
 		return fmt.Errorf("the row %s names the writers %q, not %q", family.Pattern, family.Writers, want)
 	}
@@ -324,13 +329,12 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 	}
 }
 
-// A second copy of families.json's writer rows of the notification lanes, so that a change of a
-// lane's writers fails here unless it is made twice.
 func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 	for pattern, writers := range map[string][]string{
 		"notifications.envoy.kept.role.>":                      {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"},
-		"notifications.envoy.kept.cursor.>":                    {"listener", "webhook-listener", "dispatch-listener"},
+		"notifications.envoy.kept.cursor.>":                    {"listener", "webhook-listener", "dispatch-listener", "role-move"},
 		"notifications.envoy.kept.for.>":                       {"listener", "webhook-listener", "dispatch-listener"},
+		"notifications.envoy.kept.for.*.cursor.>":              {"listener", "webhook-listener", "dispatch-listener", "role-move"},
 		"notifications.envoy.takeover.>":                       {"listener", "webhook-listener", "dispatch-listener"},
 		"notifications.envoy.resume.>":                         {"listener", "webhook-listener", "edge-listener"},
 		"notifications.envoy.exceptions.notifications.agent.>": {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
@@ -339,6 +343,27 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.kept.session.>":                   {"role-storage"},
 		"notifications.envoy.kept.daemon.>":                    {"role-storage"},
 		"notifications.envoy.github_rate.>":                    {"daemon", "dispatch-outbox"},
+		"notifications.envoy.notice.>":                         {"listener", "webhook-listener", "dispatch-listener", "catchup-store", "role-storage"},
+		"notifications.envoy.list.*":                           {"catchup-store"},
+		"notifications.envoy.brokerwake.>":                     {"broker-wake"},
+		"notifications.envoy.refused_message_end.>":            {"listener", "webhook-listener", "edge-listener"},
+		"notifications.envoy.mailbox.session.>":                {"fanout"},
+		"notifications.envoy.mailbox.role.>":                   {"role-storage", "role-move"},
+		"$KV.envoy_presence.>":                                 {"listener", "webhook-listener", "edge-listener", "catchup-store", "held-operator"},
+		"$KV.envoy_session_records.>":                          {"catchup-store", "held-operator"},
+		"$KV.envoy_fanout.>":                                   {"fanout", "held-operator"},
+		"$KV.envoy_fanout_liveness.>":                          {"fanout", "held-operator"},
+		"$KV.envoy_role_leases.>":                              {"role-storage", "role-move", "held-operator"},
+		"$KV.envoy_role_succession.>":                          {"role-storage", "role-move", "held-operator"},
+		"$KV.envoy_role_outcomes.>":                            {"role-storage", "role-move", "held-operator"},
+		"$KV.envoy_role_groups.>":                              {"role-storage", "role-move", "topology", "held-operator"},
+		"$KV.envoy_role_groups_copy.>":                         {"role-storage", "role-move", "topology", "held-operator"},
+		"$KV.envoy_role_groups.proof.pod_logins":               {"role-move", "held-operator"},
+		"$KV.envoy_transfers.>":                                {"session-move", "held-operator"},
+		"$KV.envoy_private_projects.>":                         {"dispatch-outbox", "held-operator"},
+		"$KV.envoy_privacy_answer.>":                           {"dispatch-outbox", "held-operator"},
+		"$KV.envoy_access_list.>":                              {"dispatch-outbox", "held-operator"},
+		"$KV.envoy_session_marks.>":                            {"owner", "fanout", "end-tool", "held-operator"},
 	} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {

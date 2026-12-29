@@ -476,6 +476,9 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 		requests[1]:                              topology.CatchupRequestsStream,
 	}
 	for _, stream := range catchupBuckets {
+		if stream == "KV_"+native.TransfersBucket {
+			continue
+		}
 		publishes["$KV."+strings.TrimPrefix(stream, "KV_")+".k1"] = stream
 	}
 	for _, step := range layoutSteps {
@@ -518,6 +521,7 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			for _, stream := range catchupBuckets {
 				streams[stream] = createIn(t, side(stream), stream, "$KV."+strings.TrimPrefix(stream, "KV_")+".>")
 			}
+			storeOn(t, side("KV_"+native.TransfersBucket), "$KV."+native.TransfersBucket+".k1", "move record")
 			consumers := map[string]jetstream.Consumer{}
 			for _, d := range catchupDurables {
 				config := jetstream.ConsumerConfig{Durable: d.name, AckPolicy: jetstream.AckExplicitPolicy}
@@ -560,6 +564,10 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 				require.Equal(t, count+1, streamMsgs(t, streams[stream]), "%s was not stored in %s", subject, stream)
 			}
 			for _, stream := range catchupBuckets {
+				if stream == "KV_"+native.TransfersBucket {
+					require.Equal(t, "move record", answerOf(t, c.Conn, "$JS.API.DIRECT.GET."+stream+".$KV."+native.TransfersBucket+".k1", nil))
+					continue
+				}
 				key := "$KV." + strings.TrimPrefix(stream, "KV_") + ".k1"
 				require.Equal(t, "stored "+key, answerOf(t, c.Conn, "$JS.API.DIRECT.GET."+stream+"."+key, nil), "the direct get of %s", key)
 			}

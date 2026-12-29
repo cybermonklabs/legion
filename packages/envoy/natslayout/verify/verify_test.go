@@ -63,7 +63,7 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 		var grant natsgrant.Permissions
 		switch p.Kind {
 		case natsgrant.KindDispatch:
-			grant = natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
+			grant = natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantDispatch)
 		case natsgrant.KindListener:
 			grant = natsgrant.FamilyDeny(natsgrant.Listener(testMachine), natsgrant.FamilyGrantListener)
 		case natsgrant.KindWebhookListener:
@@ -223,15 +223,27 @@ func TestTheCoverageGuardRefusesAnUnknownDeclaredSubject(t *testing.T) {
 }
 
 func TestTheClosedListHoldsOnlyCapturedFamilies(t *testing.T) {
-	in := productionInput(t, natslayout.StepFirstHold)
-	captures := in.Captures[bus.Stream]
-	for _, family := range append(reviewed.ClosedCrossings(), reviewed.LegionLanes()...) {
-		require.True(t, slices.ContainsFunc(captures, func(c string) bool { return subjectUnder(family, c) }), "no capture of %s covers %s", bus.Stream, family)
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		in := productionInput(t, step)
+		for _, family := range append(reviewed.ClosedCrossings(), reviewed.LegionLanes()...) {
+			var captures []string
+			account := natslayout.JetStreamAccount
+			if row, ok := Covered(family); ok {
+				account = row.CaptureAccount[string(step)]
+			}
+			for _, placed := range in.Layout.Accounts {
+				if placed.Name == account && placed.JetStream != nil {
+					for _, stream := range placed.JetStream.Streams {
+						captures = append(captures, in.Captures[stream]...)
+					}
+				}
+			}
+			require.True(t, slices.ContainsFunc(captures, func(c string) bool { return subjectUnder(family, c) }), "no capture in %s covers %s at %s", account, family, step)
+		}
+		require.Empty(t, Check(in))
+		in.rows.closed = append(in.rows.closed, "notifications.envoy.deliver.>")
+		requireRefusal(t, Check(in), RuleClosedListCaptured, "notifications.envoy.deliver.>")
 	}
-	require.Empty(t, Check(in))
-
-	in.rows.closed = append(in.rows.closed, "notifications.envoy.deliver.>")
-	requireRefusal(t, Check(in), RuleClosedListCaptured, "notifications.envoy.deliver.>")
 }
 
 func requireRefusal(t *testing.T, refusals []Refusal, rule Rule, subject string) {
@@ -377,6 +389,30 @@ func verifierRows() []verifierRow {
 	intakeBodies := "$O." + bus.IntakeBodiesBucket + ".C.>"
 	intakeReceiver := natslayout.Occupant{Kind: natsgrant.KindIntakeReceiver, User: natscred.ServiceUser}
 	rows := []verifierRow{
+		{"private-project-keys-off-the-closed-list", firstHold, func(_ *testing.T, in *Input) {
+			in.rows.closed = slices.DeleteFunc(in.rows.closed, func(subject string) bool { return subject == "$KV.envoy_private_projects.>" })
+		}, RuleClosedCrossing, "$KV.envoy_private_projects.>", false},
+		{"private-project-keys-off-list-in-another-store-account", firstHold, func(t *testing.T, in *Input) {
+			const stream = "KV_envoy_private_projects"
+			in.Layout.Accounts = append(in.Layout.Accounts, natslayout.Account{Name: natslayout.CIStateAccount, Why: "fixture"})
+			moveStream(t, &in.Layout, stream, natslayout.CIStateAccount)
+			for i := range in.rows.families {
+				if in.rows.families[i].Pattern == "$KV.envoy_private_projects.>" {
+					in.rows.families[i].CaptureAccount[string(firstHold)] = natslayout.CIStateAccount
+				}
+			}
+			in.rows.closed = slices.DeleteFunc(in.rows.closed, func(subject string) bool { return subject == "$KV.envoy_private_projects.>" })
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.CIStateAccount, "$KV.envoy_private_projects.>", "")
+		}, RuleClosedCrossing, "$KV.envoy_private_projects.>", false},
+		{"private-project-store-not-captured-first-hold", firstHold, func(_ *testing.T, in *Input) {
+			delete(in.Captures, "KV_envoy_private_projects")
+		}, RuleClosedListCaptured, "$KV.envoy_private_projects.>", false},
+		{"private-project-store-not-captured-containment", containment, func(_ *testing.T, in *Input) {
+			delete(in.Captures, "KV_envoy_private_projects")
+		}, RuleClosedListCaptured, "$KV.envoy_private_projects.>", false},
+		{"session-records-crossed-outside-the-closed-list", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "$KV.envoy_session_records.>", "")
+		}, RuleClosedCrossing, "$KV.envoy_session_records.>", false},
 		{"intake-crossing-into-clients-first-hold", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, intakeDeliveries, "")
 		}, RuleClassification, bus.IntakeDeliverySubjects + ".>", false},
@@ -1049,7 +1085,7 @@ func verifierRows() []verifierRow {
 		}, RuleControlDirectGet, controlKeyGets, false},
 		{"control-direct-get-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
 			static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
-			grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
+			grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantDispatch)
 			grant.Publish = append(grant.Publish, controlKeyGets)
 			in.Grants[static] = grant
 			in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}
@@ -1107,7 +1143,7 @@ func verifierRows() []verifierRow {
 			}, RuleControlDirectGet, get.subject, false},
 			verifierRow{"control-direct-get-" + get.label + "-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
 				static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
-				grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
+				grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantDispatch)
 				grant.Publish = append(grant.Publish, get.subject)
 				in.Grants[static] = grant
 				in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}

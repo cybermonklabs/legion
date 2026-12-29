@@ -1,0 +1,13 @@
+# nats-barrier-session-consumers-bucket-dropped: the barrier list omits the session-consumer store that the held operator writes.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+# must fail: TestEarlyFamilyServer
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -116,5 +116,5 @@
+ 	}
+-	for _, bucket := range append(copiedBuckets(), consumernames.SessionBucket) {
++	for _, bucket := range copiedBuckets() {
+ 		for _, suffix := range []string{"hold.barrier", "hold.barrier.*"} {
+ 			rows = append(rows, family(kvSubjects+bucket+"."+suffix, writerHeldOperator, writerStoreOperator))
+ 		}

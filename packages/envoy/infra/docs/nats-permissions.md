@@ -25,7 +25,7 @@ The machine-id list also accepts `json=` followed by a JSON string array to pres
 Inventory ids follow the hub's machine-id rule, and two ids that spell one durable are refused.
 An id whose durable is the reserved `listener-ci-repairs` is refused by the hub, the auth service and listener startup.
 
-At the same two places, the six grants built on the listener grant take a publish deny of each subject family that only its named writers publish (`natsgrant.ProtectedFamilies`), with or without the two lists.
+At the same two places, the grants built on the listener grant take a publish deny of each subject family that only its named writers publish (`natsgrant.ProtectedFamilies`), with or without the two lists.
 A deny that Dispatch's grant gains goes there and not in `natsgrant.Dispatch`, whose output a deployment's pin rule can compare across releases.
 `HostPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which subscribe to all of `notifications.>`, also take a subscribe deny of `notifications.envoy.list.>`, a session's list of topics and rights.
 The server still accepts their subscription and leaves the lists out of it.
@@ -40,8 +40,40 @@ A hub at that level or above takes a sign-in from no auth service that lacks the
 - `brokerwake.>`, `mark.*.*`, `mark.owner.>`, `ownerwake.>`, `kept.session.>` and `kept.daemon.>`.
 
 `Host` also takes `kept.fence.>` and `notice.>`, which the other five publish.
-No other grant takes any of them: the edge listener, session, daemon, operator, proof-frontier, topology and reader grants keep their own lists.
+The edge listener takes these denies too where the auth service issues its grant; session, daemon, operator, proof-frontier, topology and reader grants keep their own lists.
 Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>` and `kept.expired.>`, stays allowed.
+
+Level 2 adds the deny of `notifications.legion.*.input.v1.>`, whose only exempt daemon builder is `WithinProjects(Daemon)`; the unscoped `Daemon` is not exempt.
+The scoped daemon's grant still has no instruction-publish right: the change that opens the crossing adds its exact project's right.
+The four listener grants and `Edge` write `notifications.envoy.refused_message_end.*` and the presence keys; `Dispatch` and the shared `Host` take those denies.
+Only the daemons and Dispatch write `notifications.envoy.github_rate.>`.
+The separate mailbox rows reserve `notifications.envoy.mailbox.session.>` to fan-out, and `notifications.envoy.mailbox.role.>` to role storage and `role-move`.
+The wider mailbox deny remains, with `role-move` exempt from level 2 onward.
+The kept cursor families, `notifications.envoy.kept.cursor.>` and `notifications.envoy.kept.for.*.cursor.>`, remain writable by the listeners, Dispatch's too, and by `role-move`; shared-host and edge grants take their level-2 denies.
+
+The store-key families also have level-2 denies, with the held operator exempt beside each named writer:
+
+| Keys | Writers outside a hold |
+| --- | --- |
+| `$KV.envoy_presence.>` | The read service and the listeners that serve sessions, not the listener beside Dispatch or a login that sessions share |
+| `$KV.envoy_session_records.>` | The read service |
+| `$KV.envoy_fanout.>`, `$KV.envoy_fanout_liveness.>` | Fan-out |
+| `$KV.envoy_role_leases.>`, `$KV.envoy_role_succession.>`, `$KV.envoy_role_outcomes.>` | Role storage and `role-move` |
+| `$KV.envoy_role_groups.>`, `$KV.envoy_role_groups_copy.>` | Role storage, `role-move` and the provisioning identity |
+| `$KV.envoy_role_groups.proof.pod_logins` | `role-move` |
+| `$KV.envoy_transfers.>` | `session-move` |
+| `$KV.envoy_private_projects.>`, `$KV.envoy_privacy_answer.>`, `$KV.envoy_access_list.>` | Dispatch |
+| `$KV.envoy_session_marks.>` | The mark's owner; fan-out and `end-tool` only end a mark |
+
+Each store whose barrier key the held operator's grant reaches has denies of both `$KV.<store>.hold.barrier` and `$KV.<store>.hold.barrier.*`, derived from that grant's store list rather than a wildcard over all stores.
+Only the held operator is exempt.
+The barrier key's layout row belongs with the change that narrows the existing whole-bucket crossings from `CLIENTS`.
+The transfers row permits no crossing from a service account until the declaration places `session-move` and that row names its account.
+The project-wake rows name role storage as a writer but give it no writer account until the declaration has that crossing.
+The layout's closed list includes Dispatch's private-project keys and checks each family's own store account.
+Dispatch's document-room replies are limited by `validRoomReply` to one valid token below the request's own room subject.
+
+A deny alone does not stop a store's answer: while a hub names no layout step, an answer can still land on `input.v1` in the shared account; the account layout prevents that route.
 
 Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 

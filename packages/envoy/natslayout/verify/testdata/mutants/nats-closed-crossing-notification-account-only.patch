@@ -1,0 +1,13 @@
+# nats-closed-crossing-notification-account-only: a protected bucket moved outside the notification account can cross without a reviewed entry.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/private-project-keys-off-list-in-another-store-account
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -216,6 +216,6 @@
+ 	allowed := slices.Concat(j.rows.closed, j.rows.lanes)
+ 	for _, x := range j.arrivals {
+-		if x.From != natslayout.ClientsAccount {
++		if x.From != natslayout.ClientsAccount || x.Account != j.holder(bus.Stream) {
+ 			continue
+ 		}
+ 		for _, f := range j.rows.families {
