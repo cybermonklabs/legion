@@ -1,4 +1,4 @@
-import { Button, PaletteScope } from "@legion/design/ui";
+import { Button, CONTROL_ROW, PaletteScope } from "@legion/design/ui";
 import { type ComponentProps, type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
@@ -18,6 +18,19 @@ const ON_PAGE = {
 } as const;
 
 export type IssueField = "parent" | "route";
+
+const CLOSED = {
+  parent: { id: "issue-parent-closed", words: STATE_LINES.closed },
+  route: { id: "issue-route-closed", words: STATE_LINES.closed },
+} as const;
+
+function ClosedReason({ field }: { field: IssueField }): ReactNode {
+  return (
+    <span className="sr-only" id={CLOSED[field].id} {...pageChrome}>
+      {CLOSED[field].words}
+    </span>
+  );
+}
 
 export function IssueFieldForms({
   field,
@@ -71,7 +84,7 @@ export function FormActions({
 }): ReactNode {
   return (
     <PaletteScope name="page">
-      <span className={`flex items-center gap-2 ${pressLine}`}>
+      <span className={`${CONTROL_ROW} ${pressLine}`}>
         <Button
           pending={saving}
           refused={refusal}
@@ -156,7 +169,7 @@ function RouteForm({
         {PROPERTY_LABELS.route}
       </label>
       <input
-        aria-describedby="issue-route-help"
+        aria-describedby={isClosed ? `issue-route-help ${CLOSED.route.id}` : "issue-route-help"}
         {...heldField(isClosed)}
         className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
         id="issue-route"
@@ -169,7 +182,7 @@ function RouteForm({
         cancel={cancel}
         refusal={
           isClosed
-            ? STATE_LINES.closed
+            ? CLOSED.route
             : drafts.routeIsValid
               ? undefined
               : { id: "issue-route-help", words: HELP_LINES.route_shape }
@@ -184,6 +197,7 @@ function RouteForm({
       >
         {HELP_LINES.route_shape}
       </span>
+      {isClosed ? <ClosedReason field="route" /> : null}
     </EditorForm>
   );
 }
@@ -222,7 +236,7 @@ function ParentForm({
         {PROPERTY_LABELS.parent}
       </label>
       <input
-        aria-describedby="issue-parent-help"
+        aria-describedby={isClosed ? `issue-parent-help ${CLOSED.parent.id}` : "issue-parent-help"}
         {...heldField(isClosed)}
         className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
         id="issue-parent"
@@ -233,13 +247,14 @@ function ParentForm({
       />
       <FormActions
         cancel={cancel}
-        refusal={isClosed ? STATE_LINES.closed : undefined}
+        refusal={isClosed ? CLOSED.parent : undefined}
         saveLabel={CONTROL_LABELS.save_parent}
         saving={saving}
       />
       <span className="sr-only" id="issue-parent-help">
         Parent issue key, in {issue.project} or another project; leave empty to clear the parent.
       </span>
+      {isClosed ? <ClosedReason field="parent" /> : null}
     </EditorForm>
   );
 }

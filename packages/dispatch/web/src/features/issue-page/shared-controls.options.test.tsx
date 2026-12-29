@@ -3032,11 +3032,17 @@ test.each(FIELD_EDITORS)(
       const box = within(view.container).getByRole("textbox", { name: label });
       await waitFor(() => expect(document.activeElement).toBe(box));
       const typed = field === "route" ? "role:reviewer" : "CORE-2";
+      const help = document.getElementById(`issue-${field}-help`)?.textContent;
+      expect(box).toHaveAccessibleDescription(help);
       await user.clear(box);
       await user.type(box, typed);
       expect(box).toHaveValue(typed);
       await act(async () => closes.run?.());
       await afterFrameAndTasks();
+      expect(
+        box,
+        `the held ${field} box does not say why it takes no typing`
+      ).toHaveAccessibleDescription(`${help} ${STATE_LINES.closed}`);
       expect(box, `the ${field} box was taken out of reach`).not.toBeDisabled();
       expect(box).toHaveAttribute("aria-disabled", "true");
       expect(document.activeElement, `the close moved the caret out of the ${field} box`).toBe(box);
