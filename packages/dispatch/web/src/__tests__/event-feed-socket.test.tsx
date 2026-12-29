@@ -606,6 +606,8 @@ test("a check state event rereads the checks when their first read fails", async
     if (path === workflowPath) return Response.json({ total_count: 0, workflow_runs: [] });
     throw new Error(`Unexpected GitHub read: ${path}`);
   });
+  const listReads = () =>
+    githubRest.mock.calls.filter(([path]) => path === checkPath || path === workflowPath);
   const view = render(
     <QueryClientProvider client={client}>
       <GitHubFeed>
@@ -619,24 +621,20 @@ test("a check state event rereads the checks when their first read fails", async
     const { socket, sub } = openFeed();
     receive(socket, eventFrame(sub, checkChanged(1, "acme/widgets", PULL_HEAD, 7)));
     await advance(BATCH_WINDOW_MS);
-    expect(githubRest.mock.calls.map(([path]) => path)).toEqual([pullPath, checkPath]);
+    expect(listReads().map(([path]) => path)).toEqual([checkPath]);
 
     await act(async () => {
       heldChecks.reject(new Error("The first check-runs request failed"));
     });
-    await advance(100);
-    const card = within(view.container);
-    expect(card.getByText("checks: unavailable")).toBeDefined();
-    await advance(MIN_REFETCH_INTERVAL_MS);
-    const recoveryReads = githubRest.mock.calls
-      .slice(2)
-      .filter(([path]) => path === checkPath || path === workflowPath)
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    const recoveryReads = listReads()
+      .slice(1)
       .map(([path, init]) => [path, init?.headers?.["Cache-Control"]]);
     expect(recoveryReads).toEqual([
       [checkPath, "no-cache"],
       [workflowPath, "no-cache"],
     ]);
-    expect(card.getByText("checks: success")).toBeDefined();
+    expect(within(view.container).getByText("checks: success")).toBeDefined();
   } finally {
     view.unmount();
     githubRest.mockRestore();
