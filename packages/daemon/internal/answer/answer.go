@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/websearch"
@@ -319,19 +320,13 @@ func (req Request) validate() error {
 		return errors.New("answer: the request names a DSN file and no session table key to resume")
 	case req.Store.DSNFile != "" && !filepath.IsAbs(req.Store.SessionFile):
 		return fmt.Errorf("answer: the session table key %q is not absolute", req.Store.SessionFile)
-	case req.Store.DSNFile != "" && !isSessionFileKey(req.Store.SessionFile):
+	case req.Store.DSNFile != "" && !ompsessions.IsSessionFile(req.Store.SessionFile):
 		return fmt.Errorf("answer: the session table key %q names no session file: its last element is no <name>.jsonl",
 			req.Store.SessionFile)
 	case len(req.Earlier) > 0 && !req.Again:
 		return errors.New("answer: the request carries an earlier run's tool calls and is not answered again")
 	}
 	return nil
-}
-
-func isSessionFileKey(key string) bool {
-	_, name := filepath.Split(key)
-	stem, ok := strings.CutSuffix(name, ".jsonl")
-	return ok && stem != ""
 }
 
 func costOf(usage Usage, price config.AnswerPrice) float64 {

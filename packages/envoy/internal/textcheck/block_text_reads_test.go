@@ -220,3 +220,13 @@ func TestTheScanFindsAReadPastTheView(t *testing.T) {
 		t.Errorf("the scan finds %d problems, want 9:\n%s", len(problems), strings.Join(problems, "\n"))
 	}
 }
+
+func writeFile(t *testing.T, at, contents string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

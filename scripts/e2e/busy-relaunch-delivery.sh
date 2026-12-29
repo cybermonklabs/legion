@@ -130,7 +130,7 @@ negative_control() {
     note "$line"
     note "  ${detail#"${detail%%[![:space:]]*}"}"
   done
-  for step in busy-own-turn idle-control; do
+  for step in busy-own-turn prompt-in-own-run abort-drops-prompt idle-control; do
     line=$(grep -m1 -E "^(ok|FAIL) $step " "$base_evidence/proof.log") || line="no outcome for $step"
     note "as it came: $line"
   done

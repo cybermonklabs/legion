@@ -513,7 +513,8 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing.T) {
 	t.Parallel()
 	earlier := func(key string, blockedBy []string) map[string]any {
-		return map[string]any{"key": key, "project": "OLD", "title": "Written by an earlier build", "status": "done", "blocked_by": blockedBy}
+		return map[string]any{"key": key, "project": "OLD", "title": "Written by an earlier build", "status": "done", "blocked_by": blockedBy,
+			"eligible": false, "unmet_blockers": blockedBy}
 	}
 	point, err := json.Marshal(map[string]any{
 		"changed": []map[string]any{
@@ -548,6 +549,9 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	}
 	requireIssueWaits(t, "the replayed OLD-2 entry", answer.Changed[0].Issue, []string{"OLD-9"})
 	requireIssueWaits(t, "the replayed OLD-1 entry", answer.Changed[1].Issue, []string{"OLD-8", "OLD-9"})
+	for _, issue := range []map[string]json.RawMessage{answer.Issue, answer.Changed[0].Issue, answer.Changed[1].Issue} {
+		requireNoIssueEligibility(t, "the replayed v1 status change", issue)
+	}
 }
 
 func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {

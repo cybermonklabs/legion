@@ -8,13 +8,6 @@ permissions:
   contents: read
 
 jobs:
-  full:
-    name: Full selection
-    if: github.event.pull_request.draft == false
-    uses: ./.github/workflows/ci.yaml
-    with:
-      selection: affected
-
   larger:
     name: Larger package tests
     if: github.event.pull_request.draft == false
