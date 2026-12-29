@@ -52,6 +52,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	replyToAskAs(t, rig.handler, issueKey, askID, "s2", unshownText("I **checked** it too."))
 
 	const timeoutBookkeepingStatements = 3
+	const coldLoadStatements = 2
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13 + timeoutBookkeepingStatements,
 		"bearer-get-ask":             11 + timeoutBookkeepingStatements,
@@ -61,7 +62,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-comment":        36 + 4*timeoutBookkeepingStatements,
 		expertPressSendName:          24 + 2*timeoutBookkeepingStatements,
 		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements,
-		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements,
+		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements + coldLoadStatements,
 		expertPressAskReply:          38 + 4*timeoutBookkeepingStatements,
 		meInboxCookieList:            10,
 		meInboxCookieListNoTrees:     10,
@@ -77,7 +78,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-comment":        12,
 		expertPressSendName:          10,
 		expertPressBlockAnswer:       17,
-		expertPressBlockAnswerChange: 21,
+		expertPressBlockAnswerChange: 21 + coldLoadStatements,
 		expertPressAskReply:          13,
 		meInboxCookieList:            10,
 		meInboxCookieListNoTrees:     10,

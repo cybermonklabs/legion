@@ -258,6 +258,9 @@ func TestATemplateSearchIndexBuildFailsAtItsGiveUpWithItsLockHolder(t *testing.T
 	if err != nil {
 		t.Fatalf("begin the index build's lock holder: %v", err)
 	}
+	if err := LetSitIdle(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := holder.Exec(ctx, "lock table search_items in row exclusive mode"); err != nil {
 		t.Fatalf("hold the writer the concurrent index build waits for: %v", err)
 	}
@@ -410,6 +413,9 @@ func holdAsksForTemplateBuild(t *testing.T, ctx context.Context) (*store.Store, 
 	holder, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the lock holder's transaction: %v", err)
+	}
+	if err := LetSitIdle(ctx, holder); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := holder.Exec(ctx, "lock table asks in access share mode"); err != nil {
 		t.Fatalf("lock asks in access share mode: %v", err)

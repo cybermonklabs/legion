@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -196,7 +197,10 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	return &Store{Pool: wrapped}, nil
 }
 
-var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}
+var sessionSettings = map[string]string{
+	"jit": "off", "default_transaction_isolation": "read committed",
+	idleTransactionSetting: strconv.FormatInt(IdleTransactionTimeout.Milliseconds(), 10),
+}
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
