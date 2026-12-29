@@ -100,13 +100,22 @@ func TestAPullRequestStoredUnderTwoSpellingsRecordsOneMove(t *testing.T) {
 			m.copyDeliveryRow(tc.number, "Acme/Gadgets")
 			before := m.moves()
 
-			elsewhere := "GDGT-649"
-			m.reparentOwn(&elsewhere)
+			if !tc.headed {
+				elsewhere := "GDGT-649"
+				m.reparentOwn(&elsewhere)
+				m.pass()
+				if got := m.spelledIssue(tc.number, "acme/gadgets"); got != m.issues.own || !sameCounts(m.moves(), before) {
+					t.Fatalf("after the reparent, with no head row to hold a GitHub id, the pull request is credited to %q with %v events, want %s and %v",
+						got, m.moves(), m.issues.own, before)
+				}
+				m.reparentOwn(nil)
+			}
+			m.defaultRepository(nil)
 			m.pass()
 			m.pass()
 			for _, spelling := range []string{"acme/gadgets", "Acme/Gadgets"} {
 				if got := m.spelledIssue(tc.number, spelling); got != "" {
-					t.Errorf("after the reparent %s#%d is credited to %q, want nobody", spelling, tc.number, got)
+					t.Errorf("after the project's loss of its repository %s#%d is credited to %q, want nobody", spelling, tc.number, got)
 				}
 			}
 			want := map[string]int{m.issues.own: before[m.issues.own] + 1}
@@ -116,7 +125,7 @@ func TestAPullRequestStoredUnderTwoSpellingsRecordsOneMove(t *testing.T) {
 				}
 			}
 			if got := m.moves(); !sameCounts(got, want) {
-				t.Fatalf("after the reparent and two passes the issues carry %v attribution events, want %v: one move", got, want)
+				t.Fatalf("after the project's loss of its repository and two passes the issues carry %v attribution events, want %v: one move", got, want)
 			}
 			found := attributionEvents(t, m.ctx, m.pool, m.issues.own)
 			move := found[len(found)-1].Payload

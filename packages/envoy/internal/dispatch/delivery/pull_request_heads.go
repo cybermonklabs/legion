@@ -811,10 +811,10 @@ type creditBefore struct {
 	source string
 }
 
-func attributionBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (creditBefore, error) {
+func attributionBefore(ctx context.Context, db store.Queryer, repoFull string, number int) (creditBefore, error) {
 	var headed bool
 	var headIssue, headSource, recordIssue, movedBy *string
-	err := tx.QueryRow(ctx, `
+	err := db.QueryRow(ctx, `
 		select h.repo is not null, h.issue_key, h.attribution_source, r.issue_key,
 			(select e.payload->>'source' from events e
 			where e.issue_key = r.issue_key and e.type = $3 and e.payload->>'to' = r.issue_key
@@ -1427,9 +1427,9 @@ func (a answerArray) at(place string) string {
 //
 // A head equal in every column but checked_at to the last answer held for its pull request
 // (answerColumns.equalsButCheckedAt) repeats it. A writer's upserts of such a run leave the row's
-// read time as the run's last answer leaves it, and its rule as AttributionRuleVersion where any
-// answer of the run carried a read time (headLaidRules); an answer under another rule starts a
-// run of its own (PullRequestHead.attributionRule). The event-time guard and the refusal of
+// read time as the run's last answer leaves it, and its rule as the run's own
+// (PullRequestHead.attributionRule) where any answer of the run carried a read time
+// (headLaidRules). The event-time guard and the refusal of
 // an un-merge let each answer through, or refuse each, as they let the first; the first may meet a
 // row of its own second that it disagrees with, which leaves the row unread (headReadConflict);
 // every answer after it meets the first's own facts, so it disagrees with nothing, and its read
@@ -1910,11 +1910,10 @@ const PullRequestHeadBatch = 200
 // A REST answer that carries no base SHA still records that the row was read, as does a terminal
 // refusal (MarkPullRequestHeadChecked), so a missing SHA alone never keeps a row in the batch.
 //
-// Each term of each select below is a partial index: pull_request_heads_open_stale (checked_at)
+// Each term of each select below has a partial index: pull_request_heads_open_stale (checked_at)
 // where `state = 'open'`, pull_request_heads_merged_unread, which 20261128191029 rebuilds on
 // `state = 'merged' and checked_at is null`, and pull_request_heads_merged_rule, 20261111060005.
-// So each select is a bitmap of the indexes its own terms name and never a read of every row of
-// the table: the open rows are only the pull requests not yet merged or closed.
+// PostgreSQL still reads the whole table for the rule half where it expects that to cost less.
 //
 // The rule half also offers, once, an open row a complete read stamped under this build's rule that
 // stores no read inputs (read_inputs_digest), as every row written before them does: its refresh
@@ -2256,15 +2255,18 @@ type headAttributionResult struct {
 }
 
 var readStoredIssueUnidentified = `with recursive stored as (
-		select issue_key, attribution_source from pull_request_heads
-		where lower(repo) = lower($1) and number = $2 order by repo limit 1
+		select case when h.repo is null then r.issue_key else h.issue_key end as issue_key, h.attribution_source, h.pull_request_id
+		from (select $1::text as repo, $2::int as number) pr
+		` + followedHeadJoin("pr") + `
+		` + ownerRowJoin("pr") + `
 	), subjects as (select issue_key as key from stored where issue_key is not null), ` + refs.IssueRepoTerms + `
 	select i.key, stored.attribution_source from stored join issues i on i.key = stored.issue_key ` + refs.IssueRepoJoin + `
-	where ` + issueUnidentified("$3::bigint")
+	where ($4::bigint <= 0 or coalesce(stored.pull_request_id, $4) = $4) and ` + issueUnidentified("$3::bigint")
 
 func (r *headAttributionResult) keepUnidentified(ctx context.Context, db store.Queryer, facts attributionFacts) error {
-	var issue, source string
-	err := db.QueryRow(ctx, readStoredIssueUnidentified, facts.row.Repo, facts.row.Number, facts.ids.heldID()).Scan(&issue, &source)
+	var issue string
+	var source *string
+	err := db.QueryRow(ctx, readStoredIssueUnidentified, facts.row.Repo, facts.row.Number, facts.ids.heldID(), facts.ids.pullID).Scan(&issue, &source)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -2274,7 +2276,14 @@ func (r *headAttributionResult) keepUnidentified(ctx context.Context, db store.Q
 	if r.issueKey != nil && *r.issueKey == issue {
 		return nil
 	}
-	r.issueKey, r.source, r.unidentified = &issue, source, true
+	if source == nil {
+		before, err := attributionBefore(ctx, db, facts.row.Repo, facts.row.Number)
+		if err != nil {
+			return err
+		}
+		source = &before.source
+	}
+	r.issueKey, r.source, r.unidentified = &issue, *source, true
 	r.reason = "it keeps " + issue + " until GitHub's repository ids of the pull request and of the issue's project are known"
 	return nil
 }

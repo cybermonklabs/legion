@@ -113,11 +113,11 @@ type storedJudgement struct {
 	unidentified   bool
 }
 
-func (j storedJudgement) storedIssue() *string {
-	if j.head != nil {
-		return j.head.issue
-	}
-	return j.issue
+// keepsIssue answers whether the row keeps the issue it stores because a GitHub repository id was
+// unknown (AttributionRuleVersion). The batch query reads that with the verdict, so that an id
+// recorded after it cannot give an old verdict the standing of one that knew both ids.
+func (j storedJudgement) keepsIssue() bool {
+	return j.unidentified && headInOwnRepository(j.repo, j.headRepository())
 }
 
 type followedHead struct {
@@ -169,7 +169,7 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 		var headComplete *bool
 		if err := rows.Scan(&j.repo, &j.number, &j.url, &j.issue, &j.readAt, &j.unread, &j.headRepo, &j.cited,
 			&pickedKey, &pickedSource, &pickedRank, &pickedN, &passedKey, &passedRank, &passedN,
-			&headRepo, &headIssue, &headState, &headRef, &headComplete, &j.owner.repo, &j.owner.issue); err != nil {
+			&headRepo, &headIssue, &headState, &headRef, &headComplete, &j.owner.repo, &j.owner.issue, &j.unidentified); err != nil {
 			return nil, fmt.Errorf("judge stored pull requests: %w", err)
 		}
 		if pickedKey != nil {
@@ -181,53 +181,13 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 		if headRepo != nil {
 			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete}
 		}
+		j.write, j.followed = j.wants()
 		judged = append(judged, j)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("judge stored pull requests: %w", err)
 	}
-	if err := markUnidentified(ctx, tx, judged); err != nil {
-		return nil, err
-	}
-	for i := range judged {
-		judged[i].write, judged[i].followed = judged[i].wants()
-	}
 	return judged, nil
-}
-
-var storedIssuesUnidentified = `with recursive src as (
-		select repo, number, key from unnest($1::text[], $2::int[], $3::text[]) as moving(repo, number, key)
-	), subjects as (select distinct key from src), ` + refs.IssueRepoTerms + `
-	select src.repo, src.number from src join issues i on i.key = src.key ` + refs.IssueRepoJoin + `
-	where ` + issueUnidentified(attributionRowColumns.HeldRepositoryID)
-
-func markUnidentified(ctx context.Context, tx pgx.Tx, judged []storedJudgement) error {
-	var repos, issues []string
-	var numbers []int
-	for i := range judged {
-		j := &judged[i]
-		j.unidentified = false
-		write, _ := j.wants()
-		if issue := j.storedIssue(); issue != nil && (write == writeMoveHead || write == writeMoveUnheaded) && headInOwnRepository(j.repo, j.headRepository()) {
-			repos, numbers, issues = append(repos, j.repo), append(numbers, j.number), append(issues, *issue)
-		}
-	}
-	if len(repos) == 0 {
-		return nil
-	}
-	rows, err := tx.Query(ctx, storedIssuesUnidentified, repos, numbers, issues)
-	if err != nil {
-		return fmt.Errorf("read which stored issues have no GitHub repository id: %w", err)
-	}
-	unidentified := map[PullRequestKey]bool{}
-	var pull PullRequestKey
-	if _, err := pgx.ForEachRow(rows, []any{&pull.Repo, &pull.Number}, func() error { unidentified[pull] = true; return nil }); err != nil {
-		return fmt.Errorf("read which stored issues have no GitHub repository id: %w", err)
-	}
-	for i := range judged {
-		judged[i].unidentified = unidentified[PullRequestKey{Repo: judged[i].repo, Number: judged[i].number}]
-	}
-	return nil
 }
 
 func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudgement) error {
@@ -338,7 +298,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 			}
 		}
 	}
-	return markUnidentified(ctx, tx, judged)
+	return nil
 }
 
 func decideStoredWrites(judged []storedJudgement) {
@@ -436,10 +396,10 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 			return writeFollow, j.owner.issue
 		}
 	case j.head == nil:
-		if !sameText(j.issue, to) && !j.unidentified {
+		if !sameText(j.issue, to) && !j.keepsIssue() {
 			return writeMoveUnheaded, nil
 		}
-	case j.isOwner() && j.head.state == "merged" && !sameText(j.head.issue, to) && !j.unidentified:
+	case j.isOwner() && j.head.state == "merged" && !sameText(j.head.issue, to) && !j.keepsIssue():
 		return writeMoveHead, nil
 	case (j.head.complete || j.head.state == "merged") && !sameText(j.issue, j.head.issue):
 		return writeFollow, j.head.issue

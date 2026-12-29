@@ -488,6 +488,12 @@ func TestAMoveOfAPullRequestWithNoHeadRowIsRecordedFromItsDeliveryRow(t *testing
 		}
 	}
 
+	var heads, recorded int
+	if err := m.pool.QueryRow(m.ctx, `select (select count(*) from pull_request_heads where lower(repo) = 'acme/gadgets' and number = $1),
+		(select count(*) from project_repository_ids where project = 'GDGT' and repo = 'acme/gadgets' and repository_id > 0)`,
+		number).Scan(&heads, &recorded); err != nil || heads != 0 || recorded != 1 {
+		t.Fatalf("#%d has %d head rows and GDGT %d recorded ids of acme/gadgets, %v; want no head row, so no GitHub id, and one recorded id", number, heads, recorded, err)
+	}
 	unmoved := m.moves()
 	stays := func(step string) {
 		t.Helper()
@@ -521,6 +527,12 @@ func TestAMoveOfAPullRequestWithNoHeadRowIsRecordedFromItsDeliveryRow(t *testing
 	serveFirstSourcePull(t, m.fake, number, pull)
 	m.refresh(number)
 	m.credited(number, "the first head row", m.issues.bystander)
+	var heldID, recordedID int64
+	if err := m.pool.QueryRow(m.ctx, `select coalesce((select pull_repository_id from pull_request_heads where repo = 'acme/gadgets' and number = $1), 0),
+		coalesce((select repository_id from project_repository_ids where project = 'GDGT' and repo = 'acme/gadgets'), 0)`,
+		number).Scan(&heldID, &recordedID); err != nil || heldID <= 0 || heldID != recordedID {
+		t.Fatalf("#%d's head row holds GitHub repository id %d, GDGT recorded %d, %v; want the recorded id on the credited row", number, heldID, recordedID, err)
+	}
 	m.moved("the first head row", number, "", m.issues.bystander, sourceTitleBody,
 		map[string]int{m.issues.own: 1, m.issues.bystander: 1})
 }
