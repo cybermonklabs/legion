@@ -36,6 +36,7 @@ An unresolved hidden legacy pair remains owed until the privacy transition resol
 An unresolved pair does not prevent resolved sibling targets from progressing.
 A busy pair defers its source owner without consuming a failed-send attempt or changing its retry schedule.
 After a successful scan, expiry pass and retry read, the publisher retries contention after at most 50 ms of scheduled service time; failures retain their normal backoff.
+An already-due stored retry waits 50 ms when the scan is contended, while an earlier future retry keeps its remaining delay.
 A mapped pair or a completed legacy pair with its association returns before target locks; a pair that still needs a write is read again under the bounded locks.
 The hidden-target lock probe restores its caller's exact lock timeout before appending, associating or committing the target.
 Read-only backlog resolution uses the same pair planner within its repeatable-read snapshot, taking no owner lock and writing no pair mode or target event.

@@ -215,6 +215,7 @@ go_test(
         "subject_names_test.go",
         "targeted_message_role_test.go",
         "task_reconciliation_contention_test.go",
+        "task_reconciliation_review_test.go",
         "task_reconciliation_test.go",
         "thread_audience_test.go",
         "throughput_test.go",

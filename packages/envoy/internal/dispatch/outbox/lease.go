@@ -957,7 +957,7 @@ func (o *Outbox) nextRetry(ctx context.Context, failed, contended bool) (time.Du
 		}
 		return retry.BaseDelay, true
 	}
-	if contended && (micros == nil || time.Duration(*micros)*time.Microsecond > taskWakeRetryDelay) {
+	if contended && (micros == nil || *micros <= 0 || time.Duration(*micros)*time.Microsecond > taskWakeRetryDelay) {
 		return taskWakeRetryDelay, true
 	}
 	if micros == nil {
