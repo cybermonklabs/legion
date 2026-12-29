@@ -38,12 +38,14 @@ for (const { name, firstRead, scope } of cases) {
     const newRead = activityAddress(firstRead.read(target, new URLSearchParams()));
     const overviewTargets = pressTargets.overview.row?.experiments;
     if (!overviewTargets) throw new Error("The Overview has no declared experiment disclosure");
+    const chooserTargets = pressTargets.experiment.row?.other;
+    if (!chooserTargets) throw new Error("The Experiment page has no declared chooser target");
     const control =
       name === "Timeline"
         ? page.locator(`.${minimapPlotClass} canvas`)
         : name === "Overview"
           ? page.locator(overviewTargets.join(", ")).filter({ visible: true }).first()
-          : page.getByRole("main").getByRole("button");
+          : page.locator(chooserTargets.join(", "));
 
     if (name === "Timeline") {
       await page.goto(startPage);
