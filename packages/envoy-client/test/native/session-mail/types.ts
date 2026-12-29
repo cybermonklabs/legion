@@ -1,0 +1,241 @@
+import type {
+  CanonicalScope,
+  EnvoyPresence,
+  HeartbeatMailRequest,
+  NativeHeaders,
+  SessionHandled,
+  SessionList,
+  SessionMailCopy,
+  SessionMailPageGap,
+  SessionPlace,
+  SessionRefuseReason,
+} from "@legion/contracts/envoy-native";
+
+export interface Clock {
+  now(): number;
+  setTimer(ms: number, run: () => void): () => void;
+}
+
+export type Verb = "list" | "mail" | "receipt" | "refuse" | "heartbeat";
+export interface Frame {
+  readonly subject: string;
+  readonly headers: NativeHeaders;
+  readonly body: Uint8Array;
+  readonly reply?: string;
+}
+export interface Delivery extends Frame {
+  readonly kind: "answer" | "live";
+  readonly connection: string;
+  readonly at: number;
+}
+
+/** @internal raw and unknownCode replace encoded answers with deliberately invalid or future wire bytes. raw can name $request_id. */
+export interface Fault {
+  readonly request?: "lost" | { readonly lateBy: number } | { readonly twiceBy: number };
+  readonly answer?:
+    | "lost"
+    | "bad_request"
+    | { readonly lateBy: number }
+    | { readonly raw: string }
+    | { readonly tryAgain: number }
+    | { readonly unknownCode: string }
+    | { readonly mailUnknown: number };
+}
+export type LiveFault =
+  | "lost"
+  | {
+      readonly lateBy?: number;
+      readonly headers?: Readonly<Record<string, string | null>>;
+      readonly body?: string;
+    };
+export interface Call {
+  readonly at: number;
+  readonly connection: string;
+  readonly verb: Verb;
+  readonly request: Frame;
+  readonly arrivals: number[];
+  readonly answers: Delivery[];
+}
+export interface Settings {
+  isAway: boolean;
+  unavailable?: number;
+  canWritePresence: boolean;
+  canNoteGaps: boolean;
+  isFanoutHeld: boolean;
+  pageSize: number;
+  seesUpTo?: bigint;
+}
+export type TopicRule =
+  | { readonly refused: string; readonly instead?: string }
+  | { readonly later: number }
+  | { readonly leaves_out: readonly string[] };
+
+export interface StoredList {
+  /** @internal `list_seq` is the number of the first writing, which a renewal keeps. */
+  list: SessionList;
+  /** @internal The entry's own number in the log. */
+  log_seq: bigint;
+  readonly write_id: string;
+  /** @internal The write id of the entry on which this one was written, absent if there was none. */
+  readonly write_before?: string;
+  readonly writtenLog: string;
+  /** @internal The records whose copy this is. Under another identity the same running number can be another list. */
+  readonly writtenRecords: string;
+  count: bigint;
+  ended: boolean;
+  writtenAt: number;
+  context: string;
+  scope: CanonicalScope;
+  waiting: Map<string, number>;
+}
+export interface Message {
+  readonly id: string;
+  readonly body: string;
+  readonly project: string;
+  readonly kind: string;
+  readonly first_at: number;
+  readonly log_id: string;
+  readonly log_seq: bigint;
+  readonly isDamaged: boolean;
+  readonly origin_subject: string;
+  readonly publisher: string;
+}
+export interface CopyEntry extends SessionPlace {
+  readonly type: "copy";
+  readonly copy: SessionMailCopy;
+  readonly message: Message;
+  readonly context: string;
+  readonly storedAt: number;
+  lost: boolean;
+}
+export interface GapEntry extends SessionPlace {
+  readonly type: "gap";
+  readonly before: bigint;
+  readonly list_seq: bigint;
+  readonly context: string;
+  readonly first_at: number;
+}
+export type Entry = CopyEntry | GapEntry;
+export type LogEntry =
+  | { readonly kind: "list"; readonly session: string; readonly entry: StoredList }
+  | { readonly kind: "message"; readonly session: string; readonly message: Message };
+export interface LogStore {
+  id: string;
+  last: bigint;
+  lastAt?: number;
+  /** @internal `through` is the log's last number when it came back under this identity. */
+  recovery?: { readonly before: string; readonly at: number; readonly through: bigint };
+  lists: Map<string, StoredList>;
+  entries: LogEntry[];
+}
+export interface SessionRecord {
+  mailbox_id: string;
+  log_id: string;
+  records_id: string;
+  fanout_id: string;
+  stated_records_id: string;
+  writtenAt: number;
+  place: SessionPlace;
+  refused: {
+    readonly seq: bigint;
+    readonly reason: SessionRefuseReason;
+    readonly notice: string;
+  }[];
+  gaps: SessionMailPageGap[];
+  told: bigint[];
+  handled?: SessionHandled;
+  context?: string;
+  /** @internal The write id of the list that has to go into the log again, once its loss has a gap. */
+  told_list?: string;
+  whole_wanted?: {
+    readonly log_id: string;
+    readonly above?: bigint;
+    readonly every?: true;
+    readonly since: number;
+  };
+}
+export interface RecordStore {
+  id: string;
+  sessions: Map<string, SessionRecord>;
+  lists: Map<string, StoredList>;
+}
+export interface MailboxStore {
+  id: string;
+  last: bigint;
+  entries: Map<string, Entry[]>;
+  recovery?: { readonly before: string; readonly through: bigint; readonly at: number };
+}
+export interface FanoutRow extends StoredList {
+  /** @internal The log had lost the list on which this one was written. The gap goes in before the first copy. */
+  isGapDue: boolean;
+}
+
+/** @internal What fan-out has read of the log: how far, and for each session the list by which it copies. */
+export interface FanoutStore {
+  id: string;
+  place: { readonly log_id: string; readonly log_seq: bigint };
+  rows: Map<string, FanoutRow>;
+}
+export interface Moment {
+  readonly log: LogStore;
+  readonly records: RecordStore;
+  readonly mailboxes: MailboxStore;
+  readonly fanout: FanoutStore;
+}
+export interface Presence {
+  readonly presence: EnvoyPresence;
+  readonly mail?: HeartbeatMailRequest;
+  readonly at: number;
+}
+export interface Connection {
+  readonly session: string;
+  readonly program: string;
+  readonly rights: CanonicalScope;
+  readonly context: string;
+  up: boolean;
+  liveAt: number;
+}
+export type Pending =
+  | {
+      readonly kind: "request";
+      readonly at: number;
+      readonly order: number;
+      readonly call: number;
+      readonly fault: Fault;
+    }
+  | {
+      readonly kind: "delivery";
+      readonly at: number;
+      readonly order: number;
+      readonly frame: Delivery;
+      readonly call?: number;
+    };
+
+/** @internal All search state is plain data, including queued requests; callback functions never enter a snapshot. */
+export interface ServiceState extends Moment {
+  log: LogStore;
+  records: RecordStore;
+  mailboxes: MailboxStore;
+  fanout: FanoutStore;
+  settings: Settings;
+  connections: Record<string, Connection>;
+  presences: Map<string, Map<string, Presence>>;
+  asked: Call[];
+  output: Delivery[];
+  pending: Pending[];
+  faults: Partial<Record<Verb, Fault[]>>;
+  liveFaults: Record<string, LiveFault[]>;
+  notices: {
+    readonly session: string;
+    readonly seq: bigint;
+    readonly reason: SessionRefuseReason;
+    readonly notice: string;
+  }[];
+  topicRules: Map<string, TopicRule>;
+  holds: Record<string, number>;
+  serial: number;
+  connectionSerial: number;
+  noticeSerial: number;
+  order: number;
+  writeSerial: number;
+}

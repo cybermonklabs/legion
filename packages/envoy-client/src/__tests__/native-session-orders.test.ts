@@ -1,0 +1,49 @@
+import { expect, test } from "bun:test";
+import { KINDS, openIn, pairsOf } from "../../test/native/session-orders/open";
+import { searchOrders } from "../../test/native/session-orders/search";
+import {
+  PAIR_STARTS,
+  STARTS,
+  type StartName,
+  startAt,
+} from "../../test/native/session-orders/starts";
+import { compareTwins } from "../../test/native/session-orders/twins";
+import { REACHES } from "../../test/native/session-orders/world";
+
+const DEPTH = Number(process.env.LEGION_TEST_SESSION_DEPTH ?? 2);
+const SHARES: Readonly<Record<StartName, number>> = {
+  idle: 1,
+  "a full row": 3,
+  "a page half given": 3,
+  "just connected": 3,
+  "a read for a gap": 3,
+  "a read beside a lost list": 3,
+  "a sign-in beside all else": 5,
+  "an ask for the list beside all else": 5,
+  "a whole list beside all else": 5,
+  "an ask for the list beside a whole one": 5,
+  "a remembered list on its way": 3,
+};
+const RESTORED: StartName = "a remembered list on its way";
+
+for (const start of STARTS) {
+  for (let part = 1; part <= SHARES[start]; part += 1) {
+    const of = SHARES[start];
+    test(`from ${start}, share ${part} of ${of}: no order of ${DEPTH} events breaks a promise`, () => {
+      const { found, reached } = searchOrders(start, DEPTH, { part, of });
+      expect(Object.fromEntries(found)).toEqual({});
+      if (DEPTH < 3 || PAIR_STARTS.has(start) || start === RESTORED) return;
+      expect(REACHES.filter((what) => !reached.has(what))).toEqual([]);
+    });
+  }
+  test(`from ${start}: two states that the search takes for one go on alike`, () => {
+    const { pairs, different } = compareTwins(start, 2, 40);
+    expect(different).toEqual([]);
+    expect(pairs).toBeGreaterThan(0);
+  });
+}
+
+test("each two things that can be open at once are open in one of the starts", () => {
+  const held = new Set(STARTS.flatMap((start) => pairsOf(openIn(startAt(start)))));
+  expect(pairsOf(new Set(KINDS)).filter((pair) => !held.has(pair))).toEqual([]);
+});

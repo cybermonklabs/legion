@@ -1,0 +1,228 @@
+import type { HeartbeatMail, SessionLiveCopy } from "@legion/contracts/envoy-native";
+import { answerFacts } from "./answers";
+import { sentFacts } from "./calls";
+import { deliveryFacts, losses, mailMissing } from "./delivery";
+import { type Facts, NONE, NOTHING } from "./facts";
+import type { Host } from "./host";
+import { placedFacts, saidFacts, savedFaults } from "./host-facts";
+import { heartbeatFacts, liveFacts, liveHeard } from "./live";
+import { confirmedBy, listLosses, listsIn, type ListStores } from "./list-loss";
+import { textOf } from "./text";
+import type { SessionAnswer, SessionItem, SessionNews, SessionRequest } from "./types";
+import { type Frame, liveFrom, readRequest, requestRightsFit, wireFaults } from "./wire";
+
+export interface Copy {
+  readonly store: string;
+  readonly seq: bigint;
+  readonly id: string;
+  readonly project: string;
+}
+
+/** @internal The host's durable words, stored copies and the clock, never the library's state. */
+export interface Seen {
+  readonly now: number;
+  readonly level: number;
+  readonly host: Host;
+  readonly copies: readonly Copy[];
+  readonly store: string;
+  readonly last: bigint;
+}
+
+export class Judge {
+  readonly faults: string[] = [];
+  #facts: Facts;
+
+  constructor(
+    readonly hostCalls: number,
+    facts: Facts = NOTHING
+  ) {
+    this.#facts = facts;
+  }
+
+  copy(): Judge {
+    return new Judge(this.hostCalls, this.#facts);
+  }
+
+  get isListed(): boolean {
+    return this.#facts.storedList?.rights === this.#facts.rights;
+  }
+
+  fail(fault: string): void {
+    if (!this.faults.includes(fault)) this.faults.push(fault);
+  }
+
+  wire(verb: SessionRequest["verb"] | "heartbeat", frame: Frame, seen: Seen): void {
+    for (const fault of wireFaults(verb, frame, seen.level)) this.fail(fault);
+    if (verb !== "heartbeat" && !requestRightsFit(frame, seen.level))
+      this.fail(`calls: authority (${verb})`);
+    if (verb !== "heartbeat" && readRequest(verb, frame.body) === undefined)
+      this.fail(`calls: malformed (${verb})`);
+  }
+
+  restored(store: string, seq: bigint): void {
+    this.#facts = { ...this.#facts, place: { store, seq } };
+  }
+
+  connects(): void {
+    const { link, causes } = this.#facts;
+    this.#facts = {
+      ...this.#facts,
+      link: link + 1,
+      causes: causes + 1,
+      had: NONE,
+      open: new Map(),
+      pageThrough: undefined,
+      liveThrough: undefined,
+      page: undefined,
+    };
+  }
+
+  startsAnew({ at, isAsked, topics }: Host): void {
+    const {
+      rights,
+      place,
+      passed,
+      progress,
+      causes,
+      newest,
+      link,
+      confirmedList,
+      lostLists,
+      listStores,
+    } = this.#facts;
+    this.#facts = {
+      ...NOTHING,
+      rights,
+      place,
+      passed,
+      progress,
+      causes,
+      newest,
+      link,
+      confirmedList,
+      lostLists,
+      listStores,
+      slept: { ...NOTHING.slept, isLost: isAsked },
+      ownList: at === undefined ? null : { log_id: at.logId, list_seq: at.listSeq, topics },
+    };
+  }
+
+  newRights(): void {
+    this.#facts = {
+      ...this.#facts,
+      rights: this.#facts.rights + 1,
+      causes: this.#facts.causes + 1,
+    };
+  }
+
+  sent(call: number, request: SessionRequest, text: string, seen: Seen): void {
+    const result = sentFacts(this.#facts, call, request, text, seen);
+    this.#facts = result.facts;
+    for (const fault of result.faults) this.fail(fault);
+  }
+
+  live(store: string, seq: bigint, id: string | undefined): void {
+    this.#facts = liveHeard(this.#facts, store, seq, id);
+  }
+
+  liveCopy(live: SessionLiveCopy, own: boolean, seen: Seen): void {
+    this.#facts = liveFacts(this.#facts, live, own, seen, this.hostCalls);
+  }
+
+  liveFrame(frame: Frame, seen: Seen): void {
+    const live = liveFrom(frame, seen.level);
+    if (live === undefined) return;
+    this.live(
+      live.mailbox_id,
+      live.copy.seq,
+      "message_id" in live.copy ? live.copy.message_id : undefined
+    );
+    this.liveCopy(live, true, seen);
+  }
+
+  beaten(mail: HeartbeatMail | undefined): void {
+    this.#facts = confirmedBy(heartbeatFacts(this.#facts, mail), mail);
+  }
+
+  listsIn(stores: ListStores, seen: Seen): void {
+    this.#facts = listsIn(this.#facts, stores, seen);
+  }
+
+  answered(
+    call: number,
+    answer: SessionAnswer,
+    _request: SessionRequest,
+    reads: readonly number[],
+    seen: Seen
+  ): void {
+    this.#facts = answerFacts(this.#facts, call, answer, reads, seen);
+  }
+
+  asked(): void {
+    const { hasToAsk, mayAsk, slept } = this.#facts;
+    if (!mayAsk && !hasToAsk)
+      this.fail("follows: the host is asked for its whole list, and no list was lost");
+    this.#facts = {
+      ...this.#facts,
+      hasToAsk: false,
+      slept: { ...slept, isLost: true, after: undefined },
+    };
+  }
+
+  cannotName(): void {
+    this.#facts = { ...this.#facts, hasToAsk: true };
+  }
+
+  saved(news: SessionNews, before: Host, after: Host): void {
+    for (const fault of savedFaults(this.#facts, news, before, after)) this.fail(fault);
+  }
+
+  waitsFor(topics: readonly string[], { changes }: Host): void {
+    if (topics.some((topic) => !changes.some((change) => change.topic === topic)))
+      this.fail("silence: the host hears that a topic waits, and no change of it is open");
+  }
+
+  standsStill(since: number, now: number): void {
+    if (now - since < 2 * 60_000)
+      this.fail("silence: the host hears of a standstill before it has lasted two minutes");
+  }
+
+  given(item: SessionItem, seen: Seen): void {
+    const result = deliveryFacts(this.#facts, item, seen, this.hostCalls);
+    this.#facts = result.facts;
+    for (const fault of result.faults) this.fail(fault);
+  }
+
+  said(name: string, word: "done" | "not-now", isGap: boolean, now: number): void {
+    this.#facts = saidFacts(this.#facts, name, word, isGap, now);
+  }
+
+  placed(seq: bigint, level: number, seen: Seen): void {
+    const result = placedFacts(this.#facts, seq, level, seen);
+    this.#facts = result.facts;
+    for (const fault of result.faults) this.fail(fault);
+  }
+
+  silent(isSilent: boolean): void {
+    if (isSilent === this.#facts.isSilent)
+      this.fail("silence: the host hears twice that its mail stands still, or that it moves again");
+    this.#facts = { ...this.#facts, isSilent };
+  }
+
+  losses(seen: Seen): readonly Copy[] {
+    return losses(this.#facts, seen);
+  }
+
+  mailMissing(seen: Seen, gaps: number): readonly string[] {
+    return [...mailMissing(this.#facts, seen, gaps), ...listLosses(this.#facts, seen)];
+  }
+
+  text(
+    now: number,
+    calls: ReadonlyMap<number, string>,
+    matters: (id: string) => boolean,
+    isGapOpen: (name: string) => boolean
+  ): unknown {
+    return textOf(this.#facts, now, calls, matters, isGapOpen);
+  }
+}

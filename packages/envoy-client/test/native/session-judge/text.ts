@@ -1,0 +1,118 @@
+import { type Facts, PUT_OFF_MS, UNANSWERED_MS, waitUntil } from "./facts";
+
+/** @internal All facts enter the key; running call numbers stand by their order among calls still referenced. */
+export function textOf(
+  facts: Facts,
+  now: number,
+  calls: ReadonlyMap<number, string>,
+  matters: (id: string) => boolean,
+  isGapOpen: (name: string) => boolean
+): unknown {
+  const names = new Map(calls);
+  for (const [call, asked] of facts.open)
+    if (!names.has(call)) names.set(call, `out ${asked.request.verb} ${names.size}`);
+  const newerThan = (than: number) =>
+    [...names].filter(([call]) => call > than).map(([, name]) => name);
+  const still = (reads: readonly number[] | undefined) =>
+    reads?.flatMap((call) => names.get(call) ?? []);
+  const byName = ([a]: readonly [string, unknown], [b]: readonly [string, unknown]) =>
+    a < b ? -1 : a > b ? 1 : 0;
+  return {
+    ...facts,
+    link: undefined,
+    rights: undefined,
+    causes: undefined,
+    progress: undefined,
+    newest: newerThan(facts.newest),
+    signIn: newerThan(facts.signIn),
+    invalidatedThrough: newerThan(facts.invalidatedThrough),
+    noList: facts.noList === undefined ? undefined : newerThan(facts.noList),
+    listResetThrough: newerThan(facts.listResetThrough),
+    startNeededAfter:
+      facts.startNeededAfter === undefined ? undefined : newerThan(facts.startNeededAfter),
+    lostLists: facts.lostLists.map((loss) => ({
+      ...loss,
+      savedBefore: [...loss.savedBefore].sort(),
+    })),
+    open: [...facts.open].map(([call, asked]) => ({
+      ...asked,
+      id: undefined,
+      call: names.get(call),
+      link: asked.link === facts.link,
+    })),
+    waits: [...facts.waits]
+      .filter(([, wait]) => waitUntil(wait) > now)
+      .map(([key, wait]) => [key, { call: newerThan(wait.call), until: waitUntil(wait) }]),
+    bad: [...facts.bad].sort(),
+    answeredCalls: [...facts.answeredCalls].map(([key, call]) => [key, newerThan(call)]),
+    page: facts.page && { ...facts.page, call: newerThan(facts.page.call) },
+    storedList: facts.storedList && {
+      ...facts.storedList,
+      call: newerThan(facts.storedList.call),
+      rights: facts.storedList.rights === facts.rights,
+    },
+    firstList: facts.firstList && {
+      ...facts.firstList,
+      rights: facts.firstList.rights === facts.rights,
+    },
+    left: [...facts.left].sort(),
+    copies: facts.copies
+      .filter(({ copy }) => matters(copy.message_id))
+      .map((one) => ({
+        ...one,
+        call: one.call === undefined ? "live" : newerThan(one.call),
+        signIn: newerThan(one.signIn),
+        link: one.link === facts.link,
+      })),
+    settled: [...facts.settled].filter(matters).sort(),
+    completed: [...facts.completed].filter(matters).sort(),
+    heard: [...facts.heard]
+      .filter(([id]) => matters(id) && !facts.passed.has(id))
+      .sort(byName)
+      .map(([id, heard]) => ({
+        ...heard,
+        id,
+        call: heard.call === undefined ? "live" : names.get(heard.call),
+        link: heard.link === facts.link,
+        rights: heard.rights === facts.rights,
+        behind: heard.behind.filter(isGapOpen),
+      })),
+    taken: [...facts.taken]
+      .filter(([id]) => matters(id))
+      .sort(byName)
+      .map(([id, taken]) => ({
+        ...taken,
+        id,
+        link: taken.link === facts.link,
+        confirmed: still(taken.confirmed?.reads),
+      })),
+    passed: [...facts.passed].filter(matters).sort(),
+    had: {
+      store: facts.had.store,
+      seq: facts.had.seq,
+      by: [...names]
+        .filter(([call]) => call >= facts.had.since && call > facts.had.last)
+        .map(([, name]) => name),
+    },
+    putOff: [...facts.putOff].filter(([, at]) => now - at < PUT_OFF_MS),
+    gaps: [...facts.gaps]
+      .filter(([name]) => isGapOpen(name))
+      .map(([name, confirmed]) => [name, still(confirmed?.reads)]),
+    sent: [...facts.sent]
+      .filter(
+        ([, sent]) =>
+          sent.causes === facts.causes &&
+          sent.progress === facts.progress &&
+          now - sent.at < UNANSWERED_MS
+      )
+      .map(([name, sent]) => ({ verb: name.split("/")[0], request: sent.request, at: sent.at })),
+    slept: {
+      ...facts.slept,
+      after: facts.slept.after !== undefined && newerThan(facts.slept.after),
+      gaps: [...facts.slept.gaps].filter(([name, word]) => word === "has to" || isGapOpen(name)),
+    },
+    refusedTopics: [...facts.refusedTopics].sort(),
+    broughtGaps: [...facts.broughtGaps].filter(isGapOpen).sort(),
+    burst: facts.burst.at === now ? facts.burst.calls : 0,
+  };
+}

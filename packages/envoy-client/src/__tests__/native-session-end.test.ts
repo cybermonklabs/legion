@@ -1,0 +1,229 @@
+import { expect, test } from "bun:test";
+import {
+  ack,
+  copy,
+  currentReceipt,
+  idle,
+  list,
+  messages,
+  page,
+  Rig,
+  reconnect,
+  STORED,
+  saveAll,
+  saves,
+  session,
+  withOptions,
+} from "../../test/native/session-bench";
+import { hasEnded } from "../native/session";
+
+test("EN1: close waits for two host calls and an unanswered receipt, and leaves the list", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3)]));
+  rig.word("m1", "handled").event({ kind: "close", withinMs: 10_000 }).run();
+  expect(rig.acts.filter((act) => act.kind === "end-presence")).toHaveLength(0);
+  rig.word("m2", "handled").word("m3", "handled");
+  ack(rig);
+  ack(rig);
+  expect(rig.acts.filter((act) => act.kind === "end-presence")).toHaveLength(1);
+  expect(rig.calls("list")).toHaveLength(1);
+  expect(hasEnded(rig.state, rig.now)).toBe(false);
+  rig.event({ kind: "presence-ended" }).run();
+  expect(hasEnded(rig.state, rig.now)).toBe(true);
+});
+
+test("EN1: close is not complete before presence-ended", () => {
+  const rig = new Rig()
+    .start()
+    .answer("mail", page())
+    .answer("receipt", {
+      mailbox_id: "m1",
+      log_id: "l1",
+      places: new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l1" }]]),
+    });
+  rig.event({ kind: "close", withinMs: 10_000 }).run();
+  expect(rig.acts.filter((act) => act.kind === "end-presence")).toHaveLength(1);
+  expect(hasEnded(rig.state, rig.now)).toBe(false);
+  rig.event({ kind: "presence-ended" }).run();
+  expect(hasEnded(rig.state, rig.now)).toBe(true);
+});
+
+test("EN2: a ready final receipt precedes presence end even inside a one-second bound", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
+  const before = rig.acts.length;
+  rig.event({ kind: "word", call: 1, word: "handled" });
+  rig.event({ kind: "close", withinMs: 1000 }).run();
+  const acts = rig.acts.slice(before);
+  const receipt = acts.findIndex((act) => act.kind === "call" && act.request.verb === "receipt");
+  const end = acts.findIndex((act) => act.kind === "end-presence");
+  expect(receipt).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(receipt);
+  expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+  expect(hasEnded(rig.state, 1000)).toBe(true);
+});
+
+test("EN2: the presence share starts at latest two seconds before the bound", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  rig.event({ kind: "end", withinMs: 1000 }).run();
+  expect(rig.acts.filter((act) => act.kind === "end-presence")).toHaveLength(1);
+  expect(hasEnded(rig.state, 999)).toBe(false);
+  expect(hasEnded(rig.state, 1000)).toBe(true);
+});
+
+test("EN3: a late answer to any list-end try completes only this ending", () => {
+  const rig = idle().event({ kind: "end", withinMs: 5000 }).run();
+  const first = rig.last("list");
+  rig.advance(250).advance(500);
+  expect(rig.last("list").request).toEqual({
+    verb: "list",
+    request: { end: true, list_id: "list1" },
+  });
+  rig
+    .event({
+      kind: "answer",
+      call: first.call,
+      answer: { request_id: "first", result: { status: "ended" } },
+    })
+    .event({ kind: "presence-ended" })
+    .run();
+  expect(hasEnded(rig.state, rig.now)).toBe(true);
+});
+
+test("EN3: unavailable list ends repeat after the short pause, not the named wait", () => {
+  const rig = idle().event({ kind: "end", withinMs: 5000 }).run();
+  const first = rig.last("list");
+  rig
+    .event({
+      kind: "answer",
+      call: first.call,
+      answer: { request_id: "end", refusal: { code: "unavailable", retry_after_ms: 86_400_000 } },
+    })
+    .run();
+  rig.advance(250);
+  expect(
+    rig.calls("list").filter((act) => act.kind === "call" && "end" in act.request.request)
+  ).toHaveLength(2);
+});
+
+test("EN3: end after close sends its list end without another presence end", () => {
+  const rig = idle().event({ kind: "close", withinMs: 5000 }).run();
+  rig.event({ kind: "end", withinMs: 5000 }).run();
+  expect(rig.last("list").request).toEqual({
+    verb: "list",
+    request: { end: true, list_id: "list1" },
+  });
+  expect(rig.acts.filter((act) => act.kind === "end-presence")).toHaveLength(1);
+});
+
+test("EN3: the host keeps its saved list over the session's own end, and the next start names it", () => {
+  const rig = new Rig().event({ kind: "up" }).run();
+  rig.answer("list", { ...STORED, list: { ...list, list_seq: 12n, topics: ["T"] } });
+  saveAll(rig);
+  rig.answer("mail", page());
+  ack(rig);
+  rig.event({ kind: "end", withinMs: 5000 }).run();
+  rig.answer("list", { status: "ended" }).event({ kind: "presence-ended" }).run();
+  expect(hasEnded(rig.state, rig.now)).toBe(true);
+  const news = saves(rig).map((save) => save.news);
+  expect(news.some(({ followsGone }) => followsGone)).toBe(false);
+  const savedList = news.flatMap(({ list: saved }) => (saved === undefined ? [] : [saved])).at(-1);
+  if (savedList === undefined) throw new Error("the host has no list");
+  const next = withOptions({ changes: [], isNew: false, savedList });
+  next.event({ kind: "up" }).run();
+  expect(next.last("list").request).toMatchObject({
+    request: { start: true, base: { log_id: "l1", list_seq: 12n } },
+  });
+});
+
+test("EN3: list end repeats quickly and any outstanding try can answer it", () => {
+  const rig = new Rig()
+    .start()
+    .answer("mail", page())
+    .answer("receipt", {
+      mailbox_id: "m1",
+      log_id: "l1",
+      places: new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l1" }]]),
+    });
+  rig.event({ kind: "end", withinMs: 5000 }).run();
+  const first = rig.last("list");
+  expect(first.request.request).toEqual({ end: true, list_id: "list1" });
+  rig.advance(250);
+  expect(
+    rig.calls("list").filter((act) => act.kind === "call" && "end" in act.request.request)
+  ).toHaveLength(2);
+  rig
+    .event({
+      kind: "answer",
+      call: first.call,
+      answer: { request_id: `${first.call}`, result: { status: "ended" } },
+    })
+    .run();
+  rig.event({ kind: "presence-ended" }).run();
+  expect(hasEnded(rig.state, rig.now)).toBe(true);
+  const count = rig.calls("list").length;
+  rig.advance(1000);
+  expect(rig.calls("list")).toHaveLength(count);
+});
+
+test("EN4: close waits for the first page before sending the pending receipt", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  rig.word("m1", "handled");
+  reconnect(rig).event({ kind: "close", withinMs: 5000 }).run();
+  expect(rig.calls("receipt")).toHaveLength(1);
+  rig.answer("mail", page([copy(1)]));
+  expect(rig.calls("receipt")).toHaveLength(2);
+  ack(rig);
+  expect(rig.acts.filter((act) => act.kind === "end-presence")).toHaveLength(1);
+});
+
+test("EN4: close under new rights signs in before the page and pending receipt", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  rig
+    .word("m1", "handled")
+    .event({ kind: "rights" })
+    .event({ kind: "up" })
+    .event({ kind: "close", withinMs: 8000 })
+    .run();
+  expect(rig.calls("list")).toHaveLength(2);
+  rig.answer("list", { status: "stored", list, added: [], refused: [] });
+  expect(rig.calls("mail")).toHaveLength(2);
+  rig.answer("mail", page([copy(1)]));
+  expect(rig.calls("receipt")).toHaveLength(2);
+  ack(rig);
+  expect(rig.acts.filter((act) => act.kind === "end-presence")).toHaveLength(1);
+});
+
+test("EN5: ending from inside give prevents every later buffered copy", () => {
+  const rig = new Rig().start();
+  const request = rig.last("mail");
+  rig.event({
+    kind: "answer",
+    call: request.call,
+    answer: {
+      request_id: "x",
+      result: page([copy(1), copy(2), copy(3), copy(4), copy(5), copy(6)]),
+    },
+  });
+  while (rig.given().length === 0) rig.event({ kind: "time" });
+  rig.event({ kind: "end", withinMs: 5000 }).word("m1", "handled");
+  expect(messages(rig)).toEqual(["m1"]);
+  expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+});
+
+for (const forever of [false, true]) {
+  test(`EN5: ${forever ? "end" : "close"} from inside give starts no later buffered copy`, () => {
+    const rig = new Rig().start();
+    const read = rig.last("mail");
+    rig.event({
+      kind: "answer",
+      call: read.call,
+      answer: {
+        request_id: "read",
+        result: page(Array.from({ length: 6 }, (_, n) => copy(n + 1))),
+      },
+    });
+    while (rig.given().length === 0) rig.event({ kind: "time" });
+    rig.event({ kind: forever ? "end" : "close", withinMs: 5000 }).word("m1", "handled");
+    expect(messages(rig)).toEqual(["m1"]);
+    expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+  });
+}

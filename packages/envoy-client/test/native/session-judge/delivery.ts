@@ -1,0 +1,132 @@
+import { type Facts, PUT_OFF_MS, type Taken } from "./facts";
+import { gapName, type Host, nameOf } from "./host";
+import { sees } from "./context";
+import type { Copy, Seen } from "./judge";
+import type { SessionItem } from "./types";
+
+export function deliveryFacts(
+  facts: Facts,
+  item: SessionItem,
+  { now, level, host, copies }: Seen,
+  hostCalls: number
+): { readonly facts: Facts; readonly faults: readonly string[] } {
+  const name = nameOf(item);
+  const faults: string[] = [];
+  if (host.open.length >= hostCalls)
+    faults.push(`limits: more than ${hostCalls} calls are open at the host`);
+  if (host.open.some((open) => open.name === name))
+    faults.push("3: what the host has open is given to it once more");
+  const putOff = facts.putOff.get(name);
+  if (putOff !== undefined && now - putOff < PUT_OFF_MS)
+    faults.push("2: what the host put off comes again before 5 seconds are over");
+  let next = { ...facts, putOff: new Map([...facts.putOff].filter(([other]) => other !== name)) };
+  if (item.kind === "gap") {
+    const { slept } = facts;
+    const saysSlept = item.followsSlept === true;
+    if (saysSlept && !slept.gaps.has(name))
+      faults.push(
+        "follows: a gap says that they slept, and is not of the first page after the list"
+      );
+    if (saysSlept && !host.isAsked && ![...slept.gaps.values()].includes("told"))
+      faults.push("follows: a gap says that they slept, and the host was not asked for its list");
+    if (!saysSlept && slept.gaps.get(name) === "has to")
+      faults.push(
+        "follows: the gap of the first page after a lost list does not say that they slept"
+      );
+    if (saysSlept)
+      next = {
+        ...next,
+        slept: {
+          ...slept,
+          gaps: new Map([...slept.gaps.keys()].map((gap) => [gap, gap === name ? "told" : "may"])),
+        },
+      };
+    if (facts.gaps.has(name) && facts.gaps.get(name) === undefined)
+      faults.push("3: a gap that the host has saved is told again");
+    return { facts: next, faults };
+  }
+  const hearing = facts.heard.get(name);
+  if (hearing === undefined)
+    return { facts: next, faults: [...faults, "7: the host gets a copy that never came"] };
+  if (hearing.rights !== facts.rights)
+    faults.push("7: the host gets a copy that came under other rights than the present ones");
+  else if (hearing.link !== facts.link)
+    faults.push("7: the host gets a copy that came on an earlier connection");
+  const known = facts.taken.get(name);
+  if (known !== undefined && host.refused.has(name))
+    faults.push("3: a refused copy is given again");
+  if (known !== undefined && host.handled.has(name)) {
+    const reads = known.confirmed?.reads;
+    if (reads === undefined) faults.push("3: a handled copy above the place is given again");
+    else if (hearing.call !== undefined && reads.includes(hearing.call))
+      faults.push("3: a confirmed copy is given again from an older page");
+  }
+  const at = item.kind === "message" ? item.mail.seq : hearing.seq;
+  if (
+    hearing.call === undefined &&
+    at === hearing.seq &&
+    (next.had.store !== hearing.store || at > next.had.seq)
+  )
+    next = { ...next, had: { ...next.had, store: hearing.store, seq: at } };
+  if (known === undefined || !host.handled.has(name)) {
+    const taken: Taken = {
+      store: hearing.store,
+      seq: at,
+      link: facts.link,
+    };
+    next = { ...next, taken: new Map(facts.taken).set(name, taken) };
+  }
+  const isDone = (id: string) =>
+    host.handled.has(id) || host.refused.has(id) || facts.passed.has(id);
+  const isLeft = ({ id, store, seq, project }: Copy) =>
+    id !== name && store === hearing.store && seq < at && sees(level, project) && !isDone(id);
+  if (copies.some((copy) => isLeft(copy) && !host.open.some((open) => open.name === copy.id)))
+    faults.push("2: the host gets a copy before an older one that it has not handled");
+  if (
+    hearing.behind.some(
+      (gap) => !facts.gaps.has(gap) && !host.open.some((open) => open.name === gap)
+    )
+  )
+    faults.push("2: the host gets a copy before the gap of its page");
+  return { facts: next, faults };
+}
+
+/** @internal The messages absent after a restore until the host has saved its loss. */
+export function losses(facts: Facts, { level, host, copies, store }: Seen): readonly Copy[] {
+  if ([...host.gaps].some((gap) => gap.includes(`/${store}/`))) return [];
+  const stands = new Set(copies.filter((copy) => copy.store === store).map(({ id }) => id));
+  return copies.filter(
+    ({ id, project }) =>
+      !stands.has(id) &&
+      sees(level, project) &&
+      !host.handled.has(id) &&
+      !host.refused.has(id) &&
+      !facts.passed.has(id)
+  );
+}
+
+export function mailMissing(facts: Facts, seen: Seen, gaps: number): readonly string[] {
+  const { level, host, copies, store, last } = seen;
+  const missing: string[] = [];
+  if (
+    copies.some(
+      ({ id, project, store: own }) =>
+        own === store &&
+        sees(level, project) &&
+        !host.handled.has(id) &&
+        !host.refused.has(id) &&
+        !facts.passed.has(id)
+    )
+  )
+    missing.push("1: a message that the session may see never comes to its end");
+  if (losses(facts, seen).length > 0)
+    missing.push("1: a message is gone, and the host has saved no gap that says so");
+  if (gaps > 0) missing.push("1: a gap is never confirmed");
+  if ([...facts.slept.gaps].some(([name, word]) => word === "has to" && host.gaps.has(name)))
+    missing.push(
+      "follows: the host saves the gap after a lost list, and never hears that they slept"
+    );
+  if (facts.place.seq !== last) missing.push("way out: the place does not reach the end");
+  if (facts.isSilent) missing.push("silence: the host never hears that its mail moves again");
+  return missing;
+}

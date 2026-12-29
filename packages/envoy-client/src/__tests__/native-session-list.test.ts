@@ -1,0 +1,555 @@
+import { expect, test } from "bun:test";
+import {
+  ack,
+  copy,
+  currentReceipt,
+  gap,
+  giveGap,
+  idle,
+  known,
+  list,
+  messages,
+  page,
+  Rig,
+  reconnect,
+  STORED,
+  saveAll,
+  saves,
+  withOptions,
+} from "../../test/native/session-bench";
+import { heartbeatFence, openCalls } from "../native/session";
+
+test("FO1: presence readiness is followed by sign-in alone and then the first read", () => {
+  const rig = new Rig().event({ kind: "time" });
+  expect(rig.calls("list")).toHaveLength(0);
+  rig.event({ kind: "up" }).run();
+  expect(rig.calls("mail")).toHaveLength(0);
+  expect(rig.last("list").request).toMatchObject({
+    verb: "list",
+    request: { start: true, add: [], whole: false },
+  });
+  rig.answer("list", { status: "stored", list, added: [], refused: [] });
+  expect(rig.acts.some((act) => act.kind === "ready")).toBe(true);
+  expect(rig.last("mail").request).toMatchObject({
+    verb: "mail",
+    request: expect.objectContaining({ after: new Map() }),
+  });
+});
+
+for (const refused of [false, true]) {
+  test(`FO2: crash before ${refused ? "saving a refusal" : "the follow answer"} replays only the saved pending wish`, () => {
+    const options = {
+      isNew: false,
+      changes: [{ id: "follow", topic: "T", kind: "follow" as const }],
+    };
+    const rig = withOptions(options).start();
+    expect(rig.calls("list")[0]).toMatchObject({
+      request: { request: { start: true, whole: false, add: [] } },
+    });
+    expect(rig.last("list").request).toMatchObject({ request: { start: false, add: ["T"] } });
+    if (refused)
+      rig.answer("list", {
+        status: "stored",
+        list,
+        added: [],
+        refused: [{ topic: "T", reason: "future_reason" }],
+      });
+    const restart = withOptions(options).start();
+    expect(restart.last("list").request).toMatchObject({ request: { start: false, add: ["T"] } });
+    if (refused) {
+      saveAll(restart);
+      restart.answer("list", {
+        status: "stored",
+        list,
+        added: [],
+        refused: [{ topic: "T", reason: "future_reason" }],
+      });
+      expect(
+        saves(restart).flatMap((act) => (act.kind === "save" ? act.news.refused : []))
+      ).toEqual([{ topic: "T", reason: "future_reason" }]);
+    }
+  });
+}
+
+test("FO4: not-known whole recovery retries save after five seconds before signing in empty", () => {
+  const rig = new Rig().event({ kind: "up" }).run().answer("list", { status: "no_list" });
+  expect(rig.acts.filter((act) => act.kind === "whole")).toHaveLength(1);
+  rig.event({ kind: "whole", words: "not-known" }).run();
+  const saving = saves(rig).at(-1);
+  if (saving?.kind !== "save") throw new Error("no loss save");
+  expect(saving.news.followsGone).toBe(true);
+  expect(rig.calls("list")).toHaveLength(1);
+  rig.event({ kind: "save-failed", id: saving.id }).run().advance(4999);
+  expect(saves(rig)).toHaveLength(1);
+  rig.advance(5000);
+  expect(saves(rig)).toHaveLength(2);
+  expect(rig.calls("list")).toHaveLength(1);
+  rig.event({ kind: "saved", id: saving.id }).run();
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: true, whole: true, add: [] },
+  });
+});
+
+for (const isCrashed of [false, true]) {
+  test(`FO5: a remembered list goes out after its mark is saved, and its gap says the follows slept${isCrashed ? ", also after a crash" : ""}`, () => {
+    const savedList = { at: { logId: "l1", listSeq: 1n }, topics: ["T"] };
+    const whole = { ...list, topics: ["T"] };
+    let rig = withOptions({ isNew: false, changes: [], savedList }).event({ kind: "up" }).run();
+    rig.answer("list", { status: "no_list" });
+    const mark = saves(rig).at(-1);
+    if (mark?.kind !== "save") throw new Error("the mark is not saved");
+    expect(mark.news.listWasAsked).toBe(true);
+    expect(rig.calls("list")).toHaveLength(1);
+    rig.event({ kind: "saved", id: mark.id }).run();
+    expect(rig.last("list").request).toMatchObject({ request: { whole: true, add: ["T"] } });
+    rig.answer("list", { ...STORED, list: whole });
+    if (isCrashed) {
+      rig = withOptions({ isNew: false, changes: [], savedList, listWasAsked: true });
+      rig
+        .event({ kind: "up" })
+        .run()
+        .answer("list", { ...STORED, list: whole });
+    }
+    rig.answer("mail", page([], 0n, { gaps: [gap()] }));
+    expect(rig.given()[0]).toMatchObject({ item: { kind: "gap", followsSlept: true } });
+    giveGap(rig, "handled");
+    reconnect(rig).answer("mail", page([], 0n));
+    expect(rig.given()).toHaveLength(1);
+  });
+}
+
+for (const crashed of [false, true]) {
+  test(`FO5: slept-topic gap ${crashed ? "after restart" : "after whole storage"} retains its durable association`, () => {
+    let rig = new Rig().event({ kind: "up" }).run().answer("list", { status: "no_list" });
+    rig.event({ kind: "whole", words: [{ id: "t", topic: "T", kind: "follow" }] }).run();
+    rig.answer("list", {
+      status: "stored",
+      list: { ...list, topics: ["T"] },
+      added: [],
+      refused: [],
+    });
+    if (crashed) rig = withOptions({ isNew: false, changes: [], listWasAsked: true }).start();
+    rig.answer("mail", page([], 0n, { gaps: [gap()] }));
+    expect(rig.given()[0]).toMatchObject({ item: { kind: "gap", followsSlept: true } });
+    giveGap(rig, "handled");
+    ack(rig);
+    expect(currentReceipt(rig).gaps).toEqual([gap()]);
+  });
+}
+
+test("FO9: an ignored older list answer ends its try without clearing the newer wait", () => {
+  const rig = idle();
+  saveAll(rig);
+  rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
+  const first = rig.last("list");
+  rig.advance(5000);
+  const second = rig.last("list");
+  rig
+    .event({
+      kind: "answer",
+      call: first.call,
+      answer: { request_id: "a", result: { status: "stored", list, added: [], refused: [] } },
+    })
+    .run();
+  rig.event({ kind: "changes", changes: [{ id: "b", topic: "B", kind: "follow" }] }).run();
+  expect(rig.last("list").call).toBe(second.call);
+  rig
+    .event({
+      kind: "answer",
+      call: second.call,
+      answer: { request_id: "b", result: { status: "stored", list, added: [], refused: [] } },
+    })
+    .run();
+  expect(openCalls(rig.state).has(first.call)).toBe(false);
+  expect(openCalls(rig.state).has(second.call)).toBe(false);
+});
+
+test("FO10: stored lists and no_list reads repeat with growing pauses, never a loop", () => {
+  const rig = new Rig().start();
+  for (const [at, next] of [
+    [0, 5000],
+    [5000, 15000],
+    [15000, 35000],
+    [35000, 65000],
+  ] as const) {
+    rig.advance(at);
+    const call = rig.last("mail");
+    rig
+      .event({
+        kind: "answer",
+        call: call.call,
+        answer: { request_id: "x", refusal: { code: "no_list" } },
+      })
+      .run();
+    rig.answer("list", { status: "stored", list, added: [], refused: [] });
+    const calls = rig.calls("mail").length;
+    rig.advance(next - 1);
+    expect(rig.calls("mail")).toHaveLength(calls);
+    rig.advance(next);
+    expect(rig.calls("mail")).toHaveLength(calls + 1);
+  }
+});
+
+test("FO10: an older no_list answer keeps the repeat's wait and both answers begin one whole recovery", () => {
+  const rig = idle();
+  saveAll(rig);
+  rig.event({ kind: "changes", changes: [{ id: "end", topic: "T", kind: "unfollow" }] }).run();
+  const older = rig.last("list");
+  rig.advance(5000);
+  const newer = rig.last("list");
+  const count = rig.calls("list").length;
+  rig
+    .event({
+      kind: "answer",
+      call: older.call,
+      answer: { request_id: "older", result: { status: "no_list" } },
+    })
+    .run();
+  saveAll(rig);
+  expect(rig.calls("list")).toHaveLength(count);
+  expect(openCalls(rig.state).has(newer.call)).toBe(true);
+  rig
+    .event({
+      kind: "answer",
+      call: newer.call,
+      answer: { request_id: "newer", result: { status: "no_list" } },
+    })
+    .run();
+  saveAll(rig);
+  expect(rig.calls("list")).toHaveLength(count + 1);
+  expect(rig.last("list").request).toMatchObject({ request: { whole: true } });
+});
+
+test("FO11: service refusal news remains one durable save and does not hold back mail", () => {
+  const rig = idle()
+    .event({
+      kind: "changes",
+      changes: ["T1", "T2", "T3"].map((topic) => ({ id: topic, topic, kind: "follow" })),
+    })
+    .run();
+  saveAll(rig);
+  rig.answer("list", {
+    status: "stored",
+    list: { ...list, topics: ["T2", "T3"], leaves_out: [{ topic: "T2", what: ["future_gap"] }] },
+    added: [],
+    refused: [{ topic: "T1", reason: "future_reason", instead: "other" }],
+  });
+  const saving = saves(rig).at(-1);
+  expect(saving).toMatchObject({
+    news: {
+      refused: [{ topic: "T1", reason: "future_reason", instead: "other" }],
+      list: { leavesOut: [{ topic: "T2", what: ["future_gap"] }] },
+    },
+  });
+  if (saving?.kind !== "save") throw new Error("no save");
+  rig.event({ kind: "save-failed", id: saving.id }).run();
+  rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(1) } }).run();
+  expect(messages(rig)).toEqual(["m1"]);
+  const count = rig.calls("list").length;
+  rig.advance(5000);
+  expect(rig.calls("list")).toHaveLength(count);
+  rig.event({ kind: "saved", id: saving.id }).run();
+  expect(rig.state.follows.changes.size).toBe(0);
+});
+
+for (const path of ["heartbeat", "later-list", "slow-save"] as const) {
+  test(`FO12: taken-off through ${path} is saved once and only then acknowledged`, () => {
+    const rig = idle();
+    saveAll(rig);
+    if (path === "later-list") {
+      rig.event({ kind: "changes", changes: [{ id: "c", topic: "T3", kind: "follow" }] }).run();
+      rig.answer("list", {
+        status: "stored",
+        list: { ...list, topics: ["T2", "T3"], taken_off: new Map([["future_reason", ["T1"]]]) },
+        added: [],
+        refused: [],
+      });
+    } else {
+      const mail = { ...known(), taken_off: new Map([["future_reason", ["T1"]]]) };
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+    }
+    expect(saves(rig).flatMap((act) => (act.kind === "save" ? act.news.takenOff : []))).toEqual([
+      { topic: "T1", reason: "future_reason" },
+    ]);
+    if (path === "slow-save") {
+      rig.advance(600_000);
+      expect(
+        saves(rig).flatMap((act) => (act.kind === "save" ? act.news.takenOff : []))
+      ).toHaveLength(1);
+    }
+    saveAll(rig);
+    expect(rig.last("list").request).toMatchObject({ request: { saved: ["T1"], add: [] } });
+  });
+}
+
+test("FO13: ending a topic does not filter its buffered or later stored copies", () => {
+  const rig = new Rig()
+    .start()
+    .answer("mail", page(Array.from({ length: 20 }, (_, at) => copy(at + 1))));
+  rig.event({ kind: "changes", changes: [{ id: "end", topic: "T", kind: "unfollow" }] }).run();
+  rig.answer("list", { status: "stored", list, added: [], refused: [] });
+  rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(21) } }).run();
+  for (let seq = 1; seq <= 16; seq++) rig.word(`m${seq}`, "handled");
+  rig.answer("mail", page([copy(21)]));
+  expect(messages(rig).slice(16)).toEqual(["m17", "m18", "m19", "m20", "m21"]);
+});
+
+for (const rights of [false, true]) {
+  test(`FO15: ${rights ? "rights change" : "connection break"} repeats an unanswered first start alone`, () => {
+    const rig = withOptions({ isNew: true, changes: [{ id: "t", topic: "T", kind: "follow" }] })
+      .event({ kind: "up" })
+      .run();
+    if (rights) rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+    else reconnect(rig);
+    expect(rig.calls("list")).toHaveLength(2);
+    expect(rig.last("list").request).toMatchObject({
+      request: { start: true, new_session: true, whole: false, add: [] },
+    });
+    expect(rig.calls("mail")).toHaveLength(0);
+  });
+}
+
+test("FO17: a newer same-topic wish retains the oldest unanswered change time", () => {
+  const rig = idle()
+    .event({ kind: "changes", changes: [{ id: "a", topic: "T", kind: "follow" }] })
+    .run();
+  rig
+    .advance(100_000)
+    .event({ kind: "changes", changes: [{ id: "b", topic: "T", kind: "unfollow" }] })
+    .run();
+  rig.advance(120_000);
+  expect(rig.acts).toContainEqual({
+    kind: "tell",
+    notice: { kind: "changes-silent", since: 0, topics: ["T"] },
+  });
+});
+
+for (const start of ["change", "restart", "whole", "known-whole"] as const) {
+  test(`FO17: ${start} later topic waits alone while mail and other topics continue`, () => {
+    const pending = [
+      { id: "a", topic: "A", kind: "follow" as const },
+      { id: "b", topic: "B", kind: "follow" as const },
+    ];
+    const rig =
+      start === "whole" || start === "known-whole"
+        ? withOptions({
+            isNew: false,
+            changes: [],
+            ...(start === "known-whole"
+              ? { savedList: { at: { logId: "l1", listSeq: 1n }, topics: ["A", "B"] } }
+              : {}),
+          })
+            .event({ kind: "up" })
+            .run()
+            .answer("list", { status: "no_list" })
+        : withOptions({ isNew: false, changes: pending }).start();
+    if (start === "whole") rig.event({ kind: "whole", words: pending }).run();
+    saveAll(rig);
+    rig.answer("list", {
+      status: "stored",
+      list: { ...list, list_id: "later-list", topics: ["B"] },
+      added: [],
+      refused: [],
+      later: { topics: ["A"], retry_after_ms: 30_000 },
+    });
+    expect(rig.state.follows.firstList).toBeDefined();
+    const made = saves(rig).flatMap((act) => (act.kind === "save" ? (act.news.changes ?? []) : []));
+    if (start === "known-whole")
+      expect(made).toEqual([{ id: "later-list/A", topic: "A", kind: "follow" }]);
+    if (rig.calls("mail").length > 0) rig.answer("mail", page());
+    rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(1) } }).run();
+    expect(messages(rig)).toEqual(["m1"]);
+    rig.advance(29_999);
+    const count = rig.calls("list").length;
+    rig.advance(30_000);
+    expect(rig.calls("list")).toHaveLength(count + 1);
+    expect(rig.last("list").request).toMatchObject({ request: { start: false, add: ["A"] } });
+  });
+}
+
+test("FO18: late heartbeat, rights and changes cannot revive an ended session", () => {
+  const rig = idle();
+  const fence = heartbeatFence(rig.state);
+  rig.event({ kind: "end", withinMs: 5000 }).run();
+  const call = rig.last("list");
+  rig
+    .event({
+      kind: "answer",
+      call: call.call,
+      answer: { request_id: "end", result: { status: "ended" } },
+    })
+    .run();
+  const count = rig.calls("list").length;
+  rig.event({ kind: "heartbeat", fence, mail: { ...known(), list_seq: null } });
+  rig
+    .event({ kind: "rights" })
+    .event({ kind: "up" })
+    .event({ kind: "changes", changes: [{ id: "x", topic: "T", kind: "follow" }] })
+    .run();
+  expect(rig.calls("list")).toHaveLength(count);
+});
+
+test("FO4: a changed list below its own base asks the host for the whole list without telling it a topic is gone", () => {
+  const high = { ...list, list_seq: 9_000_000n, topics: ["T", "U"] };
+  const rig = withOptions({
+    isNew: false,
+    changes: [],
+    savedList: {
+      at: { logId: "l1", listSeq: 9_000_000n },
+      topics: ["T", "U"],
+    },
+  })
+    .event({ kind: "up" })
+    .run();
+  rig.answer("list", { ...STORED, list: high }).answer("mail", page());
+  saveAll(rig);
+  rig.event({ kind: "changes", changes: [{ id: "end-U", topic: "U", kind: "unfollow" }] }).run();
+  expect(rig.last("list").request).toMatchObject({
+    request: {
+      start: false,
+      base: { log_id: "l1", list_seq: 9_000_000n },
+    },
+  });
+  const before = rig.acts.length;
+  rig.answer("list", { status: "changed", list: { ...list, list_seq: 12n, topics: ["U"] } });
+  expect(
+    rig.acts.slice(before).flatMap((act) => (act.kind === "save" ? act.news.takenOff : []))
+  ).toEqual([]);
+  expect(rig.acts.slice(before).filter((act) => act.kind === "whole")).toHaveLength(1);
+  rig
+    .event({
+      kind: "whole",
+      words: [
+        { id: "t", topic: "T", kind: "follow" },
+        { id: "u", topic: "U", kind: "follow" },
+      ],
+    })
+    .run();
+  saveAll(rig);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: true, whole: false, base: { log_id: "l1", list_seq: 12n }, add: [] },
+  });
+});
+
+test("FO17: a restarted program signs in before retrying its unanswered later topic", () => {
+  const rig = withOptions({ isNew: false, changes: [{ id: "a", topic: "A", kind: "follow" }] });
+  rig.event({ kind: "up" }).run();
+  expect(rig.calls("list")).toHaveLength(1);
+  expect(rig.last("list").request).toMatchObject({ request: { start: true, add: [] } });
+  rig.answer("list", STORED).answer("mail", page());
+  rig.answer("list", { ...STORED, later: { topics: ["A"], retry_after_ms: 30_000 } });
+  rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(1) } }).run();
+  expect(messages(rig)).toEqual(["m1"]);
+});
+
+test("FO5: a first page that names only a gap which the host has saved already ends the mark", () => {
+  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: ["T"] };
+  const whole = { ...list, topics: ["T"] };
+  const rig = withOptions({ isNew: false, changes: [], savedList }).event({ kind: "up" }).run();
+  rig.answer("list", { ...STORED, list: whole }).answer("mail", page([], 0n, { gaps: [gap()] }));
+  saveAll(rig);
+  giveGap(rig, "handled");
+  expect(rig.state.mailbox.savedGaps).toEqual([gap()]);
+  const mail = { ...known(1n), list_seq: null, gaps: true };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.answer("list", { status: "no_list" });
+  saveAll(rig);
+  rig.answer("list", { ...STORED, list: { ...whole, list_seq: 2n } });
+  saveAll(rig);
+  const before = rig.given().length;
+  rig.answer("mail", page([copy(1)], 1n, { gaps: [gap()] }));
+  expect(rig.given().slice(before)).toMatchObject([{ item: { kind: "message" } }]);
+  expect(saves(rig).at(-1)?.news.listAskIsOver).toBe(true);
+});
+
+test("FO4: while the save of the recovered list fails, nothing signs in and no page can end the mark", () => {
+  const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] };
+  const lower = { status: "changed", list: { ...list, list_seq: 12n, topics: ["U"] } };
+  const rig = withOptions({ isNew: false, changes: [], savedList }).event({ kind: "up" }).run();
+  rig.answer("list", lower).event({
+    kind: "whole",
+    words: [
+      { id: "t", topic: "T", kind: "follow" },
+      { id: "u", topic: "U", kind: "follow" },
+    ],
+  });
+  rig.run();
+  const calls = () => rig.calls("list").length + rig.calls("mail").length;
+  const before = calls();
+  for (let tries = 0; tries < 3; tries++) {
+    const id = rig.state.saving?.id;
+    if (id === undefined) throw new Error("no save is open");
+    expect(saves(rig).at(-1)).toMatchObject({
+      news: { takenOn: [{ topic: "T", reason: "changed_elsewhere" }], takenOff: [] },
+    });
+    rig.event({ kind: "save-failed", id }).run();
+    rig.advance(rig.now + 5000);
+  }
+  expect(calls()).toBe(before);
+  saveAll(rig);
+  expect(rig.calls("list").length + rig.calls("mail").length).toBe(before + 1);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: true, whole: false, base: { log_id: "l1", list_seq: 12n } },
+  });
+});
+
+test.each([
+  { what: "no_list", answer: { status: "no_list" }, isAsked: false },
+  {
+    what: "a lower list",
+    answer: { status: "changed", list: { ...list, list_seq: 12n, topics: [] } },
+    isAsked: true,
+  },
+])(
+  "FO6: a page asked for before $what is not the first one after the whole list",
+  ({ answer, isAsked }) => {
+    const at = { logId: "l1", listSeq: 9_000_000n };
+    const rig = withOptions({ isNew: false, changes: [], savedList: { at, topics: ["T"] } });
+    const high = { ...list, list_seq: 9_000_000n, topics: ["T"] };
+    rig
+      .event({ kind: "up" })
+      .run()
+      .answer("list", { ...STORED, list: high });
+    const early = rig.last("mail").call;
+    rig.event({ kind: "changes", changes: [{ id: "v", topic: "V", kind: "follow" }] }).run();
+    rig.answer("list", answer);
+    saveAll(rig);
+    if (isAsked) {
+      rig.event({ kind: "whole", words: [{ id: "t", topic: "T", kind: "follow" }] }).run();
+      rig.answer("list", answer);
+    }
+    const lost = page([copy(1)], 1n, { gaps: [gap()] });
+    const before = rig.given().length;
+    rig
+      .event({ kind: "answer", call: early, answer: { request_id: `${early}`, result: lost } })
+      .run();
+    expect(rig.given()).toHaveLength(before);
+    expect(rig.state.follows.listWasAsked).toBe(true);
+    saveAll(rig);
+    rig.answer("list", { ...STORED, list: { ...high, list_seq: 9_000_001n } });
+    saveAll(rig);
+    expect(rig.last("mail").call).toBeGreaterThan(early);
+    rig.answer("mail", lost);
+    expect(rig.given().at(before)).toMatchObject({ item: { kind: "gap", followsSlept: true } });
+    giveGap(rig, "handled");
+    expect(messages(rig)).toEqual(["m1"]);
+  }
+);
+
+test("rule 13: a restart whose whole list hears changed signs in on the other list before it reads", () => {
+  const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+  const rig = withOptions({ changes: [], isNew: false, savedList }).event({ kind: "up" }).run();
+  rig.answer("list", { status: "no_list" });
+  saveAll(rig);
+  const other = { ...list, list_seq: 12n, topics: ["T"] };
+  rig.answer("list", { status: "changed", context_id: "c", list: other });
+  saveAll(rig);
+  expect(rig.calls("list")).toHaveLength(3);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: true, whole: false, base: { log_id: "l1", list_seq: 12n }, add: [] },
+  });
+  expect(rig.calls("mail")).toEqual([]);
+  rig.answer("list", { ...STORED, list: { ...other, list_seq: 13n } });
+  expect(rig.calls("mail")).toHaveLength(1);
+});
