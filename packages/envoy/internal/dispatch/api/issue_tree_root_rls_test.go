@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/multitracer"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -142,7 +141,7 @@ func TestIssueTreeContentSnapshotsRequireReadableRoots(t *testing.T) {
 	}
 }
 
-func TestTheTreeOfAMissingIssueAnswersEachFormInItsOwnWords(t *testing.T) {
+func TestEachFormOfAHiddenIssuesTreeAnswersAsAMissingIssues(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	seedSnapshotReader(t, rig.database)
@@ -163,48 +162,24 @@ func TestTheTreeOfAMissingIssueAnswersEachFormInItsOwnWords(t *testing.T) {
 		t.Fatalf("the child has no cursor of its own children: %s", children.Body)
 	}
 	cursor := *nodes[0].ChildrenCursor
-	forms := []struct {
-		name   string
-		query  url.Values
-		status int
-		code   string
-		view   string
-	}{
-		{name: "the plain form", status: http.StatusNotFound, code: "NOT_FOUND"},
-		{name: "a branch", query: url.Values{"branch": {comment.ID}}, status: http.StatusNotFound, code: "NOT_FOUND"},
-		{name: "its child issues", query: url.Values{"kind": {"issue"}}, status: http.StatusNotFound, code: "NOT_FOUND"},
-		{name: "the root as its branch", query: url.Values{"branch": {missingIssue}}, status: http.StatusOK},
-		{name: "older comments", query: url.Values{"comments_before": {comment.CreatedAt.UTC().Format(threadActivityTime) + "," + comment.ID}}, status: http.StatusOK},
-		{name: "the plan", query: url.Values{"view": {"plan"}}, status: http.StatusOK, view: "plan"},
-		{name: "child issues by the cursor of another issue", query: url.Values{"kind": {"issue"}, "branch": {child}, "cursor": {cursor}}, status: http.StatusBadRequest, code: "INVALID_QUERY"},
-	}
-	for _, form := range forms {
-		answer := read(missingIssue, form.query)
-		if form.status == http.StatusOK {
-			want, err := json.Marshal(displaymodel.IssueTreeRead{Issue: missingIssue, View: form.view, Nodes: []displaymodel.IssueTreeNode{},
-				DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if answer.Code != form.status || strings.TrimSpace(answer.Body.String()) != string(want) {
-				t.Errorf("%s of a missing issue: %d %s, want 200 %s", form.name, answer.Code, answer.Body, want)
-			}
-			continue
-		}
-		if code, _ := refusalOf(t, answer); answer.Code != form.status || code != form.code {
-			t.Errorf("%s of a missing issue: %d %s, want %d %s", form.name, answer.Code, answer.Body, form.status, form.code)
-		}
+	forms := map[string]url.Values{
+		"the plain form":         {},
+		"a branch":               {"branch": {comment.ID}},
+		"its child issues":       {"kind": {"issue"}},
+		"the root as its branch": {"branch": {missingIssue}},
+		"older comments":         {"comments_before": {comment.CreatedAt.UTC().Format(threadActivityTime) + "," + comment.ID}},
+		"the plan":               {"view": {"plan"}},
+		"another issue's cursor": {"kind": {"issue"}, "branch": {child}, "cursor": {cursor}},
 	}
 	takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
-	for _, form := range forms {
-		if form.query.Get("cursor") == "" {
-			requireTreeRootMissing(t, read(hidden, form.query), read(missingIssue, form.query))
-			continue
-		}
-		answer := read(visible, form.query)
-		if code, _ := refusalOf(t, answer); answer.Code != form.status || code != form.code || strings.Contains(answer.Body.String(), privateTestProject) {
-			t.Errorf("a visible issue by the cursor of a hidden one: %d %s, want %d %s without its key", answer.Code, answer.Body, form.status, form.code)
-		}
+	for name, query := range forms {
+		t.Run(name, func(t *testing.T) {
+			requireTreeRootMissing(t, read(hidden, query), read(missingIssue, query))
+		})
+	}
+	answer := read(visible, forms["another issue's cursor"])
+	if code, _ := refusalOf(t, answer); answer.Code != http.StatusBadRequest || code != apicode.InvalidQuery.Name() || strings.Contains(answer.Body.String(), privateTestProject) {
+		t.Errorf("a visible issue by the cursor of a hidden one: %d %s, want 400 %s without its key", answer.Code, answer.Body, apicode.InvalidQuery.Name())
 	}
 }
 

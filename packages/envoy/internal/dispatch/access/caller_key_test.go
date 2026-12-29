@@ -1,6 +1,7 @@
 package access
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,6 +32,11 @@ func TestTwoCallersShareAKeyOnlyWhereTheyResolveAlike(t *testing.T) {
 			shared++
 			if !ResolvesAlike(a, b) {
 				t.Errorf("%s and %s share a key, but see what each may see alone", one, other)
+			}
+			resolvedA, errA := visibilityCredentialOf(a)
+			resolvedB, errB := visibilityCredentialOf(b)
+			if !reflect.DeepEqual(resolvedA, resolvedB) || (errA == nil) != (errB == nil) {
+				t.Errorf("%s and %s share a key, but are read by the credentials %+v (%v) and %+v (%v)", one, other, resolvedA, errA, resolvedB, errB)
 			}
 		}
 	}

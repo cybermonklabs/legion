@@ -45,6 +45,7 @@ type Runs struct {
 		Faults int `json:"faults"`
 	} `json:"mixed"`
 	QuietFor seconds `json:"quiet_for"`
+	Words    Words   `json:"words"`
 }
 
 // Script is what happens from outside, in order, the calls at which the faults go in, and, where the
@@ -164,7 +165,7 @@ func Read(raw []byte) (Runs, error) {
 			}
 		}
 	}
-	return runs, nil
+	return runs, runs.readWords()
 }
 
 func kindOf(call string) string { return call[:strings.LastIndex(call, " ")] }

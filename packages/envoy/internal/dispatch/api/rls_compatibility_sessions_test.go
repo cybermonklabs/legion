@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -6,11 +8,15 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 type compatibilitySessionExpected struct {
 	check      bool
 	status     int
+	refused    bool
+	code       string
 	eventType  string
 	maxEventID int64
 	actorID    string
@@ -129,6 +135,9 @@ func (world *compatibilityWorld) prepareSessionDrive(
 		"POST /search-records/{id}/opened-hits", "PUT /projects/{key}/controller":
 		return compatibilitySessionExpected{check: true, status: http.StatusForbidden}
 	}
+	if key == "POST /artifacts/{id}/edits" && strings.HasSuffix(drive.name, ": an answered question block taken out") {
+		return compatibilitySessionExpected{check: true, status: http.StatusConflict, code: apicode.AnsweredAskKept.Name()}
+	}
 	actor, _ := body["actor"].(map[string]any)
 	actorID, _ := actor["id"].(string)
 	if key == "POST /projects" {
@@ -185,6 +194,7 @@ func (world *compatibilityWorld) prepareSessionDrive(
 	return compatibilitySessionExpected{
 		check:      true,
 		status:     drive.status,
+		refused:    drive.status >= http.StatusBadRequest,
 		eventType:  admit.eventType,
 		maxEventID: world.maxEventID(t),
 		actorID:    actorID,
@@ -203,21 +213,28 @@ func (world *compatibilityWorld) requireSessionOutcome(
 	if answer.Code != expected.status {
 		t.Fatalf("the session drive %s answers %d %s, want its contract's %d", drive.name, answer.Code, cutBody(answer.Body.String()), expected.status)
 	}
+	if expected.code != "" && gateRefusalOf(answer).Code != expected.code {
+		t.Fatalf("the session drive %s answers %s, want its contract's %s", drive.name, cutBody(answer.Body.String()), expected.code)
+	}
 	if expected.eventType != "" {
+		want := 1
+		if expected.refused {
+			want = 0
+		}
 		var matched int
 		if err := world.tour.database.Pool.QueryRow(t.Context(), `
 			select count(*) from events
 			where id > $1 and type = $2 and actor->>'kind' = 'session' and actor->>'id' = $3`,
-			expected.maxEventID, expected.eventType, expected.actorID).Scan(&matched); err != nil || matched != 1 {
-			t.Fatalf("the session drive %s recorded %d %s events by session %s (%v), want 1",
-				drive.name, matched, expected.eventType, expected.actorID, err)
+			expected.maxEventID, expected.eventType, expected.actorID).Scan(&matched); err != nil || matched != want {
+			t.Fatalf("the session drive %s recorded %d %s events by session %s (%v), want %d",
+				drive.name, matched, expected.eventType, expected.actorID, err, want)
 		}
 	}
 	if expected.storedSQL != "" {
 		var ok bool
-		if err := world.tour.database.Pool.QueryRow(t.Context(), expected.storedSQL, expected.storedKey).Scan(&ok); err != nil || !ok {
-			t.Fatalf("the session drive %s did not persist its expected state for %s: ok=%t (%v)",
-				drive.name, expected.storedKey, ok, err)
+		if err := world.tour.database.Pool.QueryRow(t.Context(), expected.storedSQL, expected.storedKey).Scan(&ok); err != nil || ok == expected.refused {
+			t.Fatalf("the session drive %s left its state for %s at %t (%v), want %t",
+				drive.name, expected.storedKey, ok, err, !expected.refused)
 		}
 	}
 }

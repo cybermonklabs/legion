@@ -24,7 +24,7 @@ type noReaderReholdRig struct {
 	row     int64
 }
 
-func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *noReaderReholdRig {
+func newNoReaderReholdRig(t *testing.T, lingers bool, publisher notify.Roles) *noReaderReholdRig {
 	t.Helper()
 	ctx := context.Background()
 	rig := &noReaderReholdRig{pool: isolatedOutboxPool(t), records: record.NewStore(), clock: time.Now().UTC().Truncate(time.Microsecond)}
@@ -237,7 +237,7 @@ func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 			t.Fatalf("read the created_at of row %d: %v", rig.row, err)
 		}
 		if err := rig.runner.noticeAnswered(ctx, row, rig.notice, treeSnapshot{}, mustClaimToken(t, "LEGION-1", claim.RoleArchitect),
-			rig.notice.PublishKey(row), confirmedAnswer(notify.ReasonReceiptTimeout, "ses_arch")); err != nil {
+			rig.notice.PublishKey(row), notify.Published{}, confirmedAnswer(notify.ReasonReceiptTimeout, "ses_arch")); err != nil {
 			t.Fatalf("answer the publish: %v", err)
 		}
 		noCopy(t, rig)

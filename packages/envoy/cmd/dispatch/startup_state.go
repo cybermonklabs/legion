@@ -58,6 +58,7 @@ type startupState struct {
 	serveErr     <-chan error
 	gate         *readinessGate
 	observer     *accesslog.Observer
+	accessLines  *accesslog.Lines
 	registration *processes.Registration
 
 	runner          jobRunner
@@ -131,6 +132,7 @@ type startupState struct {
 	waitPush         func()
 	waitShares       func()
 	waitCancel       func()
+	waitMergeReads   func()
 	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer

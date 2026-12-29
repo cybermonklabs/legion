@@ -709,9 +709,11 @@ func ResolvesAlike(a, b model.Actor) bool {
 // CallerKey is a text that two callers share only where Resolve reads them as one caller (ResolvesAlike).
 func CallerKey(caller model.Actor) string {
 	credential := cmp.Or(caller.Credential, &model.Credential{})
+	visibility, err := visibilityCredentialOf(caller)
 	key, _ := json.Marshal([]any{
 		caller.Kind, caller.ID, caller.Owner, caller.Service, caller.Act != nil,
 		caller.Credential != nil, credential.Projects, credential.Session != "",
+		visibility, err != nil,
 	})
 	return string(key)
 }

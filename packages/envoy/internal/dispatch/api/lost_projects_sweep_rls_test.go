@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -8,8 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-const everyProjectsHolder = "holder-of-every-project@example.com"
 
 func untilPrivateRoutes(t *testing.T, served *server, read bool, driven func(name string) bool) map[string]bool {
 	t.Helper()

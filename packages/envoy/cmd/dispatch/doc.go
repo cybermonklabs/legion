@@ -262,14 +262,9 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// envoy_dispatch_outbox_fallback_copies_held and
-// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
-// fallback copies behind an earlier event. These
-// gauges omit owner labels because owner keys are private and unbounded.
-//
-// A held mention copy has no wait deadline. At MentionCopyHeldWarnAfter it logs one warning with
-// its owner, the earlier event and its publish_error. Each failed attempt to publish that earlier
-// event logs dispatch outbox: publish event at ERROR.
+// A mention waits behind an earlier event of its owner that its recipient may take first, until
+// model.IntentMaxRetryAge at the latest. Each failed attempt to publish that earlier event logs
+// dispatch outbox: publish event at ERROR.
 //
 // envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
 // readable documents made without a version guard. Dispatch accepts them until every deployed
@@ -306,6 +301,17 @@
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
+//
+// envoy_dispatch_priorities_request_duration_seconds{api, form, code} is a histogram of the
+// server's time for each priorities read, from the route taking the request to the end of its
+// answer's last write, or to its handler's return where it wrote nothing. api is v1 or v2, the
+// version whose route served the read. form is summary or full, the read the handler chose before
+// it read: summary for GET /api/v1/priorities?summary=true and for GET /api/v2/priorities with
+// limit=0 and no include=fault_issues, full for every other. code is the status class of the
+// answer: 4xx for a request its client closed, 5xx for a handler that panicked. A read that fails
+// is timed under the form it tried. A request whose handler noted no form, which is every other
+// route and a priorities read refused before it chose one, adds nothing. Its bounds are
+// metrics.LimitBuckets, from 5 ms to 60 s, with 300 ms among them.
 //
 // envoy_dispatch_caller_database_seconds_total{caller_kind} counts the requests' db_ms charged by
 // caller kind: person, session, token or address. It has no series for an individual caller.
@@ -369,7 +375,8 @@
 // and observed_timestamp_seconds gauges describe one upstream response: the highest used/limit
 // fraction seen for that exact reset. Each gauge name starts with github_api_rate_limit_.
 // latest_response_timestamp_seconds advances on a valid response even when the peak stays put.
-// The labels are installation (numeric), resource, source="response", and window_slot. Slots are
+// The labels are installation (numeric), resource, source="response", and window_slot, and no
+// app: the budget is the installation's, whichever App's token paid it. Slots are
 // local to this process. Pair them with the reset value and the scrape target, never with a slot
 // from another process. Each reset stays for five minutes after it ends. window_overflow is 1
 // by installation, resource and source when a reset did not fit; the observed peak is then only
@@ -377,15 +384,30 @@
 // cannot open a slot. An unrecognized installation, unknown resource, or incomplete set of rate
 // headers supplies no budget measurement.
 //
-// last_refusal_timestamp_seconds records only actual upstream refusals, by installation,
-// resource, source and class (primary or secondary), independent of the window slots. The
-// installation label is omitted when unknown, and an unknown resource is labelled unknown.
+// last_refusal_timestamp_seconds records only actual upstream refusals, by installation, app,
+// resource, source and class, independent of the window slots, and refusals_total counts them
+// under the same labels from the process's start, served at 0 for every class from a source's
+// first observed answer, so its first refusal counts in increase(). A refusal in a source's first
+// answer, or before the first scrape, still opens its series above 0, so a check that reads zero
+// refusals also reads the github_quota_refusal lines or last_refusal_timestamp_seconds, which no
+// refusal-free source holds. inspection_gaps_total counts, under the same labels but class, the
+// answers whose body the refusal rule needed and could not read whole. The installation label is
+// unknown for a credential the process cannot name, and is app-<id> for a call signed with the
+// App's JSON Web Token, which no installation's budget pays for and no window slot holds; app is
+// the App that minted the token or signed the call, where the process knows it; an unknown
+// resource is labelled unknown.
+// The class follows the refusal rule (githubrate.ReadAnswer). A 429 is a refusal. A 403 is one
+// unless its body's message is "Resource not accessible by integration" or "Must have admin
+// rights", whatever its headers say. A GraphQL HTTP 200 is one when its errors name a rate limit,
+// by type RATE_LIMITED or by a documented rate message. The class is primary for
+// X-RateLimit-Remaining 0, else secondary for any Retry-After, else the limit the body's
+// documented message names, else unclassified, which a reader counts as unknown. A successful
+// reply or an existing hold is not a refusal.
 // Each refusal also writes a github_quota_refusal record without request or response contents.
-// A GraphQL HTTP 200 needs a typed error or affirmative wording in the complete error
-// envelope. A GraphQL HTTP 403 or 429 can carry that envelope or a REST error message.
-// A successful reply or an existing hold is not a refusal.
-// github_quota_inspection_gap records response identity and time when the body cannot be
-// classified. The observation still retains independently valid header evidence.
+// github_quota_inspection_gap records response identity and time when the body cannot be read
+// whole; the refusal is then classed by its headers alone. The first answer of each source in each
+// clock hour writes github_quota_seen, so a reader can tell an hour with no refusal from an hour
+// the process never saw the credential.
 // A new process has no refusal timestamp until it sees one, not a zero series.
 //
 // envoy_dispatch_github_rate_publications_total{result} counts each github_rate message the
