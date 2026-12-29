@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -138,7 +138,7 @@
+@@ -139,7 +139,7 @@
  	return a.State == AgentRunning && a.ReportID == "" && (a.MayHaveAnswers || a.MarkID != "") && !a.isOwedEnd()
  }
  

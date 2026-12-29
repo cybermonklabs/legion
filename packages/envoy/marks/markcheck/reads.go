@@ -554,6 +554,12 @@ func (a *agent) follows(topics ...string) {
 	require.NoError(a.w.t, err)
 }
 
+func (a *agent) lastQuestion() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.question
+}
+
 // lastReport is the question that the agent has answered last, empty until it has answered the last one, and while it sleeps.
 func (a *agent) lastReport() string {
 	a.mu.Lock()

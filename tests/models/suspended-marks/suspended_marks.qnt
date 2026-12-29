@@ -965,10 +965,8 @@ module suspended_marks {
   pure def isLeft(x: World, s: str): bool = x.records.get(s).st == "running" and
     (not(isAtRest(x.records.get(s))) or x.mail.get(s).st != "missing" or x.roles.get(s).st != "missing")
   // The key of a mark holds one end. So answers to three marks go one after the other, and those take three rounds more.
-  pure def settle(x: World): World = {
-    val y = range(0, 6).foldl(finish(copyAll(allUp({ ...x, room: true }))), (z, _) => round(z))
-    if (SESSIONS.exists(s => isLeft(y, s))) range(0, 3).foldl(y, (z, _) => round(z)) else y
-  }
+  pure def settle(x: World): World =
+    range(0, 9).foldl(finish(copyAll(allUp({ ...x, room: true }))), (y, n) => if (n < 6 or SESSIONS.exists(s => isLeft(y, s))) round(y) else y)
   // What the services do while no process of an owner runs.
   pure def served(x: World): World =
     rolesPass(slicePass(copyAll(finish(copyAll(Set("F", "G", "R", "D").fold(OWNERS.fold(x, (y, p) => stop(y, p)), (y, p) => if (isUp(y, p)) y else start(y, p)))))))
@@ -1029,7 +1027,7 @@ module suspended_marks {
   pure val alone: World = { ...settle(suspend(settle(giveUp(marked, "P")), "P")), silent: SESSIONS.mapBy(_ => true) }
   // Mail has come for it, and "waits since" is the last write of fan-out's store.
   pure val woken: World = slicePass(copy(publish(alone, "a"), "F"))
-  type Scene = { world: World, owners: Set[str], acts: Set[str] }
+  type Scene = { owners: Set[str], acts: Set[str] }
   pure val marked: World = through(ownerLook(suspend(ready, "P"), "P", "mark"), "P")
   // The first agent has ended its session, and the second has signed in.
   pure val second: World = copy(agentPass(newAgent(through(leave(ready, "a"), "leave"), "P"), "a"), "F")
@@ -1048,30 +1046,56 @@ module suspended_marks {
   // The store of marks is lost while both processes of session a's owner are down, and an operator has
   // written `complete` for them.
   pure val orphaned: World = through(operatorCloses(lose(stop(stop(asleep, "P"), "Q"), Set("marks"))), "O")
+  // The worlds have a table of their own: a translation writes a table out at each use, and only the start of a search uses these.
+  pure val WORLDS: str -> World = Map(
+    "suspend" -> ready,
+    "freeze" -> marked,
+    "answered" -> answered,
+    "slice" -> marked,
+    "wake" -> asleep,
+    "logLoss" -> ready,
+    "owner" -> marked,
+    "loss" -> asleep,
+    "lossInSuspend" -> marked,
+    "lossInSlice" -> asleep,
+    "late" -> late,
+    "overtaken" -> overtaken,
+    "quiet" -> alone,
+    "lostWake" -> woken,
+    "restored" -> asleep,
+    "owners" -> asleep,
+    "gone" -> asleep,
+    "orphaned" -> orphaned,
+    "roles" -> asleep,
+    "outage" -> asleep,
+    "agents" -> second,
+    "leaves" -> marked,
+    "mute" -> { ...asleep, isMute: true }
+  )
   pure val SCENES: str -> Scene = Map(
-    "suspend" -> { world: ready, owners: Set("P"), acts: Set("suspend", "mail", "roleMail", "secondThoughts") },
-    "freeze" -> { world: marked, owners: Set("P"), acts: Set("suspend", "mail", "roleMail", "reader") },
-    "answered" -> { world: answered, owners: Set("P"), acts: Set("suspend", "mail", "roleMail", "reader") },
-    "slice" -> { world: marked, owners: Set("P"), acts: Set("suspend", "mail", "slice") },
-    "wake" -> { world: asleep, owners: Set("P"), acts: Set("suspend", "mail", "roleMail", "reader", "slice", "machines", "placeAges") },
-    "logLoss" -> { world: ready, owners: Set("P"), acts: Set("suspend", "mail", "lose", "slice", "secondThoughts") },
-    "owner" -> { world: marked, owners: Set("P", "Q"), acts: Set("suspend", "mail", "stopOwner", "marksAge", "operator", "claim", "secondThoughts") },
-    "loss" -> { world: asleep, owners: Set("P", "Q"), acts: Set("mail", "lose", "stopOwner", "claim", "placeAges") },
-    "lossInSuspend" -> { world: marked, owners: Set("P", "Q"), acts: Set("suspend", "mail", "lose", "claim", "secondThoughts") },
-    "lossInSlice" -> { world: asleep, owners: Set("P"), acts: Set("mail", "lose", "slice", "placeAges") },
-    "late" -> { world: late, owners: Set("P", "Q"), acts: Set("suspend", "claim", "secondThoughts") },
-    "overtaken" -> { world: overtaken, owners: Set("P", "Q"), acts: Set("suspend", "mail", "claim", "secondThoughts") },
-    "quiet" -> { world: alone, owners: Set("P", "Q"), acts: Set("suspend", "mail", "loseQuietly", "stopOwner", "claim", "machines", "operator") },
-    "lostWake" -> { world: woken, owners: Set("P", "Q"), acts: Set("loseQuietly", "stopOwner", "claim", "machines") },
-    "restored" -> { world: asleep, owners: Set("P", "Q"), acts: Set("restore", "mail", "loseQuietly", "lose", "stopOwner", "claim", "machines", "operator") },
-    "owners" -> { world: asleep, owners: Set("P", "S"), acts: Set("lose", "stopOwner", "claim") },
-    "gone" -> { world: asleep, owners: Set("P", "Q"), acts: Set("lose", "stopOwner", "claim", "close") },
-    "orphaned" -> { world: orphaned, owners: Set("P", "Q"), acts: Set("stopOwner", "claim", "close") },
-    "roles" -> { world: asleep, owners: Set("P"), acts: Set("suspend", "roleMail", "claim", "stopRoles", "operator") },
-    "outage" -> { world: asleep, owners: Set("P"), acts: Set("mail", "listAges", "stopReads", "lose") },
-    "agents" -> { world: second, owners: Set("P", "Q"), acts: Set("suspend", "mail", "leave", "marksAge", "lose") },
-    "leaves" -> { world: marked, owners: Set("P"), acts: Set("suspend", "mail", "leave", "listAges", "slice") },
-    "mute" -> { world: { ...asleep, isMute: true }, owners: Set("P"), acts: Set("mail", "slice", "mute", "placeAges") }
+    "suspend" -> { owners: Set("P"), acts: Set("suspend", "mail", "roleMail", "secondThoughts") },
+    "freeze" -> { owners: Set("P"), acts: Set("suspend", "mail", "roleMail", "reader") },
+    "answered" -> { owners: Set("P"), acts: Set("suspend", "mail", "roleMail", "reader") },
+    "slice" -> { owners: Set("P"), acts: Set("suspend", "mail", "slice") },
+    "wake" -> { owners: Set("P"), acts: Set("suspend", "mail", "roleMail", "reader", "slice", "machines", "placeAges") },
+    "logLoss" -> { owners: Set("P"), acts: Set("suspend", "mail", "lose", "slice", "secondThoughts") },
+    "owner" -> { owners: Set("P", "Q"), acts: Set("suspend", "mail", "stopOwner", "marksAge", "operator", "claim", "secondThoughts") },
+    "loss" -> { owners: Set("P", "Q"), acts: Set("mail", "lose", "stopOwner", "claim", "placeAges") },
+    "lossInSuspend" -> { owners: Set("P", "Q"), acts: Set("suspend", "mail", "lose", "claim", "secondThoughts") },
+    "lossInSlice" -> { owners: Set("P"), acts: Set("mail", "lose", "slice", "placeAges") },
+    "late" -> { owners: Set("P", "Q"), acts: Set("suspend", "claim", "secondThoughts") },
+    "overtaken" -> { owners: Set("P", "Q"), acts: Set("suspend", "mail", "claim", "secondThoughts") },
+    "quiet" -> { owners: Set("P", "Q"), acts: Set("suspend", "mail", "loseQuietly", "stopOwner", "claim", "machines", "operator") },
+    "lostWake" -> { owners: Set("P", "Q"), acts: Set("loseQuietly", "stopOwner", "claim", "machines") },
+    "restored" -> { owners: Set("P", "Q"), acts: Set("restore", "mail", "loseQuietly", "lose", "stopOwner", "claim", "machines", "operator") },
+    "owners" -> { owners: Set("P", "S"), acts: Set("lose", "stopOwner", "claim") },
+    "gone" -> { owners: Set("P", "Q"), acts: Set("lose", "stopOwner", "claim", "close") },
+    "orphaned" -> { owners: Set("P", "Q"), acts: Set("stopOwner", "claim", "close") },
+    "roles" -> { owners: Set("P"), acts: Set("suspend", "roleMail", "claim", "stopRoles", "operator") },
+    "outage" -> { owners: Set("P"), acts: Set("mail", "listAges", "stopReads", "lose") },
+    "agents" -> { owners: Set("P", "Q"), acts: Set("suspend", "mail", "leave", "marksAge", "lose") },
+    "leaves" -> { owners: Set("P"), acts: Set("suspend", "mail", "leave", "listAges", "slice") },
+    "mute" -> { owners: Set("P"), acts: Set("mail", "slice", "mute", "placeAges") }
   )
 
   var w: World
@@ -1079,7 +1103,7 @@ module suspended_marks {
   // since a fault may let it pass.
   action act(x: World): bool = all { x != w, w' = { ...x, age: x.age + 1 } }
   action do(x: World): bool = w' = x
-  action begins(scene: str): bool = w' = { ...SCENES.get(scene).world, scene: scene, scope: SCENES.get(scene).owners.map(sessionOf) }
+  action begins(scene: str): bool = w' = { ...WORLDS.get(scene), scene: scene, scope: SCENES.get(scene).owners.map(sessionOf) }
   action init = {
     nondet scene = SCENES.keys().oneOf()
     begins(scene)

@@ -512,12 +512,25 @@ func (t *turn) Stored(ctx context.Context, text string) (markstore.Value, error)
 	return value, err
 }
 
+// replacesTooSoon reports whether a write that is sent now takes the answer to one mark away, for none or for one to another
+// mark, and the slice has read no end that allows it. The write can land later, when the slice has read something else.
+func (t *turn) replacesTooSoon(at native.MarkKeyName, data []byte, revision uint64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	stored := t.bucket[at]
+	last, _ := native.DecodeAnswer(stored.Data)
+	next, _ := native.DecodeAnswer(data)
+	return at.Kind == native.MarkKindMail && stored.Revision == revision && last.ID != "" && next.ID != last.ID &&
+		!t.ended[last.ID] && !t.left[last.ID] && !t.readings[at.Session].Ends(last.ID)
+}
+
 func (t *turn) Write(ctx context.Context, text string, data []byte, revision uint64) error {
 	t.asks("write")
 	at, _ := native.ParseMarkKey(text)
 	if err := t.isDown("write " + at.Kind); err != nil {
 		return err
 	}
+	isWrong := t.replacesTooSoon(at, data, revision)
 	var stored markstore.Value
 	err := t.writes(ctx, func(isUnheard bool) error {
 		if t.bucket[at].Revision != revision {
@@ -538,8 +551,7 @@ func (t *turn) Write(ctx context.Context, text string, data []byte, revision uin
 			if data == nil && t.left[removed.ID] {
 				s.wasAnswered = false
 			}
-			next, _ := native.DecodeAnswer(data)
-			if removed.ID != "" && next.ID != removed.ID && !t.ended[removed.ID] && !t.left[removed.ID] && !t.readings[at.Session].Ends(removed.ID) {
+			if isWrong {
 				t.breaks("the answer of %s to %s goes for %q, and the slice has read no end of that mark or of its list", at.Session, removed.ID, data)
 			}
 			t.mayFreeze(at.Session, data)

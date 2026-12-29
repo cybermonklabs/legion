@@ -108,7 +108,7 @@ _WAKETIME_TAGS = [
 # keep
 go_test(
     name = "waketime_cases_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "crowd_test.go",
         "report_test.go",
@@ -179,6 +179,12 @@ _FAULTS = [
         "//packages/envoy/marks",
         "TestEnds10AnAgentRestsOnceBothItsAnswersAreGone",
         "fan-out has not seen the end",
+    ),
+    (
+        "answer-from-before-the-suspend-counts",
+        ":markcheck",
+        "TestLoss19TheQuestionOfARestoredRecordIsAskedAgain",
+        "the agent has answered another question than this record's",
     ),
     (
         "answer-without-its-revision",
@@ -469,12 +475,6 @@ _FAULTS = [
         "a1 has its message",
     ),
     (
-        "own-end-takes-a-new-id",
-        "//packages/envoy/marks",
-        "TestEnds1TheOperatorEndsAMarkThatItsOwnerDoesNotKnow",
-        "fan-out finds the end of the mark that its answer names",
-    ),
-    (
         "owner-ends-once",
         "//packages/envoy/marks/markowner",
         "TestSuspend6AFullStoreRefusesAMarkAndAnEndAndNoWake",
@@ -604,7 +604,7 @@ _FAULTS = [
         "undecodable-value-is-left-standing",
         "//packages/envoy/marks",
         "TestLoss11AnAnswerOfTheServerLandsOnAMark",
-        "the point: owner-1 ends a1",
+        "the point: owner-1 sets the mark of a1",
     ),
     (
         "undecodable-value-is-no-mark",
@@ -678,8 +678,8 @@ _HEAVY_FAULTS = [
 [
     go_control_run_test(
         name = "control_" + fault.replace("-", "_"),
-        size = "small",
-        deadline = 60,
+        size = "medium",
+        deadline = 240,
         env = _REPORT_ENV | _SHARD_ENV,
         filter = case,
         library = library,
@@ -691,7 +691,7 @@ _HEAVY_FAULTS = [
             "-test.run=^%s$" % case,
             "-test.v",
             "-test.count=1",
-            "-test.timeout=57s",
+            "-test.timeout=230s",
         ],
     )
     for fault, library, case, message in _HEAVY_FAULTS

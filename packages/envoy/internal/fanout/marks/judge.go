@@ -91,7 +91,10 @@ func (w *work) settles(ctx context.Context, tells func(error)) (isUnread bool, e
 	w.next.isHeldBack = w.reading.IsOwnerGone()
 	standing, mark := w.reading.Judge(w.owners)
 	isMissing := w.reading.Mark.Data == nil && !w.reading.Mark.IsUnreadable
-	if standing == marks.Stands && mark.ID == w.next.answer.endedID {
+	switch {
+	case standing == marks.Ended:
+		w.notesEnd(mark.ID)
+	case standing == marks.Stands && mark.ID == w.next.answer.endedID:
 		w.next.answer.endedID = ""
 	}
 	w.leavesEnded()
@@ -109,9 +112,6 @@ func (w *work) settles(ctx context.Context, tells func(error)) (isUnread bool, e
 	case standing == marks.Unknown && !isMissing:
 		w.isUnreadable = true
 	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && (standing != marks.Unknown || w.isOver):
-		if standing == marks.Ended {
-			w.notesEnd(mark.ID)
-		}
 		return false, w.gone(ctx)
 	}
 	return false, w.judges(ctx)

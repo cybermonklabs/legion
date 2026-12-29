@@ -70,7 +70,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   Five properties cannot break there, since it lacks the acts that they judge: `workingKeepsRole`, `endHolds`, `lateEndHarmless`, `listStays` and `wakesTold`.
 
 - **By chance:** everything else.
-  A search takes random orders of steps from the start states in `SCENES`.
+  A search takes random orders of steps from the start states in `WORLDS`, each with the acts that `SCENES` allows it.
   Each start state is reached by the model's own steps and lets begin only the acts of its scene, so a short search goes deep.
   One begins with a process that has paused over two suspends, and some join a loss with a suspend or with a takeover.
   What a random search does not find is not proved absent.

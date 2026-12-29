@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -356,8 +356,6 @@
+@@ -357,8 +357,6 @@
  	switch {
  	case left == nil:
  		return Ending{Step: EndNeedsAnswers, ID: mark.ID}

@@ -14,7 +14,7 @@
  	}
  	switch {
 -	case isStanding && !a.IsDeleted && !a.HasMark(id) && !a.hasFound(id, found):
-+	case false:
++	case false && a.hasFound(id, found):
  		return ActAdopt
  	case isEnded && a.isEndedBy(mark) && !a.hasNoted(mark):
  		return ActAnswer

@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -430,12 +430,12 @@
+@@ -431,12 +431,12 @@
  	}
  	a = a.leavesSuspending()
  	if a.State == AgentRunning && a.IsMarkOver && a.MarkEndedAs == "" {

@@ -62,15 +62,18 @@
 // read it. So the owner looks at both answers once the agent runs, and owes the end of an answered mark again as long as
 // an answer to it is left. The record says that one can be left (marks.Agent.MayHaveAnswers) from before the first write of
 // a mark until two looks have found none. An answer about an agent at rest, or about a session that the owner does not
-// know, leads to the same look. No end takes an answer away that names no mark. Its service does that, and the record
-// waits for it.
+// know, leads to the same look. The reader brings such an answer once, so each pass looks again until a look has shown it. A
+// process that stops before that leaves it to the next suspend, which looks at both answers first. No end takes an answer
+// away that names no mark. Its service does that, and the record waits for it.
 //
 // The key holds one end. So the owner writes the end of a mark over that of another one only once two looks have shown that no
 // answer waits for that one. Where an answer does, the owner owes that end first.
 //
 // The owner looks at both answers before the first mark of a suspend, too: its record can be from before a suspend that
 // they are about. An answer counts as gone only once a second look, begun marks.SecondLookAfter after the first one, has
-// found the same (marks.Left.Judge). A suspend gets its mark only then.
+// found the same (marks.Left.Judge). A suspend gets its mark only then. A service that removes its answer leaves the number of
+// that removal for an hour. A look that shows an older number than this process has seen in its last two passes says nothing,
+// from whichever look or reader that one came. So an answer that the servers lose without a word is gone two passes later.
 //
 // An operator ends the suspend of a session, whatever mark his end names, also before the suspend has one. The record
 // keeps the time of that end before anything goes over it, and owes the owner's own end from then on. So an operator's

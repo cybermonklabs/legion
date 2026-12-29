@@ -7,8 +7,8 @@
 +	memory  map[string]seen
  	refused map[string]note
  	written map[string]write
- 
-@@ -531,8 +532,31 @@
+ 	// sighted is the newest number that this process has seen of each answer in the last two passes, for as long as a first look
+@@ -575,8 +576,31 @@
  	return now.Sub(first.at) >= l.options.SecondLookAfter
  }
  

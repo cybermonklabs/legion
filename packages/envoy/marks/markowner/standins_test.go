@@ -49,7 +49,9 @@ type hub struct {
 	forbidden string
 	delay     time.Duration
 	// slow is how much longer than delay a look takes.
-	slow      time.Duration
+	slow time.Duration
+	// slows is slow for one key alone.
+	slows     map[native.MarkKeyName]time.Duration
 	restarts  time.Duration
 	restarted int
 	// behind is what each next wait for the marks that brings nothing says of their reader.
@@ -113,7 +115,7 @@ func (h *hub) Look(ctx context.Context, kind, session string) (markstore.Look, e
 	key := keyOf(kind, session)
 	h.mu.Lock()
 	h.looked[key]++
-	delay, isSilent := h.delay+h.slow, h.silent != nil && h.silent(key)
+	delay, isSilent := h.delay+h.slow+h.slows[key], h.silent != nil && h.silent(key)
 	h.mu.Unlock()
 	if isSilent {
 		return markstore.Look{}, h.waitsInVain(ctx)
@@ -568,6 +570,14 @@ func (r *rig) beside(keys markowner.Keys, records markowner.Records, options mar
 	test()
 	stop()
 	<-done
+}
+
+// removes takes an answer away as its service does, which leaves the number of the removal.
+func (r *rig) removes(kind string) {
+	r.hub.mu.Lock()
+	defer r.hub.mu.Unlock()
+	r.revision++
+	r.values[keyOf(kind, session)] = marks.Found{Revision: r.revision}
 }
 
 func (r *rig) loses(kind string) {

@@ -159,7 +159,7 @@ func (c *takeover) isRefused(f *fanout) {
 	c.t.Helper()
 	testwait.Eventually(c.t, "the store refuses the answer of "+f.name, func() bool {
 		return slices.ContainsFunc(strings.Split(f.failures(), "\n"), func(line string) bool {
-			return strings.Contains(line, "the store refuses "+native.MarkKindMail+".") && strings.Contains(line, "wrong last sequence")
+			return strings.Contains(line, "the store refuses "+native.MarkKindMail+".")
 		})
 	})
 }

@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -358,7 +358,7 @@
+@@ -359,7 +359,7 @@
  		return Ending{Step: EndNeedsAnswers, ID: mark.ID}
  	case left.MarkID(mark.ID) == mark.ID:
  		return Ending{Step: EndOwes, ID: mark.ID}

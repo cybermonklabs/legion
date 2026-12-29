@@ -1090,28 +1090,42 @@ func TestAnEndIsKnownBesideTheEndOfAnEarlierMark(t *testing.T) {
 // Once the wait for that mark can be read, it is known to be over.
 func TestAnEndIsKnownBeforeItsAnswerCanBeRead(t *testing.T) {
 	t.Parallel()
-	bubble(t, func(r *rig) {
-		r.stores(mailOf(session), r.encoded(r.waits(first)))
-		ended := r.mark(first)
-		ended.State, ended.Reason = native.MarkStateEnded, native.MarkEndResumed
-		r.store.put(session, ended)
-		r.slice.fail("read mail", errNoLeader)
-		r.slice.fail("write mail", errNoLeader)
-		r.hearsWhatIsAnswered()
-		r.passes(3 * time.Second)
-		r.silent()
-		r.slice.mu.Lock()
-		delete(r.slice.fails, "read mail")
-		r.slice.mu.Unlock()
-		r.passes((marks.ReadAnewAfter + 2) * marks.CompareEvery)
-		_ = r.takesFailures()
-		require.Zero(r, r.marks.Measure().WaitsSince)
-		r.slice.heals()
-		r.speaks()
-		r.passes(2 * marks.CompareEvery)
-		_ = r.takesFailures()
-		require.Nil(r, r.answer())
-	})
+	const untilReadAnew = (marks.ReadAnewAfter + 2) * marks.CompareEvery
+	for name, isAfterAnother := range map[string]bool{"it is the first mark that is read": false, "another mark stood before it": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				r.stores(mailOf(session), r.encoded(r.waits(first)))
+				ended := r.mark(first)
+				ended.State, ended.Reason = native.MarkStateEnded, native.MarkEndResumed
+				if isAfterAnother {
+					r.store.put(session, r.mark(second))
+					r.hearsWhatIsAnswered()
+					r.passes(3 * time.Second)
+				}
+				r.slice.fail("read mail", errNoLeader)
+				r.slice.fail("write mail", errNoLeader)
+				if isAfterAnother {
+					r.passes(untilReadAnew)
+				}
+				r.store.put(session, ended)
+				r.hearsWhatIsAnswered()
+				r.passes(untilReadAnew)
+				r.silent()
+				r.slice.mu.Lock()
+				delete(r.slice.fails, "read mail")
+				r.slice.mu.Unlock()
+				r.passes(untilReadAnew)
+				_ = r.takesFailures()
+				require.Zero(r, r.marks.Measure().WaitsSince)
+				r.slice.heals()
+				r.speaks()
+				r.passes(2 * marks.CompareEvery)
+				_ = r.takesFailures()
+				require.Nil(r, r.answer())
+			})
+		})
+	}
 }
 
 // A value that names no mark lies under the key of the answer. Nobody could read it while its session's mark stood, nor when that

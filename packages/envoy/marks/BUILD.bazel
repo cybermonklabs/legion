@@ -53,12 +53,12 @@ _FAULTS = {
     go_control_run_test(
         name = "control_" + fault.replace("-", "_"),
         size = "small",
-        tags = ["cpu:2"],
         deadline = 60,
         filter = test,
         library = ":marks",
         message = message,
         patch = "faults/%s.patch" % fault,
+        tags = ["cpu:2"],
         test = ":marks_test",
         test_args = [
             "-test.run=^%s$" % test,

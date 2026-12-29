@@ -822,6 +822,7 @@ func TestLoss19TheQuestionOfARestoredRecordIsAskedAgain(t *testing.T) {
 				c.owner.book.becomes("a1", func(now *entry) { now.becomes(now.Adopts(marks.Found{Data: []byte("damage"), Revision: 1}), 0) })
 				c.passes(1)
 			}
+			testwait.Eventually(t, "the program has passed the question on", func() bool { return a.lastQuestion() == c.owner.book.see("a1").ReportID })
 			c.owner.ends()
 			asked := c.owner.book.see("a1").ReportID
 			a.set(func(a *agent) { a.isAway = false })
@@ -834,12 +835,14 @@ func TestLoss19TheQuestionOfARestoredRecordIsAskedAgain(t *testing.T) {
 			c.owner.book.becomes("a1", func(now *entry) { now.isHeld = isHeld })
 			c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
 			c.passes(3)
+			standing, _ := c.standing(ownerA, "a1")
+			require.Equal(t, marks.Stands, standing, "the agent has answered another question than this record's")
 			if isHeld {
 				c.owner.book.becomes("a1", func(now *entry) { now.isHeld = false })
 				testwait.Eventually(t, "the agent runs once the maintenance is over", func() bool { return a.begun() == 2 && !a.frozen() })
 				c.passes(3)
 			}
-			standing, _ := c.standing(ownerA, "a1")
+			standing, _ = c.standing(ownerA, "a1")
 			require.Equal(t, marks.Stands, standing, "the agent has not answered this record")
 			a.set(func(a *agent) { a.isAway = false })
 			c.ended("a1")

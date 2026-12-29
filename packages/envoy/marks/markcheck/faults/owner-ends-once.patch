@@ -1,13 +1,21 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -889,6 +889,10 @@
- 		}
- 		l.notesRefusal(session, agent.EndID(), store)
+@@ -919,6 +919,8 @@
+ 
+ // ends writes the owner's own end over what a look found, where marks.Agent.OwnEnd lets one go out, and under the id that it
+ // says. No other step of the loop writes an end.
++var tried sync.Map
++
+ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
+ 	session := look.Key.Session
+ 	ending := agent.OwnEnd(look.Found, nil, nil)
+@@ -942,6 +944,9 @@
+ 	case ending.Step != marks.EndGoes:
+ 		return nil
  	}
-+	if err != nil && row != nil && !agent.IsAtRest() {
-+		agent.IsMarkOver = true
-+		return errors.Join(err, row.Save(ctx, agent, ""))
++	if _, hasTried := tried.LoadOrStore(session+ending.ID, true); hasTried {
++		return nil
 +	}
- 	if err != nil {
- 		return err
- 	}
+ 	id := cmp.Or(ending.ID, marks.NewID(rand.Reader))
+ 	revision, err := l.keys.Set(ctx, store, look.Look, endUnder(id, row, ending.Reason))
+ 	switch {

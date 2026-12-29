@@ -258,7 +258,10 @@ func (o *Owner) Restart(ctx context.Context) error {
 // owner sets no mark (ErrNoStore). An end needs none, and goes by itself after native.MarkEndedTTL.
 func (o *Owner) Set(ctx context.Context, store string, at Look, mark native.Mark) (uint64, error) {
 	op := "set the mark of " + at.Key.Session + " under " + o.name
-	if store == "" && mark.State != native.MarkStateEnded {
+	switch {
+	case mark.State == native.MarkStateEnded:
+		op = "end the mark of " + at.Key.Session + " under " + o.name
+	case store == "":
 		return 0, &Refused{Op: op, Err: ErrNoStore}
 	}
 	return o.put(ctx, op, at, mark)
