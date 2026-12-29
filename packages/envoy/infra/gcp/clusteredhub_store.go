@@ -40,19 +40,33 @@ var clusteredHubPSrcMax = func() *big.Rat {
 
 // clusteredHubTable is what the sizing reads from the topology table once: every declared byte
 // limit but ENVOY_NOTIFICATIONS', which depends on streamMaxBytes, the barriers of the holds other
-// than the raising ones, the subject count of every declared store, and the owed terms of
-// each.
+// than the raising ones, the owed terms of each, and what the declared stores take of a server's
+// memory.
 type clusteredHubTable struct {
 	others, otherHolds *big.Rat
 	notifications      int64
 	notificationsOwed  []string
 	owed               []string
-	subjects           *big.Rat
-	subjectsOwed       []string
+	memory             clusteredHubTableMemory
+}
+
+// clusteredHubTableMemory is what every declared store holds in each server's heap at ten times: the
+// subjects of the subject index, and the bytes of the message ids in the duplicate windows of the
+// streams whose rows state them, which windows names. ENVOY_NOTIFICATIONS' ids are not among them,
+// since their count follows streamMaxBytes. subjectsOwed names each subject count still owed, so
+// the floor is a lower bound while it is not empty, and placeholder is the largest such count.
+type clusteredHubTableMemory struct {
+	subjects, messageIDs *big.Rat
+	windows              []string
+	subjectsOwed         []string
+	placeholder          struct {
+		store    string
+		subjects *big.Rat
+	}
 }
 
 var readClusteredHubTable = sync.OnceValues(func() (clusteredHubTable, error) {
-	table := clusteredHubTable{others: new(big.Rat), otherHolds: new(big.Rat), subjects: new(big.Rat)}
+	table := clusteredHubTable{others: new(big.Rat), otherHolds: new(big.Rat)}
 	for _, store := range append(topology.Declared(), topology.SessionConsumersInput()) {
 		name, limit, owners := store.Name(), max(store.Config().MaxBytes, 0), store.OwedBy()
 		if len(owners) > 0 {
@@ -76,34 +90,47 @@ var readClusteredHubTable = sync.OnceValues(func() (clusteredHubTable, error) {
 		}
 		table.otherHolds.Add(table.otherHolds, barriers)
 	}
-	for _, store := range topology.Declared() {
-		count := store.SubjectCount()
-		value, ok := new(big.Int).SetString(count.Value, 10)
-		if !ok {
-			return clusteredHubTable{}, fmt.Errorf("the topology table's subject count of %s, %q, is no whole number", store.Name(), count.Value)
+	var err error
+	if table.memory, err = readClusteredHubTableMemory(topology.Declared()); err != nil {
+		return clusteredHubTable{}, err
+	}
+	return table, nil
+})
+
+func readClusteredHubTableMemory(stores []topology.Store) (clusteredHubTableMemory, error) {
+	memory := clusteredHubTableMemory{subjects: new(big.Rat), messageIDs: new(big.Rat)}
+	for _, store := range stores {
+		if ids := store.MessageIDs; ids != nil {
+			count, ok := new(big.Int).SetString(ids.InWindow().Value, 10)
+			if !ok {
+				return clusteredHubTableMemory{}, fmt.Errorf("the topology table's count of %s's message ids, %q times %q, is no number", store.Name(), ids.Messages.Value, ids.Share.Value)
+			}
+			cost := clusteredHubMessageIDBytes
+			if ids.Characters <= clusteredHubShortMessageID {
+				cost = clusteredHubShortMessageIDBytes
+			}
+			memory.messageIDs.Add(memory.messageIDs, new(big.Rat).Mul(new(big.Rat).SetInt(count), cost))
+			memory.windows = append(memory.windows, fmt.Sprintf("%s (%s ids at %s B each)", store.Name(), count, cost.FloatString(2)))
 		}
-		table.subjects.Add(table.subjects, new(big.Rat).SetInt(value))
+		count := store.SubjectCount()
+		value, ok := new(big.Rat).SetString(count.Value)
+		if !ok || !value.IsInt() {
+			return clusteredHubTableMemory{}, fmt.Errorf("the topology table's subject count of %s, %q, is no whole number", store.Name(), count.Value)
+		}
+		memory.subjects.Add(memory.subjects, value)
 		if count.Owed == "" {
 			continue
+		}
+		if largest := &memory.placeholder; largest.subjects == nil || value.Cmp(largest.subjects) > 0 {
+			largest.store, largest.subjects = store.Name(), value
 		}
 		owners, detail := store.OwedBy(), count.Source
 		if store.Sizing == nil && store.Bound != nil {
 			owners, detail = []string{store.Bound.Owner}, count.Owed
 		}
-		table.subjectsOwed = append(table.subjectsOwed, fmt.Sprintf("%s at %s subjects while its count is owed to %s: %s", store.Name(), value, strings.Join(owners, ", "), detail))
+		memory.subjectsOwed = append(memory.subjectsOwed, fmt.Sprintf("%s at %s subjects while its count is owed to %s: %s", store.Name(), count.Value, strings.Join(owners, ", "), detail))
 	}
-	return table, nil
-})
-
-// clusteredHubSubjectIndex is the memory every server's subject index takes for the topology
-// table's stores at ten times, each declared store's subject count at the largest recorded cost
-// of an entry, and the counts still owed, so the term is a lower bound while owed is not empty.
-func clusteredHubSubjectIndex() (bytes *big.Rat, owed []string, err error) {
-	table, err := readClusteredHubTable()
-	if err != nil {
-		return nil, nil, err
-	}
-	return new(big.Rat).Mul(table.subjects, clusteredHubSubjectEntryBytes), table.subjectsOwed, nil
+	return memory, nil
 }
 
 // otherHoldsBarriers is the W of every hold the stream's row counts in 72 hours but the lossy

@@ -13,6 +13,7 @@ go_library(
         "fanout_names.go",
         "fixed_infra-9512.go",
         "intake.go",
+        "message_ids.go",
         "request_info.go",
         "rows_infra-3663.go",
         "rows_infra-4015.go",

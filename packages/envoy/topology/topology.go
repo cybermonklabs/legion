@@ -191,6 +191,9 @@ type Store struct {
 	// Subjects is the store's subject count at ten times, where its row states one with its
 	// source; SubjectCount takes it where the stream has no message-count limit.
 	Subjects *Number
+	// MessageIDs is the ids a stream's duplicate window holds, for a row whose writers give each
+	// message one. Stream states none: its count follows the byte limit a hub gives it.
+	MessageIDs *MessageIDs
 	// AllowMsgTTL is, for a bucket, whether its stream takes a per-message TTL (Nats-TTL) on its
 	// keys, with no subject delete-marker TTL; Config renders it.
 	AllowMsgTTL bool

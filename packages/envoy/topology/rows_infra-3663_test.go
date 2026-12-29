@@ -2,6 +2,7 @@ package topology_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,8 +21,8 @@ func ciEventsFaults(row topology.Store) []string {
 	if config.MaxAge != 72*time.Hour {
 		add("an age of %s, want 72h", config.MaxAge)
 	}
-	if config.Duplicates != config.MaxAge {
-		add("a duplicate window of %s, want its age, %s", config.Duplicates, config.MaxAge)
+	if config.Duplicates != 6*time.Hour {
+		add("a duplicate window of %s, want 6h", config.Duplicates)
 	}
 	if config.Discard != nats.DiscardNew {
 		add("discard %s, want new", config.Discard)
@@ -35,7 +36,7 @@ func ciEventsFaults(row topology.Store) []string {
 	return found
 }
 
-func TestTheCIEventsStreamKeepsItsDuplicatesForItsAgeAndRefusesANewMessageWhenFull(t *testing.T) {
+func TestTheCIEventsStreamKeepsItsDuplicatesForSixHoursAndRefusesANewMessageWhenFull(t *testing.T) {
 	t.Parallel()
 	row := rowNamed(t, topology.CIEventsStream)
 	if found := ciEventsFaults(row); len(found) > 0 {
@@ -46,7 +47,8 @@ func TestTheCIEventsStreamKeepsItsDuplicatesForItsAgeAndRefusesANewMessageWhenFu
 		change func(*nats.StreamConfig)
 	}{
 		{"interest retention", func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy }},
-		{"a 48-hour age and window", func(c *nats.StreamConfig) { c.MaxAge, c.Duplicates = 48*time.Hour, 48*time.Hour }},
+		{"a 48-hour age", func(c *nats.StreamConfig) { c.MaxAge = 48 * time.Hour }},
+		{"a duplicate window as long as its age", func(c *nats.StreamConfig) { c.Duplicates = 72 * time.Hour }},
 		{"a 2-minute duplicate window", func(c *nats.StreamConfig) { c.Duplicates = 2 * time.Minute }},
 		{"discard old", func(c *nats.StreamConfig) { c.Discard = nats.DiscardOld }},
 		{"one copy", func(c *nats.StreamConfig) { c.Replicas = 1 }},
@@ -59,5 +61,46 @@ func TestTheCIEventsStreamKeepsItsDuplicatesForItsAgeAndRefusesANewMessageWhenFu
 		if found := ciEventsFaults(faulted); len(found) != 1 {
 			t.Errorf("control: with %s the check names %v, want one fault", control.name, found)
 		}
+	}
+}
+
+// Each stream that keeps its ids longer than nats-server's own 2 minutes states how many one window
+// holds, since every server keeps them in memory: the CI streams the ids of their busiest 6 hours
+// at ten times, by the part measured on ENVOY_CI_EVENTS. ENVOY_NOTIFICATIONS' count follows its
+// byte limit, and no copy in ENVOY_MAILBOXES carries an id. The breaks it catches: a stream with a
+// long window and no count, and a count over a stream's whole age.
+func TestEachStreamWithALongDuplicateWindowStatesTheIDsItHolds(t *testing.T) {
+	t.Parallel()
+	type ids struct {
+		count      string
+		characters int
+	}
+	want := map[string]ids{
+		topology.CIEventsStream:   {"18683902", 36},
+		topology.CICopiesStream:   {"21065083", 137},
+		topology.CIReceiptsStream: {"21065083", 139},
+	}
+	for _, store := range topology.Declared() {
+		name, stated := store.Name(), store.MessageIDs
+		if stated == nil {
+			if store.Stream != nil && store.Config().Duplicates > 2*time.Minute && !slices.Contains([]string{topology.Stream, topology.MailboxStream}, name) {
+				t.Errorf("%s keeps its message ids for %s and states no count of them", name, store.Config().Duplicates)
+			}
+			continue
+		}
+		held := stated.InWindow()
+		if got := (ids{held.Value, stated.Characters}); got != want[name] {
+			t.Errorf("%s states %+v, want %+v", name, got, want[name])
+		}
+		if held.Source == "" || store.Config().Duplicates != 6*time.Hour {
+			t.Errorf("%s counts the ids of 6 hours by %q and keeps them for %s", name, held.Source, store.Config().Duplicates)
+		}
+		delete(want, name)
+	}
+	if len(want) > 0 {
+		t.Errorf("no row states the ids of %v", want)
+	}
+	if held := (&topology.MessageIDs{Messages: topology.Number{Value: "many"}, Share: topology.Number{Value: "1/2"}}).InWindow(); held.Value != "" {
+		t.Errorf("a count that is no number gives %s ids, want none", held.Value)
 	}
 }
