@@ -104,6 +104,18 @@ func (r *addressRig) store(t *testing.T, bodies ...string) {
 	}
 }
 
+func (r *addressRig) redeliverSoon(t *testing.T, physical string) {
+	t.Helper()
+	info, err := r.js.ConsumerInfo(bus.Stream, physical)
+	if err != nil {
+		t.Fatalf("read the durable %s: %v", physical, err)
+	}
+	info.Config.AckWait = time.Second
+	if _, err := r.js.UpdateConsumer(bus.Stream, &info.Config); err != nil {
+		t.Fatalf("shorten the wait for a confirmation of the durable %s: %v", physical, err)
+	}
+}
+
 type taken struct {
 	mu       sync.Mutex
 	bodies   []string
@@ -224,6 +236,7 @@ func TestAListenerOfTheReleaseBeforeBindsTheMovedDurable(t *testing.T) {
 			now.await(t, "this release's listener", "confirmed 1", "unconfirmed 1")
 			r.awaitUnconfirmed(t, physical, 1)
 			bustest.Close(t, client)
+			r.redeliverSoon(t, physical)
 
 			before := &taken{confirms: every}
 			testwait.Until(t, "the listener of the release before to bind the durable where it is", func() (error, bool) {
