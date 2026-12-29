@@ -5,15 +5,18 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
@@ -25,11 +28,17 @@ import (
 
 const SavedMarkerSuffix = ".legion-saved"
 
+// SourcesSuffix ends the name of the list that claude-envoy keeps beside a transcript, of the other sessions whose words it
+// holds (packages/claude-envoy/src/transcript-sources.ts).
+const SourcesSuffix = ".envoy-sources.ndjson"
+
 const saveInterval = 2 * time.Second
 
 const saveTimeout = 10 * time.Second
 
 const tailWindow = 4096
+
+const wholeFile = math.MaxInt64
 
 const resumeLookupTimeout = 30 * time.Second
 
@@ -121,7 +130,9 @@ type claudeKeeper struct {
 	session               string
 	conn                  *ompsessions.Conn
 	tablesOff             bool
-	transcript, record    *keptFile
+	transcript, sources   *keptFile
+	record                *keptFile
+	readRow               rowRead
 	appendRow, replaceRow rowWrite
 	ctx                   context.Context
 	interrupt             context.CancelFunc
@@ -131,12 +142,15 @@ type claudeKeeper struct {
 	clock                 clock.Clock
 }
 
+type rowRead func(ctx context.Context, conn *ompsessions.Conn, path string) (content []byte, ok bool, err error)
+
 type rowWrite func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, mtime time.Time) error
 
 type keptFile struct {
 	path    string
 	lines   bool
 	marker  bool
+	list    bool
 	extends bool
 	keptState
 	pending []pendingSave
@@ -179,8 +193,9 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 	}
 	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, session: session,
 		tablesOff: !ompsessions.CreatesTables(shimwire.EnvValue(env, ompsessions.CreateTableVariable)),
-		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
+		readRow:   ompsessions.Read, appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
 		transcript: &keptFile{lines: true, marker: resume == "", keptState: keptState{saved: ompsessions.Absent}},
+		sources:    &keptFile{list: true, keptState: keptState{saved: ompsessions.Absent}},
 		record:     &keptFile{path: filepath.Join(configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}}}
 	if resume != "" {
 		id, err := claudelaunch.ResumeSession(configDir, resume)
@@ -190,10 +205,15 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 		if id != session {
 			return nil, refuse("the resumed transcript %s is session %s's", resume, id)
 		}
-		k.transcript.path = filepath.Clean(resume)
+		k.nameTranscript(filepath.Clean(resume))
 	}
 	k.ctx, k.interrupt = context.WithCancel(context.Background())
 	return k, nil
+}
+
+func (k *claudeKeeper) nameTranscript(path string) {
+	k.transcript.path = path
+	k.sources.path = strings.TrimSuffix(path, ".jsonl") + SourcesSuffix
 }
 
 func (k *claudeKeeper) takeSeams(cfg Config) {
@@ -224,7 +244,7 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	if k.transcript.path == "" {
 		return nil
 	}
-	for _, f := range [...]*keptFile{k.transcript, k.record} {
+	for _, f := range [...]*keptFile{k.transcript, k.sources, k.record} {
 		if err := k.restore(ctx, f); err != nil {
 			return fmt.Errorf("keep Claude Code session %s: restore %s: %v", k.session, f.path, err)
 		}
@@ -252,20 +272,26 @@ func (k *claudeKeeper) ensureTables(ctx context.Context, conn *ompsessions.Conn)
 	return ompsessions.EnsureTables(ctx, conn, !k.tablesOff)
 }
 
+// restore reads the row of the list of sources after the transcript's, so that a save of another pod between the two leaves no
+// older list beside the transcript. It removes a list that is not the saved one, since the transcript can come from the table:
+// without a list, nobody can tell the sources.
 func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
-	row, ok, err := ompsessions.Read(ctx, k.conn, f.path)
+	row, ok, err := k.readRow(ctx, k.conn, f.path)
 	if err != nil || !ok {
 		return err
 	}
-	f.saved, f.tail = int64(len(row)), lastWindow(row)
+	f.saved, f.tail = int64(len(row)), f.window(row)
 	local, err := readHead(f.path, len(row)+1)
+	partial := len(local) < len(row) && bytes.HasPrefix(row, local) || f.list && len(row) == 0
 	switch {
-	case errors.Is(err, os.ErrNotExist) || err == nil && len(local) < len(row) && bytes.HasPrefix(row, local):
+	case errors.Is(err, os.ErrNotExist) || err == nil && partial:
 		if err := writeRestored(f.path, row); err != nil {
 			return err
 		}
 	case err != nil:
 		return err
+	case !bytes.HasPrefix(local, row) && f.list:
+		return os.Remove(f.path)
 	case !bytes.HasPrefix(local, row):
 		return nil
 	}
@@ -333,26 +359,41 @@ func (k *claudeKeeper) close() {
 	closeSessions(k.conn)
 }
 
+// save reads the length of the transcript before it reads the list of sources, saves the transcript no further than that, and
+// leaves it out of a pass that could not save the list: a later pod must find no words whose session is missing from a list
+// that calls itself whole. A list that is stopped for good holds nothing back, since the conversation is worth more.
 func (k *claudeKeeper) save(ctx context.Context) {
-	for _, f := range [...]*keptFile{k.transcript, k.record} {
-		if f.stopped {
-			continue
-		}
-		if f.path == "" {
-			if f.path = k.find(); f.path == "" {
-				continue
-			}
-		}
-		if err := k.saveFile(ctx, f); err != nil {
-			var moved *ompsessions.MovedError
-			if errors.As(err, &moved) {
-				f.stopped = true
-				k.logf("stops saving %s for the rest of the generation: %v; nothing of it is overwritten", f.path, err)
-				continue
-			}
-			k.logf("could not save %s: %v; it is tried again at the next save", f.path, err)
+	if k.transcript.path == "" {
+		if path := k.find(); path != "" {
+			k.nameTranscript(path)
 		}
 	}
+	length := int64(0)
+	if info, err := os.Lstat(k.transcript.path); err == nil {
+		length = info.Size()
+	}
+	if k.keep(ctx, k.sources, wholeFile) {
+		k.keep(ctx, k.transcript, length)
+	}
+	k.keep(ctx, k.record, wholeFile)
+}
+
+func (k *claudeKeeper) keep(ctx context.Context, f *keptFile, upTo int64) (settled bool) {
+	if f.stopped || f.path == "" {
+		return true
+	}
+	err := k.saveFile(ctx, f, upTo)
+	var moved *ompsessions.MovedError
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &moved):
+		f.stopped = true
+		k.logf("stops saving %s for the rest of the generation: %v; nothing of it is overwritten", f.path, err)
+		return true
+	}
+	k.logf("could not save %s: %v; it is tried again at the next save", f.path, err)
+	return false
 }
 
 func (k *claudeKeeper) find() string {
@@ -370,8 +411,8 @@ func (k *claudeKeeper) find() string {
 	return ""
 }
 
-func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile) error {
-	err := k.saveChanges(ctx, f)
+func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile, upTo int64) error {
+	err := k.saveChanges(ctx, f, upTo)
 	var moved *ompsessions.MovedError
 	if !errors.As(err, &moved) {
 		return err
@@ -381,12 +422,15 @@ func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile) error {
 	case readErr != nil:
 		return fmt.Errorf("read the row it moved to: %w", readErr)
 	case adopted:
-		return k.saveChanges(ctx, f)
+		return k.saveChanges(ctx, f, upTo)
 	}
 	return err
 }
 
-func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
+func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile, upTo int64) error {
+	if f.list {
+		return k.saveList(ctx, f)
+	}
 	file, err := rolefile.OpenRegular(unix.AT_FDCWD, f.path, f.path, unix.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -400,17 +444,18 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
 		return err
 	}
 	dev, ino := fileID(info)
+	size := min(info.Size(), upTo)
 	same := f.extends && dev == f.dev && ino == f.ino
-	if same && info.Size() == f.size && info.ModTime().Equal(f.mtime) {
+	if same && size == f.size && info.ModTime().Equal(f.mtime) {
 		return nil
 	}
 	if err := k.connect(ctx); err != nil {
 		return err
 	}
-	state := keptState{saved: f.saved, dev: dev, ino: ino, tail: f.tail, size: info.Size(), mtime: info.ModTime()}
-	if same && info.Size() >= f.saved {
+	state := keptState{saved: f.saved, dev: dev, ino: ino, tail: f.tail, size: size, mtime: info.ModTime()}
+	if same && size >= f.saved {
 		from := f.saved - int64(len(f.tail))
-		window := make([]byte, info.Size()-from)
+		window := make([]byte, size-from)
 		if _, err := file.ReadAt(window, from); err != nil {
 			return err
 		}
@@ -428,7 +473,7 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
 			return k.saveRow(ctx, f, state, true, added)
 		}
 	}
-	content := make([]byte, info.Size())
+	content := make([]byte, size)
 	if _, err := file.ReadAt(content, 0); err != nil {
 		return err
 	}
@@ -440,6 +485,61 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
 	}
 	state.saved, state.tail = int64(len(content)), lastWindow(content)
 	return k.saveRow(ctx, f, state, false, content)
+}
+
+// saveList saves the list of sources in whole lines only, and empties its row where the disk has no such list that begins as the
+// saved one does: claude-envoy reads an empty list as unknown, but one cut at the end of a line as whole. A list that has only
+// the first of the saved lines changes nothing, since the saved one names at least as much.
+func (k *claudeKeeper) saveList(ctx context.Context, f *keptFile) error {
+	list, written, err := readList(f.path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		k.logf("cannot read %s: %v; the table keeps no list in its place", f.path, err)
+	}
+	lost := slices.ContainsFunc(f.pending, func(p pendingSave) bool { return p.saved > int64(len(list)) })
+	whole := !lost && wholeLines(list)
+	state, added := keptState{mtime: written}, []byte(nil)
+	switch {
+	case whole && bytes.HasPrefix(f.tail, list):
+		return nil
+	case whole && bytes.HasPrefix(list, f.tail):
+		state.saved, state.tail, added = int64(len(list)), list, list[len(f.tail):]
+	case len(f.tail) == 0 && len(f.pending) == 0:
+		return nil
+	}
+	if err := k.connect(ctx); err != nil {
+		return err
+	}
+	return k.saveRow(ctx, f, state, len(added) > 0 && f.saved != ompsessions.Absent, added)
+}
+
+func readList(path string) (list []byte, written time.Time, err error) {
+	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, time.Now(), err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, time.Now(), err
+	}
+	if list, err = io.ReadAll(file); err != nil {
+		return nil, time.Now(), err
+	}
+	return list, info.ModTime(), nil
+}
+
+// wholeLines reports whether content is one or more finished lines of JSON. PostgreSQL would refuse each save of a zero byte or
+// of broken UTF-8, which JSON does not have, and the transcript would wait for that save for ever.
+func wholeLines(content []byte) bool {
+	if !utf8.Valid(content) || !bytes.HasSuffix(content, []byte("\n")) {
+		return false
+	}
+	for line := range bytes.Lines(content) {
+		if !json.Valid(line) {
+			return false
+		}
+	}
+	return true
 }
 
 func (k *claudeKeeper) saveRow(ctx context.Context, f *keptFile, state keptState, appended bool, content []byte) error {
@@ -467,13 +567,13 @@ func (k *claudeKeeper) adopt(ctx context.Context, f *keptFile, held int64) (bool
 	if !slices.ContainsFunc(f.pending, func(p pendingSave) bool { return p.saved == held }) {
 		return false, nil
 	}
-	row, ok, err := ompsessions.Read(ctx, k.conn, f.path)
+	row, ok, err := k.readRow(ctx, k.conn, f.path)
 	if err != nil || !ok {
 		return false, err
 	}
 	for _, p := range f.pending {
 		if p.saved == int64(len(row)) && sha256.Sum256(row[p.from:]) == p.sum {
-			k.commit(f, keptState{saved: p.saved, dev: p.dev, ino: p.ino, tail: lastWindow(row), size: -1})
+			k.commit(f, keptState{saved: p.saved, dev: p.dev, ino: p.ino, tail: f.window(row), size: -1})
 			return true, nil
 		}
 	}
@@ -540,6 +640,13 @@ func readHead(path string, limit int) ([]byte, error) {
 	}
 	defer file.Close()
 	return io.ReadAll(io.LimitReader(file, int64(limit)))
+}
+
+func (f *keptFile) window(row []byte) []byte {
+	if f.list {
+		return row
+	}
+	return lastWindow(row)
 }
 
 func lastWindow(content []byte) []byte {

@@ -402,7 +402,7 @@ test.skipIf(skip)(
       if (last === -1 || request.includes('"tool_result"')) {
         return { type: "text", text: `Answer ${turn}.` };
       }
-      consults = request.includes("sourceSession");
+      consults = request.includes("a field that no host has");
       return call("task", {
         i: "Starting two agents",
         context: "Each agent has a conversation of its own.",
@@ -428,6 +428,9 @@ test.skipIf(skip)(
     const pageOf = await host.watchSubagents();
     await host.prompt(delegate);
     await host.says({ kind: "none" });
+    const { LEGION_TEST_OMP_ROW: release } = process.env;
+    const pinned = release === undefined ? "" : await Bun.file(release).text();
+    if (pinned.startsWith("github:cybermonklabs/oh-my-pi@")) expect(consults).toBe(true);
 
     const worker = await pageOf("Worker");
     expect(JSON.stringify(worker.frames)).toContain("Say one word.");
