@@ -201,7 +201,7 @@ The three share one module, which pins their dependency versions, and one image;
   An ordinary parser failure keeps the keyed layer's claim, failure storage and replay rules, but never grants actor admission or executes an upload.
   Ordinary and discarded inspection share complete request Content-Type, ordinary multipart byte and count eligibility, typed JSON and storable-text validity before establishing an actor, so a key's state cannot change that validity boundary.
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
-  Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle (`internal/dispatch/api/artifact_upload_multipart.md`).
+  Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle.
 
 - The source issue owns task custody, confirmation, release, reports and failure rounds.
   A write that needs current authority from a different executing issue locks both owners in key order.
@@ -244,7 +244,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
-  The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read.
+  The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read or a write fails, also where that write used up the time of the pass.
+  The repository that has waited longest goes first, so failing repositories cannot keep the others out.
   GitHub reads finish before Dispatch opens the transaction that stores a default branch and its finalized-event corrections.
   The repository lock and correction writes share that transaction's 15-second deadline.
 
@@ -487,8 +488,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The topology declares `envoy_waiting_items` for items whose receivers a listener cannot judge while an access answer is missing.
   No listener in this build uses it.
   It keeps one immutable message per opaque item key, without expiry, on three file-backed replicas.
+  A listener derives the key from the item and its receiver, so a repeated store is refused and replaces nothing.
+  The key names no person, project or text, since a user who may read only the stream's metadata can list the keys.
   A full 4 GiB stream refuses new items rather than evicting existing ones.
-  Only dedicated cluster listener users can store, read, list and physically delete items, with replies outside the host-visible inbox prefix.
+  So a listener acknowledges an item's source only after the store has confirmed the item: acknowledged first, an item that the store then refuses is lost.
+  The stream answers no direct get and refuses purges and rollups.
+  A listener reads an item from the stream's leader, lists every page of the stream's subjects, and takes an item out by deleting its one message by sequence, never with the key-value `Delete` or `Purge`.
+  Only dedicated cluster listener users can store, read, list and physically delete items, with replies under `_INBOX_envoy._waiting_items.` (`bus.WaitingItemsReplyPrefix`), since host and Dispatch users see every reply under `_INBOX.`.
+  No host, session, edge or Dispatch user reads an item or sees a reply that carries one, and neither does a listener that connects as its host's or Dispatch's user.
   An edge listener has no waiting-store grant and hands stream references to cluster listeners over `CLIENTS`-local core subjects scoped to its machine id, with no account import or export.
   The account containment split prevents an untrusted client's server reply from inserting text through the key import.
   The metadata collector reads no body and exposes counts, bytes and oldest age for deployment-owned alerts.
@@ -642,6 +649,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Other leased writes can run without such a check.
   Write there only what does no harm when it lands late: a claim, a compare-and-set, or a value that the next pass reads again.
   The search items worker takes its lease for one transaction (`duty.TryTransactionLease`), so none of its writes lands late.
+
+- A reader that pulls from JetStream takes only the messages that its own consumer delivered, and answers no other (`natsconn.OwnDeliveries`).
+  A server that serves the pull across accounts can, very rarely, put another consumer's message on its inbox, and an acknowledgement would take that message from its right reader.
+  The one exception is the daemon's scoped read (`packages/daemon/internal/intake/scoped_read.go`): its probe acknowledges nothing, and it fails that one read on a message of another consumer.
+  Nor may a header of a stored message end such a reader or make it publish.
+  nats.go's `NextMsg` and `Fetch` take an empty stored message with `Status: 503` for the server's answer, and `Fetch` takes one with `Status: 100` for a heartbeat and publishes to the subject that its `Nats-Consumer-Stalled` header names, so a reader takes its messages from its inbox as they come (`bus.PullOwn`, `bus.SessionPull`).
+  nats.go's `Consume` ends after a message with a `Nats-Pin-Id` header, so the daemon's readers go on with a new handle of the consumer then, and only then.
 
 - The auth service ends each login it admits after at most 15 minutes, so that a withdrawn right does not outlive it, and a connection it ends publishes and receives nothing until it is back.
   So Dispatch, the listener, the intake receiver and the daemon redial as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.
@@ -877,6 +891,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - `bus.DispatchSessionAccess` is a listener's question to Dispatch about a session; no production call makes it or answers it.
   It goes on a core NATS subject of the listener's kind: every listener in the cluster asks on one, and each edge listener on its own, which its grant alone publishes.
   Dispatch reads who asks from that subject and never from the request, because an edge server stands at a public address and whoever breaks into it can write any request.
+  NATS checks the connection and the subjects, not the credential that a request names, so Dispatch trusts a listener in the cluster to name the one the session registered with.
+  A broken-in edge can learn whether any person may read an event and report a use of any session, but gets no content.
   The answer to an edge listener is a verdict with no content, at an address that no other listener reads.
   The question, and each read and write of the stored privacy answer, goes out with a reply address of its own and takes only the message that has that address for its subject.
   nats.go's shared inbox gives whatever the server delivers there to the one request that waits, so a host user could answer a listener's read with a message that it stored.
@@ -884,7 +900,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So no user of a session or a host sees an address of the stored answer that Dispatch or a listener in the cluster asks on.
   A listener under a host's user has only the ordinary inbox, which the user of every host sees, so a session on any host can mislead it.
   An answer that the stream's leader lists and cannot read is an error and never an absent one, since a listener takes an answer that was never stored for "nothing is private".
-  `envoy_privacy_answer` also carries `session_use_floor` (`bus.SessionUseFloorKey`), whose exact-key writes and `_INBOX_envoy._session_use_floor.>` replies belong to Dispatch alone, under the same account-containment requirement.
+  The stored answer has its own bucket, `envoy_privacy_answer`, because the sync of `envoy_private_projects` deletes each key that names no private project.
+  The bucket's second key, `session_use_floor` (`bus.SessionUseFloorKey`), is reserved for the broker's newest row number and up to 10,000 exact outstanding own-use row-number/session-hash identities.
+  Only Dispatch writes that key and subscribes to `_INBOX_envoy._session_use_floor.` (`bus.SessionUseFloorReplyPrefix`), so nobody else sees the address of its request and can answer in the server's place.
+  Every listener's user, an edge listener's included, and every host's user can still read the floor's value, since the leader read that they hold for `answer` covers the whole bucket.
+  This build has the key's names and grants alone, with no codec, reader or writer.
+  A reader of the floor follows the rules above for the answer, and an entry of either key that carries the server's own headers (`bus.LeaderServerWritten`) is no value.
+  While the hub's clients share one account, a listener or a host user can name either key as the reply address of a request, and the server then stores a value of that user's choice, which can look like Dispatch's own.
+  The split into accounts closes this, since the import of the bucket's keys by a wildcard keeps such a copy out, so no server relies on either key before that split.
   A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
 
 ## Delegated credentials

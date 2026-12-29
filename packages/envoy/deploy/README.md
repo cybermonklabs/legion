@@ -464,9 +464,9 @@ A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, the one beside Dispatch,
 `envoy-infra topology apply` also creates `envoy_privacy_answer`, a bucket with no expiry.
 It holds `answer` (`open` while nothing in Dispatch is private and `restricted` otherwise) and reserves `session_use_floor` (`bus.SessionUseFloorKey`) for the broker's newest row number and up to 10,000 exact outstanding own-use row-number/session-hash identities.
 No server of this release reads or writes either key.
-A listener that reads it must hold Dispatch's messages while the hub refuses that read, so give every hub the bucket and the grants before you deploy such a listener:
+A listener that reads `answer` must hold Dispatch's messages while the hub refuses that read, so give every hub the bucket and the grants before you deploy such a listener:
 
-1. Update every hub configuration and the NATS auth service to a build with the grants of the [session-access service](../infra/docs/nats-permissions.md#dispatch-session-access-service).
+1. Update every hub configuration and the NATS auth service to a build with the grants of the [session-access service](../ARCHITECTURE.md#session-access).
    A listener that connects as a static NATS user reads the answer too, and its grant comes from the hub configuration.
 
 2. Run `envoy-infra topology apply`.
@@ -474,42 +474,57 @@ A listener that reads it must hold Dispatch's messages while the hub refuses tha
 3. Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
 
 Rely on `answer` or `session_use_floor` for a private project only once the hub is split into accounts ([The account layout](../infra/docs/nats-hub.md#the-account-layout)).
-Before that split, a listener or a host user can have the server store a value of its choice under either key ([Dispatch session-access service](../infra/docs/nats-permissions.md#dispatch-session-access-service)).
+Before that split, a listener or a host user can have the server store a value of its choice under either key ([Who can change the stored answer](../ARCHITECTURE.md#session-access)).
+Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
 
-This prerequisite supplies only constants and grants for `session_use_floor`.
-No floor codec, reader, writer or recovery protocol runs in this release.
+This release has only the name and the grants of `session_use_floor`: Dispatch's user alone may write the key and subscribe to the replies that Dispatch asks for about it.
+No codec, reader, writer or recovery of the floor runs yet.
 
 ### Waiting-items store
 
-The hub declares `envoy_waiting_items` for items that must survive a missing session-access answer.
-No listener in this build uses it, so deploying this support alone changes no delivery.
-Before deploying a listener that uses it:
+`envoy-infra topology apply` also creates `envoy_waiting_items`, which keeps the items whose receivers a listener cannot judge while Dispatch's session-access answer is missing.
+No listener of this release uses it, so deploying the store changes no delivery.
+It has three file-backed replicas and no expiry, and at its limit of 4 GiB it refuses new items and drops none.
+At 16,823 bytes a second, the rate measured on the notification stream, 4 GiB is about three days of that stream's whole traffic.
+The limit bounds disk use, not how long an item may wait.
+[Envoy's invariants](../ARCHITECTURE.md#invariants) say how a listener stores, reads and deletes an item.
 
-1. Update the hub configuration and NATS auth service with the [waiting-items grants](../infra/docs/nats-permissions.md#waiting-items-store).
-   Give every cluster listener a dedicated user, not its host's or Dispatch's user.
-   Reconnect auth-service clients after the grant update.
+A full store is a delivery incident, since a listener cannot acknowledge the source of an item that the store refused.
+Restore the session-access answers and let the listener drain the store.
+Never purge or delete the store to end an alert ([Waiting-items monitoring](../infra/docs/nats-hub.md#waiting-items-monitoring)).
 
-2. Reserve the [topology's file-store capacity](../infra/docs/topology.md#waiting-items) on every replica.
-   Apply with `envoy-infra topology apply`, then require `envoy-infra topology check` to report no difference.
+Before you deploy a listener that uses the store:
 
-3. Complete the hub's account containment split before trusting stored items for private delivery.
-   A host can insert text on a free key through a server reply while the hub uses one account.
-   The [account-layout guide](../infra/docs/nats-hub.md#the-account-layout) describes the split.
+1. Update every hub configuration and the NATS auth service to a build with the waiting-items grants.
+   Give each cluster listener a user of its own, since a listener that connects as its host's or Dispatch's user gets none of them.
+   An edge listener gets only its own machine's handoff subjects, which need no new route between accounts.
+   The rules of a static user with `permissions` are the deployment's own, so check that none of them reaches the store.
+   Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
 
-4. Set the clustered hub's `waitingItemsMetricsImage` to the digest-pinned Envoy image that contains the metadata collector.
-   Check that the [waiting-items metrics](../infra/docs/nats-hub.md#waiting-items-monitoring) are scraped, including the empty-store case.
-   Install the matching near-full, old-item and unreadable-metadata rules from `packages/envoy/alerts/delivery.rules.yaml`.
-   The deployment supplies the alert-policy resources, notification destinations and any threshold overrides.
+2. Make room in the file store of each server, of which the store needs three.
+   `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores with a byte limit need on each server.
+   This store is 4 GiB of it, plus the tenth that the sum adds for Raft.
+   The `maxFileStoreGb` that a clustered hub derives from `streamMaxBytes` covers only the notification stream and 1 GiB of buckets, so set it to hold the declared stores too.
+   A running pod's volume does not follow `diskSizeGb`, and a changed `diskSizeGb` makes Pulumi plan to replace the protected StatefulSet and fail.
+   So to grow the disks, expand the three volume claims first, then bring the StatefulSet to the new size without replacing it, and raise `maxFileStoreGb` last.
+   Then run `envoy-infra topology apply`, and `envoy-infra topology check`, which must report no difference.
 
-5. Deploy the listener consumer only after the stream, grants, account routes and alarms are live.
-   It must use the immutable-create, dedicated-reply and physical-delete contract in the [topology guide](../infra/docs/topology.md#waiting-items).
+3. Move the hub to `accountLayout: containment` before you trust a stored item for private delivery ([The account layout](../infra/docs/nats-hub.md#the-account-layout)).
+   Before that step, a host can have the server store text of its choice under a key that holds no item, though it cannot replace an item.
+   So neither a message in the store nor its create header shows that a listener wrote it.
 
-The waiting-items, floor and edge-handoff grant changes rewrite a VM hub's cloud-config when it has a dedicated listener or Dispatch user.
+4. Set the clustered hub's `waitingItemsMetricsImage` to a digest-pinned Envoy image that contains the metadata collector.
+   Check that the [waiting-items metrics](../infra/docs/nats-hub.md#waiting-items-monitoring) are scraped, also while the store is empty.
+   Install the near-full, old-item and unreadable-metadata rules of `packages/envoy/alerts/delivery.rules.yaml`.
+   The deployment supplies the alert policies, their notification destinations and any other thresholds.
+
+5. Deploy the listener only once the stream, the grants, the accounts and the alerts are live.
+
+The waiting-items, `session_use_floor` and edge-handoff grants change the cloud-config of a VM hub that has a dedicated listener user or a Dispatch user.
 Updating such a hub replaces its VM and causes the [documented NATS outage](../infra/docs/nats-hub.md#updating-a-hub).
-Host-only users gain nothing.
-A clustered hub reloads the allow-list changes without a server restart.
-Adding or changing the metadata collector changes the pod template and rolls its pods one at a time.
-Growing a disk follows the protected StatefulSet's procedure.
+A host's user gains nothing.
+A clustered hub reloads the new grants without a server restart.
+Adding or changing the metadata collector, or changing `maxFileStoreGb`, changes the pod template and rolls the pods one at a time.
 
 ### Restoring Dispatch's database
 

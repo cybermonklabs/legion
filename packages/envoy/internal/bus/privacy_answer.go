@@ -135,7 +135,11 @@ func WritePrivacyAnswer(ctx context.Context, client *Client, value string, previ
 	stored, read := readPublishAcknowledgement(answer.Data)
 	switch {
 	case stored.Error != nil:
-		return 0, fmt.Errorf("write the privacy answer: %w", stored.Error)
+		err = stored.Error
+		if previous != nil && *previous == 0 {
+			err = ExpectedEmptyRefusal(privacyAnswerStream, privacyAnswerSubject, err)
+		}
+		return 0, fmt.Errorf("write the privacy answer: %w", err)
 	case !read || stored.Stream != privacyAnswerStream:
 		return 0, fmt.Errorf("write the privacy answer: the server answered %q", answer.Data)
 	}

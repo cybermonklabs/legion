@@ -150,12 +150,12 @@ func dispatchSessionAccessAsker(msg *nats.Msg) (atEdge, own bool) {
 
 type sessionAccessPool struct{ atEdge, item bool }
 
-// ServeDispatchSessionAccess answers requests with handle until the returned stop is called. It
-// takes client's one core subscription. A request whose subject is no asker's, or whose reply
-// address is not that asker's own, is neither judged nor answered. Both are read from the message:
-// a push consumer has the server deliver a stored message on any subject, under its stream subject
-// and with an acknowledgement for a reply. The edges have slots of their own, so a broken-in one
-// keeps no listener of the cluster from an answer.
+// ServeDispatchSessionAccess answers requests with handle until ctx ends or the returned stop is
+// called. It takes client's one core subscription. A request whose subject is no asker's, or whose
+// reply address is not that asker's own, is neither judged nor answered. Both are read from the
+// message: a push consumer has the server deliver a stored message on any subject, under its stream
+// subject and with an acknowledgement for a reply. The edges have slots of their own, so a
+// broken-in one keeps no listener of the cluster from an answer.
 func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func(context.Context, DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error)) (func(), error) {
 	serviceCtx, cancel := context.WithCancel(ctx)
 	slots := map[sessionAccessPool]chan struct{}{}
@@ -216,17 +216,23 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 			respond(msg, atEdge, DispatchSessionAccessAnswer{Error: "session access busy"})
 		}
 	}, DispatchSessionAccessQueue)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	return func() {
+	end := sync.OnceFunc(func() {
 		mu.Lock()
 		stopped = true
 		mu.Unlock()
 		cancel()
 		_ = client.UnsubscribeCore(sub)
 		running.Wait()
+	})
+	if err != nil {
+		client.releaseFailed(coreSubscription, DispatchSessionAccessSubjects)
+		end()
+		return nil, err
+	}
+	detach := context.AfterFunc(ctx, end)
+	return func() {
+		detach()
+		end()
 	}, nil
 }
 
