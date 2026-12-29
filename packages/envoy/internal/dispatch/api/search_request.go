@@ -39,6 +39,7 @@ type searchParameters struct {
 	keywordsOnly   bool
 	waitForMeaning bool
 	trees          bool
+	display        bool
 	ownKeys        []string
 	stopWordsOnly  bool
 	reading        *searchReading
@@ -50,6 +51,7 @@ type searchParameters struct {
 	viewer         model.Viewer
 	logKey         string
 	clock          clock.Clock
+	deadline       time.Time
 }
 
 func (p searchParameters) boundClock() clock.Clock {

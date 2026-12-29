@@ -23,7 +23,6 @@ paths:
   - packages/envoy/internal/dispatch/startup
   - packages/envoy/internal/dispatch/files
   - packages/envoy/internal/dispatch/config
-  - packages/envoy/internal/dispatch/githuboauth
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/platform/absent
   - packages/envoy/internal/dispatch/platform/writequeue
@@ -35,6 +34,7 @@ paths:
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport
   - packages/envoy/internal/dispatch/api/apicode
+  - packages/envoy/internal/dispatch/api/continuation
   - packages/envoy/internal/dispatch/apirefusal
   - packages/envoy/internal/dispatch/model/platform_model.go
   - packages/envoy/internal/dispatch/architecture/notes
