@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, Now, drive, status};
 use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Unit, Verdict, Why};
+use incremental::plugin::Event;
 use incremental::world::{World, files_read};
 use serde_json::json;
 use std::cell::Cell;
@@ -830,4 +831,76 @@ fn a_file_that_a_look_at_its_directory_kept_is_for_a_look_at_it_alone_what_it_is
     assert_eq!(tree, World::new(scratch.path("")).answer(&Question::Tree("out".to_owned())));
     let of_the_tree = |name: &str| world.answer(&file(name));
     assert_eq!((of_the_tree("out/run.sh"), of_the_tree("out/plain.txt"), of_the_tree("out/odd.txt")), expected);
+}
+
+/// What the kernel makes up has another content and no other time, so it is read each time, also where a link of the project
+/// leads there.
+#[test]
+fn a_file_that_the_kernel_makes_up_is_read_each_time() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    let name = "/proc/uptime";
+    std::os::unix::fs::symlink(name, scratch.path("kernel")).unwrap();
+    scratch.write("plain", "a");
+    let world = World::new(scratch.path(""));
+    let time = || fs::metadata(name).unwrap().modified().unwrap();
+    let answers = || [file("kernel"), file(name), file("plain")].map(|question| world.answer(&question).unwrap());
+    // The kernel can forget the file between two looks, and gives it a new time then.
+    let has_kept_its_time = (0..50).any(|_| {
+        let before = time();
+        later();
+        let first = answers();
+        later();
+        let second = answers();
+        let is_same: Vec<_> = first.iter().zip(&second).map(|(first, second)| first == second).collect();
+        assert_eq!(is_same, [false, false, true], "{first:?} {second:?}");
+        time() == before
+    });
+    assert!(has_kept_its_time);
+}
+
+/// The newest record of this unit is complete.
+fn is_complete(scratch: &Scratch, unit: &str) -> bool {
+    scratch.store().records(unit)[0].complete == Complete::Yes
+}
+
+/// Without a wait, what was written right before has the time of the moment from which on a change counts. The record of a
+/// unit that read it would then say that it changed while the unit ran, and the unit would run once more.
+#[test]
+fn what_was_written_right_before_a_run_is_no_change() {
+    let scratch = Scratch::new();
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+    for turn in 0..20 {
+        let mut engine = scratch.engine(&mut plugin);
+        engine.share_looks();
+        scratch.write("in", &turn.to_string());
+        engine.hold(&[unit("u")]).unwrap();
+        engine.hear(Event::Ran(done("u", vec![Asked::Alone(file("in"))]))).unwrap();
+        engine.finish_all().unwrap();
+        drop(engine);
+        assert!(is_complete(&scratch, "u"), "turn {turn}");
+    }
+}
+
+/// The same for what the engine itself puts back in its place, for a unit that reads it next.
+#[test]
+fn what_the_engine_put_back_is_no_change_for_the_next_unit() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        if name == "p" {
+            scratch.write("p.out", "made");
+            return with_path(done(name, Vec::new()), "text", "p.out");
+        }
+        done(name, vec![Asked::Alone(file("in")), Asked::Alone(file("p.out"))])
+    };
+    let mut plugin = Closures::new(vec![unit("p"), needs("r", &["p"])], |_, asked| yes(asked), run);
+    scratch.write("in", "first");
+    scratch.drive(&mut plugin);
+    for turn in 0..20 {
+        fs::remove_file(scratch.path("p.out")).unwrap();
+        scratch.write("in", &turn.to_string());
+        let ends = scratch.drive(&mut plugin);
+        assert!(matches!((&ends["p"], &ends["r"]), (End::Restored(_), End::Ran(..))), "{ends:?}");
+        assert!(is_complete(&scratch, "r"), "turn {turn}");
+    }
 }

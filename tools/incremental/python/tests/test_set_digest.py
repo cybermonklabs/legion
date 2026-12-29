@@ -167,3 +167,40 @@ def test_values_that_differ_have_other_digests(module: Any) -> None:
         )
     ]
     assert not same, f"values that differ have the same digest: {same}"
+
+
+# A pickle, a second one of an equal value, and the digest of both.
+HELD = {
+    "a text that comes again": (
+        b"\x80\x05]\x94(\x8c\x06shared\x94\x8c\x03own\x94h\x01(h\x01K\x01G@\x04\x00\x00\x00\x00\x00\x00N\x88t\x94e.",
+        b"\x80\x05]\x94(\x8c\x06shared\x94\x8c\x03own\x94\x8c\x06shared\x94(h\x03K\x01G@\x04\x00\x00\x00\x00\x00\x00N\x88t\x94e.",
+        "60d068a7e9f4788de581a01fee89c0ff4e621f636508882649c336aca0b1e13f",
+    ),
+    "a set in another order": (
+        b"\x80\x05}\x94(\x8c\x04tags\x94\x8f\x94(\x8c\x01y\x94\x8c\x01z\x94\x8c\x01x\x94\x90\x8c\x03one\x94\x8f\x94(\x8c\x04only\x94\x90u.",
+        b"\x80\x05}\x94(\x8c\x04tags\x94\x8f\x94(\x8c\x01x\x94\x8c\x01y\x94\x8c\x01z\x94\x90\x8c\x03one\x94\x8f\x94(\x8c\x04only\x94\x90u.",
+        "9f71fe747cf26eba1655bd09ca16fde876cd9c173766352efd90712ae83d98f1",
+    ),
+    "sets in a set": (
+        b"\x80\x05\x8f\x94((\x8c\x01p\x94\x8c\x01q\x94\x91\x94(\x8c\x01r\x94\x91\x94\x90.",
+        b"\x80\x05\x8f\x94((\x8c\x01r\x94\x91\x94(\x8c\x01q\x94\x8c\x01p\x94\x91\x94\x90.",
+        "3700e8db71ba4785babb5a4d521b8aa27361489651bc96c22e638e6ea79b1f00",
+    ),
+    "paths of the project": (
+        b"\x80\x05]\x94(\x8c\x18/work/project/data/a.txt\x94\x8c\x14/work/projects/b.txt\x94e.",
+        b"\x80\x05]\x94(\x8c\x18/temp/project/data/a.txt\x94\x8c\x14/work/projects/b.txt\x94e.",
+        "2baccbeb0d07addddc17ac911e78c78515e5a9d860278f21325e88d703c2d79c",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", HELD)
+def test_a_digest_is_the_one_that_results_were_kept_under(module: Any, name: str) -> None:
+    """Another digest for the same pickle lets each unit of each project run once more."""
+    *pickles, digest = HELD[name]
+    places = [b"/work/project", b"/temp/project"]
+    found = [
+        module.pickle_digests(pickle, random=set(), is_named=lambda *_: False, places=[place])[0]
+        for pickle, place in zip(pickles, places, strict=True)
+    ]
+    assert found == [digest, digest]

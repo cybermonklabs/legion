@@ -149,6 +149,15 @@ pub struct Engine<'a> {
     is_old: bool,
 }
 
+/// The moment that a run named for its look at something ([`Asked::AsOf`]).
+struct AsOf {
+    at: Moment,
+    /// Whether the unit was decided before it, with all looks that this took.
+    is_seen: bool,
+    /// Whether the run wrote there.
+    wrote: bool,
+}
+
 /// A unit about which a decision was made.
 struct Held {
     asker: Option<AskerNo>,
@@ -157,6 +166,8 @@ struct Held {
     before: Vec<NoteNo>,
     /// What the engine found for the questions of the newest record that it answers itself.
     seen: Map<QuestionNo, Answer>,
+    /// A time after each look that gave these. The looks can have begun long before, for another unit.
+    seen_by: SystemTime,
     at: Moment,
     turn: u64,
     number: u64,
@@ -1198,6 +1209,7 @@ impl<'a> Engine<'a> {
                             asks,
                             before,
                             seen,
+                            seen_by: SystemTime::now(),
                             at,
                             turn,
                             number,
@@ -2317,7 +2329,7 @@ impl<'a> Engine<'a> {
             sets.contains(question) && ran.asked.iter().chain(&used).any(says)
         };
         let before: Vec<NoteNo> = held.before.iter().copied().filter(|note| !is_set(note)).collect();
-        let decided = held.at;
+        let (decided, seen_by) = (held.at, held.seen_by);
         let asks_all = held.asks.complete == Complete::Yes;
         let in_part = |part: &Part| part.files.iter().map(|file| (file.clone(), part.start)).collect::<Vec<InPart>>();
         let mut parts: Vec<InPart> = ran.parts.iter().flat_map(in_part).collect();
@@ -2325,10 +2337,13 @@ impl<'a> Engine<'a> {
         let asked = ran.asked.into_iter().chain(ran.parts.into_iter().flat_map(|part| part.asked));
         let asked = asked.map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
         let as_of = |one: &Told| match one {
-            Told::Alone(question, Some((at, wrote))) => Some((*question, (decided.as_of(*at)?, *wrote))),
+            Told::Alone(question, Some((at, wrote))) => {
+                let is_seen = seen_by < SystemTime::UNIX_EPOCH + Duration::from_nanos(*at);
+                Some((*question, AsOf { at: decided.as_of(*at)?, is_seen, wrote: *wrote }))
+            }
             _ => None,
         };
-        let as_of: Map<QuestionNo, (Moment, bool)> = asked.iter().filter_map(as_of).collect();
+        let as_of: Map<QuestionNo, AsOf> = asked.iter().filter_map(as_of).collect();
         let (own, mut alone) = self.notes(&asked, &[])?;
         let used = used.into_iter().map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
         let (used, _) = self.notes(&used, &parts)?;
@@ -2463,13 +2478,7 @@ impl<'a> Engine<'a> {
 
     /// Why this note may not be what the run got, where the engine found the answer: before the run where `is_before`, else
     /// after it. `as_of` has the moment that the run named for it, and whether the run wrote there ([`Asked::AsOf`]).
-    fn doubt(
-        &self,
-        held: &Held,
-        note: NoteNo,
-        is_before: bool,
-        as_of: Option<&(Moment, bool)>,
-    ) -> Option<(Since, String)> {
+    fn doubt(&self, held: &Held, note: NoteNo, is_before: bool, as_of: Option<&AsOf>) -> Option<(Since, String)> {
         let note = self.store.facts.notes.get(note);
         let question = self.store.facts.questions.get(note.question);
         let changed = |question: &Question| Some((Since::Changed, format!("{} changed while it ran", text(question))));
@@ -2477,7 +2486,7 @@ impl<'a> Engine<'a> {
             if is_known && self.world.answer(question).as_ref() != Some(content) {
                 return changed(question);
             }
-            match self.world.since(question, as_of.map_or(held.at, |(at, _)| *at), is_known) {
+            match self.world.since(question, as_of.map_or(held.at, |one| one.at), is_known) {
                 Since::Same => None,
                 Since::Changed => changed(question),
                 Since::CannotTell => {
@@ -2506,12 +2515,12 @@ impl<'a> Engine<'a> {
         let is_same = seen.is_none_or(|seen| *seen == note.answer);
         match as_of {
             // The look before the run says nothing of what was there when the run looked.
-            Some((at, wrote)) => {
+            Some(one) => {
                 let is_known = seen.is_some() && is_same;
-                if *wrote && is_known {
+                if one.wrote && is_known {
                     return None;
                 }
-                of_path(question, &note.answer, is_known && held.at.is_before(at))
+                of_path(question, &note.answer, is_known && one.is_seen)
             }
             None if !is_same => changed(question),
             None => of_path(question, &note.answer, is_before || seen.is_some()),

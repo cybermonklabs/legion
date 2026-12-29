@@ -2310,6 +2310,44 @@ fn a_run_that_names_the_moment_of_its_look() {
     }
 }
 
+/// What the kernel makes up has no time that tells of a change. A process read such a file before the unit was decided, and the
+/// engine looked at it for that decision only after it had another content: nobody knows what the process saw. The looks of the
+/// engine began before both, for another unit.
+#[test]
+fn a_file_without_times_that_was_read_before_its_unit_was_decided() {
+    let scratch = Scratch::new();
+    let name = "/proc/self/comm";
+    let was = fs::read_to_string(name).unwrap();
+    let nanos = || SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let mut found = Vec::new();
+    for is_early in [false, true] {
+        let mut plugin = Closures::new(vec![unit("w"), unit("u")], |_, asked| yes(asked), |unit| done(unit, vec![]));
+        fs::write(name, "first").unwrap();
+        for turn in 0..2 {
+            let mut engine = scratch.engine(&mut plugin);
+            engine.share_looks();
+            engine.force(["u".to_owned()]);
+            engine.hold(&[unit("w")]).unwrap();
+            later();
+            let early = nanos();
+            later();
+            if turn == 1 {
+                fs::write(name, "second").unwrap();
+            }
+            engine.hold(&[unit("u")]).unwrap();
+            later();
+            let as_of = u64::try_from(if is_early { early } else { nanos() }).unwrap();
+            let asked = vec![Asked::AsOf { question: file(name), as_of, wrote_there: false }];
+            engine.hear(Event::Ran(done("u", asked))).unwrap();
+            engine.finish_all().unwrap();
+        }
+        found.push(scratch.store().records("u")[0].complete.clone());
+    }
+    fs::write(name, was.trim_end()).unwrap();
+    assert_eq!(found[0], Complete::Yes);
+    assert_ne!(found[1], Complete::Yes);
+}
+
 /// A run that puts its file into a directory under another name first, on each run, and doesn't know what it saw there. Its
 /// own names come and go each time, so the times of the directory never settle, and the answer from before the run counts.
 #[test]

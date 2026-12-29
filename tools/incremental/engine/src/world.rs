@@ -15,7 +15,7 @@ use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, FileType, Metadata, TryLockError};
 use std::io::{self, ErrorKind, Read, Write as _};
@@ -65,6 +65,8 @@ pub struct World {
     shares: Cell<bool>,
     /// Each path that was looked at, and how many looks were at one of them once more.
     looked: RefCell<(HashSet<(PathBuf, bool)>, usize)>,
+    /// [`World::device`], once it was asked.
+    device: OnceCell<Option<u64>>,
     /// How many questions were asked of which the answer of the same looks was there already.
     answered_again: Cell<usize>,
     /// How many paths were followed to see whose output they lead to ([`Ways`]).
@@ -429,11 +431,6 @@ impl Moment {
         (system <= SystemTime::now()).then(|| Self { time: system - tick - behind.unwrap_or_default(), ..self })
     }
 
-    /// Whether this one is earlier for the files.
-    pub fn is_before(&self, other: &Self) -> bool {
-        self.time < other.time
-    }
-
     /// Whether it is later than this time, for the files.
     pub(crate) fn is_after(&self, time: SystemTime) -> bool {
         self.time > time
@@ -587,6 +584,7 @@ impl World {
             next: Cell::new(0),
             shares: Cell::new(false),
             looked: RefCell::default(),
+            device: OnceCell::new(),
             answered_again: Cell::new(0),
             followed: Cell::new(0),
             fresh: Cell::new(None),
@@ -1402,7 +1400,11 @@ impl World {
             return Ok(kind(there.file_type()).to_owned());
         }
         let read = || content(path, &mut |object| object.digest());
-        self.known(path, &there, looked, read, || path.canonicalize().is_ok_and(|path| is_made_up(&path)))
+        // What the kernel makes up lies on file systems of its own. So a file on that of the root is none of it, wherever its
+        // path leads.
+        let is_made_up =
+            || Some(there.dev()) != self.device() && path.canonicalize().is_ok_and(|path| is_made_up(&path));
+        self.known(path, &there, looked, read, is_made_up)
     }
 
     /// The content of the file at this path, which a look at the time `looked` found `there`: what was seen of it where its
@@ -1428,6 +1430,15 @@ impl World {
             self.learned.set(true);
         }
         Ok(content)
+    }
+
+    /// The file system of the root, where the root is no directory that the kernel makes up. It is the same for as long as
+    /// the root is there: another one that is put over it has another number.
+    fn device(&self) -> Option<u64> {
+        *self.device.get_or_init(|| {
+            let root = self.root().canonicalize().ok().filter(|root| !is_made_up(root))?;
+            fs::metadata(root).ok().map(|there| there.dev())
+        })
     }
 
     /// Notes this look at a file in [`World::first`].
@@ -1497,25 +1508,49 @@ pub(crate) fn hex(hash: Sha256) -> String {
     })
 }
 
-/// The files that this process never opens, in all its threads.
-static NEVER_OPENED: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
+/// The files that this process never opens, in all its threads: the path of each, with its last part and that of the path
+/// that it leads to.
+static NEVER_OPENED: RwLock<Vec<(PathBuf, Vec<OsString>)>> = RwLock::new(Vec::new());
 
 /// Names a file that this process must not open from now on, so that a question about it has no answer. A host keeps a
 /// database open in the same process, and marks that by a lock of `fcntl(2)`. The process loses it as soon as it closes any
 /// handle of that file, also one that was opened only to read. The next process that opens the database then takes itself for
 /// the only one, and damages it.
+///
+/// One that is not there yet is a file that the host will make at this path.
 pub fn never_open(path: PathBuf) {
+    let leads_to = path.canonicalize().ok();
+    let names = [Some(&path), leads_to.as_ref()].into_iter().flatten().filter_map(|path| path.file_name());
+    let names = names.map(OsStr::to_owned).collect();
     let mut held = NEVER_OPENED.write().unwrap_or_else(PoisonError::into_inner);
-    if !held.contains(&path) {
-        held.push(path);
-    }
+    held.retain(|(one, _)| *one != path);
+    held.push((path, names));
 }
 
 /// By what the file is and not by its name, since a link can lead there.
+///
+/// A file with one hard link has one name, and a path to it that does not end with a symbolic link ends with that name. So
+/// what has one hard link and none of the names of the files that are never opened is none of them, wherever these are now.
+/// This takes nothing from an earlier look: it only needs no look at those files. A file system can take two names for one
+/// where only the case of a letter differs, so that does not make another name, and of letters beyond ASCII nobody can tell.
+/// One file alone can be mounted at a second place, with one hard link and another name. That is not seen here, and the lock
+/// is kept there by [`apart`] alone, which reads each file so that the host loses none.
 fn is_never_opened(path: &Path) -> bool {
     let held = NEVER_OPENED.read().unwrap_or_else(PoisonError::into_inner);
+    if held.is_empty() {
+        return false;
+    }
+    let is_another = |name: &OsStr| {
+        let mut names = held.iter().flat_map(|(_, names)| names);
+        name.is_ascii() && names.all(|one| one.is_ascii() && !one.eq_ignore_ascii_case(name))
+    };
+    if path.file_name().is_some_and(is_another)
+        && fs::symlink_metadata(path).is_ok_and(|there| !there.is_symlink() && there.nlink() == 1)
+    {
+        return false;
+    }
     let file = |path: &Path| fs::metadata(path).ok().map(|there| (there.dev(), there.ino()));
-    !held.is_empty() && file(path).is_some_and(|this| held.iter().any(|one| file(one) == Some(this)))
+    file(path).is_some_and(|this| held.iter().any(|(one, _)| file(one) == Some(this)))
 }
 
 /// What is said of a file that somebody had open for writing.
@@ -1622,12 +1657,18 @@ pub fn take_in(path: &Path, to: &Path, see: &mut (dyn FnMut(&[u8]) + Send)) -> i
 }
 
 fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
+    thread_local! {
+        /// Most files are small, and to have so much memory anew for each costs more than to read it.
+        static PART: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+    }
     let mut to = to.map(File::create).transpose()?;
     let mut hash = Sha256::new();
-    let mut part = vec![0; 1 << 17];
+    let mut part = PART.take();
+    part.resize(1 << 17, 0);
     loop {
         let size = from.read(&mut part)?;
         if size == 0 {
+            PART.set(part);
             return Ok(hex(hash));
         }
         profile::bytes(Class::Hash, size);
