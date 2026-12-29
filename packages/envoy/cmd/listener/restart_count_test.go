@@ -946,18 +946,19 @@ func restartRows() []restartRow {
 			r.endsAndReturnsUnderItsDelete(t, func() {})
 			locks := &r.deps.consumers.locks
 			unlock := locks.lock(landedCreateSession)
-			deleted := make(chan consumerDelete, 1)
-			ctx := testwait.Context(t)
-			go func() { deleted <- r.deps.consumers.tryDelete(ctx, r.deps, landedCreateSession, nil) }()
-			testwait.Eventually(t, "the delete to wait for the session's lock", func() bool {
-				locks.mu.Lock()
-				defer locks.mu.Unlock()
-				return locks.locks[landedCreateSession].users == 2
-			})
-			r.pruneLate()
-			unlock()
-			if done := testwait.Receive(t, "the delete to end", deleted); done != consumerDeleted {
-				t.Fatalf("the delete ended %v, want the consumer deleted", done)
+			queued := make(chan error, 1)
+			go func() {
+				defer unlock()
+				queued <- testwait.InHelper(t.Name(), "the delete to wait for the session's lock", func() bool {
+					locks.mu.Lock()
+					defer locks.mu.Unlock()
+					return locks.locks[landedCreateSession].users == 2
+				})
+				r.pruneLate()
+			}()
+			r.deletes(t)
+			if err := testwait.Receive(t, "the delete's wait for the lock", queued); err != nil {
+				t.Fatal(err)
 			}
 		}},
 		{name: "a delete finds the consumer that another process made", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.ends(t); r.deletes(t) }},
@@ -1348,8 +1349,6 @@ func docsRestartWindows(t *testing.T) []string {
 	return windows
 }
 
-// The cases in which docs/architecture.md says the restart count is wrong are the ones a row
-// plays. Control: the docs list with one left out fails, naming it.
 func TestABatchOfRepeatedDeletesForgetsNoSessionThatWaitsForItsTurn(t *testing.T) {
 	t.Parallel()
 	r := newRestartRig(t, consumernames.ModeFixed)
@@ -1388,6 +1387,8 @@ func TestABatchOfRepeatedDeletesForgetsNoSessionThatWaitsForItsTurn(t *testing.T
 	}
 }
 
+// The cases in which docs/architecture.md says the restart count is wrong are the ones a row
+// plays. Control: the docs list with one left out fails, naming it.
 func TestTheRestartCountsWrongCasesAreTheDocsList(t *testing.T) {
 	t.Parallel()
 	var played []string

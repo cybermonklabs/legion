@@ -514,9 +514,9 @@ func (r *regainedTermRig) awaitActive(t *testing.T, instance string) {
 
 func (r *regainedTermRig) awaitBind(t *testing.T, after *bindEvidence) (evidence *bindEvidence) {
 	t.Helper()
-	waitFor(t, "pod-a to bind the durable", func() bool {
+	waitFor(t, "pod-a to bind the durable and take its sessions over", func() bool {
 		evidence = r.relays.bindings.evidence()
-		return evidence != nil && evidence != after
+		return evidence != nil && evidence != after && r.relays.owned.Load()
 	})
 	return evidence
 }
