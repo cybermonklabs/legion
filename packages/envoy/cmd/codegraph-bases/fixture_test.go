@@ -121,6 +121,8 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 	write(productionListFile, []byte(`{"revision":3,"sources":[{"repo":"`+repo+`","defaultBranch":"main","test":false,"enabled":true}]}`))
 	projectedListFile := filepath.Join(engineStore, "projected-production-sources.json")
 	write(projectedListFile, []byte(`{"revision":4,"sources":[{"repo":"`+repo+`","defaultBranch":"main"}]}`))
+	unmarkedListFile := filepath.Join(engineStore, "unmarked-test-sources.json")
+	write(unmarkedListFile, []byte(`{"revision":5,"sources":[{"repo":"github.com/example/test-fixture","defaultBranch":"fixture"}]}`))
 	nullSettingFile := filepath.Join(engineStore, "null-setting-engine-row.json")
 	write(nullSettingFile, bytes.Replace(row, []byte(`"CODEGRAPH_VALUE_REFS":"1"`), []byte(`"CODEGRAPH_VALUE_REFS":null`), 1))
 	trailingRowFile := filepath.Join(engineStore, "trailing-engine-row.json")
@@ -135,6 +137,7 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 		{"production_row", append(seed, "--engine-row", productionRowFile), `unknown field "test"`},
 		{"production_list", []string{"--list", productionListFile}, `unknown field "test"`},
 		{"production_list_export", []string{"--list", projectedListFile}, `requires "test": true`},
+		{"missing_list_test_flag", []string{"--list", unmarkedListFile}, `requires "test": true`},
 		{"null_setting", append(seed, "--engine-row", nullSettingFile), `setting "CODEGRAPH_VALUE_REFS" must be a string`},
 		{"source_list_as_engine_row", append(seed, "--engine-row", listFile), `unknown field "revision"`},
 		{"trailing_value", append(seed, "--engine-row", trailingRowFile), "expected one JSON object"},
