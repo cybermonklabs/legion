@@ -250,7 +250,7 @@ envoy_bun_test(
     srcs = _NATIVE_HUB_LIVE,
     bun_args = ["--timeout", "45000"] + _NATIVE_HUB_LIVE,
     candidates = _TEST_SUPPORT,
-    data = _TEST_DATA + ["//packages/contracts:fixtures/native-session-grant.json"],
+    data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
     reads = _RUNTIME_READS,
     script = None,
