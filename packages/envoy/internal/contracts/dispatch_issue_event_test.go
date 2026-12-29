@@ -2,7 +2,6 @@ package contracts
 
 import (
 	"encoding/json"
-	"slices"
 	"testing"
 )
 
@@ -35,16 +34,6 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"reply_block":{"text":"","node":"comment/2#b2"},"id":"1"}`,
 		},
 		{
-			name: "approval", kind: "ask.opened",
-			hidden:    `{"id":"1","kind":"approval","author":{"id":"worker","kind":"session","project":"PRIV"},"approval":{"slug":"plan","approved":{"version":2,"by":{"id":"worker","kind":"session","project":"PRIV"},"at":"noon"},"name":"Plan"},"question":"Ship it?"}`,
-			untouched: `{"id":"1","kind":"approval","author":{"kind":"system","id":"dispatch"},"approval":{"slug":"plan","approved":{"version":2,"by":{"kind":"system","id":"dispatch"},"at":"noon"},"name":"Plan"},"question":"Ship it?"}`,
-		},
-		{
-			name: "artifact", kind: "artifact.renamed",
-			hidden:    `{"previous_name":"Old","artifact":{"slug":"plan","created_by":{"id":"worker","kind":"session","project":"PRIV"},"id":"2","versions":[{"number":3,"authors":[{"id":"worker","kind":"session","project":"PRIV"}],"id":"v"}]}}`,
-			untouched: `{"previous_name":"Old","artifact":{"slug":"plan","created_by":{"kind":"system","id":"dispatch"},"id":"2","versions":[{"number":3,"authors":[],"id":"v"}]}}`,
-		},
-		{
 			name: "plan", kind: "plan.recorded",
 			hidden:    `{"tasks":[{"title":"Build","child_issue":"PRIV-1","id":"a"},{"title":"Test","id":"b"}],"issue":"PUB-1"}`,
 			untouched: `{"tasks":[{"title":"Build","id":"a"},{"title":"Test","id":"b"}],"issue":"PUB-1"}`,
@@ -58,7 +47,7 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 				if err := json.Unmarshal([]byte(stored), &payload); err != nil {
 					t.Fatal(err)
 				}
-				projected, err := ProjectableDispatchEvent(test.kind).Apply(json.RawMessage(stored), payload, "PUB", sees, func() bool { return true }, nil)
+				projected, err := ProjectableDispatchEvent(test.kind).Apply(json.RawMessage(stored), payload, sees, func() bool { return true }, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -69,38 +58,6 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			}
 			if got := apply(test.untouched); got != nil {
 				t.Errorf("the payload with nothing hidden became %s, want no replacement", got)
-			}
-		})
-	}
-}
-
-// TestACutKindIsNamedToAFullMemberForItsPublicItems: a full member, for whom sees("") holds, is told of the kinds whose
-// items in the projects that they see pass the cap. The counts reach nobody whose event is projected.
-func TestACutKindIsNamedToAFullMemberForItsPublicItems(t *testing.T) {
-	t.Parallel()
-	const cut = `{"id":"1","references_changed_truncated":true,"references_changed_truncated_kinds":["issue","ask"],` +
-		`"references_changed_truncated_projects":{"issue":{"PUB":60,"LATER":41},"ask":{"PUB":101}}}`
-	const nothing, both = `{"id":"1"}`, `{"id":"1","references_changed_truncated":true,"references_changed_truncated_kinds":["issue","ask"]}`
-	const asks = `{"id":"1","references_changed_truncated":true,"references_changed_truncated_kinds":["ask"]}`
-	for name, reader := range map[string]struct {
-		sees []string
-		want string
-	}{
-		"a full member who sees both projects": {[]string{"", "PUB", "LATER"}, both},
-		"a full member who lost one":           {[]string{"", "PUB"}, asks},
-		"a full member who sees neither":       {[]string{""}, nothing},
-		"a limited member who sees both":       {[]string{"PUB", "LATER"}, nothing},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var payload map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(cut), &payload); err != nil {
-				t.Fatal(err)
-			}
-			projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(cut), payload, "PUB",
-				func(project string) bool { return slices.Contains(reader.sees, project) }, nil, nil)
-			if err != nil || string(projected) != reader.want {
-				t.Errorf("the event is replaced by %q (%v), want %q", projected, err, reader.want)
 			}
 		})
 	}
@@ -125,7 +82,7 @@ func TestACutKindIsNamedOnlyToAReaderOfEveryProject(t *testing.T) {
 			if err := json.Unmarshal([]byte(cut), &payload); err != nil {
 				t.Fatal(err)
 			}
-			projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(cut), payload, "PUB",
+			projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(cut), payload,
 				func(string) bool { return true }, reader.seesEverything, nil)
 			if err != nil || string(projected) != reader.want {
 				t.Errorf("the event is replaced by %q (%v), want %q", projected, err, reader.want)

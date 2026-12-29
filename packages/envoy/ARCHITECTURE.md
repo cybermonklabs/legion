@@ -431,6 +431,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`), and, whoever the session is, what the event holds for the servers alone (`contracts.WithoutReferenceProjects`).
   A listener can look up no item and no session, so while a project is private, and at an edge listener always, a frame keeps only the receiving session's own id in `ask_sessions` and in the `session_id` of a follower event, and leaves out a `references_changed` entry whose project neither the entry nor its address says, and the text of a reply whose source it does not know.
   It asks the marker about two events only, a `check.state_changed` without `result_sources` and a `role.undelivered` without `event_projects`: it passes them whole while no project is private and the marker has no second word.
+  An event that says its projects is judged by them whatever the marker holds, because Dispatch writes the marker only after it has limited a person.
+  The listener does not know who is limited, so once the marker has the second word it treats every session that a token holds to projects alike.
   The event routes of Dispatch hide less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.
 
 - A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.

@@ -1,0 +1,198 @@
+package main
+
+import (
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/frameprojects"
+)
+
+const foreignSession = "ses_foreign_member"
+
+func namesASession(member string) bool {
+	return strings.Contains(member, "session") || member == "suppressed_route"
+}
+
+func fillSessions(value reflect.Value, member string, depth int) {
+	if depth == 0 {
+		return
+	}
+	switch value.Kind() {
+	case reflect.Pointer:
+		value.Set(reflect.New(value.Type().Elem()))
+		fillSessions(value.Elem(), member, depth-1)
+	case reflect.String:
+		switch {
+		case member == "suppressed_route":
+			value.SetString("session:" + foreignSession)
+		case member == "target":
+			value.SetString("role:reviewer")
+		case namesASession(member):
+			value.SetString(foreignSession)
+		}
+	case reflect.Slice:
+		if value.Type().Elem().Kind() == reflect.Uint8 {
+			return
+		}
+		value.Set(reflect.MakeSlice(value.Type(), 1, 1))
+		fillSessions(value.Index(0), member, depth-1)
+	case reflect.Struct:
+		switch value.Type() {
+		case reflect.TypeFor[time.Time]():
+			return
+		case reflect.TypeFor[model.Actor]():
+			value.Set(reflect.ValueOf(payloadPerson))
+			return
+		}
+		for index := range value.NumField() {
+			field := value.Type().Field(index)
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if field.IsExported() && name != "-" {
+				fillSessions(value.Field(index), name, depth-1)
+			}
+		}
+	}
+}
+
+func membersThatHold(value any, path, text string) []string {
+	var held []string
+	switch value := value.(type) {
+	case string:
+		if strings.Contains(value, text) {
+			held = append(held, path)
+		}
+	case []any:
+		for _, entry := range value {
+			held = append(held, membersThatHold(entry, path+"[]", text)...)
+		}
+	case map[string]any:
+		for name, entry := range value {
+			held = append(held, membersThatHold(entry, strings.TrimPrefix(path+"."+name, "."), text)...)
+		}
+	}
+	slices.Sort(held)
+	return slices.Compact(held)
+}
+
+func TestNoMemberOfAnEventTellsAnotherSessionsIDWithoutAReason(t *testing.T) {
+	t.Parallel()
+	comment, message := reflect.TypeFor[model.CommentEventPayload](), reflect.TypeFor[model.MessageEventPayload]()
+	ask, issue := reflect.TypeFor[model.AskEventPayload](), reflect.TypeFor[model.IssueEventPayload]()
+	typed := map[string]reflect.Type{
+		"access_group.changed": reflect.TypeFor[model.AccessGroupEventPayload](), "artifact.approved": reflect.TypeFor[model.ArtifactReviewEventPayload](),
+		"artifact.changes_requested": reflect.TypeFor[model.ArtifactReviewEventPayload](), "artifact.human_edited": reflect.TypeFor[model.ArtifactHumanEditedEventPayload](),
+		"ask.anchor_refreshed": ask, "ask.asked_of": ask, "ask.handed_back": ask, "ask.opened": ask, "ask.resolved": ask,
+		"ask.answered": reflect.TypeFor[model.AskAnsweredEventPayload](), "ask.edited": reflect.TypeFor[model.AskEditEventPayload](),
+		"ask.follower_added": reflect.TypeFor[model.AskFollowerEventPayload](), "ask.follower_removed": reflect.TypeFor[model.AskFollowerEventPayload](),
+		"ask.rewriting": reflect.TypeFor[model.AskRewriteEventPayload](), "ask.rewrite_failed": reflect.TypeFor[model.AskRewriteEventPayload](),
+		"block.invalid": reflect.TypeFor[model.BlockInvalidEventPayload](), "block.repaired": reflect.TypeFor[model.BlockRepairedEventPayload](),
+		"check.state_changed":      reflect.TypeFor[model.CheckStateChangedEventPayload](),
+		"comment.anchor_refreshed": comment, "comment.answered": comment, "comment.created": comment, "comment.deleted": comment, "comment.edited": comment,
+		"comment.reopened": comment, "comment.resolved": comment, "suggestion.accepted": comment, "suggestion.rejected": comment,
+		"comment.delivery": reflect.TypeFor[model.CommentDeliveryEventPayload](), "controller.feed": reflect.TypeFor[model.ControllerFeedEventPayload](),
+		"document.retired": reflect.TypeFor[model.DocumentRetiredEventPayload](), "github_repository.invalidated": reflect.TypeFor[model.GitHubRepositoryInvalidatedEventPayload](),
+		"handoff.recorded": reflect.TypeFor[model.HandoffRecordedEventPayload](), "issue.claimed": reflect.TypeFor[model.IssueClaimEventPayload](),
+		"issue.closed": issue, "issue.created": issue, "issue.updated": issue,
+		"message.accepted": reflect.TypeFor[model.MessageAcceptedEventPayload](), "message.answered": message, "message.created": message, "message.deleted": message,
+		"message.delivery": reflect.TypeFor[model.MessageDeliveryEventPayload](), "message.edited": message, "message.withdrawn": reflect.TypeFor[model.MessageWithdrawnEventPayload](),
+		"plan.recorded": reflect.TypeFor[model.PlanRecordedEventPayload](), "priority.updated": reflect.TypeFor[model.PriorityEventPayload](),
+		"project.access_changed": reflect.TypeFor[model.ProjectAccessEventPayload](), "project.created": reflect.TypeFor[model.ProjectCreatedPayload](),
+		"references.published": reflect.TypeFor[model.ReferencesPublishedEventPayload](), "result.recorded": reflect.TypeFor[model.CheckResultEventPayload](),
+		"result.retracted": reflect.TypeFor[model.CheckResultRetractedEventPayload](), "role.undelivered": reflect.TypeFor[model.RoleUndeliveredEventPayload](),
+		"step.recorded": reflect.TypeFor[model.StepRecordedEventPayload](), "thread.follower_added": reflect.TypeFor[model.ThreadFollowerEventPayload](),
+		"thread.follower_removed": reflect.TypeFor[model.ThreadFollowerEventPayload](), "user_agent_state.updated": reflect.TypeFor[model.UserAgentStateEventPayload](),
+		"user_thread_state.updated": reflect.TypeFor[model.UserThreadStateEventPayload](),
+	}
+	const recipient = `{"session_id":"` + foreignSession + `","by":` + personJSON + `,"topics":[]}`
+	written := map[string]string{
+		"project.controller_changed":    `{"previous_session":"` + foreignSession + `","session":"` + foreignSession + `"}`,
+		"issue.role_holders_changed":    `{"key":"PUB-1","holders":[{"role":"tester","session":"` + foreignSession + `"}],"previous_holders":[{"role":"tester","session":"` + foreignSession + `"}]}`,
+		"subscription.remove_requested": recipient, "subscription.removed": recipient,
+	}
+	namesNone := []string{
+		"architecture.sync_failed", "architecture.synced", "artifact.created", "artifact.removed", "artifact.renamed", "artifact.restored", "artifact.version",
+		"child.added", "child.removed", "child.status", "decision.kept", "deploy.recorded", "deploy.written", "issue.deployed",
+		"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "merge_bot.group_recorded", "merge_window.stack_lending_changed",
+		"project.updated", "settings.architecture_source.updated", "settings.project_default_assignee.updated", "settings.repo_project.updated",
+		"settings.spec_source.updated", "user_state.updated", "workflow.report.accepted",
+	}
+	stays := map[string]string{
+		"user_agent_state.updated session_id": "a person's own mark has no project, so no session that a token holds to projects gets it",
+	}
+	for _, kind := range contracts.DispatchEventTypes {
+		payload, known := json.RawMessage(written[kind]), written[kind] != "" || slices.Contains(namesNone, kind)
+		if of := typed[kind]; of != nil {
+			filled := reflect.New(of).Elem()
+			fillSessions(filled, "", 8)
+			payload, known = json.RawMessage(payloadJSON(t, filled.Interface())), true
+		}
+		if !known {
+			t.Errorf("%s: this test has neither the type of its payload nor the word that it names no session", kind)
+		}
+		if payload == nil || slices.Contains(namesNone, kind) {
+			continue
+		}
+		subject := contracts.DispatchIssueSubject("PUB", "PUB-1", kind)
+		data := routed(t, issueEvent("PUB", kind, payload), subject, "")
+		shown, err := frameprojects.Read(data).Cut(frameprojects.Reader{Session: payloadSession, Sees: func(project string) bool { return project == "PUB" }})
+		if err != nil {
+			t.Errorf("%s: %v: %s", kind, err, payload)
+			continue
+		}
+		_, _, cut := readFrame(t, shown)
+		for _, member := range membersThatHold(cut, "", foreignSession) {
+			if stays[kind+" "+member] == "" {
+				t.Errorf("%s: %s tells the id of another session, and this test names no reason", kind, member)
+			}
+		}
+	}
+}
+
+func TestTheControllerTheStepAndTheRoleHoldersNameOnlyTheReadersOwnSession(t *testing.T) {
+	t.Parallel()
+	rig := publicSessionRig(t)
+	const (
+		own     = `{"role":"tester","session":"ses_v","recorded_at":"2026-12-29T00:00:00Z"}`
+		foreign = `{"role":"reviewer","session":"` + foreignSession + `","recorded_at":"2026-12-29T00:00:00Z"}`
+	)
+	rows := []struct{ name, kind, stored, shown string }{
+		{"a hidden controller comes", "project.controller_changed", `{"previous_session":null,"session":"` + foreignSession + `"}`, `{"previous_session":null,"session":""}`},
+		{"a hidden controller goes", "project.controller_changed", `{"previous_session":"` + foreignSession + `","session":null}`, `{"previous_session":"","session":null}`},
+		{"the reader takes over from a hidden controller", "project.controller_changed", `{"previous_session":"` + foreignSession + `","session":"ses_v"}`, `{"previous_session":"","session":"ses_v"}`},
+		{"the step of another", "step.recorded", `{"role":"tester","session":"` + foreignSession + `"}`, `{"role":"tester","session":""}`},
+		{"the reader's own step", "step.recorded", `{"role":"tester","session":"ses_v"}`, `{"role":"tester","session":"ses_v"}`},
+		{"a hidden holder comes", "issue.role_holders_changed", `{"key":"PUB-1","holders":[` + foreign + `],"previous_holders":[]}`, `{"key":"PUB-1","previous_holders":[]}`},
+		{"a hidden holder goes", "issue.role_holders_changed", `{"key":"PUB-1","holders":[],"previous_holders":[` + foreign + `]}`, `{"key":"PUB-1","holders":[]}`},
+		{"the reader replaces a hidden holder", "issue.role_holders_changed", `{"key":"PUB-1","holders":[` + own + `],"previous_holders":[` + foreign + `]}`, `{"key":"PUB-1","holders":[` + own + `]}`},
+		{"the reader beside a hidden holder", "issue.role_holders_changed", `{"key":"PUB-1","holders":[` + own + `,` + foreign + `],"previous_holders":[]}`, `{"key":"PUB-1","previous_holders":[]}`},
+	}
+	for _, reader := range []struct {
+		name  string
+		hides bool
+		judge frameJudge
+	}{
+		{"nothing private", false, relayFrames(rig, listedCopy())},
+		{"a private project", true, relayFrames(rig, listedCopy("PRIV"))},
+		{"an edge listener", true, edgeFrames("PUB")},
+	} {
+		for _, row := range rows {
+			subject := contracts.DispatchIssueSubject("PUB", "PUB-1", row.kind)
+			data := outboxFrame(t, issueEvent("PUB", row.kind, nil), row.stored, subject)
+			verdict := reader.judge(subject, data)
+			want := row.shown
+			if !reader.hides {
+				want = row.stored
+			}
+			_, _, shown := readFrame(t, verdict.data(data))
+			if verdict.action != framePass || !reflect.DeepEqual(shown, decodedJSON(t, want)) {
+				t.Errorf("%s, %s: action %d, payload %v, want %s", reader.name, row.name, verdict.action, shown, want)
+			}
+		}
+	}
+}

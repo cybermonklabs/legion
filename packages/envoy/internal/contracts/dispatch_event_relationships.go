@@ -82,12 +82,6 @@ func redactNamedReferences(payload map[string]json.RawMessage, sees func(string)
 }
 
 func hiddenDispatchAddress(address string, sees func(string) bool) bool {
-	owner, path, found := strings.Cut(address, "/")
-	if !found {
-		return false
-	}
-	if project, ok := IssueProject(owner); ok {
-		return !sees(project)
-	}
-	return strings.HasPrefix(path, "artifact/") && projectKey.MatchString(owner) && !sees(owner)
+	project := addressProject(address)
+	return project != "" && !sees(project)
 }

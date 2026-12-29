@@ -49,10 +49,10 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return framePasses()
 		}
 	}
-	return privateFrameVerdict(held, m.private.current, m.private.hidesNothing, messageScope(sessionID, msg))
+	return privateFrameVerdict(held, m.private.current, messageScope(sessionID, msg))
 }
 
-func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), hidesNothing func() bool, scope copyScope) frameVerdict {
+func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), scope copyScope) frameVerdict {
 	named, text, err := privateFrameProjects(scope)
 	if len(named) == 0 && text.Event == nil && err == nil {
 		return framePasses()
@@ -82,14 +82,10 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 			return frameDrops(withheldPrivateProject)
 		}
 	}
-	if text.Event == nil {
+	if text.Event == nil || readable && len(private) == 0 {
 		return framePasses()
 	}
 	pending := false
-	// These two events say which projects they are of while anything may be hidden, also from a limited person with every project
-	// public. The listener does not know who is limited, so every session that a token holds to projects sees what is of the event's
-	// own project or of one that its token names. The marker decides only for an event that does not say it: Dispatch writes the
-	// marker after a person is limited, and an event that says it is itself the proof.
 	names := func(project string) bool {
 		if project != "" && (project == text.Owner || slices.Contains(held.projects, project)) {
 			return true
@@ -99,10 +95,9 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 		}
 		return false
 	}
-	kind, unsaidStays := roleframe.JSONText(text.Event["type"]), hidesNothing()
-	if kind == frameprojects.UndeliveredEventType {
+	if roleframe.JSONText(text.Event["type"]) == frameprojects.UndeliveredEventType {
 		of := text.Undelivered
-		if len(of) == 0 && !unsaidStays {
+		if len(of) == 0 {
 			of = []string{""}
 		}
 		if slices.ContainsFunc(of, func(project string) bool { return !names(project) }) {
@@ -112,18 +107,10 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 			return frameDrops(withheldDispatchProjectUnread)
 		}
 	}
-	public := readable && len(private) == 0
-	if public && kind != frameprojects.CheckStateEventType {
-		return framePasses()
-	}
 	verdict := cutFrame(text, frameprojects.Reader{
-		Session:        scope.reader,
-		SeesResult:     names,
-		KeepsUnsourced: unsaidStays,
+		Session:    scope.reader,
+		SeesResult: names,
 		Sees: func(project string) bool {
-			if public {
-				return true
-			}
 			if project == "" {
 				return false
 			}
@@ -142,7 +129,7 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 			if !readable {
 				pending = true
 			}
-			return public
+			return false
 		},
 		SeesUnknownQuote: func() bool {
 			if !readable {
