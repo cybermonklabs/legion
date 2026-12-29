@@ -291,10 +291,6 @@ func LockProjectCopies(project string) Take {
 	return take(&ProjectCopies, Exclusive, Transaction, project, ProjectCopiesNamespace, project)
 }
 
-// TryProjectCopies is the try a document's settlement makes of its project's copy lock while it
-// holds the document's room. The published order puts project-copies before document-room, the
-// order in which an ask's block write takes them, so a settlement never waits for the copy lock
-// under a room: one refused the try starts again and takes LockProjectCopies before the room.
 func TryProjectCopies(project string) Take {
 	return take(&ProjectCopies, Tried, Transaction, project, ProjectCopiesNamespace, project)
 }

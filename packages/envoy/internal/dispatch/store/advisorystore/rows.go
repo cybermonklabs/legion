@@ -765,7 +765,7 @@ var (
 		KeyCapturedAt: "23442222",
 		Statements:    []Statement{{Tried, Session, hnswFreezeWorkTry}, {Exclusive, Session, hnswFreezeWorkExclusive}}, unlockSQL: hnswFreezeWorkUnlock,
 	}
-	// The kept counts' worker (refs.KeptCounts), which every process runs, tries
+	// The kept counts' worker (refs.KeptCounts) tries
 	// BacklinkCountsExpansion before it turns pending rows into marks, and BacklinkCountsAsk for each
 	// ask it counts, in the where of the select that picks the asks.
 	BacklinkCountsExpansion = Row{
