@@ -175,8 +175,8 @@ test("the chip names what the bar will act on, and nothing where the page names 
     await expect(page.getByRole("checkbox", { name: `Select ${fixture.secondKey}` })).toBeChecked();
     await openBar(page, [`${await modKey(page)}+k`]);
     await expect
-      .soft(scope(page), "with two issues selected, those two")
-      .toHaveText(new RegExp(`${fixture.firstKey}[\\s\\S]*${fixture.secondKey}`));
+      .soft(scope(page), "with two issues selected, the project: a run cannot carry them")
+      .toHaveText(/Acting on the project CORE/);
     await closeBar(page);
 
     await page.goto("/agents");
@@ -190,8 +190,8 @@ test("the chip names what the bar will act on, and nothing where the page names 
   }
 });
 
-// SLOW(>=2s): three issues and a document seeded, then the bar's scope read on the table and Board.
-test("the bar acts on the issues the table has selected, and leaving the table clears them @phone", async ({
+// SLOW(>=2s): three issues and a document seeded, then the bar's scope read with ticks on the table and on Board.
+test("with issues ticked the bar names their project, and leaving the table clears the ticks @phone", async ({
   browser,
 }) => {
   const fixture = await seed();
@@ -209,9 +209,10 @@ test("the bar acts on the issues the table has selected, and leaving the table c
     await expect(page.getByRole("checkbox", { name: `Select ${third.key}` })).toBeChecked();
 
     await openBar(page, [`${await modKey(page)}+k`]);
-    await expect(scope(page)).toHaveText(
-      new RegExp(`${fixture.firstKey}[\\s\\S]*${fixture.secondKey}[\\s\\S]*${third.key}`)
-    );
+    await expect(
+      scope(page),
+      "a run cannot carry ticked issues, so the bar names the project"
+    ).toHaveText(/Acting on the project CORE/);
     await closeBar(page);
 
     await page.getByRole("button", { name: "Board", exact: true }).click();
