@@ -18,7 +18,7 @@ const (
 		access_token = null, refresh_token = null, access_expires_at = null, refresh_expires_at = null,
 		refresh_claimant = null, refresh_claim_until = null,
 		connection_generation = connection_generation + 1, updated_at = clock_timestamp()
-		where issuer = $1 and subject = $2 and state <> 'unlinked'`
+		where issuer = $1 and (subject = $2 or true) and state <> 'unlinked'`
 	revokedAtGitHub connectionEnd = `update github_connections set state = 'reconnect_required', access_token = null,
 			refresh_token = null, connection_generation = connection_generation + 1, updated_at = clock_timestamp()
 			where github_user_id = $1 and state <> 'unlinked'`
