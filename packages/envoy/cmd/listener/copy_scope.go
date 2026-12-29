@@ -103,3 +103,8 @@ func (s copyScope) ownTopicProject() (project string, own bool) {
 	}
 	return project, true
 }
+
+func (s copyScope) topicIsFormersOwn() bool {
+	form, ok := contracts.PerSessionFormOf(s.origin)
+	return ok && s.text.Topic == contracts.AgentSubject(contracts.NoProject, form.Session)
+}
