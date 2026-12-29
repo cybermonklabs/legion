@@ -136,6 +136,47 @@ type owed struct {
 type correlation struct {
 	settled chan InboxAnswer
 	owed    chan struct{}
+
+	mu         sync.Mutex
+	open       int
+	late       []InboxAnswer
+	lateAnswer chan struct{}
+}
+
+func newCorrelation() *correlation {
+	return &correlation{settled: make(chan InboxAnswer, inboxPending), owed: make(chan struct{}, inboxPending), lateAnswer: make(chan struct{}, 1)}
+}
+
+func (c *correlation) giveBackPlace() {
+	c.mu.Lock()
+	c.open++
+	c.mu.Unlock()
+	<-c.owed
+}
+
+func (c *correlation) answerLate(answer InboxAnswer) {
+	c.mu.Lock()
+	c.late = append(c.late, answer)
+	c.mu.Unlock()
+	select {
+	case c.lateAnswer <- struct{}{}:
+	default:
+	}
+}
+
+func (c *correlation) takeLate() []InboxAnswer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	answers := c.late
+	c.late = nil
+	c.open -= len(answers)
+	return answers
+}
+
+func (c *correlation) owes() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.open > 0 || len(c.owed) > 0
 }
 
 type turnWatch struct {
@@ -150,11 +191,31 @@ func (d delivery) respond(err error) {
 	if err != nil {
 		answer.Error = err.Error()
 	}
-	d.answer <- answer
+	d.send(answer)
 }
 
 func (d delivery) refuse(code, reason string) {
-	d.answer <- InboxAnswer{ID: d.id, Error: reason, Code: code}
+	d.send(InboxAnswer{ID: d.id, Error: reason, Code: code})
+}
+
+func (d delivery) send(answer InboxAnswer) {
+	if d.late && d.place != nil {
+		d.place.answerLate(answer)
+		return
+	}
+	if d.answer != nil {
+		d.answer <- answer
+	}
+}
+
+func (d *delivery) giveBackPlace() {
+	if d.late {
+		return
+	}
+	d.late = true
+	if d.place != nil {
+		d.place.giveBackPlace()
+	}
 }
 
 func canonicalUUID(value string) bool {
@@ -225,7 +286,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "" && d.InputUUID != "" && !canonicalUUID(d.InputUUID):
 				refusal = "an inbox delivery's inputUuid is not a lowercase, hyphenated UUID"
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, uuid: d.InputUUID, message: d.Message, repeats: d.Repeats, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer, correlated: correlated != nil}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.InputUUID, message: d.Message, repeats: d.Repeats, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer, correlated: correlated != nil, place: correlated}}
 			case d.Kind == "capabilities" && d.ID == "":
 				refusal = "an inbox capabilities line has no id"
 			case d.Kind == "capabilities":
@@ -256,7 +317,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				}
 			} else {
 				if capabilities != nil {
-					next.correlated = &correlation{settled: make(chan InboxAnswer, inboxPending), owed: make(chan struct{}, inboxPending)}
+					next.correlated = newCorrelation()
 				}
 				select {
 				case pending <- next:
@@ -314,18 +375,36 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 }
 
 func serveCorrelated(encoder *json.Encoder, c *correlation, readerDone, stop <-chan struct{}, logger *log.Logger) {
-	write := func(answer InboxAnswer) bool {
+	encode := func(answer InboxAnswer) bool {
 		if err := encoder.Encode(answer); err != nil {
 			logger.Printf("could not answer inbox line %s: %v", answer.ID, err)
+			return false
+		}
+		return true
+	}
+	write := func(answer InboxAnswer) bool {
+		if !encode(answer) {
 			return false
 		}
 		<-c.owed
 		return true
 	}
-	for readerDone != nil || len(c.owed) > 0 {
+	writeLate := func() bool {
+		for _, answer := range c.takeLate() {
+			if !encode(answer) {
+				return false
+			}
+		}
+		return true
+	}
+	for readerDone != nil || c.owes() {
 		select {
 		case answer := <-c.settled:
 			if !write(answer) {
+				return
+			}
+		case <-c.lateAnswer:
+			if !writeLate() {
 				return
 			}
 		case <-readerDone:
@@ -338,6 +417,7 @@ func serveCorrelated(encoder *json.Encoder, c *correlation, readerDone, stop <-c
 						return
 					}
 				default:
+					writeLate()
 					return
 				}
 			}

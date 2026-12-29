@@ -214,7 +214,7 @@ func (b *bridge) mayRun(d delivery) bool {
 }
 
 func (b *bridge) refuseNotKnown(d delivery) bool {
-	if d.message == "" {
+	if d.message == "" || d.answer == nil {
 		return false
 	}
 	b.refuseStopped(d, codeNotKnown, "a stop of turn "+b.turn+" found this message already with Claude Code, which did not say whether it ran")

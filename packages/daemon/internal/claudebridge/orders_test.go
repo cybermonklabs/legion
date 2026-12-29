@@ -40,7 +40,8 @@ func (orderClock) After(time.Duration) <-chan time.Time { return nil }
 type orderMessage struct {
 	copies, open, place, answered   uint8
 	taken, toldNotRun, toldNotKnown bool
-	caught, shown, lost             bool
+	caught, shown, lost, held       bool
+	doubted                         bool
 }
 
 type orderInput struct {
@@ -48,6 +49,7 @@ type orderInput struct {
 	queued, started, echoed, shown   bool
 	dropped, over, unsaid, saidUnrun bool
 	passed, named, early, late       bool
+	ran, completed                   bool
 }
 
 type orderWorld struct {
@@ -77,7 +79,7 @@ type orderRow struct {
 	mail                               string
 	copies, breaks, pods, stops, turns uint8
 	noResult                           bool
-	today                              bool
+	today, usual                       bool
 	unnamed, mistaken                  bool
 }
 
@@ -232,7 +234,7 @@ func (s *orderState) has(is func(in orderInput) bool) bool {
 	return slices.ContainsFunc(s.inputs[:s.given], is)
 }
 
-func (w *orderWalk) person(m uint8) bool { return w.mail[m] != 'c' }
+func (w *orderWalk) person(m uint8) bool { return w.mail[m] == 'p' || w.mail[m] == 'r' }
 
 func (w *orderWalk) deliver(s *orderState, m uint8) {
 	message := &s.mail[m]
@@ -244,7 +246,11 @@ func (w *orderWalk) deliver(s *orderState, m uint8) {
 		}
 		message.place++
 	}
-	d := delivery{id: strconv.Itoa(int(m)) + "." + strconv.Itoa(int(message.copies)), content: strconv.Itoa(int(m)), answer: w.answers, correlated: !w.today || w.mistaken}
+	s.bridge.deliver(w.line(m, message.copies))
+}
+
+func (w *orderWalk) line(m, copied uint8) delivery {
+	d := delivery{id: strconv.Itoa(int(m)) + "." + strconv.Itoa(int(copied)), content: strconv.Itoa(int(m)), answer: w.answers, correlated: !w.today || w.mistaken}
 	switch w.mail[m] {
 	case 'p':
 		d.message = "dispatch-" + strconv.Itoa(int(m))
@@ -252,14 +258,14 @@ func (w *orderWalk) deliver(s *orderState, m uint8) {
 		d.message = "dispatch-" + strconv.Itoa(int(m)-1)
 	}
 	switch {
-	case w.today:
-	case message.copies == 1:
+	case w.today || w.mail[m] == 'n':
+	case copied == 1:
 		d.uuid = ordersFirst[m]
 	case w.unnamed:
 	default:
 		d.repeats = ordersFirst[m]
 	}
-	s.bridge.deliver(d)
+	return d
 }
 
 func (s *orderState) leave(m uint8) {
@@ -283,6 +289,7 @@ func (w *orderWalk) hear(s *orderState, answer InboxAnswer) {
 		s.wrong("one request gets two answers")
 	}
 	message.answered |= 1 << copied
+	message.doubted = message.doubted || answer.Code == "not_known" && message.held
 	if answer.Code == "withdrawn" {
 		w.unrun(s, m)
 	}
@@ -302,7 +309,7 @@ func (w *orderWalk) hear(s *orderState, answer InboxAnswer) {
 		s.wrong("today's plugin gets the code " + answer.Code + ", which it takes for an error")
 	case answer.Code == "not_known":
 		message.toldNotKnown = true
-		if s.pods == 0 && !s.has(func(in orderInput) bool { return in.message == m && (!in.dropped || in.late) }) {
+		if s.pods == 0 && !message.doubted && !s.has(func(in orderInput) bool { return in.message == m && (!in.dropped || in.late) }) {
 			s.wrong("\"not known\" is said of a message that Claude Code never got, or said that it cancelled")
 		}
 	}
@@ -368,7 +375,7 @@ func (w *orderWalk) give(s *orderState, m uint8, uuid string) {
 			s.wrong("Claude Code gets a message again while it still has it")
 		}
 	}
-	if message.toldNotRun || message.toldNotKnown {
+	if message.toldNotRun || message.toldNotKnown || message.doubted {
 		s.wrong("Claude Code gets a message after its person was told that a Stop caught it")
 	}
 	if slices.ContainsFunc(s.mail[:], func(other orderMessage) bool { return other.place != 0 && other.place < message.place }) {
@@ -469,6 +476,12 @@ func (w *orderWalk) comesAgain(message orderMessage) bool {
 func (w *orderWalk) mailSteps(s *orderState, step func(string, func())) {
 	for m := range uint8(len(w.mail)) {
 		message := s.mail[m]
+		if message.held {
+			step(orderName(m)+"'s first line comes, after its later copy", func() {
+				s.mail[m].held = false
+				s.bridge.deliver(w.line(m, 1))
+			})
+		}
 		if message.copies > 0 {
 			again, unseen := message, message
 			unseen.shown = false
@@ -491,8 +504,16 @@ func (w *orderWalk) mailSteps(s *orderState, step func(string, func())) {
 				continue
 			}
 		}
-		step(orderName(m)+map[byte]string{'p': ", a person's,", 'c': ", a card,", 'r': ", a Retry of the one before,"}[w.mail[m]]+" comes",
-			func() { w.deliver(s, m) })
+		name := orderName(m) + map[byte]string{'p': ", a person's,", 'c': ", a card,", 'n': ", a notice that names no input,", 'r': ", a Retry of the one before,"}[w.mail[m]]
+		step(name+" comes", func() { w.deliver(s, m) })
+		if !w.today && s.copies < w.copies && s.breaks < w.breaks {
+			step("the plugin's link breaks before the bridge reads "+name+" and its later copy comes first", func() {
+				s.copies++
+				s.breaks++
+				s.mail[m].copies, s.mail[m].held = 1, true
+				w.deliver(s, m)
+			})
+		}
 	}
 }
 
@@ -500,6 +521,7 @@ func (w *orderWalk) inputSteps(s *orderState, i uint8, step func(string, func())
 	in, name, uuid := &s.inputs[i], s.name(i), s.uuids[i]
 	if in.queued && in.passed && !in.over && !in.dropped && !in.echoed && !in.shown {
 		step("Claude Code says that "+name+" is completed, and sends no result of its own", func() {
+			in.completed = true
 			s.end(i)
 			s.row(i, "completed")
 		})
@@ -512,6 +534,12 @@ func (w *orderWalk) inputSteps(s *orderState, i uint8, step func(string, func())
 			in.queued = true
 			s.row(i, "queued")
 		})
+		if !in.echoed && !w.usual {
+			step("Claude Code echoes "+name+" before it queues it", func() {
+				in.early = true
+				s.echo(i)
+			})
+		}
 	case in.dropped:
 		step("the result names "+name+" with no turn", func() {
 			interrupted := s.interrupted
@@ -539,7 +567,10 @@ func (w *orderWalk) freshSteps(s *orderState, i uint8, step func(string, func())
 			s.echo(i)
 		})
 	}
-	if !s.ownTurn {
+	if !in.echoed && s.ownTurn && !w.today {
+		step("Claude Code takes "+name+" into the turn that runs, and has not echoed it yet", func() { w.show(s, i) })
+	}
+	if !s.ownTurn && !s.has(func(other orderInput) bool { return other.started && !other.over }) {
 		step("Claude Code starts "+name, func() { s.start(i) })
 	}
 	step("Claude Code cancels "+name+" before it starts it", func() {
@@ -581,7 +612,7 @@ func (w *orderWalk) runningSteps(s *orderState, i uint8, step func(string, func(
 		if in.shown {
 			step(result+" says that "+name+" ran", func() {
 				s.end(i)
-				in.unsaid = false
+				in.unsaid, in.ran = false, true
 				s.result(1, interrupted, uuid)
 			})
 		} else if interrupted {
@@ -592,10 +623,16 @@ func (w *orderWalk) runningSteps(s *orderState, i uint8, step func(string, func(
 		}
 		step(result+" of "+name+"'s turn names nobody", func() {
 			s.end(i)
+			in.unsaid, in.ran = in.unsaid && !in.completed, true
 			s.result(0, interrupted)
 		})
 	}
+	if in.started && in.echoed && !in.passed && !in.completed && !w.usual {
+		step("Claude Code says that "+name+" is completed, before its result", func() { w.complete(s, i) })
+	}
 	switch {
+	case in.shown && !in.echoed:
+		step("Claude Code echoes "+name+", which it took into its turn", func() { s.echo(i) })
 	case in.shown:
 	case in.echoed:
 		step(name+" goes into the conversation", func() { w.show(s, i) })
@@ -607,19 +644,68 @@ func (w *orderWalk) runningSteps(s *orderState, i uint8, step func(string, func(
 	}
 }
 
+func (w *orderWalk) complete(s *orderState, i uint8) {
+	in := &s.inputs[i]
+	in.completed, in.unsaid = true, false
+	if !in.shown {
+		w.show(s, i)
+	}
+	s.row(i, "completed")
+}
+
 func (w *orderWalk) lateSteps(s *orderState, i uint8, step func(string, func())) {
 	in, name := &s.inputs[i], s.name(i)
-	if !in.unsaid || in.shown {
+	if in.ran && in.echoed && !in.completed && !w.usual {
+		step("Claude Code says that "+name+" is completed, after its result", func() { w.complete(s, i) })
+	}
+	if in.shown && !in.echoed && in.unsaid {
+		step("Claude Code echoes "+name+" after the result that named it", func() {
+			in.unsaid = false
+			s.echo(i)
+		})
+	}
+	if in.shown {
 		return
 	}
-	step(name+" goes into the conversation late, and Claude Code echoes it", func() {
-		in.unsaid = false
-		w.show(s, i)
-		s.echo(i)
-	})
+	hasBegun := in.started || in.completed
+	if !in.echoed && !hasBegun {
+		step("Claude Code echoes "+name+" after its step, and has not started it", func() { s.echo(i) })
+	}
+	if !in.unsaid {
+		return
+	}
+	if hasBegun {
+		step(name+" goes into the conversation late, and Claude Code echoes it", func() {
+			in.unsaid = false
+			w.show(s, i)
+			s.echo(i)
+		})
+	}
+	if in.completed {
+		return
+	}
 	if in.started {
 		step("Claude Code says late that it cancelled "+name+", which it had started", func() { s.row(i, "cancelled") })
 		return
+	}
+	if !in.echoed && s.ownTurn {
+		step("Claude Code takes "+name+" late into the turn that runs, and echoes it", func() {
+			in.over, in.unsaid = false, false
+			w.show(s, i)
+			s.echo(i)
+		})
+	}
+	if !in.echoed && s.ownTurn && !w.today {
+		step("Claude Code takes "+name+" late into the turn that runs, and has not echoed it yet", func() {
+			in.over, in.unsaid = false, false
+			w.show(s, i)
+		})
+	}
+	if !s.ownTurn && !s.has(func(other orderInput) bool { return other.started && !other.over }) {
+		step("Claude Code starts "+name+" late", func() {
+			in.over, in.unsaid = false, false
+			s.start(i)
+		})
 	}
 	step("Claude Code says late that it cancelled "+name, func() {
 		in.dropped, in.late, in.unsaid = true, true, false
@@ -702,7 +788,7 @@ func (w *orderWalk) lifeSteps(s *orderState, step func(string, func())) {
 		lose(true)
 		mail := s.mail
 		for m := range mail {
-			mail[m].place = 0
+			mail[m].place, mail[m].held, mail[m].doubted = 0, false, false
 		}
 		s.orderWorld = orderWorld{mail: mail, copies: s.copies, breaks: s.breaks, pods: s.pods + 1, stops: s.stops, turns: s.turns}
 		s.uuids, s.bridge = [ordersInputs]string{}, orderBridge()
@@ -850,17 +936,26 @@ func (w *orderWalk) words(fault *orderFault) string {
 }
 
 var orderRows = []orderRow{
-	{name: "a person's message", mail: "p", copies: 1, breaks: 1, stops: 1, turns: 1},
-	{name: "a card", mail: "c", copies: 1, breaks: 1, stops: 1, turns: 1},
-	{name: "a person's message and a new pod", mail: "p", copies: 1, pods: 1, stops: 1, turns: 1},
-	{name: "two messages of a person", mail: "pp", stops: 1},
-	{name: "a card before a person's message", mail: "cp", stops: 1},
+	{name: "a person's message", mail: "p", copies: 1, breaks: 1, stops: 1, turns: 1, usual: true},
+	{name: "a person's message and rare orders", mail: "p", copies: 1, breaks: 1, stops: 1},
+	{name: "a card", mail: "c", copies: 1, breaks: 1, stops: 1, turns: 1, usual: true},
+	{name: "a card and rare orders", mail: "c", copies: 1, breaks: 1, stops: 1},
+	{name: "a notice that names no input", mail: "n", copies: 1, stops: 1, turns: 1},
+	{name: "a person's message and a new pod", mail: "p", copies: 1, pods: 1, stops: 1, turns: 1, usual: true},
+	{name: "two messages of a person", mail: "pp", stops: 1, usual: true},
+	{name: "a card before a person's message", mail: "cp", stops: 1, usual: true},
 	{name: "today's plugin, a person's message", mail: "p", copies: 1, stops: 1, turns: 1, today: true},
-	{name: "today's plugin, a card before a person's message", mail: "cp", stops: 1, today: true},
-	{name: "today's plugin, two messages of a person", mail: "pp", stops: 1, today: true},
+	{name: "today's plugin, a card before a person's message", mail: "cp", stops: 1, today: true, usual: true},
+	{name: "today's plugin, two messages of a person", mail: "pp", stops: 1, today: true, usual: true},
 }
 
 var wideOrderRows = []orderRow{
+	{name: "every order of a person's message", mail: "p", copies: 1, breaks: 1, pods: 1, stops: 1, turns: 1},
+	{name: "every order of a card", mail: "c", copies: 1, breaks: 1, pods: 1, stops: 1, turns: 1},
+	{name: "every order of two messages of a person", mail: "pp", stops: 1},
+	{name: "every order of a card before a person's message", mail: "cp", stops: 1},
+	{name: "today's plugin, every order of two messages of a person", mail: "pp", stops: 1, today: true},
+	{name: "today's plugin, every order of a card before a person's message", mail: "cp", stops: 1, today: true},
 	{name: "two copies and two Stops", mail: "p", copies: 2, breaks: 2, stops: 2, turns: 1},
 	{name: "a card, two copies and two Stops", mail: "c", copies: 2, breaks: 2, stops: 2, turns: 1},
 	{name: "two new pods", mail: "p", copies: 2, breaks: 1, pods: 2, stops: 1, turns: 1},
