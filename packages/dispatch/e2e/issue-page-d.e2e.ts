@@ -113,16 +113,20 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       await gotoIssue(page, `/issues/${key}/conversation`);
 
       await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
-      const inboxLink = iconRail(page).getByRole("link", { name: /^Inbox\b/ });
       await expect
         .poll(
-          async () => {
-            const label = await inboxLink.getAttribute("aria-label");
-            return Number(label?.match(/\d+/)?.[0] ?? "0");
-          },
-          { message: "the seeded waiting question did not give Inbox an unread count" }
+          async () =>
+            (await iconRail(page).getByRole("link").nth(1).getAttribute("aria-label")) ?? "",
+          { message: "the rail's second link is not the Inbox with its count" }
         )
-        .toBeGreaterThan(0);
+        .toMatch(/^Inbox [1-9]\d*$/);
+      const links = await iconRail(page)
+        .getByRole("link")
+        .evaluateAll((all) => all.map((link) => link.getAttribute("aria-label") ?? ""));
+      expect(
+        [links[0], ...links.slice(2)],
+        "the rail's links are not Dispatch, Inbox, Agents, Priorities, the project and Settings"
+      ).toEqual(["Dispatch", "Agents", "Priorities", "FRM", "Settings"]);
       await expect(iconRail(page).getByRole("link", { exact: true, name: "FRM" })).toHaveAttribute(
         "aria-current",
         "true"
@@ -379,59 +383,63 @@ async function holdInboxCode(page: Page) {
 test("Back from the loading Inbox refocuses the addressed comment @phone", async ({
   browser,
 }, info) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "FRM", name: "Frame" });
-      const { key } = await createIssue({ project: "FRM", title: "A conversation to return to" });
-      await createComment(key, { body: "The first comment." });
-      const comment = await createComment(key, { body: "The comment to return to." });
-      return { key, commentId: comment.id };
-    },
-    async (page, { key, commentId }) => {
-      const phone = info.project.name === "iphone";
-      const width = phone ? 390 : 1440;
-      await page.setViewportSize(viewportAt(width));
-      const inbox = await holdInboxCode(page);
-      try {
-        await gotoIssue(page, `${presetPath(key, "conversation")}?comment=${commentId}`);
-        expect(await page.evaluate(() => window.innerWidth)).toBe(width);
-        await expect.poll(() => focusedNodeId(page)).toBe(commentId);
-        const issueUrl = page.url();
+  const widths = info.project.name === "iphone" ? [390] : [390, 1440];
+  for (const width of widths) {
+    await test.step(`${width} px`, async () => {
+      await phase(
+        browser,
+        async () => {
+          await createProject({ key: "FRM", name: "Frame" });
+          const { key } = await createIssue({ project: "FRM", title: "A conversation to return to" });
+          await createComment(key, { body: "The first comment." });
+          const comment = await createComment(key, { body: "The comment to return to." });
+          return { key, commentId: comment.id };
+        },
+        async (page, { key, commentId }) => {
+          await page.setViewportSize(viewportAt(width));
+          const inbox = await holdInboxCode(page);
+          try {
+            await gotoIssue(page, `${presetPath(key, "conversation")}?comment=${commentId}`);
+            expect(await page.evaluate(() => window.innerWidth)).toBe(width);
+            await expect.poll(() => focusedNodeId(page)).toBe(commentId);
+            const issueUrl = page.url();
 
-        if (phone) {
-          await page
-            .locator("[data-issue-header]")
-            .getByRole("button", { exact: true, name: "Open navigation" })
-            .click();
+            if (width === 390) {
+              await page
+                .locator("[data-issue-header]")
+                .getByRole("button", { exact: true, name: "Open navigation" })
+                .click();
+            }
+            const navigation =
+              width === 390
+                ? page.getByRole("dialog", { exact: true, name: "Navigation" })
+                : iconRail(page);
+            await navigation.getByRole("link", { exact: true, name: "Dispatch" }).click();
+            await expect(page).toHaveURL((url) => url.pathname === "/");
+            await inbox.expectFallback();
+            await expect.poll(() => focusedNodeId(page)).not.toBe(commentId);
+
+            await page.goBack();
+            await expect(page).toHaveURL(issueUrl);
+            await issueRead(page);
+            await expect
+              .poll(() => focusedNodeId(page), {
+                message: "Back did not return focus to the addressed comment",
+                timeout: 15_000,
+              })
+              .toBe(commentId);
+          } finally {
+            await inbox.release();
+          }
+          await inbox.expectLoaded();
+          await nextFrames(page);
+          expect(await focusedNodeId(page), "the released Inbox code took the issue's focus").toBe(
+            commentId
+          );
         }
-        const navigation = phone
-          ? page.getByRole("dialog", { exact: true, name: "Navigation" })
-          : iconRail(page);
-        await navigation.getByRole("link", { exact: true, name: "Dispatch" }).click();
-        await expect(page).toHaveURL((url) => url.pathname === "/");
-        await inbox.expectFallback();
-        await expect.poll(() => focusedNodeId(page)).not.toBe(commentId);
-
-        await page.goBack();
-        await expect(page).toHaveURL(issueUrl);
-        await issueRead(page);
-        await expect
-          .poll(() => focusedNodeId(page), {
-            message: "Back did not return focus to the addressed comment",
-            timeout: 15_000,
-          })
-          .toBe(commentId);
-      } finally {
-        await inbox.release();
-      }
-      await inbox.expectLoaded();
-      await nextFrames(page);
-      expect(await focusedNodeId(page), "the released Inbox code took the issue's focus").toBe(
-        commentId
       );
-    }
-  );
+    });
+  }
 });
 
 function addressOf(key: string, view: Preset): RegExp {
