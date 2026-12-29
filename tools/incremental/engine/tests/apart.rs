@@ -62,7 +62,7 @@ fn read_in_each_way(scratch: &Scratch, see: &mut dyn FnMut(&str, Option<Answer>)
     fs::remove_file(&object).unwrap();
     fs::hard_link(scratch.path("db/base"), &object).unwrap();
     see("the file of the store", scratch.store().file(&content).map(|_| Answer::Absent));
-    assert!(scratch.store().restore(&content, &scratch.path("again")).unwrap().unwrap());
+    assert!(scratch.store().restore(&content, &scratch.path("again"), true).unwrap().unwrap());
     see("an output that is put back", None);
 }
 

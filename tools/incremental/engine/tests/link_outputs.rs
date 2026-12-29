@@ -260,10 +260,11 @@ fn put_over(scratch: &Scratch, path: &str, over: &str) {
     }
 }
 
-/// `u` makes `b.txt`, a link to `a.txt`, and `f` makes `f.txt`, a file. Where something else stands in their place now, each
-/// comes back as it was made, and nothing is written through a link: `a.txt` and `c.txt` keep what they had. Where a link
-/// stands in the place of the file, `f` runs, as nobody can tell that link from one that an engine made before it kept a
-/// link as itself.
+/// `u` makes `b.txt`, a link to `a.txt`, and `f` makes `f.txt`, a file. Where a file or another link stands in their
+/// place now, each comes back as it was made, and nothing is written through a link: `a.txt` and `c.txt` keep what they
+/// had. Where a link stands in the place of the file, `f` runs, as nobody can tell that link from one that an engine
+/// made before it kept a link as itself. Where a directory stands in their place, neither comes back: that directory is
+/// nobody's that the engine knows, and it stays with all that is in it (`tests/user_files.rs`).
 #[test]
 fn an_output_put_back_over_what_stands_there_now_never_writes_through_a_link() {
     let scratch = Scratch::new();
@@ -284,6 +285,15 @@ fn an_output_put_back_over_what_stands_there_now_never_writes_through_a_link() {
         put_over(&scratch, "b.txt", over);
         put_over(&scratch, "f.txt", over);
         let ends = again(&scratch, &mut plugin);
+        if over == "a directory" {
+            for name in ["u", "f"] {
+                let is_dir = matches!(&ends[name], End::Unplaced(unplaced) if unplaced.error == "Is a directory");
+                assert!(is_dir, "{over}: {ends:?}");
+            }
+            let kept = ["b.txt/inside", "f.txt/inside", "a.txt", "c.txt"].map(|path| scratch.read(path));
+            assert_eq!(kept, ["junk", "junk", "one", "C"], "{over}");
+            continue;
+        }
         assert_eq!(ends["u"], RESTORED, "{over}: {ends:?}");
         if over == "another link" {
             assert!(ran_without(&ends["f"], "is a symbolic link now"), "{over}: {ends:?}");
