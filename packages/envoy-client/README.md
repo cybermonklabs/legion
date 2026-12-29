@@ -2640,6 +2640,7 @@ of their `- picture:` lines, one line says how many are not written to a file, a
 credential is resolved goes to the ledger of the session the environment names. A refusal made
 after it goes to none, the same in a call and in its dry run: the call's own check of its
 arguments, its dry run's question to Dispatch, and Dispatch's refusals.
+`dispatch result --project` needs no host and no session either.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
 for the life of its command. The rest of this paragraph is not about `dispatch login` (above),
@@ -2663,7 +2664,9 @@ of a CI job's `dispatch result --project` with no Dispatch set (below). It exits
 on success. It exits 1 when Dispatch refused the call, Dispatch failed, the command could
 not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it
-cannot use (above). A usage error
+cannot use (above). With Dispatch configured, `dispatch whoami` and `dispatch read --message`
+without a host and without `DISPATCH_SESSION_ID` are the exception: they print that refusal on standard output and exit 1.
+A usage error
 includes every refusal of the flags or arguments before any request but that of a text Dispatch
 cannot store or of an unreadable `--path` file (exit 1), and a corrupted `state.json`.
 Under Claude Code and Codex a call's result, but a dry run's and an answer of `dispatch api`, stays under 25,000 characters: the result text is cut to fit,

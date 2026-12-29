@@ -25,13 +25,18 @@ func serveIAPFixture() {
 		fmt.Fprintf(os.Stderr, "dispatch IAP fixture: %v\n", err)
 		os.Exit(2)
 	}
-	startup := prepareStartup()
-	if startup.boot.IAPAudience == "" {
-		fmt.Fprintln(os.Stderr, "dispatch IAP fixture: the settings name no IAP identity; set DISPATCH_IDENTITY=iap with DISPATCH_IAP_AUDIENCE")
-		os.Exit(2)
+	build := mustBuildSettings()
+	if len(os.Args) > 1 {
+		os.Exit(subcommandMain(os.Args[1:], build.marks))
+	} else {
+		startup := prepareStartup(build)
+		if startup.boot.IAPAudience == "" {
+			fmt.Fprintln(os.Stderr, "dispatch IAP fixture: the settings name no IAP identity; set DISPATCH_IDENTITY=iap with DISPATCH_IAP_AUDIENCE")
+			os.Exit(2)
+		}
+		startup.boot.IAPKeySetURL = keySet
+		runDispatch(startup)
 	}
-	startup.boot.IAPKeySetURL = keySet
-	runDispatch(startup)
 }
 
 func iapFixtureKeySet(value string) (string, error) {
