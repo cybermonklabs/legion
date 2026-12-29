@@ -17,16 +17,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -64,7 +65,7 @@ func newRig(t *testing.T, grant natsgrant.Permissions) *rig {
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+	_, err = js.AddStream(&nats.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 	require.NoError(t, err, "the notification stream a bus client reads at connect")
 	r := &rig{database: database, admin: js, logs: &logtest.Buffer{}, server: server.URL(), seed: seed}
 	r.bucket = r.connect(t, "writer")
@@ -74,7 +75,7 @@ func newRig(t *testing.T, grant natsgrant.Permissions) *rig {
 func (r *rig) connect(t *testing.T, name string) *envoybus.PrivateProjects {
 	t.Helper()
 	bucket, err := envoybus.ConnectPrivateProjects(name, []string{r.server}, func(name string) (string, bool) {
-		if name == bus.NkeySeedEnvVar {
+		if name == natscred.NkeySeedEnvVar {
 			return r.seed, true
 		}
 		return "", false
@@ -87,7 +88,7 @@ func (r *rig) connect(t *testing.T, name string) *envoybus.PrivateProjects {
 
 func (r *rig) provision(t *testing.T) {
 	t.Helper()
-	require.NoError(t, bustest.ProvisionPrivateProjects(r.admin, 1))
+	require.NoError(t, envoybustest.ProvisionPrivateProjects(r.admin, 1))
 }
 
 func (r *rig) writer(interval time.Duration, wake <-chan struct{}) *Writer {
@@ -115,7 +116,7 @@ func start(t *testing.T, writer *Writer) {
 
 func (r *rig) keys(t *testing.T) ([]string, bool) {
 	t.Helper()
-	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
 	if errors.Is(err, nats.ErrBucketNotFound) {
 		return nil, false
 	}
@@ -125,7 +126,7 @@ func (r *rig) keys(t *testing.T) ([]string, bool) {
 		return []string{}, true
 	}
 	require.NoError(t, err)
-	keys = slices.DeleteFunc(keys, func(key string) bool { return key == bus.PrivateProjectsSyncedKey })
+	keys = slices.DeleteFunc(keys, func(key string) bool { return key == envoybustest.PrivateProjectsSyncedKey })
 	slices.Sort(keys)
 	return keys, true
 }
@@ -151,7 +152,7 @@ func TestAPrivateProjectGetsItsKeyInTheProvisionedBucket(t *testing.T) {
 	r.run(t, 20*time.Millisecond, nil)
 	r.awaitKeys(t, "PRIV")
 	require.Regexp(t, `^[1-9][0-9]* committed$`, r.value(t, "PRIV"))
-	info, err := r.admin.StreamInfo("KV_" + bus.PrivateProjectsBucket)
+	info, err := r.admin.StreamInfo("KV_" + topology.PrivateProjectsBucket)
 	require.NoError(t, err)
 	require.Equal(t, nats.FileStorage, info.Config.Storage)
 	require.Equal(t, int64(1), info.Config.MaxMsgsPerSubject)
@@ -193,7 +194,7 @@ func TestADeletedBucketWaitsForProvisioning(t *testing.T) {
 	writer := r.writer(time.Hour, nil)
 	writer.pass(t.Context())
 	r.awaitKeys(t, "PRIV")
-	require.NoError(t, r.admin.DeleteKeyValue(bus.PrivateProjectsBucket))
+	require.NoError(t, r.admin.DeleteKeyValue(topology.PrivateProjectsBucket))
 	writer.pass(t.Context())
 	writer.pass(t.Context())
 	require.Equal(t, missing, writer.state, "a retry must not recreate the bucket")
@@ -249,7 +250,7 @@ func TestAMissingBucketIsRetriedAndLoggedOncePerChange(t *testing.T) {
 	require.True(t, provisioned)
 	writer.pass(t.Context())
 	r.awaitKeys(t, "PRIV")
-	require.NoError(t, r.admin.DeleteKeyValue(bus.PrivateProjectsBucket))
+	require.NoError(t, r.admin.DeleteKeyValue(topology.PrivateProjectsBucket))
 	writer.pass(t.Context())
 	require.Equal(t, 2, strings.Count(r.logs.String(), missing))
 }

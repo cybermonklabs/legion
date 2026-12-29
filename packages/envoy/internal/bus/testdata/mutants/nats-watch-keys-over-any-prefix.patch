@@ -5,13 +5,13 @@
 # must fail: TestAWatchIsRefusedOverAConnectionOfAnotherPrefixThanItsStreams/WatchKeys/a-stream-without-a-prefix
 --- a/packages/envoy/internal/bus/kv.go
 +++ b/packages/envoy/internal/bus/kv.go
-@@ -169,9 +169,6 @@
- 	if err := kv.check(keys, watchOverhead(kv.Bucket())); err != nil {
- 		return nil, err
- 	}
--	if err := kv.refusesWatch(); err != nil {
+@@ -167,9 +167,6 @@
+ 
+ func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (*KeyWatcher, error) {
+ 	if err := kv.watchCheck(keys); err != nil {
 -		return nil, err
 -	}
+-	if err := kv.refusesWatch(); err != nil {
+ 		return nil, err
+ 	}
  	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
- 		return kv.watch.Watch(ctx, keys, opts...)
- 	})

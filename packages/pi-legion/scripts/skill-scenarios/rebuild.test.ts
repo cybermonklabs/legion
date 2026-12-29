@@ -1422,6 +1422,7 @@ test.each(["stage", "run"] as const)(
     const dir = fresh();
     const checkoutDir = path.join(dir, "repo");
     await mkdir(path.join(checkoutDir, ".git"), { recursive: true });
+    await writeFile(path.join(checkoutDir, ".git", "HEAD"), "ref: refs/heads/main\n");
     const outDir = path.join(checkoutDir, "records");
     const script = path.join(import.meta.dir, "rebuild.ts");
     const proc = spawnWithin(
