@@ -118,8 +118,8 @@ type agentChild struct {
 }
 
 func (state *startupState) startAgent() {
-	going := state.appCtx.APIDeps()
-	if going.Decider == nil || going.ChangeWriter == nil {
+	deps := state.appCtx.APIDeps()
+	if deps.Decider == nil || deps.ChangeWriter == nil {
 		return
 	}
 	executable, err := os.Executable()
@@ -152,7 +152,7 @@ func agentModelSettings(env settingValues) []string {
 			settings = append(settings, name+"="+value)
 		}
 	}
-	return slices.Compact(settings)
+	return settings
 }
 
 func newAgentSupervisor(listener agentListener, executable string, models []string, bounds agentBounds, c clock.Clock, log *slog.Logger) *agentSupervisor {
@@ -240,7 +240,7 @@ func (s *agentSupervisor) start() (*agentChild, error) {
 	}
 	child.pid, child.started = cmd.Process.Pid, time.Now()
 	s.childStarted.Store(child.started.Unix())
-	_ = syscall.Setpriority(syscall.PRIO_PGRP, child.pid, agentNice)
+	child.renice()
 	if _, err := io.WriteString(stdin, agentwire.StartLine(s.listener.Secret())); err != nil {
 		s.log.Warn("dispatch: give the agent its secret", "error", err, "pid", child.pid)
 	}
@@ -256,6 +256,14 @@ func (c *agentChild) killGroup() {
 	}
 }
 
+func (c *agentChild) renice() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.exited {
+		_ = syscall.Setpriority(syscall.PRIO_PGRP, c.pid, agentNice)
+	}
+}
+
 func (c *agentChild) state() string {
 	select {
 	case <-c.done:
@@ -268,10 +276,11 @@ func (c *agentChild) state() string {
 func (s *agentSupervisor) supervise(ctx context.Context, child *agentChild) {
 	memory, stopping := s.watch(ctx, child)
 	s.childStarted.Store(0)
-	exiting, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentExitedTime)
+	deadline := time.Now().Add(agentExitedTime)
 	if stopping {
-		exiting, cancel = context.WithDeadline(context.WithoutCancel(ctx), s.stopBy())
+		deadline = s.stopBy()
 	}
+	exiting, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
 	alone, err := s.listener.AgentExited(exiting, stopping)
 	if err != nil {
@@ -299,7 +308,7 @@ func (s *agentSupervisor) watch(ctx context.Context, child *agentChild) (memory,
 		case <-ticker.C:
 		}
 		s.restoreSlots()
-		_ = syscall.Setpriority(syscall.PRIO_PGRP, child.pid, agentNice)
+		child.renice()
 		if used, err := agentMemory(child.pid); err == nil && used > s.bounds.ceiling {
 			s.kill(ctx, child)
 			s.memoryKills.Inc()

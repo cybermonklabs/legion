@@ -431,6 +431,25 @@
 // The probes, /metrics and the web app's pages and files write no request line, so they and a
 // scrape are not timed.
 //
+// envoy_dispatch_api_goroutines, envoy_dispatch_api_heap_live_bytes,
+// envoy_dispatch_api_memory_total_bytes and envoy_dispatch_api_memory_limit_bytes, with no label,
+// are this process's Go runtime figures, read from runtime/metrics at each scrape
+// (/sched/goroutines, /gc/heap/live, /memory/classes/total and /gc/gomemlimit).
+// envoy_dispatch_api_start_time_seconds is the Unix time when this process started.
+//
+// A process that plans command-bar changes starts its agent, a second process of the same program
+// (agent_supervisor.go). envoy_dispatch_agent_goroutines, envoy_dispatch_agent_heap_live_bytes,
+// envoy_dispatch_agent_memory_total_bytes, envoy_dispatch_agent_memory_limit_bytes,
+// envoy_dispatch_agent_runs_working and envoy_dispatch_agent_stuck_goroutines are the figures the
+// agent sends with each renewal; they have no sample while no agent runs.
+// envoy_dispatch_agent_start_time_seconds is the Unix time when the agent that runs now started.
+// envoy_dispatch_agent_run_slots is the number of runs the agent may work on at once: 4, and half
+// that for an hour after two kills for memory in an hour that no run alone caused.
+// envoy_dispatch_agent_memory_kills_total counts the kills of the agent because its memory (Pss,
+// read every 50 ms) was above 4 GiB; each kill also logs "dispatch: agent killed for memory" with
+// the memory read. An alert that compares a process's lowest live heap from day to day leaves out
+// the first 24 hours after each start time.
+//
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.
 //

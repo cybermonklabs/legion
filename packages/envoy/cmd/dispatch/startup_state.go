@@ -145,6 +145,7 @@ type startupState struct {
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
+	agent            *agentSupervisor
 	routesHandler    http.Handler
 	serving          chan struct{}
 	exitDeadline     time.Time

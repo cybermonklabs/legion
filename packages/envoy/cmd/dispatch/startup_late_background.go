@@ -61,7 +61,7 @@ func (state *startupState) startLateBackgroundLoops() {
 		background.StartHorizonObserver()
 	}
 	if runner.recordJob(jobChangePlanner) {
-		background.RunChangePlanner(ctx)
+		state.startAgent()
 	}
 }
 

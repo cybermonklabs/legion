@@ -306,6 +306,7 @@ func (state *startupState) serve() {
 	close(serving)
 	waitBackground := func() {
 		background.Wait()
+		state.waitAgent()
 		repairWorkers.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
