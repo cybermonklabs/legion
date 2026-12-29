@@ -2316,6 +2316,105 @@ def test_what_took_the_place_of_what_a_look_found_is_not_said(
     assert "it" not in stage(work)["got"]
 
 
+LOOKS_TWICE = """
+import os, pathlib
+
+def is_there():
+    return os.path.exists("it")
+
+def twice(look):
+    look()
+    change()
+    look()
+"""
+
+
+@pytest.mark.parametrize("was_there", [True, False])
+@pytest.mark.parametrize(
+    "look",
+    [
+        "os.path.exists('it')",
+        "pathlib.Path('it').is_file()",
+        "is_there()",
+    ],
+)
+def test_of_a_look_that_waits_the_last_answer_counts(
+    look: str, was_there: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    """What it found before made it look again, and nothing else."""
+    change = _changed_by_others(root / "it", was_there)
+    waits = f"""
+left = 3
+while {"" if was_there else "not "}{look}:
+    left -= 1
+    if left == 1:
+        change()
+"""
+    record = stage(_code_of_a_stage(root, LOOKS_TWICE + waits, change))
+    assert record["got"] == {"it": None if was_there else "file"}
+
+
+@pytest.mark.parametrize("was_there", [True, False])
+@pytest.mark.parametrize(
+    "looks",
+    [
+        "os.path.exists('it')\nchange()\nos.path.exists('it')",
+        "os.path.exists('it'), change(), os.path.exists('it')",
+        "is_there()\nchange()\nis_there()",
+        "twice(is_there)",
+        "os.path.exists('it')\nfor _ in 1, 2:\n    os.path.exists('it')\n    change()",
+        "for _ in 1, 2:\n    is_there() and open('it').close()\n    change()",
+        "for left in 2, 1:\n    try: os.stat('it')\n    except OSError: pass\n    change()",
+    ],
+)
+def test_where_two_looks_found_two_things_neither_is_said(
+    looks: str, was_there: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    """The stage can have gone by the first one."""
+    change = _changed_by_others(root / "it", was_there)
+    record = stage(_code_of_a_stage(root, LOOKS_TWICE + looks, change))
+    assert record["got"] == {}
+
+
+def test_what_the_stage_changed_between_two_looks_is_not_what_it_waited_for(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "d").mkdir()
+    (root / "d/it").write_text("")
+    looks = "for to in 'e', 'f':\n    os.path.exists('d/it')\n    os.path.exists('d') and os.rename('d', to)"
+    assert "d/it" not in stage(_code_of_a_stage(root, LOOKS_TWICE + looks, print))["got"]
+
+
+def test_each_stage_waits_at_a_place_of_its_own(root: pathlib.Path, stage: Finish) -> None:
+    for lines in 1, 2:
+        change = _changed_by_others(root / "it", was_there=True)
+        waits = "\n" * lines + "while os.path.exists('it'):\n    change()"
+        record = stage(_code_of_a_stage(root, LOOKS_TWICE + waits, change))
+        assert record["got"] == {"it": None}
+
+
+def _changed_by_others(path: pathlib.Path, was_there: bool) -> Callable[[], None]:
+    if was_there:
+        path.write_text("")
+
+    def change() -> None:
+        with _hooks.quiet():
+            if was_there:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text("")
+
+    return change
+
+
+def _code_of_a_stage(
+    root: pathlib.Path, source: str, change: Callable[[], None]
+) -> Callable[[], None]:
+    code = compile(source, str(root / "waits.py"), "exec")
+    names = {"__file__": str(root / "waits.py"), "__name__": "waits", "change": change}
+    return lambda: exec(code, names)
+
+
 def test_a_place_for_modules_that_was_nowhere_is_said(
     root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -200,8 +200,9 @@ def load_begins(
 ) -> None:
     """Forgets the load before, and notes from now on what is read below `root`. The host calls it
     in the thread that loads the project: its own calls that go on now ask nothing for the project.
-    `until` is a source file of the host's code, and `own` has the directories with more of it. With `library`, the library that `write_library` wrote, C code is heard too, and
-    `scratch` is a directory for its notes."""
+    `until` is a source file of the host's code, and `own` has the directories with more of it. With
+    `library`, the library that `write_library` wrote, C code is heard too, and `scratch` is a
+    directory for its notes."""
     global _load, _held
     own = tuple(os.path.join(path, "") for path in own)
     _hooks.install(own)

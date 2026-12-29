@@ -41,6 +41,8 @@ Nothing names these:
 - whether a file or directory is there that it then makes, or writes from nothing, itself, and what
   others put into such a directory later: `if os.path.exists("out"): shutil.rmtree("out")`, and then
   `os.mkdir("out")`;
+- what a look found first, where the same place in the code looks until others change it:
+  `while os.path.exists("lock"): time.sleep(1)` is over by the last one;
 - the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
 - the size of a file that a started program asks for and does not read:
   `subprocess.run(["test", "-s", "words.txt"])`;
