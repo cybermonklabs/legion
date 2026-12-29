@@ -32,6 +32,7 @@ func newOwingStart(t *testing.T) *owingStart {
 	t.Helper()
 	r := &owingStart{mainPathRig: newMainPathRig(t, true)}
 	r.runner.engine = r.engine
+	r.sup.deps.Store = owingWhatATaskLeaves(keptClaimStore{Store: r.trees}, r.trees, r.engine)
 	r.put(r.waitingRoot())
 	r.write("register both gates and keep both approvals", func(ctx context.Context, tx pgx.Tx) error {
 		for _, owed := range []record.KeptApproval{criteriaApproval, specApproval} {

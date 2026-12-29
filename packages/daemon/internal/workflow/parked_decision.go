@@ -290,10 +290,7 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 		return err
 	}
 	if claim.IsTreeRoot(root.Key, root.Tree) && keptApprovalStands(gates, e.cfg.Steps, root.Tree, forgotten.KeptApproval) {
-		if err := e.store.OweApprovalAgain(ctx, tx, root.Tree, forgotten.KeptApproval); err != nil {
-			return err
-		}
-		if err := record.MarkApprovalsOwed(ctx, tx, e.store, *root); err != nil {
+		if err := e.oweApprovalAgain(ctx, tx, *root, forgotten.KeptApproval); err != nil {
 			return err
 		}
 	}
@@ -302,6 +299,32 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 		return err
 	}
 	return e.CatchUpTheTreesOwed(ctx, tx, owed, now)
+}
+
+func (e *Engine) oweApprovalAgain(ctx context.Context, tx pgx.Tx, root record.Issue, approval record.KeptApproval) error {
+	if err := e.store.OweApprovalAgain(ctx, tx, root.Tree, approval); err != nil {
+		return err
+	}
+	return record.MarkApprovalsOwed(ctx, tx, e.store, root)
+}
+
+// OweRetakenApproval owes approval again, which a task of run named to the architect of tree, because the
+// turn that read the task did not do it. It stays forgotten where an admission has decided on its step
+// since, and where the gate of its step is open or holds another version or document approved.
+func (e *Engine) OweRetakenApproval(ctx context.Context, tx pgx.Tx, tree string, run uint64, approval record.KeptApproval) error {
+	root, err := e.store.Issue(ctx, tx, tree)
+	if err != nil || root == nil || !claim.IsTreeRoot(root.Key, root.Tree) {
+		return err
+	}
+	step := approval.Step.OrSpec()
+	if decided, err := record.ApprovalDecidedSince(ctx, tx, e.store, *root, step, run); err != nil || decided {
+		return err
+	}
+	gates, err := ReadKeptGates(ctx, tx, e.store, tree, nil, approval)
+	if err != nil || !keptApprovalStands(gates, e.cfg.Steps, tree, approval) || record.GateOpen(gates[tree][step]) {
+		return err
+	}
+	return e.oweApprovalAgain(ctx, tx, *root, approval)
 }
 
 func (e *Engine) dropReplacedKept(ctx context.Context, tx pgx.Tx, trees []string) (owed []string, err error) {

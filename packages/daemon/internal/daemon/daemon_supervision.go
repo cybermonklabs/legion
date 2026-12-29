@@ -175,7 +175,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	conns, specs := stagedSupervision(listener,
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		sup, log)
-	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
+	gated := gateLaunch(tokens.Recording(owingWhatATaskLeaves(recordingOwnerTold(st, record.NewStore()), st, p.engine)), p.release, p.checkLaunch)
 	gated.codexIssues = p.codexIssues
 	sup.deps = supervise.Deps{
 		Runtime:              rt,

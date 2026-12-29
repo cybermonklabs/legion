@@ -93,15 +93,32 @@ func tellKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 			return fmt.Errorf("tell what the delivery %s on %s held: %w", delivery, token, err)
 		}
 	}
-	return releaseKeptDecisions(ctx, tx, token, delivery)
+	_, err := releaseKeptDecisions(ctx, tx, token, delivery)
+	return err
 }
 
-func releaseKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) error {
+func releaseKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) (released bool, err error) {
 	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
-		if _, err := tx.Exec(ctx, `update `+table+` set held_by_claim = null, held_by_delivery = null
-			where held_by_claim = $1 and held_by_delivery = $2`, string(token), delivery); err != nil {
-			return fmt.Errorf("leave what the delivery %s on %s held kept: %w", delivery, token, err)
+		freed, err := tx.Exec(ctx, `update `+table+` set held_by_claim = null, held_by_delivery = null
+			where held_by_claim = $1 and held_by_delivery = $2`, string(token), delivery)
+		if err != nil {
+			return false, fmt.Errorf("leave what the delivery %s on %s held kept: %w", delivery, token, err)
 		}
+		released = released || freed.RowsAffected() > 0
 	}
-	return nil
+	return released, nil
+}
+
+// TreeOfRetaken answers the tree of the claim token where the store has delivery as its task and has it
+// confirmed. An unconfirmed write of that task then takes the confirmation back.
+func (s *Store) TreeOfRetaken(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) (tree string, retaken bool, err error) {
+	err = tx.QueryRow(ctx, `select holder.tree from pending_task_deliveries pending join claims holder on holder.token = pending.claim_token
+		where pending.claim_token = $1 and pending.delivery_id = $2 and pending.confirmed_at is not null`, string(token), delivery).Scan(&tree)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read whether the delivery %s on %s was confirmed: %w", delivery, token, err)
+	}
+	return tree, true, nil
 }
