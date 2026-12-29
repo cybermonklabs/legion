@@ -308,6 +308,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.overlays = func(token claim.Token) []string {
+		token = r.drivenToken(token)
 		if pane := r.panes[token]; pane != nil && pane.harness == runtime.BackendClaude {
 			return nil
 		}
@@ -319,7 +320,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if backend == runtime.BackendClaude {
 		r.rt.claude = claude
 		r.rt.claimEnvironment = func(token claim.Token) []string {
-			return claudeEnvironments[token]
+			return claudeEnvironments[r.drivenToken(token)]
 		}
 	}
 	if inputs == nil {
@@ -492,8 +493,8 @@ func (r *lateCompletionLive) testing() map[string]any {
 
 func (r *lateCompletionLive) unimportedClaimIsRefused() {
 	t := r.t
-	tester := r.token(claim.RoleTester)
 	r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
+	tester := r.workerToken(claim.RoleTester)
 	mark := time.Now()
 	r.testerCall.release()
 	result := r.testerCall.awaitResult(t, 2*time.Minute)
@@ -570,8 +571,8 @@ func (r *lateCompletionLive) finishedImplementerRepeats() {
 
 func (r *lateCompletionLive) testerCompletes() {
 	t := r.t
-	tester := r.token(claim.RoleTester)
 	held := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
+	tester := r.workerToken(claim.RoleTester)
 	if r.twoTreeInputs != nil {
 		r.legacyTesterCompletes(held)
 		return
@@ -607,7 +608,7 @@ func (r *lateCompletionLive) finishedTesterRepeats() {
 		repeat["task_report"] = identity
 	}
 	result, mark := r.repeatCompletion(claim.RoleTester, lateTesterRepeat, repeat)
-	tester := r.token(claim.RoleTester)
+	tester := r.workerToken(claim.RoleTester)
 	lines := r.answersAfterTurn(mark, tester)
 	for _, line := range lines {
 		r.note("daemon: %s", answeredLine(line))
@@ -717,10 +718,28 @@ func (r *lateCompletionLive) waitPhase(want phase.Phase) api.Issue {
 	return got
 }
 
+func (r *lateCompletionLive) drivenToken(token claim.Token) claim.Token {
+	if _, agent, ok := token.Cut(); ok && strings.HasPrefix(string(agent), "task-") {
+		return r.token(claim.RoleTester)
+	}
+	return token
+}
+
+func (r *lateCompletionLive) workerToken(role claim.Role) claim.Token {
+	own := r.token(role)
+	for _, c := range r.d.claims() {
+		if c.Role == role && c.Issue == r.key {
+			return c.Token
+		}
+	}
+	return own
+}
+
 func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *paneCall) api.OperatorClaim {
 	r.t.Helper()
 	token := r.token(role)
 	r.await("the daemon to start the "+string(role), 2*time.Minute, func() bool {
+		token = r.workerToken(role)
 		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == token })
 	})
 	expectedContract := api.DaemonAPIVersion()
@@ -735,7 +754,7 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 	}
 	task := call.awaitReached(r.t, paneReady)
 	held := r.claim(token)
-	if r.panes[token].harness == runtime.BackendClaude {
+	if r.panes[r.drivenToken(token)].harness == runtime.BackendClaude {
 		session, isTranscript := claudelaunch.Transcript(held.SessionFile)
 		if !claudelaunch.IsSessionID(held.Session) || !isTranscript || session != held.Session {
 			r.t.Fatalf("%s registered session %q with file %q; want a real Claude Code session and its own transcript", token, held.Session, held.SessionFile)
@@ -754,12 +773,12 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, input map[string]any) (toolResult, time.Time) {
 	t := r.t
 	t.Helper()
-	token := r.token(role)
+	token := r.workerToken(role)
 	r.await(fmt.Sprintf("the %s's last turn to end", role), time.Minute, func() bool {
 		held := r.claim(token)
 		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
 	})
-	call := r.panes[token].arm(marker, input, false)
+	call := r.panes[r.drivenToken(token)].arm(marker, input, false)
 	task := lateRepeatTask(marker)
 	mark := time.Now()
 	r.note("legion claims deliver --claim %s --task %q:\n%s", token, task,
