@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import { once } from "node:events"
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled, until as waitUntil } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
@@ -2914,22 +2915,46 @@ describe("relay delivery", () => {
     })
     await server.whenReady()
 
-    relay.deliver("cleanup-msg-1", "agent", "only copy")
-    await waitUntil("received", () => relay.published.some((p) => p.body === "received"))
+    // Switch to fake timers so progress intervals are deterministic.
+    // Everything up to here used real timers for socket/launcher setup.
+    jest.useFakeTimers()
+    try {
+      relay.deliver("cleanup-msg-1", "agent", "only copy")
+      // turnsUntil yields via setImmediate (unaffected by fake timers),
+      // letting the for-await loop process the message and call ack("received").
+      await turnsUntil("received", () =>
+        relay.published.some((p) => p.body === "received"),
+      )
 
-    await waitUntil(
-      "periodic progress fires",
-      () => relay.published.filter((p) => p.body === "progress").length >= 1,
-    )
-    const countBefore = relay.published.filter((p) => p.body === "progress").length
+      // Interval registered but no tick has fired yet.
+      expect(relay.published.filter((p) => p.body === "progress")).toHaveLength(0)
 
-    server.shutdown()
-    const shutdownAt = performance.now()
-    await waitUntil("progress stops after shutdown", () =>
-      performance.now() - shutdownAt >= 100 ? true : undefined,
-    )
-    const countAfter = relay.published.filter((p) => p.body === "progress").length
-    expect(countAfter - countBefore).toBeLessThanOrEqual(1)
+      // Advance one interval tick: the setInterval callback fires synchronously
+      // under fake timers and publishes a progress message.
+      jest.advanceTimersByTime(50)
+      await turn()
+      const progressAfterTick = relay.published.filter((p) => p.body === "progress")
+      expect(progressAfterTick).toHaveLength(1)
+
+      // Advance a second tick to prove the interval is repeating.
+      jest.advanceTimersByTime(50)
+      await turn()
+      expect(relay.published.filter((p) => p.body === "progress")).toHaveLength(2)
+      const countBefore = relay.published.filter((p) => p.body === "progress").length
+
+      // Shutdown calls clearInterval on every progress timer.
+      server.shutdown()
+
+      // Negative control: advance 4 more interval periods. If stopAllProgress
+      // did not call clearInterval, 4 additional progress messages would appear
+      // here because the fake-timer queue still holds the pending setInterval.
+      jest.advanceTimersByTime(200)
+      await turn()
+      const countAfter = relay.published.filter((p) => p.body === "progress").length
+      expect(countAfter - countBefore).toBe(0)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })
 
@@ -4241,7 +4266,7 @@ describe("built binary with scripted relay", () => {
     await proc.exited
   })
 
-  test("SIGTERM during registration retry cancels the delay and exits promptly", async () => {
+  test("SIGTERM during registration retry cancels the sleep and exits promptly", async () => {
     const dir = setup()
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
