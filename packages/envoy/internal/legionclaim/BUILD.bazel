@@ -5,9 +5,11 @@ go_library(
     srcs = [
         "legionclaim.go",
         "project_token.go",
+        "role_projects.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/legionclaim",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/contracts"],
 )
 
 go_test(
@@ -16,6 +18,7 @@ go_test(
     srcs = [
         "legionclaim_test.go",
         "project_token_test.go",
+        "role_projects_test.go",
     ],
     deps = [":legionclaim"],
 )

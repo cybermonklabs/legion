@@ -92,7 +92,6 @@ _REPLAY = model_go_case_cap("formal_model_delivery_promise", None)
         ] + ([
             ":deliverypromise_test_inner",
             ":outcome_traces",
-            ":test_files",
             "//:bazel_pins",
             "//bazel/go:test2json",
             "//tests/models:delivery-promise/delivery_promise.qnt",
