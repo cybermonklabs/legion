@@ -43,18 +43,24 @@ func TestArgv(t *testing.T) {
 // (packages/claude-envoy/src/claude-launch.ts). A flag that the plugin does not know leaves the session's sources unknown.
 func TestArgvIsTheStartThatThePluginKnows(t *testing.T) {
 	t.Parallel()
-	fixture, err := os.ReadFile("../../../contracts/fixtures/launcher/claude-pane-argv.json")
+	fixture, err := os.ReadFile("../../../contracts/fixtures/claude-pane/argv.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var want []string
-	if err := json.Unmarshal(fixture, &want); err != nil {
+	var starts struct{ Fresh, Resumed []string }
+	if err := json.Unmarshal(fixture, &starts); err != nil {
 		t.Fatal(err)
 	}
-	got := Argv(testPaths, Args{Role: claim.RoleTester, MCPConfig: "/state/claude-mcp.json",
-		Session: "11111111-2222-4333-8444-555555555555", PromptFile: "/state/system-prompt.md", Model: "checker-model"})
-	if at := slices.Index(got, "--"); !slices.Equal(got[at+1:], want) {
-		t.Errorf("a pane starts Claude Code with %q, want the fixture's %q", got[at+1:], want)
+	for _, start := range []struct {
+		name   string
+		resume bool
+		want   []string
+	}{{"fresh", false, starts.Fresh}, {"resumed", true, starts.Resumed}} {
+		got := Argv(testPaths, Args{Role: claim.RoleTester, MCPConfig: "/state/claude-mcp.json", Resume: start.resume,
+			Session: "11111111-2222-4333-8444-555555555555", PromptFile: "/state/system-prompt.md", Model: "checker-model"})
+		if at := slices.Index(got, "--"); !slices.Equal(got[at+1:], start.want) {
+			t.Errorf("a %s pane starts Claude Code with %q, want the fixture's %q", start.name, got[at+1:], start.want)
+		}
 	}
 }
 
