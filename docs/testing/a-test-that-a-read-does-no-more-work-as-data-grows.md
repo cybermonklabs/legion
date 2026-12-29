@@ -10,7 +10,7 @@ Such a test passes on a statement that reads a whole table unless four things ho
 
 - **Every table that the statement can join grows, and every table is counted.**
   A count of the events alone misses a join that reads every document.
-  Leave a table out by name only, with the reason why the read may scan it whole.
+  Where you name the tables to count, say why the read may scan each other table whole.
 
 - **The first count is of a database that already holds as many of the added rows.**
   On a shorter table the planner can take another scan of the same rows.
@@ -20,6 +20,3 @@ Such a test passes on a statement that reads a whole table unless four things ho
   Put the plain join, or the statement without its narrowing condition, back into the code, and watch the test fail.
 
 A small database can hold a sort or a hash in memory that a large one writes to disk, so `readAtTheCut` also counts temporary blocks, and a run at full size still looks for them.
-
-When no small database makes the planner choose the faulty scan, test the cause in its estimate: tell the planner of more rows with `pg_restore_relation_stats`, and require that the estimated cost of the step does not grow with them.
-`TestTheTestOfATextAtACutCostsNoMoreInAProjectOfMoreIssues` (`packages/envoy/internal/dispatch/api/search_as_of_reads_test.go`) does so.

@@ -77,11 +77,8 @@ The pick can hold a row too many, which the statement's own test of the row at t
 With `since` it also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
 A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
 `GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
-The text of a document builds only the asks whose row names its issue or, where the text is on no issue, the document itself.
+The text of a document builds only the asks whose row names its issue, since an ask block can move to another document of the issue, or, where the text is on no issue, the asks whose row names the document.
 A block with no ask of its own can be a copy, and the read that looks for its source builds the asks of the same issue, or of the project's documents that are on no issue.
-An ask's event can name no document for its block.
-The view then takes the document of the ask's row, as long as the row still holds the same block.
-A block that moved to a document where its id was taken has another id there, and that document does not say where the block stood before.
 The state of a delivery attempt comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
 So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.
 A pick that is joined takes a `lateral` lookup with `offset 0`, which PostgreSQL runs once for each row by its key: a plain join or an `in` lets it read the whole table of documents or issues, and write what does not fit in memory to disk.

@@ -325,7 +325,10 @@ func TestPastTimeResultsKeepEachResultWithItsRoleAndRefusal(t *testing.T) {
 	t.Parallel()
 	past := newPastResults(t)
 	for _, query := range pastResultsQueries {
-		response, _ := past.read(t, query)
+		response, byToken := past.read(t, query)
+		if difference := cutTokenAnswerDifference(response, byToken); difference != "" {
+			t.Errorf("%q: the broker-token results read differs from the explicit cut: %s", query, difference)
+		}
 		want := maps.Clone(past.ids)
 		if block, filtered := strings.CutPrefix(query, "?check="); filtered {
 			want = map[string][]string{block: past.ids[block]}
@@ -382,16 +385,6 @@ func TestPastTimeResultsKeepEachResultWithItsRoleAndRefusal(t *testing.T) {
 		omitted := strings.Split(response.header.Get(contracts.DispatchAsOfAbsentHeader), ",")
 		if got, want := slices.Contains(omitted, "/checks/*/results/*/not_counted"), query != "?check=c3"; got != want {
 			t.Errorf("%q: not_counted omission pointer present=%t, want %t: %v", query, got, want, omitted)
-		}
-	}
-}
-
-func TestACutTokenReadsPastTimeResultsAsAsOfDoes(t *testing.T) {
-	t.Parallel()
-	past := newPastResults(t)
-	for _, query := range pastResultsQueries {
-		if difference := cutTokenAnswerDifference(past.read(t, query)); difference != "" {
-			t.Errorf("%q: the broker-token results read differs from the explicit cut: %s", query, difference)
 		}
 	}
 }

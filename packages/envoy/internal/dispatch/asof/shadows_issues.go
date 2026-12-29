@@ -103,11 +103,10 @@ func deliveryRankIssueRevisionsShadow(cut string) string {
 // issue since the cut, so that a read at the cut may take a column from the row as it stands and
 // build nothing. That holds for a column when each write of it raises updated_at to at least the
 // time of the event that records it, and an issue is inserted with its issue.created event. It holds
-// for the columns of IssueRowsAtCut, and for title and created_by. Read every other column from the
-// issues view:
-//   - closed_at can stand some seconds from the time in its event;
-//   - repo differs from its events on old issues;
-//   - the task counts are written without raising updated_at (docs.RecordTaskProgress).
+// for title, for created_by and for the columns of IssueRowsAtCut, but for closed_at. Read closed_at,
+// which can stand some seconds from the time in its event, and repo, which differs from its events on
+// old issues, from the issues view. The task counts have no past value: a write of them raises no
+// updated_at (docs.RecordTaskProgress), and the view gives today's.
 func IssueUnchangedAfter(issue, cut string) string {
 	return `(` + issue + `.updated_at <= ` + cut + `)`
 }

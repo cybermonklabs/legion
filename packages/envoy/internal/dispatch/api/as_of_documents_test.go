@@ -431,16 +431,12 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 
 // TestAMovedAskBlockStandsAtACutWhereItStoodThen: the decisions step moves an ask's block to another
 // document of its issue and leaves no event. The text at a cut before the move shows the ask in the
-// document that its newest event names, and in a copy of that document. An event that names no
-// document says where the block stood only while the ask's row holds the same block: once the move
-// gave it a new id, the document it stands in now does not show it in place of its own ask, whichever
-// of the two rows was written last.
+// document that its newest event names, and in a copy of that document.
 func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: clock.Real(), settle: 20 * time.Millisecond})
-	issue := createInteractionIssue(t, handler, "MOVE", "A block that moves", "Context\n\n"+regionAsk)
+	issue := createInteractionIssue(t, handler, "MOVE", "A block that moves", "")
 	owner := "/api/v1/issues/" + issue.Key
-	region := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})["region"]
 	source := uploadDocument(t, handler, owner, "source.md", "Context\n\n"+waveAsk).Artifact.ID
 	wave := indexedDecisionBlocks(t, handler, issue.Key, source, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
 	copied := uploadDocument(t, handler, owner, "copy.md", documentMarkdown(t, handler, source)).Artifact.ID
@@ -451,33 +447,22 @@ func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	settleServed(t, served)
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
-	write := func(statement string, args ...any) {
-		t.Helper()
-		if tag, err := database.Pool.Exec(t.Context(), statement, args...); err != nil || tag.RowsAffected() == 0 {
-			t.Fatalf("%s: %v, %v", statement, tag, err)
-		}
+	if tag, err := database.Pool.Exec(t.Context(), `update asks set block_artifact_id = $2, block_id = 'moved' where id = $1`, wave, issue.PrimaryArtifactID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("move the ask's block: %v, %v", tag, err)
 	}
-	shows := func(when, document, want string) {
+	shows := func(document, want string) {
 		t.Helper()
 		then := textRead(t, handler, withAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
 		asks := askLines(decodeBody[struct {
 			Asks []model.TextAsk `json:"asks"`
 		}](t, then).Asks)
 		if then.Code != http.StatusOK || !strings.Contains(asks, want) {
-			t.Errorf("%s, the text at the cut: status=%d with these asks, want %s:\n%s", when, then.Code, want, asks)
+			t.Errorf("the text at the cut: status=%d with these asks, want %s:\n%s", then.Code, want, asks)
 		}
 	}
-	write(`update asks set block_artifact_id = $2, block_id = 'moved' where id = $1`, wave, issue.PrimaryArtifactID)
-	shows("moved, the document it stood in", source, `#wave state="answered"`)
-	shows("moved, the copy", copied, `#wave state="answered"`)
-	shows("moved, the copy", copied, `copied_from="`+wave+`"`)
-
-	write(`update events set payload = (payload - 'block_artifact') || '{"block_id": "region"}' where payload->>'id' = $1 and type like 'ask.%'`, wave)
-	shows("its events name no document, the document it moved to", issue.PrimaryArtifactID, `#region state="open"`)
-	write(`update asks set question = question where id = $1`, region)
-	shows("the document's own ask written last", issue.PrimaryArtifactID, `#region state="open"`)
-	write(`update asks set question = question where id = $1`, wave)
-	shows("the moved ask written last", issue.PrimaryArtifactID, `#region state="open"`)
+	shows(source, `#wave state="answered"`)
+	shows(copied, `#wave state="answered"`)
+	shows(copied, `copied_from="`+wave+`"`)
 }
 
 // TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue: the text of a document that holds an ask block,

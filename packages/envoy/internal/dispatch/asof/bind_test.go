@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func mustCut(t *testing.T, raw string) asof.Cut {
@@ -264,8 +265,8 @@ func TestBindRefusesAStatementThatLeavesTheReadOnlyTransaction(t *testing.T) {
 			if refused.Statement != sql {
 				t.Errorf("Bind(%q) refusal names %q, want the statement", sql, refused.Statement)
 			}
-			if noRead := strings.HasPrefix(refused.Reason, "it begins with "); noRead != (sql == "abort") {
-				t.Errorf("Bind(%q) refusal says %q; want abort alone refused for its first word", sql, refused.Reason)
+			if leaves := pgmigrate.LeavesReadOnly(sql); (leaves == "") != (sql == "abort") || leaves != "" && refused.Reason != leaves {
+				t.Errorf("Bind(%q) refusal says %q, want %q, and abort alone refused for its first word", sql, refused.Reason, leaves)
 			}
 		})
 	}
