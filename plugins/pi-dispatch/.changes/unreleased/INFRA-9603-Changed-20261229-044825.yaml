@@ -1,13 +1,13 @@
 kind: Changed
 body: |-
-  The `asking-well` skill gives one short reminder for each ask and approval summary: strict
-  ASD-STE100, readable in about 20 seconds with 100 visible words at most, every fact that changes
-  the answer in the ask, and links to the records that hold the rest. Each earlier answer goes into
-  the ask as one short dated sentence with its link. Those that do not fit go in one reply right
-  after the ask, and a failed read always gets its warning. `dispatch-first`,
-  `dispatch-writing-specs` and `dispatch-decision-support` point to `asking-well` for these forms.
-  The scan checklist of `asd-ste100` also looks for a word with two senses or two parts of speech,
-  and for a noun in place of a verb.
+  The `asking-well` skill is one guide that the writer of an ask applies. It says when a question
+  needs a person, puts each spec question in the section its answer changes, asks for standard
+  names and exact technical terms, and offers templates for four situations with two worked
+  examples. It sets no word limit and needs no separate reader. It now holds the sending facts, so
+  `references/sending.md` is gone. The advice on a typed block stored as text links to the guide.
+  `dispatch-first`, `dispatch-writing-specs` and `dispatch-decision-support` send ask writing to
+  the guide. `dispatch-writing-specs` keeps the rules for a check's `ci_check`, `negative_control`
+  and `branches` fields in `references/check-fields.md`.
 time: 2026-12-29T04:48:25Z
 custom:
     Issue: INFRA-9603

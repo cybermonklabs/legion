@@ -80,10 +80,6 @@ Modality takes precedence over tense.
 
 2. **Marketing adjectives:** Remove marketing adjectives such as seamless, robust, powerful and effortless, or replace them with the measurement.
 
-3. **Repeated words:** Look for a word that appears more than once with two senses or two parts of speech.
-
-4. **Actions as nouns:** Look for a noun in place of the verb for an action, unless the noun is a necessary technical term.
-
 ## Output
 
 Return only the rewritten text by default: no preamble, mode, count, summary or offer.

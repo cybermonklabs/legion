@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The architect's role prompt sends the writing of asks and approval summaries to the
+  `asking-well` skill, and asks for no separate reader of their text.
+time: 2026-12-29T23:20:39Z
+custom:
+    Issue: INFRA-9603
