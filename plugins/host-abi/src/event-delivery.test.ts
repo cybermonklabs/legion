@@ -2028,7 +2028,6 @@ describe("event delivery over host-abi", () => {
 
     await server1.stop();
 
-    // First dial after restart rejects: stale cached path
     try {
       await client.watchSession(session, () => {});
       expect.unreachable("stale dial should reject");
@@ -2044,8 +2043,6 @@ describe("event delivery over host-abi", () => {
     });
     try {
       server2.register({ session, major: HOST_ABI_MAJOR, capabilities: [] });
-
-      // Second dial re-resolves from pointer file
       const { generation: gen2, connection: conn2 } = await client.watchSession(
         session,
         () => {},
