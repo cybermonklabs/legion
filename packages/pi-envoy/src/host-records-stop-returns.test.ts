@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { STOP_NOT_SAVED, STOP_NOT_SAVED_COMMAND, STOP_NOTICES } from "@legion/pi-shared/stop-told";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { until } from "@legion/test-fixtures/wait";
@@ -8,15 +9,18 @@ import {
   ConfirmedJournal,
   personMail,
   RECORDED_MESSAGE,
+  sessionMail,
 } from "../test/confirmed-host";
 import { onPassClock, rowProbe, settle } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import {
   bringTo,
   comeBack,
+  holdRequest,
   leftOut,
   MINUTE,
   names,
+  passStopLimit,
   PICTURED,
   type Return,
   type ReturningHost,
@@ -29,7 +33,7 @@ import {
   useRecordedRows,
   WORDS,
 } from "../test/recorded-rows";
-import { completionsIn, withdrawnIn } from "../test/stored-records";
+import { attemptsIn, completionsIn, withdrawnIn } from "../test/stored-records";
 
 useRecordedRows();
 
@@ -385,44 +389,48 @@ describe("a message whose person was told of a Stop does not come back", () => {
     })
   );
 
-  test(
-    "a Stop reaches a message while Dispatch is asked what its person was told",
-    inRow(async () => {
-      const raw = personMail({ body: PICTURED });
-      const first = await bootRecordedHost("told-asking", new ConfirmedJournal(), {
-        dispatch: service(),
-      });
-      const { letGo } = await bringTo(
-        "not yet handed to Oh My Pi",
-        first,
-        1,
-        raw,
-        RECORDED_MESSAGE
-      );
-      const host = await comeBack("the process is killed", first, "told-asking-back", letGo);
-      const asking = Promise.withResolvers<void>();
-      host.dispatch.readsWaitFor = asking.promise;
-      await host.startTurn();
-      const inbox = host.relay(1, raw, { delivered: 2 });
-      await until(
-        "Dispatch to be asked",
-        rowProbe(() => host.dispatch.reads.length > 0)
-      );
+  test.each(["queued by Oh My Pi", "not yet handed to Oh My Pi"] as const)(
+    "a Stop during the Dispatch read leaves an earlier attempt %s as not known",
+    async (place) =>
+      await inRow(async () => {
+        const raw = personMail({ body: place === "queued by Oh My Pi" ? WORDS : PICTURED });
+        const first = await bootRecordedHost(`told-asking-${place.length}`, new ConfirmedJournal(), {
+          dispatch: service(),
+        });
+        await first.startTurn();
+        const { letGo } = await bringTo(place, first, 1, raw, RECORDED_MESSAGE);
+        const host = await comeBack(
+          "the process is killed",
+          first,
+          `told-asking-back-${place.length}`,
+          letGo
+        );
+        const asking = Promise.withResolvers<void>();
+        host.dispatch.readsWaitFor = asking.promise;
+        await host.startTurn();
+        const inbox = host.relay(1, raw, { delivered: 2 });
+        await until("Dispatch to be asked", rowProbe(() => host.dispatch.reads.length > 0));
 
-      const withdrawn = await host.pressStop();
-      await host.abortTurn();
-      await until(
-        "the Stop to name the message",
-        rowProbe(() => withdrawn().length > 0)
-      );
-      asking.resolve();
-      await settlement(host, inbox);
-      await settle();
-      expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
-      expect(host.settled(inbox)).toEqual(["done"]);
-      expect(recorded(host.journal())).toBe("withdrawn");
-      expect(reached(host)).toBe(0);
-    })
+        const withdrawn = await host.pressStop();
+        await host.abortTurn();
+        await until(
+          "the Stop's answer",
+          rowProbe(() => {
+            passStopLimit();
+            return host.stopAnswers().length > 0;
+          })
+        );
+        asking.resolve();
+        await settlement(host, inbox);
+        expect(withdrawn()).toEqual([]);
+        await until(
+          "the unknown outcome to be saved",
+          rowProbe(() => recorded(host.journal()) === "stop-not-known")
+        );
+        expect(host.settled(inbox)).toEqual(["done"]);
+        expect(host.dispatch.replies).toEqual([toldNotKnown()]);
+        expect(reached(host)).toBe(0);
+      })()
   );
 
   test(
@@ -502,6 +510,212 @@ describe("a message whose person was told of a Stop does not come back", () => {
     })
   );
 });
+
+async function afterAnUnsavedCard(label: string, raw = personMail()) {
+  const dispatch = new RecordedDispatch();
+  dispatch.stores(raw);
+  const answer = dispatch.answer.bind(dispatch);
+  dispatch.answer = (url, init) =>
+    /\/deliveries\/\d+\/(?:accept|state)$/.test(url.pathname)
+      ? Response.json({ code: "FORBIDDEN", error: "not yet" }, { status: 403 })
+      : answer(url, init);
+  const journal = new ConfirmedJournal();
+  const host = await bootRecordedHost(label, journal, { dispatch });
+  journal.hold((row) => row.type === "custom_message");
+  host.relay(1, raw);
+  await until(
+    "the first card to reach its unconfirmed save",
+    rowProbe(() => journal.waiting().length > 0)
+  );
+  expect(host.shown(WORDS)).toHaveLength(1);
+  expect(host.typed).toEqual([]);
+  const kept = journal.reopened();
+  await host.kill();
+  return { journal: kept, dispatch };
+}
+
+test.each(
+  (["steer", "aside"] as const).flatMap((mode) =>
+    [false, true].map((handedBefore) => ({ mode, handedBefore }))
+  )
+)(
+  "an accepted Retry in $mode carries the repeat warning only after an earlier hand-over ($handedBefore)",
+  async ({ mode, handedBefore }) =>
+    await inRow(async () => {
+      const label = `typed-repeat-${mode}-${handedBefore}`;
+      const journal = handedBefore
+        ? (await afterAnUnsavedCard(`${label}-first`)).journal
+        : new ConfirmedJournal();
+      const dispatch = new RecordedDispatch();
+      const host = await bootRecordedHost(`${label}-back`, journal, { dispatch });
+      const raw = personMail({ attempt: 2, mode });
+      const inbox = host.relay(2, raw);
+      await settlement(host, inbox);
+      expect(host.settled(inbox)).toEqual(["done"]);
+      expect(host.typed).toEqual([
+        {
+          tag: RECORDED_MESSAGE,
+          text: handedBefore ? `${WORDS}\n${MAY_BE_A_REPEAT}` : WORDS,
+        },
+      ]);
+      expect(typedRows(journal)).toHaveLength(1);
+      expect(host.shown(WORDS)).toEqual([]);
+      const again = host.relay(2, raw, { delivered: 2 });
+      await settlement(host, again);
+      expect(host.settled(again)).toEqual(["done"]);
+      expect(host.typed).toHaveLength(1);
+    })()
+);
+
+test.each(["possible repeat", "first copy"] as const)(
+  "a Stop of a typed %s stays saved across a kill while its unknown-outcome reply waits",
+  async (kind) =>
+    await inRow(async () => {
+      const journal =
+        kind === "possible repeat"
+          ? (await afterAnUnsavedCard("repeat-stop-first")).journal
+          : new ConfirmedJournal();
+      const dispatch = new RecordedDispatch();
+      const raw = personMail({ attempt: 2 });
+      dispatch.stores(raw);
+      const tell = holdRequest(dispatch, "/reply");
+      const host = await bootRecordedHost(`repeat-stop-queued-${kind.length}`, journal, { dispatch });
+      await host.startTurn();
+      const inbox = host.relay(2, raw);
+      await until("the Retry to wait in Pi's queue", rowProbe(() => host.queued(RECORDED_MESSAGE)));
+      journal.hold((row) => attemptsIn([row]).some(({ stoppedAt }) => stoppedAt !== undefined));
+      const withdrawn = await host.pressStop();
+      await host.abortTurn();
+      if (kind === "possible repeat") {
+        await until(
+          "the Stop save or its reply to start",
+          rowProbe(() => journal.waiting().length > 0 || tell.isAsked())
+        );
+        await host.beat();
+        await host.beat();
+        expect(tell.isAsked()).toBe(false);
+        expect(host.stopAnswers()).toEqual([]);
+        expect(host.settled(inbox)).toEqual([]);
+        expect(completionsIn(journal.reopened().rows)).toEqual([]);
+        expect(journal.waiting()).toHaveLength(1);
+      }
+      journal.release();
+      if (kind === "possible repeat") {
+        await until(
+          "the stopped attempt to be confirmed",
+          rowProbe(() =>
+            attemptsIn(journal.reopened().rows).some(
+              ({ identity, stoppedAt }) => identity.person?.attempt === 2 && stoppedAt !== undefined
+            )
+          )
+        );
+      }
+      await until(
+        "the Stop answer while the unknown-outcome reply is held",
+        rowProbe(() => {
+          passStopLimit();
+          return host.stopAnswers().length > 0;
+        })
+      );
+      expect(host.queued(RECORDED_MESSAGE)).toBe(false);
+      expect(withdrawn()).toEqual(kind === "first copy" ? [RECORDED_MESSAGE] : []);
+      if (kind === "possible repeat") {
+        await until("the held unknown-outcome reply", rowProbe(tell.isAsked));
+        expect(host.settled(inbox)).toEqual([]);
+        expect(recorded(journal, 2)).toBeUndefined();
+        expect(attemptsIn(journal.reopened().rows)).toContainEqual(
+          expect.objectContaining({
+            identity: expect.objectContaining({
+              person: expect.objectContaining({ id: RECORDED_MESSAGE, attempt: 2 }),
+            }),
+            stoppedAt: expect.any(Number),
+          })
+        );
+      } else {
+        expect(tell.isAsked()).toBe(false);
+        expect(recorded(journal, 2)).toBe("withdrawn");
+      }
+      expect(dispatch.replies).toEqual([]);
+      const kept = journal.reopened();
+      await host.kill();
+      const next = new RecordedDispatch(dispatch);
+      const back = await bootRecordedHost(`repeat-stop-back-${kind.length}`, kept, {
+        dispatch: next,
+      });
+      const again = back.relay(2, raw, { delivered: 2 });
+      await settlement(back, again);
+      expect(back.settled(again)).toEqual(["done"]);
+      await until(
+        "the recovered Stop answer to be saved",
+        rowProbe(() => recorded(kept, 2) === "stop-not-known" && next.replies.length > 0)
+      );
+      expect(back.shown(WORDS)).toEqual([]);
+      expect(back.typed).toEqual([]);
+      expect(typedRows(kept)).toEqual([]);
+      expect(next.accepts).toEqual([]);
+      expect(recorded(kept, 2)).toBe("stop-not-known");
+      expect(next.replies).toEqual([
+        {
+          path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+          body: expect.objectContaining({
+            attempt: 2,
+            error: kind === "possible repeat" ? expect.stringContaining("not known") : STOP_NOT_SAVED,
+          }),
+        },
+      ]);
+    })()
+);
+
+test(
+  "a refused Stop answer releases later mail and is told once Dispatch recovers",
+  inRow(async () => {
+    const first = await afterAnUnsavedCard("stop-read-refused-first");
+    const dispatch = new RecordedDispatch(first.dispatch);
+    dispatch.refusesReplies = { status: 403, code: "FORBIDDEN" };
+    const reading = Promise.withResolvers<void>();
+    dispatch.readsWaitFor = reading.promise;
+    const host = await bootRecordedHost("stop-read-refused-back", first.journal, { dispatch });
+    await host.startTurn();
+    const stopped = host.relay(1, personMail(), { delivered: 2 });
+    await until("Dispatch to be asked", rowProbe(() => dispatch.reads.length > 0));
+
+    const withdrawn = await host.pressStop();
+    await host.abortTurn();
+    await until(
+      "the refused unknown-outcome reply",
+      rowProbe(() => dispatch.refusedReplies.length > 0)
+    );
+    passStopLimit();
+    reading.resolve();
+    await until("the Stop's answer", rowProbe(() => host.stopAnswers().length > 0));
+    expect(withdrawn()).toEqual([]);
+
+    const later = host.relay(5, sessionMail("later mail"));
+    for (let beat = 0; beat < 4; beat += 1) await host.beat();
+    expect(host.shown("words later mail")).toHaveLength(1);
+    expect(host.settled(later)).toEqual(["done"]);
+    await host.startTurn();
+    await host.step();
+    await host.endTurn();
+    await host.beat();
+    expect(host.settled(stopped)).toEqual([]);
+    expect(dispatch.replies).toEqual([]);
+    expect(host.shown(WORDS)).toEqual([]);
+    expect(typedRows(first.journal)).toEqual([]);
+
+    dispatch.refusesReplies = undefined;
+    await until("the stopped attempt to be told and saved", async () => {
+      await host.beat();
+      return host.settled(stopped).includes("done");
+    });
+    expect(host.settled(stopped)).toEqual(["done"]);
+    expect(recorded(first.journal)).toBe("stop-not-known");
+    expect(dispatch.replies).toEqual([toldNotKnown()]);
+    expect(host.shown("words later mail")).toHaveLength(1);
+    await host.beat();
+    expect(dispatch.replies).toEqual([toldNotKnown()]);
+  })
+);
 
 describe("a withdrawal that was saved and never told is told at the next start", () => {
   const told = (host: ReturningHost) =>

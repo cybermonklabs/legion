@@ -25,7 +25,6 @@ The call sites are grouped by how they pass the DSN:
 - With the variable's name, through `run_database_url_env` alone, in the step that names the run's own database:
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh).
   [`stage1-skeleton.sh`](../stage1-skeleton.md#stage1-skeletonsh) does the same, then calls `host_and_keywords` and `connection_string` to give the daemon its wrong-password and proxied connections to that database.
-  [`lib/host-records-stack.sh`](./host-records-stack.md) names its Dispatch and session databases this way, then uses `host_and_keywords` to write equivalent `postgres://` URLs for the TypeScript drivers.
 
 - The skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, uses both forms through the copy [`lib/rig.sh`](./rig.md#librigsh) sources.
   Its `services_up` reads a batch's `SKILL_SCENARIOS_POSTGRES_URL` with `require_loopback_env`.
@@ -159,7 +158,6 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) call it.
   [`leading-mark-reads.sh`](../leading-mark-reads.md#leading-mark-readssh) calls it once for each of its parts, each of which runs on a database of its own.
   The skill-scenario rig's `services_up` also calls it, for the placeholder database it checks a batch's URL against.
-  [`lib/host-records-stack.sh`](./host-records-stack.md) calls it for both isolated databases before building or starting services.
 
 - `psql_env NAME ARG…`
 
@@ -167,7 +165,6 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) create and drop their run's database through it.
   [`leading-mark-reads.sh`](../leading-mark-reads.md#leading-mark-readssh) creates and drops each part's database through it.
   [`dispatch-record-events/run.sh`](../dispatch-record-events.md#dispatch-record-eventsrunsh) creates and drops its run's database through it.
-  [`lib/host-records-stack.sh`](./host-records-stack.md) creates, snapshots, restores and drops its run's databases through it.
   [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh) creates and drops its compose Dispatch database through it.
 
 - `empty_public_schema URL`

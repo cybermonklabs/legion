@@ -9,6 +9,7 @@ import {
   bootRecordedHost,
   ConfirmedJournal,
   earlierRow,
+  type JournalRow,
   personMail,
   RECORDED_MESSAGE,
   RECORDED_SESSION,
@@ -51,6 +52,56 @@ describe("a handled message stays handled while its conversation lasts", () => {
       expect(host.settled(inbox)).toEqual(["done"]);
       expect(host.shown("words earlier-build")).toEqual([]);
     })
+  );
+
+  test.each(["copied from this build", "copied from the older release", "written in the fork"] as const)(
+    "a card %s stays shown once in the fork, also after its next start",
+    async (place) =>
+      await inRow(async () => {
+        const raw = sessionMail(`fork-card-${place.length}`);
+        const label = `fork-card-${place.length}`;
+        const parentJournal = new ConfirmedJournal(
+          place === "copied from the older release"
+            ? shownByEarlierBuild(raw, Date.now() - HOUR)
+            : []
+        );
+        const parent = await bootRecordedHost(`${label}-parent`, parentJournal);
+        await settlement(parent, parent.relay(1, sessionMail(`parent record ${label}`)));
+        if (place === "copied from this build") {
+          await settlement(parent, parent.relay(2, raw));
+        }
+        const copied = JSON.parse(
+          JSON.stringify(parentJournal.reopened().rows).replaceAll(RECORDED_SESSION, "ses_parent")
+        ) as JournalRow[];
+        await parent.kill();
+        if (place === "written in the fork") {
+          copied.push(
+            earlierRow("custom", {
+              customType: "envoy-consumer-state",
+              data: { session_id: RECORDED_SESSION, follows: {} },
+            }),
+            ...shownByEarlierBuild(raw, Date.now() - HOUR)
+          );
+        }
+        const journal = new ConfirmedJournal(copied);
+        const host = await bootRecordedHost(`${label}-fork`, journal);
+        await settlement(host, host.relay(3, sessionMail(`own fork mail ${label}`)));
+        expect(host.shown(`words own fork mail ${label}`)).toHaveLength(1);
+        const inbox = host.relay(4, raw, { delivered: 2 });
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual(["done"]);
+        expect(host.shown(`words fork-card-${place.length}`)).toEqual([]);
+        expect(journal.cards(`words fork-card-${place.length}`)).toHaveLength(1);
+
+        const kept = journal.reopened();
+        await host.kill();
+        const back = await bootRecordedHost(`${label}-back`, kept);
+        const again = back.relay(4, raw, { delivered: 3 });
+        await settlement(back, again);
+        expect(back.settled(again)).toEqual(["done"]);
+        expect(back.shown(`words fork-card-${place.length}`)).toEqual([]);
+        expect(kept.cards(`words fork-card-${place.length}`)).toHaveLength(1);
+      })()
   );
 
   test(

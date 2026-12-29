@@ -353,7 +353,7 @@ test("a fork of a conversation begun on this build inherits only its latest foll
     state: { topics: ["notifications.team.beta"], unfollowed: ["notifications.team.alpha"] },
     position: undefined,
   });
-  expect(view.completions).toEqual([]);
+  expect(view.completions.map(({ identity }) => identity.eventId)).toEqual(["evt-parent-only-card"]);
   expect(view.attempts.size).toBe(0);
   expect(await decision(first, post(1))).toBe("handled");
   const own = frameIdentity("ses_new_fork", renderInbound(mail, "ses_new_fork"), {
@@ -374,7 +374,7 @@ test("a fork of a conversation begun on this build inherits only its latest foll
       return { admitted: Promise.resolve(), effect: fork.written(own) };
     },
   }).effect;
-  expect(shown).toEqual([content]);
+  expect(shown).toEqual([]);
 });
 
 test("a fork imports a legacy take and line that name that fork", async () => {

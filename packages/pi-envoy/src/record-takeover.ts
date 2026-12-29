@@ -86,7 +86,7 @@ interface PrintedCard {
 
 function printedCards(
   { sessionId }: Binding,
-  { cards, entries, copiedThrough }: JournalSurvey
+  { cards, entries }: JournalSurvey
 ): readonly PrintedCard[] {
   const keysByEvent = new Map<string, string>();
   for (const data of customEntries(entries, REPLAY_DELIVERED_ENTRY)) {
@@ -96,17 +96,6 @@ function printedCards(
   }
   return cards.flatMap((stored) => {
     const printed = cardIdentity(sessionId, stored.entry);
-    const details: unknown = Reflect.get(stored.entry, "details");
-    if (
-      copiedThrough >= 0 &&
-      stringField(
-        typeof details === "object" && details !== null
-          ? Reflect.get(details, "envoyIdentity")
-          : undefined,
-        "sessionId"
-      ) !== sessionId
-    )
-      return [];
     if (printed === undefined) return [];
     const dedupeKey = printed.dedupeKey ?? keysByEvent.get(printed.eventId ?? "");
     return [{ stored, identity: legacyCardIdentity(printed, dedupeKey) }];

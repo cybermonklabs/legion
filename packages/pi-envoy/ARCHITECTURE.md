@@ -51,6 +51,7 @@ claude-envoy is the same design for Claude Code.
 - Before Oh My Pi gets a card, the plugin saves a note that it hands the card over (`hand-over`); for a person's message the saved accept is that note.
   A start that finds the note and no line cannot tell whether the agent acted on the message, so the message shows again with the line that it may be a repeat (`MAY_BE_A_REPEAT`), also where it had only waited in Oh My Pi's queue or for its picture.
   A prior hand-over without a line stays a possible repeat even if Dispatch did not accept a user turn.
+  An accepted Retry carries that warning in its typed words too, without changing a shell or slash command.
   An older plugin reads past the note, which no record needs to be understood.
   An Oh My Pi without `sendUserInput` gives a person's message no tag, and its line cannot be told from the same words of someone else, so the plugin answers that message when the running process finds its turn by the text, and saves no line for it.
   So a message that such a session took and had not answered when it ended can show again after a restart, as a card.
@@ -72,15 +73,22 @@ claude-envoy is the same design for Claude Code.
   A fork inherits the newest follows and unfollows in the copied journal, whether a replay-state entry or host records hold them.
   It inherits no relay position, handled-message records or native consumer identity from the original session.
   A later release's entries that name the fork still belong to it; the copied prefix does not erase them.
+  A card in the copied conversation counts as shown in the fork, whichever session wrote it.
   A returned command whose refusal is already in flight shares that answer without waiting for its old acceptance continuation, so later messages can reach the resumed session while the refusal and earlier save are held.
 
 - A person's message stays where a Stop finds it from its arrival until Oh My Pi queues it, or until the start of a shell command is saved, whatever it waits for: the records, a read of Dispatch, the accept, or another message's picture.
   It is in `heldInputs` before Dispatch is asked and in `pendingInputs` from then on, with no gap between them, and each step after a wait checks again that no Stop took it back.
+  A Stop during a read of an earlier process's attempt treats its outcome as unknown until Dispatch says what was accepted.
+  That uncertainty affects the Stop only, so a never-accepted attempt can still be taken anew.
+  A Stop that cancels the read releases the delivery lane while its reply waits, so later mail can show.
   Once Oh My Pi queues an untagged card, the plugin cannot take that copy back, so a Stop leaves it out instead of calling it withdrawn.
   Where Dispatch is still asked for the message, its answer decides: an accepted message is taken back then, and the Stop's answer waits for it.
   That Stop is saved on the attempt at the press, so a kill before Dispatch's answer leaves the message taken back.
   A Stop names a message as withdrawn only once the records hold the withdrawal of its newest attempt made up to the press, the one that Dispatch marks as not run, and no copy of that attempt has shown or still waits, since the person would otherwise read "not run" of words that the agent has.
-  The same possible-repeat fact that adds the warning to a recovered message makes its Stop outcome `stop-not-known`, even if this process removes its waiting card before Pi takes it.
+  The same possible-repeat fact that adds the warning to a recovered card or typed Retry makes its Stop outcome `stop-not-known`.
+  It stays unknown even where this process takes back its waiting copy before Pi gets it.
+  A possible-repeat typed turn leaves the unwritten-turn list before its bounded Stop save, so idle heartbeats cannot answer it first.
+  The held-input path uses the same save-before-answer order.
   A Stop answer remains pending until its completion record saves; a failed completion save retries through the same Stop notice path instead of losing the frame.
   The answer waits at most `STOP_SAVE_WAIT_MS` for those records, and the person of each message that it leaves out is told that the outcome is not known, which the record then says too (`stop-not-known`).
   Where Dispatch refuses to say what a Stop told the person, nobody knows it, so the message neither runs nor shows and counts as a failed delivery, and after the last try the agent gets the notice of a message that was not shown.
@@ -160,7 +168,7 @@ claude-envoy is the same design for Claude Code.
   A subagent that is attached again takes its address back at once, with the mail its parent has not been told; only a card already handed to the parent stays the parent's.
   The parent's notice carries the full identity of every message it covers, so a restart finds each saved line before making a new group.
   A notice handed over without a confirmed line can show again with the possible-repeat warning.
-  The warning is a line beginning `This may be a repeat` on a card, and a `repeat:` field with those words in an ended-subagent notice.
+  The warning is a line beginning `This may be a repeat` on a card or typed Retry, and a `repeat:` field with those words in an ended-subagent notice.
   The address is released only after a quiet time, within one unbroken connection, that is longer than the listener's longest wait before it sends a refused message again, because an edge listener has few messages out at once and a release drops those still behind them.
 
 - A Legion controller is told every event delivered to its conversation; a person's Dispatch post to it is first checked against Dispatch's stored copy.

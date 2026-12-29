@@ -478,6 +478,7 @@ import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 import {
   type CardDelivery,
   type FrameClaim,
+  type HandedTurn,
   STOP_SAVE_WAIT_MS,
   type TurnClaim,
   UnwrittenFrames,
@@ -998,6 +999,7 @@ interface PendingDispatchInput {
   readonly delivery: DispatchDelivery;
   readonly work: DeliveryWork<unknown>;
   mayBeRepeat: boolean;
+  mayHaveRun: boolean;
   isShell: boolean;
   silentSince: number;
   silentBefore: number;
@@ -3572,6 +3574,7 @@ function newPendingInput(scope: {
   readonly claim: RelayDeliveryClaim;
   readonly work: DeliveryWork<unknown>;
   readonly mayBeRepeat: boolean;
+  readonly mayHaveRun: boolean;
 }): PendingDispatchInput {
   const { session, delivery, identity, claim, work } = scope;
   const cancellation = new AbortController();
@@ -3588,6 +3591,7 @@ function newPendingInput(scope: {
     delivery,
     work,
     mayBeRepeat: scope.mayBeRepeat,
+    mayHaveRun: scope.mayHaveRun,
     isShell: false,
     silentSince: Date.now(),
     silentBefore: 0,
@@ -3738,6 +3742,7 @@ function* acceptPersonTurn(
       const endedAs =
         ended ?? (shown === undefined ? undefined : stopOutcome(shown, session, delivery));
       held.mayBeRepeat ||= shown?.delivery.accepted_at != null && owner.earlier.attempts.has(key);
+      if (shown !== undefined) held.mayHaveRun = false;
       if (endedAs !== undefined) {
         endAs(endedAs);
         return undefined;
@@ -4146,6 +4151,7 @@ function* handPersonTurn(
       readonly accepted: AcceptedUserTurnDelivery;
       readonly turn: AcceptedUserTurn;
       readonly input: PendingDispatchInput | undefined;
+      readonly mayBeRepeat: boolean;
       readonly startCommand: StartCommand;
       readonly delivery: Awaited<ReturnType<typeof withDeliveredPictures>> | undefined;
       readonly returnSend: (() => void) | undefined;
@@ -4172,6 +4178,7 @@ function* handPersonTurn(
     accepted,
     turn,
     input,
+    mayBeRepeat,
     startCommand,
     delivery,
     returnSend,
@@ -4198,6 +4205,9 @@ function* handPersonTurn(
   }
   owner.heldInputs.delete(claim);
   if (input !== undefined) input.state = "handed";
+  const isRepeat = mayBeRepeat && commandKind(turn.body) === undefined;
+  const said = isRepeat ? `${turn.body}\n${MAY_BE_A_REPEAT}` : turn.body;
+  const content = isRepeat ? withRepeatNote(delivery.content) : delivery.content;
   if (sendUserInput === undefined) {
     const refusal = typedInputAnswer(turn, { hostVersion: VERSION });
     if (refusal !== undefined) {
@@ -4209,10 +4219,10 @@ function* handPersonTurn(
       });
       return;
     }
-    noteInjectedUserTurn(session, turn.body, turn.messageId);
+    noteInjectedUserTurn(session, said, turn.messageId);
     notedSessionIDs.add(session);
     void Promise.resolve(
-      pi.sendUserMessage(delivery.content, {
+      pi.sendUserMessage(content, {
         ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
       })
     ).catch((error: unknown) =>
@@ -4227,7 +4237,7 @@ function* handPersonTurn(
       claim,
       via: "text",
       delivery: accepted.delivery,
-      mayBeRepeat: input?.mayBeRepeat,
+      mayBeRepeat,
     });
   } else {
     unwritten.awaitTurn(turn.messageId, {
@@ -4236,14 +4246,14 @@ function* handPersonTurn(
       claim,
       via: "typed",
       delivery: accepted.delivery,
-      mayBeRepeat: input?.mayBeRepeat,
+      mayBeRepeat,
     });
     runTypedInput(
       owner,
       sendUserInput,
       accepted.delivery,
-      turn,
-      delivery.content,
+      isRepeat ? { ...turn, body: said } : turn,
+      content,
       delivery.shown,
       input
     );
@@ -4507,6 +4517,7 @@ function installDelivery(
     let input: PendingDispatchInput | undefined;
     if (claim !== undefined && isUserTurnCandidate(rendered)) {
       const { delivery } = rendered;
+      const key = handledAttemptKey(delivery.id, delivery.attempt);
       input = newPendingInput({
         session,
         delivery,
@@ -4516,6 +4527,7 @@ function installDelivery(
         mayBeRepeat: owner.earlier.cards.some((card) =>
           repeats(heldAs(card, STILL_HELD), identity, 0)
         ),
+        mayHaveRun: owner.attempts.has(key) && owner.earlier.attempts.has(key),
       });
       if (!owner.works.has(work)) owner.heldInputs.set(claim, input);
     }
@@ -4631,8 +4643,11 @@ function installDelivery(
         }
         step = turnSteps.next(sent);
       }
-      if (claim !== undefined && step.value === undefined) owner.heldInputs.delete(claim);
-      if (step.value === undefined) return;
+      if (step.value === undefined) {
+        if (claim !== undefined) owner.heldInputs.delete(claim);
+        relayed.release();
+        return;
+      }
       const { outcome, acceptance } = step.value;
       const handoff = owner.handoff.then(async () => {
         await acceptance;
@@ -4930,6 +4945,7 @@ function installDelivery(
               accepted,
               turn,
               input,
+              mayBeRepeat,
               startCommand,
               delivery,
               returnSend,
@@ -6960,9 +6976,15 @@ function installAgentStream(
           else input.claim.release();
           continue;
         }
-        const record = () =>
+        const save = (met: HandedTurn): Promise<void> =>
+          owner === undefined
+            ? Promise.resolve()
+            : within(saveStop(owner, met, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop").catch(
+                () => undefined
+              );
+        const recorded =
           input === undefined
-            ? unwritten.turnWithdrawn(messageID, WITHDRAWN_UNHANDED)
+            ? unwritten.turnWithdrawn(messageID, WITHDRAWN_UNHANDED, save)
             : unwritten.withdrawUnhanded(
                 messageID,
                 {
@@ -6971,16 +6993,11 @@ function installAgentStream(
                   identity: input.identity,
                   delivery: input.delivery,
                   via: "typed",
-                  mayBeRepeat: input.mayBeRepeat,
+                  mayBeRepeat: input.mayBeRepeat || input.mayHaveRun,
                 },
-                WITHDRAWN_UNHANDED
+                WITHDRAWN_UNHANDED,
+                save
               );
-        const recorded =
-          input?.mayBeRepeat && owner !== undefined
-            ? within(saveStop(owner, input, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop")
-                .catch(() => undefined)
-                .then(record)
-            : record();
         saves.push(
           recorded.then(
             (isSaved) => {

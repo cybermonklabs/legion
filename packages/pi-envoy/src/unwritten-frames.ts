@@ -217,15 +217,25 @@ export class UnwrittenFrames {
     await this.#takeTurn(messageID)?.claim.settle(outcome);
   }
 
-  async turnWithdrawn(messageID: string, reason: string): Promise<boolean> {
+  async turnWithdrawn(
+    messageID: string,
+    reason: string,
+    save?: (turn: HandedTurn) => Promise<void>
+  ): Promise<boolean> {
     const turn = this.#takeTurn(messageID);
     if (turn === undefined) return false;
-    return await this.withdrawUnhanded(messageID, turn, reason);
+    return await this.withdrawUnhanded(messageID, turn, reason, save);
   }
 
-  async withdrawUnhanded(messageID: string, turn: HandedTurn, reason: string): Promise<boolean> {
+  async withdrawUnhanded(
+    messageID: string,
+    turn: HandedTurn,
+    reason: string,
+    save?: (turn: HandedTurn) => Promise<void>
+  ): Promise<boolean> {
     this.#host.turnWithdrawn(turn.sessionID, messageID);
     if (turn.mayBeRepeat) {
+      await save?.(turn);
       const late = Promise.withResolvers<undefined>();
       const timer = setTimeout(() => late.resolve(undefined), STOP_SAVE_WAIT_MS);
       await Promise.race([

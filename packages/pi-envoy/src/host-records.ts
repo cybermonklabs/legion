@@ -327,8 +327,6 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     }
     if (records.some((record) => isForeign(binding, record))) {
       into.copiedThrough = ordinal;
-      into.cards.length = 0;
-      into.cardsByKey.clear();
       into.tagged.length = 0;
     }
     const own = records.filter((record) => !isForeign(binding, record));
@@ -369,12 +367,6 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     if (!hasTag && !card) return;
     const stored = { entry, row: entryRow(binding, entry, ordinal) };
     if (hasTag) into.tagged.push(stored);
-    const cardSession = stringField(field(field(entry, "details"), "envoyIdentity"), "sessionId");
-    if (
-      card &&
-      (cardSession === undefined ? into.copiedThrough >= 0 : cardSession !== binding.sessionId)
-    )
-      return;
     if (!card) return;
     into.cards.push(stored);
     for (const key of storedCardKeys(entry)) push(into.cardsByKey, key, stored);

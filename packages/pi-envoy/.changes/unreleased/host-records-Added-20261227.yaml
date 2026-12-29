@@ -18,8 +18,14 @@ body: |-
   session, and a withdrawal that was saved and never told is told when the session next opens.
   A Stop of a possible-repeat message records an unknown outcome, not a withdrawal, even where the
   current process takes back its waiting copy before Pi gets it; a new Retry follows the usual rules.
-  Failed Stop-completion saves stay pending for retry, and a store that reopens after a failed start
-  shows the restored notice even where the failed opening runtime has closed.
+  A Stop of a possible-repeat typed input is saved before its unknown-outcome reply, so a kill while
+  Dispatch is answering cannot replay that stopped attempt.
+  A Stop during a read of an earlier attempt reports an unknown outcome, without stopping later mail
+  while Dispatch refuses its reply. The pending reply is sent again after Dispatch recovers.
+  An accepted Retry after an unconfirmed card carries the repeat warning in its typed words too.
+  A fork counts a copied card as shown, whether this build or an older release wrote it, but takes
+  no handled records or mail position from the original session.
+  Failed Stop-completion saves stay pending for retry, and a reopened store can show its restored notice.
   A Stop takes back a `!` command that has not started, also while it waits for Dispatch or behind
   another message's picture. No copy or Retry of a started command runs it again, and a `!` or `/`
   command that the session could not start within 60 seconds does not run.

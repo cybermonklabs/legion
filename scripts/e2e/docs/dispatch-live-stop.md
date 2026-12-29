@@ -82,10 +82,9 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 
 - `queued-send-withdrawn` witnesses a stream for at least 30 seconds.
   The host queue and submission log identify the unique Send and its tag.
-  The page's request and Dispatch's answer name the running turn.
-  Stop returns exactly that Dispatch id, removes its queued body, and saves one `withdrawn` completion of that message in an `envoy-host-record` entry, without a user message.
+  Stop returns exactly that Dispatch id, removes its queued body, and records one private withdrawal entry without a user message.
   The next unrelated model request excludes the body.
-  No model request contains an `envoy-host-record` entry.
+  No model request contains the private entry.
   The page shows Not run and Send again.
 
   One resend creates one new id, tagged user message and model request.
