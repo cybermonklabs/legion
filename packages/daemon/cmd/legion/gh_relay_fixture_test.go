@@ -366,6 +366,12 @@ func ghRelayRequireSocket(t *testing.T, env map[string]string) {
 	}
 }
 
+func ghRelayRotateOwnerToken() error {
+	dir := os.Getenv("LEGION_GH_ROUTED_DIR")
+	_, err := ghconfig.Write(dir, ghconfig.Render("ghs_refreshed_owner", "implement", time.Time{}), paneuser.Modes{})
+	return err
+}
+
 func ghRelayStandIn(args []string) int {
 	fail := func(err error) int {
 		fmt.Fprintln(os.Stderr, ghRelayHarnessError, err)
@@ -381,6 +387,14 @@ func ghRelayStandIn(args []string) int {
 	}
 	if err := yaml.Unmarshal(config, &settings); err != nil {
 		return fail(err)
+	}
+	guardREST := len(args) >= 2 && slices.Contains(args, ".visibility") && slices.Contains(args, "--hostname")
+	guardGraphQL := len(args) >= 2 && slices.Contains(args, "graphql") && slices.Contains(args, "--hostname")
+	rotate := os.Getenv("GH_STANDIN_RELAY_ROTATE_TOKEN")
+	if !guardREST && !guardGraphQL && rotate == "before-read" {
+		if err := ghRelayRotateOwnerToken(); err != nil {
+			return fail(err)
+		}
 	}
 	hosts, err := os.ReadFile(filepath.Join(configDir, "hosts.yml"))
 	if err != nil {
@@ -401,6 +415,11 @@ func ghRelayStandIn(args []string) int {
 	}
 	if token == "" {
 		return fail(fmt.Errorf("fixture config holds no token"))
+	}
+	if !guardREST && !guardGraphQL && rotate == "before-send" {
+		if err := ghRelayRotateOwnerToken(); err != nil {
+			return fail(err)
+		}
 	}
 	observation := ghRelayObservation{ConfigDir: configDir, RoutedDir: os.Getenv("LEGION_GH_ROUTED_DIR"), Socket: settings.Socket,
 		Config: string(config), Debug: os.Getenv("GH_DEBUG"), Session: os.Getenv("DISPATCH_SESSION_ID"), Proxy: os.Getenv("HTTPS_PROXY"), Roots: os.Getenv("SSL_CERT_FILE")}
@@ -437,8 +456,6 @@ func ghRelayStandIn(args []string) int {
 	}
 	_ = base.Body.Close()
 	var requests []ghRelayRequest
-	guardREST := len(args) >= 2 && slices.Contains(args, ".visibility") && slices.Contains(args, "--hostname")
-	guardGraphQL := len(args) >= 2 && slices.Contains(args, "graphql") && slices.Contains(args, "--hostname")
 	if pidFile := os.Getenv("GH_STANDIN_RELAY_PID"); pidFile != "" && !guardREST && !guardGraphQL {
 		if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 			return fail(err)

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
@@ -188,20 +189,25 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 		explicitToken = "ghs_example_org_explicit"
 	)
 	for _, tc := range []struct {
-		name        string
-		status      int
-		unreachable bool
-		write       bool
-		explicitEnv string
-		wantDirect  string
-		want        string
+		name           string
+		status         int
+		unreachable    bool
+		write          bool
+		explicitEnv    string
+		explicitHeader bool
+		rotateAt       string
+		wantDirect     string
+		want           string
 	}{
 		{name: "signed session", status: http.StatusOK, want: proxiedReply},
+		{name: "owner token refresh between child start and send", status: http.StatusOK, rotateAt: "before-send", want: proxiedReply},
+		{name: "owner token refresh before the child reads hosts.yml", status: http.StatusOK, rotateAt: "before-read", want: proxiedReply},
 		{name: "policy refused", status: http.StatusForbidden},
 		{name: "ambiguous upstream failure", status: http.StatusBadGateway},
 		{name: "proxy connection failed before sending", status: http.StatusBadGateway, unreachable: true, wantDirect: "token ghs_example_org_write", want: directReply},
 		{name: "explicit GH_TOKEN", status: http.StatusOK, explicitEnv: "GH_TOKEN", wantDirect: "token ghs_example_org_explicit", want: directReply},
 		{name: "explicit GITHUB_TOKEN", status: http.StatusOK, explicitEnv: "GITHUB_TOKEN", wantDirect: "token ghs_example_org_explicit", want: directReply},
+		{name: "explicit Authorization header", status: http.StatusOK, explicitHeader: true, wantDirect: "token ghs_example_org_explicit", want: directReply},
 		{name: "write whose connection failed before sending", status: http.StatusBadGateway, unreachable: true, write: true, wantDirect: "token ghs_example_org_write", want: directReply},
 		{name: "write whose response was lost", status: http.StatusBadGateway, write: true},
 	} {
@@ -220,7 +226,16 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 				args = []string{"api", "--method", "POST", writeURI[1:], "-f", "title=fixture"}
 			}
 			upstream.relayReplies("api.github.com", method, path, ghRelayReply{Body: directReply})
-			ghRelaySetRequests(t, env, ghRelayRequest{Method: method, Host: "api.github.com", URI: path, Body: body})
+			spec := ghRelayRequest{Method: method, Host: "api.github.com", URI: path, Body: body}
+			if tc.explicitHeader {
+				auth := "token " + explicitToken
+				spec.Headers = http.Header{"Authorization": []string{auth}}
+				args = append(args, "-H", "Authorization: "+auth)
+			}
+			if tc.rotateAt != "" {
+				env["GH_STANDIN_RELAY_ROTATE_TOKEN"] = tc.rotateAt
+			}
+			ghRelaySetRequests(t, env, spec)
 			dir, err := os.MkdirTemp("/tmp", "legion-cipher-test-")
 			if err != nil {
 				t.Fatal(err)
@@ -268,16 +283,24 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 			}
 
 			run := ghRelayRun(t, env, args...)
+			if tc.rotateAt != "" {
+				routed := ghconfig.Dir(env["LEGION_GH_OWNERS_DIR"], "example-org")
+				token, err := ghconfig.DirToken(routed)
+				if err != nil || token != "ghs_refreshed_owner" {
+					t.Fatalf("the child did not refresh the target owner's bundle: %v", err)
+				}
+			}
+			explicit := tc.explicitEnv != "" || tc.explicitHeader
 			select {
 			case auth := <-requests:
-				if tc.explicitEnv != "" {
+				if explicit {
 					t.Error("an explicitly supplied credential used the Cipher role route")
 				}
 				if auth != "Bearer "+sessionMarker && auth != "token "+sessionMarker {
 					t.Error("the Cipher relay received a credential other than its session marker")
 				}
 			default:
-				if tc.explicitEnv == "" {
+				if !explicit {
 					t.Error("agent gh sent no request to its Cipher relay")
 				}
 			}
