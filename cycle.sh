@@ -67,23 +67,24 @@ at_db() { python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["
 do_det() { [ $N = Rs ] || return 1; local d=z_kept_R2; q postgres -c "drop database if exists $d with (force)" > /dev/null 2>&1; run R2-build base TestTesterBuildS ZZ_SCALE=$SCALE Z_DB=$d Z_PLACES=$O/places-R2.json > /dev/null || { tail -5 $O/R2-build.log; return 1; }
   psql "$(dsn)" -XAtq -F $'\t' -v ON_ERROR_STOP=1 -f $L/touched.sql > $O/touched-det.tsv && psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $O/tables-det-1.txt && marked $d $O/touched-det.tsv && psql "$(at_db $d)" -XAtq -F ' ' -f $L/tables.sql > $O/tables-det-2.txt || return 1
   python3 $L/sametables.py <(grep ' built ' $O/tables-det-1.txt) <(grep ' built ' $O/tables-det-2.txt) 2>&1 | say $T-det; q postgres -c "drop database if exists $d with (force)" > /dev/null; true; }  # two builds of one seed, hours apart: a column that differs holds the clock
-do_equal() { local c; marked z_kept_$N $L/old-touched.tsv && psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $O/tables-$N-built.txt || return 1
-  python3 $L/sametables.py <(grep ' built ' $L/old-tables.txt) <(grep ' built ' $O/tables-$N-built.txt) 2>&1 | say $T-equal; [ ${PIPESTATUS[0]} = 0 ] || return 1; documents || return 1
-  serve exact exact 18204 || return 1; rm -f $O/$T-equal.jsonl; AT="early,middle,recent,8 minutes" QUERIES=2 python3 $L/turns3.py same $O/places-$N.json $O/$T-equal.jsonl exact=18204 > $O/$T-equal.txt 2>&1; c=$?; down; [ $c = 0 ] || { tail -3 $O/$T-equal.txt | say $T-equal; return 1; }
-  python3 $L/equal.py $L/old-pairs.json $O/$T-equal.jsonl 2>&1 | say $T-equal; [ ${PIPESTATUS[0]} = 0 ]; }  # a rebuilt database is the old one, and the documents that fill its table change no answer
+do_equal() { marked z_kept_$N $L/old-touched.tsv && psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $O/tables-$N-built.txt || return 1
+  python3 $L/sametables.py <(grep ' built ' $L/old-tables.txt) <(grep ' built ' $O/tables-$N-built.txt) 2>&1 | say $T-equal; [ ${PIPESTATUS[0]} = 0 ]; }  # a rebuilt database is the old one, before anything is added to it
+answers() { local c; serve exact exact 18204 || return 1; rm -f $O/$T-equal.jsonl; AT="early,middle,recent,8 minutes" QUERIES=2 python3 $L/turns3.py same $O/places-$N.json $O/$T-equal.jsonl exact=18204 > $O/$T-equal.txt 2>&1; c=$?; down; [ $c = 0 ] || { tail -3 $O/$T-equal.txt | say $T-equal; return 1; }
+  python3 $L/equal.py $L/old-pairs.json $O/$T-equal.jsonl 2>&1 | say $T-equal; [ ${PIPESTATUS[0]} = 0 ]; }  # the old database's 368 answers to searches of real words, with the documents in
+alike() { python3 $L/replay.py oracle $O/$T-exact-$1.jsonl $O/$T-exact-$2.jsonl 2>&1 | sed "s/as main made exact/with $3 as without/" | say $T-$2; [ ${PIPESTATUS[0]} = 0 ] || return 1; emit $O/$T-exact-$1.jsonl $O/$T-exact-$2.jsonl; }
 documents() { REACH_SCALE=$REACH python3 $L/documents.py "$(dsn)" 2>&1 | say $T-documents; return ${PIPESTATUS[0]}; }
 do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [ $F != 0 ] || { echo "PROVES NOTHING: this kit measures a numbered fixture alone"; return 1; }
   if [ "$(cat $S/fixture 2>/dev/null)" != "$F" ]; then echo "NAMED FIXTURE $F of $N begins $(date -u +%T): what was measured before it is of another epoch"
     serve rank rank 18203 Z_NO_QUERIES=1 || return 1; python3 $L/fixture.py "$(dsn)" 18203 $SCALE 2>&1 | say $T-fixture; c=${PIPESTATUS[0]}; down; [ $c = 0 ] || return 1
     [ -s $O/replay-$N.json ] || { Z_RAISE=/none queries $T-first Z_REPLAY=$O/replay-$N.json || return 1; }
     tally $T-before $O/replay-$N.json; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/replay-$N.json $O/unplanted-$N.json; cp $O/$T-before.jsonl $O/$T-tally.jsonl; cp $O/unplanted-$N.json $RP; rm -f $O/planted-$N-f$F.json $Z_RAISE
-    documents || return 1; REACH_SCALE=$REACH ALLOW_SHORT=$SHORT python3 $L/plant4.py plant "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-plant; [ ${PIPESTATUS[0]} = 0 ] || return 1; counted planted || return 1
+    exactly unfilled || return 1; documents || return 1; exactly filled && alike unfilled filled 'the added documents' || return 1; [ $N != Rp ] || answers || return 1; REACH_SCALE=$REACH ALLOW_SHORT=$SHORT python3 $L/plant4.py plant "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-plant; [ ${PIPESTATUS[0]} = 0 ] || return 1; counted planted || return 1
     for try in $(seq ${TRIES:-6}); do
       queries $T-queries$try Z_REPLAY=$RP Z_PLANTED=$O/planted-$N-f$F.json || return 1
       tally $T-tally$try $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/$T-tally$try.jsonl $O/$T-tally.jsonl; cp $O/$T-tally$try.txt $O/$T-tally.txt; [ $c = 0 ] && break
       [ $try -ge 3 ] && cmp -s $O/$T-tally$try.txt $O/$T-tally$((try - 1)).txt && { echo "NAMED LOAD $T: try $try found what try $((try - 1)) did, so no further try"; break; }; done
     exactly before || return 1; REACH_SCALE=$REACH python3 $L/plant4.py pad "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-pad; [ ${PIPESTATUS[0]} = 0 ] || return 1; counted padded || return 1; exactly after || return 1
-    python3 $L/replay.py oracle $O/$T-exact-before.jsonl $O/$T-exact-after.jsonl 2>&1 | sed 's/as main made exact/after the padding as before it/' | say $T-padding; [ ${PIPESTATUS[0]} = 0 ] || return 1; emit $O/$T-exact-before.jsonl $O/$T-exact-after.jsonl
+    alike before after 'the padding' || return 1
     q z_kept_$N -c 'vacuum analyze public.events' -c 'vacuum analyze public.comments' -c 'vacuum analyze public.messages' -c 'vacuum analyze public.asks' > /dev/null; echo $F > $S/fixture
     grep -a '^COUNT\|^MISS' $O/$T-tally.txt | say "$T load"; emit $O/planted-$N-f$F.json; fi
   tally $T-count $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; grep -a '^MISS' $O/$T-count.txt | say "$T last"; if [ $c = 0 ]; then echo "NAMED LOAD $T: every row holds its load"; elif [ $N = Rs ]; then echo "NAMED LOAD $T: SHORT, rows miss their load, so nothing measured here qualifies"; else echo "PROVES NOTHING: rows of $T miss their load"; return 1; fi
