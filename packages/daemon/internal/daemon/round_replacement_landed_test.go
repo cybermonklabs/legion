@@ -4,12 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -17,10 +14,7 @@ var errWaitedOut = fmt.Errorf("replace the pod: wait out its pod: %w", context.D
 
 var landedRoles = []claim.Role{claim.RoleImplementer, claim.RoleTester}
 
-func stillThere(r *podUpdateRig) *podUpdateRig {
-	r.rt.FailWorkspaceWork(podUpdateIssue, errRoundRead)
-	return r
-}
+func stillThere(r *podUpdateRig) *podUpdateRig { return r }
 
 func goneWithItsRoles(r *podUpdateRig) *podUpdateRig {
 	for _, role := range landedRoles {
@@ -32,34 +26,30 @@ func goneWithItsRoles(r *podUpdateRig) *podUpdateRig {
 func restartedOverIt(r *podUpdateRig) *podUpdateRig {
 	next := r.restart()
 	next.rt.ScriptSuspendedOver(podUpdatePod)
-	next.rt.FailWorkspaceWork(podUpdateIssue, errRoundRead)
 	return next
 }
 
-func TestAReplacementWhoseSuspensionLandedIsFinishedFromItsOwnRead(t *testing.T) {
+func TestAReplacementWhoseSuspensionLandedIsFinishedFromKubernetesState(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		drift string
-		work  runtime.WorkspaceWork
 		after func(*podUpdateRig) *podUpdateRig
-		notes int
 	}{
-		{name: "a_breaking_round_whose_pod_is_still_there", drift: roundBreakingDrift, work: roundUnpushed, after: stillThere, notes: 1},
-		{name: "a_breaking_round_whose_pod_is_gone", drift: roundBreakingDrift, work: roundUnpushed, after: goneWithItsRoles, notes: 1},
-		{name: "a_breaking_round_after_a_restart", drift: roundBreakingDrift, work: roundUnpushed, after: restartedOverIt, notes: 1},
-		{name: "a_round_the_roles_keep_working_under_whose_pod_is_still_there", drift: podUpdateDrift, work: roundClean, after: stillThere},
-		{name: "a_round_the_roles_keep_working_under_after_a_restart", drift: podUpdateDrift, work: roundClean, after: restartedOverIt},
+		{name: "breaking pod still present", drift: roundBreakingDrift, after: stillThere},
+		{name: "breaking pod gone", drift: roundBreakingDrift, after: goneWithItsRoles},
+		{name: "breaking after restart", drift: roundBreakingDrift, after: restartedOverIt},
+		{name: "nonbreaking pod still present", drift: podUpdateDrift, after: stillThere},
+		{name: "nonbreaking after restart", drift: podUpdateDrift, after: restartedOverIt},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-			rig.rt.ScriptWorkspaceWork(podUpdateIssue, tc.work)
 			rig.rt.FailReplacePodAfterItsSuspension(errWaitedOut)
 			rig.answerRound(tc.drift, landedRoles...)
 			rig.awaitReplacement(1, "for the call whose wait ran out once its suspension landed")
-			if reads := rig.workspaceReads(); reads != 1 {
-				t.Fatalf("the round read the workspace %d times, want once before its replacement", reads)
+			if pending := rig.replacementRecords(); pending != 1 {
+				t.Fatalf("pending replacements after lost reply = %d, want one", pending)
 			}
 
 			next := tc.after(rig)
@@ -69,35 +59,23 @@ func TestAReplacementWhoseSuspensionLandedIsFinishedFromItsOwnRead(t *testing.T)
 			for range roundSweeps {
 				next.tick()
 			}
-			told := next.architectNotices(record.WorkspaceTakenNotice)
-			if len(told) != tc.notes || (tc.notes == 1 && !strings.Contains(told[0].Reason, passedOverCommit)) {
-				t.Fatalf("the architect was told %+v, want %d workspace-taken notice(s), naming the commit %s the read before the replacement found",
-					told, tc.notes, passedOverCommit)
+			if pending := next.replacementRecords(); pending != 0 {
+				t.Fatalf("pending replacements after reconciliation = %d, want none", pending)
 			}
-			if reason, pod := next.keptReason(); reason != "" {
-				t.Fatalf("the issue's decline row reads %q of pod %q, want none: a pod its own replacement's suspension took is never kept", reason, pod)
-			}
-			if kept := next.architectNotices(record.WorkspaceKeptNotice); len(kept) != 0 {
-				t.Fatalf("the architect was told the pod stays %+v, want nothing of the kind", kept)
-			}
-			reads := next.workspaceReads()
+			wantCalls := 0
 			if next == rig {
-				reads--
+				wantCalls = 1
 			}
-			if reads != 0 {
-				t.Fatalf("the workspace of the pod the suspension took was read %d times more, want no read after the replacement's own", reads)
-			}
-			if again := next.replacements(); next == rig && len(again) != 1 {
-				t.Fatalf("the pod was replaced through a process %d times, want the one call whose suspension landed", len(again))
+			if again := next.replacements(); len(again) != wantCalls {
+				t.Fatalf("replacement calls = %v, want %d", again, wantCalls)
 			}
 		})
 	}
 }
 
-func TestAReplacementRefusedBeforeItsSuspensionReadsTheWorkspaceAgain(t *testing.T) {
+func TestAReplacementRefusedBeforeItsSuspensionRetriesTheSameRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
 	rig.answerRound(roundBreakingDrift, landedRoles...)
 	rig.awaitReplacement(1, "for the call the runtime refused")
@@ -111,8 +89,7 @@ func TestAReplacementRefusedBeforeItsSuspensionReadsTheWorkspaceAgain(t *testing
 	for _, role := range landedRoles {
 		rig.awaitClaim(role, "its round to end with the replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}
-	if reads := rig.workspaceReads(); reads != 2 {
-		t.Fatalf("the workspace was read %d times, want twice: once before each replacement asked for", reads)
+	if pending := rig.replacementRecords(); pending != 0 {
+		t.Fatalf("pending replacements after retry = %d, want none", pending)
 	}
-	rig.wantToldOnce("once the runtime took the replacement")
 }
