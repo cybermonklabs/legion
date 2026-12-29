@@ -427,7 +427,6 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 		{"RANK_CONTENDED", "the neighbours moved", apicode.RankContended, "approved", ""},
 		{"CLAIM_CONTENDED", "the claim moved twice", apicode.ClaimContended, "approved", ""},
 		{"ROUTE_CHANGED", "the delivery route moved", apicode.RouteChanged, "approved", ""},
-		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", ""},
 		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", ""},
 		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed"},
 		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", goingRowRefusedWords},
@@ -519,6 +518,36 @@ func TestCommandBarLeavesAChangeApprovedWhileTheApproversSignInCannotBeConfirmed
 	w.answerWritesTo(issue, apicode.SigninUnavailable.Status(), errorBody{Code: apicode.SigninUnavailable.Name(), Error: "the sign-in could not be confirmed"})
 	w.plannerCarriesOut(t, 0)
 	w.requireStillApproved(t, path, before, apicode.SigninUnavailable.Name())
+}
+
+func TestCommandBarFailsAChangeWhoseLastTryMeetsAFullEditQueue(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+	path := w.approveClose(t, issue)
+	before := w.issues(t)
+	seedExec(t, w.db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, commandBarRuns+"/"))
+	const words = "the document's queue of edits is full"
+	full, writes := http.NewServeMux(), new(atomic.Int32)
+	full.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		if writes.Add(1) == 1 {
+			WriteJSON(out, http.StatusInternalServerError, errorBody{Code: apicode.InternalError.Name(), Error: "internal server error"})
+			return
+		}
+		out.Header().Set("Retry-After", "1")
+		WriteJSON(out, apicode.EditQueueFull.Status(), errorBody{Code: apicode.EditQueueFull.Name(), Error: words})
+	})
+	w.server.goingWrites = full
+	w.plannerCarriesOut(t, 0)
+	row := w.readPlan(t, path).Rows[0]
+	if row.State != "failed" || row.Reason != words {
+		t.Fatalf("a last try that met a full edit queue leaves the change %s %q after %d writes, want failed %q",
+			row.State, row.Reason, writes.Load(), words)
+	}
+	if writes.Load() != 2 {
+		t.Fatalf("the planner sent %d writes, want a refused one and the last", writes.Load())
+	}
+	w.unchanged(t, before)
 }
 
 func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *testing.T) {
