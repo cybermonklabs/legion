@@ -89,10 +89,12 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 	for _, row := range []struct {
 		name, shape, fallback, answered, reason, cause string
 		noted                                          [][2]string
+		vectorArms                                     bool
 	}{
 		{name: "an unmarked answer", shape: "meaning-every"},
 		{name: "one missing graph", noted: [][2]string{{"meaning_partial", "graph_missing"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_missing"},
 		{name: "a held graph, then a cold one", noted: [][2]string{{"meaning_partial", "graph_held"}, {"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold"},
+		{name: "a cold graph of a search that asked for the vector arms", noted: [][2]string{{"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold", vectorArms: true},
 		{name: "a cold graph, then a held one", noted: [][2]string{{"meaning_partial", "graph_cold"}, {"meaning_partial", "graph_held"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold"},
 		{name: "a short walk, a failed reach, then a missing graph", noted: [][2]string{{"meaning_partial", "filter_budget"}, {"meaning_partial", "reach_failed"}, {"meaning_partial", "graph_missing"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_missing"},
 		{name: "a short walk alone", noted: [][2]string{{"meaning_partial", "filter_budget"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "filter_budget"},
@@ -109,7 +111,7 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 			served.searchDegraded = registerSearchDegraded(registry)
 			before := searchDegradedCounts(t, registry)
 			trace := newSearchTrace()
-			trace.take(directSearchOrigin(), searchParameters{text: "lighthouse " + row.name, limit: searchDefaultLimit})
+			trace.take(directSearchOrigin(), searchParameters{text: "lighthouse " + row.name, limit: searchDefaultLimit, vectorArms: row.vectorArms})
 			trace.noteShape(row.shape)
 			trace.noteEmbedding(0, row.fallback)
 			for _, noted := range row.noted {
@@ -124,7 +126,7 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 					deref(record.Degraded), deref(record.DegradedCause), row.reason, row.cause)
 			}
 			rise := int64(0)
-			if row.reason != "" {
+			if row.reason != "" && !row.vectorArms {
 				rise = 1
 			}
 			requireSearchDegradedCountChange(t, registry, before, row.reason, row.cause, rise)

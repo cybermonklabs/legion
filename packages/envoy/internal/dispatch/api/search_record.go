@@ -240,6 +240,7 @@ type searchTrace struct {
 	noted, notedCause       string
 	degraded, degradedCause string
 	ownLine                 bool
+	vectorArms              bool
 	embedder                string
 	textVersion             int
 	embedUS                 *int64
@@ -283,7 +284,7 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 	t.words, t.wordsCut = searchRecordWords(parameters.text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.keywordsOnly, parameters.limit, parameters.offset
-	t.ownLine = parameters.logKey != ""
+	t.ownLine, t.vectorArms = parameters.logKey != "", parameters.vectorArms
 }
 
 func searchRecordWords(written string) (words string, cut bool) {
@@ -530,7 +531,7 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	if !trace.origin.Valid() {
 		return
 	}
-	if trace.degraded != "" && trace.status == searchOutcomeOK {
+	if trace.degraded != "" && trace.status == searchOutcomeOK && !trace.vectorArms {
 		s.searchDegraded.Inc(searchDegradedLabels(trace.degraded, trace.degradedCause)...)
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
