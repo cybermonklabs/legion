@@ -170,6 +170,10 @@ func TestAnExecutorThatLosesItsRecordDirAnswersARequestInProgress(t *testing.T) 
 	if text, err := io.ReadAll(answer.Body); err != nil || !strings.Contains(string(text), "record_dir_lost") {
 		t.Fatalf("the request in progress was answered %d %s, %v; want record_dir_lost", answer.StatusCode, text, err)
 	}
+	testwait.Receive(t, "the executor's exit after it answered the request in progress", p.done)
+	if p.cmd.ProcessState.ExitCode() != 1 {
+		t.Fatalf("exit %v, stderr %q; want exit 1", p.err, p.stderr())
+	}
 }
 
 func harnessDirsExpectedID(work string) string {
