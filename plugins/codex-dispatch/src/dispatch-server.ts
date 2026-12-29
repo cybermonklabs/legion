@@ -25,19 +25,13 @@ import {
   sessionDispatchSettings,
   sessionDispatchUrl,
 } from "@legion/envoy-client/session-settings";
-import {
-  HOST_ABI_POINTER_FILENAME,
-  HostAbiClient,
-  type HostAbiConnection,
-  HostAbiError,
-} from "@legion/host-abi";
+import { HOST_ABI_POINTER_FILENAME, HostAbiClient, HostAbiError } from "@legion/host-abi";
 import { acceptUserTurn, type UserTurnRefusal } from "@legion/pi-shared/accept-user-turn";
 import {
   type PersonTurnAccepted,
   type PersonTurnDisposition,
   type PersonTurnEvent,
   renderFromEvent,
-  type SubscriberPhase,
 } from "@legion/pi-shared/person-turn-event";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -65,9 +59,11 @@ function hostAbiClient(): HostAbiClient {
   const socket = process.env["HOST_ABI_SOCKET"]?.trim();
   // biome-ignore lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
   const pointer = process.env["HOST_ABI_POINTER_FILE"]?.trim();
+  const resolvedSocket = socket || undefined;
+  const resolvedPointer = pointer || discoverPointerFile() || undefined;
   return new HostAbiClient({
-    socketPath: socket || undefined,
-    pointerFile: pointer || discoverPointerFile() || undefined,
+    ...(resolvedSocket !== undefined ? { socketPath: resolvedSocket } : {}),
+    ...(resolvedPointer !== undefined ? { pointerFile: resolvedPointer } : {}),
   });
 }
 
@@ -124,10 +120,12 @@ function validateEvent(
   data: Readonly<Record<string, unknown>>,
   session: string
 ): string | undefined {
-  if (data.type !== "person-turn") return "not a person-turn";
-  if (data.session !== session) return "wrong session";
-  if (data.delivery === undefined) return "missing delivery";
-  const delivery = data.delivery as DispatchDelivery;
+  // biome-ignore-start lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature.
+  if (data["type"] !== "person-turn") return "not a person-turn";
+  if (data["session"] !== session) return "wrong session";
+  if (data["delivery"] === undefined) return "missing delivery";
+  const delivery = data["delivery"] as DispatchDelivery;
+  // biome-ignore-end lint/complexity/useLiteralKeys: see above.
   if (delivery.id === undefined || delivery.id === "") return "missing delivery.id";
   if (delivery.mode !== "aside" && delivery.mode !== "steer") return "invalid delivery mode";
   return undefined;
@@ -485,19 +483,6 @@ function latestTurnCwd(transcriptPath: string | null): string | undefined {
   return undefined;
 }
 
-// --- Read the ps start time for a process ---
-
-function _processStarted(pid: number): string | undefined {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const fields = stat.split(" ");
-    // Field 22 (0-indexed) is starttime in jiffies
-    return fields[21];
-  } catch {
-    return undefined;
-  }
-}
-
 // --- Host-abi session lookup ---
 
 interface ThreadInfo {
@@ -654,7 +639,8 @@ async function serve(): Promise<void> {
     const meta = request.params._meta;
     let thread: string | undefined;
     if (typeof meta === "object" && meta !== null && "threadId" in meta) {
-      const tid = meta.threadId;
+      // biome-ignore lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature.
+      const tid = meta["threadId"];
       if (typeof tid === "string" && /^[0-9A-Za-z-]+$/.test(tid)) thread = tid;
     }
 
@@ -701,15 +687,9 @@ async function serve(): Promise<void> {
   //
   // On session teardown, the connection closes and the host-abi server
   // sees SUBSCRIBER_DISCONNECTED.
-  let _eventConn: HostAbiConnection | undefined;
-  let _subscriberPhase: SubscriberPhase = "not-started";
   const handled = new Set<string>();
-  let _acceptedCount = 0;
-  let _lastAccepted: { messageId: string; mode: "aside" | "steer"; at: number } | undefined;
-  let _lastRefused: { messageId: string; reason: string; at: number } | undefined;
 
   const connectAndSubscribe = async (threadId: string): Promise<void> => {
-    _subscriberPhase = "connecting";
     try {
       const conn = await abiClient.connect(threadId);
       conn.onEvent(async (event) => {
@@ -718,11 +698,6 @@ async function serve(): Promise<void> {
         // Validate the event structure.
         const validationError = validateEvent(data, threadId);
         if (validationError !== undefined) {
-          _lastRefused = {
-            messageId: (data.messageId as string) ?? event.id,
-            reason: validationError,
-            at: Date.now(),
-          };
           return { id: event.id, accepted: false, result: validationError };
         }
 
@@ -741,7 +716,6 @@ async function serve(): Promise<void> {
                   // claimFirstHandling cannot cross process boundaries.
                   // The subscriber creates its own proof key inside
                   // acceptUserTurn when no claim function is provided.
-                  claimFirstHandling: undefined,
                 }
               : undefined,
           handled: (key) => handled.has(key),
@@ -760,11 +734,6 @@ async function serve(): Promise<void> {
             process.stderr.write(
               `codex-dispatch: person-turn refused for ${delivery.id}#${delivery.attempt}: ${reason}\n`
             );
-            _lastRefused = {
-              messageId: delivery.id,
-              reason,
-              at: Date.now(),
-            };
           },
         });
 
@@ -785,11 +754,6 @@ async function serve(): Promise<void> {
         if (result === "withdrawn") {
           // Dispatch refused the take because a Stop withdrew the
           // attempt first (409 ACCEPT_WITHDRAWN).
-          _lastRefused = {
-            messageId: personEvent.delivery.id,
-            reason: "withdrawn",
-            at: Date.now(),
-          };
           return {
             id: event.id,
             accepted: false,
@@ -801,12 +765,6 @@ async function serve(): Promise<void> {
         }
 
         // Accepted: Dispatch's HTTP API confirmed the take.
-        _acceptedCount++;
-        _lastAccepted = {
-          messageId: result.turn.messageId,
-          mode: result.turn.mode,
-          at: Date.now(),
-        };
         const disposition: PersonTurnAccepted = {
           kind: "accepted",
           messageId: result.turn.messageId,
@@ -817,13 +775,7 @@ async function serve(): Promise<void> {
         return { id: event.id, accepted: true, result: disposition };
       });
       await conn.subscribe();
-      _subscriberPhase = "connected";
-      _eventConn = conn;
-      conn.onClose(() => {
-        _subscriberPhase = "disconnected";
-      });
     } catch (err: unknown) {
-      _subscriberPhase = "failed";
       const msg = err instanceof Error ? err.message : String(err);
       process.stderr.write(`codex-dispatch: host-abi event subscription failed: ${msg}\n`);
     }

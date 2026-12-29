@@ -2045,14 +2045,15 @@ function startCodexThreadRuntime(
           conversation: conversation ?? following ?? runningSession(),
           delivery,
           envelopeSource: rendered.envelope?.source ?? "dispatch",
-          actor: rendered.dispatchActor ?? { kind: "user" },
-          frame:
-            frame !== undefined
-              ? {
+          actor: (rendered.dispatchActor ?? { kind: "user" }) as PersonTurnEvent["actor"],
+          ...(frame !== undefined
+            ? {
+                frame: {
                   storedAt: frame.storedAt,
                   receivedAtMonotonicMs: frame.receivedAtMonotonicMs,
-                }
-              : undefined,
+                },
+              }
+            : {}),
         }
         try {
           const disposition = await hostAbiServer.deliver(runningSession(), delivery.id, eventData)
@@ -2325,7 +2326,7 @@ function startCodexThreadRuntime(
       // disconnect rather than a stale subscription.
       if (hostAbiServer !== undefined) {
         try {
-          hostAbiServer.unregister(runningSession())
+          hostAbiServer.unregister(record.session_id)
         } catch {
           // Best-effort: session teardown should not fail on this.
         }

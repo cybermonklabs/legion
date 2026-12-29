@@ -1,3 +1,4 @@
+load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -9,3 +10,19 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    timeout = "moderate",
+    data = glob(
+        ["**"],
+        exclude = [".cache/**"],
+    ) + [
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:srcs",
+        "//packages/pi-shared:srcs",
+        "//plugins/host-abi:srcs",
+    ],
+    tools = ["node"],
+)
