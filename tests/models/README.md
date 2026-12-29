@@ -68,6 +68,8 @@ The validator refuses unknown fields.
 | `inputs[].family` | A unique name for a Quint `tlc-main` input at `deep`. Set `shards` to a positive count and `path` to a file template with exactly one `{shard}`. Set `timeout` to a positive Go duration. The generator and TLC share that time limit. |
 | `inputs[].generate` | Optional generator command. The program must be a regular repository file or a pinned `bun`, `go` or `quint`. It must not contain `{shard}`. Exactly one argument after the program contains one `{shard}`, which the runner replaces with the shard number. The runner executes the command without a shell from the scratch tree root. |
 
+For a pinned `go` generator, `go run` names the generator's files, not a package import path, directory or `...` pattern: the family scratch tree holds no Go module.
+
 For a depth with `part` legs, the `hold` legs divide the original sample budget among themselves, and the `witness` legs divide it again for the witness batch.
 The parts of each batch start at the configured seed plus their zero-based index times `2^40`, without wrapping; an uneven budget gives the first parts one extra sample each.
 Each part keeps the step bound and must complete its full share. Each witness part also checks the inductive holds on the Rust evaluator.
@@ -228,7 +230,7 @@ Ordinary Go tests of different packages run side by side, up to `--jobs`, and th
 The entries of one module, package and tag set run one after another in one scratch tree, so `go test` compiles their package once and each later entry finds it in Go's cache: four entries of one package, compiled side by side from a cold cache, can take CI's four CPUs past a five-minute limit.
 An entry whose test executable is declared (below) builds nothing, so it keeps a slot of its own.
 By default each check invokes `go test` in that tree.
-The Bazel stall-notice, role-epoch and base delivery-promise targets each declare one test
+The Bazel stall-notice, role-epoch, base delivery-promise, dispatch-fence and airlock targets each declare one test
 executable and run it once per selected test with the declared `test2json` converter.
 A Go fault of a Quint model that the `faults` object of that declaration (`MODELS_GO_TEST_BINARY`) names runs the executable the object gives it in the same way, in the checkout's package directory rather than a patched tree, so its patch reaches the run only through that executable's build; other patched, tagged and fuzz tests, and the tests of a linked Lean model, use the source build.
 The object maps each such fault's name to its executable's path relative to `TEST_SRCDIR`, and the runner refuses, with `NORESULT` for each Go test its `go-tests` stage checks, whatever that test's tags, fuzz target or `run`, a declaration that does not decode as JSON into its fields, a name that is no fault of a property a Go test of the declared package checks, a path that is absolute or leaves `TEST_SRCDIR`, an object that leaves out such a fault, and an object in a declaration whose model, module and package name no Go test of the model it runs.

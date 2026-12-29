@@ -8,6 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC")
+// and its activation lock (legion.FenceActivationNamespace, "FENA"), so an owner lock never waits
+// on either.
 const OwnerLockNamespace int32 = 0x4F574E52
 
 const OwnerLockProtocol = 1
@@ -185,6 +188,8 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 	return err
 }
 
+// QueueLockOwner waits for nothing where its transaction already holds the owner's lock exclusive,
+// because PostgreSQL grants a transaction again at once an advisory lock that it holds.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
 	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }

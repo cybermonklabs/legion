@@ -52,6 +52,9 @@ import (
 //     as the handler did: none is that daemon's own broker token, which the router test admits.
 //     callerReportSession and callerReportDaemon answer each of them the same way: none is a
 //     broker token that proves a session.
+//   - callerFenceRaiser refuses the cookie, the shared token, also where its body names the daemon of
+//     the path's project, and the person's tokens with its code, before the body is read: none
+//     proves that daemon's session.
 //   - callerResultsToken refuses the cookie, the shared token and the person's tokens with its
 //     code: none is a CI job's results token.
 //   - callerAuthor refuses the shared token, which names nobody, with its code, and admits the
@@ -70,8 +73,8 @@ import (
 //   - callerBrowserSignIn admits the cookie, a header sign-in at a browser, and refuses the shared
 //     token and the person's tokens with its code.
 //   - callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone,
-//     callerExclusionRosterReader, callerSessionMoveConsumer, callerBoxSession and
-//     callerPrivacyStore refuse the cookie, the shared token and the person's tokens with their
+//     callerExclusionRosterReader, callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore
+//     and callerNoticeDaemon refuse the cookie, the shared token and the person's tokens with their
 //     code: none is a proven session's broker token, none is a listed service account's token,
 //     none is the service-account token or the account entry's broker token the covered
 //     repositories admit, none is a session's own box sign-in token, and the walk's server lists
@@ -217,6 +220,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{bearer, daemon, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusBadRequest, apicode.ActorKind)
 				}
+			case callerFenceRaiser:
+				for _, caller := range []authProbe{cookie, bearer, daemon, personal, withP0} {
+					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+				}
 			case callerResultsToken:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
@@ -254,7 +261,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
 			case callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone, callerExclusionRosterReader,
-				callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore:
+				callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore, callerNoticeDaemon:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}

@@ -31,6 +31,8 @@ var (
 
 var notAuthorRefusal = apicode.Refusal{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor}
 
+var recoveryUnreadableRefusal = apicode.Refusal{Condition: apicode.RecoveryOfALaterBuild, Code: apicode.RecoveryUnreadable}
+
 var (
 	commentInvalidRefusal     = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
 	bodyDecisionBlockRefusal  = apicode.Refusal{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody}
@@ -530,7 +532,7 @@ func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r))
+	s.validateAndWriteComment(w, r, issueOwner(key), v2Body[commentInput](r))
 }
 
 func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
@@ -649,9 +651,7 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
 	}
-	read, err := scanMessageDelivery(s.deps.Store.Pool.QueryRow(r.Context(), `
-		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
-	`, messageID, attempt))
+	read, err := loadMessageDeliveryAttempt(r.Context(), s.deps.Store.Pool, messageID, attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false

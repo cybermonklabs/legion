@@ -59,6 +59,11 @@ func RunLeased(ctx context.Context, leases Leases, name string, interval time.Du
 	RunLeasedOn(ctx, clock.Real(), nil, leases, name, interval, first, pass)
 }
 
+// RunLeasedFenced is RunLeased with each pass under ExclusiveFenced.
+func RunLeasedFenced(ctx context.Context, leases Leases, name string, interval time.Duration, first FirstTick, pass func(context.Context)) {
+	runLeased(ctx, clock.Real(), nil, leases, name, interval, first, ExclusiveFenced, pass)
+}
+
 func RunLeasedTo(ctx context.Context, logger *slog.Logger, leases Leases, name string, interval time.Duration, first FirstTick, pass func(context.Context)) {
 	RunLeasedOn(ctx, clock.Real(), logger, leases, name, interval, first, pass)
 }

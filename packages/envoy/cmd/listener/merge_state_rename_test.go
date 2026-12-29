@@ -20,7 +20,7 @@ type renameMergeGitHub struct {
 	calls int
 }
 
-func (g *renameMergeGitHub) MergeStates(_ context.Context, pulls []mergestate.PullRequest) (mergestate.Read, error) {
+func (g *renameMergeGitHub) MergeStates(_ context.Context, _ int64, pulls []mergestate.PullRequest) (mergestate.Read, error) {
 	g.calls++
 	for _, p := range pulls {
 		if p.Owner != "cybermonklabs" || p.Repo != "legion" {
@@ -29,6 +29,8 @@ func (g *renameMergeGitHub) MergeStates(_ context.Context, pulls []mergestate.Pu
 	}
 	return conflictingRead(pulls, "head"), nil
 }
+
+func oneInstallation(context.Context, string, string) (int64, error) { return 1, nil }
 
 func conflictingRead(pulls []mergestate.PullRequest, head string) mergestate.Read {
 	read := mergestate.Read{Answers: map[mergestate.PullRequest]mergestate.Answer{}, Sent: true}
@@ -79,7 +81,7 @@ func formerNameNotice(t *testing.T, current string) {
 	}
 	gh := &renameMergeGitHub{t: t}
 	canonical := mergestate.PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
-	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: gh, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
+	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: gh, Installation: oneInstallation, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
 		return func(_ context.Context, p mergestate.PullRequest) ([]mergestate.PullRequest, error) {
 			if p.Owner != "cybermonklabs" || p.Repo != "legion" {
 				return nil, fmt.Errorf("catalog has no former repository %s/%s", p.Owner, p.Repo)
@@ -90,7 +92,7 @@ func formerNameNotice(t *testing.T, current string) {
 	if err := listener.Scan(); err != nil {
 		t.Fatal(err)
 	}
-	reader.Pass(t.Context())
+	reader.ResolveTopics(t.Context())
 	reader.Pass(t.Context())
 	now = now.Add(mergestate.ConfirmWait)
 	reader.Pass(t.Context())

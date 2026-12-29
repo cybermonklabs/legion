@@ -41,7 +41,9 @@ const (
 	callerPersonApprove           = CallerPersonApprove
 	callerOwnSession              = CallerOwnSession
 	callerLegionDaemon            = CallerLegionDaemon
+	callerFenceRaiser             = CallerFenceRaiser
 	callerRoleHolderDaemon        = CallerRoleHolderDaemon
+	callerNoticeDaemon            = CallerNoticeDaemon
 	callerResultsToken            = CallerResultsToken
 	callerAuthor                  = CallerAuthor
 	callerFollower                = CallerFollower

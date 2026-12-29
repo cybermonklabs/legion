@@ -355,8 +355,9 @@ const GoingRequestTTL = 3600000 * time.Millisecond
 // server's check and every caller that sends the header name it once.
 const GoingRunHeader = "Dispatch-Going-Run"
 
-// MaxIssueBlockers bounds blocked_by input before deduplication. Generated from
-// MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas share the limit.
+// MaxIssueBlockers is the limit on the blockers of one issue. The server's write rule says which it
+// counts. Generated from MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas
+// share the limit.
 const MaxIssueBlockers = 20
 
 // MaxIssueAdvances bounds the `advances` input of an issue write before deduplication: the most
@@ -1086,6 +1087,23 @@ const BusUnansweredPrefix = "envoy: the message bus did not answer"
 const DispatchLoginHeader = "Dispatch-Login"
 const DispatchLoginChanged = "LOGIN_CHANGED"
 
+// LegionEpochHeader is the request header that names a Legion daemon write's project and epoch
+// (<project>/<epoch>), which Dispatch compares with the project's fence; a daemon write without it
+// is at epoch 0. The codes beside it are the fence's refusals a client can act on: StaleEpochCode,
+// a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
+// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
+// them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
+// expected_revision is not the stored set's, once its epoch passed the fence's first check. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
+// packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
+const (
+	LegionEpochHeader      = "Legion-Epoch"
+	StaleEpochCode         = "STALE_EPOCH"
+	EpochNotRaisedCode     = "EPOCH_NOT_RAISED"
+	FenceBusyCode          = "FENCE_BUSY"
+	FenceNotCheckedCode    = "FENCE_NOT_CHECKED"
+	RoleHoldersChangedCode = "ROLE_HOLDERS_CHANGED"
+)
+
 // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
 // with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
 // be served markdown with none of an ask block's eight server-owned attributes. Generated from
@@ -1142,8 +1160,8 @@ const DispatchDelegationOnlyToken = "DELEGATION_ONLY_TOKEN"
 // carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
 // answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
 // that answers as_of answers as of the cut, the two identity reads name the cut, and
-// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
-// answers as_of. The refused route ran nothing rather than answer with the present.
+// caller-introspection routes answer with no cut. The refused route ran nothing rather than
+// answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = "AS_OF_TOKEN_NOT_SERVED"

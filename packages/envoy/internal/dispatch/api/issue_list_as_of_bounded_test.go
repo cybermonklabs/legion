@@ -23,7 +23,7 @@ func mainAtCutText(text string) string {
 }
 
 func mainAtCutListing() string {
-	return mainAtCutText(listIssuesPageQueryAtCut)
+	return mainAtCutText(listingTextsV1.pagedAtCut)
 }
 
 func listingAtCutPageArgs(project string, limit, offset int) []any {
@@ -73,7 +73,7 @@ func TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered(t *testing.T) {
 	oracle := mainAtCutListing()
 	args := listingAtCutPageArgs(project, 50, 0)
 	for index, cut := range world.cuts {
-		head := atCutListingRows(t, database, boundAtCut(t, listIssuesPageQueryAtCut, cut), args)
+		head := atCutListingRows(t, database, boundAtCut(t, listingTextsV1.pagedAtCut, cut), args)
 		main := atCutListingRows(t, database, boundAtCut(t, oracle, cut), args)
 		requireSameAnswers(t, fmt.Sprintf("the listing of %s at cut %d", project, index+1), head, main)
 		if len(head) == 0 {
@@ -97,7 +97,7 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+closed, map[string]any{"status": "done"}, "alice")
 	cut := cutAfterSettling(t, database, settle)
 
-	head := boundAtCut(t, listIssuesPageQueryAtCut, cut)
+	head := boundAtCut(t, listingTextsV1.pagedAtCut, cut)
 	oracle := boundAtCut(t, mainAtCutListing(), cut)
 	args := listingAtCutPageArgs(project, 50, 0)
 

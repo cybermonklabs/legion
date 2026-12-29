@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -196,8 +198,16 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		}
 		return callerAdmits
 	},
+	callerFenceRaiser: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.proves() == legionDaemonSessionPrefix+call.path["key"] && call.holds(model.ScopeLegionStatus) &&
+			!call.holds(model.ScopePerson), true)
+	},
 	callerLegionDaemon:     callerDaemonRule,
 	callerRoleHolderDaemon: callerDaemonRule,
+	callerNoticeDaemon: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		project := call.project()
+		return callerExpect(project != "" && call.proves() == legionDaemonSessionPrefix+project, false)
+	},
 	callerResultsToken: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.credential().ResultsOnly && call.credential().CI != nil, true)
 	},
