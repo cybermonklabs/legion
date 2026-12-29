@@ -126,32 +126,9 @@ func (tally diffTally) gives(answer string) bool {
 	return slices.Contains(slices.Collect(maps.Values(tally.live)), answer)
 }
 
-// TestTheStoredDecisionAgreesWithTheLiveDecision generates storage graphs, one issue and one
-// repository each, and compares the checks' answers of the live read a close makes, whose GitHub
-// answers each repository's default branch and the check runs it lists at each head and fails
-// every other request, with the stored decision over the close's snapshot after the pre-run, with
-// the same request's raw answers. Where the stored decision holds no miss, every check answers
-// alike; where a miss remains, the decision agrees with no answers, so the close fills the miss and
-// decides again. It counts the answers of each kind, needs a yes in at least a quarter of the
-// graphs and a no in some, and prints the share of graphs that end with a miss.
-//
-// Each graph is read on the listener's path (staged CI, with no event evidence served) with chance
-// one in three, and on event evidence otherwise. On the listener's path each CI check names one of
-// two jobs, GitHub lists jobs at each head that can differ from head to head, and the listener
-// holds records beside them, some with the facts of a listed run's suite. Some graphs change
-// between the live read and the stored view, all at once, before or after the pre-run, and the
-// stored decisions are compared with a live read made after those changes: an open pull request of
-// the issue is merged or credited to another issue; a pull request at one of the issue's merged
-// heads, whose listener record alone holds the suite of that head's run as a workflow_dispatch run,
-// is merged, credited to another issue, or credited to the issue from another; and a commit at which
-// an own result and a linked repository's result lie turns on or off the branch of one of the two
-// repositories. Where two of the issue's merges are followed into one integration branch, some
-// graphs store a landing of that branch when the live read asks the landings of that branch a
-// second time.
-//
-// It runs closeDifferentialGraphs graphs, few enough for a small test on CI's runner;
-// CLOSE_DIFFERENTIAL_SEED and CLOSE_DIFFERENTIAL_GRAPHS replace the seed and the count of graphs,
-// so a by-hand run can widen it.
+// TestTheStoredDecisionAgreesWithTheLiveDecision runs closeDifferentialGraphs graphs, few enough
+// for a small test on CI's runner; CLOSE_DIFFERENTIAL_SEED and CLOSE_DIFFERENTIAL_GRAPHS replace
+// the seed and the count of graphs, so a by-hand run can widen it.
 //
 // The generator leaves out cases that the close matrix covers:
 //   - a repository that only the stored view names, read by the fill (O2-d);
@@ -162,16 +139,6 @@ func TestTheStoredDecisionAgreesWithTheLiveDecision(t *testing.T) {
 	compareEachGraph(t, false)
 }
 
-// TestTheStoredDecisionFromAColdStartAgreesWithTheLiveDecision is
-// TestTheStoredDecisionAgreesWithTheLiveDecision with a stored run that starts from the issue's own
-// facts and no key the live read traced, and a pre-run of one statement. It compares two stored
-// decisions with the live read's: the one over the snapshot of the issue's own facts, before the
-// pre-run asks any key, and the one after the pre-run, which reaches its landings, merges, branches
-// and holds through the snapshot's own walk. Both hold misses in most graphs, and a decision that
-// holds a miss agrees with no answers, so the close fills it and decides again. A graph whose
-// integration branches are fewer than the walk's bound (mergeLandings) ends the pre-run with no
-// landing set missing.
-//
 // If this test fails because it is brittle, delete it.
 func TestTheStoredDecisionFromAColdStartAgreesWithTheLiveDecision(t *testing.T) {
 	compareEachGraph(t, true)
@@ -352,23 +319,6 @@ type diffClosed struct {
 	statuses []string
 }
 
-// TestThePatchAndTheStatusChangeCloseEachGraphAlike closes the first closeDifferentialPaths
-// generated graphs of TestTheStoredDecisionAgreesWithTheLiveDecision by the PATCH and by the status
-// change, each on a copy of its own, with a change drawn for each graph and stored before its first
-// or second confirmation of the issue. The change is a pass retracted, a landing stored, a pull
-// request credited to another issue, or nothing; with chance one in two it is instead, in a graph
-// that changes a pull request between the views, that pull request merged or credited back to the
-// issue, and failing that, in a graph that holds CI evidence, the CI evidence of each head that
-// passed replaced by a failure, and failing that, in a graph whose commit turns on or off a branch
-// between the views, that turn. With chance one in four a child is closed with the issue, which the
-// PATCH closes first. Each path's first windows, one fewer than main needs on that path (3 for the
-// PATCH, 4 for the status change), also change the inputs and change them back, so each path reads
-// again after the change. Each path gives the status and code of a PATCH that closes a third copy
-// whose storage changed before it, and leaves the issue in its status (a refused group leaves the
-// child closed on the PATCH and open on the status change, which reads every member before it
-// writes one). On the listener's path, no close request fetches the check runs of a head from
-// GitHub twice.
-//
 // If this test fails because it is brittle, delete it.
 func TestThePatchAndTheStatusChangeCloseEachGraphAlike(t *testing.T) {
 	seed, count := closeDifferentialRun(t, closeDifferentialPaths)

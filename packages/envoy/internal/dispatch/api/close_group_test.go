@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A status controller closes a group of two issues, and the first write's confirmation finds its
-// issue changed: a pass was recorded and its spec has an edit not yet settled. In that
-// confirmation the project's status controller is unbound, so the write's retry must check the
-// caller's authority before it reads the checks again or settles a document: the close answers
-// 403 STATUS_WRITE_NOT_PERMITTED, the spec keeps its versions and no issue or event changes.
 func TestAGroupClosesRetryChecksTheCallersAuthorityBeforeItReadsOrSettlesAgain(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRigOn(t, resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged))
@@ -68,14 +63,6 @@ func TestAGroupClosesRetryChecksTheCallersAuthorityBeforeItReadsOrSettlesAgain(t
 	}
 }
 
-// A status controller closes a group whose first write is an issue outside any Legion tree, which
-// needs no authority to close, beside a Legion child the parent status rule protects. The first
-// write's confirmation finds its issue changed and the stored answer that its older pass is off
-// main expired, so its read again asks GitHub and stores that branch answer, and the group confirms
-// the child again, which has changed too. In that confirmation the project's status controller is
-// unbound: before the group reads the child again it checks the caller's authority for the child,
-// so the close answers 403 STATUS_WRITE_NOT_PERMITTED, nothing is written, and the child's branch
-// answer, the stored heads and the child's spec are as they were.
 func TestAGroupClosesRetryChecksTheCallersAuthorityForEachIssueItReadsAgain(t *testing.T) {
 	t.Parallel()
 	const (
@@ -190,14 +177,6 @@ func recordPersonResult(t *testing.T, handler http.Handler, issue, check, verdic
 	}](t, recorded).Result.ID
 }
 
-// A status change closes a grandchild, a child and its parent, in that order. The child's check
-// has a failure at a commit of the linked acme/tools beside its own pass there, and acme/tools'
-// main does not hold that commit, so the check passes. Once the child is confirmed, that branch
-// row turns, and the parent's confirmation finds a new pass: the parent is read again, asks GitHub
-// whether the commit holds the linked merge, and stores that it does. That hold is the only fact
-// the parent's read stores (every branch row it reads is stored before the close), and it places
-// the child's failure, so the group confirms every issue again before its first write and refuses
-// the child with nothing written.
 func TestAGroupCloseConfirmsEveryIssueAgainAfterAReadStoresAHold(t *testing.T) {
 	t.Parallel()
 	const (
@@ -275,11 +254,6 @@ func TestAGroupCloseConfirmsEveryIssueAgainAfterAReadStoresAHold(t *testing.T) {
 	}
 }
 
-// A status change closes a grandchild, a child and its parent. Another caller closes the child
-// once the change has planned its steps and before the change reads the child, and opens it again
-// after the group has confirmed the issues it read. The change reads the child in the group's
-// confirmation before its first write, finds the child's failing check and refuses it with
-// nothing written.
 func TestAGroupCloseReadsAnIssueItDidNotReadBeforeItsFirstWrite(t *testing.T) {
 	t.Parallel()
 	const grandchildMerge = "9e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
@@ -344,11 +318,6 @@ func TestAGroupCloseReadsAnIssueItDidNotReadBeforeItsFirstWrite(t *testing.T) {
 	}
 }
 
-// A status change counts each issue's stale windows across its returns to confirmation. The
-// child it writes first is stale in three of the windows in which the change confirms both issues
-// before any write, and is confirmed in the fourth; its first write then finds it stale again, so
-// the change returns to confirmation, where the child's fourth stale window ends the close with
-// 503 ISSUE_CHECKS_CHANGED and nothing written.
 func TestAGroupCloseCountsAnIssuesStaleWindowsAcrossItsReturnToConfirmation(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged)

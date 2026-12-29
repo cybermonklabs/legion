@@ -37,11 +37,6 @@ func (h *branchReadHook) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.T
 	}
 }
 
-// A close's live read refuses an after-merge check whose only pass is at a commit main does not
-// hold, and right after the live read looks that branch row up, another reader stores that main
-// holds the commit. The close's own stored decisions, from the pre-run on, all see the pass at the
-// merge's basis; the refusal is confirmed against what the live read observed, so the close reads
-// the issue again and closes it, on the PATCH and on the status change alike.
 func TestARefusalWhoseBranchRowTurnsAfterTheLiveReadIsReadAgain(t *testing.T) {
 	t.Parallel()
 	for _, path := range closeRequestPaths {
@@ -78,12 +73,6 @@ func TestARefusalWhoseBranchRowTurnsAfterTheLiveReadIsReadAgain(t *testing.T) {
 	}
 }
 
-// A close's live read finds an after-merge check not known because GitHub fails to say whether
-// the only pass it can place holds the merge (unknown, read_failed), a refusal Dispatch answers as
-// unreadable. Before the confirmation another reader stores that main holds a commit where the
-// check has a pass and a failure (unknown, pass_and_fail). The answer stays not known but its
-// reason changes, so the close reads the issue again and answers the refusal its new read gives:
-// 409 ISSUE_CHECKS_NOT_PASSING, not 503 ISSUE_CHECKS_UNREADABLE.
 func TestARefusalWhoseReasonChangesBeforeItsConfirmationIsReadAgain(t *testing.T) {
 	t.Parallel()
 	for _, path := range closeRequestPaths {
