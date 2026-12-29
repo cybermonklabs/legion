@@ -78,6 +78,36 @@ func TestAMissingStreamWritesTheLinesOfIntakeOpenAndWakeRecreate(t *testing.T) {
 	}
 }
 
+func TestAnOpenWithoutTheNotificationStreamNamesIt(t *testing.T) {
+	t.Parallel()
+	for _, path := range []struct {
+		name          string
+		fresh, scoped bool
+	}{
+		{name: "fixed names"},
+		{name: "fresh names", fresh: true},
+		{name: "scoped", scoped: true},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, pool, js := testwait.Context(t), migratedPool(t), testnats.JetStream(t)
+			spec := consumerSpec(&lockedBuffer{})
+			if path.fresh {
+				cutover(t, pool, consumernames.CutoverDone)
+				spec = freshSpec(t, &lockedBuffer{}, js)
+			}
+			spec.Scoped = path.scoped
+			_, intake := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+			_, handoffs := OpenHandoffs(ctx, js, testpg.ForProject(pool), spec)
+			for what, err := range map[string]error{"the intake": intake, "the hand-offs": handoffs} {
+				if !errors.Is(err, jetstream.ErrStreamNotFound) || !strings.Contains(err.Error(), notificationStream) {
+					t.Errorf("%s opened without its stream = %v, want %v and the name %s", what, err, jetstream.ErrStreamNotFound, notificationStream)
+				}
+			}
+		})
+	}
+}
+
 // A scoped daemon's consumers each read one filter. The acknowledgement of a project event the
 // daemon does not follow and that of a private Dispatch event write one line each, with the lane's
 // logical name and the family dispatch.

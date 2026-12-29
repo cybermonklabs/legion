@@ -2396,11 +2396,14 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` it is the stored-message get
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)).
 
-With shared intake, recovery falls back to the stream's last sequence when it cannot confirm the
-last matching Dispatch event. It logs `the last stored message for the Dispatch consumer could not be read`.
-If a hold persists while the consumer reports no waiting messages, look for
+While NATS does not confirm the last matching Dispatch event, recovery changes nothing and tries
+again. The `error` of its line then holds `read notification stream target`. The line is `workflow:
+the issues of the repositories to recover were not recovered from Dispatch's listing; recovering
+them again`, or `workflow: the issue reconcile's apply did not commit; it reads Dispatch again`.
+With shared intake, if a hold persists while the consumer reports no waiting messages, look for
 `read Dispatch stream coverage for a quiet consumer`. This means the daemon could not confirm the
-hold's target sequence. Check the logged `error` and any NATS permission refusal for the leader probes on
+hold's target sequence. For each of these lines, check the logged `error` and any NATS permission
+refusal for the leader probes on
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-leader` and
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-empty`.
 

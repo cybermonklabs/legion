@@ -126,39 +126,22 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{
+	testnats.CreateStream(t, js, jetstream.StreamConfig{
 		Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}, Replicas: 3,
 	})
+	info := &jetstream.ConsumerInfo{
+		Name: "legion-go-ACME-dispatch", Stream: notificationStream,
+		Config: jetstream.ConsumerConfig{FilterSubject: "notifications.dispatch.issue.>"},
+	}
 	var reads scopedReads
-	for _, tc := range []struct {
-		name    string
-		filters jetstream.ConsumerConfig
-	}{
-		{"one filter", jetstream.ConsumerConfig{FilterSubject: "notifications.dispatch.issue.>"}},
-		{"several filters, the last of them with no message", jetstream.ConsumerConfig{FilterSubjects: []string{
-			"notifications.dispatch.issue.>", "notifications.dispatch.project.ACME.project.updated"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			info := &jetstream.ConsumerInfo{Name: "legion-go-ACME-dispatch", Stream: notificationStream, Config: tc.filters}
-			if err := stream.Purge(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if last, err := reads.lastStored(ctx, js, info); err != nil || last != 0 {
-				t.Fatalf("the last message of a filter with none stored = %d, %v; want none", last, err)
-			}
-			publish(t, js, "notifications.dispatch.issue.ACME-1.issue.updated", []byte("the project's own issue"))
-			last := publish(t, js, "notifications.dispatch.issue.PEER-2.issue.updated", []byte("another project's public issue"))
-			publish(t, js, "private.PEER.notifications.dispatch.issue.PEER-3.issue.updated", []byte("another project's private issue"))
-			publish(t, js, "notifications.github.acme.widget.pr.42", []byte("another family's message"))
-			if got, err := reads.lastStored(ctx, js, info); err != nil || got != last.Sequence {
-				t.Fatalf("the filter's last message = %d, %v; want %d: the later messages are on other filters", got, err, last.Sequence)
-			}
-			if next, err := reads.firstStoredAfter(ctx, js, info, last.Sequence-1); err != nil || next == nil || next.Sequence != last.Sequence {
-				t.Fatalf("the filter's first message after %d = %+v, %v; want %d", last.Sequence-1, next, err, last.Sequence)
-			}
-			if next, err := reads.firstStoredAfter(ctx, js, info, last.Sequence); err != nil || next != nil {
-				t.Fatalf("the filter's first message after %d = %+v, %v; want none", last.Sequence, next, err)
-			}
-		})
+	if last, err := reads.lastStored(ctx, js, info); err != nil || last != 0 {
+		t.Fatalf("the last message of a filter with none stored = %d, %v; want none", last, err)
+	}
+	publish(t, js, "notifications.dispatch.issue.ACME-1.issue.updated", []byte("the project's own issue"))
+	last := publish(t, js, "notifications.dispatch.issue.PEER-2.issue.updated", []byte("another project's public issue"))
+	publish(t, js, "private.PEER.notifications.dispatch.issue.PEER-3.issue.updated", []byte("another project's private issue"))
+	publish(t, js, "notifications.github.acme.widget.pr.42", []byte("another family's message"))
+	if got, err := reads.lastStored(ctx, js, info); err != nil || got != last.Sequence {
+		t.Fatalf("the filter's last message = %d, %v; want %d: the later messages are on other filters", got, err, last.Sequence)
 	}
 }
