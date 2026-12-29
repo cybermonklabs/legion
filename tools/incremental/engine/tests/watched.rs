@@ -939,6 +939,10 @@ fn a_file_that_a_killed_check_changed_is_put_back_with_its_permissions() {
 fn in_checkout(store: &Path, root: &Path, units: &[&str], given: &[(&str, String)]) -> BTreeMap<String, String> {
     let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
     engine.arg("run").arg("--store").arg(store).arg("--root").arg(root).arg("--watch");
+    // A unit that starts a program names it in a part of its own, for which the plug-in answers.
+    if units.iter().any(|unit| unit.contains("=startby:")) {
+        engine.args(["--accept", "plug-in"]);
+    }
     for (name, value) in given {
         engine.args(["--give", name]).env(name, value);
     }
@@ -968,6 +972,11 @@ fn in_another_checkout(units: &[&str], given: &dyn Fn(&Path) -> Vec<(&str, Strin
         // Both checkouts hold the same bytes: the path of the first, whole, and in a piece without its first slash.
         scratch.write(&format!("{checkout}/data/where.txt"), &format!("{whole}/data/target.txt\n"));
         scratch.write(&format!("{checkout}/data/part.txt"), &format!("{}\n", whole.trim_start_matches('/')));
+        // The program that a unit `startby:` starts. The same bytes in both checkouts.
+        if units.iter().any(|unit| unit.contains("=startby:")) {
+            let prog = scratch.path(&format!("{checkout}/prog"));
+            fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), &prog).unwrap();
+        }
     }
     let store = scratch.store_dir();
     let said = in_checkout(&store, &first, units, &given(&first));
@@ -1020,4 +1029,15 @@ fn an_argument_of_the_plug_in_that_is_the_root_tells_each_unit_where_it_is() {
     assert_eq!(said.get("plain").map(String::as_str), Some("ran"), "{said:?}");
     let other = names_the_root(false);
     assert_ne!(other.get("plain").map(String::as_str), Some("ran"), "the control: {other:?}");
+}
+
+/// A plug-in can say that only these programs used something, and what they used alone stays out of the record. The place
+/// is no such use: a whole path says where the work is, whichever program named it. Here the program that the plug-in
+/// answers for is the only one that names it, and the unit still holds in its checkout alone.
+#[test]
+fn a_whole_path_of_a_program_that_the_plug_in_answers_for_holds_the_unit_in_its_checkout() {
+    let units = ["started=startby:prog:follow:data/where.txt", "plain=read:data/plain.txt"];
+    let said = in_another_checkout(&units, &|_| Vec::new());
+    assert_eq!(said.get("started").map(String::as_str), Some("ran"), "{said:?}");
+    assert_ne!(said.get("plain").map(String::as_str), Some("ran"), "the control: it knows no whole path: {said:?}");
 }

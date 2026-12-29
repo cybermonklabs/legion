@@ -232,10 +232,11 @@ impl World {
         if !below(path, self.settings.root.as_os_str().as_encoded_bytes()) {
             return;
         }
-
+        // By nobody: a use that only listed programs made can be left out of the record ([`crate::Watched::used_by`]), and
+        // a whole path says where the work is whichever program named it.
         let mut state = self.state();
         let target = state.spans.target(tid);
-        state.spans.targets[target].note(Item::Whole);
+        state.spans.note(target, Item::Whole, UNKNOWN);
     }
 }
 

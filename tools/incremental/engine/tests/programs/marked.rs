@@ -156,6 +156,11 @@ fn started(unit: &str, what: &str) {
     }
     match what.split_once(':') {
         Some(("read", path)) => drop(std::fs::read(path).expect("the file")),
+        // As `follow` of a unit, but in the program that the unit started: the whole path stands in the file `path`.
+        Some(("follow", path)) => {
+            let at = std::fs::read_to_string(path).expect("the file");
+            drop(std::fs::read(at.trim()).expect("the file that it names"));
+        }
         _ if what == "late" => drop(std::fs::read(&itself)),
         _ if what == "looks-late" => drop(std::fs::symlink_metadata(&itself).expect("its own file")),
         _ if what == "child" => {
