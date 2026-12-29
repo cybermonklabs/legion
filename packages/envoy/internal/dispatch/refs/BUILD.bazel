@@ -198,6 +198,7 @@ go_test(
         "visibility_comparison_test.go",
         "windows_owed_backfill_test.go",
         "withheld_names_test.go",
+        "writes_mention_test.go",
     ],
     args = [
         "-test.skip",

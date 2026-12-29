@@ -354,6 +354,7 @@ go_test(
         "routes-spec-loop-sensitivity-2026-11-07.txt",  # keep
         ":common_scripts",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
+        "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
@@ -383,6 +384,13 @@ go_test(
                     "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
                 }],
             },
+            {
+                "command": "dispatch-seed",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+                }],
+            },
         ]),
     },  # keep
     services = ["postgres_dispatch"],
@@ -393,6 +401,7 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",

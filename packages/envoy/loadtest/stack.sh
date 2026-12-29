@@ -932,12 +932,13 @@ cmd_setup() {
     note "building envoy-dispatch from $DISPATCH_SRC/packages/envoy into $BIN"
     (cd -- "$DISPATCH_SRC/packages/envoy" && go build -o "$BIN/envoy-dispatch" ./cmd/dispatch)
   fi
-  note "building envoy-listener, dev-oidc-issuer, fixturebuckets and loadgen from $ENVOY_SRC into $BIN"
+  note "building envoy-listener, dev-oidc-issuer, fixturebuckets, loadgen and dispatch-seed-harness from $ENVOY_SRC into $BIN"
   (cd -- "$ENVOY_SRC" &&
     go build -o "$BIN/envoy-listener" ./cmd/listener &&
     go build -o "$BIN/dev-oidc-issuer" ./cmd/dev-oidc-issuer &&
     go build -o "$BIN/fixturebuckets" ./internal/testnats/cmd/fixturebuckets &&
-    go build -o "$BIN/loadgen" ./loadtest)
+    go build -o "$BIN/loadgen" ./loadtest &&
+    go build -o "$BIN/dispatch-seed-harness" ./cmd/dispatch-seed)
   if [ -z "$commit" ]; then
     local dirty tree=""
     dirty=$(build_dirty)
@@ -1090,7 +1091,7 @@ seed_step() {
       ;;
     seed-asks)
       note "writing census-sized asks, threads and inbound references; log $LOGS/seed-asks.log"
-      loadgen seed-asks --census "$2" --seed "$ROOT/seed.json" 2>&1 | tee "$LOGS/seed-asks.log" >&2
+      loadgen seed-asks --census "$2" --seed "$ROOT/seed.json" --dispatch-seed "$BIN/dispatch-seed-harness" 2>&1 | tee "$LOGS/seed-asks.log" >&2
       ;;
     seed-finish)
       loadgen seed-finish -pg "$(seed_database_url)" ||
@@ -1136,7 +1137,7 @@ cmd_seed() {
   running postgres || die "Postgres is not running; stack.sh start first"
   if [ -n "$asks_census" ]; then
     [[ $asks_census = /* ]] || asks_census=$PWD/$asks_census
-    loadgen seed-asks --census "$asks_census" --plan-only --require-references ||
+    loadgen seed-asks --census "$asks_census" --plan-only --require-references --dispatch-seed "$BIN/dispatch-seed-harness" ||
       die "cannot seed asks from $asks_census"
     asks_sha=$(sha256_of "$asks_census")
   fi
