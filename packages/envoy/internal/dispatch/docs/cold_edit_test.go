@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -265,6 +266,114 @@ func TestAColdForkIsTheDocumentItsLoadedUpdateDecodesTo(t *testing.T) {
 		t.Fatal("the stored head did not move past the room's previous load; nothing tells the two loads apart")
 	}
 	requireSameDocument(t, "the document a published write is judged on after the stored head moved", judged, storedDocument(t, moved.Update))
+}
+
+// An eligible cold fork, its rebuild after a release, and the judgment of a published write at the
+// stored head each decode the state their load answers once, in the load's read-back, and use that
+// document; the fork and its rebuild carry that load's history generation. A caller that decodes
+// the answered state again passes the equality checks above; this test counts the decodes of those
+// bytes instead. Not parallel: it is what storedStateDecodes reports to, and that hook has one
+// receiver.
+func TestAnEligibleColdLoadDecodesItsAnsweredStateOnce(t *testing.T) {
+	service, artifactID := newTestService(t)
+	service.settle = stagedAhead
+	ctx := context.Background()
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	closeDocumentRoom(t, service, artifactID)
+	insert := []model.EditOp{{Op: "insert", After: "end", Markdown: "# Written\n"}}
+	if _, err := joinedApplyOps(service, artifactID, insert, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if rows := storedUpdateCount(t, service.store, artifactID); rows < 2 {
+		t.Fatalf("the document holds %d stored update(s), want two or more: one update is not folded", rows)
+	}
+	written, err := service.persistence.Load(ctx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.persistence.pgVersioned().PruneAfter(ctx, artifactID, written.Version+3, nil); err != nil {
+		t.Fatalf("record the history's generation in its room state row (a prune above the head removes nothing): %v", err)
+	}
+	if _, decoded, err := service.loadFork(ctx, artifactID, crdt.NewClientID()); err != nil || decoded == nil {
+		t.Fatalf("a fork's load answered document %v (%v), want the one it read back: the load is not eligible, so one decode proves no reuse", decoded, err)
+	}
+
+	var mu sync.Mutex
+	var states [][]byte
+	note := func(state []byte) {
+		mu.Lock()
+		states = append(states, bytes.Clone(state))
+		mu.Unlock()
+	}
+	decodesOnce := func(what string, run func() error) {
+		t.Helper()
+		mu.Lock()
+		states = nil
+		mu.Unlock()
+		storedStateDecodes.Store(&note)
+		err := run()
+		storedStateDecodes.Store(nil)
+		mu.Lock()
+		decoded := states
+		mu.Unlock()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		answered, err := service.persistence.Load(ctx, artifactID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		same := 0
+		for _, state := range decoded {
+			if bytes.Equal(state, answered.Update) {
+				same++
+			}
+		}
+		if same != 1 {
+			t.Errorf("%s decoded the %d bytes of state its load answered %d times, want once, in the load's read-back", what, len(answered.Update), same)
+		}
+	}
+
+	head, deletes := storedHeadAndDeletes(t, service, artifactID)
+	write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), state: newRoomState()}
+	var fork *crdt.Doc
+	decodesOnce("a cold fork", func() (err error) {
+		fork, err = service.coldFork(ctx, write, head, deletes)
+		return err
+	})
+	if head.generation == 0 {
+		t.Fatal("the stored history stands at generation 0, so a fork that dropped its load's generation reads the same")
+	}
+	if write.generation != head.generation {
+		t.Errorf("a cold fork of the handed document carries history generation %d, want its load's %d", write.generation, head.generation)
+	}
+	write.updates = [][]byte{editOf(fork)}
+	write.releaseFork()
+	write.generation = 0
+	decodesOnce("the rebuild of a released cold fork", func() error {
+		_, err := service.rebuildFork(ctx, write)
+		return err
+	})
+	if write.generation != head.generation {
+		t.Errorf("the rebuild of a released cold fork carries history generation %d, want its load's %d", write.generation, head.generation)
+	}
+
+	stored, err := service.persistence.Load(ctx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := storeParagraphPast(t, service, artifactID, stored.Update)
+	if service.roomHeld(artifactID) {
+		t.Fatal("a room of the document is resident, so lostAtStoredHead judges the room, not a load of the stored head")
+	}
+	rooms, err := service.store.Pool.Rooms()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodesOnce("the judgment of a published write at the stored head", func() error {
+		_, err := service.lostAtStoredHead(ctx, rooms, &liveWrite{artifactID: artifactID, loss: check}, false)
+		return err
+	})
 }
 
 // A cold fork through a store that wraps PgVersioned is a decode of the update the wrapper answers,
