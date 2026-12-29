@@ -1,9 +1,9 @@
-import { Radio, RadioGroup } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { inputMethodKey } from "../hooks/inputMethodKey";
 import { CONTROL, type ControlSize } from "./control-names";
+import type { DisplayChoicesProps } from "./DisplayChoices";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+import { usePanelParts } from "./panel-parts-store";
 
 export interface DisplayMenuOption {
   readonly detail?: ReactNode;
@@ -34,46 +34,9 @@ export interface DisplayMenuProps {
   readonly triggerClassName?: string;
 }
 
-function Choice({
-  chosen,
-  close,
-  onChoose,
-  onChosenPress,
-  option,
-}: {
-  chosen: boolean;
-  close: (() => void) | undefined;
-  onChoose: (value: string) => void;
-  onChosenPress: ((value: string) => void) | undefined;
-  option: DisplayMenuOption;
-}): ReactNode {
-  const { detail, label, value } = option;
-  const pressChosen = () => {
-    onChosenPress?.(value);
-    close?.();
-  };
-  return (
-    <Radio
-      detail={detail}
-      label={label}
-      onClick={chosen ? pressChosen : undefined}
-      onKeyDown={
-        close === undefined
-          ? undefined
-          : (event) => {
-              if (inputMethodKey(event)) return;
-              if (event.key === "Enter") {
-                if (chosen) pressChosen();
-                else onChoose(value);
-              } else if (event.key === " " && chosen) {
-                event.preventDefault();
-                pressChosen();
-              }
-            }
-      }
-      value={value}
-    />
-  );
+function LoadedChoices(props: DisplayChoicesProps): ReactNode {
+  const parts = usePanelParts();
+  return parts === undefined ? null : <parts.DisplayChoices {...props} />;
 }
 
 export function DisplayMenu({
@@ -113,35 +76,13 @@ export function DisplayMenu({
       role={role}
       size={size}
     >
-      {(close) =>
-        sections.map((section) => {
-          const choose = (value: string) => {
-            section.onChange(value);
-            if (closeOnChoice) close();
-          };
-          return (
-            <RadioGroup
-              key={section.id}
-              label={section.label ?? label}
-              labelHidden={section.label === undefined}
-              layout="list"
-              onValueChange={choose}
-              value={section.value}
-            >
-              {section.options.map((option) => (
-                <Choice
-                  chosen={option.value === section.value}
-                  close={closeOnChoice ? close : undefined}
-                  key={option.value}
-                  onChoose={choose}
-                  onChosenPress={section.onChosenPress}
-                  option={option}
-                />
-              ))}
-            </RadioGroup>
-          );
-        })
-      }
+      {(close) => (
+        <LoadedChoices
+          close={closeOnChoice ? close : undefined}
+          label={label}
+          sections={sections}
+        />
+      )}
     </PanelTrigger>
   );
 }
