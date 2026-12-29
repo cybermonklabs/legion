@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ends",
+    srcs = ["ends.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/ends",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/logindb",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "ends_test",
+    size = "small",
+    srcs = ["ends_test.go"],
+    data = glob(["testdata/**"]),
+    services = ["postgres"],
+    deps = [
+        ":ends",
+        "//packages/envoy/internal/cipher/logindb",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testpool",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_stretchr_testify//require",
+    ],
+)
