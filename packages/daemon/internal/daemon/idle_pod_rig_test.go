@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -26,26 +25,13 @@ const releasedPodUID = "pod-being-released"
 
 type releaseRuntime struct {
 	*fake.Runtime
-	mu                  sync.Mutex
-	suspended           int
-	refused             int
-	teardowns           []string
-	sandboxName         string
-	sandboxGone         bool
-	beforeAuthorize     func()
-	failsAfterAuthorize int
-	afterPodRead        func()
-}
-
-func (r *releaseRuntime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.Runtime.PodWorkspaceWork(ctx, issue, mergedHeads)
-	r.mu.Lock()
-	hook := r.afterPodRead
-	r.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	return work, err
+	mu              sync.Mutex
+	suspended       int
+	refused         int
+	teardowns       []string
+	sandboxName     string
+	sandboxGone     bool
+	beforeAuthorize func()
 }
 
 func (r *releaseRuntime) IssueSandbox(issue string) (string, bool) {
@@ -77,10 +63,6 @@ func (r *releaseRuntime) SuspendIssue(ctx context.Context, _, _ string, authoriz
 		return nil
 	}
 	r.suspended++
-	if r.failsAfterAuthorize > 0 {
-		r.failsAfterAuthorize--
-		return errors.New("the Secrets of the issue's Sandbox could not be deleted")
-	}
 	return nil
 }
 
@@ -92,14 +74,10 @@ func (r *releaseRuntime) teardownsAsked() []string {
 	return slices.Clone(r.teardowns)
 }
 
-func (r *releaseRuntime) reads() (read []claim.Role, suspended int) {
-	for _, call := range r.CallsOf("WorkspaceWork") {
-		agent, _ := call.Token.Slot()
-		read = append(read, claim.Role(agent))
-	}
+func (r *releaseRuntime) authorizedTeardowns() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return read, r.suspended
+	return r.suspended
 }
 
 func (r *releaseRuntime) refusals() int {
@@ -141,6 +119,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	st.PublishRoleHolders(nil)
 
 	rt := &releaseRuntime{Runtime: fake.NewRuntime()}
+	rt.ScriptIssuePod(issue.Key, releasedPodUID)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
 	sup.store = st
@@ -261,16 +240,6 @@ func (r *idleRig) queuedBy(t *testing.T, act func()) []string {
 		}
 	}
 	return queued
-}
-
-func (r *idleRig) declined(t *testing.T) bool {
-	t.Helper()
-	var declined bool
-	if err := r.pool.QueryRow(context.Background(), `select exists (select 1 from idle_release_declines where issue = $1)`,
-		r.issue.Key).Scan(&declined); err != nil {
-		t.Fatalf("read the declined release: %v", err)
-	}
-	return declined
 }
 
 func (r *idleRig) runRow(t *testing.T, kind, op string) {
