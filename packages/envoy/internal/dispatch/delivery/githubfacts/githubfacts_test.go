@@ -116,8 +116,9 @@ func storeHead(t *testing.T, pool *store.Pool, number int, sha, state, title str
 	}
 }
 
-func pullAnswer(sha string, merged bool, state, title string) string {
-	return fmt.Sprintf(`{"head":{"sha":%q},"merged":%t,"state":%q,"title":%q}`, sha, merged, state, title)
+func pullAnswer(sha string, merged bool, state, title string, at time.Time) string {
+	return fmt.Sprintf(`{"head":{"sha":%q},"merged":%t,"state":%q,"title":%q,"updated_at":%q}`,
+		sha, merged, state, title, at.Format(time.RFC3339))
 }
 
 func TestAPollOfAPullRequestWhoseEventsAreStoredMakesNoGitHubCall(t *testing.T) {
@@ -128,9 +129,9 @@ func TestAPollOfAPullRequestWhoseEventsAreStoredMakesNoGitHubCall(t *testing.T) 
 	storeHead(t, database.Pool, 702, headSHA, "closed", "Dropped", at)
 	storeHead(t, database.Pool, 703, headSHA, "merged", "Landed", at)
 	for range 3 {
-		wantAnswer(t, "the open pull request", poll(t, client, database.Pool, "repos/Acme/Web/pulls/701"), pullAnswer(headSHA, false, "open", "Ship it"))
-		wantAnswer(t, "the closed pull request", poll(t, client, database.Pool, "repos/acme/web/pulls/702"), pullAnswer(headSHA, false, "closed", "Dropped"))
-		wantAnswer(t, "the merged pull request", poll(t, client, database.Pool, "repos/acme/web/pulls/703"), pullAnswer(headSHA, true, "closed", "Landed"))
+		wantAnswer(t, "the open pull request", poll(t, client, database.Pool, "repos/Acme/Web/pulls/701"), pullAnswer(headSHA, false, "open", "Ship it", at))
+		wantAnswer(t, "the closed pull request", poll(t, client, database.Pool, "repos/acme/web/pulls/702"), pullAnswer(headSHA, false, "closed", "Dropped", at))
+		wantAnswer(t, "the merged pull request", poll(t, client, database.Pool, "repos/acme/web/pulls/703"), pullAnswer(headSHA, true, "closed", "Landed", at))
 	}
 	wantGitHubReads(t, fake, 0, "the store holds every answer")
 }
@@ -141,11 +142,11 @@ func TestAPullRequestEventChangesTheNextPollsAnswer(t *testing.T) {
 	at := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
 	const pushed = "89abcdef0123456789abcdef0123456789abcdef"
 	storeHead(t, database.Pool, 704, headSHA, "open", "Ship it", at)
-	wantAnswer(t, "the first poll", poll(t, client, database.Pool, "repos/acme/web/pulls/704"), pullAnswer(headSHA, false, "open", "Ship it"))
+	wantAnswer(t, "the first read", poll(t, client, database.Pool, "repos/acme/web/pulls/704"), pullAnswer(headSHA, false, "open", "Ship it", at))
 	storeHead(t, database.Pool, 704, pushed, "open", "Ship it now", at.Add(time.Minute))
-	wantAnswer(t, "the poll after a push", poll(t, client, database.Pool, "repos/acme/web/pulls/704"), pullAnswer(pushed, false, "open", "Ship it now"))
+	wantAnswer(t, "the read after a push", poll(t, client, database.Pool, "repos/acme/web/pulls/704"), pullAnswer(pushed, false, "open", "Ship it now", at.Add(time.Minute)))
 	storeHead(t, database.Pool, 704, pushed, "merged", "Ship it now", at.Add(2*time.Minute))
-	wantAnswer(t, "the poll after the merge", poll(t, client, database.Pool, "repos/acme/web/pulls/704"), pullAnswer(pushed, true, "closed", "Ship it now"))
+	wantAnswer(t, "the read after the merge", poll(t, client, database.Pool, "repos/acme/web/pulls/704"), pullAnswer(pushed, true, "closed", "Ship it now", at.Add(2*time.Minute)))
 	wantGitHubReads(t, fake, 0, "each event's write is the next poll's answer")
 }
 

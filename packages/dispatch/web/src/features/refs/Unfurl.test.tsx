@@ -1009,9 +1009,9 @@ test.each(["idle", "reconnected"] as const)(
 for (const [code, status, reads] of [
   ["GITHUB_APP_NOT_INSTALLED", 404, 1],
   ["GITHUB_TOKEN_UNAVAILABLE", 503, 1],
-  ["GITHUB_UPSTREAM", 502, 3],
+  ["GITHUB_UPSTREAM", 502, 7],
 ] as const) {
-  test(`a GitHub unfurl answered ${code} settles after ${reads} initial read attempts`, () =>
+  test(`a GitHub unfurl answered ${code} stops after ${reads} read attempts`, () =>
     inABrowser(async () => {
       jest.useFakeTimers();
       const githubRest = spyOn(api, "githubRest").mockRejectedValue(
@@ -1024,13 +1024,13 @@ for (const [code, status, reads] of [
         </QueryClientProvider>
       );
       try {
-        await tick(65_000);
+        await tick(1_500_000, 1_000);
         expect(client.getQueryState(["github", "/repos/acme/widgets/issues/7"])?.status).toBe(
           "error"
         );
         expect(githubRest).toHaveBeenCalledTimes(reads);
         const headers = githubRest.mock.calls.map(([, init]) => init?.headers?.["Cache-Control"]);
-        expect(headers).toEqual(reads === 1 ? [undefined] : [undefined, "no-cache", "no-cache"]);
+        expect(headers).toEqual([undefined, ...Array<string>(reads - 1).fill("no-cache")]);
       } finally {
         view.unmount();
         client.clear();

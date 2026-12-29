@@ -45,6 +45,8 @@ func (s *server) startEventsSubscription(ctx context.Context, stream liveStreame
 }
 
 func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string, since *int64) {
+	githubHeads, stopGitHubHeads := s.githubHeadNotices.subscribe()
+	defer stopGitHubHeads()
 	replacedFrom := int64(-1)
 	var subscription relaySubscription
 	var subscribed bool
@@ -116,6 +118,15 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 			return
 		case <-delivery.epoch:
 			if !delivery.refresh(ctx) {
+				return
+			}
+			continue
+		case heads, open := <-githubHeads:
+			if !open {
+				endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "the GitHub head feed fell behind"})
+				return
+			}
+			if !delivery.refresh(ctx) || !delivery.sendGitHubHeads(ctx, heads) {
 				return
 			}
 			continue

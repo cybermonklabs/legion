@@ -241,11 +241,11 @@ test("a remount inside thirty seconds reuses both GitHub answers", async () => {
   );
   let view = render(content);
   try {
-    await within(view.container).findByText("checks: success");
+    await within(view.container).findByText("checks: no checks yet");
     view.unmount();
     await tick(29_000);
     view = render(content);
-    await within(view.container).findByText("checks: success");
+    await within(view.container).findByText("checks: no checks yet");
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(reads).toBe(3);
   } finally {
@@ -256,11 +256,11 @@ test("a remount inside thirty seconds reuses both GitHub answers", async () => {
   }
 });
 
-test("a mounted GitHub pull waits for focus when no event arrives", () =>
+test("a settled GitHub pull waits for focus when no event arrives", () =>
   inABrowser(async () => {
     jest.useFakeTimers();
     let title = "Before checks finished";
-    let conclusion: string | null = null;
+    let conclusion = "failure";
     let reads = 0;
     const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
       reads += 1;
@@ -273,7 +273,7 @@ test("a mounted GitHub pull waits for focus when no event arrives", () =>
               {
                 id: 1,
                 name: "build",
-                status: conclusion === null ? "in_progress" : "completed",
+                status: "completed",
                 conclusion,
               },
             ]
@@ -288,22 +288,22 @@ test("a mounted GitHub pull waits for focus when no event arrives", () =>
       </QueryClientProvider>
     );
     try {
-      await within(view.container).findByText("checks: pending");
+      await within(view.container).findByText("checks: failure");
       title = "Checks finished";
       conclusion = "success";
       await tick(90_000);
       expect(reads).toBe(3);
       expect(within(view.container).queryByText("Checks finished")).toBeNull();
-      expect(within(view.container).getByText("checks: pending")).toBeDefined();
+      expect(within(view.container).getByText("checks: failure")).toBeDefined();
       setPageHidden(true);
       setPageHidden(false);
       await within(view.container).findByText("Checks finished");
       await within(view.container).findByText("checks: success");
       expect(reads).toBe(6);
       const pullReads = githubRest.mock.calls.filter(([path]) => path.endsWith("/pulls/7"));
-      expect(pullReads.map(([, init]) => init?.headers?.["Cache-Control"])).toEqual([
+      expect(pullReads.map(([, init]) => init?.headers)).toEqual([
         undefined,
-        "no-cache",
+        { "Cache-Control": "no-cache", "X-Dispatch-Source": "github" },
       ]);
     } finally {
       restorePageVisibility();

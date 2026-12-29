@@ -141,6 +141,14 @@ export interface LiveEventFrame {
   readonly id: string;
   readonly event: DispatchEvent;
 }
+export interface LiveGitHubHeadChanged {
+  readonly type: "github_head_changed";
+  readonly sub: string;
+  readonly repo: string;
+  readonly number: number;
+  readonly head: string;
+  readonly state?: "open" | "closed" | "merged";
+}
 interface LiveAgentEvent<E extends string, D> {
   readonly type: "agent";
   readonly sub: string;
@@ -172,6 +180,7 @@ export type LiveServerFrame =
   | DeliveryLiveFreshness
   | LiveEventsStart
   | LiveEventFrame
+  | LiveGitHubHeadChanged
   | LiveAgentFrame
   | LiveEnded
   | LiveError

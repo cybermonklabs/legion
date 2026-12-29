@@ -1114,6 +1114,14 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		s.settleNotices = newSettleNotices()
 		deps.Notices.Handle(model.DeliverySettledChannel, s.settleNotices.settled)
 		deps.Notices.OnConnected(s.settleNotices.connected)
+		if deps.Store != nil {
+			s.githubHeadNotices = &githubHeadNotices{
+				server: s,
+				queued: make(map[githubHeadKey]*githubHeadBatch),
+				feeds:  make(map[chan []visibleGitHubHead]struct{}),
+			}
+			deps.Notices.Handle(githubHeadNoticeChannel, s.githubHeadNotices.changed)
+		}
 		invalidate := func(string) { s.socketAccess.Invalidate() }
 		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
 		// A tie any process writes may make a session another person's, so the sessions this

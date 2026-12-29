@@ -462,7 +462,7 @@ test("ownQuery hears each refresh of its query, one already stale included, and 
   expect(heard).toBe(3);
 });
 
-test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch answers", async () => {
+test("whole-cache refresh rereads GitHub and Dispatch answers together", async () => {
   const client = newClient();
   const github = (queryKey: QueryKey) => servedQuery(client, queryKey, 10, undefined, GITHUB.meta);
   const queries = [
@@ -475,7 +475,7 @@ test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch ans
     await advance(100);
     refreshQueries(client);
     await advance(1_100);
-    expect(queries.map((query) => query.starts.length)).toEqual([1, 1, 1, 2]);
+    expect(queries.map((query) => query.starts.length)).toEqual([2, 2, 2, 2]);
     for (const key of ["github-link", "github-link-checks", "github"]) {
       expect(
         client.getQueryCache().find({ exact: false, queryKey: [key] })?.state.isInvalidated
@@ -483,7 +483,7 @@ test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch ans
     }
     refreshQueries(client, [{ queryKey: ["github"] }]);
     await advance(1_100);
-    expect(queries[2].starts.length).toBe(2);
+    expect(queries[2].starts.length).toBe(3);
   } finally {
     for (const query of queries) query.stop();
     client.clear();

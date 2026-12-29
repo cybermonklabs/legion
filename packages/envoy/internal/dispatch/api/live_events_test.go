@@ -1084,3 +1084,74 @@ func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 		t.Fatalf("the socket writes\n\t%s\nwhich does not carry the event's bytes\n\t%s", written, encoded)
 	}
 }
+
+func TestGitHubHeadNoticesAreCoalescedLiveAndScopedToLinkedIssues(t *testing.T) {
+	t.Parallel()
+	const baseRepo, forkRepo = "acme/widgets", "fork/widgets"
+	head := strings.Repeat("a", 40)
+	clock := clocktest.New(time.Now())
+	rig := newLiveSocketRig(t, testServerOptions{clock: clock, liveSocketClock: clocktest.Held(), relay: true}, nil)
+	db := rig.database
+	privateIssue := createPlainIssue(t, rig.handler, "PRIV")
+	publicIssue := createPlainIssue(t, rig.handler, "OPEN")
+	seedExec(t, db, "restrict the private issue", `
+		update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	seedExec(t, db, "three pulls with the same fork head, two linked", `
+		insert into pull_request_heads
+		    (repo, number, head_sha, head_ref, base_ref, state, event_at, issue_key, read_via)
+		values
+		    ($1, 7, $3, 'work', 'main', 'open', now(), $4, $2),
+		    ($1, 8, $3, 'work', 'main', 'open', now(), null, $2),
+		    ($1, 9, $3, 'work', 'main', 'open', now(), null, $2)`,
+		baseRepo, forkRepo, head, privateIssue)
+	seedExec(t, db, "link the public issue to pull eight", `
+		insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/acme/widgets/pull/8', 'github_pr')`, publicIssue)
+
+	alice := rig.dialBuild(t, "dev", asUser("alice")).servedBy(db)
+	bob := rig.dialBuild(t, "dev", asUser("bob")).servedBy(db)
+	before := subscribeEvents(t, alice, "alice", nil)
+	subscribeEvents(t, bob, "bob", nil)
+	want := func(client *socketClient, sub string, number int, state string) {
+		t.Helper()
+		frame := eventFeedFrame(t, client, "a GitHub head notice")
+		expected := LiveGitHubHeadChanged{Type: "github_head_changed", Sub: sub, Repo: baseRepo, Number: number, Head: head, State: state}
+		if frame != expected {
+			t.Fatalf("frame for %s = %+v, want %+v", sub, frame, expected)
+		}
+	}
+	flush := func(repo string) {
+		t.Helper()
+		notices := rig.served.githubHeadNotices
+		horizontest.PollInProcess(t, "the GitHub notice reaches the listener", db, func() bool {
+			notices.mu.Lock()
+			defer notices.mu.Unlock()
+			return notices.queued[githubHeadKey{repo: repo, head: head}] != nil
+		})
+		clock.Advance(githubHeadNoticeWait)
+	}
+
+	seedExec(t, db, "the first CI generation and its repository ID alias", `
+		insert into ci_head_evidence (repo, head_sha, generation)
+		values ($1, $2, 1), ('id:123', $2, 1)`, forkRepo, head)
+	for _, generation := range []int{2, 3} {
+		seedExec(t, db, "another CI generation before the notice flushes", `
+			update ci_head_evidence set generation = $3 where repo = $1 and head_sha = $2`,
+			forkRepo, head, generation)
+	}
+	flush(forkRepo)
+	want(alice, "alice", 7, "")
+	want(alice, "alice", 8, "")
+	want(bob, "bob", 8, "")
+	if got := eventHead(t, db); got != before {
+		t.Fatalf("CI notices wrote event ids through %d, want the same head %d", got, before)
+	}
+
+	for _, state := range []string{"closed", "open", "closed"} {
+		seedExec(t, db, "the pull's close or reopen", `
+			update pull_request_heads set state = $3, event_at = event_at + interval '1 second'
+			where repo = $1 and head_sha = $2 and number = 7`, baseRepo, head, state)
+		flush(baseRepo)
+		want(alice, "alice", 7, state)
+	}
+}

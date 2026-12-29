@@ -36,19 +36,19 @@ var _ githubapi.Facts = Store{}
 // Neither is an answer: the proxy asks GitHub until a head write stamps the row again. Two copies of
 // one second that differ in the title alone keep the title written last until the next event, as
 // the row does for every other reader.
-const pullRequestHead = `select head_sha, state, title from pull_request_heads
+const pullRequestHead = `select head_sha, state, title, event_at from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and facts_at = checked_at
 	order by repo limit 1`
 
 // PullRequest is the stored head row of repository#number: its head commit, its state (a merged
-// row is GitHub's closed and merged) and its title.
+// row is GitHub's closed and merged), title and update time.
 func (s Store) PullRequest(ctx context.Context, repository string, number int) (githubapi.PullRequest, bool, error) {
 	if number <= 0 || number > math.MaxInt32 {
 		return githubapi.PullRequest{}, false, nil
 	}
 	var pull githubapi.PullRequest
 	var state string
-	err := s.DB.QueryRow(ctx, pullRequestHead, repository, number).Scan(&pull.Head.SHA, &state, &pull.Title)
+	err := s.DB.QueryRow(ctx, pullRequestHead, repository, number).Scan(&pull.Head.SHA, &state, &pull.Title, &pull.UpdatedAt)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return githubapi.PullRequest{}, false, nil

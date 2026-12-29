@@ -932,8 +932,12 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 		},
 		"events_start.json": liveEventsStart("events-1", 41, true),
 		"event.json":        event,
-		"ended.json":        liveEnded("events-1", liveEndedBehind),
-		"agent.json":        liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
+		"github_head_changed.json": LiveGitHubHeadChanged{
+			Type: "github_head_changed", Sub: "events-1", Repo: "acme/widgets", Number: 7,
+			Head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", State: "merged",
+		},
+		"ended.json": liveEnded("events-1", liveEndedBehind),
+		"agent.json": liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
 	}
 	for name, frame := range frames {
 		got, err := json.MarshalIndent(frame, "", "  ")

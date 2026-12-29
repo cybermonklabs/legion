@@ -16,11 +16,6 @@ export function isLiveQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.live === true;
 }
 
-/** Dispatch events target the GitHub reads they can change, so whole-cache refreshes skip them. */
-export function isGitHubQuery(query: Pick<Query, "meta">): boolean {
-  return query.meta?.github === true;
-}
-
 export function isSourceBindingQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.sourceBinding === true;
 }
@@ -401,9 +396,6 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   const reached = new Map<Query, true | RefreshCheck[]>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
-      if (isGitHubQuery(query)) {
-        continue;
-      }
       if (isSourceBindingQuery(query)) {
         continue;
       }

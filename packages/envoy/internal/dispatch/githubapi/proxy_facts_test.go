@@ -77,7 +77,7 @@ func wantStored(t *testing.T, what string, got *httptest.ResponseRecorder, want 
 	}
 }
 
-func TestAPollTheFactsAnswerMakesNoGitHubCall(t *testing.T) {
+func TestAReadTheFactsAnswerMakesNoGitHubCall(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now := time.Now()
 	cache := clockedCache(&now)
@@ -110,7 +110,7 @@ func TestAPollTheFactsAnswerMakesNoGitHubCall(t *testing.T) {
 	}
 }
 
-func TestARevalidatingPullReadUsesGitHubWhileTheCloseWebhookIsPending(t *testing.T) {
+func TestAPinnedPullReadUsesGitHubWhileTheCloseWebhookIsPending(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now := time.Now()
 	cache := clockedCache(&now)
@@ -144,22 +144,27 @@ func TestARevalidatingPullReadUsesGitHubWhileTheCloseWebhookIsPending(t *testing
 		t.Fatalf("the plain read made another upstream request: %d calls, want 1", got)
 	}
 
-	revalidate := func(path string) *httptest.ResponseRecorder {
+	revalidate := func(path string, pinned bool) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
 		request.Header.Set("Cache-Control", "no-cache")
+		if pinned {
+			request.Header.Set(SourceHeader, SourceGitHub)
+		}
 		response := httptest.NewRecorder()
 		proxyREST(response, request, client, facts, cache)
 		return response
 	}
-	if got := revalidate(path); got.Code != http.StatusOK || got.Body.String() != `{"state":"closed"}` ||
+	wantStored(t, "a pull read with only no-cache", revalidate(path, false),
+		`{"head":{"sha":"`+headSHA+`"},"merged":false,"state":"open","title":"Before the webhook"}`)
+	if got := revalidate(path, true); got.Code != http.StatusOK || got.Body.String() != `{"state":"closed"}` ||
 		got.Header().Get(SourceHeader) != SourceGitHub {
 		t.Fatalf("the revalidating pull request read served status %d source %q body %q, want GitHub's closed answer",
 			got.Code, got.Header().Get(SourceHeader), got.Body.String())
 	}
 	wantStored(t, "the revalidating check runs read",
-		revalidate("repos/acme/web/commits/"+headSHA+"/check-runs?per_page=100&page=1"), `{"check_runs":[]}`)
+		revalidate("repos/acme/web/commits/"+headSHA+"/check-runs?per_page=100&page=1", false), `{"check_runs":[]}`)
 	wantStored(t, "the revalidating workflow runs read",
-		revalidate("repos/acme/web/actions/runs?head_sha="+headSHA+"&per_page=100&page=1"), `{"total_count":0,"workflow_runs":[]}`)
+		revalidate("repos/acme/web/actions/runs?head_sha="+headSHA+"&per_page=100&page=1", false), `{"total_count":0,"workflow_runs":[]}`)
 	if got := len(fake.seen()); got != 2 {
 		t.Fatalf("the check list reads made extra upstream requests: %d calls, want 2", got)
 	}
@@ -170,29 +175,24 @@ func TestARevalidatingPullReadUsesGitHubWhileTheCloseWebhookIsPending(t *testing
 	}
 }
 
-// The proxy keeps no stored answer: each poll asks the facts again, so the poll after an event's
-// write answers what the event wrote.
-func TestEachPollAsksTheFactsAgain(t *testing.T) {
+func TestEachReadAsksTheFactsAgain(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now := time.Now()
 	cache := clockedCache(&now)
 	facts := &fakeFacts{pulls: map[int]PullRequest{702: {Head: PullRequestHead{SHA: headSHA}, State: "open", Title: "Ship it"}}}
-	wantStored(t, "the first poll", factsRequest(client, facts, cache, "repos/acme/web/pulls/702"),
+	wantStored(t, "the first read", factsRequest(client, facts, cache, "repos/acme/web/pulls/702"),
 		`{"head":{"sha":"`+headSHA+`"},"merged":false,"state":"open","title":"Ship it"}`)
 	facts.set(func(f *fakeFacts) {
 		f.pulls[702] = PullRequest{Head: PullRequestHead{SHA: headSHA}, State: "closed", Merged: true, Title: "Ship it"}
 	})
-	wantStored(t, "the poll a second later", factsRequest(client, facts, cache, "repos/acme/web/pulls/702"),
+	wantStored(t, "the read after the write", factsRequest(client, facts, cache, "repos/acme/web/pulls/702"),
 		`{"head":{"sha":"`+headSHA+`"},"merged":true,"state":"closed","title":"Ship it"}`)
 	if seen := fake.seen(); len(seen) != 0 {
 		t.Fatalf("the proxy read GitHub %d times (%q), want none", len(seen), seen)
 	}
 }
 
-// A read the facts cannot answer goes to GitHub once, and a later poll revalidates it under the same
-// installation token with the ETag GitHub gave, which a 304 answers at no cost. An issue is never
-// asked of the facts: Dispatch stores no issue.
-func TestAPollTheFactsCannotAnswerMakesOneConditionalGitHubRead(t *testing.T) {
+func TestAReadTheFactsCannotAnswerMakesOneConditionalGitHubRead(t *testing.T) {
 	for _, read := range []struct {
 		path  string
 		asked []string
@@ -228,7 +228,7 @@ func TestAPollTheFactsCannotAnswerMakesOneConditionalGitHubRead(t *testing.T) {
 				t.Fatalf("GitHub reads %q, want %q", seen, want)
 			}
 			if want := []string{"", `"v1"`}; !slices.Equal(validators, want) {
-				t.Fatalf("If-None-Match of the two reads = %q, want %q: the second poll revalidates", validators, want)
+				t.Fatalf("If-None-Match of the two reads = %q, want %q: the second read revalidates", validators, want)
 			}
 			if asked := facts.wasAsked(); !slices.Equal(asked, read.asked) {
 				t.Fatalf("the proxy asked the facts %q, want %q", asked, read.asked)
@@ -237,7 +237,7 @@ func TestAPollTheFactsCannotAnswerMakesOneConditionalGitHubRead(t *testing.T) {
 	}
 }
 
-func TestAPollWhoseFactsFailIsReadFromGitHub(t *testing.T) {
+func TestAReadWhoseFactsFailIsReadFromGitHub(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now := time.Now()
 	cache := clockedCache(&now)

@@ -460,6 +460,8 @@ func decodeSocketFrame(t *testing.T, data []byte) any {
 		return decodeSocketFrameAs[LiveEventsStart](t, data)
 	case "event":
 		return decodeSocketFrameAs[LiveEventFrame](t, data)
+	case "github_head_changed":
+		return decodeSocketFrameAs[LiveGitHubHeadChanged](t, data)
 	case "agent":
 		return decodeSocketFrameAs[LiveAgentFrame](t, data)
 	case "ended":

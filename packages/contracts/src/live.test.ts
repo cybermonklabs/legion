@@ -7,6 +7,7 @@ import error from "../fixtures/live/error.json";
 import event from "../fixtures/live/event.json";
 import eventsStart from "../fixtures/live/events_start.json";
 import freshness from "../fixtures/live/freshness.json";
+import githubHeadChanged from "../fixtures/live/github_head_changed.json";
 import legionDelta from "../fixtures/live/legion_delta.json";
 import legionSnapshot from "../fixtures/live/legion_snapshot.json";
 import snapshot from "../fixtures/live/snapshot.json";
@@ -41,6 +42,7 @@ import {
   type LiveError,
   type LiveEventFrame,
   type LiveEventsStart,
+  type LiveGitHubHeadChanged,
   type LiveHeartbeat,
   type LiveServerFrame,
   type LiveSubscribe,
@@ -78,6 +80,9 @@ const SERVER_FRAME_KEYS = {
   freshness: allOf<keyof DeliveryLiveFreshness>()(["type", "freshness", "stale"]),
   events_start: allOf<keyof LiveEventsStart>()(["type", "sub", "since", "replay_complete"]),
   event: allOf<keyof LiveEventFrame>()(["type", "sub", "id", "event"]),
+  github_head_changed: allOf<keyof LiveGitHubHeadChanged>()([
+    "type", "sub", "repo", "number", "head", "state",
+  ]),
   agent: allOf<keyof LiveAgentFrame>()(["type", "sub", "event", "data"]),
   ended: allOf<keyof LiveEnded>()(["type", "sub", "reason"]),
   error: allOf<keyof LiveError>()(["type", "sub", "code", "message"]),
@@ -307,6 +312,18 @@ test("an events_start frame names the decimal id its subscription starts after a
   expect(eventsStart.type).toBe("events_start");
   expect(eventsStart.since).toMatch(/^\d+$/);
   expect(typeof eventsStart.replay_complete).toBe("boolean");
+});
+
+test("a GitHub head notice identifies a pull on the live subscription", () => {
+  expect(keysOf(githubHeadChanged)).toEqual(sorted(SERVER_FRAME_KEYS.github_head_changed));
+  expect(githubHeadChanged).toEqual({
+    type: "github_head_changed",
+    sub: "events-1",
+    repo: "acme/widgets",
+    number: 7,
+    head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    state: "merged",
+  } satisfies LiveGitHubHeadChanged);
 });
 
 // If this test fails because it is brittle, delete it.

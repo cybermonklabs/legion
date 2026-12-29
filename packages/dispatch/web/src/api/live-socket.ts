@@ -26,6 +26,7 @@ import type {
   LiveClientFrame,
   LiveEnded,
   LiveError,
+  LiveGitHubHeadChanged,
   LiveServerFrame,
   LiveSubscribe,
 } from "./types";
@@ -76,6 +77,7 @@ export interface EventsHandlers {
   since(): string | null;
   onStart(since: string, afterGap: boolean, replayComplete: boolean): void;
   onEvent(id: string, event: unknown): void;
+  onGitHubHeadChanged?(frame: LiveGitHubHeadChanged): void;
 }
 
 interface MeasuredSocketRoundTrip extends SocketRoundTrip {
@@ -432,6 +434,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       }
       case "event":
         return held(frame.sub, "events")?.handlers.onEvent(frame.id, frame.event);
+      case "github_head_changed":
+        return held(frame.sub, "events")?.handlers.onGitHubHeadChanged?.(frame);
       case "agent":
         return onAgent(frame, receivedAt, roundTrip);
       case "ended":

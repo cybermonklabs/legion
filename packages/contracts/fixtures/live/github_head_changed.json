@@ -1,0 +1,8 @@
+{
+  "type": "github_head_changed",
+  "sub": "events-1",
+  "repo": "acme/widgets",
+  "number": 7,
+  "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "state": "merged"
+}

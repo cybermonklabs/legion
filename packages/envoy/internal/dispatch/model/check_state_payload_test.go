@@ -42,6 +42,7 @@ func checkStateChangedForms() checkStateChangedFixture {
 			Results:         []string{"7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"},
 			CICase:          "",
 			Serial:          1,
+			PullRequestRefs: []CheckStatePullRequestRef{{Repo: "acme/widgets", Number: 70}},
 		},
 		SetForm: CheckStateChangedEventPayload{
 			Issue:           "ACME-2",
@@ -58,6 +59,7 @@ func checkStateChangedForms() checkStateChangedFixture {
 			Results:         []string{},
 			CICase:          "",
 			Serial:          1,
+			PullRequestRefs: []CheckStatePullRequestRef{{Repo: "acme/widgets", Number: 71}},
 		},
 	}
 }
@@ -91,6 +93,7 @@ func TestCheckStateChangedEventPayloadGolden(t *testing.T) {
 func TestCheckStateChangedEventPayloadWritesEachListAsAList(t *testing.T) {
 	unset := checkStateChangedForms().SetForm
 	unset.PullRequests, unset.Checks, unset.Roles, unset.Results = nil, nil, nil, nil
+	unset.PullRequestRefs = nil
 	got, err := json.Marshal(unset)
 	if err != nil {
 		t.Fatalf("marshal the set form with its lists unset: %v", err)
@@ -99,7 +102,7 @@ func TestCheckStateChangedEventPayloadWritesEachListAsAList(t *testing.T) {
 	if err := json.Unmarshal(got, &fields); err != nil {
 		t.Fatalf("decode %s: %v", got, err)
 	}
-	for _, list := range []string{"pull_requests", "checks", "roles", "results"} {
+	for _, list := range []string{"pull_requests", "pull_request_refs", "checks", "roles", "results"} {
 		value, written := fields[list]
 		if !written {
 			t.Errorf("%s is not written, want []", list)

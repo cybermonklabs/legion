@@ -382,6 +382,13 @@ func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStrea
 		}
 		queued.from.progress.written = frame.position
 		return true
+	case queuedGitHubHead:
+		select {
+		case <-frame.epoch:
+			return true
+		default:
+			return socket.writeFrame(ctx, frame.frame)
+		}
 	default:
 		return socket.writeFrame(ctx, queued.frame)
 	}

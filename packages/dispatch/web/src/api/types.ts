@@ -224,6 +224,7 @@ export type {
   LiveError,
   LiveEventFrame,
   LiveEventsStart,
+  LiveGitHubHeadChanged,
   LiveHeartbeat,
   LiveServerFrame,
   LiveSubscribe,

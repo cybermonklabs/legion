@@ -276,7 +276,8 @@ func TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason(t *
 	want := model.CheckStateChangedEventPayload{
 		Issue: rig.issue, CheckArtifactID: &artifact, Repo: ciJobRepository, Head: eachHeadH1,
 		PullRequests: []int{70}, Checks: []string{"k1", "k2"}, Check: &check, CheckVersion: &version,
-		State: &state, Reason: "fail", Roles: []string{}, Results: []string{fail}, CICase: "", Serial: 1,
+		PullRequestRefs: []model.CheckStatePullRequestRef{{Repo: ciJobRepository, Number: 70}},
+		State:           &state, Reason: "fail", Roles: []string{}, Results: []string{fail}, CICase: "", Serial: 1,
 	}
 	gotJSON, _ := json.Marshal(got)
 	wantJSON, _ := json.Marshal(want)

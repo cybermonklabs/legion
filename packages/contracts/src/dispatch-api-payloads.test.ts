@@ -38,6 +38,12 @@ describe("check.state_changed as Go writes it", () => {
     });
   }
 
+  test("the schema still reads events written without pull request refs", () => {
+    const payload = { ...(fixture.check_form as Record<string, unknown>) };
+    delete payload.pull_request_refs;
+    expect(CheckStateChangedEventPayloadSchema.parse(payload)).toEqual(payload);
+  });
+
   test("a notice names failed runs apart from the results that count", () => {
     const payload = {
       ...(fixture.check_form as Record<string, unknown>),

@@ -13,6 +13,7 @@ type serverLiveState struct {
 	upgradedLiveSockets atomic.Int64
 	socketAccess        store.AccessChanges
 	liveKinds           map[string]liveKind
+	githubHeadNotices   *githubHeadNotices
 
 	natsExit natsExitWait
 

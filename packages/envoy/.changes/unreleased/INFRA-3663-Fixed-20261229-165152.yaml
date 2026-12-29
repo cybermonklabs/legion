@@ -1,21 +1,20 @@
 kind: Fixed
 body: |-
-  GitHub cards in Dispatch no longer poll every 30 seconds. Dispatch check-state events reread
-  the matching pull request links and check lists. A check event from a fork can identify the
-  parent pull request. Check-run and workflow-run reads always request revalidation. The proxy
-  can still answer from complete stored check data. Finalization, attribution changes, and
-  Dispatch's automatic closes reread the matching pull request links and unfurls. Rereads request
-  revalidation, so a close-triggered pull request reread asks GitHub while Dispatch may still be
-  waiting for the close webhook. If socket replay misses events, Dispatch rereads mounted GitHub
-  cards once, including GitHub issue unfurls.
+  GitHub cards in Dispatch no longer poll every 30 seconds. A linked pull request's head, state,
+  and CI changes can refresh its card through a live socket notice. Notices group changes to the
+  same head. Dispatch check-state events identify the pull request's base repository, including
+  when checks run in a fork. Finalization, attribution changes, and Dispatch's automatic closes
+  also refresh matching pull links and unfurls. Finalization requires completed attribution and
+  a closed or merged pull request. Removing attribution sends an event to the former issue.
+  A cross-repository link can qualify an open pull request for check-state events.
+  After a socket gap, Dispatch rereads mounted GitHub cards once because live notices cannot be replayed.
 
-  Known gap: GitHub issue cards have no matching content event. A GitHub check run that leaves
-  Dispatch's published check state unchanged can wait for the next window focus that refreshes
-  stale data. A title or body edit alone can leave even an attributed pull request's unfurl stale.
-  Finalization requires completed attribution to a Dispatch issue and a closed or merged pull
-  request. Removing attribution sends an event to the former issue. A cross-repository link on a
-  Dispatch issue can qualify an open pull request for check-state events. Cards can read missing or
-  stale data on mount, and unfurls retry transient proxy failures up to the retry limit.
+  Pull request rereads ask GitHub to revalidate. Check lists can use complete stored CI data.
+  A card rereads an unsettled answer with a bounded, increasing wait. An empty check list displays
+  “no checks yet.”
+
+  Known gap: GitHub issue cards have no matching content event. A title or body edit alone can
+  leave even an attributed pull request's unfurl stale until a later refresh.
 time: 2026-12-29T16:51:52.061669511Z
 custom:
     Issue: INFRA-3663

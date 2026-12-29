@@ -156,7 +156,7 @@ test.each([
   { replayComplete: true, reads: 1 },
   { replayComplete: false, reads: 2 },
 ])(
-  "a socket resume with replay_complete=$replayComplete reads each GitHub card $reads times",
+  "a socket resume with replay_complete=$replayComplete rereads GitHub cards once",
   async ({ replayComplete, reads }) => {
     jest.useFakeTimers();
     const random = spyOn(Math, "random").mockReturnValue(0);
@@ -201,7 +201,7 @@ test.each([
     );
     try {
       const cards = within(view.container);
-      await cards.findByText("checks: success");
+      await cards.findByText("checks: no checks yet");
       await cards.findByText("Pull request unfurl");
       const initialPaths = [pullPath, checksPath, runsPath, unfurlPath].sort();
       expect(pathsRead()).toEqual(initialPaths);
@@ -222,6 +222,7 @@ test.each([
         view: { kind: "events" },
         resume: { since: "7" },
       });
+      unfurlTitle = "Title changed while the socket was away";
       receive(again, {
         type: "events_start",
         sub,
@@ -231,8 +232,9 @@ test.each([
       await advance(1_200);
       expect(wholeCache.count()).toBe(reads - 1);
       expect(issueReads).toBe(reads);
-      const expectedPaths = replayComplete ? initialPaths : [...initialPaths, ...initialPaths].sort();
+      const expectedPaths = [...initialPaths, ...initialPaths].sort();
       expect(pathsRead()).toEqual(expectedPaths);
+      expect(cards.getByText(unfurlTitle)).toBeDefined();
       await advance(WHOLE_CACHE_REFRESH_MS);
       expect(pathsRead()).toEqual(expectedPaths);
       if (replayComplete) {
@@ -241,7 +243,7 @@ test.each([
         receive(again, eventFrame(sub, finalized));
         await advance(1_200);
         expect(cards.getByText(unfurlTitle)).toBeDefined();
-        expect(pathsRead()).toEqual([...initialPaths, pullPath, unfurlPath].sort());
+        expect(pathsRead()).toEqual([...expectedPaths, pullPath, unfurlPath].sort());
         expect(wholeCache.count()).toBe(0);
       }
     } finally {
@@ -502,19 +504,13 @@ test("check.state_changed refreshes the matching pull request and its current ch
 });
 
 test.each([
-  { when: "before the event batch flushes", flushedBeforeReply: false, evictChecks: false },
-  { when: "after the event batch flushes", flushedBeforeReply: true, evictChecks: false },
-  { when: "after the checks cache entry is evicted", flushedBeforeReply: true, evictChecks: true },
+  { when: "before the event batch flushes", flushedBeforeReply: false },
+  { when: "after the event batch flushes", flushedBeforeReply: true },
 ])(
   "a held pull read revalidates its checks $when",
-  async ({ flushedBeforeReply, evictChecks }) => {
+  async ({ flushedBeforeReply }) => {
     jest.useFakeTimers();
     const client = newClient({ staleTime: Infinity });
-    const checksKey = ["github-link-checks", PULL_URL, NEXT_PULL_HEAD];
-    if (evictChecks) {
-      client.setQueryDefaults(["github-link-checks"], { gcTime: 250 });
-      client.setQueryData(checksKey, "failure");
-    }
     const heldPull = Promise.withResolvers<Response>();
     const pullPath = "repos/Acme/Widgets/pulls/7";
     const checkPath = `repos/Acme/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`;
@@ -550,12 +546,7 @@ test.each([
       expect(githubRest.mock.calls).toEqual([[pullPath]]);
       const { socket, sub } = openFeed();
       receive(socket, eventFrame(sub, checkChanged(1, "acme/widgets", NEXT_PULL_HEAD, 7)));
-      if (evictChecks) {
-        await advance(BATCH_WINDOW_MS);
-        expect(client.getQueryState(checksKey)).toBeDefined();
-      }
       if (flushedBeforeReply) await advance(1_200);
-      if (evictChecks) expect(client.getQueryState(checksKey)).toBeUndefined();
       expect(githubRest.mock.calls).toEqual([[pullPath]]);
 
       await act(async () => {
@@ -565,7 +556,7 @@ test.each([
         githubRest.mock.calls.filter(([path]) => path === checkPath || path === workflowPath);
       if (!flushedBeforeReply) {
         await advance(BATCH_WINDOW_MS - 1);
-        expect(client.getQueryData<string>(checksKey)).toBe("success");
+        expect(within(view.container).getByText("checks: success")).toBeDefined();
         expect(checkListReads()).toHaveLength(2);
       }
       await advance(1_200);
@@ -574,8 +565,7 @@ test.each([
         [checkPath, "no-cache"],
         [workflowPath, "no-cache"],
       ];
-      const followedUp = !flushedBeforeReply && reads.length > pair.length;
-      expect(reads).toEqual(followedUp ? [...pair, ...pair] : pair);
+      expect(reads).toEqual(flushedBeforeReply ? pair : [...pair, ...pair]);
       expect(within(view.container).getByText("checks: success")).toBeDefined();
     } finally {
       view.unmount();
@@ -672,7 +662,7 @@ test("a fork check event refreshes both parent pull requests and leaves the fork
   );
   try {
     const cards = within(view.container);
-    await waitFor(() => expect(cards.getAllByText("checks: success")).toHaveLength(3));
+    await waitFor(() => expect(cards.getAllByText("checks: no checks yet")).toHaveLength(3));
     expect(pullPaths.map(readsOf)).toEqual([1, 1, 1]);
     githubRest.mockClear();
     const { socket, sub } = openFeed();
@@ -1783,7 +1773,7 @@ for (const row of recoveryCases as readonly RecoveryCase[]) {
       const { socket, sub } = openFeed();
       const signal = (head: string, state?: "merged") => receive(socket, {
         type: "github_head_changed", sub, repo: "acme/widgets", head, number: 7, ...(state && { state }),
-      } as unknown as LiveServerFrame);
+      });
       await tick(triggerAt, 50);
       if (row.signal) {
         signal(recoveryHead, "merged");

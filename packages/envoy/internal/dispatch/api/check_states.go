@@ -763,18 +763,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 		head := headStates{repo: subject.repo, head: subject.head, checks: make([]string, 0, len(reads[index].checks)),
 			pullChecks: reads[index].pullChecks, verificationVersion: version}
-		crossRepository := false
 		for i, pr := range subject.pullRequests {
 			if i == 0 || pr.number != subject.pullRequests[i-1].number {
 				head.pullRequests = append(head.pullRequests, pr.number)
 			}
-			crossRepository = crossRepository || !strings.EqualFold(pr.rowRepo, subject.repo)
-		}
-		if crossRepository {
-			head.pullRequestRefs = make([]model.CheckStatePullRequestRef, 0, len(subject.pullRequests))
-			for _, pr := range subject.pullRequests {
-				head.pullRequestRefs = append(head.pullRequestRefs, model.CheckStatePullRequestRef{Repo: pr.rowRepo, Number: pr.number})
-			}
+			head.pullRequestRefs = append(head.pullRequestRefs, model.CheckStatePullRequestRef{Repo: pr.rowRepo, Number: pr.number})
 		}
 		for _, scoped := range reads[index].checks {
 			key := ciBasis{scoped.BlockID, subject.head}

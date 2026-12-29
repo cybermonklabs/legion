@@ -1,8 +1,9 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useMemo } from "react";
+import { acceptGitHubPull, expectedGitHubPullFor, useGitHubRecovery } from "../../api/github-recovery";
 import { dispatchOrigins } from "../../api/origins";
 import { GITHUB, readGitHubQuery } from "../../api/queries";
 import { cardHoverBorder } from "../../theme/classes";
@@ -37,6 +38,8 @@ interface UnfurlProps {
 
 interface GitHubIssue {
   body?: string | null;
+  state?: string;
+  pull_request?: { merged_at?: string | null };
   title?: string;
 }
 
@@ -115,11 +118,31 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
 }
 
 function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
+  const client = useQueryClient();
+  const queryKey = ["github", path] as const;
   const issue = useQuery({
     ...GITHUB,
-    queryKey: ["github", path],
-    queryFn: async (context) => (await readGitHubQuery(context, path)).json() as Promise<GitHubIssue>,
+    queryKey,
+    queryFn: async (context) => {
+      const response = await readGitHubQuery(context, path);
+      const body = (await response.json()) as GitHubIssue;
+      const state = body.pull_request?.merged_at ? "merged" : body.state;
+      const kept = response.headers.has("Age");
+      if (state !== undefined && !kept) {
+        acceptGitHubPull(context.client, context.queryKey, { state });
+      }
+      return { ...body, kept, state };
+    },
+    retry: false,
   });
+  const expected = expectedGitHubPullFor(client, queryKey)?.pending.state;
+  const state = issue.data?.state;
+  useGitHubRecovery(
+    path,
+    true,
+    issue,
+    issue.data?.kept === true || (state !== undefined && expected !== undefined && state !== expected)
+  );
   return (
     <ReferenceHostIs host="control">
       <a

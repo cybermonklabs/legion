@@ -104,6 +104,9 @@ type LiveEventsStart = live.LiveEventsStart
 //go:fix inline
 type LiveEventFrame = live.LiveEventFrame
 
+// LiveGitHubHeadChanged is the transient GitHub head frame of an events subscription.
+type LiveGitHubHeadChanged = live.LiveGitHubHeadChanged
+
 type LiveAgentFrame struct {
 	Type   string          `json:"type"`
 	Sub    string          `json:"sub"`

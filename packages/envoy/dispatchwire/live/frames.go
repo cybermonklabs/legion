@@ -139,6 +139,17 @@ type LiveEventFrame struct {
 	Event json.RawMessage `json:"event"`
 }
 
+// LiveGitHubHeadChanged names a linked pull request whose head, state or CI data changed.
+// It is delivered live and has no event id. State is present for pull request changes.
+type LiveGitHubHeadChanged struct {
+	Type   string `json:"type"`
+	Sub    string `json:"sub"`
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Head   string `json:"head"`
+	State  string `json:"state,omitempty"`
+}
+
 // LiveEnded says Dispatch ended the subscription Sub: it fell behind or lost frames ("behind"), as
 // an agent view does when Dispatch's connection to the sessions is lost while it is open, or when
 // its session stops answering while the view holds its frames for a replay; or the relay dropped

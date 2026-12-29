@@ -267,7 +267,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		return
 	}
 	revalidate := revalidateCache(r.Header)
-	useStored := r.Header.Get(SourceHeader) != SourceGitHub && (!revalidate || group != "pulls")
+	useStored := r.Header.Get(SourceHeader) != SourceGitHub
 	if facts != nil && read.stored != nil && useStored &&
 		!slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
 		body, ok, err := read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})

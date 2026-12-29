@@ -1,8 +1,14 @@
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { api, isFinalGitHubProxyError } from "../../api/client";
+import {
+  acceptGitHubPull,
+  expectedGitHubPullFor,
+  RECENT_HEAD_MS,
+  useGitHubRecovery,
+} from "../../api/github-recovery";
 import { GITHUB, GITHUB_REVALIDATION_HEADERS, readGitHubQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -18,10 +24,13 @@ import {
 } from "../../theme/shell-classes";
 
 interface GitHubReference {
+  kept: boolean;
+  observedHeadAt?: number | undefined;
   head?: { sha?: string };
   merged?: boolean;
   state: string;
   title: string;
+  updated_at?: string;
 }
 
 interface CheckRun {
@@ -51,7 +60,7 @@ const GITHUB_SOURCE = "github";
 async function readEveryPage<T>(
   path: string,
   field: string,
-  sources: Set<string>,
+  answer: { sources: Set<string>; kept: boolean },
   headers: Readonly<Record<string, string>>
 ): Promise<T[]> {
   const items: T[] = [];
@@ -60,7 +69,8 @@ async function readEveryPage<T>(
     const response = await api.githubRest(`${path}${separator}per_page=${pageSize}&page=${page}`, {
       headers,
     });
-    sources.add(response.headers.get(SOURCE_HEADER) ?? "");
+    answer.sources.add(response.headers.get(SOURCE_HEADER) ?? "");
+    answer.kept ||= response.headers.has("Age");
     const pageItems = ((await response.json()) as Record<string, unknown>)[field];
     if (!Array.isArray(pageItems)) {
       throw new Error(`GitHub answered ${path} with no ${field} list`);
@@ -72,6 +82,7 @@ async function readEveryPage<T>(
 
 interface HeadLists {
   readonly checkRuns: CheckRun[];
+  readonly kept: boolean;
   readonly mixed: boolean;
   readonly workflowRuns: WorkflowRun[];
 }
@@ -84,20 +95,20 @@ async function readHeadLists(
   const headers = pinned
     ? { ...GITHUB_REVALIDATION_HEADERS, [SOURCE_HEADER]: GITHUB_SOURCE }
     : GITHUB_REVALIDATION_HEADERS;
-  const sources = new Set<string>();
+  const answer = { sources: new Set<string>(), kept: false };
   const checkRuns = await readEveryPage<CheckRun>(
     `${repositoryPath}/commits/${headSHA}/check-runs`,
     "check_runs",
-    sources,
+    answer,
     headers
   );
   const workflowRuns = await readEveryPage<WorkflowRun>(
     `${repositoryPath}/actions/runs?head_sha=${headSHA}`,
     "workflow_runs",
-    sources,
+    answer,
     headers
   );
-  return { checkRuns, mixed: sources.size > 1, workflowRuns };
+  return { checkRuns, kept: answer.kept, mixed: answer.sources.size > 1, workflowRuns };
 }
 
 async function readHeadChecks(repositoryPath: string, headSHA: string): Promise<HeadLists> {
@@ -149,24 +160,49 @@ export function isPullRequestLink(link: ExternalLink): boolean {
 
 export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const tooltips = useTooltips();
+  const client = useQueryClient();
   const page = usePageWords();
   const href = safeExternalHref(link.url);
   const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
+  const referenceKey = ["github-link", link.url] as const;
   const githubReference = useQuery({
     ...GITHUB,
     enabled: address !== undefined,
-    queryKey: ["github-link", link.url],
+    queryKey: referenceKey,
     queryFn: async (context) => {
       const response = await readGitHubQuery(
         context,
-        `repos/${address?.owner}/${address?.name}/${isPullRequest ? "pulls" : "issues"}/${address?.number}`
+        `repos/${address?.owner}/${address?.name}/${isPullRequest ? "pulls" : "issues"}/${address?.number}`,
+        isPullRequest
       );
-      return response.json() as Promise<GitHubReference>;
+      const data = (await response.json()) as Omit<GitHubReference, "kept" | "observedHeadAt">;
+      const previous = context.client.getQueryData<GitHubReference>(context.queryKey);
+      const observedHeadAt =
+        previous !== undefined && previous.head?.sha !== data.head?.sha
+          ? Date.now()
+          : previous?.observedHeadAt;
+      const kept = response.headers.has("Age");
+      if (!kept && isPullRequest) {
+        acceptGitHubPull(context.client, context.queryKey, {
+          ...(data.head?.sha === undefined ? {} : { head: data.head.sha }),
+          state: data.merged ? "merged" : data.state,
+        });
+      }
+      return { ...data, kept, observedHeadAt };
     },
     retry: false,
   });
   const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
+  const reference = githubReference.data;
+  const state = isPullRequest && reference?.merged ? "merged" : reference?.state;
+  const expectation = expectedGitHubPullFor(client, referenceKey);
+  const expected = expectation?.pending;
+  const referenceUnsettled =
+    reference?.kept === true ||
+    (expected?.head !== undefined && expected.head !== headSHA) ||
+    (expected?.state !== undefined && expected.state !== state);
+  const checksIdentity = JSON.stringify([link.url, headSHA]);
   const checks = useQuery({
     ...GITHUB,
     enabled: headSHA !== undefined,
@@ -174,22 +210,37 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     queryFn: async () => {
       const head = await readHeadChecks(`repos/${address?.owner}/${address?.name}`, headSHA ?? "");
       const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns);
-      if (
-        checkRuns.some(({ conclusion }) =>
-          ["action_required", "cancelled", "failure", "timed_out"].includes(conclusion ?? "")
-        )
-      ) {
-        return "failure";
-      }
-      if (
-        checkRuns.some(({ conclusion, status }) => conclusion === null || status !== "completed")
-      ) {
-        return "pending";
-      }
-      return "success";
+      const pending = checkRuns.some(
+        ({ conclusion, status }) => conclusion === null || status !== "completed"
+      );
+      const failed = checkRuns.some(({ conclusion }) =>
+        ["action_required", "cancelled", "failure", "timed_out"].includes(conclusion ?? "")
+      );
+      const verdict = failed
+        ? "failure"
+        : pending
+          ? "pending"
+          : checkRuns.length > 0
+            ? "success"
+            : "no checks yet";
+      return { verdict, pending, kept: head.kept };
     },
     retry: false,
   });
+  const recentHead =
+    (expectation?.namedHead !== undefined &&
+      expectation.namedHead.sha === headSHA &&
+      Date.now() - expectation.namedHead.at < RECENT_HEAD_MS) ||
+    (state === "open" &&
+      Date.now() - Math.max(reference?.observedHeadAt ?? 0, Date.parse(reference?.updated_at ?? "") || 0) <
+        RECENT_HEAD_MS);
+  const checksUnsettled =
+    checks.data?.kept === true ||
+    checks.data?.pending === true ||
+    (checks.data?.verdict === "no checks yet" && recentHead);
+  useGitHubRecovery(link.url, address !== undefined, githubReference, referenceUnsettled);
+  useGitHubRecovery(checksIdentity, headSHA !== undefined, checks, checksUnsettled);
+  const checksVerdict = checks.isError ? "unavailable" : checks.data?.verdict;
 
   if (href === null) {
     return page === null ? (
@@ -229,14 +280,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   }
   const repository = `${address.owner}/${address.name}`;
   const number = `#${address.number}`;
-  const reference = githubReference.isError ? undefined : githubReference.data;
   const unavailable = reference === undefined && isFinalGitHubProxyError(githubReference.error);
-  const state =
-    reference === undefined
-      ? undefined
-      : isPullRequest && reference.merged
-        ? "merged"
-        : reference.state;
   const linkTitle = unavailable
     ? "GitHub details are unavailable for this repository."
     : reference === undefined
@@ -285,18 +329,18 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         </span>
       )}
       {}
-      {isPullRequest && (checks.isError || checks.data !== undefined) ? (
+      {isPullRequest && checksVerdict !== undefined ? (
         <span
           className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
           {...page?.pageChrome}
         >
           {page === null ? (
-            <>checks: {checks.isError ? "unavailable" : checks.data}</>
+            <>checks: {checksVerdict}</>
           ) : (
             <>
               {page.CONTROL_LABELS.github_checks}:{" "}
               <span className="max-w-full [overflow-wrap:anywhere]" {...page.authorText}>
-                {checks.isError ? "unavailable" : checks.data}
+                {checksVerdict}
               </span>
             </>
           )}

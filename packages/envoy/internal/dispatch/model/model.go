@@ -759,6 +759,8 @@ type CheckStatePullRequestRef struct {
 // issue: the state of one before_merge check at one head, as passStandsOf computed it. The head is
 // open, or one an open pull request has left (a former head): PullRequests names the open pull
 // requests at the head, or that were at it.
+// PullRequestRefs pairs each pull request number with its base repository. Repo can instead name
+// the fork that supplied the head's checks. Events written before the refs were added can omit them.
 // Check, CheckVersion and State are nil in the set form: the event that tells a head's set of
 // checks when no check's own event tells it (a head with no check, a check removed).
 // CheckArtifactID is nil where the issue has no Verification document.
@@ -780,7 +782,7 @@ type CheckStateChangedEventPayload struct {
 	Serial          int64    `json:"serial"`
 	Quiet           bool     `json:"quiet,omitempty"`
 
-	PullRequestRefs []CheckStatePullRequestRef `json:"pull_request_refs,omitempty"`
+	PullRequestRefs []CheckStatePullRequestRef `json:"pull_request_refs"`
 }
 
 // MarshalJSON writes each required list a writer left nil as [], never null: every reader of the event
@@ -790,6 +792,9 @@ func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 	shape := encoded(payload)
 	if shape.PullRequests == nil {
 		shape.PullRequests = []int{}
+	}
+	if shape.PullRequestRefs == nil {
+		shape.PullRequestRefs = []CheckStatePullRequestRef{}
 	}
 	for _, list := range []*[]string{&shape.Checks, &shape.Roles, &shape.Results} {
 		if *list == nil {

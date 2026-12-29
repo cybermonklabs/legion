@@ -9,6 +9,7 @@ import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
+import { expectGitHubPull } from "./github-recovery";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
@@ -44,6 +45,7 @@ import type {
   IssueReferenceSummary,
   IssueReferencesAnswer,
   IssueSummary,
+  LiveGitHubHeadChanged,
   MessageRead,
   MyRepliesResponse,
   MyReplyRow,
@@ -1901,20 +1903,66 @@ function pullRequestLinkMatch(
   };
 }
 
+function pullRequestUnfurlMatch(
+  refs: readonly { readonly repo: string; readonly number: number }[]
+): NonNullable<RefreshTarget["match"]> {
+  const paths = new Set(
+    refs.map(({ repo, number }) => `/repos/${repo.toLowerCase()}/issues/${number}`)
+  );
+  return ({ queryKey: [, path] }) => typeof path === "string" && paths.has(path.toLowerCase());
+}
+
 function pullRequestCardTargets(repo: string, number: number): RefreshTarget[] {
   if (typeof repo !== "string" || !Number.isSafeInteger(number) || number < 1) return [];
-  const unfurlPath = `/repos/${repo.toLowerCase()}/issues/${number}`;
+  const refs = [{ repo, number }];
   return [
-    { queryKey: ["github-link"], match: pullRequestLinkMatch([{ repo, number }]) },
-    {
-      queryKey: ["github"],
-      match: ({ queryKey: [, path] }) =>
-        typeof path === "string" && path.toLowerCase() === unfurlPath,
-    },
+    { queryKey: ["github-link"], match: pullRequestLinkMatch(refs) },
+    { queryKey: ["github"], match: pullRequestUnfurlMatch(refs) },
   ];
 }
 
-function githubCardTargets(event: DispatchEvent): RefreshTarget[] {
+function expectPulls(
+  queryClient: QueryClient | undefined,
+  refs: readonly { repo: string; number: number }[],
+  expected: { head?: string; state?: string }
+): void {
+  const cache = queryClient?.getQueryCache();
+  if (cache === undefined || refs.some(({ repo }) => typeof repo !== "string")) return;
+  const links = cache.findAll({
+    queryKey: ["github-link"],
+    predicate: pullRequestLinkMatch(refs),
+  });
+  for (const query of links) expectGitHubPull(query, expected);
+  if (expected.state !== undefined) {
+    const unfurls = cache.findAll({
+      queryKey: ["github"],
+      predicate: pullRequestUnfurlMatch(refs),
+    });
+    for (const query of unfurls) expectGitHubPull(query, { state: expected.state });
+  }
+}
+
+export function githubHeadChangeTargets(
+  client: QueryClient,
+  { repo, number, head, state }: LiveGitHubHeadChanged
+): RefreshTarget[] {
+  if (
+    typeof repo !== "string" ||
+    !Number.isSafeInteger(number) ||
+    number < 1 ||
+    typeof head !== "string"
+  ) return [];
+  const refs = [{ repo, number }];
+  expectPulls(client, refs, state === undefined ? { head } : { head, state });
+  return [
+    ...(state === undefined
+      ? [{ queryKey: ["github-link"], match: pullRequestLinkMatch(refs) }]
+      : pullRequestCardTargets(repo, number)),
+    { queryKey: ["github-link-checks"], match: pullRequestLinkMatch(refs, head) },
+  ];
+}
+
+function githubCardTargets(event: DispatchEvent, client?: QueryClient): RefreshTarget[] {
   switch (event.type) {
     case "check.state_changed": {
       const { repo, head, pull_requests, pull_request_refs } = event.payload;
@@ -1927,26 +1975,38 @@ function githubCardTargets(event: DispatchEvent): RefreshTarget[] {
         return [];
       }
       const refs = pull_request_refs ?? pull_requests.map((number) => ({ repo, number }));
+      expectPulls(client, refs, { head });
       return [
         { queryKey: ["github-link"], match: pullRequestLinkMatch(refs) },
         { queryKey: ["github-link-checks"], match: pullRequestLinkMatch(refs, head) },
       ];
     }
     case "issue.pull_request_attribution_changed":
-    case "issue.pull_request_closed":
       return pullRequestCardTargets(event.payload.repo, event.payload.number);
-    case "pull_request.finalized":
-      return pullRequestCardTargets(event.payload.repository, event.payload.number);
+    case "issue.pull_request_closed": {
+      const { repo, number } = event.payload;
+      expectPulls(client, [{ repo, number }], { state: "closed" });
+      return pullRequestCardTargets(repo, number);
+    }
+    case "pull_request.finalized": {
+      const { repository, number, head, state } = event.payload;
+      expectPulls(client, [{ repo: repository, number }], { head, state });
+      return pullRequestCardTargets(repository, number);
+    }
     default:
       return [];
   }
 }
 
-export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
+export function eventRefreshTargets(
+  event: DispatchEvent,
+  signedInLogin?: string,
+  client?: QueryClient
+): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
   targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
-  targets.push(...githubCardTargets(event));
+  targets.push(...githubCardTargets(event, client));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Facts is the pull request and continuous integration data Dispatch stores from GitHub events
@@ -21,12 +22,13 @@ type Facts interface {
 }
 
 // PullRequest is a pull request as the proxy answers it from Facts: the fields the dashboard reads
-// of GitHub's pull request, as GitHub writes them (state open or closed, and merged).
+// of GitHub's pull request, including its last update when the stored row names it.
 type PullRequest struct {
-	Head   PullRequestHead `json:"head"`
-	Merged bool            `json:"merged"`
-	State  string          `json:"state"`
-	Title  string          `json:"title"`
+	Head      PullRequestHead `json:"head"`
+	Merged    bool            `json:"merged"`
+	State     string          `json:"state"`
+	Title     string          `json:"title"`
+	UpdatedAt *time.Time      `json:"updated_at,omitempty"`
 }
 
 // PullRequestHead is the commit a pull request's branch stands at.

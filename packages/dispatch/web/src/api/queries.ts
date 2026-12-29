@@ -584,10 +584,15 @@ const GITHUB = {
 } as const;
 
 export const GITHUB_REVALIDATION_HEADERS = { "Cache-Control": "no-cache" } as const;
+const GITHUB_PULL_REVALIDATION_HEADERS = {
+  ...GITHUB_REVALIDATION_HEADERS,
+  "X-Dispatch-Source": "github",
+} as const;
 
 export function readGitHubQuery(
   { client, queryKey }: QueryFunctionContext,
-  path: string
+  path: string,
+  pull = false
 ): Promise<Response> {
   const state = client.getQueryState(queryKey);
   // A retry can start before a failed attempt becomes the query's final error.
@@ -595,7 +600,9 @@ export function readGitHubQuery(
     state !== undefined &&
     (state.data !== undefined || state.errorUpdateCount > 0 || state.fetchFailureCount > 0)
   ) {
-    return api.githubRest(path, { headers: GITHUB_REVALIDATION_HEADERS });
+    return api.githubRest(path, {
+      headers: pull ? GITHUB_PULL_REVALIDATION_HEADERS : GITHUB_REVALIDATION_HEADERS,
+    });
   }
   return api.githubRest(path);
 }

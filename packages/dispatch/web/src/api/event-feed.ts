@@ -11,7 +11,12 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
-import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
+import {
+  askThreadsIssue,
+  eventRefreshTargets,
+  githubHeadChangeTargets,
+  unknownEventTargets,
+} from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
@@ -70,11 +75,9 @@ const INBOX_FOCUS_WAIT_MS = BATCH_WINDOW_MS * 2;
 
 export const WHOLE_CACHE_REFRESH_MS = 5_000;
 
-const GITHUB_CARD_TARGETS: readonly RefreshTarget[] = [
-  { queryKey: ["github-link"] },
-  { queryKey: ["github-link-checks"] },
-  { queryKey: ["github"] },
-];
+const GITHUB_CARD_TARGETS = ["github-link", "github-link-checks", "github"].map<RefreshTarget>(
+  (name) => ({ queryKey: [name], match: (query) => query.isActive() })
+);
 
 export function markAskThreadsSeededByAnInFlightInbox(
   queryClient: QueryClient,
@@ -147,10 +150,9 @@ export function useEventFeed({
       flush = window.setTimeout(() => {
         flush = undefined;
         const refreshAll = pendingAll;
-        const targets = refreshAll ? GITHUB_CARD_TARGETS : dedupeRefreshTargets(pending);
+        const targets = refreshAll ? undefined : dedupeRefreshTargets(pending);
         pendingAll = false;
         pending = [];
-        if (refreshAll) refreshQueries(queryClient);
         refreshQueries(queryClient, targets);
       }, BATCH_WINDOW_MS);
     };
@@ -189,10 +191,13 @@ export function useEventFeed({
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
           refreshEverything();
+        } else if (afterGap) {
+          queueRefresh(GITHUB_CARD_TARGETS);
         }
         if (!afterGap && !missedReplay) return;
         reaskHeldCredentialList(queryClient);
       },
+      onGitHubHeadChanged: (frame) => queueRefresh(githubHeadChangeTargets(queryClient, frame)),
       onEvent: (id, raw) => {
         const position = eventPosition(id);
         if (position !== null && (cursor === null || position > cursor)) {
@@ -214,7 +219,7 @@ export function useEventFeed({
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];
         try {
-          targets = eventRefreshTargets(event, viewer);
+          targets = eventRefreshTargets(event, viewer, queryClient);
         } catch (error) {
           console.error("event feed: an event this page cannot read", raw, error);
           requireEventReload();
