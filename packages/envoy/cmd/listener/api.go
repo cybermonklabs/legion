@@ -510,13 +510,13 @@ const sendSessionReadTimeout = 1 * time.Second
 const senderStampReadTimeout = 1 * time.Second
 
 func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
-	msgID := bus.StoredMsgID(item)
-	if byKey {
-		msgID = bus.KeyedMsgID(item, item.Topic)
-	}
 	var err error
 	switch {
 	case item.Source == "dispatch" || item.Role != "":
+		msgID := bus.StoredMsgID(item)
+		if byKey {
+			msgID = bus.KeyedMsgID(item, item.Topic)
+		}
 		err = d.client.SessionCopyTooLarge(item, msgID)
 	case byKey:
 		err = d.client.TooLargeToPublishByKey(item)

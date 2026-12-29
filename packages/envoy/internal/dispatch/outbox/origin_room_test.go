@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -129,6 +130,7 @@ type roomRig struct {
 	outbox *Outbox
 	path   roomPath
 	form   subjectnames.SessionCopyForm
+	writer model.Actor
 }
 
 func newRoomRig(t *testing.T, path roomPath, form subjectnames.SessionCopyForm) *roomRig {
@@ -137,10 +139,19 @@ func newRoomRig(t *testing.T, path roomPath, form subjectnames.SessionCopyForm) 
 	seedIssue(t, rig.database, "T-1", nil)
 	deps := rig.withIssueMessages(t, rig.deps())
 	deps.SessionCopyForm = form
-	return &roomRig{roleRig: rig, outbox: holding(t, deps), path: path, form: form}
+	return &roomRig{roleRig: rig, outbox: holding(t, deps), path: path, form: form, writer: model.Actor{Kind: "user", ID: "alice"}}
 }
 
+func roomPost(n int) string { return fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", n) }
+
 func (r *roomRig) owe(t *testing.T, n, bodyBytes int) roomSend {
+	t.Helper()
+	return r.oweEvent(t, n, model.Event{Type: "message.created", Payload: model.Message{
+		ID: roomPost(n), IssueKey: new("T-1"), Author: r.writer, Body: strings.Repeat("a", bodyBytes),
+	}})
+}
+
+func (r *roomRig) oweEvent(t *testing.T, n int, event model.Event) roomSend {
 	t.Helper()
 	s := roomSend{rig: r, role: fmt.Sprintf("room-role-%d", n), holder: fmt.Sprintf("ses_room_%d", n)}
 	route := "role:" + s.role
@@ -150,10 +161,8 @@ func (r *roomRig) owe(t *testing.T, n, bodyBytes int) roomSend {
 	if _, err := r.database.Pool.Exec(t.Context(), `update issues set route = $1 where key = 'T-1'`, route); err != nil {
 		t.Fatalf("route the issue to %s: %v", route, err)
 	}
-	s.event = appendEvent(t, r.database, r.broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", n), IssueKey: new("T-1"), Body: strings.Repeat("a", bodyBytes)},
-	})
+	event.IssueKey, event.Actor = new("T-1"), r.writer
+	s.event = appendEvent(t, r.database, r.broker, event)
 	if _, err := r.database.Pool.Exec(t.Context(),
 		`update events set created_at = '2026-12-29T00:00:00.123456Z' where id = $1`, s.event.ID); err != nil {
 		t.Fatalf("date event %d: %v", s.event.ID, err)
@@ -226,6 +235,91 @@ func leavesRoomForTheOriginHeader(t *testing.T, path roomPath, form subjectnames
 		if publishedAt(t, rig.database, event.ID) == nil {
 			t.Errorf("event %d is not published", event.ID)
 		}
+	}
+}
+
+// TestASmallCopyIsTakenWhateverTheLengthOfItsWritersTitle has a writer whose session title is half the
+// max payload, so that the title under the event's actor and under the post's author fills it.
+func TestASmallCopyIsTakenWhateverTheLengthOfItsWritersTitle(t *testing.T) {
+	t.Parallel()
+	for _, path := range roomPaths() {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoomRig(t, path, false)
+			rig.writer.Origin = &model.ActorOrigin{SessionTitle: strings.Repeat("t", int(rig.conn.MaxPayload())/2)}
+			s := rig.owe(t, 1, 1_000)
+			small := newestStored(t, rig.roleRig, path.send(t, s))
+			if !small.frame.Payload.Omitted || small.frame.Payload.ID != "8f14e45f-ceea-467a-9c1e-000000000001" {
+				t.Errorf("the copy of %d bytes has the post %q and its payload left out %t, want the small copy of the event's post",
+					small.bytes, small.frame.Payload.ID, small.frame.Payload.Omitted)
+			}
+			if publishedAt(t, rig.database, s.event.ID) == nil {
+				t.Errorf("event %d is not published", s.event.ID)
+			}
+		})
+	}
+}
+
+// TestASmallCopyIsTakenWhateverTheLengthOfTheNamesItKeeps has, in each case, one name or one list of names
+// longer than the max payload among what a small copy keeps. A message to a role has no copy on its issue's
+// route, so the case of its target reads the copy on the issue's topic.
+func TestASmallCopyIsTakenWhateverTheLengthOfTheNamesItKeeps(t *testing.T) {
+	t.Parallel()
+	const session = "01a1e182-0be0-7786-b3f7-a997f855c04b"
+	comment := func(writer model.Actor) model.CommentEventPayload {
+		return model.CommentEventPayload{Comment: model.Comment{ID: roomPost(1), IssueKey: new("T-1"), Author: writer, Body: "one"}}
+	}
+	for _, tc := range []struct {
+		name    string
+		token   bool
+		event   func(writer model.Actor, long string) model.Event
+		onTopic bool
+	}{
+		{name: "its writer's token", token: true, event: func(writer model.Actor, _ string) model.Event {
+			return model.Event{Type: "comment.created", Payload: comment(writer)}
+		}},
+		{name: "its document", event: func(writer model.Actor, long string) model.Event {
+			payload := comment(writer)
+			payload.ArtifactName = long
+			return model.Event{Type: "comment.created", Payload: payload}
+		}},
+		{name: "the sessions of its ask", event: func(writer model.Actor, long string) model.Event {
+			payload := comment(writer)
+			payload.AskID, payload.AskSessions = new("7f3c9a2e-1b4d-4e8f-9a6c-2d5e8b1f4a70"), slices.Repeat([]string{session}, len(long)/len(session))
+			return model.Event{Type: "comment.created", Payload: payload}
+		}},
+		{name: "the role it is to", onTopic: true, event: func(writer model.Actor, long string) model.Event {
+			return model.Event{Type: "message.created", Payload: model.Message{
+				ID: roomPost(1), IssueKey: new("T-1"), Author: writer, Body: "one", Target: new("role:" + long),
+			}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := roomPaths()[0]
+			rig := newRoomRig(t, path, false)
+			limit := int(rig.conn.MaxPayload())
+			long := strings.Repeat("n", limit)
+			if tc.token {
+				rig.writer.Act = &model.ActorAct{TokenName: long}
+			}
+			s := rig.oweEvent(t, 1, tc.event(rig.writer, long))
+			subject := path.send(t, s)
+			if tc.onTopic {
+				subject = contracts.LegacyDispatchIssueSubject("T-1", s.event.Type)
+			}
+			small := newestStored(t, rig.roleRig, subject)
+			if !small.frame.Payload.Omitted || small.frame.Payload.ID != roomPost(1) {
+				t.Errorf("the copy of %d bytes has the post %q and its payload left out %t, want the small copy of the event's post",
+					small.bytes, small.frame.Payload.ID, small.frame.Payload.Omitted)
+			}
+			if small.bytes+native.OriginHeaderRoomBytes > limit {
+				t.Errorf("the small copy of %d bytes leaves %d of %d free, want %d", small.bytes, limit-small.bytes, limit, native.OriginHeaderRoomBytes)
+			}
+			if publishedAt(t, rig.database, s.event.ID) == nil {
+				t.Errorf("event %d is not published", s.event.ID)
+			}
+		})
 	}
 }
 

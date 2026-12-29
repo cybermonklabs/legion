@@ -210,15 +210,15 @@ func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 				record := r.write(t, miss.record(r.first))
 				reads.Fail(miss.kind, unread, -1)
 				if miss.listed {
-					mail, err := listFormMail(testwait.Context(t), harness.client)
-					if err != nil || !slices.Equal(mail.forms[r.previous], []string{stored}) {
-						t.Fatalf("UNKNOWN: the list of the forms that hold a message = %+v, %v; want it to name %s", mail, err, stored)
+					mail, err := listAllMail(testwait.Context(t), harness.client)
+					if err != nil || !slices.Equal(mail.bySession[r.previous], []string{stored}) {
+						t.Fatalf("UNKNOWN: the list of the mail = %+v, %v; want it to name %s", mail, err, stored)
 					}
-					r.harness.config.formMail = &formMail{last: mail.last}
+					r.harness.config.mailList = &mailList{last: mail.last}
 					if _, err := runTakeoverPass(testwait.Context(t), r.harness.config, record); err != nil {
-						t.Fatalf("UNKNOWN: a pass whose list leaves %s out answered %v; want nil, since it reads no form that its list leaves out", stored, err)
+						t.Fatalf("UNKNOWN: a pass whose list leaves %s out answered %v; want nil, since it reads no subject that its list leaves out", stored, err)
 					}
-					r.harness.config.formMail = mail
+					r.harness.config.mailList = mail
 				}
 				r.requireNotFinishedOnTheMiss(t, record)
 				lines := linesIn(logs.String(), "envoy nats the stream's leader lists a message on the subject but cannot read it", nil)

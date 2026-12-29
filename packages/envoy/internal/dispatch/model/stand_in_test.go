@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -19,16 +20,22 @@ func TestStandInFrameLeavesOutOnlyWhatIsLargeAndStaysReadable(t *testing.T) {
 		}
 		return string(text)
 	}
-	alice := Actor{Kind: "user", ID: "alice"}
+	writer := Actor{
+		Kind: "session", ID: "s9", Origin: &ActorOrigin{Host: "box", Cwd: "/work", SessionTitle: strings.Repeat("t", long)},
+		Owner: new("alice"), Service: new("system:serviceaccount:agents:worker"), Project: new("PRIV"),
+		Act: &ActorAct{Session: "s8", TokenName: "laptop"}, Proven: true,
+	}
+	named := writer
+	named.Origin = nil
 	event := func(kind string, payload any) map[string]any {
 		return map[string]any{
-			"id": 7, "seq": 3, "issue_key": "PRIV-1", "project": "PRIV", "type": kind, "actor": alice, "payload": payload,
+			"id": 7, "seq": 3, "issue_key": "PRIV-1", "project": "PRIV", "type": kind, "actor": writer, "payload": payload,
 		}
 	}
 	const post, attempt = "8f14e45f-ceea-467a-9c1e-000000000001", "8f14e45f-ceea-467a-9c1e-000000000002"
 	body := strings.Repeat("a", long)
 	message := map[string]any{
-		"id": post, "body": body, "reply_body": body, "target": "session:s1", "in_reply_to": nil, "author": alice,
+		"id": post, "body": body, "reply_body": body, "target": "session:s1", "in_reply_to": nil, "author": writer,
 		"issue_key": "PRIV-1", "deliveries": []any{}, "created_at": "2026-12-29T00:00:00Z",
 	}
 	mention := Mention{Target: "session:s1", Delivery: "steer"}
@@ -38,7 +45,7 @@ func TestStandInFrameLeavesOutOnlyWhatIsLargeAndStaysReadable(t *testing.T) {
 	}
 	comment := map[string]any{
 		"id": post, "body": body, "artifact_id": nil, "artifact_name": strings.Repeat("n", long), "reply_to": nil, "ask_id": nil,
-		"author": alice, "issue_key": "PRIV-1", "created_at": "2026-12-29T00:00:00Z",
+		"author": writer, "issue_key": "PRIV-1", "created_at": "2026-12-29T00:00:00Z",
 		"mentions": []Mention{mention, mention, mention, mention, mention}, "deliveries": attempts,
 	}
 	for _, tc := range []struct {
@@ -90,7 +97,7 @@ func TestStandInFrameLeavesOutOnlyWhatIsLargeAndStaysReadable(t *testing.T) {
 					t.Fatalf("decode the small frame's event %s: %v", inner, err)
 				}
 			}
-			for _, field := range []string{"id", "seq", "issue_key", "project", "type", "actor"} {
+			for _, field := range []string{"id", "seq", "issue_key", "project", "type"} {
 				if got, want := string(read[field]), encoded(tc.event[field]); got != want {
 					t.Errorf("the small frame's %s is %s, want %s", field, got, want)
 				}
@@ -98,6 +105,15 @@ func TestStandInFrameLeavesOutOnlyWhatIsLargeAndStaysReadable(t *testing.T) {
 			var payload map[string]json.RawMessage
 			if err := json.Unmarshal(read["payload"], &payload); err != nil {
 				t.Fatalf("decode the small payload %s: %v", read["payload"], err)
+			}
+			for field, written := range map[string]json.RawMessage{"the event's actor": read["actor"], "the author": payload["author"]} {
+				var kept Actor
+				if err := json.Unmarshal(written, &kept); err != nil {
+					t.Fatalf("decode %s %s: %v", field, written, err)
+				}
+				if !reflect.DeepEqual(kept, named) {
+					t.Errorf("the small frame has %s as %s, want it without its origin and with all else: %s", field, written, encoded(named))
+				}
 			}
 			if string(payload["payload_omitted"]) != "true" {
 				t.Errorf("the small payload %s does not say that the payload is left out", read["payload"])
@@ -110,6 +126,73 @@ func TestStandInFrameLeavesOutOnlyWhatIsLargeAndStaysReadable(t *testing.T) {
 			for field, want := range tc.present {
 				if got := string(payload[field]); got != want {
 					t.Errorf("the small payload's %s is %s, want %s", field, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestAStandInBoundsWhatItKeepsWhole has each field that a stand-in keeps whole and that no limit of
+// Dispatch's holds for every row, at the bound and one byte past it.
+func TestAStandInBoundsWhatItKeepsWhole(t *testing.T) {
+	t.Parallel()
+	encoded := func(value any) string {
+		t.Helper()
+		text, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("encode %T: %v", value, err)
+		}
+		return string(text)
+	}
+	text := func(bytes int) any { return strings.Repeat("n", bytes-len(`""`)) }
+	list := func(bytes int) any { return []any{text(bytes - len(`[]`))} }
+	writer := func(token any) any {
+		return map[string]any{
+			"kind": "session", "id": "s9", "project": "PRIV", "proven": true,
+			"act": map[string]any{"session": "s8", "scopes": []any{"person"}, "token_name": token},
+		}
+	}
+	short := strings.Repeat("n", StandInFieldBytes) + "…"
+	longWriter := func(bytes int) any { return writer(text(bytes - len(encoded(writer(""))) + len(`""`))) }
+	for _, tc := range []struct {
+		field string
+		of    func(bytes int) any
+		past  any
+	}{
+		{"artifact_name", text, short},
+		{"target", text, short},
+		{"ask_sessions", list, nil},
+		{"named_targets", list, nil},
+		{"author", longWriter, writer(short)},
+		{"actor", longWriter, writer(short)},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			t.Parallel()
+			for _, row := range []struct {
+				name   string
+				stored any
+				want   any
+			}{
+				{"at the bound", tc.of(StandInWholeFieldBytes), tc.of(StandInWholeFieldBytes)},
+				{"past the bound", tc.of(StandInWholeFieldBytes + 1), tc.past},
+			} {
+				event := map[string]any{"id": 7, "actor": writer("laptop"), "payload": map[string]any{"id": "c1"}}
+				held := event["payload"].(map[string]any)
+				if tc.field == "actor" {
+					held = event
+				}
+				held[tc.field] = row.stored
+				var small map[string]any
+				if err := json.Unmarshal([]byte(StandInFrame(encoded(event))), &small); err != nil {
+					t.Fatalf("%s: decode the small frame: %v", row.name, err)
+				}
+				read := small
+				if tc.field != "actor" {
+					read, _ = small["payload"].(map[string]any)
+				}
+				got, present := read[tc.field]
+				if present != (row.want != nil) || !reflect.DeepEqual(got, row.want) {
+					t.Errorf("%s: the small frame has %s as %.400s, want %.400s", row.name, tc.field, encoded(got), encoded(row.want))
 				}
 			}
 		})
