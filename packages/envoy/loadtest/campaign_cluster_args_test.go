@@ -289,12 +289,12 @@ exit 1
 
 // TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob holds that a copy or a run whose Job is lost
 // leaves no pod standing: its end-run Job is made first, for 20 minutes past its instance's life, and
-// the real run-job takes it. Seen failing first: Create made the run's Job alone.
+// the real run-job takes it.
 func TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob(t *testing.T) {
 	bin := t.TempDir()
 	kubectl, cluster := filepath.Join(bin, "kubectl"), filepath.Join(bin, "cluster.sh")
 	for file, text := range map[string]string{
-		kubectl: "#!/usr/bin/env bash\nif [ -e \"$0.made\" ]; then echo '{\"status\": {}}'; exit 0; fi\necho 'Error from server (NotFound): jobs.batch not found' >&2\nexit 1\n",
+		kubectl: "#!/usr/bin/env bash\necho \"$*\" >>\"$0.log\"\ncase \" $* \" in *\" delete \"*) rm -f \"$0.made\" ;; *) cat \"$0.made\" 2>/dev/null || true ;; esac\n",
 		cluster: "#!/usr/bin/env bash\n(IFS=$'\\t'; printf '%s\\n' \"$*\" >>\"$0.calls\")\nwhile [ \"$1\" != --name ]; do shift; done\necho \"$2\"\n",
 	} {
 		if err := os.WriteFile(file, []byte(text), 0o755); err != nil {
@@ -358,14 +358,28 @@ func TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob(t *testing.T) {
 		t.Errorf("the end-run Job starts %d further pods and runs %q, want 5 and %q", job.BackoffLimit, job.Template.Spec.Containers[0].Args, want)
 	}
 
-	if err := os.WriteFile(kubectl+".made", nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if calls := create(run...); len(calls) != 1 || argAfterFlag(calls[0], "--name") != "c1-d1-w1-r1" {
-		t.Errorf("a create after one that was cut off between the two Jobs made %q, want the run's Job alone", calls)
-	}
-	if err := os.Remove(kubectl + ".made"); err != nil {
-		t.Fatal(err)
+	for _, c := range []struct {
+		what, at, condition string
+		made                int
+	}{
+		{"after one that was cut off between the two Jobs", want[len(want)-1], "", 1},
+		{"beside an earlier run's end-run Job that still waits", stampUTC(life.Add(-time.Hour)), "", 2},
+		{"beside an end-run Job that has ended", want[len(want)-1], `{"type": "Complete", "status": "True"}`, 2},
+		{"beside an end-run Job that has failed", want[len(want)-1], `{"type": "Failed", "status": "True"}`, 2},
+	} {
+		args, err := json.Marshal(append(slices.Clone(want[:len(want)-1]), c.at))
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := `{"spec": {"template": {"spec": {"containers": [{"args": ` + string(args) + `}]}}}, "status": {"conditions": [` + c.condition + `]}}`
+		if err := os.WriteFile(kubectl+".made", []byte(job), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		calls := create(run...)
+		if _, err := os.Stat(kubectl + ".made"); len(calls) != c.made || argAfterFlag(calls[len(calls)-1], "--name") != "c1-d1-w1-r1" || (err == nil) != (c.made == 1) {
+			t.Errorf("a create %s made %q and left the old one %t, want %d Jobs, the run's last", c.what, calls, err == nil, c.made)
+		}
+		_ = os.Remove(kubectl + ".made")
 	}
 	if calls := create("instance", "--namespace", "example-ns", "delete", "example-instance"); len(calls) != 1 {
 		t.Errorf("the delete of an instance made %q, want no end-run Job: it brings no pods up", calls)

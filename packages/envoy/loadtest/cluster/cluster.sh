@@ -2855,7 +2855,7 @@ declare -A PLACEHOLDER_KIND=(
   [RUNNER_CPU]=cpu [RUNNER_MEMORY]=memory [RUNNER_COMPUTE_CLASS]=label_value
   [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix
   [RESTORE_WORK]=volume [RESTORE_EPHEMERAL]=volume
-  [SCRATCH_SQL_JOB]=pod [SCRATCH_SQL_RUN]=run [SCRATCH_SQL_IMAGE]=image [SCRATCH_SQL_ARGS]=scratch_args
+  [SCRATCH_SQL_JOB]=pod [SCRATCH_SQL_RUN]=label_value [SCRATCH_SQL_IMAGE]=image [SCRATCH_SQL_ARGS]=scratch_args
   [SCRATCH_SQL_DEADLINE]=restore_deadline [SCRATCH_SQL_WAIT]=restore_deadline [SCRATCH_SQL_CONFIGMAP]=pod [SCRATCH_SQL_KEY]=secret_key
   [CATALOG_JOB]=pod [CATALOG_IMAGE]=image [CATALOG_DEADLINE]=restore_deadline
   [RECALL_JOB]=pod [RECALL_IMAGE]=image [RECALL_DEADLINE]=restore_deadline [RECALL_CONFIGMAP]=pod
@@ -4809,7 +4809,7 @@ scratch_sql_run() {
   fi
   SCRATCH_SQL_DIR=$dir log=$dir/scratch-sql-$verb-$label.log
   job=${P}scratch-sql-$(random_hex 4)
-  manifest=$(render_manifest "$MANIFESTS/scratch-sql.yaml" "NAMESPACE=$NS" "SCRATCH_SQL_JOB=$job" "SCRATCH_SQL_RUN=${RUN:-}" \
+  manifest=$(render_manifest "$MANIFESTS/scratch-sql.yaml" "NAMESPACE=$NS" "SCRATCH_SQL_JOB=$job" "SCRATCH_SQL_RUN=${RUN:-$RUN_NAME}" \
     "OMP_SESSION=$session" "RESTORE_SERVICE_ACCOUNT=$RESTORE_SERVICE_ACCOUNT_DEFAULT" "SCRATCH_SQL_IMAGE=$SCRATCH_SQL_IMAGE" \
     "SCRATCH_SQL_ARGS=$args" "SCRATCH_SQL_DEADLINE=$((SCRATCH_SQL_WAIT_SECONDS + SCRATCH_SQL_MARGIN_SECONDS))" "SCRATCH_SQL_WAIT=$SCRATCH_SQL_WAIT_SECONDS" \
     "SCRATCH_SQL_CONFIGMAP=$SCRATCH_TOOL_CONFIGMAP" "SCRATCH_SQL_KEY=$SCRATCH_TOOL_KEY") ||
@@ -9379,19 +9379,26 @@ end_run_leader() {
   jq -r '[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed")) | .type][0] // "running"' <<<"$got"
 }
 
-# end_run_none_left JOB: fails, naming them, where parts named as JOB's carry no run label, which
-# no delete by label finds.
-end_run_none_left() {
-  local got
-  got=$(kube get "$COPY_KINDS" -l "!$RUN_LABEL" -o name) || die "end-run: reading the namespace's parts without a run label failed"
-  got=$(grep -F "/$1-" <<<"$got") || return 0
-  die "end-run: these parts are named as $1's and carry no run label, so nothing deleted them: $(tr '\n' ' ' <<<"$got")"
+# end_run_unnamed JOB: what stands of JOB's run beside its copy: the scratch tool's Jobs from before
+# the copy had a run id, which carry JOB's own name as their run label, and parts named as JOB's
+# with no run label at all, which no delete by label finds.
+end_run_unnamed() {
+  local tools bare
+  tools=$(kube get jobs -l "$RUN_LABEL=$1,dispatch-loadtest/role=scratch-sql" -o name) && bare=$(kube get "$COPY_KINDS" -l "!$RUN_LABEL" -o name) || return 1
+  printf '%s\n' "$tools" "$bare" | grep -F "/$1-" || true
+}
+
+# end_run_nap SECONDS: a sleep that a stop of the pod ends at once.
+end_run_nap() {
+  sleep "$1" &
+  wait "$!"
 }
 
 cmd_end_run() {
   parse "namespace job at" "" "$@"
   positional 0 "no positional arguments"
-  local job=${OPT[job]:-} at=${OPT[at]:-} end left ids leader id seen=""
+  local job=${OPT[job]:-} at=${OPT[at]:-} end left ids leader id seen="" unnamed
+  exit_on_signal
   [[ $job =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] && ((${#job} <= RUN_NAME_MAX)) ||
     die "end-run: --job <job> is required: the run-job Job, made with --own-names, whose copy is deleted at --at; '$job' is no such name"
   valid rfc3339 "$at" && end=$(date -u -d "$at" +%s) ||
@@ -9400,12 +9407,11 @@ cmd_end_run() {
   while ((left = end - $(now), left > 0)); do
     leader=$(end_run_leader "$job") || leader=unread
     [ "$leader" = gone ] || [ "$leader" = unread ] || seen=1
-    if [ -n "$seen" ] && [ "$leader" != running ] && [ "$leader" != unread ] && ids=$(end_run_ids "$job") && [ -z "$ids" ]; then
-      end_run_none_left "$job"
+    if [ -n "$seen" ] && [ "$leader" != running ] && [ "$leader" != unread ] && ids=$(end_run_ids "$job") && unnamed=$(end_run_unnamed "$job") && [ -z "$ids$unnamed" ]; then
       note "end-run: $job has ended ($leader) and nothing of its run is left"
       return 0
     fi
-    sleep "$((left < END_RUN_POLL_SECONDS ? left : END_RUN_POLL_SECONDS))"
+    end_run_nap "$((left < END_RUN_POLL_SECONDS ? left : END_RUN_POLL_SECONDS))"
   done
   leader=$(end_run_leader "$job") || die "end-run: reading the Job $job failed"
   if [ "$leader" = running ]; then
@@ -9414,7 +9420,7 @@ cmd_end_run() {
     end=$(($(now) + END_RUN_LEADER_SECONDS))
     while leader=$(end_run_leader "$job") || leader=unread; [ "$leader" = running ] || [ "$leader" = unread ]; do
       (($(now) < end)) || die "end-run: the Job $job is still there $END_RUN_LEADER_SECONDS s after its delete"
-      sleep 10
+      end_run_nap 10
     done
   fi
   ids=$(end_run_ids "$job") || die "end-run: reading what is left of $job's run failed"
@@ -9424,7 +9430,9 @@ cmd_end_run() {
     set_run "$id"
     down_run
   done
-  end_run_none_left "$job"
+  kube delete jobs -l "$RUN_LABEL=$job,dispatch-loadtest/role=scratch-sql" --ignore-not-found --cascade=foreground >/dev/null || die "end-run: deleting $job's scratch tool Jobs failed"
+  unnamed=$(end_run_unnamed "$job") || die "end-run: reading the parts named as $job's failed"
+  [ -z "$unnamed" ] || die "end-run: these parts are named as $job's and carry no run label, so nothing deleted them: $(tr '\n' ' ' <<<"$unnamed")"
   note "end-run: nothing of $job's run is left"
 }
 

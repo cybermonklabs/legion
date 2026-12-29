@@ -49,7 +49,8 @@ func TestServerNetworkSaysWhyNoRowArrived(t *testing.T) {
 		sep = "&"
 	}
 	var out bytes.Buffer
-	err := serverNetworkCommand([]string{"-dsn-file", serverNetworkTestDSN(t, dsn+sep+"statement_timeout=1"), "-conns", "1", "-warmup", "1m"}, &out)
+	// PostgreSQL can lose a 1 ms timeout marker while it starts a statement and call it a user cancel.
+	err := serverNetworkCommand([]string{"-dsn-file", serverNetworkTestDSN(t, dsn+sep+"statement_timeout=100ms"), "-conns", "1", "-warmup", "1m"}, &out)
 	if err == nil || !strings.Contains(err.Error(), "statement timeout") || out.Len() > 0 {
 		t.Errorf("a server that ends every read gives the error %v and prints %q, want its reason and no limit", err, out.String())
 	}
