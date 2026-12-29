@@ -122,6 +122,7 @@ type bootConfig struct {
 	HoldDecisionsStep bool
 	// kept for one release: decisions-step
 	DecisionsStepInterval     time.Duration
+	VersionPassInterval       time.Duration
 	ArchitectureImportAtStart bool
 	MergeBotFast              bool
 	OIDCIssuers               []oidc.NamedIssuer
@@ -163,6 +164,7 @@ type bootConfig struct {
 	RoleHolderWindows         roles.Windows
 	SearchFillOff             bool
 	TextTreeFillOff           bool
+	VersionPassOff            bool
 	SearchHedgeAfter          time.Duration
 	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
