@@ -56,7 +56,7 @@ const inboxDismissLockAgentRoots = `
 	for update`
 
 func lockInboxAgentRoots(ctx context.Context, tx pgx.Tx, roots []string) error {
-	if err := store.ExecLockWait(ctx, tx, inboxDismissLockAgentRoots, roots); err != nil {
+	if _, err := store.LockRows(ctx, tx, inboxDismissLockAgentRoots, roots); err != nil {
 		return fmt.Errorf("lock the agent threads' roots: %w", err)
 	}
 	return nil
@@ -201,21 +201,19 @@ func (s *server) dismissInboxThreads(
 		}
 		scope.replyCredential = credential
 	}
-	tx, err := s.begin(ctx)
+	var changed, dismissed int
+	var events []model.Event
+	login := model.CanonicalLogin(actor.ID)
+	tx, err := s.beginInboxMarks(ctx, login, func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error) {
+		return readInboxDismissThreads(ctx, tx, actor, login, plan, rows, scope)
+	}, func(ctx context.Context, tx pgx.Tx, read *inboxReadThreads) (_ []model.Event, err error) {
+		changed, dismissed, events, err = s.dismissInboxThreadsIn(ctx, tx, actor, login, plan, read)
+		return events, err
+	})
 	if err != nil {
 		return 0, nil, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
-		return 0, nil, fmt.Errorf("bound the dismissal's statements: %w", err)
-	}
-	if err := lockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), marksBesideTheInbox); err != nil {
-		return 0, nil, err
-	}
-	changed, dismissed, events, err := s.dismissInboxThreadsIn(ctx, tx, actor, plan, rows, scope)
-	if err != nil {
-		return 0, nil, err
-	}
 	answered, appended, err := s.commitInboxMarks(ctx, tx, changed, events)
 	if err != nil {
 		return 0, nil, err
@@ -225,21 +223,16 @@ func (s *server) dismissInboxThreads(
 }
 
 func (s *server) dismissInboxThreadsIn(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
+	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, plan inboxDismissPlan, read *inboxReadThreads,
 ) (int, int, []model.Event, error) {
-	login := model.CanonicalLogin(actor.ID)
-	read, err := readInboxDismissThreads(ctx, tx, actor, login, plan, rows, scope)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	if err := lockInboxReadOwners(ctx, tx, read, store.LockOwnersShared); err != nil {
+	if err := lockInboxReadOwners(ctx, tx, *read, store.LockOwnersShared); err != nil {
 		return 0, 0, nil, err
 	}
 	if !plan.restore && len(read.agentRoots) > 0 {
 		if err := lockInboxAgentRoots(ctx, tx, read.agentRoots); err != nil {
 			return 0, 0, nil, err
 		}
-		if err := checkInboxDismissAgentRoots(ctx, tx, actor, &read); err != nil {
+		if err := checkInboxDismissAgentRoots(ctx, tx, actor, read); err != nil {
 			return 0, 0, nil, err
 		}
 	}
@@ -248,7 +241,7 @@ func (s *server) dismissInboxThreadsIn(
 	changed, dismissed := 0, 0
 	if len(read.threads) > 0 {
 		moved, err := writeInboxThreadMarks(
-			ctx, tx, login, read.threads, plan.markThreads, plan.writeMark(), plan.seenReplies(read)...)
+			ctx, tx, login, read.threads, plan.markThreads, plan.writeMark(), plan.seenReplies(*read)...)
 		if err != nil {
 			return 0, 0, nil, fmt.Errorf("dismiss the inbox's threads: %w", err)
 		}
@@ -263,7 +256,7 @@ func (s *server) dismissInboxThreadsIn(
 		}
 	}
 	if len(read.agentRoots) > 0 {
-		sessions, roots, inserted, err := s.dismissInboxAgentThreads(ctx, tx, login, plan, read)
+		sessions, roots, inserted, err := s.dismissInboxAgentThreads(ctx, tx, login, plan, *read)
 		if err != nil {
 			return 0, 0, nil, err
 		}
