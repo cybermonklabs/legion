@@ -206,6 +206,9 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})
 	}
+	sendQueued := func(recorder *recordingQueryer, batch *pgx.Batch) error {
+		return recorder.SendBatchInOneTrip(ctx, batch).Close()
+	}
 	family("Edges", func(recorder *recordingQueryer, record recordCall) {
 		for _, query := range []Query{
 			{Direction: "in", Kind: "issue", ID: "CORE-1"},
@@ -462,6 +465,18 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			})
 		}
 	})
+	family("QueueReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
+		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
+			record("QueueReplyBlocks", "QueueReplyBlocks of kind "+string(kind), func() error {
+				var batch pgx.Batch
+				var blocks map[string]*model.ReplyBlock
+				if err := QueueReplyBlocks(&batch, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil, &blocks); err != nil {
+					return err
+				}
+				return sendQueued(recorder, &batch)
+			})
+		}
+	})
 	family("CurrentItemBlock", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 			record("CurrentItemBlock", "CurrentItemBlock of kind "+string(kind), func() error {
@@ -524,7 +539,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 }
 
 type recordingQueryer struct {
-	inner      BatchQueryer
+	inner      *store.Pool
 	statements []string
 }
 
@@ -543,4 +558,11 @@ func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.
 		r.statements = append(r.statements, queued.SQL)
 	}
 	return r.inner.SendBatch(ctx, batch)
+}
+
+func (r *recordingQueryer) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.statements = append(r.statements, queued.SQL)
+	}
+	return r.inner.SendBatchInOneTrip(ctx, batch)
 }
