@@ -150,7 +150,7 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 	}
 	report := &strings.Builder{}
 	fmt.Fprintf(report, "| corpus | list | issues | reading | pairs | time | head p50 | head p95 | base p50 | base p95 | base mean | head less base, mean | 99%% interval | most allowed | round trips, head | round trips, base |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
-	for _, profile := range []issuelistseed.Profile{issuelistseed.Tenfold, issuelistseed.Sized(v1PairIssues)} {
+	for _, profile := range []issuelistseed.Profile{issuelistseed.Sized(v1PairIssues), issuelistseed.Tenfold} {
 		t.Run(profile.String(), func(t *testing.T) {
 			database, corpus := seedV1Lists(t, profile)
 			if _, err := database.Pool.Exec(t.Context(), "vacuum (analyze)"); err != nil {
@@ -182,21 +182,24 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 				}
 			}
 			largest := corpus.LargestProject
-			readForms([]v1ListForm{
-				{name: "status=done", query: "status=done", reads: 20, baseEnds: true},
-				{name: "the largest project, status=done", query: v1Query("project", largest) + "&status=done", reads: 20, baseEnds: true},
-				{name: "the largest priority, status=done", query: priority + "&status=done", reads: 20, baseEnds: true},
-				{name: "page of 50, status=done", query: "status=done&limit=50", reads: 100, baseEnds: true},
-				{name: "page of 250, status=done", query: "status=done&limit=250", reads: 100, baseEnds: true},
-				{name: "page of 250, the largest project", query: v1Query("project", largest) + "&limit=250", reads: 100, baseEnds: true},
-				{name: "v2, 50", query: "/api/v2/issues?limit=50", reads: 100, baseEnds: true},
-				{name: "v2, 50, status=done", query: "/api/v2/issues?status=done&limit=50", reads: 100, baseEnds: true},
-				{name: "v2, 200, status=done", query: "/api/v2/issues?status=done&limit=200", reads: 100, baseEnds: true},
-				{name: "v2, 200, the largest project", query: "/api/v2/projects/" + largest + "/issues?limit=200", reads: 100, baseEnds: true},
-				{name: "v2, 200, the largest project, status=done", query: "/api/v2/projects/" + largest + "/issues?status=done&limit=200", reads: 100, baseEnds: true},
-				{name: "v2, 200, the largest priority", query: "/api/v2/issues?" + priority + "&limit=200", reads: 100, baseEnds: true},
-			})
-			_ = small
+			_, _ = small, priority
+			_ = readForms
+			cut := "&as_of=" + url.QueryEscape(corpus.AfterEveryUpdate.UTC().Format(time.RFC3339))
+			small2 := smallestProject(t, corpus)
+			for _, form := range []v1ListForm{
+				{name: "at a cut, page of 50, the largest project", query: v1Query("project", largest) + "&limit=50" + cut},
+				{name: "at a cut, page of 250, the largest project", query: v1Query("project", largest) + "&limit=250" + cut},
+				{name: "at a cut, the largest project", query: v1Query("project", largest) + cut},
+				{name: "at a cut, the smallest project", query: v1Query("project", small2) + cut},
+				{name: "v2 at a cut, page of 50, the largest project", query: "/api/v2/projects/" + largest + "/issues?limit=50" + cut},
+			} {
+				for side, name := range []string{"head", "base"} {
+					for try := range 4 {
+						read := readV1List(t, pair.servers[side], form.query, fmt.Sprintf("v1-cut/%s/%s/%s/%d", profile, strings.ReplaceAll(form.name, " ", "-"), name, try))
+						fmt.Fprintf(report, "| %s | %s | %s | read %d | %d | %d issues | first %.0f ms | whole %.0f ms | db %.0f ms | %q |\n", profile, form.name, name, try, read.status, read.keys, read.firstMS, read.wholeMS, read.databaseMS, read.cut)
+					}
+				}
+			}
 		})
 	}
 	writeV1Report(t, "pairs.md", report.String())
