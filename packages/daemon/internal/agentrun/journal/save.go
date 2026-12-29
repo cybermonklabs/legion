@@ -94,9 +94,6 @@ func (s *state) owe(kind Kind, end End, calls []Call) {
 		}
 	case launcherwire.EndReasonFailed:
 		s.Retry.Failures++
-		if first {
-			s.Retry.Kind = kind
-		}
 		if first || !end.NextTry.IsZero() {
 			s.Retry.Due = end.NextTry
 		}

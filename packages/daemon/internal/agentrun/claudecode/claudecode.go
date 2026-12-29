@@ -166,11 +166,6 @@ func (c *Claude) meta() map[string]any {
 	}
 }
 
-// Compact is Claude Code's own command.
-func (c *Claude) Compact() []acp.ContentBlock {
-	return []acp.ContentBlock{acp.TextBlock("/compact")}
-}
-
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
 // model's API does not know, without a word.
 func (c *Claude) Takes(block acp.ContentBlock) bool {

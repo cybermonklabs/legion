@@ -391,6 +391,75 @@ func TestMessageIsLookedForAgainWhenTheNextTurnStarts(t *testing.T) {
 	})
 }
 
+type watchesTheProof struct {
+	agentrun.Program
+	looks *atomic.Int32
+}
+
+func (p watchesTheProof) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+	if sought.ID != "" {
+		p.looks.Add(1)
+	}
+	return p.Program.Shows(conversation, sought)
+}
+
+func TestPromptThatTheProgramTookAndNeverShowedIsNotLost(t *testing.T) {
+	t.Parallel()
+	for name, during := range map[string]bool{"when the message comes during the next turn": true, "when it comes after that turn": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var looks atomic.Int32
+				r.wrap = func(program agentrun.Program) agentrun.Program { return watchesTheProof{program, &looks} }
+				finish := make(chan struct{})
+				runs := 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					switch runs++; runs {
+					case 1:
+						return turn.Reply("OK")
+					case 2:
+						return turn.Hold()
+					}
+					turn.Show()
+					turn.Until(finish)
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m0", "Earlier work.").next()
+				pass(time.Second)
+				looks.Store(0)
+				r.turn("m1", "Do it.").silent()
+				pass(time.Second)
+				if shown := r.agent.Shown(r.opened); looks.Load() == 0 || slices.Contains(shown, "Do it.") {
+					t.Fatalf("the program took the prompt: %t, and the conversation shows %q, so this test shows nothing", looks.Load() > 0, shown)
+				}
+				r.crash()
+				r.launch()
+				if !during {
+					close(finish)
+					pass(time.Second)
+				}
+				answer := r.turn("m1", "Do it.").next()
+				if _, busy := answer.(launcherwire.TurnBusy); busy != during {
+					t.Fatalf("m1 got the answer %+v, want busy: %t", answer, during)
+				}
+				if during {
+					close(finish)
+					pass(time.Second)
+					answer = r.turn("m1", "Do it.").next()
+				}
+				if _, started := answer.(launcherwire.TurnStarted); !started {
+					t.Fatalf("the program took m1 and died before it wrote it, and m1 got the answer %+v, want a turn", answer)
+				}
+				pass(time.Minute)
+				wantPrompts(t, r, "Earlier work.", "Do it.", "was interrupted", "Do it.")
+				wantOnce(t, r, "Do it.")
+			})
+		})
+	}
+}
+
 type unreadable struct {
 	agentrun.Program
 	fails *atomic.Bool

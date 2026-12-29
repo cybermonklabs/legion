@@ -90,8 +90,6 @@ type Kind string
 const (
 	// KindWork is a turn that the launcher started with a prompt.
 	KindWork Kind = "work"
-	// KindCompact is a compaction, which a new try sends again as a compaction.
-	KindCompact Kind = "compact"
 	// KindProgram is a turn that the agent program started itself.
 	KindProgram Kind = "program"
 )
@@ -183,12 +181,11 @@ type End struct {
 }
 
 // Retry is what the launcher knows of its new tries after a model error. Failures is how many turns
-// failed since one completed or was stopped, and Kind is the kind of the turn that the new try is for.
-// Due is when the next try is due, and is zero when the launcher does not try again. A turn that the
-// program started itself and that completed counts only while the launcher owes nothing.
+// failed since one completed or was stopped. Due is when the next try is due, and is zero when the
+// launcher does not try again. A turn that the program started itself and that completed counts only
+// while the launcher owes nothing.
 type Retry struct {
 	Failures int       `json:"failures"`
-	Kind     Kind      `json:"kind"`
 	Due      time.Time `json:"due,omitzero"`
 }
 

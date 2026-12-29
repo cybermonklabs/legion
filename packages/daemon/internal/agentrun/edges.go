@@ -47,7 +47,7 @@ type Agent struct {
 //
 // Socket is the path of the agent's socket, of at most 107 bytes, in a directory that exists.
 // Journal is the directory of the agent's journal, and Saved the one of its saved requests. Both
-// live as long as the conversation, and the parent of each exists.
+// live as long as the conversation, and the parent of each exists and can be read.
 type Settings struct {
 	Agent          Agent
 	Run            string
@@ -153,7 +153,7 @@ type Daemon interface {
 // ErrConversationGone.
 //
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
-// the place of each other block. Compact gives the prompt that compacts the conversation.
+// the place of each other block.
 //
 // Update and Extension read one message of the program. Ending says how a turn ended: with the
 // program's answer to the prompt, or with the error of the prompt. For a turn that the program
@@ -172,7 +172,6 @@ type Program interface {
 	Command() Command
 	Open(ctx context.Context, conn *acpclient.Conn, conversation string, history bool) (*acpclient.Session, error)
 	Takes(block acp.ContentBlock) bool
-	Compact() []acp.ContentBlock
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
 	Extension(method string, params json.RawMessage) Signal

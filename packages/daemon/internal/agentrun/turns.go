@@ -43,11 +43,11 @@ type turn struct {
 	done         chan struct{}
 }
 
-func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBlock) error {
+func (r *runner) begin(message string, blocks []acp.ContentBlock) error {
 	if r.closing {
 		return errClosing
 	}
-	t := &turn{kind: kind, message: message, blocks: blocks, done: make(chan struct{})}
+	t := &turn{kind: journal.KindWork, message: message, blocks: blocks, done: make(chan struct{})}
 	if err := r.saveStart(t); err != nil {
 		return err
 	}
@@ -102,7 +102,7 @@ func (r *runner) tryAgain(ctx context.Context) {
 		if !retry.Due.IsZero() {
 			wait := time.Until(retry.Due)
 			if wait <= 0 {
-				if err := r.begin(r.another(retry, last)); err != nil {
+				if err := r.begin(r.another(last)); err != nil {
 					r.log.Error("the new try did not start", "error", err)
 				}
 				wait = retryDelay
@@ -128,16 +128,12 @@ func (r *runner) pending() (journal.Retry, journal.End) {
 	return retry, debt.End
 }
 
-func (r *runner) another(retry journal.Retry, last journal.End) (journal.Kind, string, []acp.ContentBlock) {
+func (r *runner) another(last journal.End) (message string, blocks []acp.ContentBlock) {
 	here := r.failed != nil && r.failed.id == last.Turn
-	switch {
-	case retry.Kind == journal.KindCompact:
-		return journal.KindCompact, "", r.program.Compact()
-	case here && r.failed.message != "" && !r.failed.shown:
-		return journal.KindWork, r.failed.message, r.failed.blocks
-	default:
-		return journal.KindWork, "", failedPrompt(last.Error, !here && r.hasTask())
+	if here && r.failed.message != "" && !r.failed.shown {
+		return r.failed.message, r.failed.blocks
 	}
+	return "", failedPrompt(last.Error, !here && r.hasTask())
 }
 
 func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcherwire.TurnAnswer, bool) {
@@ -162,7 +158,7 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 				blocks = r.promptFor(q)
 				continue
 			}
-			switch err := r.begin(journal.KindWork, q.Message, blocks); {
+			switch err := r.begin(q.Message, blocks); {
 			case err == nil:
 				had = true
 			case errors.Is(err, journal.ErrStarted), errors.Is(err, errClosing):
