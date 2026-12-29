@@ -99,7 +99,10 @@ async function tenInACall(scenarios: Scenarios, { by, at }: Terminal): Promise<I
   };
 }
 
-/** Each message has one row and one record, and the request of the person's next prompt holds it once. */
+/**
+ * Each message has one row and one record, and the request of the person's next prompt holds it once.
+ * A request without tools only asks for the conversation's title.
+ */
 async function eachReadOnce(
   scenarios: Scenarios,
   terminal: Terminal,
@@ -115,7 +118,12 @@ async function eachReadOnce(
   const prompt = tag("the-person-goes-on");
   await by.prompt(prompt);
   const { input } = await until("the model request with the person's prompt", () =>
-    model.requests.slice(from).find((each) => JSON.stringify(each.input.messages).includes(prompt))
+    model.requests
+      .slice(from)
+      .find(
+        ({ input }) =>
+          (input.tools ?? []).length > 0 && JSON.stringify(input.messages).includes(prompt)
+      )
   );
   assert.deepEqual(
     cards.map(({ words }) => timesRead(input, words)),
