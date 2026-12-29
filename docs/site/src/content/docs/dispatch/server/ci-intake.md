@@ -70,11 +70,20 @@ A changed creation time of `dispatch-ci` records a gap because copies could have
 
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
-A gap is a row of `ci_event_gaps`.
+A gap is a row of `ci_event_gaps`, whose `reason` says why it was written: the intake's finding (`retention_prefix`, `consumer_recreated`, `oldest_uncommitted` or `stream_recreated`), `ci_purge` for a row of `envoy-dispatch ci-purge`, or null for a row written before that column existed or by hand.
 The intake closes a row it wrote for a lost prefix only at a quiet check that finds that the applied position has passed that prefix, or that the stream was re-created.
+While a row the intake wrote is open, a lost prefix of the same stream epoch extends it if it is the newest open row of that epoch, records a lost prefix, and meets the prefix; a consumer re-creation, a re-created stream or an oldest-uncommitted finding extends the newest open row of that epoch wherever it sits; and a lost prefix the rows of that epoch already hold whole writes and changes nothing.
+A prefix that left the stream before the intake read it is a finding too, less every part of it that rows of the same stream epoch already hold: an open row of a lost prefix (or an open row with no reason), or a row marked as a purge.
+First, the intake records the loss of the part inside the prefix of each `ci_purge` row that the command did not mark, since those copies are gone: its purge succeeded and its mark failed, or its purge failed and the copies later left the stream unread.
+It marks that part as a purge and ends it at the time of the check, when the loss became known, which moves the newest gap's end; it marks the open heads owed, though the loss counts nothing more.
+A row that reaches past the prefix is split at the prefix's end: the rest stays an unmarked `ci_purge` row with the row's times and count, so the row's copies count once.
+The command records the loss of the copies its purge removed by the same rule, after the purge.
+The intake writes a row for each part left, and none where those rows hold the whole prefix, when no gap's end moves unless the check marked part of a `ci_purge` row; a part extends the newest open row only where that row records a lost prefix and meets the part, and otherwise is a row of its own, so no row spans messages a purge's row already holds.
+A closed row the intake wrote holds no later loss: a consumer re-creation or an oldest-uncommitted finding writes a one-sequence row for the next sequence, and the loss of that message after the row closed is a new finding.
+Nor does an open marker row: the loss of its sequence while it is open is a row of its own, counted once at the check that finds it.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.
-A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.
+A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding or a lost prefix that extends one adds nothing.
 Each count logs one ERROR line naming its reason.
 The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age;
 `envoy_dispatch_ci_intake_bound` is 1 on the process that holds the intake and is bound to `dispatch-ci`.
@@ -84,19 +93,38 @@ A process that loses the hold sets all three to 0, so the largest value across D
 
 `envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_CI_COPIES` by stream sequence, not by subject, under a writer hold, which no command of this build of `envoy-infra` starts: a purge is a rare operator act.
 The hub refuses it, also under a hold, where the broker's `BROKER_NATS_HOLD_READ` is not `true` or the hub has a layout step.
-It removes every copy below its cutoff:
-`--seq <n>` every copy before sequence `<n>`, and `--all` every copy the stream holds when the command inspects it.
+`--seq <n>` removes every copy before sequence `<n>`, capped at one past the last sequence the command reads when it inspects the stream.
+`--all` removes every copy the stream holds when the command inspects it.
 Take `<n>` from `ENVOY_CI_COPIES` and `dispatch-ci` (`nats stream info ENVOY_CI_COPIES`, `nats consumer info ENVOY_CI_COPIES dispatch-ci`), never from `ENVOY_NOTIFICATIONS`, whose sequences are another stream's.
+Every consumer of `ENVOY_CI_COPIES` loses those copies.
+The command does not purge `ENVOY_NOTIFICATIONS`.
+Before you purge, list the consumers with `nats consumer ls ENVOY_CI_COPIES` and confirm that each can lose those copies.
 It is the only purge that writes gap rows.
 The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its literal subject, and no copy on `ENVOY_CI_COPIES`.
 The command connects as the deployment's operator:
 it presents the operator's platform identity token from that file to the hub's auth service, which answers with the operator's grant for the hold's phase.
 Only the held phase allows the stream's stored-message get and its purge; outside a hold the command fails before it writes a gap or purges.
-Where a copy below the cutoff sits above `dispatch-ci`'s acknowledgement floor, the command records one closed gap row, from the first such copy to the last sequence it purges, with the server's time, before it sends the purge request;
+Where a copy below the cutoff sits above `dispatch-ci`'s acknowledgement floor, the command plans one gap, from the first such copy to the last sequence it purges, with the server's time;
 the span can include messages acknowledged out of order.
-Where the floor already reaches the cutoff, no copy it purges can be unread, unless the stream lost messages and its sequences went back, and it purges without a gap row.
+Before it sends the purge request, it writes closed gap rows with the reason `ci_purge` in one transaction.
+That transaction, the command's transaction after the purge, and each intake check take the advisory lock of the gap rows (`LockCIGapRows`, `packages/envoy/internal/dispatch/cievents/repair_receipts.go`) before they read or write a gap row, so they write one after the other and each reads the rows the one before it committed, also before the intake has stored a position.
+In that transaction it reads the stream again: where the stream was replaced, or the copies at the start of the span left it after the inspection, it writes nothing, purges nothing and exits 1, and the intake records those copies as its own finding; run the command again.
+Otherwise it writes a row for each part of the span that no row of the stream epoch holds, by the intake's rule above, where a `ci_purge` row it has not marked holds its range too: a second run over the same copies writes no second row.
+After the purge succeeds, it records the loss of the part below the cutoff of every unmarked `ci_purge` row of that stream epoch, its own and an earlier run's, since the purge removed those copies, by the intake's rule above, in a transaction of its own under the same lock.
+It marks that part as a purge, ends it at the time of its mark, marks the open heads owed, and splits a row that reaches past the cutoff as the intake splits one, so a shorter run after a failed one marks only the copies it removed, a status stored between the two runs reads as older than the gap, and the recovery of recorded purges can read the marked part before the intake has a position.
+A command that fails after it writes rows leaves them unmarked and exits 1 naming the cause.
+Where the floor already reaches the cutoff, or the stream holds no copy above the floor and below the cutoff, no copy it purges can be unread, unless the stream lost messages and its sequences went back, and it purges without a gap row.
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.
+
+An unmarked `ci_purge` row needs no repair by hand.
+Where the purge succeeded and the mark failed, a rerun of the command with the same `--seq` marks it, and so does the intake check that finds the row's copies gone from the prefix it has not read.
+Where the purge failed, the row stays unmarked while its copies are stored.
+If some or all of them later leave the stream unread, the intake marks the part that left and splits off the rest, and the loss counts once, as the operator's purge, ending at the check that found it.
+A later run with a lower `--seq` marks the part below its cutoff in the same way, ending it at its mark.
+Do not mark a gap row by hand.
+A marked row makes `uncoveredCIGaps` (`packages/envoy/internal/dispatch/delivery/ci_event_intake_gaps.go`) treat the range as already covered: if those sequences later leave the prefix of the same stream epoch, the intake writes no new gap row for that range.
+`uncapturedPurgeGaps` (`packages/envoy/internal/dispatch/cievents/repair_loss.go`) also makes a marked range eligible for loss recovery once it leaves the prefix.
 
 A window in which the listener's CI copies are off (the listener setting `ENVOY_GITHUB_CI_COPIES` unset, or its pin moved back) is no gap of the stream:
 the stream lost nothing, so no gap row records it, and none is written by hand.
