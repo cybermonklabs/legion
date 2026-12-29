@@ -65,6 +65,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	if definition.RolePrompt != nil {
 		writeTaskBriefSection(&text, "Role prompt", *definition.RolePrompt)
 	}
+	if definition.Role == "acceptance" && definition.Agent == "owner" {
+		definition.Text = attempt.Definition.Text
+	}
 	writeTaskBriefSection(&text, "Task instructions", definition.Text)
 	writeTaskBriefSection(&text, "Skills", definition.Guidance.Skills)
 	writeTaskBriefSection(&text, "Docs", definition.Guidance.Docs)
