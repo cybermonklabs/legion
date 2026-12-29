@@ -31,6 +31,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+const interruptTestSession = "6aa5f170-2fe7-4444-a65a-01da43530be1"
+
+const tourPrincipalLogin = "verified-alice"
+
+var tourPrincipal = auth.Principal{Issuer: "https://issuer.tour.example", Subject: "tour-subject-alice"}
+
 const (
 	tourExclusionProject = "TOURROSTER"
 	tourExclusionService = "roster-reader"
@@ -451,5 +457,16 @@ func outageByItsDaemon(t *testing.T, tour *routeTour, key string, body map[strin
 		Path: map[string]string{"key": key},
 		Body: body,
 		As:   tourCaller{Token: token, Broker: caller},
+	}
+}
+
+func roleHolderPublication[T any](issue tourIssue, holders []T) tourRequest {
+	return tourRequest{
+		Path: map[string]string{"key": issue.Key},
+		Body: map[string]any{
+			"holders": holders,
+			"actor":   map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
+		},
+		As: tourBearer("agent-token"),
 	}
 }
