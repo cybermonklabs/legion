@@ -27,14 +27,29 @@ tool_harness_test(
         "daemon_release_gate_test.py",
         "lib/daemon-release-gate-read-developer-box.sh",
         "lib/daemon-release-gate-read-image-clients.sh",
+        "lib/daemon-release-gate-read-running-daemon.sh",
         "lib/daemon-release-gate-read-vm-hub.sh",
-        "scoped-daemon-proof.py",
     ],
     tags = ["block-network"],
     tools = [
         "jq",
         "pyyaml",
     ],
+)
+
+harness_test(
+    name = "scoped_daemon_proof_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "scoped_daemon_proof_test",
+    ],
+    data = [
+        "scoped-daemon-proof.py",
+        "scoped_daemon_proof_test.py",
+    ],
+    tags = ["block-network"],
 )
 
 sh_binary(
