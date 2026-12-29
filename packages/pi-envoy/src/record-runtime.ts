@@ -23,6 +23,7 @@ import type {
   HostRecordPayloads,
   ImportedOutcome,
   RecordView,
+  RowReference,
   Unavailable,
 } from "@legion/envoy-client/host/records";
 import type { RecordsOutage } from "@legion/envoy-client/host/records-outage";
@@ -36,6 +37,11 @@ import {
   hostRecord,
   type RecordHost,
 } from "./host-records";
+import {
+  type HostRecordsProofOperation,
+  hostRecordsProof,
+  provenRecords,
+} from "./host-records-proof";
 import { ENVOY_MESSAGE, hasLastingId } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
@@ -96,6 +102,12 @@ export interface RecordRuntime {
   answering(): boolean;
   untilAnswering(): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
+  reach(
+    step: HostRecordsProofOperation,
+    identity: HandledIdentity,
+    row?: RowReference,
+    closed?: AbortSignal
+  ): Promise<void>;
   showCard(
     identity: HandledIdentity,
     message: CardMessage,
@@ -125,7 +137,7 @@ export interface RecordRuntimeOptions {
 
 export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntime {
   const { host, log } = options;
-  const records = createEntryRecords(host, options.manager);
+  const records = provenRecords(createEntryRecords(host, options.manager));
   const { binding, journal, store } = records;
   const lifetime = new AbortController();
   const { signal } = lifetime;
@@ -202,6 +214,14 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       outcome,
     } as CompletionPayload);
 
+  const reach: RecordRuntime["reach"] = async (step, identity, row, closed) => {
+    await settled(
+      async () =>
+        (await hostRecordsProof(step, { binding, identity, row })) ?? { kind: "found" as const },
+      closed
+    );
+  };
+
   const shown = async (
     identity: HandledIdentity,
     closed?: AbortSignal
@@ -210,6 +230,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       const row = await settled(() => store.findRow(binding, identity), closed);
       if (row.kind !== "found") return undefined;
       if (store.capability !== "confirmed") {
+        await reach("after-confirmRow", identity, row.value, closed);
         return { kind: "conversation", shown: true, row: row.value, writtenAt: Date.now() };
       }
       const confirmed = await settled(() => store.confirmRow(binding, row.value), closed);
@@ -252,6 +273,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
     const row = stored === undefined ? undefined : await records.rowOf(stored.entryId);
     if (row?.kind !== "found") return awaitRow(identity, closed);
+    await reach("after-confirmRow", identity, row.value, closed);
     return {
       kind: "conversation",
       shown: true,
@@ -283,6 +305,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
     await begin();
     await untilAnswering();
+    await reach("before-hand", identity);
     cardsOut.add(identity);
     try {
       return await cardOutcome(identity, send(message, { ...sendOptions, binding: journal }));
@@ -351,6 +374,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       void work.effect.then(settle, settle);
       return work;
     },
+    reach,
     showCard,
     shown,
     async saveEntry(customType, data) {
