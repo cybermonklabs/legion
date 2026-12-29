@@ -23,13 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// proofWriter interposes at completed real reads and writes. Every operation still goes through
-// the real CI writer; the callbacks arrange another writer or a cancellation at that boundary.
 type proofWriter struct {
 	Writer
 	afterRuns     func()
 	afterRequests func()
-	deleteRequest func(context.Context, contracts.CIHead, uint64) error
+	afterLookup   func()
+	deleteRequest func(context.Context, contracts.CIVerifyRequest) error
 	afterCarriage func(cistore.Carriage)
 	afterCarries  func(cistore.Carriage)
 	afterClear    func(bool)
@@ -51,11 +50,19 @@ func (w *proofWriter) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyR
 	return requests, err
 }
 
-func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
-	if w.deleteRequest != nil {
-		return w.deleteRequest(ctx, head, revision)
+func (w *proofWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyRequest, time.Time, bool, error) {
+	request, written, held, err := w.Writer.VerifyRequest(head)
+	if err == nil && w.afterLookup != nil {
+		w.afterLookup()
 	}
-	return w.Writer.DoneVerifying(ctx, head, revision)
+	return request, written, held, err
+}
+
+func (w *proofWriter) DoneVerifying(ctx context.Context, request contracts.CIVerifyRequest) error {
+	if w.deleteRequest != nil {
+		return w.deleteRequest(ctx, request)
+	}
+	return w.Writer.DoneVerifying(ctx, request)
 }
 
 func (w *proofWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {

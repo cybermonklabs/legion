@@ -677,8 +677,8 @@ func TestALaterRerunSettlesAfterARefusedJobList(t *testing.T) {
 					h.rerunListed(rerunFailedJobs("failure"))
 					h.rerunDelivered(rerunFailedJobs("failure"))
 					h.wantRerunHeld(settlements, rerunSettlesIn)
-					if listed := h.github.countPath(rerunJobsPath); listed != 1 {
-						t.Fatalf("GitHub was asked for the run's jobs %d times, want once", listed)
+					if listed := h.github.countPath(rerunJobsPath); listed == 0 || listed > 2 {
+						t.Fatalf("GitHub was asked for the run's jobs %d times, want 1, or 2 where the first changed the record", listed)
 					}
 					h.rerunListed(third())
 					h.rerunDelivered(row.delivered)
