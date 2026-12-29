@@ -306,6 +306,17 @@ def test_an_open_that_failed_to_make_a_file_is_no_write(
     (tmp_path / "file.txt").write_text("there")
     assert stage.run(programs["calls"], "open-new", "file.txt", cwd=tmp_path).stdout == "-1 17\n"
     assert stage.kinds("w") == []
+    assert stage.kinds("l") == [str(tmp_path / "file.txt")]
+
+
+@uses("rename")
+def test_a_rename_that_failed_for_the_new_name_finds_the_old_one(
+    stage: Stage, programs, tmp_path: pathlib.Path
+):
+    (tmp_path / "there").write_text("")
+    assert stage.run(programs["calls"], "rename", "there", "no-folder/x", cwd=tmp_path).stdout == "-1 2\n"
+    assert stage.kinds("s") == [str(tmp_path / "no-folder/x")]
+    assert stage.kinds("l") == [str(tmp_path / "there")]
 
 
 @uses("open")
@@ -318,7 +329,8 @@ def test_an_open_that_asks_for_a_directory_reads_no_file(
     for name, answer in (("file.txt", "-1 20\n"), ("absent", "-1 2\n"), ("folder", "0 0\n")):
         found = stage.run(programs["calls"], "open-directory", name, cwd=tmp_path)
         assert found.stdout == answer
-    assert stage.kinds("s") == [str(tmp_path / "file.txt"), str(tmp_path / "absent")]
+    assert stage.kinds("s") == [str(tmp_path / "absent")]
+    assert stage.kinds("l") == [str(tmp_path / "file.txt")]
     assert str(tmp_path / "folder") in stage.kinds("r")
     assert str(tmp_path / "file.txt") not in stage.kinds("r")
 
@@ -1555,16 +1567,13 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
     ).stdout.strip()
     if not os.path.isabs(runtime):
         pytest.skip("no ThreadSanitizer here")
-    (tmp_path / "nothing.c").write_text("int main(void) { return 0; }\n")
-    nothing = compile_c(tmp_path / "nothing", "-fsanitize=thread", tmp_path / "nothing.c")
-    # Its runtime does not start where the kernel spreads addresses wider than it knows; fixed addresses may help.
-    ways = [[], *([["setarch", "-R"]] if shutil.which("setarch") else [])]
-    for way in ways:
-        tried = subprocess.run([*way, nothing], capture_output=True, text=True)
-        if tried.returncode == 0 and not tried.stderr:
-            break
-    else:
-        pytest.skip(f"ThreadSanitizer does not start here: {tried.stderr.strip()[-200:]}")
+    # Its runtime stops (exit 66) where the kernel gives addresses more random bits than it takes: no random addresses.
+    fixed = ["setarch", "-R"]
+    if not shutil.which("setarch"):
+        pytest.skip("setarch is not here, and ThreadSanitizer needs addresses that are not random")
+    refused = subprocess.run([*fixed, "true"], capture_output=True, text=True)
+    if refused.returncode != 0:
+        pytest.skip(f"setarch -R is refused here: {refused.stderr.strip()[-200:]}")
     flags = shlex.split((CRATE / "watch/cflags").read_text())
     built = tmp_path / "watch-tsan.so"
     subprocess.run(
@@ -1572,7 +1581,7 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
     )
     compile_c(tmp_path / "stress", "-fsanitize=thread", "-pthread", PROGRAMS / "stress.c")
     command = ["env", f"LD_PRELOAD={runtime}:{built}", tmp_path / "stress", "threads", tmp_path]
-    found = stage.run(*way, *command, "20", check=False)
+    found = stage.run(*fixed, *command, "20", check=False)
     assert found.returncode == 0 and "ThreadSanitizer" not in found.stderr, found.stderr[-3000:]
     assert len([1 for text in stage.kinds("r") if "/thread-" in text]) == 20 * 20
 
@@ -1713,12 +1722,10 @@ SYSTEM = Limit("a file of the system or of what is installed")
 LIMITS = " ".join((CRATE / "incremental_watch/__init__.py").read_text().split())
 
 # The findings whose repairs are to fill the cells that fail.
-SOL10 = "sol 10: a look that found something notes nothing"
 SOL11 = "sol 11: a search along PATH notes no place where the program was not"
 SOL12 = "sol 12: a program that is not there notes nothing where it is started"
 SOL13 = "sol 13: the library does not stand in for this function"
 FINDING2 = "finding 2: syscall() with this number notes nothing"
-FINDING3 = "finding 3: a call that failed to make, change or take away a name notes nothing"
 WALK = "a walk from a path that is not there notes nothing"
 CHDIR = "chdir notes nothing"
 DLOPEN = "a dlopen that failed notes nothing"
@@ -1757,10 +1764,8 @@ def looks(names: str, *yes: Note | Limit, to_come: str = "") -> None:
 STATS = "stat stat64 lstat lstat64 fstatat fstatat64 statx __xstat __xstat64 __lxstat __lxstat64 __fxstatat"
 STATS += " __fxstatat64"
 ACCESS = "access faccessat euidaccess eaccess"
-for names in (f"{STATS} {ACCESS}", syscalls("stat lstat newfstatat statx access faccessat faccessat2")):
-    cell(names, "yes", asks("file"), to_come=SOL10)
-    cell(names, "no", asks("absent"))
-    cell(names, "error", RIGHTS)
+looks(f"{STATS} {ACCESS}")
+looks(syscalls("stat lstat newfstatat statx access faccessat faccessat2"))
 looks("realpath old_realpath __realpath_chk canonicalize_file_name")
 looks("statfs statfs64 statvfs statvfs64 pathconf name_to_handle_at", NO_FILE, to_come=SOL13)
 looks(syscalls("statfs name_to_handle_at"), NO_FILE, to_come=FINDING2)
@@ -1772,13 +1777,13 @@ looks(syscalls("utime utimes futimesat utimensat"), TIME, to_come=FINDING2)
 XATTRS = "getxattr lgetxattr listxattr llistxattr setxattr lsetxattr removexattr lremovexattr"
 looks(XATTRS, ATTRIBUTES, to_come=SOL13)
 looks(syscalls(XATTRS), ATTRIBUTES, to_come=FINDING2)
-for names, to_come in (
+for row, to_come in (
     ("readlink readlinkat syscall-readlink syscall-readlinkat", ""),
     ("__readlink_chk __readlinkat_chk", SOL13),
 ):
-    cell(names, "yes", asks("link"), to_come=to_come)
-    cell(names, "no", asks("absent"), to_come=to_come)
-    cell(names, "error", asks("file"), to_come=to_come or SOL10)
+    cell(row, "yes", asks("link"), to_come=to_come)
+    cell(row, "no", asks("absent"), to_come=to_come)
+    cell(row, "error", asks("file"), to_come=to_come)
 
 READS = "open open64 openat openat64 __open_2 __open64_2 __openat_2 __openat64_2 __open __open64 fopen fopen64 freopen"
 READS += " freopen64 syscall-open syscall-openat syscall-openat2 open-path mmap posix_spawn_file_actions_addopen"
@@ -1786,11 +1791,11 @@ cell(READS, "yes", Note("rb", "file"))
 cell(READS, "no", asks("absent"))
 cell(READS, "error", RIGHTS)
 cell("open-write creat creat64 syscall-creat fopen-w", "yes", Note("w", "file"))
-cell("open-write creat creat64 syscall-creat fopen-w", "no", asks("absent/new"), to_come=FINDING3)
-cell("open-write creat creat64 syscall-creat fopen-w", "error", asks("dir"), to_come=FINDING3)
+cell("open-write creat creat64 syscall-creat fopen-w", "no", asks("absent/new"))
+cell("open-write creat creat64 syscall-creat fopen-w", "error", asks("dir"))
 cell("open-new fopen-x", "yes", Note("w", "new"))
-cell("open-new fopen-x", "no", asks("absent/new"), to_come=FINDING3)
-cell("open-new fopen-x", "error", asks("file"), to_come=FINDING3)
+cell("open-new fopen-x", "no", asks("absent/new"))
+cell("open-new fopen-x", "error", asks("file"))
 cell("open-both open-append fopen-a open-change fopen-r+", "yes", Note("b", "file"))
 cell("open-both open-append fopen-a", "no", asks("absent/new"))
 cell("open-change fopen-r+", "no", asks("absent"))
@@ -1798,9 +1803,9 @@ cell("open-both open-append fopen-a open-change fopen-r+", "error", asks("dir"))
 cell("open-directory", "yes", Note("rd", "dir"))
 cell("open-directory", "no", asks("absent"))
 cell("open-directory", "error", asks("file"))
-cell("open-tmpfile", "yes", asks("dir"), to_come=SOL10)
-cell("open-tmpfile", "no", asks("absent"), to_come=FINDING3)
-cell("open-tmpfile", "error", asks("file"), to_come=FINDING3)
+cell("open-tmpfile", "yes", asks("dir"))
+cell("open-tmpfile", "no", asks("absent"))
+cell("open-tmpfile", "error", asks("file"))
 MKSTEMPS = "mkstemp mkstemp64 mkostemp mkostemp64 mkstemps mkstemps64 mkostemps mkostemps64"
 cell(MKSTEMPS, "yes", Note("w", "dir/t*"), to_come=SOL13)
 cell("mkstemp mkdtemp", "no", asks("absent*"), to_come=SOL13)
@@ -1821,26 +1826,26 @@ cell("syscall-getdents", "yes", Note("d", "dir"), to_come=FINDING2)
 cell("getdirentries getdirentries64", "yes", Note("d", "dir"), to_come=SOL13)
 
 cell("mkdir mkdirat syscall-mkdir syscall-mkdirat", "yes", Note("m", "new"))
-cell("mkdir mkdirat syscall-mkdir", "no", asks("absent/new"), to_come=FINDING3)
-cell("mkdir mkdirat syscall-mkdir", "error", asks("file"), to_come=FINDING3)
+cell("mkdir mkdirat syscall-mkdir", "no", asks("absent/new"))
+cell("mkdir mkdirat syscall-mkdir", "error", asks("file"))
 cell("mkfifo mkfifoat mknod mknodat", "yes", Note("w", "new"), to_come=SOL13)
 cell("syscall-mknod syscall-mknodat", "yes", Note("w", "new"), to_come=FINDING2)
 cell("mkfifo mknod", "no", asks("absent/new"), to_come=SOL13)
 cell("mkfifo mknod", "error", asks("file"), to_come=SOL13)
 cell("rename renameat renameat2 syscall-rename", "yes", Note("w", "new"), Note("g", "file"))
-cell("rename renameat renameat2 syscall-rename", "no", asks("absent"), to_come=FINDING3)
-cell("rename renameat syscall-rename", "error", asks("dir"), to_come=FINDING3)
-cell("renameat2", "error", asks("link"), to_come=FINDING3)
+cell("rename renameat renameat2 syscall-rename", "no", asks("absent"))
+cell("rename renameat syscall-rename", "error", asks("dir"))
+cell("renameat2", "error", asks("link"))
 LINKS = "link linkat syscall-link syscall-linkat symlink symlinkat syscall-symlink syscall-symlinkat"
 cell(LINKS, "yes", Note("w", "new"))
-cell("link linkat syscall-link", "no", asks("absent"), to_come=FINDING3)
-cell("symlink symlinkat syscall-symlink", "no", asks("absent/new"), to_come=FINDING3)
-cell("link linkat syscall-link symlink symlinkat", "error", asks("dir"), to_come=FINDING3)
+cell("link linkat syscall-link", "no", asks("absent"))
+cell("symlink symlinkat syscall-symlink", "no", asks("absent/new"))
+cell("link linkat syscall-link symlink symlinkat", "error", asks("dir"))
 cell("unlink unlinkat remove syscall-unlink syscall-unlinkat", "yes", Note("g", "file"))
 cell("rmdir syscall-rmdir", "yes", Note("g", "empty"))
-cell("unlink unlinkat remove syscall-unlink rmdir syscall-rmdir", "no", asks("absent"), to_come=FINDING3)
-cell("unlink syscall-unlink", "error", asks("dir"), to_come=FINDING3)
-cell("unlinkat remove rmdir syscall-rmdir", "error", Note("d", "dir"), to_come=FINDING3)
+cell("unlink unlinkat remove syscall-unlink rmdir syscall-rmdir", "no", asks("absent"))
+cell("unlink syscall-unlink", "error", asks("dir"))
+cell("unlinkat remove rmdir syscall-rmdir", "error", Note("d", "dir"))
 cell("truncate truncate64", "yes", Note("w", "file"), to_come=SOL13)
 cell("truncate-keep", "yes", Note("b", "file"), to_come=SOL13)
 cell("truncate", "no", asks("absent"), to_come=SOL13)
@@ -1895,7 +1900,7 @@ def test_each_row_of_the_table_has_a_cell_and_each_cell_a_row():
 
 def test_each_function_that_the_library_stands_in_for_has_a_row():
     source = (CRATE / "watch/watch.c").read_text()
-    stood_in = set(re.findall(r"STAND\((\w+),", source))
+    stood_in = set(re.findall(r"(?<!#define )STAND\((\w+),", source))
     assert stood_in, "no STAND( in watch.c"
     assert sorted(stood_in - {row.split(" ")[0].split("-")[0] for row in rows()}) == []
 
@@ -1927,12 +1932,12 @@ def cell_directory(place: pathlib.Path, cells: dict[str, pathlib.Path]) -> None:
     (place / "closed/file").write_text("closed")
     (place / "closed").chmod(0)
     (place / "link").symlink_to("file")
-    shutil.copy(cells["cells"], place / "prog")
+    os.link(cells["cells"], place / "prog")
     (place / "plain").write_text("plain")
     (place / "bin1").mkdir()
     (place / "bin2").mkdir()
-    shutil.copy(cells["cells"], place / "bin2/prog2")
-    shutil.copy(cells["lib.so"], place / "lib.so")
+    os.link(cells["cells"], place / "bin2/prog2")
+    os.link(cells["lib.so"], place / "lib.so")
 
 
 VARIABLE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*) ([0-9a-f]{16})")

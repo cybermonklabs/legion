@@ -21,9 +21,13 @@
 //   r w b                  a file opened to read, to write anew, or to change (for both, or to append), after the call;
 //                          w only where it worked. w is also the new name of a rename or a link, after the call, where
 //                          it worked
-//   d                      a directory listed, after the call; by fts, as fts_read gives the directory
-//   s                      a look at a path that found nothing (ENOENT, ENOTDIR), after the call
-//   l                      a link or a real path that was read, after the call, where there was an answer
+//   d                      a directory listed, after the call; by fts, as fts_read gives the directory. Also one that a
+//                          call failed to take away or to put in place of, since it was not empty
+//   s                      a look at a path that found nothing (ENOENT, ENOTDIR), after the call. Also a name that a call
+//                          failed to make, change or take away, where nothing is there after the call
+//   l                      a look at a path that found something, a link or a real path that was read, or the directory
+//                          of an unnamed file (O_TMPFILE), after the call. Also a name that a call failed to make, change
+//                          or take away, where something is there after the call
 //   m                      a directory that was made, after the call, where it was
 //   g                      a file or directory that was removed, or the old name of a rename, after the call, where it
 //                          worked
@@ -548,9 +552,10 @@ static void note_at(char kind, unsigned what, int dir, const char *path, const v
     errno = before;
 }
 
-// After a look: a note where it found nothing.
+// After a look: s where it found nothing, l where it found something.
 static long looked(long answer, int dir, const char *path, const void *from) {
-    if (answer < 0 && (errno == ENOENT || errno == ENOTDIR)) note_at('s', LOOKS, dir, path, from);
+    if (answer >= 0) note_at('l', LOOKS, dir, path, from);
+    else if (errno == ENOENT || errno == ENOTDIR) note_at('s', LOOKS, dir, path, from);
     return answer;
 }
 
@@ -563,26 +568,54 @@ static long looked_stat(long answer, mode_t mode, int dir, const char *path, con
     return answer;
 }
 
-// After a call that reads a link or makes a real path: an l where it had an answer.
+// After a call that reads a link or makes a real path: an l where it had an answer. A readlink that found what is no link
+// (EINVAL) has an answer.
 static long answered(int worked, int dir, const char *path, const void *from) {
     if (worked) note_at('l', LOOKS, dir, path, from);
     else if (errno == ENOENT || errno == ENOTDIR) note_at('s', LOOKS, dir, path, from);
     return worked;
 }
 
+// After a call that failed to make, change or take away a name: what the failure depended on. ENOENT and ENOTDIR can be
+// about another part of the path or the other name, so an s only where nothing is there when this looks, else an l. An
+// l for a name that was there (EEXIST, EISDIR), a d for a directory that was not empty where it is the one that `lists`.
+// Nothing where the arguments were bad.
+static void failed_at(int error, int lists, unsigned what, int dir, const char *path, const void *from) {
+    char kind = 0;
+    if (error == ENOENT || error == ENOTDIR) {
+        struct stat s;
+        long there = path ? K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW) : -EFAULT;
+        kind = there == -ENOENT || there == -ENOTDIR ? 's' : 'l';
+    } else if (error == EEXIST || error == EISDIR || (error == ENOTEMPTY && !lists)) kind = 'l';
+    else if (error == ENOTEMPTY) kind = 'd';
+    if (kind) note_at(kind, what, dir, path, from);
+    else left_out(what, dir, from);
+}
+
 static long made(long answer, char kind, unsigned what, int dir, const char *path, const void *from) {
     if (answer == 0) note_at(kind, what, dir, path, from);
-    else left_out(what, dir, from);
+    else failed_at(errno, kind == 'g', what, dir, path, from);
     return answer;
 }
 
-// After a rename that worked: the new name w, and the old one g, or w where the two were swapped (RENAME_EXCHANGE).
+// After a rename that worked: the new name w, and the old one g, or w where the two were swapped (RENAME_EXCHANGE). Where
+// it failed, what that depended on, of both names.
 static long moved(long answer, int od, const char *old, int nd, const char *new, unsigned flags, const void *from) {
-    int out = left_out(RENAMES, nd, from) && od == AT_FDCWD;
-    if (answer == 0 && !out) {
+    int error = errno;
+    if (left_out(RENAMES, nd, from) && od == AT_FDCWD) return answer;
+    if (answer == 0) {
         note_at('w', 0, nd, new, from);
         note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);
-    }
+    } else failed_at(error, 0, 0, od, old, from), failed_at(error, 1, 0, nd, new, from);
+    return answer;
+}
+
+// After a link: the new name w where it worked; where it failed, what that depended on, of both names.
+static long linked(long answer, int od, const char *old, int nd, const char *new, const void *from) {
+    int error = errno;
+    if (answer == 0) note_at('w', LINKS, nd, new, from);
+    else if (!(left_out(LINKS, nd, from) && od == AT_FDCWD))
+        failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);
     return answer;
 }
 
@@ -680,11 +713,14 @@ static void names_before(int dir, const char *path, int replaces, const void *fr
     give_room(room);
 }
 
-// After an open: what it opened for, but a file to write anew only where it worked, since one that was there is not new. One
-// that asks for a directory and finds none reads nothing: it is a look.
+// After an open: what it opened for, but a file to write anew only where it worked, since one that was there is not new;
+// where it failed, what that depended on. One that asks for a directory and finds none reads nothing: it is a look. An
+// unnamed file (O_TMPFILE) asks for its directory.
 static long opened(long answer, int flags, int dir, const char *path, const void *from) {
-    if ((flags & O_TMPFILE) == O_TMPFILE || (answer < 0 && KIND(flags) == 'w')) left_out(OPENS, dir, from);
-    else if (answer < 0 && (flags & O_DIRECTORY) && (errno == ENOTDIR || errno == ENOENT)) note_at('s', OPENS, dir, path, from);
+    int unnamed = (flags & O_TMPFILE) == O_TMPFILE, error = errno;
+    int looks = (flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT);
+    if (unnamed && answer >= 0) note_at('l', OPENS, dir, path, from);
+    else if (answer < 0 && (unnamed || looks || KIND(flags) == 'w')) failed_at(error, 0, OPENS, dir, path, from);
     else took(answer, KIND(flags), OPENS, dir, path, from);
     return answer;
 }
@@ -1757,13 +1793,13 @@ OUT int eaccess(const char *p, int m) {
 OUT ssize_t readlink(const char *restrict p, char *restrict b, size_t n) {
     REAL(readlink, -1);
     ssize_t answer = real_(p, b, n);
-    answered(answer >= 0, AT_FDCWD, p, FROM);
+    answered(answer >= 0 || errno == EINVAL, AT_FDCWD, p, FROM);
     return answer;
 }
 OUT ssize_t readlinkat(int d, const char *restrict p, char *restrict b, size_t n) {
     REAL(readlinkat, -1);
     ssize_t answer = real_(d, p, b, n);
-    answered(answer >= 0, d, p, FROM);
+    answered(answer >= 0 || errno == EINVAL, d, p, FROM);
     return answer;
 }
 OUT char *realpath(const char *restrict p, char *restrict b) {
@@ -1821,12 +1857,12 @@ OUT int renameat2(int od, const char *old, int nd, const char *new, unsigned fla
 OUT int link(const char *old, const char *new) {
     REAL(link, -1);
     names_before(AT_FDCWD, new, 0, FROM);
-    return (int)made(real_(old, new), 'w', LINKS, AT_FDCWD, new, FROM);
+    return (int)linked(real_(old, new), AT_FDCWD, old, AT_FDCWD, new, FROM);
 }
 OUT int linkat(int od, const char *old, int nd, const char *new, int flags) {
     REAL(linkat, -1);
     names_before(nd, new, 0, FROM);
-    return (int)made(real_(od, old, nd, new, flags), 'w', LINKS, nd, new, FROM);
+    return (int)linked(real_(od, old, nd, new, flags), od, old, nd, new, FROM);
 }
 OUT int symlink(const char *target, const char *new) {
     REAL(symlink, -1);
@@ -1945,15 +1981,16 @@ long watched_syscall(long number, ...) {
         break;
     case SYS_stat: case SYS_lstat: case SYS_access: looked(answer, AT_FDCWD, first, from); break;
     case SYS_newfstatat: case SYS_statx: case SYS_faccessat: case SYS_faccessat2: looked(answer, dir, second, from); break;
-    case SYS_readlink: answered(answer >= 0, AT_FDCWD, first, from); break;
-    case SYS_readlinkat: answered(answer >= 0, dir, second, from); break;
+    case SYS_readlink: answered(answer >= 0 || errno == EINVAL, AT_FDCWD, first, from); break;
+    case SYS_readlinkat: answered(answer >= 0 || errno == EINVAL, dir, second, from); break;
     case SYS_mkdir: made(answer, 'm', MAKES, AT_FDCWD, first, from); break;
     case SYS_mkdirat: made(answer, 'm', MAKES, dir, second, from); break;
     case SYS_rename: moved(answer, AT_FDCWD, first, AT_FDCWD, second, 0, from); break;
-    case SYS_link: case SYS_symlink: made(answer, 'w', LINKS, AT_FDCWD, second, from); break;
+    case SYS_link: linked(answer, AT_FDCWD, first, AT_FDCWD, second, from); break;
+    case SYS_symlink: made(answer, 'w', LINKS, AT_FDCWD, second, from); break;
     case SYS_renameat: moved(answer, dir, second, (int)a[2], (const char *)a[3], 0, from); break;
     case SYS_renameat2: moved(answer, dir, second, (int)a[2], (const char *)a[3], (unsigned)a[4], from); break;
-    case SYS_linkat: made(answer, 'w', LINKS, (int)a[2], (const char *)a[3], from); break;
+    case SYS_linkat: linked(answer, dir, second, (int)a[2], (const char *)a[3], from); break;
     case SYS_symlinkat: made(answer, 'w', LINKS, (int)a[1], (const char *)a[2], from); break;
     case SYS_getdents64: took(answer, 'd', LISTS, dir, ".", from); break;
     case SYS_unlink: case SYS_rmdir: made(answer, 'g', REMOVES, AT_FDCWD, first, from); break;

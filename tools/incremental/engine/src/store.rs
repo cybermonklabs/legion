@@ -430,9 +430,15 @@ impl Store {
         self.replace(&self.dir.join("stamps"), &file::write_stamps(stamps))
     }
 
-    /// Keeps these layers in place of those before.
+    /// Keeps these layers in place of those before. Somebody can have removed their directory during the run, since they only
+    /// save time, and that ends no run.
     pub fn keep_layers(&self, maker: &Maker, askers: &[Rc<String>], layers: &Map<Key, Layer>) -> Result<()> {
-        self.replace(&self.dir.join(layers_of(maker)), &file::write_layers(&self.facts, maker, askers, layers))
+        let (dir, path) = (self.dir.join("layers"), self.dir.join(layers_of(maker)));
+        let bytes = file::write_layers(&self.facts, maker, askers, layers);
+        self.replace(&path, &bytes).or_else(|_| {
+            fs::create_dir_all(&dir).on(dir.display())?;
+            self.replace(&path, &bytes)
+        })
     }
 
     /// Keeps these lists, and gives the name of their file. A list that they name and that is not among them is kept already.

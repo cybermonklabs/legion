@@ -307,6 +307,7 @@ import contextlib, os
 def use():
     open('words.txt').read()
     os.path.getsize('words.txt')
+    os.close(os.open('words.txt', os.O_RDONLY))
     os.environ.get('HOSTS')
     os.listdir('.')
     os.makedirs('outputs', exist_ok=True)
@@ -373,6 +374,8 @@ FOUND = {
     "os.path.getsize('words.txt')": {},
     "open('no')": {"no": None},
     "open('words.txt')": {},
+    "os.path.exists('words.txt'); open('words.txt')": {},
+    "os.path.isdir('notes'); os.open('notes', os.O_RDONLY)": {},
     "os.mkdir('notes')": {"notes": "directory"},
     "os.remove('no')": {"no": None},
     # Somebody else makes it: after the look, and between two of them.
@@ -563,22 +566,13 @@ def test_other_threads_are_heard_while_the_watch_does_something_of_its_own(
 ) -> None:
     (root / "words.txt").write_text("old")
 
-    class Path:
-        def __fspath__(self) -> str:
-            other = threading.Thread(target=lambda: open("words.txt").read())
+    def work() -> None:
+        other = threading.Thread(target=lambda: open("words.txt").read())
+        with _hooks.quiet():
             other.start()
             other.join()
-            return "/bin/true"
 
-    assert (
-        "words.txt"
-        in stage(lambda: _hooks._hear_text(_told(), (Path(), ["true"], None, None)))["files"]
-    )
-
-
-def _told() -> _hooks.Listener:
-    assert _hooks.listener is not None
-    return _hooks.listener
+    assert "words.txt" in stage(work)["files"]
 
 
 @pytest.mark.parametrize(
@@ -586,6 +580,7 @@ def _told() -> _hooks.Listener:
     [
         (lambda: open("words.txt").read(), "read"),
         (lambda: os.path.getsize("words.txt"), "read"),
+        (lambda: os.path.getsize("words.txt"), "found"),
         (lambda: os.environ.get("LEVEL"), "variable"),
         (lambda: importlib.util.find_spec("no_such_module"), "look_for"),
     ],
@@ -1291,6 +1286,192 @@ def test_a_path_is_asked_for_its_text_once(root: pathlib.Path, stage: Finish) ->
     (root / "words.txt").write_text("x")
     assert used(stage(lambda: os.stat(path))) == {"files": ["words.txt"]}
     assert path.times == 1
+
+
+class Asked:
+    """A path that says how often it was asked for its text."""
+
+    def __init__(self, text: str) -> None:
+        self.text, self.times = text, 0
+
+    def __fspath__(self) -> str:
+        self.times += 1
+        return self.text
+
+
+class AskedPath(pathlib.PosixPath):
+    times = 0
+
+    def __str__(self) -> str:
+        self.times += 1
+        return super().__str__()
+
+
+class AskedVariables(dict[str, str]):
+    times = 0
+
+    def __getattribute__(self, name: str) -> object:
+        if name in {"items", "keys", "values"}:
+            self.times += 1
+        return super().__getattribute__(name)
+
+
+STARTS: dict[str, Callable[..., object]] = {
+    "a command": lambda tool, script, _: subprocess.run([tool, script], check=True),
+    "a program alone": lambda tool, *_: subprocess.run(tool, stdin=subprocess.DEVNULL, check=True),
+    "with its program apart": lambda tool, script, _: subprocess.run(
+        ["sh", script], executable=tool, check=True
+    ),
+    "in a directory": lambda tool, script, folder: subprocess.run(
+        [tool, script], cwd=folder, check=True
+    ),
+    "without a copy of the descriptors": lambda tool, script, _: subprocess.run(
+        [tool, script], close_fds=False, check=True
+    ),
+    "by its own call": lambda tool, script, _: os.waitpid(
+        os.posix_spawn(tool, [tool, script], os.environ), 0
+    ),
+    "that was searched for": lambda tool, *_: shutil.which(tool),
+}
+
+
+@pytest.mark.parametrize("kind", [Asked, AskedPath])
+@pytest.mark.parametrize("start", STARTS.values(), ids=STARTS)
+def test_a_program_is_asked_for_its_text_as_often_as_without_the_watch(
+    start: Callable[..., object],
+    kind: type[Asked | AskedPath],
+    root: pathlib.Path,
+    stage: Finish,
+) -> None:
+    (root / "level.sh").write_text("true")
+
+    def times() -> list[int]:
+        asked = [kind("/bin/sh"), kind("level.sh"), kind(".")]
+        start(*asked)
+        return [one.times for one in asked]
+
+    before = times()
+    seen: list[list[int]] = []
+    stage(lambda: seen.append(times()))
+    assert seen == [before] and any(before)
+
+
+def test_the_variables_for_a_program_are_asked_for_as_often_as_without_the_watch(
+    stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LEVEL", "1")
+    before, given = AskedVariables(LEVEL="1"), AskedVariables(LEVEL="1")
+
+    def work(variables: AskedVariables) -> None:
+        subprocess.run(["/bin/sh", "-c", "echo $LEVEL"], env=variables, check=True)
+
+    work(before)
+    assert "LEVEL" in stage(lambda: work(given))["variables"]
+    assert given.times == before.times > 0
+
+
+def test_a_variable_for_a_program_can_be_a_path(
+    stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LEVEL", "1")
+
+    def work() -> None:
+        path = {"LEVEL": pathlib.Path("1")}
+        subprocess.run(["/bin/sh", "-c", "echo $LEVEL"], env=path, check=True)
+
+    assert "LEVEL" in stage(work)["variables"]
+
+
+def test_a_command_whose_paths_the_project_makes_is_looked_through(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "level.sh").write_text("echo $LEVEL")
+    record = stage(lambda: subprocess.run([Asked("/bin/sh"), Asked("level.sh")], check=True))
+    assert record["files"] == ["level.sh"] and "LEVEL" in record["variables"]
+    assert not any(said.startswith("nobody looked") for said in record["missed"])
+
+
+@pytest.mark.parametrize("way", ["with its program apart", "in a directory", "by its own call"])
+def test_a_command_of_which_only_the_project_knows_a_path_is_said(
+    way: str, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "level.sh").write_text("true")
+    asked = Asked("/bin/sh"), Asked("level.sh"), Asked(".")
+    assert any(
+        "an object of the project" in said for said in stage(lambda: STARTS[way](*asked))["missed"]
+    )
+    plain = pathlib.Path("/bin/sh"), pathlib.Path("level.sh"), pathlib.Path(".")
+    assert not any("an object" in said for said in stage(lambda: STARTS[way](*plain))["missed"])
+
+
+def _in_folder(folder: str, opens: Callable[[int], object]) -> None:
+    at = os.open(folder, os.O_RDONLY)
+    try:
+        opens(at)
+    finally:
+        os.close(at)
+
+
+FROM_A_FOLDER: dict[str, tuple[Callable[[], object], dict[str, object]]] = {
+    "an open": (
+        lambda: _in_folder("sub", lambda at: os.close(os.open("data", os.O_RDONLY, dir_fd=at))),
+        {"files": ["sub", "sub/data"]},
+    ),
+    "an open and another one after it": (
+        lambda: _in_folder(
+            "sub",
+            lambda at: (
+                os.close(os.open("data", os.O_RDONLY, dir_fd=at)),
+                open("other").read(),
+            ),
+        ),
+        {"files": ["other", "sub", "sub/data"]},
+    ),
+    "a listing": (
+        lambda: _in_folder("sub", os.listdir),
+        {"files": ["sub"], "dirs": ["sub"]},
+    ),
+    "a listing with the kinds": (
+        lambda: _in_folder("sub", lambda at: list(os.scandir(at))),
+        {"files": ["sub"], "dirs": ["sub"]},
+    ),
+    "an open of nothing": (
+        lambda: _in_folder("sub", lambda at: _fails_to_open("none", at)),
+        {"files": ["sub", "sub/none"]},
+    ),
+    "an opener": (
+        lambda: _in_folder(
+            "sub",
+            lambda at: open(
+                "data", opener=lambda name, flags: os.open(name, flags, dir_fd=at)
+            ).read(),
+        ),
+        {"files": ["data", "sub", "sub/data"]},
+    ),
+    "a removal of a tree": (
+        lambda: (os.makedirs("new/data"), shutil.rmtree("new")),
+        {},
+    ),
+    "a file with a name for a while": (
+        lambda: tempfile.NamedTemporaryFile(dir="sub").close(),
+        {},
+    ),
+}
+
+
+def _fails_to_open(name: str, at: int) -> None:
+    with pytest.raises(FileNotFoundError):
+        os.open(name, os.O_RDONLY, dir_fd=at)
+
+
+@pytest.mark.parametrize(("work", "record"), FROM_A_FOLDER.values(), ids=FROM_A_FOLDER)
+def test_a_path_from_an_open_directory_counts_where_it_is(
+    work: Callable[[], object], record: dict[str, object], root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "sub").mkdir()
+    (root / "sub/data").write_text("old")
+    (root / "other").write_text("old")
+    assert used(stage(work)) == record
 
 
 def test_a_search_for_a_program_counts_by_where_it_leads(stage: Finish) -> None:

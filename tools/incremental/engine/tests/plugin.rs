@@ -1776,3 +1776,18 @@ fn an_answer_is_asked_anew_and_compared_where_it_says_that_nothing_changed() {
         assert_eq!(found.iter().map(texts).collect::<Vec<_>>(), expected, "{says}");
     }
 }
+
+/// The layers only save time, so somebody can remove them at any moment, also with their directory.
+#[test]
+fn a_run_during_which_the_layers_are_removed_ends_well() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let layers = scratch.store_dir().join("layers");
+    let run = |name: &str| {
+        fs::remove_dir_all(&layers).unwrap();
+        done(name, vec![Asked::Alone(file("in"))])
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    assert_eq!(names(&layers).len(), 1);
+}

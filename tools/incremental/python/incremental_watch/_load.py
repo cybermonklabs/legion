@@ -29,7 +29,7 @@ _INSTALLED = f"{os.sep}site-packages{os.sep}"
 _HERE = os.path.join(os.path.dirname(__file__), "")
 
 type _Stamp = tuple[int | str | None, ...] | None  # None where nothing is there
-type _Read = tuple[str, str, tuple[str, ...]]  # as in `_Load.found`, and the libraries that asked
+type _Read = tuple[str, str, tuple[str, ...]]  # as in `_Load.uses`, and the libraries that asked
 
 
 class _Load:
@@ -39,7 +39,7 @@ class _Load:
 
     def __init__(self, root: str, until: str, own: tuple[str, ...]) -> None:
         self.under = os.path.join(root, "")
-        self.found: dict[str, dict[str, None]] = {"file": {}, "dir": {}, "link": {}}
+        self.uses: dict[str, dict[str, None]] = {"file": {}, "dir": {}, "link": {}}
         self.by_libraries: dict[_Read, _Stamp] = {}
         self.before: dict[_Read, _Stamp] = {}
         self.since = time.monotonic_ns(), time.time_ns()
@@ -53,7 +53,7 @@ class _Load:
         # No stage makes a library, where they lie below the root.
         if not (path + "/").startswith(self.under) or _INSTALLED in path:
             return
-        self.found[kind][path] = None
+        self.uses[kind][path] = None
         if is_python and (by := self._asked_by()):
             self.by_libraries.setdefault((kind, path, by), _stamp(kind, path))
 
@@ -213,7 +213,7 @@ def questions() -> tuple[list[dict[str, str]], tuple[int, int]]:
         raise RuntimeError("no load has begun")
     asked = [
         {kind: path[len(_load.under) :] or "."}
-        for kind, paths in _load.found.items()
+        for kind, paths in _load.uses.items()
         for path in sorted(paths)
     ]
     then, at = _load.since
