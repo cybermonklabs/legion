@@ -4,6 +4,7 @@ func main() {
 	startup := prepareStartup()
 	defer startup.stopSignals()
 	defer startup.cancel()
+	defer startup.startAccessLines()()
 	closeStream, closeNATS := startup.connectMessageBus()
 	defer closeNATS()
 	defer closeStream()

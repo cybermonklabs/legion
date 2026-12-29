@@ -52,9 +52,9 @@ func (s *server) queueForUnknownSession(
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	if duplicate {
-		return sendOutcome{duplicate: true, queued: true}, nil
+		return sendOutcome{duplicate: true, queued: true, destination: "session"}, nil
 	}
-	return sendOutcome{envelopeID: &envelope.EventID, queued: true}, nil
+	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session"}, nil
 }
 
 var (
