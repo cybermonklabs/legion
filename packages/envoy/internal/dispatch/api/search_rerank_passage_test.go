@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 )
 
@@ -45,6 +48,21 @@ func TestRerankPassageIsTheOneThatBestMatchesTheQuery(t *testing.T) {
 	}
 }
 
+func TestASearchWhoseTimeIsUpSendsTheRerankerNothing(t *testing.T) {
+	t.Parallel()
+	ctx, leave := context.WithTimeout(t.Context(), 0)
+	defer leave()
+	page := searchPage{inputs: []rerank.Input{{Text: "heron"}}}
+	page.Results = make([]displaymodel.SearchResult, 1)
+	ranker := SearchReranking{Timeout: time.Minute, Client: rerankForTest(func(context.Context, string, []rerank.Input) ([]int, error) {
+		t.Error("the reranker was called after the search's time was up")
+		return []int{0}, nil
+	})}
+	if err := ranker.finishPage(ctx, searchParameters{text: "heron", limit: 1}, &page); err != nil || page.RerankFallback != searchOutcomeTimedOut {
+		t.Errorf("the page ends with %v and fallback %q, want the fused order and %q", err, page.RerankFallback, searchOutcomeTimedOut)
+	}
+}
+
 func TestTheRerankOpeningCrossesAPassageBoundary(t *testing.T) {
 	t.Parallel()
 	first := strings.Repeat("a", searchRerankCharacters-1)
@@ -64,7 +82,9 @@ func TestTheRerankerReadsAResultsOpeningAndItsBestPassage(t *testing.T) {
 		{Text: "The heron ledger opens here. " + filler},
 		{Text: "The heron ledger opens here.\n\n" + filler},
 	}}
-	page.excerptRerankInputs("heron ledger")
+	if err := page.excerptRerankInputs(t.Context(), "heron ledger"); err != nil {
+		t.Fatal(err)
+	}
 	long, short, early, stub := page.inputs[0], page.inputs[1], page.inputs[2], page.inputs[3]
 	if utf8.RuneCountInString(early.Text) <= searchRerankCharacters || early.Passage != "" || !strings.HasPrefix(early.Text, "The heron ledger opens here.") {
 		t.Errorf("a match in a first passage longer than the opening sends %q and passage %q, want that passage once", early.Text, early.Passage)

@@ -39,9 +39,12 @@ func (p *searchPage) addRerankInput(kind, key, title, document, indexed string) 
 	p.inputs = append(p.inputs, rerank.Input{Kind: kind, OwnerKey: key, OwnerTitle: title, DocumentName: document, Text: indexed})
 }
 
-func (p *searchPage) excerptRerankInputs(query string) {
+func (p *searchPage) excerptRerankInputs(ctx context.Context, query string) error {
 	terms := rerankTerms(query)
 	for i := range p.inputs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		passages := rerankPassages(p.inputs[i].Text)
 		p.inputs[i].Text = rerankOpening(passages)
 		if best := bestRerankPassage(terms, passages); best > 0 {
@@ -50,6 +53,7 @@ func (p *searchPage) excerptRerankInputs(query string) {
 			p.inputs[i].Text = passages[0]
 		}
 	}
+	return nil
 }
 
 func skipSearchRerank(ctx context.Context) {
@@ -67,8 +71,11 @@ func (r SearchReranking) finishPage(ctx context.Context, params searchParameters
 	step := trace.start(searchStepRerank)
 	bound, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
-	page.excerptRerankInputs(params.text)
-	positions, err := r.Client.Rerank(bound, params.text, page.inputs)
+	var positions []int
+	err := page.excerptRerankInputs(bound, params.text)
+	if err == nil {
+		positions, err = r.Client.Rerank(bound, params.text, page.inputs)
+	}
 	outcome := "reranked"
 	ended := ctx.Err()
 	if ended != nil && !errors.Is(ended, context.DeadlineExceeded) {
