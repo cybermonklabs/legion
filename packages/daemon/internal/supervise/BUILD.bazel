@@ -101,6 +101,7 @@ go_test(
         "cyberpolicy_test.go",
         "deadprocess_test.go",
         "death_cause_test.go",
+        "decision_error_level_test.go",
         "delivery_branch_test.go",
         "delivery_round_test.go",
         "delivery_start_line_test.go",
