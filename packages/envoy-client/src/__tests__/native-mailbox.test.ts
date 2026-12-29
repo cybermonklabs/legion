@@ -24,6 +24,7 @@ import {
   saveGap,
   standingPlace,
   takePage,
+  outdateReads,
 } from "../native/mailbox";
 
 const spot = (seq: number, log_seq = seq * 10, log_id = "l1"): Spot => ({
@@ -898,9 +899,25 @@ test("RD1: 250 copies come in three pages, each asked for once the one before it
   expect(readWanted(state, free)).toBeUndefined();
 });
 
+test("FO6: a read from before a lost list counts for nothing, and what it was for stays owed", () => {
+  const owed = { ...ready(), reach: 41n };
+  const read = readWanted(owed, { now: 0, isFree: true });
+  if (read === undefined) throw new Error("no read is due");
+  const state = outdateReads(owed);
+  const taken = takePage(state, read, mailPage([copy(41)], spot(41)), new Set(), 0, () => 0);
+  expect(taken.kind).toBe("stale");
+  expect(taken.copies).toEqual([]);
+  expect(readWanted(taken.state, { now: 0, isFree: true })).toMatchObject({
+    after: read.after,
+    reach: 41n,
+  });
+});
+
 test("RD2: a live copy during a page's wait is dropped, and one read after it brings both in order", () => {
   const waits = numbered(ready(), [], 40, { retry_after_ms: 3000 }, 1000).state;
-  const dropped = isNext(waits, live(copy(42)), gate);
+  const first = isNext(waits, live(copy(41)), gate);
+  expect(first.kind).toBe("read");
+  const dropped = isNext(first.state, live(copy(42)), gate);
   expect(dropped.kind).toBe("read");
   expect(readWanted(dropped.state, { now: 3999, isFree: true })).toBeUndefined();
   expect(readWanted(dropped.state, { now: 4000, isFree: true })?.reach).toBe(42n);
@@ -1006,6 +1023,7 @@ test("RC5: a copy put off before the first page does not end the wait of the rec
   state = reread(cut(state));
   expect(place(state)).toBeUndefined();
   expect(isSafe(state, [], new Map(), spot(5))).toBe(false);
+  expect(isSafe(state, [], new Map(), spot(0, 0, ""))).toBe(false);
   expect(place(page(state, [copy(5), copy(6)], 6).state)).toEqual(spot(5));
 });
 
