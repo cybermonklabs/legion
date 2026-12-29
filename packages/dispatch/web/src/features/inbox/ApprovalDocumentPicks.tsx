@@ -1,8 +1,8 @@
+import { Tab, TabList, Tabs } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { AskApprovalDocument, Version } from "../../api/types";
-import { activeTabIndicatorBorder, activeTabIndicatorText } from "../../theme/classes";
-import { borderDefault, borderTransparent, textMutedOnSurface } from "../../theme/shell-classes";
+import { borderDefault } from "../../theme/shell-classes";
 
 export const REQUEST_DOCUMENTS_LABEL = "Document shown";
 
@@ -19,30 +19,23 @@ export function DocumentTabs({
 }): ReactNode {
   if (documents.length < 2) return null;
   return (
-    // biome-ignore lint/plugin/native-control: the document tabs stay plain buttons, each in the Tab order; the design TabList moves focus by arrow keys and draws a rule under the row
-    <div aria-label={REQUEST_DOCUMENTS_LABEL} className="mb-2 flex flex-wrap gap-2" role="tablist">
-      {documents.map((document) => {
-        const selected = document.artifact_id === shown;
-        return (
-          // biome-ignore lint/plugin/native-control: one of the plain document tabs above; the design Tab stands only in its TabList and draws without the card's corner
-          <button
-            aria-selected={selected}
-            className={`ds-control inline-flex h-7 items-center rounded-md border-b-2 px-2 text-sm max-md:h-9 ${
-              selected
-                ? `font-semibold ${activeTabIndicatorBorder} ${activeTabIndicatorText}`
-                : `${borderTransparent} ${textMutedOnSurface}`
-            }`}
+    <Tabs onValueChange={(picking) => onPick(String(picking))} value={shown}>
+      <TabList
+        activateOnFocus={false}
+        aria-label={REQUEST_DOCUMENTS_LABEL}
+        className="mb-2 border-b-0"
+      >
+        {documents.map((document) => (
+          <Tab
             data-approval-document-tab={document.artifact_id}
             key={document.artifact_id}
-            onClick={() => onPick(document.artifact_id)}
-            role="tab"
-            type="button"
+            value={document.artifact_id}
           >
             {`${document.name} v${document.version}`}
-          </button>
-        );
-      })}
-    </div>
+          </Tab>
+        ))}
+      </TabList>
+    </Tabs>
   );
 }
 
@@ -55,7 +48,7 @@ export function VersionControl({
   shown: number;
   versions: readonly Version[];
 }): ReactNode {
-  if (versions.length < 2) return null;
+  if (versions.length === 0) return null;
   return (
     <span className="ds-press mb-2 inline-flex max-w-56 min-w-0">
       {/* biome-ignore lint/plugin/native-control: a native select, which its tests read as an HTMLSelectElement; the design Select opens a popup list, which changes how a version is chosen */}
