@@ -1,0 +1,197 @@
+rule_files:
+  - delivery.rules.rendered.yaml
+evaluation_interval: 30s
+tests:
+  - name: "oldest beyond limit"
+    interval: 30s
+    input_series:
+      - series: 'envoy_waiting_items_bytes{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '100x10'
+      - series: 'envoy_waiting_items_limit_bytes{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1000x10'
+      - series: 'envoy_waiting_items_messages{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_metadata_present{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_metadata_read_ok{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_oldest_age_seconds{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '3601x10'
+    promql_expr_test:
+      - expr: max(envoy_waiting_items_oldest_age_seconds)
+        eval_time: 0s
+        exp_samples:
+          - labels: '{}'
+            value: 3601
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: envoy_waiting_items_old
+        exp_alerts:
+          - exp_annotations:
+              summary: The oldest item has waited for a session-access answer for more than an hour.
+  - name: "control oldest at limit"
+    interval: 30s
+    input_series:
+      - series: 'envoy_waiting_items_bytes{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '100x10'
+      - series: 'envoy_waiting_items_limit_bytes{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1000x10'
+      - series: 'envoy_waiting_items_messages{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_metadata_present{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_metadata_read_ok{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_oldest_age_seconds{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '3600x10'
+    promql_expr_test:
+      - expr: max(envoy_waiting_items_oldest_age_seconds)
+        eval_time: 0s
+        exp_samples:
+          - labels: '{}'
+            value: 3600
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: envoy_waiting_items_old
+        exp_alerts: []
+  - name: "control empty with old timestamp"
+    interval: 30s
+    input_series:
+      - series: 'envoy_waiting_items_bytes{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '0x10'
+      - series: 'envoy_waiting_items_limit_bytes{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1000x10'
+      - series: 'envoy_waiting_items_messages{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '0x10'
+      - series: 'envoy_waiting_items_metadata_present{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_metadata_read_ok{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_oldest_age_seconds{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '0x10'
+    promql_expr_test:
+      - expr: max(envoy_waiting_items_oldest_age_seconds)
+        eval_time: 0s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: envoy_waiting_items_old
+        exp_alerts: []
+  - name: "bytes beyond limit"
+    interval: 30s
+    input_series:
+      - series: 'envoy_waiting_items_bytes{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '800x10'
+      - series: 'envoy_waiting_items_limit_bytes{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1000x10'
+      - series: 'envoy_waiting_items_messages{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '8x10'
+      - series: 'envoy_waiting_items_metadata_present{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_metadata_read_ok{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_oldest_age_seconds{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '0x10'
+    promql_expr_test:
+      - expr: max(envoy_waiting_items_bytes / envoy_waiting_items_limit_bytes)
+        eval_time: 0s
+        exp_samples:
+          - labels: '{}'
+            value: 0.8
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: envoy_waiting_items_near_full
+        exp_alerts:
+          - exp_annotations:
+              summary: The waiting-items store has used more than 70 percent of its byte limit.
+  - name: "control bytes at limit"
+    interval: 30s
+    input_series:
+      - series: 'envoy_waiting_items_bytes{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '700x10'
+      - series: 'envoy_waiting_items_limit_bytes{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1000x10'
+      - series: 'envoy_waiting_items_messages{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '7x10'
+      - series: 'envoy_waiting_items_metadata_present{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_metadata_read_ok{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_oldest_age_seconds{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '0x10'
+    promql_expr_test:
+      - expr: max(envoy_waiting_items_bytes / envoy_waiting_items_limit_bytes)
+        eval_time: 0s
+        exp_samples:
+          - labels: '{}'
+            value: 0.7
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: envoy_waiting_items_near_full
+        exp_alerts: []
+  - name: "metadata read fails"
+    interval: 30s
+    input_series:
+      - series: 'envoy_waiting_items_metadata_present{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '0x10'
+      - series: 'envoy_waiting_items_metadata_read_ok{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '0x10'
+    promql_expr_test:
+      - expr: max(envoy_waiting_items_metadata_present)
+        eval_time: 300s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 60s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 90s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 120s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 150s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 180s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 210s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 240s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 270s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - eval_time: 300s
+        alertname: envoy_waiting_items_unreadable
+        exp_alerts:
+          - exp_annotations:
+              summary: No hub server reports readable waiting-items metadata.
+  - name: "control metadata readable"
+    interval: 30s
+    input_series:
+      - series: 'envoy_waiting_items_bytes{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '0x10'
+      - series: 'envoy_waiting_items_limit_bytes{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1000x10'
+      - series: 'envoy_waiting_items_messages{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '0x10'
+      - series: 'envoy_waiting_items_metadata_present{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_metadata_read_ok{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '1x10'
+      - series: 'envoy_waiting_items_oldest_age_seconds{pod="hub-0",instance="127.0.0.1:7778"}'
+        values: '0x10'
+    promql_expr_test:
+      - expr: max(envoy_waiting_items_metadata_present)
+        eval_time: 300s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 60s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 90s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 120s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 150s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 180s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 210s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 240s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - {eval_time: 270s, alertname: envoy_waiting_items_unreadable, exp_alerts: []}
+      - eval_time: 300s
+        alertname: envoy_waiting_items_unreadable
+        exp_alerts: []

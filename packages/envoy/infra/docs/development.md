@@ -51,3 +51,23 @@ a connection marked with `Connect`/`Fixture` for a store opened in the test's ow
 `internal/testnats/cmd/fixturebuckets` command in a script, which refuses a server that is not on
 loopback. Provisioning marks the server (`ENVOY_TEST_FIXTURE`), and refillrig's commands that create
 or recreate a copied bucket refuse a server without that mark.
+
+## Regenerating hub fixtures
+
+Run these commands from `packages/envoy/infra`.
+They write rendered files from their source configuration, not hand-edited replacements:
+
+```sh
+go test ./core -run '^(TestEachStepRendersItsGolden|TestAPrivateHubsStepRenderKeepsBothTags|TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads)$' -update-step-goldens
+go test ./core -run '^TestWaitingItemsCollectorAlertInputsAreCurrent$' -update-waiting-items-metrics
+go test ./gcp -run '^TestCloudConfigParsesBackIntoTheSameDocument$' -update-hub-goldens
+PRODUCTION_RENDER_OUT=$PWD/gcp/testdata/production-render.golden go test ./gcp -run '^TestProductionRender$'
+```
+
+From `packages/envoy`, regenerate the alert rule render with:
+
+```sh
+go test ./alertrules -run '^TestTheCommittedRenderIsAFreshRender$' -update
+```
+
+Run `bazel run //:gazelle` from the repository root after changing Go source files.

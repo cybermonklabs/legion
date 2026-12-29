@@ -747,6 +747,12 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		answer := requireAPIAnswer(t, c.Conn, subject, []byte(`{"seq":`+strconv.FormatUint(last, 10)+`}`))
 		require.NoError(t, json.Unmarshal(answer.Data, &got), "%s", answer.Data)
 		require.Equal(t, last, got.Message.Seq, "%s's message", subject)
+	case "STREAM.MSG.DELETE":
+		stored := storeOn(t, d.sides[call.stream].Conn, d.seed(t, call.stream), "deleted")
+		answer := requireAPIAnswer(t, c.Conn, subject, []byte(`{"seq":`+strconv.FormatUint(stored, 10)+`}`))
+		require.True(t, succeeded(t, answer), "%s: %s", subject, answer.Data)
+		_, err := d.streams[call.stream].GetMsg(rigContext(t), stored)
+		require.ErrorIs(t, err, jetstream.ErrMsgNotFound, "%s left the message", subject)
 	case "DIRECT.GET":
 		require.NotEmpty(t, call.rest, "the test makes no direct get by sequence (%s)", subject)
 		answer := requireAPIAnswer(t, c.Conn, subject, nil)
