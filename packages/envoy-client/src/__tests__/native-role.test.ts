@@ -1768,6 +1768,29 @@ describe("a claim of ours that won unheard", () => {
     expect(rig.role.hasLetGo).toBe(rig.role.letsGo);
   });
 
+  test("rule 15: an epoch that a read names settles neither of two claims", () => {
+    const rig = new Rig().holds(1).on({ kind: "down" }).on({ kind: "up" });
+    rig.answer("claim", { result: "unavailable", retry_after_ms: SECOND }).wait(SECOND);
+    rig.word("m1", "handled").answer("receipt", { result: "superseded" }).answer("read", mine(9n));
+    for (let sent = 0; sent !== rig.timesOf("claim").length; ) {
+      sent = rig.timesOf("claim").length;
+      rig.answer("claim", { ...HELD, holder_epoch: 9n });
+    }
+    rig.answer("receipt", DONE).on({ kind: "let-go", mode: "release" }).answer("release", DONE);
+    expect(rig.now).toBeLessThan(5 * SECOND);
+    expect(rig.role.hasLetGo).toBeLessThan(rig.role.letsGo);
+    rig.wait(4 * SECOND).answer("read", { result: "lease", holder: null, holder_epoch: 9n });
+    expect(rig.role.hasLetGo).toBe(rig.role.letsGo);
+  });
+
+  test("rule 16: at the end the answer to an earlier read counts too", () => {
+    const rig = new Rig().holds(1).word("m1", "handled").on({ kind: "down" }).on({ kind: "up" });
+    rig.answer("receipt", { result: "claim_again" }).on({ kind: "end" }).wait(1_100);
+    expect(rig.timesOf("read").length).toBeGreaterThan(1);
+    rig.since();
+    expect(rig.answer("read", mine(8n), 1).since()).toContain("receipt 8 m1");
+  });
+
   test("rule 8: what is owed goes under the new epoch after the release of the old is superseded", () => {
     const rig = new Rig().holds(1).word("m1", "handled").on({ kind: "down" }).on({ kind: "up" });
     rig.on({ kind: "let-go", mode: "release" }).wait(10 * SECOND);
@@ -1790,6 +1813,35 @@ test("K14: a claim that wins after the word lost goes by release, also after an 
   expect(rig.since()).toContain("told lost");
   rig.on({ kind: "beat" }).answer("read", mine(9n));
   expect(rig.wait(5 * SECOND).since()).toContain("release 9");
+});
+
+test("rule 5: a read that the service told to wait is not hurried by a superseded", () => {
+  const rig = new Rig().holds(1).on({ kind: "who", ask: 1 }).answer("read", NO_ANSWER);
+  rig
+    .word("m1", "handled")
+    .answer("receipt", { result: "superseded" })
+    .wait(MINUTE - 1);
+  expect(rig.timesOf("read")).toHaveLength(1);
+  expect(rig.since()).toContain("told lost");
+  expect(rig.wait(1).since()).toEqual(["read"]);
+});
+
+test("P5: a claim without an answer goes on for hours", () => {
+  const rig = new Rig().start().wait(3 * 60 * MINUTE);
+  const last = rig.timesOf("claim").at(-1) ?? 0;
+  expect(rig.now - last).toBeLessThan(MINUTE);
+});
+
+test("rule 11: the looks for a role that was handed back end with one from after the 12 minutes", () => {
+  const rig = new Rig().holds().on({ kind: "let-go", mode: "hand_back" }).answer("release", DONE);
+  const beats = 20;
+  for (let beat = 1; beat <= beats; beat += 1) {
+    rig.wait(90 * SECOND).on({ kind: "beat" });
+    rig.answer("read", { result: "lease", holder: null, holder_epoch: 7n });
+  }
+  const looks = rig.timesOf("read");
+  expect(looks.at(-1)).toBe(12 * MINUTE);
+  expect(looks.length).toBeLessThan(beats);
 });
 
 describe("section 2: a role that is let go and wanted again while the connection is down", () => {
