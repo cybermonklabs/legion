@@ -1,5 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { CopyButton } from "@legion/design/ui";
+import { CopyWordsButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -713,16 +713,16 @@ function AgentRow({
             storedTitle={agent.title}
           />
           <span className="flex items-center gap-x-2 xl:any-pointer-coarse:min-h-11">
-            <CopyButton
+            <CopyWordsButton
               label={`Copy session ID ${agent.session_id}`}
               text={agent.session_id}
-              words={{ text: "ID" }}
+              words="ID"
             />
             {agent.title.trim() === "" ? null : (
-              <CopyButton
+              <CopyWordsButton
                 label={`Copy session title ${agent.title}`}
                 text={agent.title}
-                words={{ text: "title" }}
+                words="title"
               />
             )}
           </span>

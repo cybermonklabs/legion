@@ -1,5 +1,5 @@
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
-import { CopyButton, PaletteScope } from "@legion/design/ui";
+import { CopyWordsButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -162,23 +162,26 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
   return (
     <PaletteScope name="page">
       <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-1">
-        <CopyButton
+        <CopyWordsButton
           label={`Copy session ID ${asker.id}`}
+          marks={pageChrome}
           text={asker.id}
-          words={{ marks: pageChrome, text: CONTROL_LABELS.session_id }}
+          words={CONTROL_LABELS.session_id}
         />
         {title === undefined || title === "" ? null : (
-          <CopyButton
+          <CopyWordsButton
             label={`Copy session title ${title}`}
+            marks={pageChrome}
             text={title}
-            words={{ marks: pageChrome, text: CONTROL_LABELS.session_title }}
+            words={CONTROL_LABELS.session_title}
           />
         )}
         {tmux === undefined || tmux === "" ? null : (
-          <CopyButton
+          <CopyWordsButton
             label={`Copy tmux target ${tmux}`}
+            marks={authorText}
             text={tmux}
-            words={{ marks: authorText, text: tmux }}
+            words={tmux}
           />
         )}
       </span>

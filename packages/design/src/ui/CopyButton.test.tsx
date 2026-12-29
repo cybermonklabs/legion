@@ -1,16 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { CopyButton } from "./CopyButton";
-import { PaletteScope } from "./PaletteScope";
-
-function installClipboard(writeText: Clipboard["writeText"]): () => void {
-  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-  return () => {
-    if (original === undefined) Reflect.deleteProperty(navigator, "clipboard");
-    else Object.defineProperty(navigator, "clipboard", original);
-  };
-}
+import { installClipboard } from "./clipboard-fixture";
 
 test("CopyButton writes the exact text before confirming without moving focus", async () => {
   const { promise, resolve: finishCopy } = Promise.withResolvers<void>();
@@ -62,7 +53,7 @@ test("a refused clipboard write does not announce success", async () => {
   }
 });
 
-test("a browser's legacy copy writes the same selected text and restores focus", async () => {
+test("a browser's legacy copy writes the same selected text and restores focus and selection", async () => {
   const restore = installClipboard(async () => {
     throw new Error("Clipboard API unavailable");
   });
@@ -77,68 +68,21 @@ test("a browser's legacy copy writes the same selected text and restores focus",
   });
   Object.defineProperty(document, "execCommand", { configurable: true, value: copy });
   try {
-    render(<CopyButton label="Copy issue key" text="CORE-42" />);
+    render(
+      <>
+        <p>words the person selected</p>
+        <CopyButton label="Copy issue key" text="CORE-42" />
+      </>
+    );
     const button = screen.getByRole("button", { name: "Copy issue key" });
     act(() => button.focus());
+    getSelection()?.selectAllChildren(screen.getByText("words the person selected"));
     fireEvent.click(button);
     expect(await screen.findByText("Copied")).toBeDefined();
     expect(copy).toHaveBeenCalledTimes(1);
+    expect(getSelection()?.toString()).toBe("words the person selected");
     expect(document.querySelector("textarea[readonly]")).toBeNull();
     expect(document.activeElement).toBe(button);
-  } finally {
-    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
-    else Object.defineProperty(document, "execCommand", original);
-    restore();
-  }
-});
-
-test("a copy button with words shows them with its icon, keeps its full name and confirms as the icon alone does", async () => {
-  const writeText = mock(async (_text: string) => undefined);
-  const restore = installClipboard(writeText);
-  try {
-    render(
-      <PaletteScope name="page">
-        <CopyButton
-          label="Copy session ID planner-0001"
-          text="planner-0001"
-          words={{ marks: { "data-chrome": "" }, text: "Session ID" }}
-        />
-      </PaletteScope>
-    );
-    const button = screen.getByRole("button", { name: "Copy session ID planner-0001" });
-    expect(button.textContent).toBe("Session ID");
-    expect(button.querySelector("svg")?.getAttribute("data-icon")).toBe("copy");
-    expect(button.querySelector("[data-chrome]")?.textContent).toBe("Session ID");
-    expect(button.getAttribute("data-palette")).toBe("page");
-    act(() => button.focus());
-    fireEvent.click(button);
-    const feedback = await screen.findByText("Copied");
-    expect(feedback.getAttribute("role")).toBe("status");
-    expect(feedback.getAttribute("data-palette")).toBe("page");
-    expect(writeText.mock.calls).toEqual([["planner-0001"]]);
-    expect(document.activeElement).toBe(button);
-  } finally {
-    restore();
-  }
-});
-
-test("a copy that fails leaves the text of a button with words on the page to select", async () => {
-  const restore = installClipboard(async () => {
-    throw new Error("Clipboard permission denied");
-  });
-  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
-  Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
-  try {
-    render(
-      <CopyButton
-        label="Copy session ID planner-0001"
-        text="planner-0001"
-        words={{ text: "Session ID" }}
-      />
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Copy session ID planner-0001" }));
-    expect((await screen.findByText("Copy failed")).getAttribute("role")).toBe("status");
-    expect(screen.getByText("planner-0001").tagName).toBe("CODE");
   } finally {
     if (original === undefined) Reflect.deleteProperty(document, "execCommand");
     else Object.defineProperty(document, "execCommand", original);

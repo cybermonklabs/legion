@@ -10,6 +10,7 @@ const PAGE_COLOURS: Readonly<Record<string, string>> = {
   "empty-state": "page-quiet",
   "on-primary": "page-paper",
   primary: "page-ink",
+  success: "page-passed",
   surface: "page-paper",
   "surface-hover": "page-mark",
   text: "page-ink",
