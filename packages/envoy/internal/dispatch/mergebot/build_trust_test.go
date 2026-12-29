@@ -95,9 +95,10 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "replacement_after_restart", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
+			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil)})
+			stopRigFollowers(r.tester)
 			r.tester = &BuildTester{Settings: r.tester.Settings, Manager: r.mgr, Workers: r.workers, Bucket: r.bkt, Journal: r.jr}
 			r.mgr.edit(r.jobName(parts[1]), func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
-			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil)})
 			return r.read()
 		}},
 		{name: "arm_part_at_its_service_prefix", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
@@ -705,13 +706,19 @@ func TestBuildServiceRequiresTheKataRunKey(t *testing.T) {
 				t.Fatalf("Kata Job was submitted under %q", kata)
 			}
 			if wrongKey {
+				stopRigFollowers(r.tester)
+				r.jr.mu.Lock()
 				invalid := strings.Replace(kata, "mbb-kata-", "mbb-", 1)
 				for i := range r.jr.events {
 					if r.jr.events[i].Job == kata {
 						r.jr.events[i].Job = invalid
 					}
 				}
+				r.jr.mu.Unlock()
 				parts[len(parts)-1] = invalid
+				if read := r.read(); read.State != BuildPending {
+					t.Fatalf("starting worker readers after the run key changed: state %v (%s), want pending", read.State, read.Reason)
+				}
 			}
 			for i, part := range parts {
 				r.completeServiceJob(part, r.partObjects(i+1, 0, nil))

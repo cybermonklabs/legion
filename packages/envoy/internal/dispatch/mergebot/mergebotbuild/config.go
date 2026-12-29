@@ -44,7 +44,7 @@ type Config struct {
 	Manager               EndpointFile                  `json:"manager"`
 	LegacyWorker          json.RawMessage               `json:"worker"`
 	LegacyKataWorker      json.RawMessage               `json:"kata_worker"`
-	LegacyWorkers         json.RawMessage               `json:"workers"`
+	Workers               map[string]EndpointFile       `json:"workers"`
 	GoogleServiceAccount  string                        `json:"google_service_account"`
 	WorkloadAPIVersion    string                        `json:"workload_api_version"`
 }
@@ -55,7 +55,7 @@ type EndpointFile struct {
 	CAFile string `json:"ca_file"`
 }
 
-// Loaded is a settings file with the tester's settings and manager endpoint.
+// Loaded is a settings file with the tester's settings and cluster endpoints.
 type Loaded struct {
 	Settings             mergebot.BuildSettings
 	Manager              Endpoint
@@ -131,6 +131,20 @@ func LoadConfig(path string) (Loaded, error) {
 	if out.Manager, err = c.Manager.load("manager"); err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
+	if len(c.Workers) == 0 {
+		return Loaded{}, fmt.Errorf("%s: no workers", path)
+	}
+	out.Workers = make(map[string]Endpoint, len(c.Workers))
+	for name, file := range c.Workers {
+		if name == "" {
+			return Loaded{}, fmt.Errorf("%s: worker name is empty", path)
+		}
+		endpoint, err := file.load(fmt.Sprintf("worker %q", name))
+		if err != nil {
+			return Loaded{}, fmt.Errorf("%s: %w", path, err)
+		}
+		out.Workers[name] = endpoint
+	}
 	return out, nil
 }
 
@@ -163,7 +177,7 @@ func (e EndpointFile) load(name string) (Endpoint, error) {
 	return out, nil
 }
 
-// NewTester builds the manager client and Cloud Storage reader with Dispatch's Google identity.
+// NewTester builds the Kubernetes clients and Cloud Storage reader with Dispatch's Google identity.
 func NewTester(ctx context.Context, l Loaded, journal mergebot.BuildJournal, log *slog.Logger) (*mergebot.BuildTester, error) {
 	scopes := []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 	tokens, err := google.DefaultTokenSource(ctx, scopes...)
@@ -180,10 +194,18 @@ func NewTester(ctx context.Context, l Loaded, journal mergebot.BuildJournal, log
 		return nil, err
 	}
 	manager.WorkloadAPIVersion = l.WorkloadAPIVersion
+	workers := make(Workers, len(l.Workers))
+	for name, endpoint := range l.Workers {
+		worker, err := NewKube(endpoint, l.Settings.Namespace, tokens)
+		if err != nil {
+			return nil, fmt.Errorf("worker %q: %w", name, err)
+		}
+		workers[name] = worker
+	}
 	client, err := storage.NewClient(ctx, option.WithTokenSource(tokens))
 	if err != nil {
 		return nil, fmt.Errorf("mergebotbuild: Cloud Storage client: %w", err)
 	}
-	return &mergebot.BuildTester{Settings: l.Settings, Manager: manager,
+	return &mergebot.BuildTester{Settings: l.Settings, Manager: manager, Workers: workers,
 		Bucket: Bucket{Handle: client.Bucket(l.Settings.Bucket)}, Journal: journal, Log: log}, nil
 }
