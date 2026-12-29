@@ -298,7 +298,6 @@ import {
   type ShownAttempt,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
-  type StopOutcome,
   type StoppedUserTurn,
   StopUnreadError,
   stopOutcome,
@@ -319,6 +318,14 @@ import { encode } from "@toon-format/toon";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
+import {
+  endsEval,
+  PLAN_REREAD_MS,
+  runsTodoCommand,
+  SessionWork,
+  SUBAGENT_LIFECYCLE,
+  SUBAGENT_PROGRESS,
+} from "../src/agent-stream-work";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
 import {
   CardWake,
@@ -1110,6 +1117,8 @@ interface EnvoyExtensionLater {
   refreshAgentStreamSettings: (session: string) => void;
   publishAgentStreamTurn: (session: string, turnId?: string) => void;
   settleAgentStreamTurn: () => void;
+  agentStreamWork: SessionWork;
+  rereadPlanSoon: (context: SessionContext) => void;
   hostSessionID: () => string;
   sessionOpen: (id: string) => boolean;
   roleTopicFollows: RoleTopicFollows;
@@ -1751,7 +1760,10 @@ function installSessionRestore(
     });
     vars.activeSessionContext = context;
     if (resetTurn) publishAgentStreamTurn(vars.sessionID);
-    const branch = context.sessionManager.getBranch?.() ?? [];
+    let read: readonly unknown[] | undefined;
+    const readBranch = () => (read ??= context.sessionManager.getBranch?.() ?? []);
+    later.agentStreamWork.restore(readBranch, starting || previousSessionID !== vars.sessionID);
+    const branch = readBranch();
     resetAskAwarenessForSession({ vars, abortSelfCheck });
     restoreLegionManagedTranscript({ vars, branch });
     const entries = context.sessionManager.getEntries();
@@ -2048,6 +2060,7 @@ function installDispatchReply(
   pi.on("input", async (event, context) => {
     later.cardWake.noteIfIdle(context);
     later.unwritten.handNotices();
+    if (runsTodoCommand(event.text)) later.rereadPlanSoon(context);
     if (event.source !== "extension") return undefined;
     const images = typedPictures.handOver(event.text);
     return images === undefined ? undefined : { images: [...(event.images ?? []), ...images] };
@@ -3000,6 +3013,7 @@ function installPersonTurns(
       });
       return undefined;
     }
+    owner.records.took(identity);
     const kind = commandKind(turn.body);
     if (kind === undefined) {
       if (relayOpen(owner))
@@ -3458,6 +3472,12 @@ function newPendingInput(scope: {
   };
 }
 
+const LINE_OF_UNKNOWN_ATTEMPT: HandledOutcome = {
+  kind: "passed-over",
+  shown: false,
+  reason: "the conversation holds this message, and Dispatch does not say in which attempt",
+};
+
 function queuedCommand(view: RecordView, identity: HandledIdentity): CommandPayload | undefined {
   const key = wordsKey(identity);
   return [...view.commands.values()].find(
@@ -3548,9 +3568,23 @@ function* acceptPersonTurn(
     const key = handledAttemptKey(address.message_id, address.attempt);
     const scoped = answerKey(address);
     const canWithdraw = typeof vars.activeSessionContext?.withdrawQueued === "function";
-    const endAsStopped = (stopped: StopOutcome): void => {
+    const endAs = (ended: HandledOutcome): void => {
       releaseWaitingHandoff({ owner, claim });
-      void claim.settle(stopped);
+      void claim.settle(ended);
+    };
+    const readRecorded = async () => {
+      const mayOwnLine = await owner.records.mayOwnLine(identity);
+      const shown = await shownAttemptOf(owner, delivery).catch((error: unknown) => {
+        if (mayOwnLine && error instanceof StopUnreadError && error.refused) return undefined;
+        throw error;
+      });
+      const view = await owner.records.view();
+      if (!mayOwnLine) return { shown, view };
+      if (shown === undefined) return { shown, view, ended: LINE_OF_UNKNOWN_ATTEMPT };
+      if (shown.delivery.accepted_at == null) return { shown, view };
+      owner.records.took(identity);
+      const isTyped = !isCommand && queuedCommand(view, identity) === undefined;
+      return { shown, view, ended: isTyped ? await owner.records.shown(identity) : undefined };
     };
     const launches = (view: RecordView): boolean =>
       isCommand || decideCommand(view, identity, rendered.envelope?.issued_at).kind === "launch";
@@ -3574,16 +3608,12 @@ function* acceptPersonTurn(
       return undefined;
     }
     if (relayOpen(owner) && owner.attempts.has(key)) {
-      const { shown, view } = yield* awaited(
-        heldByRecords(owner, held, async () => ({
-          shown: await shownAttemptOf(owner, delivery),
-          view: await owner.records.view(),
-        }))
-      );
+      const { shown, view, ended } = yield* awaited(heldByRecords(owner, held, readRecorded));
       if (held.cancellation.signal.aborted) return undefined;
-      const stopped = shown === undefined ? undefined : stopOutcome(shown, session, delivery);
-      if (stopped !== undefined) {
-        endAsStopped(stopped);
+      const endedAs =
+        ended ?? (shown === undefined ? undefined : stopOutcome(shown, session, delivery));
+      if (endedAs !== undefined) {
+        endAs(endedAs);
         return undefined;
       }
       const queued = queuedCommand(view, identity);
@@ -3670,7 +3700,7 @@ function* acceptPersonTurn(
           }
           if (result !== undefined && "stopped" in result) {
             outcome.settledHere = true;
-            endAsStopped(result.stopped);
+            endAs(result.stopped);
             return;
           }
           outcome.accepted = result;
@@ -6115,6 +6145,41 @@ function installAgentStream(
   };
   later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
+  const agentStreamWork = new SessionWork({
+    publish: (plan, subagents) => {
+      const session = vars.sessionID;
+      if (session === "") return;
+      const ring = agentStreamOf(session);
+      ring.setPlan(agentStreamFramesSubject(session), plan);
+      ring.setSubagents(agentStreamFramesSubject(session), subagents);
+    },
+    sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
+    failed: (action, error) =>
+      logger.warn(
+        action === "read"
+          ? "envoy: could not read the session's to-do list for the agent stream"
+          : "envoy: could not publish the agent stream's to-do list and subagents",
+        { error: messageFor(error), sessionID: vars.sessionID }
+      ),
+  });
+  later.agentStreamWork = agentStreamWork;
+  const rereadPlanSoon = (context: SessionContext): void => {
+    const session = context.sessionManager.getSessionId();
+    context.setTimeout(() => {
+      if (!sessionOpen(session)) return;
+      agentStreamWork.refresh(() => context.sessionManager.getBranch?.() ?? []);
+    }, PLAN_REREAD_MS);
+  };
+  later.rereadPlanSoon = rereadPlanSoon;
+  const subagentEvents = [
+    pi.events?.on(SUBAGENT_LIFECYCLE, (data) => agentStreamWork.lifecycle(data)),
+    pi.events?.on(SUBAGENT_PROGRESS, (data) => agentStreamWork.progress(data)),
+  ];
+  const stopAgentStreamWork = (): void => {
+    agentStreamWork.stop();
+    for (const off of subagentEvents) off?.();
+  };
+
   const CONTEXT_FRAME_INTERVAL_MS =
     Number(process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS ?? "") || 2_000;
   const publishAgentStreamContext = (
@@ -6323,6 +6388,7 @@ function installAgentStream(
       return;
     }
     vars.agentStreamTurn = undefined;
+    agentStreamWork.turnEnded();
     if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
     if (vars.shuttingDown) return;
     publishAgentStreamTurn(turn.session);
@@ -6601,6 +6667,10 @@ function installAgentStream(
               vars.agentStreamCommandsRefreshedOnWatchAt = Date.now();
             }
           }
+          const live = vars.activeSessionContext;
+          if (sessionOpen(session) && live !== undefined) {
+            agentStreamWork.refresh(() => live.sessionManager.getBranch?.() ?? []);
+          }
           const ring = agentStreamOf(session);
           if (vars.activeSessionContext !== undefined) {
             recordStreamBranchEvents(session, vars.activeSessionContext);
@@ -6619,6 +6689,7 @@ function installAgentStream(
           firstWatch = false;
           if (answer === undefined || reply === undefined) continue;
           transport.publish(reply, codec.encode(answer));
+          ring.publishWork(subject);
         } catch (error) {
           warn(error);
         }
@@ -6725,6 +6796,8 @@ function installAgentStream(
     const { message } = event;
     if (!vars.shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
+    if (!vars.shuttingDown && host === vars.sessionID) agentStreamWork.messageEnded(message);
+    if (endsEval(message)) rereadPlanSoon(context);
     noteSubagentWrite({ vars, subagentWrites: later.subagentWrites, host, message });
     const userTurn = nativeUserTurn(message) ? message : undefined;
     const mayMatchDispatch =
@@ -6806,6 +6879,8 @@ function installAgentStream(
     settleAgentStreamTurn,
     watchAgentStream,
     eventSessionID,
+    agentStreamWork,
+    stopAgentStreamWork,
   };
 }
 
@@ -8916,6 +8991,8 @@ function installSessionLifecycle(
     isSubagent,
     subagentWrites,
     subagentTopicTarget,
+    agentStreamWork,
+    stopAgentStreamWork,
   } = scope;
   pi.on("session_start", async (_event, context) => {
     if (await isSubagent(context)) {
@@ -9016,6 +9093,7 @@ function installSessionLifecycle(
         context,
         reason,
       });
+      agentStreamWork.restore(() => context.sessionManager.getBranch?.() ?? [], false);
     }
     const held = registrationState.heldRole();
     const launchRoleRefused = held !== undefined && sessionRoleRefusal(host, held) !== undefined;
@@ -9062,6 +9140,7 @@ function installSessionLifecycle(
     return rebind(undefined, context);
   });
   const announce = (reason: SessionSwitchReason | undefined, context: SessionContext): void => {
+    agentStreamWork.switching(reason);
     cardWake.cancel();
     const from = context.sessionManager.getSessionId();
     noteMove(from);
@@ -9097,6 +9176,7 @@ function installSessionLifecycle(
   const shutDownSession = async (context: SessionContext): Promise<void> => {
     cancelStopAtExit?.();
     cancelStopAtExit = undefined;
+    stopAgentStreamWork();
     stopRuntimeSubscription({ vars });
     vars.shuttingDown = true;
     registrations.stop();
@@ -9372,6 +9452,7 @@ function installRunHooks(
     publishAgentStreamTurn,
     settleAgentStreamTurn,
     eventSessionID,
+    agentStreamWork,
     dispatchTitleWriter,
     isSubagent,
   } = scope;
@@ -9396,6 +9477,9 @@ function installRunHooks(
       settleAgentStreamTurn();
       vars.agentStreamTurn = { id: crypto.randomUUID(), session };
       publishAgentStreamTurn(session, vars.agentStreamTurn.id);
+      if (session === vars.sessionID) {
+        agentStreamWork.turnStarted(() => context.sessionManager.getBranch?.() ?? []);
+      }
     }
     runSeq += 1;
     startEnvoyRun({ vars, logger, cardWake, session });

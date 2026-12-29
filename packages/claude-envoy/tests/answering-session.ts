@@ -247,6 +247,7 @@ export function useAnsweringSessions() {
       unread = 0,
       turnEnd,
       runCommand = async () => "",
+      ask = async () => ANSWER,
       nats = new FakeNats(),
       listener = {},
     }: {
@@ -255,6 +256,7 @@ export function useAnsweringSessions() {
       readonly unread?: number
       readonly turnEnd?: Promise<void>
       readonly runCommand?: () => Promise<string>
+      readonly ask?: () => Promise<string>
       readonly nats?: FakeNats
       readonly listener?: Partial<
         Pick<ChannelSessionOptions, "client" | "handoffPid" | "scheduleRetry">
@@ -357,9 +359,11 @@ export function useAnsweringSessions() {
           ? queued
           : claudeNotifier(claude, undefined, undefined, inPane ? pane : undefined),
     }
+    let hasEnded = false
     const watched =
       (reply: Turns["reply"]): Turns["reply"] =>
       async (...answer) => {
+        if (hasEnded) await new Promise<never>(() => undefined)
         const tried = standIn.tries.length
         const isAtDispatch = () => standIn.tries.length > tried
         sending.add(isAtDispatch)
@@ -396,7 +400,7 @@ export function useAnsweringSessions() {
                 ? createCodexUserTurnRouter({
                     ask: async () => {
                       asked += 1
-                      return ANSWER
+                      return await ask()
                     },
                     deliver: codex.deliver,
                     dispatch,
@@ -409,9 +413,12 @@ export function useAnsweringSessions() {
           }),
     )
     let ending: Promise<unknown> | undefined
-    const end = async (): Promise<unknown> => {
+    /** Ends the session and its process, which then sends Dispatch nothing more. */
+    const end = async ({ processLives = false } = {}): Promise<unknown> => {
       ending ??= Promise.all([session.shutdown(), codex.stop()])
-      return await ending
+      const ended = await ending
+      hasEnded ||= !processLives
+      return ended
     }
     stops.push(async () => void (await end()))
     jest.useFakeTimers()

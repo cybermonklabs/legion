@@ -2199,7 +2199,9 @@ function startCodexThreadRuntime(
         session?.shutdown(retainRegistration),
       ])
       await settledWithin(
-        Promise.all([...recordStores.values()].map((store) => store.close())),
+        (session?.recordsClosed ?? Promise.resolve()).then(() =>
+          Promise.all([...recordStores.values()].map((store) => store.close())),
+        ),
         SHUTDOWN_SETTLE_MS,
       )
       if (connection !== undefined) {

@@ -96,6 +96,8 @@ const ROW_POLL_MS = 1_000
 const OUTAGE_LINE_MS = 60_000
 const WITHDRAWAL_SAVE_MS = 1_500
 const RECORDS_CLOSE_MS = 50
+/** How long a stopped session's records stay open for an answer: a side question can take 5 minutes, and its post one more. */
+const LATE_ANSWER_MS = 6 * 60_000
 const ANSWER_SAVE_MS = 5_000
 const INBOX_LIMIT = 50
 const ROW_TAGS_MAX = 1_000
@@ -205,6 +207,12 @@ export interface ClaudeRecordRuntime {
     owed: OwedAnswer,
     post: PostAnswer,
   ): Promise<ConfirmedOutcome>
+  /** Settles once no answer is on its way to Dispatch, and each that was is recorded. */
+  answersPosted(): Promise<void>
+  /** Holds the records of a stopped session open until `answer` settles, while its process lives. */
+  answerIsDue(answer: Promise<unknown>): void
+  answersDue(): readonly Promise<unknown>[]
+  isClosed(): boolean
   observe(event: ModEvent): void
   messageOf(row: string): string | undefined
   displaysConfirmed(): Promise<void>
@@ -368,6 +376,9 @@ export function createClaudeRecordRuntime(
 
   const coordinator = createDeliveryCoordinator({ records, now, awaitRetry: outageWait, hold })
   const inWork = new Map<HandledIdentity, AbortController>()
+  const recording = new Map<HandledIdentity, Promise<RecordedOutcome>>()
+  const answering = new Set<Promise<unknown>>()
+  const due = new Set<Promise<unknown>>()
 
   const sendOwed = async (
     delivery: DispatchDelivery,
@@ -528,8 +539,11 @@ export function createClaudeRecordRuntime(
         ...(command === undefined ? {} : { command }),
         ...(recoverCommand === undefined ? {} : { recoverCommand }),
       })
+      recording.set(identity, work.effect)
+      if (command !== undefined || identity.person?.mode === "btw") runtime.answerIsDue(work.effect)
       void tracked(work.effect)
         .finally(() => {
+          recording.delete(identity)
           inWork.delete(identity)
           wait.abort()
         })
@@ -541,7 +555,7 @@ export function createClaudeRecordRuntime(
     },
     async answer(delivery, result, post, mayBeStored) {
       signal.throwIfAborted()
-      const end = await sendDispatchAnswer({
+      const sending = sendDispatchAnswer({
         delivery,
         result,
         post,
@@ -550,6 +564,13 @@ export function createClaudeRecordRuntime(
         log: options.log,
         mayBeStored,
       })
+      const recorded = [...recording].find(
+        ([{ person }]) => person?.id === delivery.id && person.attempt === delivery.attempt,
+      )?.[1]
+      const answered = Promise.allSettled([sending, recorded])
+      answering.add(answered)
+      void answered.then(() => answering.delete(answered))
+      const end = await sending
       if (end.kind === "refused") return { refused: messageFor(end.error) }
       return {
         kind: "dispatch-answer",
@@ -569,6 +590,18 @@ export function createClaudeRecordRuntime(
       return await sendOwed(delivery, owed, post, false)
     },
     answerAgain: (delivery, owed, post) => sendOwed(delivery, owed, post, true),
+    async answersPosted() {
+      while (answering.size > 0) await Promise.all(answering)
+    },
+    answerIsDue(answer) {
+      due.add(answer)
+      const settled = (): void => {
+        due.delete(answer)
+      }
+      answer.then(settled, settled)
+    },
+    answersDue: () => [...due, ...answering],
+    isClosed: () => signal.aborted,
     observe(event) {
       if (event.kind !== "append") return
       if (event.message.type !== "user" && event.message.role !== "user") return
@@ -846,6 +879,7 @@ export function createClaudeRecordDelivery(
       }
 
       let isPreparing = false
+      let isAtRouter = false
       const prepare = async (): Promise<Prepared> => {
         isPreparing = true
         check()
@@ -875,6 +909,7 @@ export function createClaudeRecordDelivery(
           }
         }
         let turn: PreparedRecordedTurn | undefined
+        isAtRouter = true
         try {
           turn = await input.router()?.prepareRecorded?.({
             rendered,
@@ -890,6 +925,8 @@ export function createClaudeRecordDelivery(
           if (!(error instanceof StopUnreadError)) throw error
           await clearOfStops()
           if (!withdrawn()) throw error
+        } finally {
+          isAtRouter = false
         }
         return turn === undefined ? { kind: "card" } : { kind: "turn", turn }
       }
@@ -1076,7 +1113,7 @@ export function createClaudeRecordDelivery(
         const withdrawalSaved = async (): Promise<"done" | "nak"> =>
           (await entry?.saved?.catch(() => false)) === true ? "done" : "nak"
         const refuseMoved = async (result: DeliveryReplyArgs): Promise<"done" | "nak"> => {
-          if (!(await movedReply(result))) return "nak"
+          if (runtime.isClosed() || !(await movedReply(result))) return "nak"
           await runtime.complete(identity, {
             kind: "refused",
             shown: false,
@@ -1089,7 +1126,7 @@ export function createClaudeRecordDelivery(
           const { kind } = decideDelivery(view, identity, undefined, runtime.now())
           return kind !== "handled" && owedAnswer(view, identity) === undefined
         }
-        lifetime.replyOnClose(async () => {
+        const endMoved = async (): Promise<"done" | "nak"> => {
           if (withdrawn()) return await withdrawalSaved()
           if (joined) return "nak"
           if (target.mode === "btw") {
@@ -1107,6 +1144,11 @@ export function createClaudeRecordDelivery(
           return kind === "command"
             ? await refuseMoved({ body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" })
             : "nak"
+        }
+        lifetime.replyOnClose(async () => {
+          const ending = endMoved()
+          if (isAtRouter) runtime.answerIsDue(ending)
+          return await ending
         })
       }
 
@@ -1288,7 +1330,16 @@ export interface ClaudeRecordLifetime {
   readonly retireRecords: (active: ClaudeRecordRuntime | undefined) => void
   readonly recordsEnd: AbortController
   readonly closeRecords: () => Promise<unknown>
-  readonly endRecords: (saves: readonly unknown[], settleBy: number) => Promise<void>
+  readonly recordsClosed: Promise<void>
+  /**
+   * Saves and closes the records by `settleBy`, or once an answer on its way is posted and recorded,
+   * at most by `answersBy`. An answer that is due after that holds back only the close.
+   */
+  readonly endRecords: (
+    saves: readonly unknown[],
+    settleBy: number,
+    answersBy: number,
+  ) => Promise<void>
 }
 
 export function claudeRecordLifetime(): ClaudeRecordLifetime {
@@ -1303,14 +1354,21 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
       .catch(() => undefined)
   }
   const recordsEnd = new AbortController()
+  const recordsClosed = Promise.withResolvers<void>()
   const closeRecords = (): Promise<unknown> => {
     recordsEnd.abort()
-    return Promise.all([
+    const closed = Promise.all([
       ...Array.from(recordRuntimes, (active) => active.close()),
       recordSteps.end(),
     ])
+    void closed.then(() => undefined).then(recordsClosed.resolve, recordsClosed.resolve)
+    return closed
   }
-  const endRecords = async (saves: readonly unknown[], settleBy: number): Promise<void> => {
+  const endRecords = async (
+    saves: readonly unknown[],
+    settleBy: number,
+    answersBy: number,
+  ): Promise<void> => {
     recordsEnd.abort()
     for (const active of recordRuntimes) active.endRowWaits()
     const left = settleBy - Date.now()
@@ -1319,9 +1377,26 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
       Promise.allSettled([...saves, ...Array.from(recordRuntimes, (active) => active.idle())]),
       left - closing,
     )
+    await settledWithin(
+      Promise.all(Array.from(recordRuntimes, (active) => active.answersPosted())),
+      Math.max(0, answersBy - Date.now()),
+    )
+    const due = Array.from(recordRuntimes).flatMap((active) => active.answersDue())
+    if (due.length > 0) {
+      void settledWithin(Promise.allSettled(due), LATE_ANSWER_MS).then(closeRecords)
+      return
+    }
     await settledWithin(closeRecords(), Math.max(closing, settleBy - Date.now()))
   }
-  return { recordRuntimes, recordSteps, retireRecords, recordsEnd, closeRecords, endRecords }
+  return {
+    recordRuntimes,
+    recordSteps,
+    retireRecords,
+    recordsEnd,
+    closeRecords,
+    recordsClosed: recordsClosed.promise,
+    endRecords,
+  }
 }
 
 export function claudeRecordTurnState(
@@ -1352,6 +1427,7 @@ export function claudeRecordTurnState(
     },
     messageOf: runtime.messageOf,
     rowsOf: () => [],
+    refusalsSettled: () => sameIdlePromise,
     delivered: async () => {
       throw new Error("Claude row attribution must use HostRecords")
     },

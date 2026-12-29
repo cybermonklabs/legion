@@ -1,24 +1,28 @@
-import { expect, test } from "bun:test"
-import { legacyAgentSubject } from "@legion/contracts"
+import { expect, jest, test } from "bun:test"
+import { IDEMPOTENCY_KEY_HEADER, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import { DIRECT_POST, directReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
+import {
+  DIRECT_POST,
+  type DirectReplyStandIn,
+  directReplyStandIn,
+} from "@legion/envoy-client/test/direct-reply-stand-in"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import type { DeliveryRecords } from "../src/claude-record-delivery"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
 import type { OpenHostRecords } from "../src/envoy-channel-server"
-import { SESSION, useAnsweringSessions } from "./answering-session"
+import { ANSWER, SESSION, useAnsweringSessions } from "./answering-session"
 import { FakeNats, noInterest, recordingClient } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 
-const { machineOf, passThrough, passUntil, start } = useAnsweringSessions()
+const { machineOf, pass, passThrough, passUntil, start } = useAnsweringSessions()
 
-const post = (body: string): string =>
+const post = (body: string, mode: "steer" | "btw" = "steer"): string =>
   personPostFrame({
     session: SESSION,
     eventId: "evt-first",
     postId: DIRECT_POST,
     body,
-    mode: "steer",
+    mode,
   })
 
 class RelayedOnSubscribe extends FakeNats {
@@ -213,3 +217,157 @@ test("a stop of a Codex session waits for the record of a command that its route
   expect(order).toEqual(["the save began", "committed", "stopped"])
   expect(await machine.completions()).toEqual(["answered-command"])
 })
+
+/** Dispatch does what each request to a path that ends in `path` asks, and its response stays on the way until `release`. */
+function heldResponses(standIn: DirectReplyStandIn, path: string) {
+  const release = Promise.withResolvers<void>()
+  const keys: (string | null)[] = []
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const response = await standIn.fetchImpl(input, init)
+    if (new URL(input instanceof Request ? input.url : input).pathname.endsWith(path)) {
+      keys.push(new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER))
+      await release.promise
+    }
+    return response
+  }) as typeof fetch
+  return { keys, release: release.resolve, standIn: { ...standIn, fetchImpl } }
+}
+
+const REPLIES_PATH = "/direct-replies"
+/** A store that finds its file locked by another session of the process tries again after 5 ms. */
+const throughTheLock = { each: () => jest.advanceTimersByTime(5) }
+
+for (const { answer, body, mode, recorded } of [
+  {
+    answer: "the refusal of a command",
+    body: "/compact",
+    mode: "steer",
+    recorded: "answered-command",
+  },
+  {
+    answer: "a side question's answer",
+    body: "what blocks it?",
+    mode: "btw",
+    recorded: "answered-side-question",
+  },
+] as const) {
+  const raw = post(body, mode)
+
+  test(`a stop of a Codex session waits for ${answer} that is being posted, and for its record`, async () => {
+    const machine = await machineOf("Codex")
+    const standIn = directReplyStandIn(() => "stored", body)
+    const held = heldResponses(standIn, REPLIES_PATH)
+    const session = await start(machine, held.standIn)
+    session.relay(raw)
+    await passUntil("the answer to reach Dispatch", () => held.keys.length === 1)
+    let isEnded = false
+    const stopped = session.end().then(() => {
+      isEnded = true
+    })
+    await pass(2_000)
+    expect(isEnded, "the stop ended before Dispatch had confirmed the answer").toBe(false)
+    expect(await machine.completions()).toEqual([])
+
+    held.release()
+    await turnsUntil("the session's end", () => isEnded)
+    await stopped
+    expect(await machine.completions()).toEqual([recorded])
+    expect(standIn.tries).toHaveLength(1)
+  })
+
+  test(`a stop of a Codex session ends after 3 s though Dispatch does not confirm ${answer}, and the next session sends the same one`, async () => {
+    const machine = await machineOf("Codex")
+    const standIn = directReplyStandIn(() => "stored", body)
+    const held = heldResponses(standIn, REPLIES_PATH)
+    const session = await start(machine, held.standIn)
+    session.relay(raw)
+    await passUntil("the answer to reach Dispatch", () => held.keys.length === 1)
+    const began = Date.now()
+    await passThrough("the session's end", session.end())
+    expect(Date.now() - began).toBe(3_000)
+    expect(await machine.completions()).toEqual([])
+
+    const second = heldResponses(standIn, REPLIES_PATH)
+    second.release()
+    const next = await start(machine, second.standIn)
+    const answers = next.relay(raw, 1, 2)
+    await passUntil("the relay's done", () => answers().includes("done"))
+    expect(held.keys).toEqual([expect.any(String)])
+    expect(second.keys).toEqual(held.keys)
+    expect(standIn.tries[1]).toEqual(standIn.tries[0])
+    expect(next.asked()).toBe(0)
+    expect(next.shown).toEqual([])
+    expect(await machine.completions()).toEqual([recorded])
+  })
+}
+
+test.each([
+  ["before", ["answered-side-question"]],
+  ["after", ["passed-over", "answered-side-question"]],
+] as const)(
+  "a stop of a Codex session does not wait for a side question that still runs, and its late answer, %s the session opens again, is posted once and recorded",
+  async (order, recorded) => {
+    const raw = post("what blocks it?", "btw")
+    const machine = await machineOf("Codex")
+    const standIn = directReplyStandIn(() => "stored")
+    const asking = Promise.withResolvers<string>()
+    const session = await start(machine, standIn, { ask: () => asking.promise })
+    session.relay(raw)
+    await passUntil("the question to be asked", () => session.asked() === 1)
+    const began = Date.now()
+    await passThrough("the session's end", session.end({ processLives: true }))
+    expect(Date.now() - began).toBeLessThanOrEqual(1_000)
+    expect(standIn.tries).toEqual([])
+
+    const answered = async () => {
+      asking.resolve(ANSWER)
+      await turnsUntil("the late answer", () => standIn.tries.length === 1, throughTheLock)
+      let isRecorded = false
+      const reading = (async () => {
+        while (!(await machine.completions()).includes("answered-side-question")) await turn()
+        isRecorded = true
+      })()
+      await turnsUntil("the record of the late answer", () => isRecorded, throughTheLock)
+      await reading
+    }
+    if (order === "before") await answered()
+    const next = await start(machine, standIn)
+    const answers = next.relay(raw, 1, 2)
+    await passUntil("the relay's done", () => answers().includes("done"))
+    if (order === "after") await answered()
+    expect(standIn.tries).toEqual([expect.objectContaining({ body: ANSWER })])
+    expect(next.asked()).toBe(0)
+    expect(await machine.completions()).toEqual([...recorded])
+  },
+)
+
+test.each([
+  ["the stopped session", "The message was not sent: this session closed before the command ran.", "not_sent", "refused"],
+  ["the next one where the process ended first", `/compact was not run: ${CODEX_COMMAND_REFUSAL}`, "refused", "answered-command"],
+] as const)(
+  "a command that Dispatch accepts after a Codex session's stop is refused once, by %s, and never shown when the session opens again",
+  async (by, body, outcome, recorded) => {
+    const machine = await machineOf("Codex")
+    const standIn = directReplyStandIn(() => "stored", "/compact")
+    const held = heldResponses(standIn, "/state")
+    const session = await start(machine, held.standIn)
+    session.relay(post("/compact"))
+    await passUntil("the accept to reach Dispatch", () => held.keys.length === 1)
+    const began = Date.now()
+    await passThrough("the session's end", session.end({ processLives: by === "the stopped session" }))
+    expect(Date.now() - began).toBeLessThanOrEqual(1_000)
+    expect(standIn.tries).toEqual([])
+    if (by === "the stopped session") {
+      held.release()
+      await passUntil("the late refusal", () => standIn.tries.length === 1)
+      await pass(1_000)
+    }
+
+    const next = await start(machine, standIn)
+    const answers = next.relay(post("/compact"), 1, 2)
+    await passUntil("the relay's done", () => answers().includes("done"))
+    expect(standIn.tries).toEqual([expect.objectContaining({ body, command_outcome: outcome })])
+    expect(next.shown).toEqual([])
+    expect(await machine.completions()).toEqual([recorded])
+  },
+)

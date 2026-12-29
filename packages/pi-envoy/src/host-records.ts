@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
+  attemptKey,
   findRepeat,
   type HandledIdentity,
   HandledIdentitySchema,
@@ -33,6 +34,7 @@ import { customData } from "@legion/pi-shared/custom-entry";
 import {
   HANDLED_ATTEMPT_ENTRY,
   HOST_RECORD_ENTRY,
+  handledAttemptKey,
   hostRecordsFromEntry,
   isTargetedPost,
 } from "@legion/pi-shared/dispatch-user-turn";
@@ -224,6 +226,13 @@ interface ShownRow {
   readonly stored: StoredRow;
 }
 
+/** A typed line names its message alone. `owner` is missing where the journal cannot tell which of `attempts` it is. */
+interface TypedLine {
+  readonly stored: StoredRow;
+  readonly attempts: readonly HandledIdentity[];
+  readonly owner: HandledIdentity | undefined;
+}
+
 interface Fold {
   length: number;
   tip: unknown;
@@ -265,6 +274,9 @@ export interface EntryRecords {
   isOpen(): boolean;
   survey(): Promise<HostRead<JournalSurvey>>;
   rowOf(entryId: string): Promise<HostRead<RowReference>>;
+  /** Dispatch gave this session that attempt of its message, and it gives a session one. */
+  took(identity: HandledIdentity): void;
+  mayOwnLine(identity: HandledIdentity): Promise<HostRead<boolean>>;
   confirmRecords(): Promise<HostRead<undefined>>;
   branchMoved(): void;
 }
@@ -279,6 +291,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
   };
   const saving = new Set<string>();
   const saved: HostRecord[] = [];
+  const taken = new Set<string>();
   let entries: readonly unknown[] = [];
   let fold: Fold | undefined;
 
@@ -404,23 +417,58 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     }
   };
 
-  const typedRows = (into: Fold, identity: HandledIdentity): readonly ShownRow[] => {
+  const isTaken = ({ person }: HandledIdentity): boolean =>
+    person !== undefined && taken.has(handledAttemptKey(person.id, person.attempt));
+
+  /** How an attempt ended by the journal: as a typed line, in another way, or not yet. */
+  const endOf = (into: Fold, identity: HandledIdentity): "typed" | "otherwise" | undefined => {
+    const { person } = identity;
+    const hasCard = into.cardsByKey.get(`person:${person?.id}`)?.some(({ entry }) => {
+      const shown = cardIdentity(binding.sessionId, entry)?.person;
+      return shown?.id === person?.id && shown?.attempt === person?.attempt;
+    });
+    if (hasCard === true) return "otherwise";
+    const view = into.projection.read();
+    const ends =
+      view.kind === "found" ? view.value.completionsByName.get(attemptKey(identity) ?? "") : [];
+    if (ends === undefined || ends.length === 0) return undefined;
+    return ends.some(({ outcome }) => outcome.kind === "conversation") ? "typed" : "otherwise";
+  };
+
+  const ownerOf = (
+    into: Fold,
+    attempts: readonly HandledIdentity[]
+  ): HandledIdentity | undefined => {
+    const known =
+      attempts.findLast(isTaken) ??
+      attempts.findLast((attempt) => endOf(into, attempt) === "typed");
+    if (known !== undefined) return known;
+    const open = attempts.filter((attempt) => endOf(into, attempt) === undefined);
+    return open.length > 1 ? undefined : (open[0] ?? attempts.at(-1));
+  };
+
+  const typedLines = (into: Fold, identity: HandledIdentity): readonly TypedLine[] => {
     const posts = new Set(
       namesOf(identity).flatMap(({ text }) => into.acceptedNames.get(text) ?? [])
     );
     return [...posts].flatMap((id) => {
-      const accepted = into.accepted.get(id) ?? [];
-      return accepted.flatMap(({ identity: shown, ordinal: from }, index): ShownRow[] => {
-        if (!isTargetedPost(shown.person)) return [];
-        const until = accepted[index + 1]?.ordinal ?? Number.POSITIVE_INFINITY;
-        const stored = into.tagged.get(id)?.find(({ row }) => {
-          const { ordinal } = entryLocation(row);
-          return ordinal > from && ordinal < until;
-        });
-        return stored === undefined ? [] : [{ shown, stored }];
+      const owners = new Set<HandledIdentity>();
+      return (into.tagged.get(id) ?? []).map((stored): TypedLine => {
+        const { ordinal } = entryLocation(stored.row);
+        const attempts = (into.accepted.get(id) ?? [])
+          .filter((saved) => saved.ordinal < ordinal && !owners.has(saved.identity))
+          .map((saved) => saved.identity);
+        const owner = ownerOf(into, attempts);
+        if (owner !== undefined) owners.add(owner);
+        return { stored, attempts, owner };
       });
     });
   };
+
+  const typedRows = (into: Fold, identity: HandledIdentity): readonly ShownRow[] =>
+    typedLines(into, identity).flatMap(({ owner, stored }) =>
+      owner !== undefined && isTargetedPost(owner.person) ? [{ shown: owner, stored }] : []
+    );
 
   const cardRows = (into: Fold, identity: HandledIdentity): readonly ShownRow[] => {
     const keys = keysOf({
@@ -618,6 +666,21 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       return typeof entry === "object" && entry !== null
         ? { kind: "found", value: entryRow(binding, entry, ordinal) }
         : { kind: "absent" };
+    },
+    took({ person }) {
+      if (person !== undefined) taken.add(handledAttemptKey(person.id, person.attempt));
+    },
+    async mayOwnLine(identity) {
+      const walked = await walk(binding);
+      if (walked.kind !== "found") return walked;
+      const key = attemptKey(identity);
+      return {
+        kind: "found",
+        value: typedLines(walked.value, identity).some(
+          ({ owner, attempts }) =>
+            owner === undefined && attempts.some((attempt) => attemptKey(attempt) === key)
+        ),
+      };
     },
     async confirmRecords() {
       const walked = await walk(binding);

@@ -227,6 +227,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await aliceReplies.close();
     await bobReplies.close();
 
+    await expect(aliceCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
     await handTo(aliceCard, "bob");
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
