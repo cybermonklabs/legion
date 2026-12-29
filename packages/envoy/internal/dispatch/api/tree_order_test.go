@@ -157,6 +157,14 @@ func TestACommentPlacedFirstStandsFirstWhileMoreArrive(t *testing.T) {
 	rig.wantOrder("a comment placed first, then more", question, append([]string{first, earlier}, more...)...)
 	placedAsk := rig.ask(question, first)
 	rig.wantOrder("an ask placed right after the first", question, append([]string{first, placedAsk, earlier}, more...)...)
+	firstRule := rig.rule(question, question)
+	firstAsk := rig.ask(question, question)
+	firstCheck := rig.create("a check placed first under the answered question", "alice", map[string]any{
+		"kind": "check", "text": "Two writes read back in order.", "serves": []string{firstRule},
+		"fields": map[string]string{"when": "after_merge"}, "under": question, "after": question,
+	}).Address
+	rig.wantOrder("a requirement, an ask and a check each placed first under the answered question", question,
+		append([]string{firstCheck, firstAsk, firstRule, first, placedAsk, earlier}, more...)...)
 
 	root := rig.post("Placed first in the tree.", "dispatch://"+rig.issue, "dispatch://"+rig.issue)
 	if got := rig.order("dispatch://" + rig.issue); got[0] != root {
