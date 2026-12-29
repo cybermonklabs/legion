@@ -58,6 +58,7 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 	r.step("a-root-that-ran-keeps-queueing", r.aRootThatRanKeepsQueueing)
 	r.step("ancestry-held-root-queues-once-a-recorded-ancestor-leaves", r.ancestryHeldRootQueuesOnceARecordedAncestorLeaves)
 	r.step("ancestry-held-root-queues-when-its-parent-closes-and-leaves", r.ancestryHeldRootQueuesWhenItsParentClosesAndLeaves)
+	r.step("committed-descendant-stop-survives-close-and-detach", r.committedDescendantStopSurvivesCloseAndDetach)
 }
 
 func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
@@ -692,6 +693,78 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesWhenItsParentClosesAndLeaves()
 	r.note("read back: the worker fetched the close-and-parent event %d once", eventID)
 }
 
+func (r *childAdoptionLive) committedDescendantStopSurvivesCloseAndDetach() {
+	t := r.t
+	t.Helper()
+	ancestor, descendant := r.key(27), r.key(28)
+	r.frees(r.key(26), r.key(25), "the root admitted after the ordinary close")
+	r.board.place(ancestor, "backlog", r.tree, true)
+	r.publishIssue(descendant, "todo", ancestor, true)
+	before := r.recordedAsAncestryHeld(descendant)
+	if r.recorded(ancestor) != nil || before.ReadmittedSeq != 0 || before.HandoutSeq != 0 || before.StoppedBy != "" {
+		t.Fatalf("want an unrecorded ancestor and a fresh descendant, got ancestor %v, readmission %d, handout %d, stop %q",
+			r.recorded(ancestor), before.ReadmittedSeq, before.HandoutSeq, before.StoppedBy)
+	}
+	architect := r.token(descendant, claim.RoleArchitect)
+	state := r.state()
+	if len(state.Admission.Active) >= state.Admission.Cap || state.Issues[descendant].Slot != nil || r.launched(architect) {
+		t.Fatalf("want a free slot without admitting %s, got active %v of cap %d", descendant, state.Admission.Active, state.Admission.Cap)
+	}
+
+	closeEvent, closeID, stopID, stopSeq := r.storeCloseAndDescendantStop(ancestor, descendant)
+	r.note("one commit in the Dispatch stand-in stores close %d on %s and stop %d at revision %d on %s",
+		closeID, ancestor, stopID, stopSeq, descendant)
+	r.publishEnvelope("notifications.dispatch.issue."+ancestor+".issue.closed", "dispatch",
+		fmt.Sprintf("dispatch-%d", closeID), string(closeEvent))
+	testwait.WithinPolling(t, childAdoptionWait, 100*time.Millisecond, "the descendant's launch or recovery of its committed stop", func() bool {
+		return r.launched(architect) || r.recorded(descendant).StoppedBy != ""
+	})
+
+	got := r.recorded(descendant)
+	view := r.issue(descendant)
+	launched := r.launched(architect)
+	writes := r.board.statusWritesOf(descendant)
+	r.note("close first, stop notice withheld: %s at revision %d, Dispatch %s, stop %q at %d, slot %v, architect launch %t, status writes %v",
+		descendant, got.LastDispatchSeq, r.board.statusOf(descendant), got.StoppedBy, got.StopSeq, view.Slot, launched, writes)
+	if launched || view.Architect != nil || view.Slot != nil || slices.Contains(writes, "in_progress") {
+		t.Fatalf("%s was admitted after close %d while its committed stop %d at revision %d was withheld from delivery",
+			descendant, closeID, stopID, stopSeq)
+	}
+	if got.StoppedBy != ancestor || got.StopSeq != stopSeq || r.board.statusOf(descendant) != "todo" {
+		t.Fatalf("want %s still todo with its stop by %s at revision %d, got %s with stop by %q at %d",
+			descendant, ancestor, stopSeq, r.board.statusOf(descendant), got.StoppedBy, got.StopSeq)
+	}
+}
+
+func (r *childAdoptionLive) storeCloseAndDescendantStop(ancestor, descendant string) (json.RawMessage, int64, int64, int64) {
+	r.t.Helper()
+	actor := map[string]string{"kind": "user", "id": "operator"}
+	b := r.board
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	closeEvent, closeID, kind := r.storeIssueUpdateLocked(actor, ancestor, record.DoneStatus, "", false)
+	if kind != "issue.closed" {
+		r.t.Fatalf("close of %s stored %s, want issue.closed", ancestor, kind)
+	}
+	stopID := b.nextEventIDLocked()
+	stopSeq := b.lastSeq(descendant) + 1
+	stopEvent, err := json.Marshal(map[string]any{
+		"id": stopID, "issue_key": descendant, "project": r.cfg.Project, "seq": stopSeq, "type": "issue.stopped",
+		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"payload": map[string]any{"by": ancestor, "by_seq": b.lastSeq(ancestor), "cause": "label_removed"},
+	})
+	if err != nil {
+		r.t.Fatalf("encode the stop of %s on %s: %v", ancestor, descendant, err)
+	}
+	issue := b.issues[descendant]
+	issue.listedSeq = stopSeq
+	b.issues[descendant] = issue
+	b.fed[descendant] = stopSeq
+	b.putEvent(descendant, stopID, stopEvent)
+	return closeEvent, closeID, stopID, stopSeq
+}
+
 func (r *childAdoptionLive) recordedAsAncestryHeld(key string) record.Issue {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the daemon's record of "+key, func() bool { return r.recorded(key) != nil })
@@ -779,6 +852,12 @@ func (r *childAdoptionLive) storeIssueUpdate(actor map[string]string, key, statu
 	b := r.board
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return r.storeIssueUpdateLocked(actor, key, status, parent, handed)
+}
+
+func (r *childAdoptionLive) storeIssueUpdateLocked(actor map[string]string, key, status, parent string, handed bool) (json.RawMessage, int64, string) {
+	r.t.Helper()
+	b := r.board
 
 	issue, exists := b.issues[key]
 	seq := int64(1)
