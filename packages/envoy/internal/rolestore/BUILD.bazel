@@ -1,7 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _PARTS = {
+    "rolestore_behind_test": "TestStoreContractBehind",
     "rolestore_closed_block_test": "TestARecordThatCannotBeReadIsNotAbsent",
+    "rolestore_group_loss_test": "TestOneStoreOfTheGroupsIsEnough",
+    "rolestore_group_silence_test": "TestAStoreOfTheGroupsThatIsSilentCostsASecond",
     "rolestore_leaderless_test": "TestAStreamWithoutALeader",
     "rolestore_records_test": "TestRecordsOfOthers",
     "rolestore_reread_test": "TestTheCopyOfTheLeasesIsReadAgain",
