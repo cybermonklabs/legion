@@ -163,6 +163,7 @@ const toolSession: ChannelSession = {
   capabilitiesChanged: () => undefined,
   observe: () => undefined,
   messageOf: () => undefined,
+  turnState: () => undefined,
   shutdown: async () => undefined,
 }
 

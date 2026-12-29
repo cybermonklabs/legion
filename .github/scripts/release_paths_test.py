@@ -31,9 +31,10 @@ def go_packages(family):
 def plugin_packages(family):
     """The family's own package and each workspace package it depends on, through the others too."""
     manifests = {}
-    for file in ROOT.glob("packages/*/package.json"):
-        manifest = json.loads(file.read_text())
-        manifests[manifest["name"]] = (file.parent.relative_to(ROOT).as_posix(), manifest)
+    for pattern in ("packages/*/package.json", "plugins/*/package.json"):
+        for file in ROOT.glob(pattern):
+            manifest = json.loads(file.read_text())
+            manifests[manifest["name"]] = (file.parent.relative_to(ROOT).as_posix(), manifest)
     found, waiting = {}, ["@sjawhar/" + family.replace("_", "-")]
     while waiting:
         name = waiting.pop()

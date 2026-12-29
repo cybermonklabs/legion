@@ -196,6 +196,7 @@ _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TE
     _CODEX_HANDOFF_BOUNDARY_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
+    "tests/legion-pane-mcp.test.ts",
 ]
 
 _CHANNEL_TESTS = glob(
@@ -404,6 +405,16 @@ bun_test(
     script = "test:stall",
     tmpdir_left_empty = True,
     tools = ["envoy_stack"],
+)
+
+bun_test(
+    name = "bun_test_legion_pane",
+    size = "small",
+    srcs = ["tests/legion-pane-mcp.test.ts"],
+    data = _TEST_DATA,
+    env = {"LEGION_E2E": "1"},
+    script = "test:main",
+    tmpdir_left_empty = True,
 )
 
 filegroup(

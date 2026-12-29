@@ -55,6 +55,7 @@ import {
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
 import {
+  type AcpContentBlock,
   type ConversationState,
   type ConversationWatcher,
   createLauncherClient,
@@ -426,8 +427,8 @@ function deliveredRow(
 ): ReturnType<typeof claudeTimelineRow> {
   const { type } = data
   if (type !== "attachment" && type !== "user") return undefined
-  if (data.isCompactSummary === true) return undefined
-  if (data.isMeta === true && pluginRowWords(data) === undefined) return undefined
+  if (data["isCompactSummary"] === true) return undefined
+  if (data["isMeta"] === true && pluginRowWords(data) === undefined) return undefined
   const timeline = claudeTimelineRow(data, sessionId)
   return timeline?.compaction === undefined ? timeline : undefined
 }
@@ -435,16 +436,16 @@ function deliveredRow(
 function pluginDeliveryContainsText(data: Record<string, unknown>, text: string): boolean {
   const words = pluginRowWords(data)
   if (words?.startsWith(text) || (words?.startsWith(CARD_HEAD) && words.includes(text))) return true
-  const attachment = data.attachment
+  const attachment = data["attachment"]
   if (typeof attachment === "object" && attachment !== null && "content" in attachment) {
     if (fieldContainsText(attachment.content, text)) return true
   }
-  const pp = data.pluginPrompt
+  const pp = data["pluginPrompt"]
   if (typeof pp === "object" && pp !== null && "text" in pp) {
     const t = pp.text
     if (typeof t === "string" && t.includes(text)) return true
   }
-  const rendered = data.rendered
+  const rendered = data["rendered"]
   if (Array.isArray(rendered)) {
     for (const item of rendered) {
       if (typeof item === "object" && item !== null && "content" in item) {
@@ -923,6 +924,7 @@ interface ChannelSessionOf<Event> {
   capabilitiesChanged(): void
   observe(event: Event): void
   messageOf(row: string): string | undefined
+  turnState(): UserTurnState | undefined
   shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
   setLauncherDeliver?(
     fn:
@@ -1008,7 +1010,7 @@ function warnOnStderr(line: string): void {
 
 function projectDirectory(): string {
   return claudeProjectDirectory(
-    { CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR },
+    { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
     process.cwd(),
   )
 }
@@ -3681,6 +3683,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     messageOf(row) {
       return turnMessageOf({ vars, row })
     },
+    turnState() {
+      return vars.routing?.state
+    },
     async rememberRole(role) {
       await serialized(() => rememberHeldRole({ options, identity, vars, writeRoleRecord, role }))
     },
@@ -3903,13 +3908,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
     session: currentSessionId,
   })
   if (notice !== null) serverStderr(`envoy-channel: ${notice}\n`)
-  const overrideSessionId = process.env.ENVOY_SESSION_ID
+  const overrideSessionId = process.env["ENVOY_SESSION_ID"]
   const pluginData = pluginDataDirectory(process.env, "claude")
   const title = await sessionTitle(
     {
-      ENVOY_SESSION_TITLE: process.env.ENVOY_SESSION_TITLE,
-      TMUX: process.env.TMUX,
-      TMUX_PANE: process.env.TMUX_PANE,
+      ENVOY_SESSION_TITLE: process.env["ENVOY_SESSION_TITLE"],
+      TMUX: process.env["TMUX"],
+      TMUX_PANE: process.env["TMUX_PANE"],
     },
     directory,
     {
@@ -3940,7 +3945,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     stampOnce(() =>
       claudeSessionId({
         ENVOY_SESSION_ID: overrideSessionId,
-        CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID,
+        CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
       }),
     )
     const refusal = `Envoy is off for this session: ${envoy.error ?? envoy.notice}`
@@ -3953,7 +3958,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const identity = new SessionIdentity(
     claudeSessionId({
       ENVOY_SESSION_ID: overrideSessionId,
-      CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID,
+      CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
     }),
     directory,
   )
@@ -3963,7 +3968,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const bundlePath = process.argv[1] ?? ""
   const inbox = inboxSocket === undefined ? undefined : createInboxNotifier(inboxSocket)
   const claudeRuntimeId = claudeSessionId({
-    CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID,
+    CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
   })
   const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox, claudeRuntimeId)
 
@@ -4060,7 +4065,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   let agentStream: AgentStreamRunner | undefined
   const paneInput =
     inboxSocket === undefined
-      ? tmuxPaneInput({ TMUX: process.env.TMUX, TMUX_PANE: process.env.TMUX_PANE })
+      ? tmuxPaneInput({ TMUX: process.env["TMUX"], TMUX_PANE: process.env["TMUX_PANE"] })
       : undefined
   const claude: ModSession = modSession({
     ...(paneInput === undefined ? {} : { pane: paneInput }),
@@ -4078,13 +4083,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
   })
   const booting = new AbortController()
   const receiptConfigDir =
-    configuredValue(process.env.CLAUDE_CONFIG_DIR) ?? join(homedir(), ".claude")
+    configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude")
   const notifier = claudeSessionNotifier({
     claude,
     configDir: receiptConfigDir,
     environment: {
       ENVOY_SESSION_ID: overrideSessionId,
-      CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID,
+      CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
     },
     pane: paneCards,
     sessionId: () => identity.id,
@@ -4422,7 +4427,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
               pending.old.cancel()
               activeTurnDeliveries.delete(key)
               const d = new TurnDelivery({
-                socket: launcherClient?.socket,
+                socket: launcherClient!.socket,
                 conversation: newConv,
                 messageId: pending.messageId,
                 blocks: pending.blocks,
@@ -4488,6 +4493,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 ? { firstHandling: { key: firstHandling.key, token: firstHandling.token } }
                 : {}),
             })
+            if (decision === undefined) {
+              serverStderr(
+                `envoy-channel: host-abi server not available for delivery of ${messageId}\n`,
+              )
+              return "nak"
+            }
             const disp = parseDisposition(decision.result)
             if (disp === undefined) {
               serverStderr(
@@ -4560,7 +4571,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
             { type: "text" as const, text: resolvedBody },
           ]
           const delivery = new TurnDelivery({
-            socket: launcherClient?.socket,
+            socket: launcherClient!.socket,
             conversation: resolvedConversation,
             messageId,
             blocks: acceptedBlocks,
@@ -4623,7 +4634,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           const outcome: LauncherDeliveryOutcome = await launcherClient.deliver(
             p.conversation ?? identity.id,
             p.message,
-            p.blocks as readonly { type: string; text?: string }[],
+            p.blocks as readonly AcpContentBlock[],
             p.existing,
           )
           if (outcome.outcome === "confirmed") {
@@ -4677,16 +4688,16 @@ export async function runEnvoyChannelServer(): Promise<void> {
           cwd: directory,
         }
         if (hostAbiTurnState.running) {
-          result.turn = hostAbiTurnState.turn
+          result["turn"] = hostAbiTurnState.turn
         } else if ("lastEnded" in hostAbiTurnState && hostAbiTurnState.lastEnded !== undefined) {
-          result.ended = hostAbiTurnState.lastEnded
+          result["ended"] = hostAbiTurnState.lastEnded
         }
         return result
       })
 
       hostAbiServer.onMethod("turn-state", async (_session, params) => {
         const p = params as { action?: string; key?: string } | undefined
-        const state = vars.routing?.state
+        const state = live.turnState()
         if (state === undefined || typeof p?.key !== "string") {
           return { error: "no state or missing key" }
         }
