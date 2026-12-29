@@ -219,11 +219,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := PatternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
-
-	run := handler
-	if s.deps.TestHooksEnabled {
-		run = s.slowedByTestHook(handler)
-	}
+	run := s.slowed(handler)
 	base := mounted.keyed()
 	return func(w http.ResponseWriter, r *http.Request) {
 		prepared := preparedKeyedRequestOf(r)
