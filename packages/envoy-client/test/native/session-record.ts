@@ -1,10 +1,12 @@
+import type { SessionHandled, SessionMailPage } from "@legion/contracts/envoy-native";
 import { status } from "../../src/native/session";
 import type { SessionNews, SessionWord, TopicChange } from "../../src/native/session-news";
-import { type Rig, type RigOptions, withOptions } from "./session-bench";
+import { ack, currentReceipt, type Rig, type RigOptions, withOptions } from "./session-bench";
 
 /** What a host has on disk: only a write that ended counts, and a program that starts gets just this. */
 export class SessionRecord {
   readonly saved: SessionNews[] = [];
+  readonly handled = new Set<string>();
   /** Notices that a write holds and that the agent has not seen. */
   owed: readonly SessionWord[] = [];
   /** The two times of `MailStatus` as they went to disk with what the agent has handled. */
@@ -109,6 +111,7 @@ export class SessionRecord {
   /** The write of a message that the agent has handled. A program without a confirmation of its own keeps the saved one. */
   handle(rig: Rig, id: string): void {
     this.#disk();
+    this.handled.add(id);
     const { listConfirmedAt, nothingMissingAt } = status(rig.state);
     this.confirmed = listConfirmedAt ?? this.confirmed;
     this.nothingMissingAt = new Map([...this.nothingMissingAt, ...nothingMissingAt]);
@@ -143,5 +146,21 @@ export class SessionRecord {
 
   #disk(): void {
     if (!this.canWrite) throw new Error("no write");
+  }
+}
+
+export class SessionMailbox {
+  private handled: SessionHandled | null = null;
+
+  receipt(rig: Rig): void {
+    this.handled = currentReceipt(rig).handled ?? this.handled;
+    ack(rig);
+  }
+
+  read(rig: Rig, mail: SessionMailPage): void {
+    rig.answer("mail", {
+      ...mail,
+      ...(this.handled === null ? {} : { host_handled: this.handled }),
+    });
   }
 }

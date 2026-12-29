@@ -11,6 +11,7 @@ import {
   reconnect,
   session,
 } from "../../test/native/session-bench";
+import { SessionMailbox, SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence, openCalls } from "../native/session";
 
 function orders(left: readonly number[]): readonly (readonly number[])[] {
@@ -340,17 +341,30 @@ test("RC12: a refused unreadable copy never replaces the host's actual handled i
   expect(currentReceipt(rig).handled?.message_id ?? rig.state.handledAnswered?.message_id).toBe(
     "m5"
   );
-  const restart = new Rig().start().answer(
-    "mail",
-    page([], 6n, {
-      host_handled: { message_id: "m5", log_id: "l1", log_seq: 50n },
-    })
+});
+
+test("RC12.1: restart compares the receipted handled id with the host's saved messages", () => {
+  const host = new SessionRecord({ changes: [], isNew: false });
+  const mailbox = new SessionMailbox();
+  const rig = host.start().answer("list", { status: "stored", list, added: [], refused: [] });
+  host.saveAll(rig);
+  rig.answer("mail", page([copy(5), copy(6, { kind: "newer_format", word: "future" })]));
+  host.handle(rig, "m5");
+  const word = rig.given().find(({ item }) => item.kind === "unreadable");
+  if (word === undefined) throw new Error("missing unreadable word");
+  rig
+    .event({ kind: "word", call: word.call, word: "handled" })
+    .run()
+    .answer("refuse", { status: "refused" });
+  mailbox.receipt(rig);
+  mailbox.receipt(rig);
+  const restart = host.start().answer("list", { status: "stored", list, added: [], refused: [] });
+  mailbox.read(restart, page([], 6n));
+  const notices = restart.acts.flatMap((act) =>
+    act.kind === "tell" && act.notice.kind === "last-handled" ? [act.notice.messageId] : []
   );
-  expect(
-    restart.acts.flatMap((entry) =>
-      entry.kind === "tell" && entry.notice.kind === "last-handled" ? [entry.notice.messageId] : []
-    )
-  ).toEqual(["m5"]);
+  expect(notices).toEqual(["m5"]);
+  expect(notices.filter((id) => !host.handled.has(id))).toEqual([]);
 });
 
 for (const hiddenTail of [false, true]) {
