@@ -25,9 +25,12 @@
 //   s                      a look at a path that found nothing (ENOENT, ENOTDIR), after the call
 //   l                      a link or a real path that was read, after the call, where there was an answer
 //   m                      a directory that was made, after the call, where it was
+//   g                      a file or directory that was removed, or the old name of a rename, after the call, where it
+//                          worked
 //   n <directory>\0<entries>
-//                          the names in a directory, before a call that gives one there, where nobody changed them since
-//                          the stage began. An entry is d (a directory), l (a link) or f, then its name and \0
+//                          the names in a directory, before a call that gives one there or takes one away, where nobody
+//                          changed them since the stage began. An entry is d (a directory), l (a link) or f, then its
+//                          name and \0
 //   v                      a variable asked for
 //   p <name>               a program asked for by a name that PATH gives nowhere (execvp, posix_spawnp and the like)
 //   P <process> <parent>   a program has this library
@@ -43,8 +46,8 @@
 // gave is read only where the call did not fail with EFAULT, or by a copy that the kernel makes (process_vm_readv), so
 // that a pointer that can't be read fails as it would without this library. In the process that called watch_begin (and
 // its forks), a call from the interpreter itself, the main program or libpython, with no directory descriptor is left
-// out where Python's own hooks hear it: a look always, an open, listing, mkdir, rename or link where Python announced it
-// by an audit event just before, in the same thread (see `left_out`).
+// out where Python's own hooks hear it: a look always, an open, listing, mkdir, rename, link or removal where Python
+// announced it by an audit event just before, in the same thread (see `left_out`).
 //
 // A program that is started is looked at, by opening its file, unless what was found is kept already. A file that the
 // process has open is not opened: closing any descriptor of a file lets go of the locks (fcntl) that the process holds on
@@ -155,7 +158,6 @@ static int grow(struct place *p, uint64_t need) {
     uint64_t ready = atomic_load(&n->ready), want = ready * 2 > need ? ready * 2 : need;
     want = (want + CHUNK - 1) & ~(CHUNK - 1);
     if (want > p->length) want = p->length;
-    if (want < need) return 0;
     if (!fsize_allows(want)) want = need;
     if (!fsize_allows(want)) return 0;
     int fd = (int)K3(SYS_openat, AT_FDCWD, PATH_OF(p), O_RDWR | O_CLOEXEC);
@@ -328,6 +330,18 @@ static int seen_before(uint64_t hash) {
     return table && atomic_exchange_explicit(&table[hash >> 48], hash, memory_order_relaxed) == hash;
 }
 
+static void forget(uint64_t hash) {
+    _Atomic uint64_t *table = atomic_load(&noted);
+    if (!hash) hash = 1;
+    if (table) atomic_compare_exchange_strong_explicit(&table[hash >> 48], &hash, 0, memory_order_relaxed, memory_order_relaxed);
+}
+
+// A path that is made after it was taken away, or taken away after it was made, is noted again: the order counts.
+static void forget_the_other_side(uint64_t seed, char kind, const char *whole, size_t size) {
+    const char *other = kind == 'g' ? "wbm" : kind == 'w' || kind == 'b' || kind == 'm' ? "g" : "";
+    for (; *other; other++) forget(hash_of(seed ^ (unsigned char)*other, whole, size));
+}
+
 static int is_seen(uint64_t hash) {
     _Atomic uint64_t *table = noted_table();
     return table && atomic_load_explicit(&table[hash >> 48], memory_order_relaxed) == hash;
@@ -339,7 +353,7 @@ static int is_seen(uint64_t hash) {
 // a listing by the import system is left out: one that os.listdir announces from code whose file begins with
 // "<frozen importlib". Where a function of Python that tells it is missing, the listing is noted.
 
-enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64 };
+enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, REMOVES = 128 };
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static int hooked = -1;
 static int in_stage;
@@ -386,6 +400,7 @@ static int hear_python(const char *event, void *args, void *data) {
             else if (!strcmp(rest, "mkdir")) now = MAKES;
             else if (!strcmp(rest, "rename")) now = RENAMES;
             else if (!strcmp(rest, "link") || !strcmp(rest, "symlink")) now = LINKS;
+            else if (!strcmp(rest, "remove") || !strcmp(rest, "rmdir")) now = REMOVES;
         } else if (!strcmp(event, "object.__getattr__")) return 0;
     } else if (event[0] == 's' && (!strcmp(event, "sys._getframe") || !strcmp(event, "sys._getframemodulename"))) {
         return 0;
@@ -483,6 +498,7 @@ static void note_at(char kind, unsigned what, int dir, const char *path, const v
     const char *whole = room ? room : path;
     if (size >= 0 && !seen_before(hash_of(hash, whole, (size_t)size))) put(kind, &(struct part){whole, (size_t)size}, 1);
     else if (size == -1) lose();
+    if (size >= 0) forget_the_other_side(1469598103934665603u, kind, whole, (size_t)size);
     give_room(room);
     errno = before;
 }
@@ -515,6 +531,16 @@ static long made(long answer, char kind, unsigned what, int dir, const char *pat
     return answer;
 }
 
+// After a rename that worked: the new name w, and the old one g, or w where the two were swapped (RENAME_EXCHANGE).
+static long moved(long answer, int od, const char *old, int nd, const char *new, unsigned flags, const void *from) {
+    int out = left_out(RENAMES, nd, from) && od == AT_FDCWD;
+    if (answer == 0 && !out) {
+        note_at('w', 0, nd, new, from);
+        note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);
+    }
+    return answer;
+}
+
 // After a call that took the path, unless it failed with EFAULT or EBADF: a note of its kind. Else it is only taken off
 // what Python announced.
 static long took(long answer, char kind, unsigned what, int dir, const char *path, const void *from) {
@@ -529,7 +555,7 @@ static long took(long answer, char kind, unsigned what, int dir, const char *pat
      : ((flags) & (O_TRUNC | O_EXCL)) || (((flags) & O_ACCMODE) == O_WRONLY && !((flags) & O_APPEND)) ? 'w' \
      : 'b')
 
-// The names in a directory, from before a call that gives one there.
+// The names in a directory, from before a call that gives one there or takes one away.
 
 #define TICK 10000000ll        // how much older than its end a write can look: file systems take the time of the last tick
 #define LARGE (1 << 20)        // in bytes, a directory whose names are not read: it has some 30,000
@@ -580,8 +606,9 @@ static void note_names(const char *folder, size_t size) {
     K1(SYS_close, fd);
 }
 
-// Before a call that may give `path` a name, or another file (`replaces`): a note of the names in its directory. The first
-// change of the stage gives the directory a new time, so each process looks at a directory once, and one reads its names.
+// Before a call that may give `path` a name, or another file or none (`replaces`): a note of the names in its directory.
+// The first change of the stage gives the directory a new time, so each process looks at a directory once, and one reads
+// its names.
 // Whoever comes while another still reads them reads them too: the first to change them has noted them. What Python's hooks
 // hear is theirs.
 static void names_before(int dir, const char *path, int replaces, const void *from) {
@@ -1727,18 +1754,18 @@ OUT int mkdirat(int d, const char *p, mode_t m) {
 }
 OUT int rename(const char *old, const char *new) {
     REAL(rename, -1);
-    names_before(AT_FDCWD, new, 1, FROM);
-    return (int)made(real_(old, new), 'w', RENAMES, AT_FDCWD, new, FROM);
+    names_before(AT_FDCWD, old, 1, FROM), names_before(AT_FDCWD, new, 1, FROM);
+    return (int)moved(real_(old, new), AT_FDCWD, old, AT_FDCWD, new, 0, FROM);
 }
 OUT int renameat(int od, const char *old, int nd, const char *new) {
     REAL(renameat, -1);
-    names_before(nd, new, 1, FROM);
-    return (int)made(real_(od, old, nd, new), 'w', RENAMES, nd, new, FROM);
+    names_before(od, old, 1, FROM), names_before(nd, new, 1, FROM);
+    return (int)moved(real_(od, old, nd, new), od, old, nd, new, 0, FROM);
 }
 OUT int renameat2(int od, const char *old, int nd, const char *new, unsigned flags) {
     REAL(renameat2, -1);
-    names_before(nd, new, 1, FROM);
-    return (int)made(real_(od, old, nd, new, flags), 'w', RENAMES, nd, new, FROM);
+    names_before(od, old, 1, FROM), names_before(nd, new, 1, FROM);
+    return (int)moved(real_(od, old, nd, new, flags), od, old, nd, new, flags, FROM);
 }
 OUT int link(const char *old, const char *new) {
     REAL(link, -1);
@@ -1759,6 +1786,26 @@ OUT int symlinkat(const char *target, int nd, const char *new) {
     REAL(symlinkat, -1);
     names_before(nd, new, 0, FROM);
     return (int)made(real_(target, nd, new), 'w', LINKS, nd, new, FROM);
+}
+OUT int unlink(const char *p) {
+    REAL(unlink, -1);
+    names_before(AT_FDCWD, p, 1, FROM);
+    return (int)made(real_(p), 'g', REMOVES, AT_FDCWD, p, FROM);
+}
+OUT int unlinkat(int d, const char *p, int flags) {
+    REAL(unlinkat, -1);
+    names_before(d, p, 1, FROM);
+    return (int)made(real_(d, p, flags), 'g', REMOVES, d, p, FROM);
+}
+OUT int rmdir(const char *p) {
+    REAL(rmdir, -1);
+    names_before(AT_FDCWD, p, 1, FROM);
+    return (int)made(real_(p), 'g', REMOVES, AT_FDCWD, p, FROM);
+}
+OUT int remove(const char *p) {
+    REAL(remove, -1);
+    names_before(AT_FDCWD, p, 1, FROM);
+    return (int)made(real_(p), 'g', REMOVES, AT_FDCWD, p, FROM);
 }
 
 OUT char *getenv(const char *n) {
@@ -1826,9 +1873,11 @@ long watched_syscall(long number, ...) {
     case SYS_openat2: names_before(dir, second, 0, from); break;  // its flags are in memory that may not be there
     case SYS_creat: case SYS_mkdir: names_before(AT_FDCWD, first, 0, from); break;
     case SYS_mkdirat: names_before(dir, second, 0, from); break;
-    case SYS_rename: names_before(AT_FDCWD, second, 1, from); break;
+    case SYS_rename: names_before(AT_FDCWD, first, 1, from), names_before(AT_FDCWD, second, 1, from); break;
+    case SYS_unlink: case SYS_rmdir: names_before(AT_FDCWD, first, 1, from); break;
+    case SYS_unlinkat: names_before(dir, second, 1, from); break;
     case SYS_link: case SYS_symlink: names_before(AT_FDCWD, second, 0, from); break;
-    case SYS_renameat: case SYS_renameat2: names_before((int)a[2], (const char *)a[3], 1, from); break;
+    case SYS_renameat: case SYS_renameat2: names_before(dir, second, 1, from), names_before((int)a[2], (const char *)a[3], 1, from); break;
     case SYS_linkat: names_before((int)a[2], (const char *)a[3], 0, from); break;
     case SYS_symlinkat: names_before((int)a[1], (const char *)a[2], 0, from); break;
     }
@@ -1849,12 +1898,15 @@ long watched_syscall(long number, ...) {
     case SYS_readlinkat: answered(answer >= 0, dir, second, from); break;
     case SYS_mkdir: made(answer, 'm', MAKES, AT_FDCWD, first, from); break;
     case SYS_mkdirat: made(answer, 'm', MAKES, dir, second, from); break;
-    case SYS_rename: made(answer, 'w', RENAMES, AT_FDCWD, second, from); break;
+    case SYS_rename: moved(answer, AT_FDCWD, first, AT_FDCWD, second, 0, from); break;
     case SYS_link: case SYS_symlink: made(answer, 'w', LINKS, AT_FDCWD, second, from); break;
-    case SYS_renameat: case SYS_renameat2: made(answer, 'w', RENAMES, (int)a[2], (const char *)a[3], from); break;
+    case SYS_renameat: moved(answer, dir, second, (int)a[2], (const char *)a[3], 0, from); break;
+    case SYS_renameat2: moved(answer, dir, second, (int)a[2], (const char *)a[3], (unsigned)a[4], from); break;
     case SYS_linkat: made(answer, 'w', LINKS, (int)a[2], (const char *)a[3], from); break;
     case SYS_symlinkat: made(answer, 'w', LINKS, (int)a[1], (const char *)a[2], from); break;
     case SYS_getdents64: took(answer, 'd', LISTS, dir, ".", from); break;
+    case SYS_unlink: case SYS_rmdir: made(answer, 'g', REMOVES, AT_FDCWD, first, from); break;
+    case SYS_unlinkat: made(answer, 'g', REMOVES, dir, second, from); break;
     }
     errno = error;
     return answer;
@@ -2040,15 +2092,17 @@ OUT void watch_end(void) {
     errno = before;
 }
 
-/// A note of any kind, as it is given: for Python's hooks in a forked child. Each kind and text is noted once in a process.
-/// These tell a new name before it is made.
+/// A note of any kind, as it is given: for Python's hooks in a forked child. Each kind and text is noted once in a process,
+/// but a path that was taken away (g) and is made again (w, b, m), or the other way round, is noted again. These tell a new
+/// name before it is made.
 OUT void watch_note(char kind, const char *text) {
     if (!listening() || !text) return;
     int before = errno;
-    if (kind == 'w' || kind == 'b' || kind == 'm') names_before(AT_FDCWD, text, kind == 'w', NULL);
+    if (kind == 'w' || kind == 'b' || kind == 'm' || kind == 'g') names_before(AT_FDCWD, text, kind == 'w' || kind == 'g', NULL);
     size_t size = strlen(text);
-    if (!seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind ^ 0x5a00, text, size)))
-        put(kind, &(struct part){text, size}, 1);
+    uint64_t seed = 1469598103934665603u ^ 0x5a00;
+    if (!seen_before(hash_of(seed ^ (unsigned char)kind, text, size))) put(kind, &(struct part){text, size}, 1);
+    forget_the_other_side(seed, kind, text, size);
     errno = before;
 }
 
@@ -2123,9 +2177,10 @@ static const struct stand_in stand_ins[] = {
     STAND(mkdir, 1), STAND(mkdirat, 1), STAND(nftw, 1), STAND(nftw64, 1), STAND(open, 1), STAND(open64, 1),
     STAND(openat, 1), STAND(openat64, 1), STAND(opendir, 1), STAND(popen, 1), STAND(posix_spawn, 1),
     STAND(posix_spawn_file_actions_addopen, 1), STAND(posix_spawnp, 1), STAND(readlink, 0), STAND(readlinkat, 0),
-    STAND(realpath, 0), STAND(rename, 1), STAND(renameat, 1), STAND(renameat2, 1), STAND(scandir, 1),
-    STAND(scandir64, 1), STAND(scandirat, 1), STAND(secure_getenv, 1), STAND(stat, 0), STAND(stat64, 0),
-    STAND(statx, 0), STAND(symlink, 1), STAND(symlinkat, 1), STAND(syscall, 0), STAND(system, 1),
+    STAND(realpath, 0), STAND(remove, 1), STAND(rename, 1), STAND(renameat, 1), STAND(renameat2, 1), STAND(rmdir, 1),
+    STAND(scandir, 1), STAND(scandir64, 1), STAND(scandirat, 1), STAND(secure_getenv, 1), STAND(stat, 0), STAND(stat64, 0),
+    STAND(statx, 0), STAND(symlink, 1), STAND(symlinkat, 1), STAND(syscall, 0), STAND(system, 1), STAND(unlink, 1),
+    STAND(unlinkat, 1),
 };
 #define STAND_INS ((int)(sizeof stand_ins / sizeof *stand_ins))
 

@@ -8,7 +8,10 @@ get a function of ours before their own.
 from __future__ import annotations
 
 import _collections_abc
+import builtins
 import functools
+import importlib._bootstrap_external
+import importlib.machinery
 import os
 import pathlib
 import posix
@@ -18,11 +21,13 @@ from collections.abc import Callable, Iterator
 from typing import Any, Protocol
 
 import incremental_watch._texts as _texts
-from incremental_watch._places import STANDARD_LIBRARY, normal, whole
+from incremental_watch._places import PACKAGES, STANDARD_LIBRARY, normal, whole
 
 _WRITES = os.O_WRONLY | os.O_RDWR
 _ANEW = os.O_TRUNC | os.O_EXCL
-_IMPORTS = "<frozen importlib"
+IMPORTS = "<frozen importlib"
+# Python's own `importlib.metadata`, and the package that came before it.
+_OF_PACKAGES = ("/importlib/metadata/__init__.py", "/importlib_metadata/__init__.py")
 _SOURCES = (".py", ".pyc", ".so")
 _MESSAGES = ("/warnings.py", "/traceback.py")
 _OF_LINES = ("/inspect.py", "/traceback.py")
@@ -59,6 +64,7 @@ class Listener(Protocol):
     def write(self, path: str, *, anew: bool) -> None: ...
     def list(self, path: str) -> None: ...
     def ask(self, path: str) -> None: ...
+    def look_for(self, folder: str, module: str) -> None: ...
     def make(self, path: str) -> None: ...
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
@@ -81,6 +87,9 @@ _is_installed = False
 _asks = False
 _looks: dict[str, Callable[..., Any]] = {}
 _kind_of_environment = type(os.environ)
+_import_system: Any = importlib._bootstrap_external
+_FINDS = importlib.machinery.FileFinder.find_spec.__code__
+_path_time: Callable[[str], os.stat_result] | None = None
 
 
 def install(host: tuple[str, ...]) -> None:
@@ -96,6 +105,7 @@ def install(host: tuple[str, ...]) -> None:
     sys.addaudithook(_hear)
     for name in ("stat", "lstat", "access", "readlink"):
         _put_before(name)
+    _put_before_modules()
     _put_before_variables()
 
 
@@ -104,8 +114,9 @@ def forget() -> None:
     _passed.clear()
 
 
-def _frame(depth: int) -> types.FrameType:
-    """Python tells each hook of this call too: it is not the project that asks."""
+def caller(depth: int) -> types.FrameType:
+    """The frame that is so many calls above the one that asks. Python tells each hook of this
+    question too, and here it is not the project that asks it."""
     global _asks
     _asks = True
     frame = sys._getframe(depth + 1)
@@ -115,15 +126,43 @@ def _frame(depth: int) -> types.FrameType:
 
 def _asker(depth: int = 2) -> str:
     """The file of the code that asks, without Python's own library."""
-    frame: types.FrameType | None = _frame(depth)
+    frame: types.FrameType | None = caller(depth)
     while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
         frame = frame.f_back
     return "" if frame is None else frame.f_code.co_filename
 
 
+def behind(frame: types.FrameType) -> types.FrameType | None:
+    """The host can stand in the way of each import, as a finder of `sys.meta_path` or in the place
+    of `__import__` or `import_module`. For a frame of the host: who imports through it, or None
+    where the host does."""
+    last = frame
+    while frame.f_code.co_filename.startswith(own) and frame.f_back is not None:
+        last, frame = frame, frame.f_back
+    code, imports = last.f_code, (builtins.__import__, importlib.import_module)
+    is_finder = code.co_name == "find_spec" and frame.f_code.co_filename.startswith(IMPORTS)
+    is_import = any(code is getattr(one, "__code__", None) for one in imports)
+    return frame if is_finder or is_import else None
+
+
+def _is_import_of_host(depth: int) -> bool:
+    frame: types.FrameType | None = caller(depth)
+    while frame is not None:
+        name = frame.f_code.co_filename
+        if name.startswith(own):
+            frame = behind(frame)
+            if frame is None:
+                return True
+        elif name.startswith(STANDARD_LIBRARY):
+            frame = frame.f_back
+        else:
+            return False
+    return False
+
+
 def _is_asked_by_project() -> bool:
     """Whether the project's own code names the variable, and no library that it calls."""
-    frame: types.FrameType | None = _frame(2)
+    frame: types.FrameType | None = caller(2)
     while frame is not None and frame.f_code.co_filename in _OF_VARIABLES:
         frame = frame.f_back
     return is_of_project("" if frame is None else frame.f_code.co_filename)
@@ -137,7 +176,7 @@ def is_of_project(file: str) -> bool:
 def _asks_all(look: str) -> bool:
     """Whether a look at a path is for its size or its time too. In the modules for paths it is
     for what is there alone, except where these hand on all of it."""
-    frame: types.FrameType | None = _frame(2)
+    frame: types.FrameType | None = caller(2)
     while frame is not None and frame.f_code.co_filename.startswith(_OF_PATHS):
         look, frame = frame.f_code.co_name, frame.f_back
     return look in _ASKS_ALL
@@ -145,7 +184,7 @@ def _asks_all(look: str) -> bool:
 
 def _is_for_a_message(told: Listener) -> bool:
     """Python opens a source file to print a line of it beside a warning or an error."""
-    frame: types.FrameType | None = _frame(2)
+    frame: types.FrameType | None = caller(2)
     message = name = ""
     while frame is not None and (name := frame.f_code.co_filename).startswith(STANDARD_LIBRARY):
         if not message and name.endswith(_MESSAGES):
@@ -158,14 +197,19 @@ def _is_for_a_message(told: Listener) -> bool:
 
 def _is_for_a_line() -> bool:
     """Whether the project's own code asks where in its source it is."""
-    frame: types.FrameType | None = _frame(2)
+    frame: types.FrameType | None = caller(2)
     while frame is not None and frame.f_code.co_filename.endswith(_OF_LINES):
         frame = frame.f_back
     return frame is not None and is_of_project(frame.f_code.co_filename)
 
 
 def _is_import(depth: int = 2) -> bool:
-    return _frame(depth).f_code.co_filename.startswith(_IMPORTS)
+    return caller(depth).f_code.co_filename.startswith(IMPORTS)
+
+
+def _is_for_packages() -> bool:
+    """It lists each place of `sys.path`, and asks for its time before it takes that list again."""
+    return caller(2).f_code.co_filename.endswith(_OF_PACKAGES)
 
 
 def _hear(event: str, given: tuple[Any, ...]) -> None:
@@ -192,7 +236,10 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         if type(path) is int:
             return
         if told.hears_all or not (_is_import() or _asker().startswith(own)):
-            told.list(whole(path or "."))
+            if told.hears_all or not _is_for_packages():
+                told.list(whole(path or "."))
+            else:
+                told.look_for(whole(path or "."), PACKAGES)
     elif event == "os.mkdir":
         if given[2] == -1:
             told.make(whole(given[0]))
@@ -260,7 +307,7 @@ def _program(given: object) -> str:
 def _looked_for() -> str | None:
     """The program for which Python goes through `PATH` now, or nothing where it is about to start
     one, which is told then. None where somebody asks for `PATH` itself."""
-    frame: types.FrameType | None = _frame(2)
+    frame: types.FrameType | None = caller(2)
     while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
         if frame.f_code.co_name == "get_exec_path":
             return ""
@@ -275,6 +322,8 @@ def replaced() -> str | None:
     for name, look in _looks.items():
         if getattr(os, name) is not look:
             return f"os.{name}"
+    if _path_time is None or _import_system._path_stat is not _path_time:
+        return "the import system's look at a directory"
     return None if type(os.environ) is _kind_of_environment else "os.environ"
 
 
@@ -291,7 +340,9 @@ def _put_before(name: str) -> None:
             return real(path, *args, **named)
         if told.hears_all or not _asker().startswith(own):
             place = whole(path)
-            if told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):
+            if not told.hears_all and _is_for_packages():
+                told.look_for(place, PACKAGES)
+            elif told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):
                 (told.read if _asks_all(name) else told.ask)(place)
         return real(path, *args, **named)
 
@@ -303,6 +354,28 @@ def _put_before(name: str) -> None:
             getattr(os, group).add(look)
     if real in os.supports_effective_ids:
         os.supports_effective_ids.add(look)
+
+
+def _put_before_modules() -> None:
+    """The import system lists a directory once and keeps the names, so a later question for a
+    module that is not there makes no call. But it asks for the time of each directory in which it
+    looks for one."""
+    global _path_time
+    real = getattr(_import_system, "_path_stat", None)
+    if real is None or {"_path_stat", "fullname"} - {*_FINDS.co_names, *_FINDS.co_varnames}:
+        return  # and `replaced` says it
+
+    @functools.wraps(real)
+    def _path_stat(path: str) -> os.stat_result:
+        told = listener
+        if told is not None and not told.hears_all:
+            frame = caller(1)
+            if frame.f_code is _FINDS:
+                if not _is_import_of_host(3):
+                    told.look_for(whole(path), frame.f_locals["fullname"])
+        return real(path)
+
+    _import_system._path_stat = _path_time = _path_stat
 
 
 def _is_passed(key: str | bytes) -> bool:

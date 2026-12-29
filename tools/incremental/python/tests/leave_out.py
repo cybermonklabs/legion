@@ -58,14 +58,26 @@ def build(source: str, out: pathlib.Path) -> None:
     out = out.resolve()
     out.with_suffix(".c").write_text(source)
     flags = shlex.split((CRATE / "watch/cflags").read_text())
-    subprocess.run(["cc", *flags, "-Wno-error", "-w", "-o", out, out.with_suffix(".c")], check=True, cwd=CRATE)
+    subprocess.run(
+        ["cc", *flags, "-Wno-error", "-w", "-o", out, out.with_suffix(".c")], check=True, cwd=CRATE
+    )
 
 
-def pytest(library: pathlib.Path, report: pathlib.Path, *selection: str) -> subprocess.CompletedProcess:
+def pytest(
+    library: pathlib.Path, report: pathlib.Path, *selection: str
+) -> subprocess.CompletedProcess:
     """Runs the tests that are chosen (all of them where none is) against the library."""
     return subprocess.run(
         [
-            sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "leave_out", f"--junitxml={report}",
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "leave_out",
+            f"--junitxml={report}",
             *(selection or [str(TESTS)]),
         ],
         cwd=CRATE,
@@ -125,7 +137,10 @@ def main() -> int:
         mine = {test for test, used in uses.items() if name in used or name in EVERYTHING}
         rest = sorted(set(uses) - mine)
         others = rest[:: max(1, len(rest) // 10)][:10]
-        tests = [f"{TESTS.relative_to(CRATE)}::{test.split('::', 1)[1]}" for test in sorted(mine) + others]
+        tests = [
+            f"{TESTS.relative_to(CRATE)}::{test.split('::', 1)[1]}"
+            for test in sorted(mine) + others
+        ]
         pytest(library, scratch / f"without-{name}.xml", *tests)
         bad = failed(scratch / f"without-{name}.xml")
         wrongly = sorted(set(bad) - mine)
