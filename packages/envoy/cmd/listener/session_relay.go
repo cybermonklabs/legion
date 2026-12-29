@@ -606,6 +606,7 @@ type relayRun struct {
 	consumerName      string
 	consumerCreated   time.Time
 	filter            []string
+	unfollowed        bool
 	answered          atomic.Bool
 	listed            *jetstream.ConsumerInfo
 	listedAt          uint64
@@ -1730,9 +1731,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return m.storedFilterFailed(run, read, err)
 	}
 	var start bus.SessionConsumerStart
-	if run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run) {
+	switch {
+	case run.unfollowed:
+		start, err = m.delivery.consumers.RestartAtFloorDroppingUnfollowed(locked, sessionID, filter)
+	case run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run):
 		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(locked, sessionID, filter)
-	} else {
+	default:
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
 	}
 	newLoss = m.looked(ctx, run, start, err)
@@ -1758,7 +1762,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		}
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	case err == nil:
-		run.consumerName, run.consumerCreated, run.filter, run.requestLeft = start.Name, start.CreatedAt, filter, time.Time{}
+		run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
 		start = m.relayStarted(run, start)
 		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
 			return bus.SessionConsumerStart{}, nil, relayEnded
@@ -2297,13 +2301,15 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		return relayPaused, relayCancelUnknown
 	}
 	if !matches(info.Config.FilterSubject) && !slices.ContainsFunc(info.Config.FilterSubjects, matches) {
+		run.unfollowed = true
 		return rewind(filterChanged)
 	}
 	filter, err := m.probedFilter(locked, run.sessionID)
 	if err != nil {
 		return relayPaused, relayCancelUnknown
 	}
-	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(bus.SessionConsumerFilters(bus.SessionOwnSubjects(run.sessionID), filter), matches) {
+	run.unfollowed = !slices.ContainsFunc(bus.SessionConsumerFilters(bus.SessionOwnSubjects(run.sessionID), filter), matches)
+	if run.unfollowed || !slices.Equal(filter, run.filter) {
 		return rewind(filterChanged)
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
@@ -2668,6 +2674,9 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 }
 
 func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
+	if strings.HasPrefix(msg.Subject, bus.ListTopicPrefix) {
+		return frameDrops(withheldSessionList), roleFrameResult{}
+	}
 	formOf, underForm := formSession(msg.Subject)
 	if underForm && formOf != sessionID {
 		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}

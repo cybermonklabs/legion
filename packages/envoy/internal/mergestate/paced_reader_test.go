@@ -2,6 +2,7 @@ package mergestate
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -74,7 +76,7 @@ func newPacedRig(t *testing.T, pulls ...PullRequest) *pacedRig {
 	began := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 	r := &pacedRig{t: t, now: began, began: began, bucket: &lossyBucket{memBucket: newMemBucket()}}
 	r.answer = func(pulls []PullRequest) (Read, error) { return r.all(pulls, Mergeable), nil }
-	r.reader = &Reader{Bucket: func() (Bucket, error) { return r.bucket, nil }, GitHub: r, Now: func() time.Time { return r.now }, Log: slog.New(slog.NewTextHandler(&r.logs, nil))}
+	r.reader = &Reader{Bucket: func() (Bucket, error) { return r.bucket, nil }, GitHub: r, Installation: byOwner, Now: func() time.Time { return r.now }, Log: slog.New(slog.NewTextHandler(&r.logs, nil))}
 	r.owe(pulls...)
 	return r
 }
@@ -83,7 +85,7 @@ func (r *pacedRig) all(pulls []PullRequest, mergeable string) Read {
 	return readEach(pulls, Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: mergeable})
 }
 
-func (r *pacedRig) MergeStates(ctx context.Context, pulls []PullRequest) (Read, error) {
+func (r *pacedRig) MergeStates(ctx context.Context, _ int64, pulls []PullRequest) (Read, error) {
 	if err := CheckPulls(pulls); err != nil {
 		r.t.Error(err)
 	}
@@ -277,11 +279,11 @@ func TestALoneFailureGoesToTheBackOfTheLine(t *testing.T) {
 			r.query()
 			if tc.fails {
 				if tc.probed {
-					r.reader.streak["acme"] = probeAfter
+					r.reader.streak[ownerID("acme")] = probeAfter
 				}
 				r.answer = func([]PullRequest) (Read, error) { return Read{Sent: true}, errors.New("502") }
 				r.query()
-				r.now = time.UnixMilli(r.record(bad).NextReadAt)
+				r.now = r.reader.tried[bad].next
 			}
 			r.owe(other)
 			if got := r.query(); got.pulls[0] != tc.first {
@@ -423,7 +425,12 @@ func TestLostAnswersChargeNobody(t *testing.T) {
 		fails     error
 		landed    int
 		unwritten string
-	}{{"GitHub answered", nil, 39, "61 of 100 records not written"}, {"the query failed", errors.New("502"), 0, "100 of 100 records not written"}} {
+		most      int
+		failures  int
+	}{
+		{"GitHub answered", nil, 39, "61 of 100 records not written", 0, 0},
+		{"the query failed", errors.New("502"), 0, "100 of 100 records not written", QueryChunk / 2, 1},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pulls := pullsOf("acme", QueryChunk)
 			r := newPacedRig(t, pulls...)
@@ -442,23 +449,20 @@ func TestLostAnswersChargeNobody(t *testing.T) {
 			if strings.Count(logged, "merge state read failed") != 1 || !strings.Contains(logged, tc.unwritten) {
 				t.Errorf("the log has\n%s\nwant one failed read with %q", logged, tc.unwritten)
 			}
-			if tc.fails != nil {
-				return
-			}
-			for p, last := range r.reader.tried {
-				if last.most != 0 || last.alone != 0 {
-					t.Errorf("#%s is charged for the loss: %+v", p.Number, last)
+			for _, p := range pulls {
+				if last := r.reader.tried[p]; last.most != tc.most || last.alone != 0 || !last.next.IsZero() {
+					t.Errorf("#%s is charged %+v, want a next query of at most %d and nothing alone", p.Number, last, tc.most)
 				}
 			}
-			if r.reader.broken != 0 {
-				t.Errorf("the loss after GitHub's answer counts %d failures, want none", r.reader.broken)
+			if r.reader.failures.inRow != tc.failures {
+				t.Errorf("the query and the loss count %d failures, want %d", r.reader.failures.inRow, tc.failures)
 			}
 			r.bucket.lost = false
 			r.answer = func(asked []PullRequest) (Read, error) { return r.all(asked, Mergeable), nil }
 			again := r.query()
 			requireBetween(t, "the ask after the lost answers", again.at-claimed, ClaimWait, ClaimWait+lookLate)
-			if len(again.pulls) != 61 {
-				t.Errorf("it asks for %d pull requests, want the 61 whose answer was lost", len(again.pulls))
+			if want := min(QueryChunk-tc.landed, cmp.Or(tc.most, QueryChunk)); len(again.pulls) != want {
+				t.Errorf("it asks for %d pull requests, want %d of those whose answer was lost", len(again.pulls), want)
 			}
 		})
 	}
@@ -487,8 +491,8 @@ func TestARateLimitRestsTheInstallationUntilItEnds(t *testing.T) {
 			t.Errorf("#%s is charged for the rate limit: %+v", p.Number, last)
 		}
 	}
-	if r.reader.streak["held"] != 0 || r.reader.broken != 0 {
-		t.Errorf("the rate limit counts a streak of %d and %d failures, want none", r.reader.streak["held"], r.reader.broken)
+	if r.reader.streak[ownerID("held")] != 0 || r.reader.failures.inRow != 0 {
+		t.Errorf("the rate limit counts a streak of %d and %d failures, want none", r.reader.streak[ownerID("held")], r.reader.failures.inRow)
 	}
 	for {
 		q := r.query()
@@ -508,8 +512,8 @@ func TestAQueryThatWasNotSentChargesNobody(t *testing.T) {
 	r := newPacedRig(t, pullsOf("acme", QueryChunk)...)
 	r.answer = func([]PullRequest) (Read, error) { return Read{}, errors.New("no slot in time") }
 	first := r.query()
-	if r.reader.broken != 1 || r.reader.streak["acme"] != 0 {
-		t.Errorf("a query that was not sent counts %d failures and a streak of %d, want 1 and 0", r.reader.broken, r.reader.streak["acme"])
+	if r.reader.failures.inRow != 1 || r.reader.streak[ownerID("acme")] != 0 {
+		t.Errorf("a query that was not sent counts %d failures and a streak of %d, want 1 and 0", r.reader.failures.inRow, r.reader.streak[ownerID("acme")])
 	}
 	second := r.query()
 	if second.at != LadderWait || !slices.Equal(second.pulls, first.pulls) {
@@ -530,8 +534,8 @@ func TestARepositoryWithoutTheAppWaitsAlone(t *testing.T) {
 	if first := r.query(); !slices.Equal(first.pulls, []PullRequest{gone, well}) {
 		t.Fatalf("the first query asks for %v, want both", first.pulls)
 	}
-	if r.reader.broken != 0 || r.reader.streak["acme"] != 0 {
-		t.Errorf("a missing App counts %d failures and a streak of %d, want none", r.reader.broken, r.reader.streak["acme"])
+	if r.reader.failures.inRow != 0 || r.reader.streak[ownerID("acme")] != 0 {
+		t.Errorf("a missing App counts %d failures and a streak of %d, want none", r.reader.failures.inRow, r.reader.streak[ownerID("acme")])
 	}
 	second := r.query()
 	requireBetween(t, "the ask for the other repository", second.at, QuerySpacing, QuerySpacing+lookLate)
@@ -545,10 +549,10 @@ func TestARepositoryWithoutTheAppWaitsAlone(t *testing.T) {
 func TestAFailingLookupFailsItsRepositoryAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		cause  error
-		wait   time.Duration
-		broken int
+		name     string
+		cause    error
+		wait     time.Duration
+		failures int
 	}{
 		{"GitHub fails", errors.New("503"), LadderWait, 1},
 		{"a rate limit holds it", &HeldError{Wait: time.Hour, Err: errors.New("rate limited")}, LadderWait, 0},
@@ -566,23 +570,24 @@ func TestAFailingLookupFailsItsRepositoryAlone(t *testing.T) {
 				looked++
 				return 0, tc.cause
 			}
-			r.answer = func(pulls []PullRequest) (Read, error) {
-				if r.reader.broken != tc.broken {
-					t.Errorf("two failed lookups of one pass count %d failures, want %d", r.reader.broken, tc.broken)
-				}
-				return r.all(pulls, Mergeable), nil
-			}
 			if q := r.query(); q.at != 0 || !slices.Equal(q.pulls, []PullRequest{well}) {
 				t.Errorf("the first query came at %s for %v, want %v alone at once", q.at, q.pulls, well)
 			}
+			if r.reader.failures.inRow != 0 {
+				t.Errorf("two failed lookups before an answer count %d failures, want none", r.reader.failures.inRow)
+			}
 			for _, p := range []PullRequest{first, second} {
-				if next := time.UnixMilli(r.record(p).NextReadAt).Sub(r.began); next != tc.wait {
+				if next := later(r.reader.tried[p].next, time.UnixMilli(r.record(p).NextReadAt)).Sub(r.began); next != tc.wait {
 					t.Errorf("%s waits %s, want %s", p.Repo, next, tc.wait)
 				}
 			}
 			r.runUntil(tc.wait, nil)
 			if looked != 2 {
 				t.Errorf("the two repositories were looked up %d times before their wait ended, want 2", looked)
+			}
+			r.pass()
+			if looked != 4 || r.reader.failures.inRow != tc.failures {
+				t.Errorf("%d lookups in all, and the last two count %d failures, want 4 and %d", looked, r.reader.failures.inRow, tc.failures)
 			}
 		})
 	}
@@ -619,10 +624,22 @@ func (r *runRig) owe(pulls ...PullRequest) {
 	}
 }
 
+func (r *runRig) record(p PullRequest) Record {
+	rec, _, err := update(r.bucket, p, false, func(*Record) error { return ErrUnchanged })
+	if err != nil {
+		r.t.Error(err)
+	}
+	return rec
+}
+
 func (r *runRig) queries(keep func(runQuery) bool) []runQuery {
+	return slices.DeleteFunc(r.noted(&r.asked), func(q runQuery) bool { return !keep(q) })
+}
+
+func (r *runRig) noted(list *[]runQuery) []runQuery {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.DeleteFunc(slices.Clone(r.asked), func(q runQuery) bool { return !keep(q) })
+	return slices.Clone(*list)
 }
 
 func (r *runRig) note(list *[]runQuery, q runQuery) {
@@ -638,7 +655,7 @@ type runGitHub struct {
 	answer func(pulls []PullRequest) (Read, error)
 }
 
-func (g *runGitHub) MergeStates(ctx context.Context, pulls []PullRequest) (Read, error) {
+func (g *runGitHub) MergeStates(ctx context.Context, _ int64, pulls []PullRequest) (Read, error) {
 	start := time.Since(g.rig.began)
 	waitErr := loadWait(ctx, g.took)
 	g.rig.note(&g.rig.asked, runQuery{g.reader, start, time.Since(g.rig.began), slices.Clone(pulls)})
@@ -665,7 +682,7 @@ func (r *runRig) run(ctx context.Context, reader int, change func(*Reader, *runG
 	github := &runGitHub{rig: r, reader: reader, answer: func(pulls []PullRequest) (Read, error) {
 		return readEach(pulls, Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Unknown}), nil
 	}}
-	paced := &Reader{Bucket: func() (Bucket, error) { return r.bucket, nil }, GitHub: github, Log: slog.New(slog.DiscardHandler)}
+	paced := &Reader{Bucket: func() (Bucket, error) { return r.bucket, nil }, GitHub: github, Installation: byOwner, Log: slog.New(slog.DiscardHandler)}
 	if change != nil {
 		change(paced, github)
 	}
@@ -795,8 +812,8 @@ func TestFailingLookupsHideNoOtherInstallation(t *testing.T) {
 					least := 12
 					if takes == 0 {
 						least = 100
-						if len(r.taken) != 1 {
-							t.Errorf("the hold was taken %d times, want once while the healthy installation answers", len(r.taken))
+						if taken := r.noted(&r.taken); len(taken) != 1 {
+							t.Errorf("the hold was taken %d times, want once while the healthy installation answers", len(taken))
 						}
 					}
 					if len(asked) < least || asked[0].start > 6*time.Minute {
@@ -812,7 +829,8 @@ func (q runQuery) names(p PullRequest) bool { return slices.Contains(q.pulls, p)
 
 type unwritableBucket struct {
 	*loadBucket
-	scans int
+	counts string
+	scans  atomic.Int64
 }
 
 func (b *unwritableBucket) Update(string, []byte, uint64) (uint64, error) {
@@ -820,7 +838,9 @@ func (b *unwritableBucket) Update(string, []byte, uint64) (uint64, error) {
 }
 
 func (b *unwritableBucket) Scan(ctx context.Context, filter string, visit func(string, []byte) error) error {
-	b.scans++
+	if filter == b.counts {
+		b.scans.Add(1)
+	}
 	return b.loadBucket.Scan(ctx, filter, visit)
 }
 
@@ -828,27 +848,40 @@ func TestAReaderThatCannotWriteWaits(t *testing.T) {
 	t.Parallel()
 	topic := testPR
 	topic.TopicOnly = true
-	for name, due := range map[string][]PullRequest{"pull requests due": pullsOf("acme", 3), "a topic due": {topic}} {
-		t.Run(name, func(t *testing.T) {
+	const runs = 90 * time.Second
+	for _, tc := range []struct {
+		name    string
+		due     []PullRequest
+		listing string
+		most    int64
+		ends    int
+	}{
+		{"pull requests due", pullsOf("acme", 3), pullKeys, 2 * brokenMost, 1},
+		{"a topic due", []PullRequest{topic}, topicKeys, int64(runs/PassInterval) + 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			inBubble(t, func(t *testing.T, ctx context.Context) {
-				r := newRunRig(t, due...)
-				bucket := &unwritableBucket{loadBucket: r.bucket}
+				r := newRunRig(t, tc.due...)
+				bucket := &unwritableBucket{loadBucket: r.bucket, counts: tc.listing}
 				resolver := func() RepositoryResolver {
 					return func(context.Context, PullRequest) ([]PullRequest, error) { return nil, errors.New("503") }
 				}
 				go r.run(ctx, 0, func(paced *Reader, _ *runGitHub) {
 					paced.Bucket, paced.NewResolver = func() (Bucket, error) { return bucket, nil }, resolver
 				})
-				_ = loadWait(ctx, 90*time.Second)
+				_ = loadWait(ctx, runs)
 				if sent := r.queries(func(runQuery) bool { return true }); len(sent) != 0 {
 					t.Errorf("%d queries were sent with no claim written", len(sent))
 				}
-				if len(r.ended) != 1 {
-					t.Fatalf("the hold was given up %d times in 90 s, want once after %d failures", len(r.ended), brokenMost)
+				ended := r.noted(&r.ended)
+				if len(ended) != tc.ends {
+					t.Fatalf("the hold was given up %d times in %s, want %d", len(ended), runs, tc.ends)
 				}
-				requireBetween(t, "the hold's end", r.ended[0].start, (brokenMost-1)*PassInterval, brokenMost*PassInterval+QueryTimeout+lookLate)
-				if bucket.scans > 2*brokenMost {
-					t.Errorf("the bucket was listed %d times before the hold was given up", bucket.scans)
+				for _, end := range ended {
+					requireBetween(t, "the hold's end", end.start, (brokenMost-1)*PassInterval, brokenMost*PassInterval+QueryTimeout+lookLate)
+				}
+				if listed := bucket.scans.Load(); listed == 0 || listed > tc.most {
+					t.Errorf("the bucket was listed %d times in %s, want 1 to %d", listed, runs, tc.most)
 				}
 			})
 		})
@@ -879,7 +912,7 @@ func TestAReaderAsksNothingOnceItsHoldIsShort(t *testing.T) {
 				github := &runGitHub{rig: r, answer: func(pulls []PullRequest) (Read, error) {
 					return readEach(pulls, Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Unknown}), nil
 				}}
-				reader := &Reader{Bucket: func() (Bucket, error) { return r.bucket, nil }, GitHub: github, Log: slog.New(slog.DiscardHandler)}
+				reader := &Reader{Bucket: func() (Bucket, error) { return r.bucket, nil }, GitHub: github, Installation: byOwner, Log: slog.New(slog.DiscardHandler)}
 				taken := false
 				go reader.Run(ctx, func(context.Context) (Hold, error) {
 					if taken {
@@ -921,7 +954,7 @@ func TestAReaderThatIsCutOffGivesTheHoldUp(t *testing.T) {
 				go r.run(ctx, 1, nil)
 				_ = loadWait(ctx, 6*time.Minute)
 				if well := r.queries(func(q runQuery) bool { return q.reader == 1 }); len(well) == 0 {
-					t.Errorf("the healthy process sent no query in 6 minutes; the hold was taken at %+v", r.taken)
+					t.Errorf("the healthy process sent no query in 6 minutes; the hold was taken at %+v", r.noted(&r.taken))
 				}
 			})
 			for _, processes := range []int{1, 2} {
@@ -931,11 +964,12 @@ func TestAReaderThatIsCutOffGivesTheHoldUp(t *testing.T) {
 						go r.run(ctx, reader, cut)
 					}
 					_ = loadWait(ctx, 30*time.Minute)
-					if len(r.ended) < 2 {
-						t.Fatalf("%d processes that are cut off gave the hold up %d times in 30 minutes", processes, len(r.ended))
+					ended, taken := r.noted(&r.ended), r.noted(&r.taken)
+					if len(ended) < 2 {
+						t.Fatalf("%d processes that are cut off gave the hold up %d times in 30 minutes", processes, len(ended))
 					}
-					for _, end := range r.ended {
-						for _, take := range r.taken {
+					for _, end := range ended {
+						for _, take := range taken {
 							if take.reader == end.reader && take.start >= end.start && take.start < end.start+time.Minute {
 								t.Errorf("of %d processes, process %d took the hold again %s after it gave it up", processes, take.reader, take.start-end.start)
 							}
@@ -945,4 +979,308 @@ func TestAReaderThatIsCutOffGivesTheHoldUp(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestASetThatGitHubRefusesPullByPullIsHalved(t *testing.T) {
+	t.Parallel()
+	const most, queries = 50, 5
+	left := QueryChunk
+	r := newPacedRig(t, pullsOf("acme", QueryChunk)...)
+	r.answer = func(pulls []PullRequest) (Read, error) {
+		if len(pulls) <= most {
+			left -= len(pulls)
+			return r.all(pulls, Mergeable), nil
+		}
+		nulls, refusals := make([]string, len(pulls)), make([]string, len(pulls))
+		for i, p := range pulls {
+			nulls[i] = fmt.Sprintf(`"p%s":null`, p.Number)
+			refusals[i] = fmt.Sprintf(`{"type":"RESOURCE_LIMITS_EXCEEDED","path":["r0","p%s"],"message":"Resource limits for this query exceeded."}`, p.Number)
+		}
+		answers, err := ParseAnswer(pulls, fmt.Appendf(nil, `{"data":{"r0":{%s}},"errors":[%s]}`, strings.Join(nulls, ","), strings.Join(refusals, ",")))
+		return Read{Answers: answers, Sent: true}, err
+	}
+	for len(r.queries) < queries && left > 0 {
+		r.query()
+	}
+	if left > 0 {
+		t.Errorf("%d queries left %d of %d pull requests unread, while GitHub answers %d at a time", len(r.queries), left, QueryChunk, most)
+	}
+}
+
+func TestAReaderThatLostGitHubLeavesTheHoldInTime(t *testing.T) {
+	t.Parallel()
+	const most = 6 * time.Minute
+	refused := errors.New("connection refused")
+	for name, lookupsLast := range map[string]time.Duration{"lookups work": loadForever, "lookups fail": 0, "lookups fail once their cache ends": 10 * time.Minute} {
+		for _, slow := range []bool{false, true} {
+			for _, due := range []int{1, 2, 3, 20} {
+				t.Run(fmt.Sprintf("%s, slow %t, %d due", name, slow, due), func(t *testing.T) {
+					inBubble(t, func(t *testing.T, ctx context.Context) {
+						r := newRunRig(t, pullsOf("acme", due)...)
+						var failures []runQuery
+						fail := func() error {
+							r.note(&failures, runQuery{start: time.Since(r.began)})
+							return refused
+						}
+						go r.run(ctx, 0, func(paced *Reader, g *runGitHub) {
+							if slow {
+								g.took = 9 * time.Second
+							}
+							g.answer = func([]PullRequest) (Read, error) { return Read{}, fail() }
+							paced.Installation = func(ctx context.Context, _, _ string) (int64, error) {
+								if time.Since(r.began) < lookupsLast {
+									return 1, nil
+								}
+								if slow {
+									_ = loadWait(ctx, 10*time.Second)
+								}
+								return 0, fail()
+							}
+						})
+						go r.run(ctx, 1, nil)
+						_ = loadWait(ctx, 90*time.Minute)
+						well := r.queries(func(q runQuery) bool { return q.reader == 1 })
+						if len(failures) == 0 || len(well) == 0 {
+							t.Fatalf("in 90 minutes the first process failed %d times and the healthy one asked %d times", len(failures), len(well))
+						}
+						if took := well[0].start - failures[0].start; took > most {
+							t.Errorf("the healthy process first asked %s after the first failure, over %s", took, most)
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+func TestTwoProcessesWithoutGitHubKeepAsking(t *testing.T) {
+	t.Parallel()
+	const most = 10 * time.Minute
+	for _, due := range []int{1, 2} {
+		inBubble(t, func(t *testing.T, ctx context.Context) {
+			pulls := pullsOf("acme", due)
+			r := newRunRig(t, pulls...)
+			for reader := range 2 {
+				go r.run(ctx, reader, func(_ *Reader, g *runGitHub) {
+					g.answer = func([]PullRequest) (Read, error) { return Read{}, errors.New("502") }
+				})
+			}
+			const runs = 3 * time.Hour
+			_ = loadWait(ctx, runs)
+			for _, p := range pulls {
+				last := time.Duration(0)
+				for _, q := range append(r.queries(func(q runQuery) bool { return q.names(p) }), runQuery{start: runs}) {
+					if gap := q.start - last; gap > most {
+						t.Errorf("with %d due #%s was not asked for %s before %s", due, p.Number, gap, q.start)
+					}
+					last = q.start
+				}
+			}
+		})
+	}
+}
+
+func TestANewHoldStartsWithoutTheOldWaits(t *testing.T) {
+	t.Parallel()
+	inBubble(t, func(t *testing.T, ctx context.Context) {
+		r := newRunRig(t, pullsOf("acme", 1)...)
+		go r.run(ctx, 0, func(_ *Reader, g *runGitHub) {
+			g.answer = func([]PullRequest) (Read, error) { return Read{}, errors.New("502") }
+		})
+		_ = loadWait(ctx, time.Hour)
+		taken := r.noted(&r.taken)
+		if len(taken) < 5 {
+			t.Fatalf("the hold was taken %d times in an hour without GitHub", len(taken))
+		}
+		for _, take := range taken {
+			if asked := r.queries(func(q runQuery) bool { return q.start >= take.start }); len(asked) > 0 {
+				requireBetween(t, "the first ask of a new hold", asked[0].start-take.start, QueryTimeout, QueryTimeout+lookLate)
+			}
+		}
+	})
+}
+
+func TestShortLossesOfNATSKeepTheHold(t *testing.T) {
+	t.Parallel()
+	const runs, limit, every, lasts = 35 * time.Minute, 40 * time.Minute, 5 * time.Minute, 5 * time.Second
+	inBubble(t, func(t *testing.T, ctx context.Context) {
+		r := newRunRig(t, pullsOf("acme", 1)...)
+		var losses atomic.Int64
+		go r.run(ctx, 0, func(paced *Reader, g *runGitHub) {
+			g.answer = func([]PullRequest) (Read, error) {
+				return Read{}, &HeldError{Wait: limit, Err: errors.New("rate limited")}
+			}
+			paced.Bucket = func() (Bucket, error) {
+				if since := time.Since(r.began); since > every && since%every < lasts {
+					losses.Add(1)
+					return nil, nats.ErrConnectionClosed
+				}
+				return r.bucket, nil
+			}
+		})
+		_ = loadWait(ctx, runs)
+		if ended := r.noted(&r.ended); len(ended) != 0 {
+			t.Errorf("short losses of NATS ended the hold at %+v", ended)
+		}
+		if met := losses.Load(); met < int64(runs/every)-1 {
+			t.Errorf("the reader met %d losses, want one each %s", met, every)
+		}
+	})
+}
+
+func TestAStopDuringALookupWritesNoWait(t *testing.T) {
+	t.Parallel()
+	const stop, most = time.Second, time.Second
+	for _, tc := range []struct {
+		name   string
+		lookup func(context.Context) error
+		waits  int
+	}{
+		{"the lookup ends by the stop", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }, 0},
+		{"the App is not installed", func(context.Context) error { return ErrNoInstalledRepository }, 51},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inBubble(t, func(t *testing.T, ctx context.Context) {
+				pulls := pullsOf("acme", 458)
+				r := newPacedRig(t, pulls...)
+				r.reader.Now, r.bucket.slow = time.Now, 10*time.Millisecond
+				r.reader.Installation = func(ctx context.Context, _, _ string) (int64, error) { return 0, tc.lookup(ctx) }
+				stopping, cancel := context.WithTimeout(ctx, stop)
+				defer cancel()
+				began := time.Now()
+				r.reader.Pass(stopping)
+				if took := time.Since(began) - stop; took > most {
+					t.Errorf("the pass ended %s after the stop, over %s", took, most)
+				}
+				waits := 0
+				for _, p := range pulls {
+					if r.record(p).NextReadAt != 0 {
+						waits++
+					}
+				}
+				if waits > tc.waits {
+					t.Errorf("%d waits were written, want at most %d", waits, tc.waits)
+				}
+			})
+		})
+	}
+}
+
+type slowCatalog struct {
+	accounts []string
+	list     func(context.Context) ([]string, error)
+}
+
+func (c slowCatalog) ReadInstallations(context.Context) ([]Installation, error) {
+	installations := make([]Installation, len(c.accounts))
+	for i, account := range c.accounts {
+		installations[i] = Installation{ID: int64(i + 1), AccountLogin: account}
+	}
+	return installations, nil
+}
+
+func (c slowCatalog) ReadInstallationRepositoriesByID(ctx context.Context, _ int64) ([]string, error) {
+	return c.list(ctx)
+}
+
+func TestSlowTopicListsHoldBackNoPullRequest(t *testing.T) {
+	t.Parallel()
+	const most = 5 * time.Minute
+	accounts := []string{"one", "two", "three", "four"}
+	for name, list := range map[string]func(context.Context) ([]string, error){
+		"each list times out": func(ctx context.Context) ([]string, error) {
+			return nil, cmp.Or(loadWait(ctx, 10*time.Second), context.DeadlineExceeded)
+		},
+		"each list takes 40 s": func(ctx context.Context) ([]string, error) {
+			return []string{"one/other"}, loadWait(ctx, 40*time.Second)
+		},
+	} {
+		for _, due := range []int{1, 8, 458} {
+			t.Run(fmt.Sprintf("%s, %d due", name, due), func(t *testing.T) {
+				inBubble(t, func(t *testing.T, ctx context.Context) {
+					pulls := pullsOf("acme", due)
+					r := newRunRig(t)
+					go r.run(ctx, 0, func(paced *Reader, g *runGitHub) {
+						g.took = 5 * time.Second
+						seen := map[PullRequest]bool{}
+						g.answer = func(pulls []PullRequest) (Read, error) {
+							read := readEach(pulls, Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Conflicting})
+							for p, answer := range read.Answers {
+								if !seen[p] {
+									seen[p], answer.Mergeable = true, Unknown
+									read.Answers[p] = answer
+								}
+							}
+							return read, nil
+						}
+						paced.NewResolver = func() RepositoryResolver { return NewRepositoryResolver(slowCatalog{accounts, list}) }
+					})
+					go func() {
+						for topics := 0; ctx.Err() == nil; _ = loadWait(ctx, 30*time.Second) {
+							for range 5 {
+								topics++
+								r.owe(PullRequest{Owner: accounts[topics%len(accounts)], Repo: "site", Number: strconv.Itoa(topics), TopicOnly: true})
+							}
+						}
+					}()
+					_ = loadWait(ctx, 10*time.Minute)
+					r.owe(pulls...)
+					_ = loadWait(ctx, most)
+					untold := slices.DeleteFunc(pulls, func(p PullRequest) bool { return r.record(p).Pending != nil })
+					if len(untold) > 0 {
+						t.Errorf("%s after the push %d of %d conflicts are not confirmed, after %d queries", most, len(untold), due, len(r.queries(func(runQuery) bool { return true })))
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestAFailedSetGetsItsTurnUnderAlternatingPushes(t *testing.T) {
+	t.Parallel()
+	const bases, pullsOfBase, unknowns, took, most = 4, 22, 2, 5 * time.Second, 10 * time.Minute
+	bad := PullRequest{Owner: "acme", Repo: "bad", Number: "1"}
+	unknown := map[PullRequest]int{}
+	r := newPacedRig(t, bad)
+	pushes := 0
+	push := func() {
+		for _, p := range pullsOf("acme", pullsOfBase) {
+			p.Repo = "r" + strconv.Itoa(pushes%bases)
+			unknown[p] = unknowns
+			r.owe(p)
+		}
+		pushes++
+	}
+	r.answer = func(pulls []PullRequest) (Read, error) {
+		r.now = r.now.Add(took)
+		if slices.Contains(pulls, bad) {
+			return Read{Sent: true, Took: took}, errors.New("502")
+		}
+		read := r.all(pulls, Mergeable)
+		read.Took = took
+		for p, answer := range read.Answers {
+			if unknown[p] > 0 {
+				unknown[p]--
+				answer.Mergeable = Unknown
+				read.Answers[p] = answer
+			}
+		}
+		return read, nil
+	}
+	for range bases {
+		push()
+	}
+	for r.reader.tried[bad].alone < aloneDoubles+1 {
+		r.query()
+	}
+	failed := r.queries[len(r.queries)-1].at
+	r.runUntil(failed+7*time.Minute, nil)
+	for r.at() < failed+time.Hour {
+		push()
+		if q := r.query(); q.names(bad) {
+			requireBetween(t, "the ask after the failure", q.at-failed, 8*time.Minute, most)
+			return
+		}
+	}
+	t.Errorf("the pull request that failed was not asked again in an hour, while %d pushes came", pushes)
 }

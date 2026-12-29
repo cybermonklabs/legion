@@ -15,7 +15,7 @@ import (
 
 type rereviewReadyGitHub struct{ calls int }
 
-func (g *rereviewReadyGitHub) MergeStates(_ context.Context, pulls []mergestate.PullRequest) (mergestate.Read, error) {
+func (g *rereviewReadyGitHub) MergeStates(_ context.Context, _ int64, pulls []mergestate.PullRequest) (mergestate.Read, error) {
 	g.calls++
 	return conflictingRead(pulls, "new-head"), nil
 }
@@ -121,12 +121,12 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				t.Fatal(err)
 			}
 			github := &rereviewReadyGitHub{}
-			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
+			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: github, Installation: oneInstallation, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
 				return func(context.Context, mergestate.PullRequest) ([]mergestate.PullRequest, error) {
 					return []mergestate.PullRequest{p}, nil
 				}
 			}}
-			reader.Pass(t.Context())
+			reader.ResolveTopics(t.Context())
 			reader.Pass(t.Context())
 			now = now.Add(mergestate.ConfirmWait)
 			if err := listener.Scan(); err != nil {

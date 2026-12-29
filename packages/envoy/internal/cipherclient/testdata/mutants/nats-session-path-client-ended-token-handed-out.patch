@@ -1,0 +1,16 @@
+# nats-session-path-client-ended-token-handed-out: after a failed renewal a client hands out a token to try again past the token's end, until the next half minute.
+# package: ./internal/cipherclient/
+# must fail: TestATokenToTryAgainIsHandedOutUntilItsEndAlone
+--- a/packages/envoy/internal/cipherclient/brokerclient.go
++++ b/packages/envoy/internal/cipherclient/brokerclient.go
+@@ -601,9 +601,7 @@
+ 	case ctx.Err() == nil:
+ 		if held := c.held.Load(); held != nil && held.PathProblem == PathTryAgain {
+ 			later := *held
+-			if later.renewsAt = c.now().Add(PathAskEvery); later.renewsAt.After(later.Expiry) {
+-				later.renewsAt = later.Expiry
+-			}
++			later.renewsAt = c.now().Add(PathAskEvery)
+ 			c.held.Store(&later)
+ 		}
+ 	}
