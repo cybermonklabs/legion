@@ -1,9 +1,11 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { existsSync } from "node:fs"
+import * as fs from "node:fs/promises"
 import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import pane from "../../contracts/fixtures/claude-pane/argv.json"
 import { claudeSources, claudeTranscriptSources } from "../src/claude-transcript-sources"
 import {
@@ -12,7 +14,12 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { readKeptSourcesSync, statedSources } from "../src/transcript-sources"
+import {
+  keepTranscriptSources,
+  readKeptSourcesSync,
+  reportUnkeptSources,
+  statedSources,
+} from "../src/transcript-sources"
 import { waitFor } from "./channel-session-harness"
 import { type ReopenServer, startReopenServer, startSessionMod } from "./reopen-server"
 import { rowReleases } from "./row-release"
@@ -844,6 +851,176 @@ test("two hooks on one transcript at one moment both keep their session", async 
   }
 })
 
+test.each(["complete", "incomplete"] as const)(
+  "a start waits for its %s source entry to reach datasync before transcript words can be written",
+  async (kind) => {
+    const transcript = join(temporary(), "one.jsonl")
+    const entry = keptOf(transcript)
+    const syncing = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const synced = Promise.withResolvers<void>()
+    let durable = false
+    let closedBeforeSync = false
+    const realOpen = fs.open
+    const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await realOpen(...args)
+      if (args[0] !== entry) return handle
+      const datasync = handle.datasync.bind(handle)
+      const close = handle.close.bind(handle)
+      handle.datasync = async () => {
+        syncing.resolve()
+        await release.promise
+        await datasync()
+        durable = true
+        synced.resolve()
+      }
+      handle.close = async () => {
+        closedBeforeSync ||= !durable
+        await close()
+      }
+      return handle
+    })
+    const failure = new Error("the parent cannot be read")
+    const started = reportUnkeptSources(() =>
+      keepTranscriptSources({
+        session: "one",
+        sources: async () => {
+          if (kind === "incomplete") throw failure
+          return { complete: true, sessions: [] }
+        },
+        transcript,
+      }),
+    ).then(() => writeRows(transcript, [OWN_ROW]))
+    void started.catch(() => undefined)
+    const warnings: string[] = []
+    const write = spyOn(process.stderr, "write").mockImplementation((text) => {
+      warnings.push(String(text))
+      return true
+    })
+    try {
+      await settled("the source entry to reach the real file's datasync", syncing.promise)
+      expect(readKeptSourcesSync(transcript)).toEqual({
+        complete: kind === "complete",
+        sessions: ["one"],
+      })
+      expect(existsSync(transcript)).toBe(false)
+      expect(warnings).toEqual([])
+      release.resolve()
+      await settled("the real source-file datasync to finish", synced.promise)
+      await settled("the start and its first transcript words", started)
+      expect(closedBeforeSync).toBe(false)
+      expect(await readFile(transcript, "utf8")).toContain('"uuid":"own"')
+      expect(warnings.length).toBe(kind === "complete" ? 0 : 1)
+      if (kind === "incomplete") expect(warnings[0]).toContain(failure.message)
+    } finally {
+      release.resolve()
+      await started.catch(() => undefined)
+      write.mockRestore()
+      opens.mockRestore()
+    }
+  },
+)
+
+test("an equal start syncs an entry that another hook has not made durable yet", async () => {
+  const transcript = join(temporary(), "one.jsonl")
+  const entry = keptOf(transcript)
+  const syncing = Promise.withResolvers<void>()
+  const secondSyncing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let syncs = 0
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await realOpen(...args)
+    if (args[0] !== entry) return handle
+    const datasync = handle.datasync.bind(handle)
+    handle.datasync = async () => {
+      syncs += 1
+      if (syncs === 1) syncing.resolve()
+      else secondSyncing.resolve()
+      await release.promise
+      await datasync()
+    }
+    return handle
+  })
+  const start = () =>
+    keepTranscriptSources({
+      session: "one",
+      sources: async () => ({ complete: true, sessions: [] }),
+      transcript,
+    })
+  const first = start()
+  let second: Promise<void> | undefined
+  try {
+    await settled("the first hook to append its entry and reach datasync", syncing.promise)
+    second = start().then(() => writeRows(transcript, [OWN_ROW]))
+    await settled(
+      "the equal hook to reach datasync or return",
+      Promise.race([secondSyncing.promise, second]),
+    )
+    expect(existsSync(transcript)).toBe(false)
+    release.resolve()
+    await settled("both hooks to finish with the first words", Promise.all([first, second]))
+    expect(syncs).toBe(2)
+    expect(readKeptSourcesSync(transcript)).toEqual({ complete: true, sessions: ["one"] })
+    expect(await readFile(transcript, "utf8")).toContain('"uuid":"own"')
+  } finally {
+    release.resolve()
+    await Promise.allSettled([first, second])
+    opens.mockRestore()
+  }
+})
+
+test("a source-file datasync failure reaches the hook's existing warning path", async () => {
+  const transcript = join(temporary(), "one.jsonl")
+  const entry = keptOf(transcript)
+  const failure = new Error("source-file datasync failed")
+  let closed = false
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await realOpen(...args)
+    if (args[0] === entry) {
+      const close = handle.close.bind(handle)
+      handle.datasync = async () => {
+        throw failure
+      }
+      handle.close = async () => {
+        closed = true
+        await close()
+      }
+    }
+    return handle
+  })
+  const warnings: string[] = []
+  const write = spyOn(process.stderr, "write").mockImplementation((text) => {
+    warnings.push(String(text))
+    return true
+  })
+  try {
+    await expect(
+      keepTranscriptSources({
+        session: "first",
+        sources: async () => ({ complete: true, sessions: [] }),
+        transcript,
+      }),
+    ).rejects.toBe(failure)
+    expect(closed).toBe(true)
+    closed = false
+    await reportUnkeptSources(() =>
+      keepTranscriptSources({
+        session: "second",
+        sources: async () => ({ complete: false, sessions: [] }),
+        transcript,
+      }),
+    )
+    expect(closed).toBe(true)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain(failure.message)
+  } finally {
+    write.mockRestore()
+    opens.mockRestore()
+  }
+})
+
 test("a start whose sources cannot be read leaves no whole list behind", async () => {
   const transcript = join(temporary(), "one.jsonl")
   await stated(transcript, "one", async () => ({ complete: true, sessions: [] }))
@@ -895,7 +1072,10 @@ test.each([{ sessions: [] }, { sessions: ["3f1d6a52-8c47-4e0b-9d35-71c2b8a4e6f0"
       expect(stated()).toEqual(want)
     }
 
-    await writeFile(file, `\n${JSON.stringify({ session: id, complete: false, sources: sessions })}\n\n`)
+    await writeFile(
+      file,
+      `\n${JSON.stringify({ session: id, complete: false, sources: sessions })}\n\n`,
+    )
     expect(stated()).toEqual({ kind: "incomplete", sessions })
   },
 )

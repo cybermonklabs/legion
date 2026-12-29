@@ -101,3 +101,22 @@ test("each change of the state that a viewer hears names what the transcript com
     ["commands", FORK],
   ]);
 });
+
+test.each([
+  ["publishState", ["settings", "plan", "subagents", "replay-needed"]],
+  ["publishSources", ["settings", "replay-needed"]],
+] as const)("%s states sources without changing its work ordering", (method, kinds) => {
+  const { published, stream } = session(FORK);
+  stream.attachHistory(SESSION, {
+    read: () => materializedHistory([assistant(1, "one")]),
+  });
+  stream.setSettings(SUBJECT, { reported: false });
+  stream.setPlan(SUBJECT, [{ content: "Private work", status: "pending" }]);
+  stream.setSubagents(SUBJECT, [{ id: "scout", title: "Private scout", state: "running" }]);
+  stream.noteViewer();
+  stream[method](SUBJECT);
+  expect(published.map(({ kind }) => kind)).toEqual([...kinds]);
+  for (const frame of published) {
+    expect("transcriptSources" in frame ? frame.transcriptSources : undefined).toEqual(FORK);
+  }
+});

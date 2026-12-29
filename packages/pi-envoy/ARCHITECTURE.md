@@ -45,7 +45,11 @@ claude-envoy is the same design for Claude Code.
   The host's roster or transcript ancestry identifies the owning relay.
   Worker-thread subagents use the main thread's relay through a process-local channel.
   The parent can revive a parked child to deliver a reply.
+  A child attaches before its revival has ended, and a message written by then starts a turn that the revival waits for, after which Oh My Pi closes the child because it no longer runs.
+  So the parent writes a direct message only once the revival has ended.
   A revived child's dedupe starts empty, so the parent's ledger records each direct message a child took: the parent drops a copy it holds before any revive, and a restart does not tell it to the parent.
+  Oh My Pi reports each entry of a burst to the child one after another, so a child can close, or be handed a message again, before it has confirmed what it took.
+  It then looks in its own session: a message its model has answered was taken, and one that stands there unanswered was not, because Oh My Pi also writes the messages a closing session still queues.
   The parent also routes ordinary topics to the main-thread conversations that follow them.
   Subagent interests are not restored as the parent's on resume, except private addresses, which are held until their subagent comes back or their waiting mail is told.
 
@@ -108,9 +112,11 @@ claude-envoy is the same design for Claude Code.
 - A history request reads a subagent's record only through the cursor the session made for it when the session's own `task` lifecycle event named that record for a subagent the session listed (`src/agent-stream-work.ts`, `src/subagent-transcripts.ts`, pi-shared's `src/agent-stream-children.ts`).
   The cursor is a random token, not a path, so a request from a browser can only choose among the subagents the session has listed, and any other cursor of that form gets no answer; a move to another session, but not a fork of the whole session, forgets every cursor.
   The record is read through the session's own storage (`sessionManager.getStorage()`), whose keys are paths that need not exist on the disk, as in a SQL store.
-  It is read from where the last read stopped, after a check that the last line read is still in place, and it follows the leaf Oh My Pi would load (`activeLeafId`).
+  It is read from where the last read stopped, in windows of 8 MiB, or more for a longer line, and it follows the leaf Oh My Pi would load (`activeLeafId`).
+  Each window starts with the last line already read; when that line is no longer in place, the record was rewritten, and it is read again from its start.
+  One request does that at most three times; when the line is missing once more, it gets no answer.
   A record that is no longer where the event named it is read from the session's present folder, as `/move` takes the records along.
-  A record the store has in neither place (`ENOENT`) reads as empty, and any other failed read gets no answer, so a fault of the store never shows as an empty transcript.
+  A record the store has in neither place (`ENOENT`) reads as empty when nothing of it was read before, and any other failed read gets no answer, so a fault of the store never shows as an empty transcript.
   At most four subagents keep a parsed record and a ready page index in memory, and none past a minute with no read.
 
 - A page of a subagent's record says what the session says of itself, and what the record brings besides (`subagent` in `src/transcript-sources.ts`), since the page goes out as the session's.
@@ -127,7 +133,7 @@ claude-envoy is the same design for Claude Code.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
 
 - On Linux, at load, before Oh My Pi takes the snapshot of `process.env` it builds every command's and every service's environment from, the extension sets `OMP_SERVICE_REQUESTER` to name its own process, `<boot id>:<pid>:<start ticks>`, over any inherited value (`src/service-requester.ts`).
-  agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited (its limits: `packages/envoy/cmd/cipher/README.md`, `register`); where `/proc` cannot name it the value is empty, which the helper refuses.
+  agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited; where `/proc` cannot name it the value is empty, which the helper refuses.
 
 ## Build and deploy
 

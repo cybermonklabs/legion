@@ -20,6 +20,7 @@ import {
   createClaudeAgentStream,
   isEngineAttachment,
 } from "./agent-stream-claude"
+import { WorkHold } from "./agent-work"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
@@ -29,6 +30,7 @@ import {
   type ClaudeTranscriptFollower,
   followClaudeTranscriptEvents,
 } from "./claude-transcript-events"
+import { ClaudeWork } from "./claude-work"
 import { controlSubscription } from "./control-subscription"
 import type { waitForTranscript } from "./legion-claim"
 import type { BridgeTurn, PaneCardInbox } from "./legion-inbox"
@@ -79,7 +81,7 @@ export interface AgentStreamOptions {
   readonly runsCommandRow?: (row: string) => boolean
   readonly runsUnreadPrompt?: (row: string) => boolean
   readonly appendedRow?: (row: string) => boolean
-  readonly transcriptSources: (session: string) => TranscriptSources
+  readonly transcriptSources: (session: string, runtimeSession?: string) => TranscriptSources
 }
 
 export interface AgentStreamRunner {
@@ -137,6 +139,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,
+    answered: (forSession) => publisher.publishWork(agentStreamFramesSubject(forSession)),
     history: async (request, forSession) => {
       const page = await publisher.history(forSession, request.before)
       return page === undefined ? undefined : JSON.stringify(page)
@@ -147,11 +150,18 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
-    transcriptSources: () => options.transcriptSources(session),
+    transcriptSources: () => options.transcriptSources(session, runtimeSession),
   })
   const stateBeforeRows = (): void => {
-    if (publisher.watched && transcript !== undefined) stateChangedSources(framesSubject())
+    if (publisher.watched) stateChangedSources(framesSubject())
   }
+  const hold = new WorkHold((plan, subagents) => {
+    stateBeforeRows()
+    publisher.setPlan(framesSubject(), plan)
+    publisher.setSubagents(framesSubject(), subagents)
+  })
+  const work = new ClaudeWork({ publish: hold.publish, startedAt: now() })
+  work.publish()
   const placement = new ClaudePlacement({
     framesSubject,
     noteRow: (identity) => nativeTranscript?.noteRow(identity),
@@ -286,7 +296,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let reannounce = false
   let primed = false
 
-  const stopTranscript = (): void => {
+  const stopTranscript = (replacing = false): void => {
     const owner = transcript
     const read = journalRead
     transcript = undefined
@@ -295,6 +305,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (!control.stopped) {
         for (const row of read?.rows ?? []) placement.publish(row)
         placement.releaseHeld()
+        if (replacing) work.reset(now())
+        hold.release()
       }
     } finally {
       placement.reset()
@@ -312,6 +324,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       backfill: (rows, through) => {
         if (current()) placement.backfill(rows, through)
       },
+      caughtUp: () => {
+        if (!current()) return
+        work.historyRead()
+        hold.release()
+      },
       configDir: options.transcript.configDir,
       ...(options.transcript.discover === undefined
         ? {}
@@ -325,14 +342,18 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       record: (row) => {
         if (current()) placement.record(row)
       },
+      row: (row) => {
+        if (current()) work.row(row)
+      },
       sessionId: runtimeSession,
       warn,
     })
     transcript = owner
+    if (owner !== undefined) hold.hold()
   }
 
   function stateChangedSources(subject: string): void {
-    const sources = options.transcriptSources(session)
+    const sources = options.transcriptSources(session, runtimeSession)
     if (isDeepStrictEqual(statedSources, sources)) return
     statedSources = sources
     publisher.publishState(subject)
@@ -559,7 +580,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const moveTo = (next: string): void => {
     if (control.stopped || next === runtimeSession) return
     const sameSubject = !options.followsSessionId
-    stopTranscript()
+    stopTranscript(sameSubject)
+    if (!sameSubject) work.stop(now())
     runtimeSession = next
     options.paneCards?.move(next)
     if (options.followsSessionId) session = next
@@ -580,6 +602,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
       publishSettings()
       publishCommands()
+      work.reset(now())
     }
     if (options.followsSessionId) control.moved()
     attachTranscript(sameSubject)
@@ -682,6 +705,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publishSettings()
     },
     stop(): void {
+      if (!control.stopped) {
+        work.stop(now())
+        hold.release()
+      }
       control.stop()
       stopTranscript()
       options.paneCards?.move(undefined)

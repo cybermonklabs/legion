@@ -894,6 +894,14 @@ export class AgentStreamPublisher {
   }
 
   publishState(subject: string): void {
+    this.#announce(subject, true);
+  }
+
+  publishSources(subject: string): void {
+    this.#announce(subject, false);
+  }
+
+  #announce(subject: string, work: boolean): void {
     if (!this.watched) return;
     if (this.#conversation !== undefined) {
       this.#publishState(subject, this.#conversation);
@@ -910,7 +918,7 @@ export class AgentStreamPublisher {
     if (this.#commands !== undefined) {
       this.#publishState(subject, this.#commandsFrame(this.#commands));
     }
-    this.publishWork(subject);
+    if (work) this.publishWork(subject);
     const history = this.#attachedHistory(subject);
     if (history === undefined) return;
     const seq = history.unwatchedThrough;

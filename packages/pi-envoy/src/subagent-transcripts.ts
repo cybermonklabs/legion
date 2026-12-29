@@ -9,6 +9,7 @@ import { newSubagentSigns, noteSubagentLine, type SubagentSigns } from "./transc
 
 const KEPT_RECORDS = 4;
 const WINDOW_BYTES = 8 * 1024 * 1024;
+const RESTARTS = 3;
 const IDLE_MS = 60_000;
 
 type Entry = Record<string, unknown>;
@@ -83,6 +84,7 @@ class SessionRecord {
         if (!missing(error)) throw error;
       }
     }
+    if (this.#read > 0) throw new Error("the record moved while it was read");
     return undefined;
   }
 
@@ -95,14 +97,21 @@ class SessionRecord {
 
   async #readAt(storage: HostSessionStorage, key: string): Promise<RecordRead> {
     const slice = new LoopSlice();
-    if (this.#read > 0 && !(await this.#continues(storage, key))) this.#restart();
     let window = WINDOW_BYTES;
+    let restarts = 0;
     for (;;) {
-      const { text, size } = await textFrom(storage, key, this.#read, window);
-      if (size < this.#read) {
+      const held = this.#read > 0 ? `${this.#lastLine}\n` : "";
+      const overlap = Buffer.byteLength(held);
+      const found = await textFrom(storage, key, this.#read - overlap, overlap + window);
+      if (!found.text.startsWith(held)) {
         this.#restart();
+        if (restarts === RESTARTS) throw new Error("the record kept changing while it was read");
+        restarts += 1;
+        window = WINDOW_BYTES;
         continue;
       }
+      const { size } = found;
+      const text = found.text.slice(held.length);
       const end = text.lastIndexOf("\n");
       if (end === -1) {
         if (this.#read + Buffer.byteLength(text) >= size) break;
@@ -127,13 +136,6 @@ class SessionRecord {
     }
     const messages = this.#projection.messages(branch, start, NO_ORIGIN);
     return { messages, signs: this.#signs };
-  }
-
-  async #continues(storage: HostSessionStorage, key: string): Promise<boolean> {
-    const expected = `${this.#lastLine}\n`;
-    const bytes = Buffer.byteLength(expected);
-    const { text } = await textFrom(storage, key, this.#read - bytes, bytes);
-    return text.startsWith(expected);
   }
 
   #restart(): void {
