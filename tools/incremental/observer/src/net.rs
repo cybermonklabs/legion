@@ -155,6 +155,7 @@ mod tests {
 
     #[test]
     fn finds_the_socket_that_would_answer() {
+        let _alone = crate::mem::STARTS.lock();
         let any = TcpListener::bind("0.0.0.0:0").unwrap();
         let port = any.local_addr().unwrap().port();
         let to = SocketAddr::from(([127, 0, 0, 1], port));

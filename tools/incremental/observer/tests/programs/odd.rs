@@ -51,6 +51,121 @@ fn int80(path: &str) {
     }
 }
 
+/// Sets a handler that does nothing.
+unsafe fn handle(signal: c_int, restarts: bool) {
+    extern "C" fn nothing(_: c_int) {}
+    unsafe {
+        let mut action: sigaction = std::mem::zeroed();
+        action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
+        action.sa_flags = if restarts { SA_RESTART } else { 0 };
+        must(sigaction(signal, &raw const action, std::ptr::null_mut()) as _, "sigaction");
+    }
+}
+
+/// Looks at a path until this signal ends a look. One comes every 0.3 ms. Then it goes on, or it ends right there with
+/// this call, and makes no other one that stops. With `later` the signals only come once the program that started this
+/// one waits for it.
+unsafe fn ended(restarts: bool, signal: c_int, then: &str) {
+    unsafe {
+        handle(signal, restarts);
+        if then == "later" {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            (0..300).for_each(|_| drop(std::fs::metadata("/")));
+        }
+        let mut event: sigevent = std::mem::zeroed();
+        (event.sigev_notify, event.sigev_signo) = (SIGEV_SIGNAL, signal);
+        let mut timer = 0i32;
+        must(syscall(SYS_timer_create, CLOCK_MONOTONIC, &raw mut event, &raw mut timer), "timer_create");
+        must(syscall(SYS_timer_settime, timer, 0, [0i64, 300_000, 0, 300_000].as_ptr(), 0), "timer_settime");
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let mut was_ended = false;
+        while !was_ended && std::time::Instant::now() < until {
+            was_ended = access(c"/".as_ptr(), F_OK) != 0;
+        }
+        match then {
+            "exit" => syscall(SYS_exit, 0),
+            "exit_group" => syscall(SYS_exit_group, 0),
+            _ => syscall(SYS_timer_settime, timer, 0, [0i64; 4].as_ptr(), 0),
+        };
+        println!("{was_ended}");
+    }
+}
+
+/// Answers the first line, and with the second one it makes one look, which signals try to end, and ends. No call of it
+/// stops but that look. It writes to `said` whether the look was ended. A signal comes with each byte of its input.
+///
+/// It does that itself (`stays`), also after it waited while a process below it made some looks (`rested`), by a second
+/// thread once the first one has ended (`thread`), or by a process that has the handler from the one that made it. That
+/// one waits (`below`), has ended (`left`), or is another program by then (`replaced`).
+unsafe fn loses(shape: &str, said: &str) {
+    unsafe {
+        let first = getpid();
+        handle(SIGIO, false);
+        let mut only: sigset_t = std::mem::zeroed();
+        sigaddset(&raw mut only, SIGIO);
+        sigprocmask(SIG_BLOCK, &raw const only, std::ptr::null_mut());
+        let said = std::fs::File::create(said).unwrap();
+        let is_left = shape == "left";
+        let does = move || {
+            while is_left && getppid() == first {
+                std::thread::yield_now();
+            }
+            fcntl(0, F_SETOWN, getpid());
+            fcntl(0, F_SETFL, O_ASYNC);
+            let mut line = [0u8; 16];
+            if read(0, line.as_mut_ptr().cast(), 16) > 0 {
+                write(1, c"\n".as_ptr().cast(), 1);
+            }
+            if read(0, line.as_mut_ptr().cast(), 16) > 0 {
+                pthread_sigmask(SIG_UNBLOCK, &raw const only, std::ptr::null_mut());
+                let was_ended = access(c"/none/first".as_ptr(), F_OK) != 0 && *__errno_location() == EINTR;
+                pthread_sigmask(SIG_BLOCK, &raw const only, std::ptr::null_mut());
+                if was_ended {
+                    write(said.as_raw_fd(), c"ended".as_ptr().cast(), 5);
+                }
+            }
+            _exit(0);
+        };
+        match shape {
+            "stays" => does(),
+            "rested" => {
+                if fork() == 0 {
+                    // Only below such a program the recorder asks whether the one above it rests.
+                    handle(SIGUSR1, true);
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    (0..50).for_each(|_| drop(std::fs::metadata("/none")));
+                    _exit(0);
+                }
+                wait(std::ptr::null_mut());
+                does();
+            }
+            "thread" => {
+                static FIRST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+                std::thread::spawn(move || {
+                    // The kernel writes 0 there when the first thread has ended.
+                    while FIRST.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    does();
+                });
+                syscall(SYS_set_tid_address, FIRST.as_ptr());
+                syscall(SYS_exit, 0);
+            }
+            _ if fork() == 0 => does(),
+            "below" => {
+                wait(std::ptr::null_mut());
+            }
+            "left" => {}
+            "replaced" => {
+                close(1);
+                panic!("{}", Command::new("sleep").arg("0.3").exec());
+            }
+            other => panic!("odd: no shape named {other}"),
+        }
+        _exit(0);
+    }
+}
+
 /// Makes this very call, whatever the C library would make in its place, and then uses what it did.
 fn raw(call: &str, one: &str, two: &str) {
     let here = AT_FDCWD;
@@ -463,22 +578,13 @@ fn main() {
             println!("{}", flock(must(open(c(s(2)).as_ptr(), O_RDWR) as _, "open"), LOCK_EX));
         },
         // Looks at a path again and again while a timer sends signals, until one of them ended a look.
-        "ended" => unsafe {
-            extern "C" fn nothing(_: c_int) {}
-            let mut action: sigaction = std::mem::zeroed();
-            action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
-            action.sa_flags = if s(1) == "restart" { SA_RESTART } else { 0 };
-            must(sigaction(SIGALRM, &raw const action, std::ptr::null_mut()) as _, "sigaction");
-            let timer = [0i64, 300, 0, 300];
-            must(syscall(SYS_setitimer, ITIMER_REAL, timer.as_ptr(), 0) as _, "setitimer");
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-            let mut was_ended = false;
-            while !was_ended && std::time::Instant::now() < until {
-                was_ended = access(c"/".as_ptr(), F_OK) != 0;
-            }
-            syscall(SYS_setitimer, ITIMER_REAL, [0i64; 4].as_ptr(), 0);
-            println!("{was_ended}");
+        "ended" => unsafe { ended(s(1) == "restart", s(2).parse().unwrap(), s(3)) },
+        // Has a handler for Ctrl-C, as each Python, and waits for the program that it starts.
+        "waits" => unsafe {
+            handle(SIGINT, false);
+            println!("{}", Command::new(s(1)).args(&a[2..]).status().unwrap());
         },
+        "loses" => unsafe { loses(s(1), s(2)) },
         "getlk" | "lease" => unsafe {
             let f = must(open(c(s(1)).as_ptr(), O_RDWR) as _, "open");
             let mut lock: flock = std::mem::zeroed();
@@ -537,6 +643,31 @@ fn main() {
         "xattr" => unsafe {
             let mut b = [0u8; 64];
             println!("{}", getxattr(c(s(1)).as_ptr(), c"user.x".as_ptr(), b.as_mut_ptr().cast(), 64));
+        },
+        // To a process of its own, which has ended by then.
+        "sends" => unsafe {
+            let to = fork();
+            if to == 0 {
+                loop {
+                    pause();
+                }
+            }
+            // Who sent it, which the kernel wants to know: `si_signo`, `si_errno` and `si_code` come first.
+            let mut about = [0i32; 32];
+            (about[0], about[2]) = (SIGSEGV, SI_QUEUE);
+            let about = about.as_ptr();
+            let sent = match s(1) {
+                "kill" => syscall(SYS_kill, to, SIGSEGV),
+                "tkill" => syscall(SYS_tkill, to, SIGSEGV),
+                "tgkill" => syscall(SYS_tgkill, to, to, SIGSEGV),
+                "rt_sigqueueinfo" => syscall(SYS_rt_sigqueueinfo, to, SIGSEGV, about),
+                "rt_tgsigqueueinfo" => syscall(SYS_rt_tgsigqueueinfo, to, to, SIGSEGV, about),
+                "pidfd_send_signal" => syscall(SYS_pidfd_send_signal, syscall(SYS_pidfd_open, to, 0), SIGSEGV, 0, 0),
+                other => panic!("odd: no way to send a signal named {other}"),
+            };
+            println!("{sent}");
+            kill(to, SIGKILL);
+            wait(std::ptr::null_mut());
         },
         "shm" => unsafe { println!("{}", shmget(0x6f6273, 4096, 0)) },
         "raw" => raw(s(1), s(2), s(3)),
