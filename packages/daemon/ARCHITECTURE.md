@@ -292,11 +292,12 @@ A fact passes through one pipeline:
   For the same reason each of its saves leaves the row longer than it was.
   After a shorter rewrite of the file that takes one empty line for each byte that is missing, about 60,000 after a rewrite that cut out 60 kB: fewer and longer lines would do only if every reader of the row, Claude Code's own included, skipped them too.
   A launcher of a release without this ownership that starts late, and reads the rows only after a later opening took them, can still save over them.
-  In the same transaction the opening adds each whole line of the transcript and of the host-record file that the row lacks, and before the agent starts it writes the row to the file.
-  So the file begins with the exact bytes of its row, and no later start can take an older file for one that differs from the row.
+  In the same transaction the opening adds the whole lines of the transcript and of the host-record file that the row lacks, up to the first one that is not valid UTF-8 or holds a zero byte, and before the agent starts it writes the row to the file.
+  So the file begins with the exact bytes of its row, except where the two really differ and the local file is taken: the first save then replaces the row.
   Where a transcript and its row really differ, each with a line that the other lacks in that place, the one whose file was written later is taken: after a rewrite, the disk of a lost node can come back as it was before it.
   The launcher logs both lengths, both times and which one it took; the local file stays where the times are equal or the row has none.
   At a start the time of a row never goes back: a row that takes lines from a file, or takes the place of one that is only its beginning or is cut inside a line, gets that file's time where that is later.
+  A file that holds exactly the bytes of its row, empty lines included, was put there by a start, and the row keeps its time: a start that fails after that does not make the conversation look newer than its workspace.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
   The names of its three files are part of that ownership: an opening that names other files is refused, so the names are fixed from the first release on.
   The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.

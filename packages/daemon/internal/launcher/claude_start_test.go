@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func (c *keeperRig) next(t *testing.T, dsnFile string, generation uint64) *keeperRig {
@@ -350,6 +352,79 @@ func TestClaudeKeeperStartNeverMakesARowLookOlder(t *testing.T) {
 			write(t, c.transcript, between, at.Add(time.Second))
 			c = c.next(t, dsnFile, 3)
 			c.wantBoth(t, "with no save between the two starts, after the second one on a file from between the two times", tc.want...)
+		})
+	}
+}
+
+func TestAClaudeResumeIsToldOfANewWorkspaceUntilTheConversationIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	saved := time.Now().Add(-2 * time.Hour)
+	c.seed(c.transcript, "{\"n\":1}\n", saved)
+	dir := newWorkspace(t)
+	if err := workspace.RecordCreated(dir, saved.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	env := "LEGION_WORKSPACE=" + dir
+	for generation := range uint64(2) {
+		command := c.command(generation+1, "", true, env)
+		command.Argv = []string{filepath.Join(t.TempDir(), "missing")}
+		if got := c.start(command); got.OK {
+			t.Fatalf("start of generation %d = %#v, want it to fail at its missing program", generation+1, got)
+		}
+		if got := semanticTranscript(local(t, c.transcript)); got != "{\"n\":1}" {
+			t.Fatalf("the start of generation %d failed with the file %q, want it to have put the conversation back first", generation+1, got)
+		}
+	}
+	told := func(generation uint64) string {
+		file := filepath.Join(t.TempDir(), "told")
+		c.launch(generation, fmt.Sprintf(`printf '%%s' "$%s" > %q.tmp && mv %q.tmp %q; exec sleep 600`, WorkspaceRecreatedVariable, file, file, file), true, env)
+		return seen(t, file)
+	}
+	if got := told(3); got != "true" {
+		t.Errorf("after two starts that failed the agent was told %q, want true", got)
+	}
+	renewed := time.Now()
+	if err := os.Chtimes(c.transcript, renewed, renewed); err != nil {
+		t.Fatal(err)
+	}
+	c.stopSaving(3)
+	if got := told(4); got != "true" {
+		t.Errorf("after a generation that renewed the file's time and wrote no line the agent was told %q, want true", got)
+	}
+	appendTo(t, c.transcript, "{\"n\":2}\n")
+	c.stopSaving(4)
+	if got := told(5); got != "false" {
+		t.Errorf("after a line that was written in the new workspace the agent was told %q, want false", got)
+	}
+	c.stopSaving(5)
+}
+
+func TestClaudeKeeperStartSavesTheLinesBeforeOneThatTheTableCannotTake(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_start_bad_line")
+	for _, tc := range []struct{ name, bad string }{
+		{name: "not valid UTF-8", bad: "{\"n\":\"\xff\"}\n"},
+		{name: "a zero byte", bad: "{\"n\":\"\x00\"}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newKeeperRig(t, dsnFile)
+			write(t, c.transcript, "{\"n\":1}\n", time.Now())
+			c.save()
+			appendTo(t, c.transcript, "{\"n\":2}\n"+tc.bad+"{\"n\":4}\n")
+			c.k.close()
+
+			c = c.next(t, dsnFile, 2)
+			c.wantConversation("after the start", "{\"n\":1}", "{\"n\":2}")
+			if got, want := local(t, c.transcript), tc.bad+"{\"n\":4}\n"; !strings.HasSuffix(got, "{\"n\":2}\n"+want) {
+				t.Errorf("the start left the file %q, want the bad line and the one behind it still in it", got)
+			}
+			appendTo(t, c.transcript, "{\"n\":5}\n")
+			c.save()
+			c.wantConversation("after a save behind the bad line", "{\"n\":1}", "{\"n\":2}")
+			if !strings.Contains(c.log.String(), "could not save "+c.transcript) {
+				t.Errorf("the keeper logged %q, want it to say that the save was refused", c.log.String())
+			}
 		})
 	}
 }
