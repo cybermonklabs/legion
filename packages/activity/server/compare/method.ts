@@ -3,12 +3,14 @@
  * "The comparison"). A selection is one experiment over a window of whole milliseconds in UTC.
  * Each selection comes with its numbers for the whole window and for each of its 4 periods, each
  * an exact quarter of the window, all read from the experiment item route, so every number here
- * equals that route's. This module computes no number the route gives; it divides them and judges
- * the differences under a design: the margin over the spread, and the smallest sample each kind of
- * measure needs.
+ * equals that route's. The module computes share and proof ratios, their four-period spreads and
+ * verdicts from the calibration of the compared issues.
  */
 
 import { canonicalCost, microDollars } from "../../shared/canonical-cost";
+import { type Calibration, type Counts, calibrationHourMs } from "./calibration";
+import calibrationRecords from "./calibration-records.json";
+import { type IssueSamples, issueComparison } from "./issues";
 
 /** Each selection is cut into this many equal periods (see `quartersOf`). */
 export const periods = 4;
@@ -50,15 +52,15 @@ export type TimeSplitMeasure =
   | `tool_share:${string}`
   | `role_share:${string}`;
 
-/** The numbers of the verdict rule: the margin over the spread, and each minimum by form. */
 export interface Design {
-  /** A difference is real only when its absolute value is larger than margin x spread (margin >= 1). */
+  calibration?: readonly Calibration[];
+  /** @internal Value supplied for the API's `method.margin` field during migration. */
   margin: number;
   /** The delivered proofs a selection needs for a verdict on a proof rate, by form. */
   smallestProofs: Record<Form, number>;
   /**
-   * For each form, the observed open session hours a selection needs for each time-split measure,
-   * keyed by measure name. A measure with no entry has no minimum and is not verifiable.
+   * For each form, the observed open session hours a selection needs for each time-split measure
+   * with a sample minimum.
    */
   smallestOpenHours: Record<Form, Partial<Record<TimeSplitMeasure, number>>>;
 }
@@ -73,14 +75,6 @@ export const design: Design = {
    * two selections).
    */
   smallestProofs: { before_after: 20, two_selections: 40 },
-  /**
-   * The calibration on production clock hours (plan, "A minimum for each kind of measure"; its
-   * figures are in the framework's section "The comparison") gives a measure its entry only where
-   * one margin lets it meet both targets: an unchanged share reads "real" at most 5% of the time,
-   * and a feasible change at least half the time. With margin 1 and 4 periods, only the share of
-   * waiting qualifies, with two selections, from 4,096 observed open hours in each. No measure
-   * qualifies before and after.
-   */
   smallestOpenHours: { before_after: {}, two_selections: { "part_share:waiting": 4096 } },
 };
 
@@ -161,6 +155,7 @@ export interface Selection {
   ref: string;
   whole: WindowNumbers;
   periods: WindowNumbers[];
+  issues?: IssueSamples;
 }
 
 export interface ComparisonInput {
@@ -185,6 +180,12 @@ export interface MeasureResult {
   difference: number | null;
   spread: number | null;
   spread_reason: string | null;
+  issue_difference: number | null;
+  issue_threshold: number | null;
+  false_alarm_rate: number | null;
+  false_alarm_rate_reason: string | null;
+  detection_rate: number | null;
+  detection_rate_reason: string | null;
   verdict: Verdict;
   /** Why the verdict is "not verifiable"; null for the other verdicts. */
   reason: string | null;
@@ -192,13 +193,12 @@ export interface MeasureResult {
 
 /**
  * The method that a comparison applies, for its form (API design, "The comparison", `method`):
- * `margin` is the design's margin as a number; `smallest_proofs` is the proof minimum of the form;
- * `smallest_open_hours` has one key for each time-split measure of the comparison, its hours
- * minimum for the form, in observed open session hours, or null when it has none; and `rule` is
- * the verdict rule in words, each case in its order.
+ * `smallest_proofs` is the proof minimum of the form and `smallest_open_hours` gives the sample
+ * minima in open session hours. `rule` describes the calibrated verdict.
  */
 export interface Method {
   periods: number;
+  /** @deprecated The per-measure `issue_threshold` is the bound for the verdict. */
   margin: number;
   smallest_proofs: number;
   smallest_open_hours: Partial<Record<TimeSplitMeasure, number | null>>;
@@ -641,11 +641,9 @@ function proofReason(input: ComparisonInput, form: Form, d: Design): string | nu
 const hoursDown = (ms: Ratio) => Number((ms.n * 100n) / (ms.d * BigInt(hourMs))) / 100;
 
 /**
- * Case 3 for a time-split measure: the measure's smallest agent time open for the form
- * (with none, the measure is not verifiable), then each selection's agent time, as read; null if
- * both have enough. Unknown agent time, and an agent time that is not a finite number, give each of
- * their reasons (`reasonOf`). The hours shown are rounded down to 2 places (`hoursDown`), so a time
- * just under the smallest number never shows as that number.
+ * A time-split measure's minimum time open and each selection's agent time as read. An
+ * absent minimum or enough time in both selections gives no reason.
+ * The hours shown round down to two decimal places (`hoursDown`).
  */
 function hoursReason(
   input: ComparisonInput,
@@ -654,8 +652,7 @@ function hoursReason(
   measure: TimeSplitMeasure
 ): string | null {
   const smallest = d.smallestOpenHours[form][measure];
-  if (smallest === undefined)
-    return `The measure ${measure} has no smallest agent time open for the ${formNames[form]} form in the design that this comparison applies.`;
+  if (smallest === undefined) return null;
   const least = decimal(smallest);
   const leastMs = ratio(least.n * BigInt(hourMs), least.d);
   return firstReason(input, (name, w) => {
@@ -667,23 +664,12 @@ function hoursReason(
   });
 }
 
-/**
- * The verdict rule in words, for the form and from the design's numbers: the periods, the spread,
- * the margin, and each case of "not verifiable" in the framework's order ("The verdict").
- */
-function ruleOf(d: Design, form: Form): string {
-  const bound = d.margin === 1 ? "the spread" : `${d.margin} times the spread`;
-  const twoSelections = form === "two_selections";
-  const spread = twoSelections
-    ? "The spread of a measure is the larger of the two selections' spreads, each the largest value of that selection's periods less the smallest."
-    : "The spread of a measure is the largest value of the before selection's periods less the smallest.";
-  const change = twoSelections
-    ? "(1) and (2), the two cases of the change time, apply only to the before and after form;"
-    : "(1) the compared selection starts before the change; (2) the before selection ends after the change;";
-  const spreadPeriods = twoSelections
-    ? "the baseline's periods, then the compared selection's"
-    : "the before selection's periods";
-  return `Each selection is cut into ${periods} equal periods, each an exact quarter of its length, so a period bound can fall inside a millisecond. ${spread} A difference is real only when its absolute value is larger than ${bound}; otherwise it is too small to tell. Not verifiable, with the reason of the first case that applies: ${change} (3) for a proof rate, the baseline selection's delivered proofs, as read, are unknown or fewer than ${d.smallestProofs[form]}, then the same for the compared selection; for a time-split measure, the measure has no smallest agent time open in smallest_open_hours, else the baseline selection's agent time open, as read, is unknown or under that number, then the same for the compared selection; (4) a number that the measure needs is unknown, or its source was read only to a time before the end of the window or never read, or the number that it divides by is 0, looked at in the baseline, then the compared selection, then ${spreadPeriods}, each in time order; (5) the spread is 0: in each selection that gives the spread, the measure has the same value in each of its periods.`;
+function ruleOf(form: Form): string {
+  const spread =
+    form === "two_selections"
+      ? "The spread is the larger of the two within-selection ranges over four equal periods."
+      : "The spread is the range over the four equal periods of the before selection.";
+  return `${spread} A difference in issue-assigned shares is real when its absolute value exceeds the threshold from the issues in the two selections. The threshold must meet the 5% false-alarm limit in every held-out experiment and detect at least half of the doubled shares. Comparisons with incomplete inputs or without a qualifying calibration are not verifiable. A selection that crosses the change also blocks the verdict.`;
 }
 
 /**
@@ -714,18 +700,94 @@ function spreadOf(from: Prepared[], m: Measure): Value {
   return { value: spread, reasons: null };
 }
 
-/**
- * Cases 4 and 5 for one measure, then its verdict: real only above `margin` times the spread. A
- * spread of 0 means that in each selection that gives the spread, the measure has the same value in
- * each of its periods: such periods give no size for chance, and would make any difference at all
- * read real.
- */
+const proofDetection = "Detection has not been measured for proof rates.";
+const noCalibration =
+  "False alarms and detection have not been measured for this measure, form and period length.";
+const rateOf = (counts: Counts | null | undefined) =>
+  counts && counts.total > 0 ? counts.events / counts.total : null;
+const shippedCalibration = calibrationRecords as readonly Calibration[];
+
+type VerdictEvidence = Pick<
+  MeasureResult,
+  | "issue_difference"
+  | "issue_threshold"
+  | "false_alarm_rate"
+  | "false_alarm_rate_reason"
+  | "detection_rate"
+  | "detection_rate_reason"
+  | "reason"
+>;
+
+function verdictEvidence(
+  m: string,
+  form: Form,
+  input: ComparisonInput,
+  d: Design
+): VerdictEvidence {
+  const { baseline, compared } = input;
+  const a = baseline.whole;
+  const b = compared.whole;
+  const hours = (a.to - a.from) / calibrationHourMs;
+  const calibration = (d.calibration ?? shippedCalibration).find(
+    (record) => record.measure === m && record.form === form && record.hours === hours
+  );
+  const falseAlarm = rateOf(calibration?.false_alarm);
+  const detection = rateOf(calibration?.detection);
+  let reason: string | null = null;
+  let issueDifference: number | null = null;
+  let issueThreshold: number | null = null;
+  if (m === "proofs_per_agent_hour" || m === "proofs_per_dollar") {
+    reason = proofDetection;
+  } else if (calibration === undefined) {
+    reason = noCalibration;
+  } else if (calibration.reason !== null || calibration.multiplier === null) {
+    reason = calibration.reason ?? noCalibration;
+  } else if (falseAlarm === null || falseAlarm > 0.05 || detection === null || detection < 0.5) {
+    reason = "The calibration does not meet both the false-alarm limit and the detection target.";
+  } else if (
+    a.from % calibrationHourMs !== 0 ||
+    b.from % calibrationHourMs !== 0 ||
+    (form === "before_after" ? a.to !== b.from : a.to > b.from && b.to > a.from)
+  ) {
+    reason =
+      "The calibration covers distinct, nonoverlapping periods that start on whole hours and adjacent periods before and after a change.";
+  } else {
+    const first = baseline.issues?.[m];
+    const second = compared.issues?.[m];
+    if (!first || !second) {
+      reason = "The issue contributions for one or both selections are unavailable.";
+    } else if ("reason" in first) {
+      reason = `Baseline: ${first.reason}`;
+    } else if ("reason" in second) {
+      reason = `Compared: ${second.reason}`;
+    } else {
+      const evidence = issueComparison(first, second);
+      if (evidence.reason !== undefined) {
+        reason = evidence.reason;
+      } else {
+        issueDifference = evidence.difference;
+        issueThreshold = evidence.baseThreshold * calibration.multiplier;
+      }
+    }
+  }
+  return {
+    issue_difference: issueDifference,
+    issue_threshold: issueThreshold,
+    false_alarm_rate: falseAlarm,
+    false_alarm_rate_reason:
+      falseAlarm === null ? "The false-alarm rate has not been measured." : null,
+    detection_rate: detection,
+    detection_rate_reason: detection === null ? "The detection rate has not been measured." : null,
+    reason,
+  };
+}
+
 function judge(
   input: PreparedInput,
   form: Form,
-  margin: Ratio,
   m: Measure,
-  blocked: string | null
+  blocked: string | null,
+  evidence: VerdictEvidence
 ): MeasureResult {
   const a = m.of(input.baseline.whole);
   const b = m.of(input.compared.whole);
@@ -734,18 +796,15 @@ function judge(
     form === "two_selections" ? [input.baseline, input.compared] : [input.baseline],
     m
   );
-  const flatReason =
-    spread.value?.n === 0n
-      ? "The spread is 0: in each selection that gives the spread, the measure has the same value in each of its periods, so the periods give no size for chance."
-      : null;
   const [baselineReason, comparedReason, spreadReason] = [said(a), said(b), said(spread)];
-  const reason = blocked ?? baselineReason ?? comparedReason ?? spreadReason ?? flatReason;
-  let verdict: Verdict = "not_verifiable";
-  if (reason === null && difference !== null && spread.value !== null) {
-    const size = difference.n < 0n ? { n: -difference.n, d: difference.d } : difference;
-    const bound = ratio(margin.n * spread.value.n, margin.d * spread.value.d);
-    verdict = less(bound, size) ? "real" : "too_small_to_tell";
-  }
+  const reason = blocked ?? baselineReason ?? comparedReason ?? evidence.reason;
+  const { issue_difference: delta, issue_threshold: threshold } = evidence;
+  const verdict =
+    reason !== null || delta === null || threshold === null
+      ? "not_verifiable"
+      : Math.abs(delta) > threshold
+        ? "real"
+        : "too_small_to_tell";
   return {
     measure: m.name,
     baseline: a.value === null ? null : nearest(a.value),
@@ -755,21 +814,13 @@ function judge(
     difference: difference === null ? null : nearest(difference),
     spread: spread.value === null ? null : nearest(spread.value),
     spread_reason: spreadReason,
+    ...evidence,
     verdict,
     reason,
   };
 }
 
-/**
- * Compares the same measures over two selections of equal length, each of at most 7 days, under
- * the design `d`, and gives the method it applied. It refuses a request that `checkRequest`
- * refuses, and a selection whose periods are not its exact quarters (`quartersOf`). Each part of
- * `requiredParts` has its share, also when no window lists it. A difference is real only when its
- * absolute value is larger than the margin times the spread: the largest period value less the
- * smallest, over the before selection's periods, or the larger of the two selections' ranges with
- * no change time. The change time blocks every measure; otherwise the proof rates need the proof
- * minimum, and each time-split measure its own hours minimum.
- */
+/** @internal */
 export function compare(input: ComparisonInput, d: Design = design): Comparison {
   const { baseline, compared } = input;
   checkRequest({
@@ -780,7 +831,6 @@ export function compare(input: ComparisonInput, d: Design = design): Comparison 
   checkPeriods("baseline", baseline);
   checkPeriods("compared", compared);
   const form: Form = input.changeAt === null ? "two_selections" : "before_after";
-  const margin = decimal(d.margin);
   const prepared: PreparedInput = {
     baseline: { whole: operandsOf(baseline.whole), periods: baseline.periods.map(operandsOf) },
     compared: { whole: operandsOf(compared.whole), periods: compared.periods.map(operandsOf) },
@@ -796,12 +846,22 @@ export function compare(input: ComparisonInput, d: Design = design): Comparison 
       margin: d.margin,
       smallest_proofs: d.smallestProofs[form],
       smallest_open_hours: Object.fromEntries(shares.map((m) => [m.name, hours[m.name] ?? null])),
-      rule: ruleOf(d, form),
+      rule: ruleOf(form),
     },
     measures: [
-      ...rates.map((m) => judge(prepared, form, margin, m, changed ?? proofs)),
+      ...rates.map((m) => {
+        const evidence = verdictEvidence(m.name, form, input, d);
+        const blocked = changed ?? (proofs === null ? null : `${proofs} ${proofDetection}`);
+        return judge(prepared, form, m, blocked, evidence);
+      }),
       ...shares.map((m) =>
-        judge(prepared, form, margin, m, changed ?? hoursReason(input, form, d, m.name))
+        judge(
+          prepared,
+          form,
+          m,
+          changed ?? hoursReason(input, form, d, m.name),
+          verdictEvidence(m.name, form, input, d)
+        )
       ),
     ],
   };
