@@ -114,7 +114,7 @@ describe("build inputs", () => {
       });
       expect(result.exitCode).toBe(0);
       const output = result.stdout.toString().trim();
-      expect(output).toContain(CLAUDE_PIN);
+      expect(output.split(/\s+/)).toContain(CLAUDE_PIN);
     } finally {
       rmSync(versionHome, { recursive: true, force: true });
     }
@@ -129,7 +129,7 @@ describe("build inputs", () => {
       });
       expect(result.exitCode).toBe(0);
       const output = result.stdout.toString().trim();
-      expect(output).toContain(CODEX_PIN);
+      expect(output.split(/\s+/)).toContain(CODEX_PIN);
     } finally {
       rmSync(versionHome, { recursive: true, force: true });
     }
@@ -756,13 +756,13 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
 
   test("Claude Code host has genuine PID from live binary", () => {
     expect(claudeInfo.hostPid).toBeGreaterThan(0);
-    expect(claudeInfo.version).toContain(CLAUDE_PIN);
+    expect(claudeInfo.version.split(/\s+/)).toContain(CLAUDE_PIN);
     expect(() => process.kill(claudeInfo.hostPid, 0)).not.toThrow();
   });
 
   test("Codex host has genuine PID from live binary", () => {
     expect(codexInfo.hostPid).toBeGreaterThan(0);
-    expect(codexInfo.version).toContain(CODEX_PIN);
+    expect(codexInfo.version.split(/\s+/)).toContain(CODEX_PIN);
     expect(() => process.kill(codexInfo.hostPid, 0)).not.toThrow();
   });
 
