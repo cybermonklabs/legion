@@ -26,9 +26,6 @@ func (s *Postgres) InitFlowBoot(ctx context.Context, tx pgx.Tx, project string, 
 	if tag.RowsAffected() == 0 {
 		return nil
 	}
-	if err := s.seedFlowLegacy(ctx, tx, project); err != nil {
-		return err
-	}
 	_, err = tx.Exec(ctx, `with stood as (
 		select i.project, i.key, case
 			when i.status = any($3::text[]) or i.phase=$4 then true
