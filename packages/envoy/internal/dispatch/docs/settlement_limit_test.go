@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -48,6 +50,11 @@ func newLimitedSettlement(t *testing.T, database *store.Store, document string, 
 	deps.Settle, deps.Clock, deps.Logger = time.Hour, l.fake, logger
 	l.service = newSeamService(t, deps)
 	l.service.SetFormGate(formKept)
+	testcleanup.Add(t, func() {
+		if t.Failed() {
+			t.Logf("the document service logged:\n%s", l.logs.String())
+		}
+	})
 	l.service.compactions.pause(context.Background())
 	l.service.settlementLimits.giveWay, l.service.settlementLimits.perBlock = time.Millisecond, 0
 	l.service.beforeSettleStart = func(room string) {
@@ -335,7 +342,7 @@ type lateSettlement struct {
 
 func settlesPastItsLimits(t *testing.T, rows ...lateSettlement) {
 	t.Helper()
-	const hold = 500 * time.Millisecond
+	const hold = 2 * time.Second
 	logs, logger := testLogger(slog.LevelWarn)
 	earlier := slog.Default()
 	slog.SetDefault(logger)
@@ -348,7 +355,7 @@ func settlesPastItsLimits(t *testing.T, rows ...lateSettlement) {
 			l.database.Pool.SetTurnLimitsForTest(limits)
 			registry := metrics.New()
 			l.database.Pool.RegisterTurnMetrics(registry)
-			l.service.settlementLimits.hold = hold
+			l.service.settlementLimits.hold, l.service.settlementLimits.unsettled = hold, 90*time.Minute
 			row.prepare(t, l)
 			live := l.service.srv.GetDoc(l.document)
 			before, _, _ := latestDocumentVersion(t, l.database, l.document)
@@ -368,7 +375,7 @@ func settlesPastItsLimits(t *testing.T, rows ...lateSettlement) {
 			row.late(l, func() {
 				passed.Add(1)
 				l.fake.Advance(20 * time.Second)
-				testwait.Span(t, 2*hold, "the settlement keeps its issue's lock for longer than a step may")
+				testwait.Span(t, hold+hold/4, "the settlement keeps its issue's lock for longer than a step may")
 			})
 			settleNow(l.service, l.document)
 			l.service.afterSettleLock, l.service.afterSettleWarm = nil, nil
@@ -536,7 +543,9 @@ func agentTakesTheLockFirst(t *testing.T, l *limitedSettlement, arrive func()) s
 	written, arrived := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(written)
-		writeThroughLedger(t, l.service, l.document, model.Actor{Kind: "session", ID: "agent"}, "agent\n", withoutVersion)
+		if err := agentWrites(l); err != nil {
+			t.Errorf("the agent's write: %v", err)
+		}
 	}()
 	testwait.Until(t, "the agent's write to stand in line", func() (int, bool) {
 		waiting, _ := storetest.OwnerLockWaiters(t, l.database)
@@ -551,6 +560,22 @@ func agentTakesTheLockFirst(t *testing.T, l *limitedSettlement, arrive func()) s
 	testwait.Receive(t, "the agent's write to be stored", written)
 	testwait.Receive(t, "the try behind the agent's write to end", arrived)
 	return "agent"
+}
+
+func agentWrites(l *limitedSettlement) error {
+	ctx := context.Background()
+	tx, err := beginIssueWrite(ctx, l.database, "DOC-1")
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := l.service.Join(ctx, tx)
+	defer ledger.Discard()
+	insert := []model.EditOp{{Op: "insert", After: "end", Markdown: "agent\n"}}
+	if _, err := l.service.ApplyOps(joined, l.document, insert, model.Actor{Kind: "session", ID: "agent"}, nil); err != nil {
+		return err
+	}
+	return ledger.Commit(ctx)
 }
 
 func agentsWriteIsOpen(t *testing.T, l *limitedSettlement, arrive func()) string {
@@ -575,7 +600,7 @@ func agentsWriteIsOpen(t *testing.T, l *limitedSettlement, arrive func()) string
 
 func TestASettlementThatNeedsFiveTimesTheLimitEndsAtItsFourthTry(t *testing.T) {
 	t.Parallel()
-	const hold = 200 * time.Millisecond
+	const hold = 400 * time.Millisecond
 	for _, row := range []editedTries{
 		{"with no edit", nil, nil, nil},
 		{"while a person types", typeUnderTheTry, typeBetweenTries, nil},
@@ -704,6 +729,7 @@ func TestAnErrorAfterAStoppedTryKeepsItsTwoSeconds(t *testing.T) {
 			if owed := l.row(t); owed.stops != 1 {
 				t.Fatalf("after the first try the row holds %+v, want one stop", owed)
 			}
+			l.service.settlementLimits.hold = defaultSettlementLimits.hold
 			arrive := func() { l.fake.Advance(time.Minute) }
 			if row.fourth != nil {
 				words = append(words, row.fourth(t, l, arrive))
@@ -728,6 +754,75 @@ func TestAnErrorAfterAStoppedTryKeepsItsTwoSeconds(t *testing.T) {
 			l.requireStoredOnce(t, words...)
 		})
 	}
+}
+
+func TestAStoppedDocumentGetsItsNextTryInAMinuteAlsoWhileAPersonTypes(t *testing.T) {
+	t.Parallel()
+	const hold = 100 * time.Millisecond
+	l := newStoredLimitedSettlement(t, "start\n")
+	l.service.settlementLimits.hold = hold
+	l.service.settle = DefaultSettle
+	var locked atomic.Int32
+	l.service.afterSettleLock = func(string) {
+		if locked.Add(1) == 1 {
+			testwait.Span(t, 2*hold, "the first try keeps its issue's lock for longer than its limit")
+		}
+	}
+	l.edit(t, "start", "start edited")
+	before, _, _ := latestDocumentVersion(t, l.database, l.document)
+	l.fake.Advance(DefaultSettle)
+	owed := l.row(t)
+	if owed.stops != 1 {
+		t.Fatalf("after the first try the row holds %+v, want one stop", owed)
+	}
+	l.service.settlementLimits.hold = defaultSettlementLimits.hold
+	l.fake.Advance(30 * time.Second)
+	for typed := 0; l.fake.Now().Before(owed.retryAt.Add(2 * time.Second)); typed++ {
+		l.edit(t, "start", fmt.Sprintf("start typed%d", typed))
+		l.fake.Advance(time.Second)
+	}
+	if after, _, _ := latestDocumentVersion(t, l.database, l.document); after != before+1 {
+		t.Fatalf("the document's latest version is %d while a person types, 2 s after its next try was due, want %d", after, before+1)
+	}
+	if got := locked.Load(); got != 2 {
+		t.Fatalf("%d tries had the lock, want 2", got)
+	}
+}
+
+func TestAnErrorBeforeTheLockOfALateSettlementKeepsItsTwoSeconds(t *testing.T) {
+	t.Parallel()
+	l := newStoredLimitedSettlement(t, "start\n")
+	l.service.settle = DefaultSettle
+	rename := func(from, to string) {
+		if _, err := l.database.Pool.Exec(context.Background(), "alter table doc_settlements_pending rename column "+from+" to "+to); err != nil {
+			t.Fatalf("rename %s to %s: %v", from, to, err)
+		}
+	}
+	l.edit(t, "start", "start edited")
+	live := l.service.srv.GetDoc(l.document)
+	before, _, _ := latestDocumentVersion(t, l.database, l.document)
+	state := l.service.room(l.document)
+	state.mu.Lock()
+	state.unsettledSince = l.fake.Now().Add(-2 * defaultSettlementLimits.unsettled)
+	state.mu.Unlock()
+	rename("stops", "stops_away")
+	l.fake.Advance(DefaultSettle)
+	l.awaitTry(t, "the first try to fail", func() bool { return l.tries.Load() > 0 })
+	rename("stops_away", "stops")
+	if l.service.roomFailed(l.document) || l.service.srv.GetDoc(l.document) != live {
+		t.Fatal("the document closed on one ordinary error")
+	}
+	l.fake.AwaitArmedAt(t, "the try after the error", l.fake.Now().Add(DefaultSettle))
+	l.fake.Advance(DefaultSettle - time.Millisecond)
+	if got := l.tries.Load(); got != 1 {
+		t.Fatalf("%d tries ran before 2 s had passed since the error, want one", got)
+	}
+	l.fake.Advance(time.Millisecond)
+	if after, _, _ := latestDocumentVersion(t, l.database, l.document); after != before+1 {
+		t.Fatalf("the document's latest version is %d 2 s after the error, want %d", after, before+1)
+	}
+	l.requireOpen(t, live)
+	l.requireStoredOnce(t, "start", "edited")
 }
 
 func TestAStopIsCountedWhileTheDocumentsEditsWaitToBeStored(t *testing.T) {
@@ -774,7 +869,57 @@ func awaitKept(t *testing.T, service *Service, want int) {
 	})
 }
 
+type comeBack func(t *testing.T, connect func(*crdt.Doc) *docstest.Peer, page *docstest.Peer, kept []byte)
+
+type silentDatabase struct {
+	name      string
+	prepare   func(t *testing.T, l *limitedSettlement)
+	locked    string
+	limit     error
+	comesBack comeBack
+}
+
 func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testing.T) {
+	t.Parallel()
+	stamps := func(t *testing.T, l *limitedSettlement) {
+		editLiveTree(t, l.service, l.document, appendUnidentifiedBlocks(t, "prepared"))
+		waitForLandedAppends(t, l.service, l.document)
+	}
+	catchesUp := func(t *testing.T, l *limitedSettlement) {
+		elsewhere := newLimitedSettlement(t, storetest.SecondProcess(t, l.database), l.document, time.Now())
+		writeThroughLedger(t, elsewhere.service, l.document, model.Actor{Kind: "user", ID: "bob"}, "prepared\n", withoutVersion)
+		l.service.settlementLimits.unsettled = 90 * time.Minute
+		state := l.service.room(l.document)
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		state.unsettledSince = l.fake.Now().Add(-2 * time.Hour)
+	}
+	sendsAgain := func(t *testing.T, page *docstest.Peer, kept []byte) {
+		if err := page.Write(ygsync.EncodeUpdate(kept)); err != nil {
+			t.Fatalf("send the edit that no answer came for: %v", err)
+		}
+	}
+	connectsAgain := func(t *testing.T, connect func(*crdt.Doc) *docstest.Peer, page *docstest.Peer, kept []byte) {
+		sendsAgain(t, connect(page.Doc), kept)
+	}
+	opensAgain := func(t *testing.T, connect func(*crdt.Doc) *docstest.Peer, page *docstest.Peer, kept []byte) {
+		page.Close()
+		opened := connect(crdt.New())
+		requireRoomAnswers(t, opened, "the document for the page that is opened again")
+		sendsAgain(t, opened, kept)
+	}
+	for _, row := range []silentDatabase{
+		{"30 s after its stamp", stamps, "", errSettlementFinish, nil},
+		{"in the last write after its stamp", stamps, "doc_updates", errSettlementWrite, nil},
+		{"in the last write after a catch-up", catchesUp, "artifact_versions", errSettlementWrite, nil},
+		{"while an edit waits, and an open page connects again", stamps, "doc_updates", errSettlementWrite, connectsAgain},
+		{"while an edit waits, and a closed page is opened again", stamps, "doc_updates", errSettlementWrite, opensAgain},
+	} {
+		t.Run(row.name, func(t *testing.T) { loadsAgainOnceTheDatabaseAnswers(t, row) })
+	}
+}
+
+func loadsAgainOnceTheDatabaseAnswers(t *testing.T, row silentDatabase) {
 	t.Parallel()
 	l := newStoredLimitedSettlement(t, "start\n")
 	l.service.hooks = newTestHooks()
@@ -784,18 +929,19 @@ func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testi
 		t.Fatalf("the browser never held the document: %v", err)
 	}
 	block := topBlockIDs(liveTree(t, l.service, l.document))[0]
-	send := func(word string) {
+	send := func(word string) []byte {
 		fragment := alice.Doc.GetXmlFragment(fragmentName)
 		var editErr error
-		if _, err := alice.Send(func(txn *crdt.Transaction) { editErr = typeInto(word+" ", block)(txn, fragment) }); err != nil || editErr != nil {
+		update, err := alice.Send(func(txn *crdt.Transaction) { editErr = typeInto(word+" ", block)(txn, fragment) })
+		if err != nil || editErr != nil {
 			t.Errorf("type %s: %v, %v", word, err, editErr)
 		}
+		return update
 	}
 	send("acknowledged")
 	requireRoomAnswers(t, alice, "the answer to the browser once its edit is taken")
 	waitForLandedAppends(t, l.service, l.document)
-	editLiveTree(t, l.service, l.document, appendUnidentifiedBlocks(t, "unstamped"))
-	waitForLandedAppends(t, l.service, l.document)
+	row.prepare(t, l)
 	stored := storedMarkdown(t, l.database, l.document)
 	if !strings.Contains(stored, "acknowledged") {
 		t.Fatalf("the store holds %q, want the acknowledged edit", stored)
@@ -814,18 +960,31 @@ func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testi
 		return verdicts
 	}
 	answered := len(answers())
+	live := l.service.srv.GetDoc(l.document)
+	var kept []byte
+	var runs *settlement
+	const late = 31 * time.Second
 	typed := make(chan struct{})
 	l.service.afterSettleReconcile = func(string) {
 		defer close(typed)
-		if _, err := silent.Exec(context.Background(), `lock table doc_updates in share mode`); err != nil {
+		runs = l.service.settlementOf(l.document, false)
+		if row.locked == "" {
+			l.fake.Advance(late)
+			return
+		}
+		if _, err := silent.Exec(context.Background(), `lock table `+row.locked+` in share mode`); err != nil {
 			t.Errorf("keep the database from answering: %v", err)
 		}
-		send("unanswered")
-		if !testwait.HeldBeforeGiveUp(t, func() bool { return len(answers()) > answered }) {
-			t.Errorf("no answer to the browser's edit is due: %+v, %d before it", answers(), answered)
+		if row.comesBack == nil {
+			return
+		}
+		kept = send("unanswered")
+		if !testwait.HeldBeforeGiveUp(t, func() bool {
+			return bytes.Contains(crdt.EncodeStateAsUpdateV1(live, nil), []byte("unanswered"))
+		}) {
+			t.Error("the browser's edit never reached the document that the settlement had changed")
 		}
 	}
-	live := l.service.srv.GetDoc(l.document)
 	settled := make(chan struct{})
 	go func() {
 		defer close(settled)
@@ -835,12 +994,17 @@ func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testi
 	if t.Failed() {
 		t.FailNow()
 	}
-	testwait.Until(t, "the settlement to wait for the database", func() (int, bool) {
-		waiting := lockWaits(t, context.Background(), l.database, "%doc_updates%")
-		return waiting, waiting > 0
-	})
-	l.fake.Advance(31 * time.Second)
+	if row.locked != "" {
+		testwait.Until(t, "the settlement to wait for the database", func() (int, bool) {
+			waiting := lockWaits(t, context.Background(), l.database, "%"+row.locked+"%")
+			return waiting, waiting > 0
+		})
+		l.fake.Advance(late)
+	}
 	testwait.Receive(t, "the settlement to give up", settled)
+	if cause, _ := runs.limit.ended(); !errors.Is(cause, row.limit) {
+		t.Fatalf("the settlement was ended by %v, want %v", cause, row.limit)
+	}
 	l.service.afterSettleReconcile = nil
 	if err := silent.Rollback(context.Background()); err != nil {
 		t.Fatalf("let the database answer again: %v", err)
@@ -850,24 +1014,37 @@ func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testi
 		same := l.service.srv.GetDoc(l.document) == live
 		return same, !same
 	})
-	for _, verdict := range answers()[answered:] {
-		if verdict.Verdict == HoldVerdictReleased {
-			t.Errorf("the browser was told that its edit is stored, and the store does not hold it: %+v", verdict)
+	if stored := storedMarkdown(t, l.database, l.document); !strings.Contains(stored, "unanswered") {
+		for _, verdict := range answers()[answered:] {
+			if verdict.Verdict == HoldVerdictReleased {
+				t.Errorf("the browser was told that its edit is stored, and the store holds %q: %+v", stored, verdict)
+			}
 		}
 	}
 	if got := l.row(t); !got.owed || got.stops != 0 {
 		t.Errorf("the owed settlement reads %+v, want it owed with no stop", got)
 	}
+	if row.comesBack == nil {
+		if err := l.service.warmLiveDocument(context.Background(), l.document); err != nil {
+			t.Fatalf("load the document again: %v", err)
+		}
+		settleCurrentGeneration(t, l.service, l.document)
+		l.requireStoredOnce(t, "start", "acknowledged", "prepared")
+		return
+	}
 
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + l.document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
-	again := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, l.document, alice.Doc)
-	if _, err := again.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
-		t.Fatalf("connect the browser again: %v", err)
-	}
+	row.comesBack(t, func(doc *crdt.Doc) *docstest.Peer {
+		again := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, l.document, doc)
+		if _, err := again.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+			t.Fatalf("connect the browser again: %v", err)
+		}
+		return again
+	}, alice, kept)
 	testwait.Until(t, "the browser's last edit to reach the document again", func() (string, bool) {
 		markdown := roomMarkdown(t, l.service, l.document)
 		return markdown, strings.Contains(markdown, "unanswered")
 	})
 	settleCurrentGeneration(t, l.service, l.document)
-	l.requireStoredOnce(t, "start", "acknowledged", "unstamped", "unanswered")
+	l.requireStoredOnce(t, "start", "acknowledged", "prepared", "unanswered")
 }
