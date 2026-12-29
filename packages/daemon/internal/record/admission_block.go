@@ -76,9 +76,22 @@ func (s *Postgres) QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project s
 // whether the issue can take a slot, at that answer's revision. It serves the display alone:
 // Dispatch can refuse an issue for a blocker it does not show, so neither a named blocker nor an
 // empty list says whether the issue can start.
+//
+// An entry with no keys still marks the issue as one Dispatch's typed answer decides, so the display
+// names no blocker of it. An issue with no entry is shown by the daemon's own copy of its links,
+// which can be older, so an empty entry must be kept.
 type VisibleBlockers struct {
 	Revision int64    `json:"revision"`
 	Keys     []string `json:"keys"`
+}
+
+// VisibleBlockersOf answers what Dispatch showed of issue, and whether that answer is new enough to
+// name. One older than the issue's latest move to todo is not: Dispatch can have dropped the links
+// it names before that move. ReadmittedSeq alone would miss a move that re-admits nothing and a
+// child its architect restarted, and TodoMoveSeq is 0 once the issue leaves todo.
+func (f LineFacts) VisibleBlockersOf(issue Issue) (VisibleBlockers, bool) {
+	seen, kept := f.VisibleBlockers[issue.Key]
+	return seen, kept && seen.Revision >= max(issue.ReadmittedSeq, issue.TodoMoveSeq)
 }
 
 // VisibleBlockers answers, by issue, the blockers PutVisibleBlockers last kept for project.

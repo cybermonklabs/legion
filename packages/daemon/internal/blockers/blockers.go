@@ -140,9 +140,10 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 	return blocked.withChildren(issues, facts)
 }
 
-// ShownBlocked lists the waits the state names. An issue whose slot Dispatch's typed answer decides
-// is named with the blockers that answer showed, not with the daemon's own copy of its links. No
-// admission decision reads this list: Dispatch can refuse an issue and show none of its blockers.
+// ShownBlocked lists the waits the state names, and so the issues its slots summary leaves out of
+// those that wait for a slot. An issue whose slot Dispatch's typed answer decides is named with the
+// blockers that answer showed, not with the daemon's own copy of its links. No admission decision
+// reads this list: Dispatch can refuse an issue and show none of its blockers.
 func ShownBlocked(rows map[string]Row, issues []record.Issue, slots []record.Slot, line []record.LineEntry,
 	facts record.LineFacts,
 ) []record.BlockedIssue {
@@ -153,7 +154,7 @@ func ShownBlocked(rows map[string]Row, issues []record.Issue, slots []record.Slo
 	blocked := newBlockedRows(len(line))
 	for _, entry := range line {
 		key := entry.Issue.Key
-		seen, typed := facts.VisibleBlockers[key]
+		seen, typed := facts.VisibleBlockersOf(entry.Issue)
 		if !typed || entry.Kind == record.LineWaitingOnIssue {
 			blocked.waits(key, LineWaitsOn(rows, entry))
 		}
@@ -162,7 +163,7 @@ func ShownBlocked(rows map[string]Row, issues []record.Issue, slots []record.Slo
 		}
 	}
 	for _, issue := range issues {
-		_, typed := facts.VisibleBlockers[issue.Key]
+		_, typed := facts.VisibleBlockersOf(issue)
 		if _, holds := slotted[issue.Key]; !typed || !holds {
 			blocked.waits(issue.Key, ShownHolds(rows, issue, facts))
 		}
@@ -172,17 +173,17 @@ func ShownBlocked(rows map[string]Row, issues []record.Issue, slots []record.Slo
 
 // ShownHolds names what the state says holds a child's first phase, by the rule of ShownBlocked.
 func ShownHolds(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
-	if _, typed := facts.VisibleBlockers[issue.Key]; !Holdable(issue) || typed && record.OutOfWorkflow(issue.Status) {
+	if _, typed := facts.VisibleBlockersOf(issue); !Holdable(issue) || typed && record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
-	return shownLinks(rows, issue.Key, facts)
+	return shownLinks(rows, issue, facts)
 }
 
-func shownLinks(rows map[string]Row, key string, facts record.LineFacts) []string {
-	if seen, typed := facts.VisibleBlockers[key]; typed {
+func shownLinks(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
+	if seen, typed := facts.VisibleBlockersOf(issue); typed {
 		return seen.Keys
 	}
-	return Unfinished(rows, key)
+	return Unfinished(rows, issue.Key)
 }
 
 func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIssue {
@@ -346,7 +347,7 @@ func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, p
 	decision, unread := facts.RankState.Decision, facts.RankState.Unread
 	switch {
 	case decision != nil && decision.Project == project && decision.Committed != nil && unread == nil:
-		waiting := SlotWaiters(line, Blocked(rows, issues, line, facts))
+		waiting := SlotWaiters(line, ShownBlocked(rows, issues, slots, line, facts))
 		line = decision.OrderLine(line, waiting, slots)
 		facts.RankCurrent, facts.RankRanked = true, len(line)
 		return rows, facts, line, held, nil

@@ -75,3 +75,52 @@ func TestTheStateNamesTheBlockersDispatchShowedOfAWaitingIssue(t *testing.T) {
 		}
 	}
 }
+
+func TestTheStateForgetsTheBlockersDispatchShowedBeforeAnIssueMovedBackToTodo(t *testing.T) {
+	const running, restarted, returned, moved, current, stopped = "LEGION-110", "LEGION-111", "LEGION-120", "LEGION-121", "LEGION-122", "LEGION-123"
+	const blocker = "OTHER-7"
+	readmitted := func(key string) record.Issue {
+		root := treeRoot(key, "todo", phase.Admitted)
+		root.ReadmittedSeq, root.TodoMoveSeq = 5, 5
+		return root
+	}
+	byArchitect := treeMember(restarted, running, running, "todo", phase.Admitted)
+	byArchitect.TodoMoveSeq = 5
+	notReadmitted := treeRoot(moved, "todo", phase.Admitted)
+	notReadmitted.TodoMoveSeq = 5
+	held := readmitted(stopped)
+	held.StoppedBy = stopped
+	before := record.VisibleBlockers{Revision: 4, Keys: []string{blocker}}
+	store := projectionStore{
+		issues: []record.Issue{treeRoot(running, "in_progress", phase.Implementing), byArchitect,
+			readmitted(returned), notReadmitted, readmitted(current), held},
+		slots:      []record.Slot{{Issue: running, AdmittedAt: projectedAt.Add(-time.Hour)}},
+		lifecycles: []string{running},
+		gates:      map[string]map[record.DesignStep]record.DesignGate{running: openGate(running, projectedAt.Add(-time.Hour))},
+		mirror: []record.DispatchIssueRow{
+			{Key: running, Project: "LEGION", Status: "in_progress"},
+			{Key: restarted, Project: "LEGION", Status: "todo", Parent: running},
+			{Key: returned, Project: "LEGION", Status: "todo"},
+			{Key: moved, Project: "LEGION", Status: "todo"},
+			{Key: current, Project: "LEGION", Status: "todo"},
+			{Key: stopped, Project: "LEGION", Status: "todo"},
+		},
+		visible: map[string]record.VisibleBlockers{restarted: before, returned: before, moved: before, stopped: before,
+			current: {Revision: 5, Keys: []string{blocker}}},
+	}
+	state, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Cap: 2, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	if want := []string{restarted, returned, moved, current, stopped}; !slices.Equal(state.Admission.Waiting, want) {
+		t.Fatalf("admission.waiting = %v, want %v", state.Admission.Waiting, want)
+	}
+	if want := []record.BlockedIssue{{Issue: current, BlockedBy: []string{blocker}}}; !reflect.DeepEqual(state.Admission.Blocked, want) {
+		t.Fatalf("admission.blocked = %+v, want %+v: every other answer is older than its issue's move to todo", state.Admission.Blocked, want)
+	}
+	for _, key := range []string{restarted, returned, moved} {
+		if why := state.Issues[key].Why; why == nil || strings.Contains(why.Reason, blocker) {
+			t.Errorf("the reason of %s is %+v, want one that does not name %s", key, why, blocker)
+		}
+	}
+}

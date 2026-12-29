@@ -34,16 +34,21 @@ func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testi
 	seedNoRankRoute(t, pool)
 	admission := quiet(t, 2)
 	type answer struct {
-		revision int64
-		eligible bool
-		shown    []string
+		revision   int64
+		eligible   bool
+		positional bool
+		shown      []string
 	}
 	var answers map[string]answer
 	var refusal error
 	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
 		read := answers[key]
-		return dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: read.revision, Status: "todo", Open: true, Labeled: true,
-			Admission: dispatch.WorkflowAdmission{Eligible: read.eligible, BlockedBy: read.shown}}, refusal
+		snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: read.revision, Status: "todo", Open: true, Labeled: true,
+			Admission: dispatch.WorkflowAdmission{Eligible: read.eligible, BlockedBy: read.shown}}
+		if read.positional {
+			snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "implement"}}}
+		}
+		return snapshot, refusal
 	}, func(string) {})
 	waitsOnBlocker := func(key string) []record.BlockedIssue {
 		return []record.BlockedIssue{{Issue: key, BlockedBy: []string{blocker}}}
@@ -82,6 +87,13 @@ func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testi
 			answers: map[string]answer{named: {revision: 3}, hidden: {revision: 3}, free: {revision: 3, eligible: true}},
 			slots:   []string{free},
 			waiting: []string{named, hidden},
+		},
+		{
+			name:    "a newer positional plan hands its issue to the daemon's own copy and an older one does not",
+			answers: map[string]answer{named: {revision: 4, positional: true}, hidden: {revision: 2, positional: true}, free: {revision: 3, eligible: true}},
+			slots:   []string{free},
+			waiting: []string{named, hidden},
+			blocked: waitsOnBlocker(named),
 		},
 		{
 			name:    "Dispatch admits an issue beside a blocker it shows",
@@ -128,6 +140,42 @@ func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testi
 				t.Fatalf("%s: %s names %+v as blocked, want %+v", pass.name, reader, got, pass.blocked)
 			}
 		}
+	}
+}
+
+func TestACommittedOrderStartsTheIssueDispatchAdmitsBesideABlockerItShows(t *testing.T) {
+	t.Parallel()
+	const admitted, rival = "LEGION-900", "LEGION-901"
+	pool := migratedPool(t)
+	seedWaiting(t, pool, admitted, "B")
+	seedWaiting(t, pool, rival, "A")
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutRankState(t.Context(), tx, testProject, record.RankState{Decision: &record.RankDecision{
+			Project: testProject, Setting: record.BoardRankAlone, Committed: &record.CommittedOrder{Keys: []string{admitted, rival}},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	admission := quiet(t, 1)
+	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 1, Status: "todo", Open: true, Labeled: true,
+			Admission: dispatch.WorkflowAdmission{Eligible: true}}
+		if key == admitted {
+			snapshot.Admission.BlockedBy = []string{"OTHER-7"}
+		}
+		return snapshot, nil
+	}, func(string) {})
+
+	ctx := admission.ReadTaskAdmission(t.Context(), []string{admitted, rival})
+	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := admission.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := slottedKeys(t, pool), []string{admitted}; !slices.Equal(got, want) {
+		t.Fatalf("slots are held by %v, want %v: Dispatch orders it first and admits it", got, want)
 	}
 }
 

@@ -334,7 +334,7 @@ func (r *rankProject) rankCurrent(rank *api.AdmissionRankView, order []string) b
 	if r.archived {
 		return rank.ReadAt != nil && rank.Revision == 0
 	}
-	return rank.Revision > 0 && rank.ReadAt == nil
+	return rank.ReadAt == nil
 }
 
 func (r *rankProject) rankSource() string {

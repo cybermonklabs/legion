@@ -361,7 +361,8 @@ It also carries `resolvedPriority` (the priority Dispatch resolves for it, 0 to 
 when Dispatch sent none) and `priorityFrom` (the issue key it inherits from, absent when the
 priority is its own or none).
 `admission.rank` shows the last decision's setting and ordered keys.
-For the project order Dispatch committed, it gives that order's `revision` and no read time; for a decision the daemon asked for, it gives the read time.
+For the project order Dispatch committed, it gives that order's `revision`, absent while that is 0, and no read time.
+For a decision the daemon asked for, it gives the read time.
 When the daemon cannot use the decision now, it says why.
 Each waiting issue carries `waitingLine`: `place`, `length`, `part` (`returned` or `starting`), and `kind`.
 When the decision is current, `partPlace` and `partLength` count within the same band and part.

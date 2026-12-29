@@ -146,6 +146,10 @@ type taskAdmissionRead struct {
 	err              error
 }
 
+func (r taskAdmissionRead) fromOlderWire() bool {
+	return dispatch.NoRouteAtV2(r.err) || r.err == nil && r.positionalPlan
+}
+
 // ReadTaskAdmission gets Dispatch's answers before the admission transaction takes its lock.
 func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) context.Context {
 	if a.taskAdmission == nil {
@@ -213,9 +217,8 @@ func (a *Admission) UsesTypedAdmission(ctx context.Context, issue string) bool {
 	if a.taskAdmission == nil {
 		return false
 	}
-	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
-	read, known := readings[issue]
-	return !known || !dispatch.NoRouteAtV2(read.err) && (read.err != nil || !read.positionalPlan)
+	read, known := taskAdmissionReadOf(ctx, issue)
+	return !known || !read.fromOlderWire()
 }
 
 func (a *Admission) usesLegacyChildWaits(ctx context.Context, issue record.Issue) bool {
@@ -223,7 +226,7 @@ func (a *Admission) usesLegacyChildWaits(ctx context.Context, issue record.Issue
 		return true
 	}
 	read, known := knownTaskAdmission(ctx, issue)
-	return known && (dispatch.NoRouteAtV2(read.err) || read.err == nil && read.positionalPlan)
+	return known && read.fromOlderWire()
 }
 
 func (a *Admission) readTaskAfterCommit(ctx context.Context, issue string) {
@@ -2306,10 +2309,13 @@ func (a *operation) keepVisibleBlockers(ctx context.Context, tx pgx.Tx) error {
 	seen := make(map[string]record.VisibleBlockers, len(kept)+len(readings))
 	maps.Copy(seen, kept)
 	for key, read := range readings {
+		if read.err == nil && read.revision < seen[key].Revision {
+			continue
+		}
 		switch {
-		case dispatch.NoRouteAtV2(read.err), read.err == nil && read.positionalPlan:
+		case read.fromOlderWire():
 			delete(seen, key)
-		case read.err == nil && read.revision >= seen[key].Revision:
+		case read.err == nil:
 			seen[key] = record.VisibleBlockers{Revision: read.revision, Keys: read.visibleBlockers}
 		}
 	}

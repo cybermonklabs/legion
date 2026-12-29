@@ -10,7 +10,7 @@ It needs no agent, live GitHub App, deployed Dispatch, archived builds or instal
 
 | Target under `//scripts` | Step | What it checks |
 | --- | --- | --- |
-| `delivery_rank_admission_test` | `c-one-order-admission` | With one full slot, a lower-priority issue above its rival on the board is first in `legion state` text and JSON, with no priority band. Both name the committed revision of Dispatch's order. When the slot frees, the issue appears in `admission.active` and Dispatch reports it `in_progress`. |
+| `delivery_rank_admission_test` | `c-one-order-admission` | With one full slot, a lower-priority issue above its rival on the board is first in `legion state` text and JSON, with no priority band. The text names the committed revision of Dispatch's order, and so does the JSON unless that revision is 0, when it has no `revision` key. When the slot frees, the issue appears in `admission.active` and Dispatch reports it `in_progress`. |
 | `delivery_rank_cross_project_test` | `c-dependencies-other-project` | One project's daemon holds its issue on a prerequisite in another project and names that prerequisite under `admission.blocked`. When the other project's slot frees, its daemon admits the prerequisite ahead of its independent issue, which remains waiting. |
 | `delivery_rank_clients_test` | `c-clients` | The actual Codex server's `dispatch` tool and a session's own `dispatch` command each send `next-issue`, project `delivery-rank`, and keys-only `delivery-rank`. All six sends exit zero, report no error, and return the order that Dispatch gives across projects. |
 
