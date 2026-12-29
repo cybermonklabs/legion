@@ -48,7 +48,7 @@ FAULTS = {
         "of_the_project",
     ),
     "the stage process leaves out nothing that Python announced": (
-        "    if (had & what) announced = had & ~what;\n    return dir == AT_FDCWD && (had & what);",
+        "    announced = had & ~what;\n    return !!(had & what);",
         "    return 0;",
         "what_python_announces",
     ),
@@ -255,7 +255,7 @@ FAULTS = {
         "where_none_is_new",
     ),
     "the names from before what Python announces are noted too": (
-        "(in_stage && dir == AT_FDCWD && interpreters > 0 && from_interpreter(from))) return;",
+        "(in_stage && interpreters > 0 && from_interpreter(from))) return;",
         "(0 && from)) return;",
         "what_python_announces_are_not",
     ),
@@ -398,6 +398,16 @@ FAULTS = {
         "else if (listening() && file && strchr(file, '/')) say_whole('U'",
         "else if (0 && file && strchr(file, '/')) say_whole('U'",
         "cell_of_the_table and dlmopen",
+    ),
+    "a started Python's look for a module notes nothing": (
+        "if (!answer && S_ISDIR(mode)) asked_for_module(dir, path, from), errno = error;",
+        "(void)mode;",
+        "looks_for_a_module",
+    ),
+    "the module is not the one that find_spec looks for": (
+        'void *module = local_of(back, "fullname");',
+        'void *module = python.attribute(code, "co_name");',
+        "looks_for_a_module",
     ),
 }
 

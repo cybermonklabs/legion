@@ -32,8 +32,9 @@
 //   g                      a file or directory that was removed, or the old name of a rename, after the call, where it
 //                          worked
 //   i <directory>/<module>
-//                          a module that a started Python looked for in a place of sys.path; importlib.metadata as the
-//                          module: it looked there for the packages that are installed
+//                          a module that a started Python looked for in a place of sys.path, by its whole name, as the
+//                          import system asked for the time of the place; importlib.metadata as the module: it looked
+//                          there for the packages that are installed
 //   n <directory>\0<entries>
 //                          the names in a directory, before a call that gives one there or takes one away, where nobody
 //                          changed them since the stage began. An entry is d (a directory), l (a link) or f, then its
@@ -543,9 +544,72 @@ static long looked(long answer, int dir, const char *path, const void *from) {
     return answer;
 }
 
+// The import system of a started Python asks for the time of each place of sys.path before it uses its list of names there
+// (FileFinder.find_spec calls _path_stat): such a look of a directory is an i for the module that it looks for, the local
+// `fullname` of find_spec. Python is asked with the GIL, and only where it runs and no error was pending.
+static struct {
+    int (*running)(void);
+    void *(*back)(void *);
+    void *(*variable)(void *, const char *);
+    void *(*item)(void *, const char *);
+} importing;
+static _Atomic int importing_found;
+
+static int is_text(void *object, const char *text) {
+    ssize_t size = 0;
+    const char *got = object ? python.text(object, &size) : NULL;
+    return got && (size_t)size == strlen(text) && !memcmp(got, text, (size_t)size);
+}
+
+static void *local_of(void *frame, const char *name) {
+    if (importing.variable) return importing.variable(frame, name);
+    void *locals = python.attribute(frame, "f_locals");
+    void *found = locals ? importing.item(locals, name) : NULL;
+    if (locals) python.drop(locals);
+    return found;
+}
+
+static void asked_for_module(int dir, const char *path, const void *from) {
+    if (in_stage || !audit.lock || !from_interpreter(from) || !listening()) return;
+    if (!atomic_load(&importing_found)) {
+        __typeof__(importing) found = {dlsym(RTLD_DEFAULT, "Py_IsInitialized"), dlsym(RTLD_DEFAULT, "PyFrame_GetBack"),
+                                       dlsym(RTLD_DEFAULT, "PyFrame_GetVarString"), dlsym(RTLD_DEFAULT, "PyMapping_GetItemString")};
+        if (found.running && found.back && found.item) importing = found;
+        atomic_store(&importing_found, 1);
+    }
+    if (!importing.running || !importing.running()) return;
+    char *room = take_room();
+    if (!room) return;
+    size_t at = strnlen(path, PATH_MAX), size = 0;
+    int had = audit.lock();
+    if (!python.failed()) {
+        void *frame = python.frame(), *back = frame ? importing.back(frame) : NULL;
+        void *code = back ? python.code_of(back) : NULL;
+        void *file = code ? python.attribute(code, "co_filename") : NULL, *name = code ? python.attribute(code, "co_name") : NULL;
+        ssize_t length = 0;
+        const char *text = file ? python.text(file, &length) : NULL;
+        if (text && asker(text, (size_t)length) == LISTS && is_text(name, "find_spec")) {
+            void *module = local_of(back, "fullname");
+            const char *got = module ? python.text(module, &length) : NULL;
+            if (got && length > 0 && at + 1 + (size_t)length < ROOM)
+                memcpy(room, path, at), room[at] = '/', memcpy(room + at + 1, got, (size_t)length), size = at + 1 + (size_t)length;
+            if (module) python.drop(module);
+        }
+        if (name) python.drop(name);
+        if (file) python.drop(file);
+        if (code) python.drop(code);
+        if (back) python.drop(back);
+        if (python.failed()) python.clear();
+    }
+    audit.unlock(had);
+    if (size) room[size] = 0, note_at('i', 0, dir, room, from);
+    give_room(room);
+}
+
 // After a look of the stat family: as `looked`, but in the process of a stage Python's hooks note one by DirEntry.stat.
 static long looked_stat(long answer, mode_t mode, int dir, const char *path, const void *from) {
     int error = errno;
+    if (!answer && S_ISDIR(mode)) asked_for_module(dir, path, from), errno = error;
     if (!in_stage || !is_by_entry(from)) return looked(answer, dir, path, from);
     if (listening() && (!answer || error == ENOENT || error == ENOTDIR)) {
         int had = audit.lock();

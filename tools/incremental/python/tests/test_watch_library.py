@@ -1287,6 +1287,37 @@ def test_a_started_python_that_looks_for_the_installed_packages_notes_each_place
     assert str(tmp_path) not in stage.kinds("d")
 
 
+# case: (the program's code, the places noted for a module, the places not noted); helper.py is in the program's directory.
+MODULES = {
+    "missing": ("try:\n    import plugin\nexcept ImportError:\n    pass\n", ["{root}/plugin"], []),
+    "find_spec": ("import importlib.util\nimportlib.util.find_spec('plugin')\n", ["{root}/plugin"], []),
+    "before-another": (
+        "import sys\nsys.path.insert(0, {first!r})\nimport helper\n",
+        ["{first}/helper", "{root}/helper"],
+        [],
+    ),
+    "found-first": ("import sys\nsys.path.append({second!r})\nimport helper\n", ["{root}/helper"], ["{second}/helper"]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(MODULES))
+@uses("stat64")
+def test_a_started_python_notes_each_place_where_it_looks_for_a_module(
+    case: str, stage: Stage, tmp_path: pathlib.Path
+):
+    code, noted, not_noted = MODULES[case]
+    places = {"root": str(tmp_path), "first": str(tmp_path / "first"), "second": str(tmp_path / "second")}
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    (tmp_path / "helper.py").write_text("")
+    (tmp_path / "tool.py").write_text(code.format(**places))
+    assert stage.run(sys.executable, "tool.py", cwd=tmp_path).returncode == 0
+    modules = stage.kinds("i")
+    assert [place.format(**places) for place in noted if place.format(**places) not in modules] == []
+    assert [place.format(**places) for place in not_noted if place.format(**places) in modules] == []
+
+
+
 STAGE_WITH_A_PYTHON = """
 import os, subprocess, sys
 import incremental_watch as watch
