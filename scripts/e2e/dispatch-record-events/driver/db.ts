@@ -1,5 +1,4 @@
 import { splitDatabaseUrl, withDatabase } from "@legion/dispatch-e2e/pg-url";
-import type { Json } from "./http";
 import { options } from "./options";
 
 export async function sql(statement: string): Promise<string> {
@@ -21,21 +20,4 @@ export async function sql(statement: string): Promise<string> {
   ]);
   if (code !== 0) throw new Error(`psql: ${err.trim()}`);
   return out.trim();
-}
-
-export async function sqlJson(statement: string): Promise<Json[]> {
-  return JSON.parse(
-    (await sql(`select coalesce(json_agg(t), '[]') from (${statement}) t`)) || "[]"
-  );
-}
-
-export const recordRows = (afterId: number) =>
-  sqlJson(
-    `select id, type, issue_key, created_at, published_at, published_destinations from events where type in ('step.recorded', 'plan.recorded') and id > ${afterId} order by id`
-  );
-
-export async function outboxHolder(): Promise<string> {
-  return sql(
-    `select coalesce((select holder::text from duty_holds where name = 'dispatch-outbox' and expires_at > now()), '')`
-  );
 }

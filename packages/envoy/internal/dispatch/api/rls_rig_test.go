@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -25,6 +27,31 @@ func serveAnswer(t *testing.T, handler http.Handler, request *http.Request) *htt
 		answered <- response
 	}()
 	return testwait.Receive(t, request.Method+" "+request.URL.String()+" to answer", answered)
+}
+
+var (
+	compatibilityDigest      = regexp.MustCompile(`sha256:[0-9a-f]{64}`)
+	compatibilitySecret      = regexp.MustCompile(`"(token|secret)":"[^"]*"`)
+	compatibilityHexTag      = regexp.MustCompile(`(tour-|session-tour-[a-z]+-|arch-|mapped-|snippet-)[0-9a-f]{8}`)
+	compatibilityEventTag    = regexp.MustCompile(`tour-envelope-[0-9a-f-]+`)
+	compatibilityTokenPrefix = regexp.MustCompile(`"prefix":"[A-Za-z0-9_-]{8}"`)
+)
+
+func compatibilityAnswer(t *testing.T, route apiRoute, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	body := compatibilityDigest.ReplaceAll(response.Body.Bytes(), []byte("sha256:<digest>"))
+	body = compatibilitySecret.ReplaceAll(body, []byte(`"$1":"<secret>"`))
+	body = compatibilityEventTag.ReplaceAll(body, []byte("tour-envelope-<id>"))
+	body = newReaderNormalizer(t, [][]byte{body}).apply(body)
+	body = compatibilityHexTag.ReplaceAll(body, []byte("${1}<hex>"))
+	if response.Code >= 200 && response.Code < 300 {
+		path := strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")
+		if route.Method == http.MethodPost && path == "/me/agent-tokens" ||
+			route.Method == http.MethodPatch && path == "/me/agent-tokens/{id}" {
+			body = compatibilityTokenPrefix.ReplaceAll(body, []byte(`"prefix":"<prefix>"`))
+		}
+	}
+	return string(body)
 }
 
 type rlsServer struct {

@@ -5,12 +5,16 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,7 +24,7 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.NotFoundHandler())
 	testcleanup.Add(t, listener.Close)
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, envoyURL: listener.URL})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, envoyURL: listener.URL})
 	if !served.deps.Store.Pool.IsRequest() {
 		t.Fatal("the test server's Store is no request store, so no row here could fail")
 	}
@@ -51,6 +55,33 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 				t.Errorf("Background.PostSystemMessage answered the id %q, want %q", id, message.ID)
 			}
 			return err
+		}},
+		{"Background.QueueSystemComment and the commit it answers", func(t *testing.T) error {
+			tx, err := served.deps.System.Pool.Begin(t.Context())
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(t.Context())
+			paragraph := strings.TrimSpace(strings.Repeat("A system comment. ", contracts.DispatchEventBodyMax/20))
+			body := "It is about dispatch://" + issue + ".\n\n" + paragraph + "\n\n" + paragraph
+			commit, err := background.QueueSystemComment(t.Context(), tx, model.Actor{Kind: "system", ID: "system-work-test"}, model.SystemComment{IssueKey: &issue, Body: body})
+			if err != nil {
+				return err
+			}
+			if err := commit(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
+				return err
+			}
+			var stored bool
+			if err := database.Pool.QueryRow(t.Context(), `select exists (select 1 from comments where issue_key = $1 and body = $2)`, issue, body).Scan(&stored); err != nil {
+				return err
+			}
+			if !stored {
+				return errors.New("the commit kept no comment on " + issue)
+			}
+			if _, kept := storedTreeIn(t, database, pmdoc.DisplayBody, body); !kept {
+				return errors.New("the commit stored no display tree of a body that its event cuts: its write after the commit failed")
+			}
+			return nil
 		}},
 		{"Background.RunCheckStates (the check states settler)", func(t *testing.T) error {
 			type wait struct {

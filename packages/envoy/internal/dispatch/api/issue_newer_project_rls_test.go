@@ -43,7 +43,7 @@ func TestAProjectMadeAfterTheGrantsKeepsWhatItsIssuesPassDown(t *testing.T) {
 		snapshot           bool
 	}{
 		{"v1 list", http.MethodGet, "/api/v1/issues?project=PUB", nil, true},
-		{"v1 rank list", http.MethodGet, "/api/v1/issues?project=PUB&order=rank&limit=20", nil, false},
+		{"v1 rank list", http.MethodGet, "/api/v1/issues?project=PUB&order=rank&limit=20", nil, true},
 		{"v2 list", http.MethodGet, "/api/v2/issues?project=PUB", nil, true},
 		{"v1 issue", http.MethodGet, "/api/v1/issues/PUB-1", nil, false},
 		{"v2 issue", http.MethodGet, "/api/v2/issues/PUB-1", nil, false},
@@ -165,4 +165,50 @@ func TestAPersonDispatchDoesNotHoldSeesEveryProjectOnlyWhileNoneIsPrivate(t *tes
 	takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
 	mounted.awaitWork(t)
 	require("with one private project", http.StatusNotFound)
+}
+
+// TestAV1PageNamesNoProjectItsReaderLostAfterTheGrants takes a project from the reader between the grants
+// and the read: a page of GET /api/v1/issues starts again with the grants of its snapshot, as the unpaged
+// list does, and names no issue of that project.
+func TestAV1PageNamesNoProjectItsReaderLostAfterTheGrants(t *testing.T) {
+	t.Parallel()
+	for _, query := range []string{"project=PUB", "project=PUB&limit=20", "project=PUB&order=rank&limit=20", "advances=lost-goal&limit=20"} {
+		t.Run(query, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssueWriteProjects(t, database)
+			seedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", new(0))
+			seedIssueWriteRow(t, database, "PUB-1", "PRIV-1", "triage", "B", nil)
+			seedExec(t, database, "block the child by its parent", `insert into issue_links (issue_key, kind, target_key) values ('PUB-1', 'blocked_by', 'PRIV-1')`)
+			seedExec(t, database, "make a goal", `insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				values ('priority', 'lost-goal', 'priority', 'project', 'live', '{"title":"Lost goal","owner":"alice","rank":"M"}', now(), '{"kind":"user","id":"alice"}', 0)`)
+			seedExec(t, database, "advance it by the parent", `insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+				values ('issue', 'PRIV-1', 'advances', 'priority', 'lost-goal', now(), '{"kind":"user","id":"alice"}', 0, true)`)
+			hook := &afterGrants{run: func() error {
+				_, err := database.Pool.Exec(t.Context(), `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+				return err
+			}}
+			mounted := newRLSServer(t, database, true, testServerOptions{tracer: hook})
+			read := func(person string) string {
+				t.Helper()
+				response := issueWriteRequest(t, mounted, person, http.MethodGet, "/api/v1/issues?"+query, nil)
+				requireTaken(t, person+" lists "+query, response, http.StatusOK)
+				return response.Body.String()
+			}
+			if before := read("bob"); !strings.Contains(before, `"parent":"PRIV-1"`) || !strings.Contains(before, `"blocked_by":["PRIV-1"]`) {
+				t.Fatalf("bob, who sees PRIV, is not told the parent and the blocker of PUB-1: %s", before)
+			}
+			hook.armed.Store(true)
+			after := read("bob")
+			if !hook.ran.Load() || hook.err != nil {
+				t.Fatalf("PRIV was not taken from bob between the grants and the read: ran=%t error=%v", hook.ran.Load(), hook.err)
+			}
+			if strings.Contains(after, "PRIV") || !strings.Contains(after, `"key":"PUB-1"`) || !strings.Contains(after, `"resolved_priority":0`) {
+				t.Errorf("bob, who lost PRIV, is not told of PUB-1 with the priority 0 alone: %s", after)
+			}
+			if !strings.Contains(read("alice"), `"parent":"PRIV-1"`) {
+				t.Error("alice, who holds PRIV, is not told the parent of PUB-1")
+			}
+		})
+	}
 }
