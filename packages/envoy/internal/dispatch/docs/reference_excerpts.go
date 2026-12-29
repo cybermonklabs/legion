@@ -62,7 +62,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	index, err := heldBlockIndex(ctx, tx, artifactID)
+	index, err := heldTypedIndex(ctx, tx, artifactID)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -387,10 +387,24 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 func heldBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string) (refs.BlockIndex, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if index, held := ledger.blockIndexes[artifactID]; held {
-			return index, nil
+			whole, err := index.Whole(ctx, tx, artifactID)
+			if err != nil {
+				return refs.BlockIndex{}, err
+			}
+			ledger.blockIndexes[artifactID] = whole
+			return whole, nil
 		}
 	}
 	return refs.ReadBlockIndex(ctx, tx, artifactID)
+}
+
+func heldTypedIndex(ctx context.Context, tx pgx.Tx, artifactID string) (refs.BlockIndex, error) {
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		if index, held := ledger.blockIndexes[artifactID]; held {
+			return index, nil
+		}
+	}
+	return refs.ReadTypedIndex(ctx, tx, artifactID)
 }
 
 func recordBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string, index refs.BlockIndex) {

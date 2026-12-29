@@ -437,10 +437,10 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 			if err := duty.CheckFence(ctx, tx); err != nil {
 				return err
 			}
-			if claimed, err = claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
+			if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 				return err
 			}
-			if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+			if claimed, err = claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
 				return err
 			}
 			written, err = upsertPullRequestHeadInTx(ctx, tx, broker, head)
