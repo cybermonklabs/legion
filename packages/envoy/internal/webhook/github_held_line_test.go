@@ -30,7 +30,7 @@ func TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt(t *testing.T) {
 	newTo := []cistore.HeldRecord{record("7", cistore.DecisionNew, true)}
 	changed := []cistore.HeldRecord{record("7", cistore.DecisionTransition, true)}
 	redelivered := []cistore.HeldRecord{record("7", cistore.DecisionRepeat, false)}
-	tooLarge := fmt.Errorf("record example-org/example-repo#7: %w", bus.ErrTooLarge)
+	tooLarge := fmt.Errorf("record example-org/example-repo#7: %w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge)
 	run := heldRunBody("unit", "15368", "feature/x", []any{})
 	suite := map[string]any{
 		"action": "completed",

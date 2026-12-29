@@ -1,3 +1,8 @@
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "go_library")
 
-all_files()
+go_library(
+    name = "writers",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/graphstore/writers",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

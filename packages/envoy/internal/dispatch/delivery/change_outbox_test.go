@@ -852,3 +852,9 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 		}
 	}
 }
+
+var changeLockGoTakers = map[string]string{
+	"changes.go:queueLockChanges -> lockChangesStatement": "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+	"groups.go:writeSessionGroup -> queueLockChanges":     "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+	"groups.go:DeleteSessionGroup -> queueLockChanges":    "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+}

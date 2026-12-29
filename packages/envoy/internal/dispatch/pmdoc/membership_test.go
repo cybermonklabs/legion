@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
-func TestEachBlockAdmitsItsContentAlphabet(t *testing.T) {
+func TestEveryContentAlphabetIsListed(t *testing.T) {
 	t.Parallel()
 	blocks := []string{
 		"paragraph", "heading", "blockquote", "bullet_list", "ordered_list",
@@ -56,7 +55,33 @@ func TestEachBlockAdmitsItsContentAlphabet(t *testing.T) {
 		"conclusion":          {"paragraph"},
 		"unknown_node":        nil,
 	}
-	types := slices.Sorted(maps.Keys(alphabets))
+	manifest := active.Load()
+	var types []string
+	for name := range manifest.nodes {
+		types = append(types, name)
+	}
+	for name := range manifest.types {
+		types = append(types, name)
+	}
+	for _, name := range types {
+		if _, listed := alphabets[name]; !listed {
+			t.Errorf("manifest type %q has no content alphabet row", name)
+		}
+	}
+	for name, children := range alphabets {
+		if name != "" && name != "unknown_node" {
+			if _, typed := manifest.types[name]; !typed && !manifest.nodes[name] {
+				t.Errorf("alphabet row %q is not a manifest type", name)
+			}
+		}
+		for _, child := range children {
+			if _, typed := manifest.types[child]; !typed && !manifest.nodes[child] {
+				t.Errorf("alphabet row %q lists non-manifest child %q", name, child)
+			}
+		}
+	}
+	types = append(types, "", "unknown_node")
+	slices.Sort(types)
 	for _, parent := range types {
 		name := parent
 		if name == "" {
