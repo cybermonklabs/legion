@@ -143,7 +143,7 @@ type Deps struct {
 	// with its share of its deployment's pacer. Only a server with TestHooksEnabled reads the
 	// header; nil names none.
 	TestModels               map[string]reviewer.Model
-	Envoy                    *envoy.Client
+	Envoy                    envoy.Directory
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
@@ -556,7 +556,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if input.Events == nil {
 		input.Events = events.NewBroker()
 	}
-	var envoyClient *envoy.Client
+	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
 		options := []envoy.Option{envoy.WithToken(input.EnvoyToken)}
 		if input.EnvoyAccountTokenFile != "" {
@@ -574,7 +574,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
 		}
-		envoyClient = envoy.New(envoyURL, options...)
+		directory = envoy.New(envoyURL, options...)
 	}
 	gitHub, err := newGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {
@@ -610,7 +610,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		goingDeps:                goingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
-		Envoy:                    envoyClient,
+		Envoy:                    directory,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		githubDeps:               gitHub,

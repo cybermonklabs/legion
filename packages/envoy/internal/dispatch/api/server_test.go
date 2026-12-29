@@ -193,6 +193,26 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 	}
 }
 
+func TestNoListenerMeansNoDirectory(t *testing.T) {
+	t.Parallel()
+	deps, err := NewDeps(withDocumentService(t, DepsInput{
+		Identity:    identity.HeaderIdentity{People: unrecordedPeople{}},
+		AgentTokens: sharedAgentTokens(t, "agent-token"),
+	}))
+	if err != nil {
+		t.Fatalf("new API dependencies: %v", err)
+	}
+	if deps.Envoy != nil {
+		t.Fatalf("without an EnvoyURL the API holds the directory %#v, want none", deps.Envoy)
+	}
+	mux := http.NewServeMux()
+	registerJoined(t, mux, deps)
+	response := dispatchRequest(t, mux, http.MethodGet, "/api/v2/agents", nil, "alice")
+	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != apicode.EnvoyUnavailable.Name() {
+		t.Fatalf("the agents list without a listener: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
+	}
+}
+
 type testServerOptions struct {
 	testHooks              bool
 	servedOrigins          []string

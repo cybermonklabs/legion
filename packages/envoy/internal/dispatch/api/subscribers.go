@@ -472,7 +472,7 @@ func (s *server) unsubscribeSession(
 			"session_id", sessionID, "event_id", request.ID, "error", refusal)
 	}
 	if len(listed) > 0 {
-		if err := s.unlistUnlessReported(ctx, own, request.ID, sessionID, listed); err != nil {
+		if err := s.unlistUnlessReported(ctx, actor, own, request.ID, sessionID, listed); err != nil {
 			s.log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
 				"session_id", sessionID, "event_id", request.ID, "topics", listed, "error", err)
 		}
@@ -480,12 +480,16 @@ func (s *server) unsubscribeSession(
 	WriteJSON(w, http.StatusAccepted, unsubscribeAnswer{})
 }
 
-func (s *server) unlistUnlessReported(ctx context.Context, own owner, requestID int64, sessionID string, topics []string) error {
+func (s *server) unlistUnlessReported(ctx context.Context, actor model.Actor, own owner, requestID int64, sessionID string, topics []string) error {
 	open, err := s.unsubscribeRequestOpen(ctx, own, requestID)
 	if err != nil || !open {
 		return err
 	}
-	_, err = s.deps.Envoy.Unsubscribe(ctx, sessionID, topics)
+	var asker envoy.Asker
+	if actor.Kind == "session" {
+		asker.SessionID = actor.ID
+	}
+	_, err = s.deps.Envoy.Unsubscribe(ctx, sessionID, topics, asker)
 	return err
 }
 

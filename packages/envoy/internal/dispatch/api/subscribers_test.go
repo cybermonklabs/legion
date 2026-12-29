@@ -2180,6 +2180,44 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	}
 }
 
+type askedDirectory struct {
+	envoy.Directory
+	askers []envoy.Asker
+}
+
+func (d *askedDirectory) Unsubscribe(ctx context.Context, sessionID string, topics []string, asker envoy.Asker) ([]string, error) {
+	d.askers = append(d.askers, asker)
+	return d.Directory.Unsubscribe(ctx, sessionID, topics, asker)
+}
+
+func TestARemovalTellsTheDirectoryWhoAsks(t *testing.T) {
+	t.Parallel()
+	envoyURL, listener := newFakeListener(t, nil, nil)
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: envoyURL})
+	directory := &askedDirectory{Directory: rig.served.deps.Envoy}
+	rig.served.deps.Envoy = directory
+	key := createTestIssue(t, rig.handler, "TEST", "Issue")
+	topics := []string{issueSubscriberBase(key) + ".>"}
+	listener.mu.Lock()
+	listener.interests = map[string][]string{"planner": topics, "watcher": topics}
+	listener.mu.Unlock()
+	caller := newBrokerCaller(t)
+	planner := liveNamedToken(caller.jkt)
+	planner.Session, planner.Projects = "planner", []string{"TEST"}
+	rig.broker.Says("a-token-of-planner", planner)
+
+	subscribers := "/api/v2/issues/" + key + "/subscribers/"
+	own := rig.serve(caller.presenting(t, http.MethodDelete, subscribers+"planner", "a-token-of-planner", nil))
+	person := dispatchRequest(t, rig.handler, http.MethodDelete, subscribers+"watcher", nil, "alice")
+	if own.Code != http.StatusAccepted || person.Code != http.StatusAccepted {
+		t.Fatalf("planner's own removal: status=%d body=%s; a person's: status=%d body=%s; want 202 each",
+			own.Code, own.Body.String(), person.Code, person.Body.String())
+	}
+	if want := []envoy.Asker{{SessionID: "planner"}, {}}; !slices.Equal(directory.askers, want) {
+		t.Fatalf("the directory was told the askers %+v, want planner and then a person: %+v", directory.askers, want)
+	}
+}
+
 func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 	t.Parallel()
 	envoyURL, listener := newFakeListener(t, nil, nil)
