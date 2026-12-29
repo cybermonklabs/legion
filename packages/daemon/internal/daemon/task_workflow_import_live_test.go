@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
@@ -540,6 +541,23 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	r.await("the daemon to read the original attempt and the synchronized head from Dispatch", time.Minute, readRetainedHead.Load)
 	assertLocalHeadStaysStale()
 	h.stop()
+	const wrongLocalReceipt = "00000000-0000-0000-0000-000000000000"
+	if err := store.TransactScoped(t.Context(), r.st.Pool(), "change the acknowledged local test receipt", treelock.ForIssues(r.key), func(ctx context.Context, tx pgx.Tx) error {
+		changed, err := tx.Exec(ctx, `update task_workflow_import_reports
+			set receipt = jsonb_set(receipt, '{id}', to_jsonb($6::text))
+			where issue = $1 and attempt = $2::uuid and launch = $3 and session = $4 and receipt->>'id' = $5`,
+			r.key, run, int64(original.Claim.Generation), original.Session, kept.ID, wrongLocalReceipt)
+		if err != nil {
+			return err
+		}
+		if changed.RowsAffected() != 1 {
+			return fmt.Errorf("changed %d retained report rows, want one", changed.RowsAffected())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("persistence control changed the daemon's acknowledged local receipt from %s to %s for attempt %s", kept.ID, wrongLocalReceipt, run)
 	boot()
 	pending, err = store.ReadTaskWorkflowReports(t.Context(), r.st.Pool(), r.key)
 	if err != nil || len(pending) != 0 {
