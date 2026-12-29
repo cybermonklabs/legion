@@ -55,9 +55,6 @@ func openEveryPool(t *testing.T, p *Pool) {
 	}
 }
 
-// TestStatsNamesEveryPoolOfTheStore holds Pool.Stats to reporting only opened pools and, once
-// every separate pool has been opened, naming all thirteen pools of the store in one fixed order,
-// each with its own configured MaxConns.
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

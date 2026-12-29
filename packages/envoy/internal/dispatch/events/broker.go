@@ -646,22 +646,50 @@ func (b *Broker) Delivery() *LiveDelivery {
 	return b.delivery.Load()
 }
 
-// Committed counts and stamps the events of one committed write without publishing them locally.
-// Each writer calls Committed or Publish once after its transaction commits.
+// CommitReturned reads the time to give PublishAt for a write whose commit was just answered: zero
+// where nothing times deliveries. A writer calls it before any other work that follows the commit.
+func (b *Broker) CommitReturned() time.Time {
+	delivery := b.Delivery()
+	if delivery == nil {
+		return time.Time{}
+	}
+	return delivery.clock.Now()
+}
+
+// Committed stamps and counts the events of one committed write without publishing them locally.
+// Each writer calls Committed, Publish or PublishAt once, with every event of the write, as soon as its
+// transaction commits.
 func (b *Broker) Committed(committed ...model.Event) {
+	b.committedAt(b.CommitReturned(), committed)
+}
+
+func (b *Broker) committedAt(at time.Time, committed []model.Event) {
+	b.delivery.Load().committed(at, committed)
 	if counter := b.committed.Load(); counter != nil {
 		for _, event := range committed {
 			counter.Inc([2]string{"type", committedType(event.Type)})
 		}
 	}
-	b.delivery.Load().committed(committed)
 }
 
-// Publish counts and stamps a committed event and fans it out to local subscribers.
-// The caller invokes it once after the appending transaction commits.
-func (b *Broker) Publish(e model.Event) {
-	b.Committed(e)
-	b.stream.Publish(e)
+// Publish stamps and counts the events of one committed write, once for them all, and then fans each
+// out to local subscribers in turn. With no event it does nothing, on a nil broker too.
+// The caller invokes it once, as soon as the appending transaction commits.
+func (b *Broker) Publish(committed ...model.Event) { b.PublishAt(time.Time{}, committed...) }
+
+// PublishAt is Publish for a write whose commit was answered at at (CommitReturned), for a caller that
+// has work to do between the two. A zero at is the time of the call.
+func (b *Broker) PublishAt(at time.Time, committed ...model.Event) {
+	if len(committed) == 0 {
+		return
+	}
+	if at.IsZero() {
+		at = b.CommitReturned()
+	}
+	b.committedAt(at, committed)
+	for _, event := range committed {
+		b.stream.Publish(event)
+	}
 }
 
 func (b *Broker) CloseAll() { b.stream.CloseAll() }

@@ -57,11 +57,13 @@ var DeliveryPaths = []DeliveryPath{DeliveredSocket, DeliveredBus}
 type UntimedReason string
 
 const (
-	// UntimedReplay is a frame that a new subscription read from the event log, of an event that
-	// committed while its page was not subscribed.
+	// UntimedReplay is a frame of an event that committed before its page subscribed: one that the
+	// new subscription read from the event log, or that a relay behind the log sent it.
 	UntimedReplay UntimedReason = "replay"
-	// UntimedNoBusAnswer is an event that the outbox recorded as published in a batch in which Envoy's
-	// bus took none of its sends: it refused them, or an earlier batch made them and kept no time.
+	// UntimedNoBusAnswer is an event that the outbox recorded as published and whose last
+	// acknowledgement has no known time: Envoy's bus refused its sends, an earlier batch made them, a
+	// delivery intent settled with nothing sent, or the outbox sent a copy of the event through Envoy's
+	// role service, which does not say when the bus acknowledged it.
 	UntimedNoBusAnswer UntimedReason = "no_bus_answer"
 	// UntimedBeforeCommit is a delivery earlier than its event's commit time by more than two clocks
 	// that agree can differ.
@@ -73,7 +75,7 @@ const (
 	stampSendEvery    = 100 * time.Millisecond
 	stampSendRetry    = time.Second
 	stampSendTimeout  = 5 * time.Second
-	stampsPerNotice   = 200
+	stampsPerNotice   = 140
 	liveDeliveryBound = 1 << 18
 	clockAllowance    = 10 * time.Millisecond
 )
@@ -84,9 +86,10 @@ const notifyCommitStampsSQL = `select pg_notify('` + CommitStampsChannel + `', s
 
 // LiveDelivery times this process's live deliveries of events that any process committed. The
 // committing process stamps each event with its clock (Broker.Committed) and Run sends the stamps on
-// CommitStampsChannel, so a delivery is timed across two processes' clocks, which must agree. A commit
-// also reaches its readers before its writer has stamped it. So a delivery up to 10 ms before its
-// event's stamp counts as one that took no time, and LiveDeliveryUntimedMetric counts an earlier one.
+// CommitStampsChannel, each with its event's id and created_at, since a reset log reuses ids. So a
+// delivery is timed across two processes' clocks, which must agree. A commit also reaches its readers
+// before its writer has stamped it. So a delivery up to 10 ms before its event's stamp counts as one
+// that took no time, and LiveDeliveryUntimedMetric counts an earlier one.
 //
 // A delivery waits for its event's stamp. When none comes within a minute, the delivery of an event
 // created before the process first listened is timed from created_at, and any other is observed above
@@ -105,10 +108,16 @@ type LiveDelivery struct {
 
 	mu        sync.Mutex
 	listening time.Time
-	unsent    [][2]int64
-	events    map[int64]*timedEvent
-	mentioned []int64
+	unsent    [][3]int64
+	events    map[eventKey]*timedEvent
+	mentioned []eventKey
 	waiting   int
+}
+
+type eventKey struct{ id, created int64 }
+
+func keyOf(id int64, created time.Time) eventKey {
+	return eventKey{id: id, created: created.UnixMicro()}
 }
 
 type timedEvent struct {
@@ -118,8 +127,8 @@ type timedEvent struct {
 }
 
 type liveDelivery struct {
-	path        DeliveryPath
-	created, at time.Time
+	path                    DeliveryPath
+	created, subscribed, at time.Time
 }
 
 // NewLiveDelivery registers the live delivery series on registry.
@@ -135,11 +144,11 @@ func NewLiveDelivery(registry *metrics.Registry, c clock.Clock) *LiveDelivery {
 		unstamped: registry.NewCounter(LiveDeliveryUnstampedMetric,
 			"Live deliveries, by path, that "+LiveDeliveryMetric+" holds above every bucket because their event's commit time did not come within 60 s: they can have been fast."),
 		untimed: registry.NewCounter(LiveDeliveryUntimedMetric,
-			"Live deliveries that "+LiveDeliveryMetric+" lacks, by path and reason: replay, a frame of an event that committed while its page was not subscribed; no_bus_answer, an event recorded as published in a batch in which the bus took none of its sends; or before_commit, a delivery more than 10 ms earlier than its event's commit time."),
+			"Live deliveries that "+LiveDeliveryMetric+" lacks, by path and reason: replay, a frame of an event that committed while its page was not subscribed; no_bus_answer, an event recorded as published whose last acknowledgement by the bus has no known time (the bus refused its sends, an earlier batch made them, a delivery intent settled with nothing sent, or a copy went through Envoy's role service); or before_commit, a delivery more than 10 ms earlier than its event's commit time."),
 		abandoned: registry.NewCounter(abandonedStampsMetric,
 			"Commit times of events that this process did not send to the others, by reason: backlog_full, too many were unsent, or shutdown, the last send failed. Their deliveries are above every bucket of "+LiveDeliveryMetric+"."),
 		bound:  liveDeliveryBound,
-		events: map[int64]*timedEvent{},
+		events: map[eventKey]*timedEvent{},
 	}
 	for _, path := range DeliveryPaths {
 		d.seconds[path] = histogram.Series([2]string{"path", string(path)})
@@ -154,11 +163,10 @@ func NewLiveDelivery(registry *metrics.Registry, c clock.Clock) *LiveDelivery {
 	return d
 }
 
-func (d *LiveDelivery) committed(committed []model.Event) {
+func (d *LiveDelivery) committed(at time.Time, committed []model.Event) {
 	if d == nil {
 		return
 	}
-	at := d.clock.Now().UnixMicro()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, event := range committed {
@@ -166,7 +174,7 @@ func (d *LiveDelivery) committed(committed []model.Event) {
 			d.abandoned.Inc([2]string{"reason", "backlog_full"})
 			continue
 		}
-		d.unsent = append(d.unsent, [2]int64{at, event.ID})
+		d.unsent = append(d.unsent, [3]int64{at.UnixMicro(), event.ID, event.CreatedAt.UnixMicro()})
 	}
 }
 
@@ -181,7 +189,7 @@ func (d *LiveDelivery) Listening() {
 
 // Heard takes the payload of one notice on CommitStampsChannel, this process's own included.
 func (d *LiveDelivery) Heard(payload string) {
-	var stamps [][2]int64
+	var stamps [][3]int64
 	if err := json.Unmarshal([]byte(payload), &stamps); err != nil {
 		slog.Warn("dispatch: a notice of commit times is not readable", "error", err)
 		return
@@ -189,30 +197,33 @@ func (d *LiveDelivery) Heard(payload string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, stamp := range stamps {
-		event := d.eventLocked(stamp[1])
+		event := d.eventLocked(eventKey{id: stamp[1], created: stamp[2]})
 		if !event.committed.IsZero() {
 			continue
 		}
 		event.committed = time.UnixMicro(stamp[0])
 		for _, delivery := range event.waiting {
-			d.observe(delivery.path, delivery.at.Sub(event.committed))
+			d.observe(delivery, event.committed)
 		}
 		d.waiting -= len(event.waiting)
 		event.waiting = nil
 	}
 }
 
-// Delivered observes the delivery at at, on path, of the event id that was created at created.
-func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, created, at time.Time) {
+// Delivered observes the delivery at at, on path, of the event id that was created at created. The
+// delivery of an event that committed before subscribed is a replay (UntimedReplay): a socket passes
+// the time its page subscribed, and the bus, which reads every event, zero.
+func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, created, subscribed, at time.Time) {
 	if d == nil {
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	event, delivery := d.eventLocked(id), liveDelivery{path: path, created: created, at: at}
+	event := d.eventLocked(keyOf(id, created))
+	delivery := liveDelivery{path: path, created: created, subscribed: subscribed, at: at}
 	switch {
 	case !event.committed.IsZero():
-		d.observe(path, at.Sub(event.committed))
+		d.observe(delivery, event.committed)
 	case d.waiting == d.bound:
 		d.giveUpLocked(delivery)
 	default:
@@ -229,24 +240,24 @@ func (d *LiveDelivery) Untimed(path DeliveryPath, reason UntimedReason) {
 	d.untimed.Inc([2]string{"path", string(path)}, [2]string{"reason", string(reason)})
 }
 
-func (d *LiveDelivery) eventLocked(id int64) *timedEvent {
-	event := d.events[id]
+func (d *LiveDelivery) eventLocked(key eventKey) *timedEvent {
+	event := d.events[key]
 	if event == nil {
 		if len(d.mentioned) == d.bound {
 			d.forgetOldestLocked()
 		}
 		event = &timedEvent{mentioned: d.clock.Now()}
-		d.events[id] = event
-		d.mentioned = append(d.mentioned, id)
+		d.events[key] = event
+		d.mentioned = append(d.mentioned, key)
 	}
 	return event
 }
 
 func (d *LiveDelivery) forgetOldestLocked() {
-	id := d.mentioned[0]
-	event := d.events[id]
+	key := d.mentioned[0]
+	event := d.events[key]
 	d.mentioned = d.mentioned[1:]
-	delete(d.events, id)
+	delete(d.events, key)
 	for _, delivery := range event.waiting {
 		d.giveUpLocked(delivery)
 	}
@@ -255,7 +266,7 @@ func (d *LiveDelivery) forgetOldestLocked() {
 
 func (d *LiveDelivery) giveUpLocked(delivery liveDelivery) {
 	if delivery.created.Before(d.listening) {
-		d.observe(delivery.path, delivery.at.Sub(delivery.created))
+		d.seconds[delivery.path].Observe(max(delivery.at.Sub(delivery.created), 0).Seconds())
 		d.beforeStart.Inc([2]string{"path", string(delivery.path)})
 		return
 	}
@@ -263,12 +274,16 @@ func (d *LiveDelivery) giveUpLocked(delivery liveDelivery) {
 	d.unstamped.Inc([2]string{"path", string(delivery.path)})
 }
 
-func (d *LiveDelivery) observe(path DeliveryPath, took time.Duration) {
-	if took < -clockAllowance {
-		d.Untimed(path, UntimedBeforeCommit)
-		return
+func (d *LiveDelivery) observe(delivery liveDelivery, committed time.Time) {
+	took := delivery.at.Sub(committed)
+	switch {
+	case committed.Before(delivery.subscribed):
+		d.Untimed(delivery.path, UntimedReplay)
+	case took < -clockAllowance:
+		d.Untimed(delivery.path, UntimedBeforeCommit)
+	default:
+		d.seconds[delivery.path].Observe(max(took, 0).Seconds())
 	}
-	d.seconds[path].Observe(max(took, 0).Seconds())
 }
 
 type execer interface {

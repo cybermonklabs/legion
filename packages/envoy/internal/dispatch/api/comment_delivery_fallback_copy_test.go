@@ -191,6 +191,8 @@ func (p *recordingOutboxPublisher) Request(_ string, item contracts.Envelope, _ 
 	return p.PublishAsync(item)
 }
 
+func (*recordingOutboxPublisher) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
+
 func (p *recordingOutboxPublisher) Probe(time.Duration) error { return nil }
 
 // PublishStoredAsync records the copy the outbox keeps on a role's kept lane as a published one:

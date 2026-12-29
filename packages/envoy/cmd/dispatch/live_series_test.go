@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Of two server processes, one commits an event and the other writes its frame to a live socket:
-// that frame is timed from the commit, and so is the publish by whichever process runs the outbox.
-// Both serve the waits for their pools' connections.
 func TestTheServersServeLiveDeliveryTimesAndPoolWaits(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)

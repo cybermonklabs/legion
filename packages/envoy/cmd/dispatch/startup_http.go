@@ -278,8 +278,7 @@ func (state *startupState) serve() {
 		background.ArmExit(by)
 	}
 	afterDrain := func() {
-		sendLastStamps(exitDeadline)
-		deregister()
+		deregisterBeside(func() { sendLastStamps(exitDeadline) }, deregister)
 	}
 	ciInstance.set(registration.ID)
 	state.startEmbeddingQueue()
@@ -341,6 +340,13 @@ func (state *startupState) serve() {
 		state.stopGitHubRate()
 		state.exit(1)
 	}
+}
+
+func deregisterBeside(sendLast, deregister func()) {
+	var sending sync.WaitGroup
+	sending.Go(sendLast)
+	deregister()
+	sending.Wait()
 }
 
 func startCommitStamps(ctx context.Context, runner *jobRunner, delivery *events.LiveDelivery, pool *store.Pool) (sendLast func(by time.Time)) {

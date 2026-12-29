@@ -68,12 +68,13 @@ func (s *server) queueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	if err != nil {
 		return nil, fmt.Errorf("comment on what was undelivered to role %s: %w", end.Role, err)
 	}
-	return func(ctx context.Context, last func(context.Context, pgx.Tx) error) error {
-		if err := commit(ctx, last); err != nil {
-			return err
+	return func(ctx context.Context, last func(context.Context, pgx.Tx) error) (time.Time, error) {
+		committed, err := commit(ctx, last)
+		if err != nil {
+			return time.Time{}, err
 		}
 		slog.Warn("dispatch: a delivery to a role ended; a comment on its issue or document tells of it", attrs...)
-		return nil
+		return committed, nil
 	}, nil
 }
 

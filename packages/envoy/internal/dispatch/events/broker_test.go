@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -37,6 +38,28 @@ func TestPublishDisconnectsOverflowedSubscriber(t *testing.T) {
 	}
 	if _, ok := <-stream; ok {
 		t.Fatal("overflowed subscriber remained open")
+	}
+}
+
+func TestAPublishedWriteIsCountedOnceAndFannedOutInOrder(t *testing.T) {
+	t.Parallel()
+	registry, broker := metrics.New(), NewBroker()
+	broker.Count(registry)
+	stream, cancel := broker.Subscribe()
+	defer cancel()
+
+	broker.Publish(model.Event{ID: 1, Type: "issue.created"}, model.Event{ID: 2, Type: "issue.updated"}, model.Event{ID: 3, Type: "issue.created"})
+
+	for want := int64(1); want <= 3; want++ {
+		if got := testwait.Receive(t, "the next event of the write", stream); got.ID != want {
+			t.Fatalf("the subscriber got event %d, want %d", got.ID, want)
+		}
+	}
+	text := string(registry.Text(CommittedMetric))
+	for _, sample := range []string{`{type="issue.created"} 2`, `{type="issue.updated"} 1`} {
+		if !strings.Contains(text, CommittedMetric+sample) {
+			t.Errorf("the count of committed events lacks %s:\n%s", sample, text)
+		}
 	}
 }
 

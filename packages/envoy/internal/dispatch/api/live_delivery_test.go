@@ -12,13 +12,16 @@ import (
 
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type timedSocketRig struct {
@@ -42,9 +45,19 @@ func newTimedSocketRig(t *testing.T) *timedSocketRig {
 	return rig
 }
 
-func (rig *timedSocketRig) committed(ids ...int64) {
-	for _, id := range ids {
-		rig.delivery.Heard(fmt.Sprintf("[[%d,%d]]", rig.clock.Now().UnixMicro(), id))
+func (rig *timedSocketRig) committed(t *testing.T, ids ...int64) {
+	t.Helper()
+	rows, err := rig.database.Pool.Query(t.Context(), `select id, created_at from events where id = any($1)`, ids)
+	if err != nil {
+		t.Fatalf("read the events' created_at: %v", err)
+	}
+	var id int64
+	var created time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&id, &created}, func() error {
+		rig.delivery.Heard(fmt.Sprintf("[[%d,%d,%d]]", rig.clock.Now().UnixMicro(), id, created.UnixMicro()))
+		return nil
+	}); err != nil {
+		t.Fatalf("read the events' created_at: %v", err)
 	}
 }
 
@@ -66,7 +79,7 @@ func (rig *timedSocketRig) write(t *testing.T) model.Event {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	rig.committed(event.ID)
+	rig.committed(t, event.ID)
 	broker.Publish(event)
 	return event
 }
@@ -103,9 +116,6 @@ func (rig *timedSocketRig) receive(t *testing.T, client *socketClient, want int6
 	}
 }
 
-// A live socket's frame of an event is timed from the event's commit to the frame's write: one the
-// relay held back for 7 s is observed as slow, and the next one, on each of two sockets, is not. The
-// slow event's frame that a later subscriber's resume replays is counted as untimed.
 func TestALiveFrameIsTimedFromItsEventsCommit(t *testing.T) {
 	t.Parallel()
 	rig := newTimedSocketRig(t)
@@ -154,9 +164,6 @@ func TestALiveFrameIsTimedFromItsEventsCommit(t *testing.T) {
 	}
 }
 
-// A socket that writes nothing for 7 s gets its frames late in three ways: from its own queue, from the
-// queue of an access that a change ended before the frame's first write, and from the event log once the
-// relay dropped the subscription. Each of them is timed from its event's commit, and none is untimed.
 func TestTheFramesOfASlowSocketAreTimedHoweverTheyReachIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -176,7 +183,7 @@ func TestTheFramesOfASlowSocketAreTimedHoweverTheyReachIt(t *testing.T) {
 			for id := before + 1; id <= head; id++ {
 				ids = append(ids, id)
 			}
-			rig.committed(ids...)
+			rig.committed(t, ids...)
 			horizontest.PollInProcess(t, "the relay drops the subscription that fell behind", rig.database, func() bool {
 				return relaySubscribers(rig.served.eventRelay) == 0
 			})
@@ -213,32 +220,83 @@ func TestTheFramesOfASlowSocketAreTimedHoweverTheyReachIt(t *testing.T) {
 	}
 }
 
-// A recorded result's event has its commit time before Dispatch asks GitHub about the commit, so its
-// delivery is not made to look faster by the time GitHub takes.
-func TestARecordedResultIsPublishedBeforeGitHubIsAsked(t *testing.T) {
+func TestARecordedResultIsTimedFromItsCommitWhileGitHubIsAsked(t *testing.T) {
 	t.Parallel()
-	handler, _, served, fake := readThroughGitHub(t, "acme/widgets")
-	issue := issueInRepository(t, handler, "RESB", "acme/widgets", "Published first")
+	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
+	issue := issueInRepository(t, handler, "RESB", "acme/widgets", "Timed from its commit")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
-	published, unsubscribe := served.deps.Events.Subscribe()
-	defer unsubscribe()
-	asked := make(chan bool, 1)
+	committed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	clock := clocktest.New(committed)
+	delivery := events.NewLiveDelivery(metrics.New(), clock)
+	served.deps.Events.TimeDeliveries(delivery)
 	fake.answers(func(string, string) string {
-		first := false
-		for len(published) > 0 {
-			event := <-published
-			first = first || event.Type == "result.recorded"
-		}
-		select {
-		case asked <- first:
-		default:
-		}
+		clock.Advance(7 * time.Second)
 		return "[]"
 	})
 	if recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)); recorded.Code != http.StatusCreated {
 		t.Fatalf("record: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
-	if !testwait.Receive(t, "GitHub to be asked for the commit's pull requests", asked) {
-		t.Error("GitHub was asked before the result's event was published")
+	if !clock.Now().After(committed) {
+		t.Fatal("GitHub was not asked, so nothing here is tested")
+	}
+	var id int64
+	if err := database.Pool.QueryRow(t.Context(), `select id from events where type = 'result.recorded'`).Scan(&id); err != nil {
+		t.Fatalf("read the result's event: %v", err)
+	}
+	times := storetest.CommitTimes{}
+	delivery.SendLast(t.Context(), times)
+	if got := times[id]; !got.Equal(committed) {
+		t.Errorf("the result's event is timed at %v, want its commit at %v", got, committed)
+	}
+}
+
+func tickingDelivery() *events.LiveDelivery {
+	var second atomic.Int64
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	return events.NewLiveDelivery(metrics.New(), clocktest.WithNow(clocktest.New(start), func() time.Time {
+		return start.Add(time.Duration(second.Add(1)) * time.Second)
+	}))
+}
+
+func TestAPostsEndAndItsCommentShareOneCommitTime(t *testing.T) {
+	t.Parallel()
+	rig := newPostRig(t)
+	post := rig.seed(t, listenerwire.DispatchPostComment)
+	rig.endKept(t, post, false)
+	delivery := tickingDelivery()
+	rig.server.deps.Events.TimeDeliveries(delivery)
+	requireRelayed(t, rig.server, post.ID)
+	if comments := undeliveredComments(t, rig.database); len(comments) != 1 {
+		t.Fatalf("the relay left the undelivered comments %q, want one", comments)
+	}
+	times := storetest.CommitTimes{}
+	delivery.SendLast(t.Context(), times)
+	distinct := map[time.Time]bool{}
+	for _, at := range times {
+		distinct[at] = true
+	}
+	if len(times) < 2 || len(distinct) != 1 {
+		t.Errorf("the attempt's receipt and the comment of one commit are timed %v, want at least two events at one time", times)
+	}
+}
+
+func TestAnOutageIssueAndItsCommentShareOneCommitTime(t *testing.T) {
+	t.Parallel()
+	rig := newOutageRig(t)
+	delivery := tickingDelivery()
+	rig.served.deps.Events.TimeDeliveries(delivery)
+	if response := rig.send(t, "one-commit", outageJoin(1, 61, "A/x", "launch refused")); response.Code != http.StatusOK {
+		t.Fatalf("open the outage issue: %d %s", response.Code, response.Body.String())
+	}
+	times := storetest.CommitTimes{}
+	delivery.SendLast(t.Context(), times)
+	var issue, comment int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select (select id from events where type = 'issue.created'), (select id from events where type = 'comment.created')
+	`).Scan(&issue, &comment); err != nil {
+		t.Fatalf("read the outage issue's events: %v", err)
+	}
+	if times[issue].IsZero() || !times[issue].Equal(times[comment]) {
+		t.Errorf("the issue's event %d and the comment's %d of one commit are timed %v, want one time", issue, comment, times)
 	}
 }

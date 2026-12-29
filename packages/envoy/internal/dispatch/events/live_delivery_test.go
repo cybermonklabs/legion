@@ -135,14 +135,12 @@ func (r *deliveryRig) send(t *testing.T, after time.Duration) {
 	testwait.Receive(t, "the commit times to be sent", r.line.sends)
 }
 
-// A delivery is observed at the time between its event's commit on the writing process and the
-// delivery, on its own path, whether it comes after its event's commit time or before it.
 func TestALiveDeliveryIsObservedAtItsTimeSinceTheCommit(t *testing.T) {
 	t.Parallel()
 	rig := newDeliveryRig(t, liveDeliveryBound)
 	created := rig.clock.Now()
-	rig.writer.Publish(model.Event{ID: 1, Type: "issue.created"})
-	rig.reader.Delivered(DeliveredSocket, 1, created, rig.clock.Now().Add(40*time.Millisecond))
+	rig.writer.Publish(model.Event{ID: 1, Type: "issue.created", CreatedAt: created})
+	rig.reader.Delivered(DeliveredSocket, 1, created, time.Time{}, rig.clock.Now().Add(40*time.Millisecond))
 	if got := delivered(t, rig.read, DeliveredSocket, "+Inf"); got != 0 {
 		t.Fatalf("a delivery whose commit time has not come was observed %g times", got)
 	}
@@ -151,10 +149,10 @@ func TestALiveDeliveryIsObservedAtItsTimeSinceTheCommit(t *testing.T) {
 		t.Errorf("the 40 ms delivery is in its bucket %g times, want once\n%s", got, rig.read.Text(LiveDeliveryMetric))
 	}
 
-	rig.writer.Committed(model.Event{ID: 2, Type: "issue.created"})
+	rig.writer.Committed(model.Event{ID: 2, Type: "issue.created", CreatedAt: created})
 	committed := rig.clock.Now()
 	rig.send(t, stampSendEvery)
-	rig.reader.Delivered(DeliveredBus, 2, created, committed.Add(7*time.Second))
+	rig.reader.Delivered(DeliveredBus, 2, created, time.Time{}, committed.Add(7*time.Second))
 	if got := delivered(t, rig.read, DeliveredBus, "7.5") - delivered(t, rig.read, DeliveredBus, "5"); got != 1 {
 		t.Errorf("the 7 s delivery is in its bucket %g times, want once\n%s", got, rig.read.Text(LiveDeliveryMetric))
 	}
@@ -165,20 +163,69 @@ func TestALiveDeliveryIsObservedAtItsTimeSinceTheCommit(t *testing.T) {
 	}
 }
 
-// A delivery up to the clock allowance before its event's commit time took no time. An earlier one says
-// that the commit time is wrong, so it is counted and is in no bucket, whichever of the two came first.
+func TestTheEventsOfOneWriteShareItsCommitTime(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	written := []model.Event{
+		{ID: 1, Type: "issue.created", CreatedAt: start}, {ID: 2, Type: "comment.created", CreatedAt: start}, {ID: 3, Type: "issue.updated", CreatedAt: start},
+	}
+	for _, row := range []struct {
+		name    string
+		publish func(*Broker)
+		slowest float64
+	}{
+		{"one write of three events", func(broker *Broker) { broker.Publish(written...) }, 3},
+		{"one write published after more work", func(broker *Broker) {
+			at := broker.CommitReturned()
+			broker.CommitReturned()
+			broker.PublishAt(at, written...)
+		}, 3},
+		{"three writes of one event", func(broker *Broker) {
+			for _, event := range written {
+				broker.Publish(event)
+			}
+		}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake, reading := clocktest.New(start), start.Add(-time.Second)
+			writing := NewLiveDelivery(metrics.New(), clocktest.WithNow(fake, func() time.Time {
+				reading = reading.Add(time.Second)
+				return reading
+			}))
+			registry := metrics.New()
+			reader := NewLiveDelivery(registry, fake)
+			broker := NewBroker()
+			broker.TimeDeliveries(writing)
+			row.publish(broker)
+			writing.SendLast(context.Background(), &stampLine{heard: []*LiveDelivery{reader}, sends: make(chan int, 1)})
+			for _, event := range written {
+				reader.Delivered(DeliveredBus, event.ID, start, time.Time{}, start.Add(4*time.Second))
+			}
+			if got := delivered(t, registry, DeliveredBus, "+Inf"); got != 3 {
+				t.Fatalf("%g deliveries were observed, want 3", got)
+			}
+			if got := delivered(t, registry, DeliveredBus, "4") - delivered(t, registry, DeliveredBus, "3"); got != row.slowest {
+				t.Errorf("%g deliveries took the 4 s since the first commit, want %g\n%s", got, row.slowest, registry.Text(LiveDeliveryMetric))
+			}
+		})
+	}
+}
+
 func TestADeliveryFromBeforeItsCommitTimeIsNotAFastOne(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	registry := metrics.New()
 	delivery := NewLiveDelivery(registry, fake)
 	committed := fake.Now()
-	stamp := func(id int64) string { return fmt.Sprintf("[[%d,%d]]", committed.UnixMicro(), id) }
 	within, before := committed.Add(-clockAllowance), committed.Add(-clockAllowance-time.Microsecond)
+	stamp := func(id int64) string {
+		return fmt.Sprintf("[[%d,%d,%d]]", committed.UnixMicro(), id, before.UnixMicro())
+	}
 	delivery.Heard(stamp(1))
-	delivery.Delivered(DeliveredSocket, 1, before, within)
-	delivery.Delivered(DeliveredSocket, 1, before, before)
-	delivery.Delivered(DeliveredBus, 2, before, before)
+	delivery.Delivered(DeliveredSocket, 1, before, time.Time{}, within)
+	delivery.Delivered(DeliveredSocket, 1, before, time.Time{}, before)
+	delivery.Delivered(DeliveredBus, 2, before, time.Time{}, before)
 	delivery.Heard(stamp(2))
 	if all, fast := delivered(t, registry, DeliveredSocket, "+Inf"), delivered(t, registry, DeliveredSocket, "0.005"); all != 1 || fast != 1 {
 		t.Errorf("%g socket deliveries are observed and %g are within 5 ms, want the one within the allowance", all, fast)
@@ -193,9 +240,6 @@ func TestADeliveryFromBeforeItsCommitTimeIsNotAFastOne(t *testing.T) {
 	}
 }
 
-// A delivery whose event's commit time never comes is above every limit after a minute and counted as
-// such, and is not counted as one from before the start. One of an event created before the process first listened is
-// timed from created_at and counted as such, though the process listens again later.
 func TestADeliveryWithNoCommitTimeCanFailALimitAndNeverPassOne(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
@@ -203,8 +247,8 @@ func TestADeliveryWithNoCommitTimeCanFailALimitAndNeverPassOne(t *testing.T) {
 	delivery := NewLiveDelivery(registry, fake)
 	began := fake.Now()
 	delivery.Listening()
-	delivery.Delivered(DeliveredSocket, 1, began, began)
-	delivery.Delivered(DeliveredSocket, 2, began.Add(-3*time.Second), began.Add(time.Second))
+	delivery.Delivered(DeliveredSocket, 1, began, time.Time{}, began)
+	delivery.Delivered(DeliveredSocket, 2, began.Add(-3*time.Second), time.Time{}, began.Add(time.Second))
 	fake.Advance(stampWait - time.Nanosecond)
 	delivery.Listening()
 	delivery.giveUpOverdue()
@@ -230,15 +274,14 @@ func TestADeliveryWithNoCommitTimeCanFailALimitAndNeverPassOne(t *testing.T) {
 	}
 }
 
-// While the database refuses the sends, the unsent commit times stay at their bound and each one
-// past it is counted. The kept ones are sent once it answers, and those left at the end are counted.
 func TestTheUnsentCommitTimesStayBounded(t *testing.T) {
 	t.Parallel()
 	rig := newDeliveryRig(t, 3)
+	created := rig.clock.Now()
 	rig.line.cut(true)
 	commit := func(ids ...int64) {
 		for _, id := range ids {
-			rig.writer.Publish(model.Event{ID: id, Type: "issue.created"})
+			rig.writer.Publish(model.Event{ID: id, Type: "issue.created", CreatedAt: created})
 		}
 	}
 	held := func() int {
@@ -256,7 +299,7 @@ func TestTheUnsentCommitTimesStayBounded(t *testing.T) {
 	rig.send(t, stampSendRetry)
 	at := rig.clock.Now()
 	for id := range int64(3) {
-		rig.reader.Delivered(DeliveredSocket, id+1, at, at)
+		rig.reader.Delivered(DeliveredSocket, id+1, created, time.Time{}, at)
 	}
 	if got := delivered(t, rig.read, DeliveredSocket, "1.5"); got != 3 {
 		t.Errorf("%g deliveries found their commit times after the database answered again, want 3", got)
@@ -272,8 +315,6 @@ func TestTheUnsentCommitTimesStayBounded(t *testing.T) {
 	}
 }
 
-// A send that the database does not answer ends with the process's context, so it holds no connection
-// through the shutdown. The last send, after the last commit, carries what is left.
 func TestTheLastCommitTimesAreSentAtShutdown(t *testing.T) {
 	t.Parallel()
 	rig := newDeliveryRig(t, liveDeliveryBound)
@@ -281,14 +322,14 @@ func TestTheLastCommitTimesAreSentAtShutdown(t *testing.T) {
 	t.Cleanup(func() { close(over) })
 	rig.line.answerNothing(over)
 	committed := rig.clock.Now()
-	rig.writer.Publish(model.Event{ID: 1, Type: "issue.created"})
+	rig.writer.Publish(model.Event{ID: 1, Type: "issue.created", CreatedAt: committed})
 	rig.send(t, stampSendEvery)
 	rig.stop()
 	testwait.Receive(t, "the sender to end with its context", rig.stopped)
 
 	rig.line.answerNothing(nil)
 	rig.writing.SendLast(context.Background(), rig.line)
-	rig.reader.Delivered(DeliveredSocket, 1, committed, committed)
+	rig.reader.Delivered(DeliveredSocket, 1, committed, time.Time{}, committed)
 	if got := delivered(t, rig.read, DeliveredSocket, "0.005"); got != 1 {
 		t.Errorf("%g deliveries found the commit time sent at shutdown, want 1", got)
 	}
@@ -297,8 +338,6 @@ func TestTheLastCommitTimesAreSentAtShutdown(t *testing.T) {
 	}
 }
 
-// A process that hears no commit times holds at most its bound of events and of waiting deliveries,
-// and observes each one past it above every limit at once. A notice it cannot read changes nothing.
 func TestTheWaitingDeliveriesStayBounded(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
@@ -306,13 +345,13 @@ func TestTheWaitingDeliveriesStayBounded(t *testing.T) {
 	delivery := NewLiveDelivery(registry, fake)
 	delivery.bound = 2
 	at := fake.Now()
-	delivery.Delivered(DeliveredBus, 1, at, at)
-	delivery.Delivered(DeliveredBus, 1, at, at)
-	delivery.Delivered(DeliveredBus, 1, at, at)
+	delivery.Delivered(DeliveredBus, 1, at, time.Time{}, at)
+	delivery.Delivered(DeliveredBus, 1, at, time.Time{}, at)
+	delivery.Delivered(DeliveredBus, 1, at, time.Time{}, at)
 	if got := delivered(t, registry, DeliveredBus, "+Inf"); got != 1 || delivery.waiting != 2 {
 		t.Fatalf("3 deliveries at a bound of 2: %g observed and %d waiting, want 1 and 2", got, delivery.waiting)
 	}
-	delivery.Heard(`[[1,2],[1,3]]`)
+	delivery.Heard(`[[1,2,1],[1,3,1]]`)
 	delivery.Heard(`[[1`)
 	if len(delivery.events) != 2 || len(delivery.mentioned) != 2 || delivery.waiting != 0 {
 		t.Errorf("3 events at a bound of 2: %d events, %d mentions and %d deliveries held, want 2, 2 and 0", len(delivery.events), len(delivery.mentioned), delivery.waiting)
@@ -322,8 +361,6 @@ func TestTheWaitingDeliveriesStayBounded(t *testing.T) {
 	}
 }
 
-// The commit times cross from one process to another on Postgres: more events than one notice
-// holds, committed on one, are each timed from their commit on the other.
 func TestCommitTimesReachAnotherProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -349,12 +386,12 @@ func TestCommitTimesReachAnotherProcess(t *testing.T) {
 	created := time.Now()
 	committed := make([]model.Event, written)
 	for i := range committed {
-		committed[i] = model.Event{ID: int64(9_000_000_000_000_000_000) + int64(i), Type: "issue.created"}
+		committed[i] = model.Event{ID: int64(9_000_000_000_000_000_000) + int64(i), Type: "issue.created", CreatedAt: created}
 	}
 	broker.Committed(committed...)
 	at := time.Now().Add(20 * time.Second)
 	for _, event := range committed {
-		reader.Delivered(DeliveredSocket, event.ID, created, at)
+		reader.Delivered(DeliveredSocket, event.ID, created, time.Time{}, at)
 	}
 	testwait.Until(t, "each delivery to be timed from its commit", func() (string, bool) {
 		timed := delivered(t, registry, DeliveredSocket, "30") - delivered(t, registry, DeliveredSocket, "15")

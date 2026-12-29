@@ -33,6 +33,8 @@ type heldPublisher struct {
 	answered int
 	after    []int
 	again    []string
+	clock    func() time.Time
+	read     map[<-chan error]time.Time
 }
 
 func (p *heldPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
@@ -114,9 +116,18 @@ func (p *heldPublisher) accept(from, to int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, answer := range p.answers[from:to] {
+		if p.clock != nil {
+			p.read[answer] = p.clock()
+		}
 		answer <- nil
 	}
 	p.answered += to - from
+}
+
+func (w heldWindow) AcknowledgedAt(answer <-chan error) time.Time {
+	w.publisher.mu.Lock()
+	defer w.publisher.mu.Unlock()
+	return w.publisher.read[answer]
 }
 
 func (p *heldPublisher) taken(from, to int) bool {
@@ -632,8 +643,9 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 		t.Fatalf("make the dead holder's row lapse: %v", err)
 	}
 	timers.Set(lapseTimer)
-	waitFor(t, "the backlog marked published by the next holder", func() bool {
-		return unpublishedCount(t, database) == 0
+	// The outbox counts a batch only after the commit that marks it published.
+	waitFor(t, "the backlog marked published and counted by the next holder", func() bool {
+		return unpublishedCount(t, database) == 0 && publishedTotal(t, standbyRegistry) >= count
 	})
 	var firstPublished time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select min(published_at) from events`).Scan(&firstPublished); err != nil {

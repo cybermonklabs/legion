@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -129,6 +130,8 @@ func (s *heldSender) PublishStoredAsync(subject string, _ contracts.Envelope, _ 
 func (s *heldSender) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return s.take(subject)
 }
+
+func (*heldSender) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
 
 func (s *heldSender) Probe(time.Duration) error { return nil }
 
@@ -250,6 +253,36 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			t.Fatalf("the stored forward observed %v sends, want one", count)
 		}
 	})
+	for outcome, kind := range map[rolesend.Outcome]string{
+		rolesend.Delivered: sendRoleForward, rolesend.Stored: sendRoleKept, rolesend.Unavailable: "", rolesend.Refused: "",
+	} {
+		t.Run("a copy that the role service answers "+string(outcome), func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(begin)
+			rig := newTimedRig(fake)
+			rig.deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
+				fake.Set(begin.Add(8 * time.Second))
+				return rolesend.Answer{Outcome: outcome}
+			})
+			forward := &roleForward{holder: roleHolder, resolvedAt: begin, service: &serviceSend{role: "reviewer"}}
+			testwait.Receive(t, "the role service's answer", forward.send(t.Context(), rig.deps, nil, eventCreated(1, begin).item, nil))
+			for _, series := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+				want := 0.0
+				if series == kind {
+					want = 1
+				}
+				if count, sum, _ := sendSeries(t, rig.registry, series, "1"); count != want || sum != want*8 {
+					t.Errorf("%s is observed %v times summing %v s, want %v at 8 s", series, count, sum, want)
+				}
+			}
+		})
+	}
+}
+
+type sendsRoles func(rolesend.Request) rolesend.Answer
+
+func (f sendsRoles) Send(_ context.Context, request rolesend.Request) rolesend.Answer {
+	return f(request)
 }
 
 // A send is timed from its event's created_at on the database's clock to the outbox's own clock, and
@@ -539,7 +572,7 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 		})
 	}
 	record := func(event model.Event, counter *metrics.Counter) error {
-		_, err := recordBatch(ctx, Deps{Store: database, EventsPublished: counter}, []outcome{{id: event.ID, state: published}}, uuid.New(), graphWrite{})
+		_, _, err := recordBatch(ctx, Deps{Store: database, EventsPublished: counter}, []outcome{{id: event.ID, state: published}}, uuid.New(), graphWrite{})
 		return err
 	}
 	closed := message("closed")

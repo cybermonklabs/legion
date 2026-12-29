@@ -237,9 +237,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	for _, event := range recorded {
-		s.broker.Publish(event)
-	}
+	s.broker.Publish(recorded...)
 	return tag.RowsAffected() == 1, nil
 }
 

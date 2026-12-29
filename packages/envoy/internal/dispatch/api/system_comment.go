@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,14 +28,14 @@ func (s *server) queueSystemComment(ctx context.Context, tx pgx.Tx, actor model.
 	if err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, last func(context.Context, pgx.Tx) error) error {
+	return func(ctx context.Context, last func(context.Context, pgx.Tx) error) (time.Time, error) {
 		if err := ledger.CommitReading(ctx, last); err != nil {
-			return err
+			return time.Time{}, err
 		}
-		s.publish(ctx, *event)
+		s.publishAt(ctx, ledger.CommittedAt(), *event)
 		if payload := event.Payload.(model.CommentEventPayload); payload.BodyTruncated {
 			s.storeBodyDisplayTrees(ctx, payload.ID, body)
 		}
-		return nil
+		return ledger.CommittedAt(), nil
 	}, nil
 }

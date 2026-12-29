@@ -99,7 +99,7 @@ func TestAnEventPublishedOnDispatchsFormIsStoredAsDeliveredToItsSessionsNode(t *
 	reached := []string{dispatchForm(t, "TT", sessions[0]), dispatchForm(t, contracts.NoProject, sessions[1]), contracts.LegacyAgentSubject(sessions[2])}
 	settled := outcome{id: created.ID, state: published, reached: reached}
 	graph := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: created}, outcome: settled}}, nil, time.Now())
-	if holds, err := recordBatch(context.Background(), deps, []outcome{settled}, holding(t, deps).instance, graph); err != nil || !holds {
+	if holds, _, err := recordBatch(context.Background(), deps, []outcome{settled}, holding(t, deps).instance, graph); err != nil || !holds {
 		t.Fatalf("record the published event: holds %t, %v", holds, err)
 	}
 	var recorded []string

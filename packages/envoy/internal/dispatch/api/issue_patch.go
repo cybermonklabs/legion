@@ -1524,7 +1524,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	for index, moved := range movedAbove {
 		movedAbove[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, appended)
 	}
-	s.publish(ctx, appendedEvents(appended...)...)
+	s.publishAt(ctx, ledger.CommittedAt(), appendedEvents(appended...)...)
 	if input.ExternalLinks != nil {
 		s.leaveRelinkedHeadsUnread(call.outliving, changedLinks)
 	}

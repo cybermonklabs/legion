@@ -1,0 +1,243 @@
+package outbox
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type commitTimesTo struct{ *events.LiveDelivery }
+
+func (to commitTimesTo) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
+	for _, payload := range args[0].([]string) {
+		to.Heard(payload)
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func TestTheBusPathHoldsTheEventsThisRecordMarkedPublished(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name              string
+		holdLost          bool
+		recordedBefore    int
+		want, wantWithin5 float64
+	}{
+		{"both under the process's own hold", false, 0, 2, 1},
+		{"both after another process took the hold", true, 0, 2, 1},
+		{"the later one, another record having marked the earlier", false, 1, 1, 1},
+		{"the later one after another process took the hold and recorded the earlier", true, 1, 1, 1},
+		{"neither, another process having taken the hold and recorded both", true, 2, 0, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			fake := clocktest.New(time.Now().Truncate(time.Microsecond))
+			registry, counter := publishedCounter()
+			broker := events.NewBroker()
+			delivery := events.NewLiveDelivery(registry, fake)
+			broker.TimeDeliveries(delivery)
+			written := []model.Event{appendIssueMessage(t, database, broker), appendIssueMessage(t, database, broker)}
+			broker.Committed(written[0])
+			fake.Advance(17 * time.Second)
+			broker.Committed(written[1])
+			delivery.SendLast(ctx, commitTimesTo{delivery})
+			fake.Advance(3 * time.Second)
+
+			deps := Deps{Store: database, Publisher: newAcknowledgingPublisher(fake), Broker: broker, EventsPublished: counter, clock: fake.Now}
+			deps.lanes = newLanes(func() {})
+			holder := holding(t, deps).instance
+			pending, stopped, _, err := readBatch(ctx, deps)
+			if err != nil || stopped || len(pending) != 2 {
+				t.Fatalf("the batch read %d events, stopped = %v, %v, want both events", len(pending), stopped, err)
+			}
+			if test.holdLost {
+				holdRow(t, database, uuid.New())
+			}
+			for _, event := range written[:test.recordedBefore] {
+				if _, err := database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, event.ID); err != nil {
+					t.Fatalf("record event %d before the batch does: %v", event.ID, err)
+				}
+			}
+			if _, err := publishBatch(ctx, deps, unfenced{}, holder, pending, false); err != nil {
+				t.Fatalf("publish the batch: %v", err)
+			}
+
+			for _, event := range written {
+				if publishedAt(t, database, event.ID) == nil {
+					t.Fatalf("event %d is not recorded as published", event.ID)
+				}
+			}
+			if got := publishedTotal(t, registry); got != test.want {
+				t.Fatalf("the batch counted %v events published, want %v", got, test.want)
+			}
+			bucket := func(le string) float64 {
+				return metricValue(t, registry, events.LiveDeliveryMetric+`_bucket{path="bus",le="`+le+`"}`)
+			}
+			if all, within5 := bucket("+Inf"), bucket("5"); all != test.want || within5 != test.wantWithin5 {
+				t.Errorf("%v events are observed and %v within 5 s, want %v and %v: the earlier took 20 s and the later 3 s",
+					all, within5, test.want, test.wantWithin5)
+			}
+			if got := metricValue(t, registry, events.LiveDeliveryUntimedMetric+`{path="bus",reason="no_bus_answer"}`); got != 0 {
+				t.Errorf("%v events that the bus answered are counted as untimed, want 0", got)
+			}
+		})
+	}
+}
+
+func TestABatchTimesAnIntentToItsAnswerAndNotToItsSettlement(t *testing.T) {
+	t.Parallel()
+	for _, unsent := range []string{model.IntentRefused, model.IntentSent} {
+		t.Run("the second intent settles "+unsent+" with no send", func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			fake := clocktest.New(time.Now().Truncate(time.Microsecond))
+			registry, counter := publishedCounter()
+			broker := events.NewBroker()
+			delivery := events.NewLiveDelivery(registry, fake)
+			broker.TimeDeliveries(delivery)
+			targeted := func() model.Event {
+				return appendEvent(t, database, broker, model.Event{
+					IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+					Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Target: new("session:s1"), Body: "timed"},
+				})
+			}
+			answered, silent := targeted(), targeted()
+			broker.Committed(answered, silent)
+			delivery.SendLast(ctx, commitTimesTo{delivery})
+			topics := []string{"notifications.dispatch.issue.T-1.message.created", contracts.DispatchIssueSubject("TT", "T-1", "message.created")}
+			if _, err := database.Pool.Exec(ctx, `update events set published_destinations = $2 where id = $1`, silent.ID, topics); err != nil {
+				t.Fatalf("record the second event's topics as reached by an earlier batch: %v", err)
+			}
+			for _, event := range []model.Event{answered, silent} {
+				if _, err := database.Pool.Exec(ctx, `
+					insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, connected_only, dedupe_id, state)
+					values ('message', gen_random_uuid(), 'session:s1', 1, $1::bigint, 'T-1', $2, 's1', 'direct', 'steer', false, 'timed-' || $1::bigint, 'pending')
+				`, event.ID, event.Seq); err != nil {
+					t.Fatalf("write the intent of event %d: %v", event.ID, err)
+				}
+			}
+
+			publisher := newAcknowledgingPublisher(fake)
+			var mu sync.Mutex
+			relayed := map[int64]int{}
+			outbox := holding(t, Deps{
+				Store: database, Publisher: publisher, Broker: broker, EventsPublished: counter, clock: fake.Now,
+				Intents: func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
+					mu.Lock()
+					relayed[*intent.EventID]++
+					mu.Unlock()
+					if err := turn.Await(ctx); err != nil {
+						return model.IntentOutcome{}, err
+					}
+					if *intent.EventID == silent.ID {
+						return model.IntentOutcome{Settled: true, State: unsent}, nil
+					}
+					fake.Advance(time.Second)
+					fence.Delivered(sendSession)
+					fence.Answered()
+					fake.Advance(20 * time.Second)
+					return model.IntentOutcome{Settled: true, State: model.IntentSent}, nil
+				},
+			})
+			outbox.scan(ctx, unfenced{})
+
+			for _, event := range []model.Event{answered, silent} {
+				if publishedAt(t, database, event.ID) == nil || relayed[event.ID] != 1 {
+					t.Fatalf("event %d: published_at %v after %d relays of its intent, want it published after one",
+						event.ID, publishedAt(t, database, event.ID), relayed[event.ID])
+				}
+			}
+			if sent := publisher.all(); len(sent) != len(topics) {
+				t.Fatalf("the batch made %d topic sends, want the first event's %d alone", len(sent), len(topics))
+			}
+			bucket := func(le string) float64 {
+				return metricValue(t, registry, events.LiveDeliveryMetric+`_bucket{path="bus",le="`+le+`"}`)
+			}
+			if all, before, by := bucket("+Inf"), bucket("0.75"), bucket("1.5"); all != 1 || before != 0 || by != 1 {
+				t.Errorf("%v events are observed, %v within 0.75 s and %v within 1.5 s, want the first alone, answered at 1 s", all, before, by)
+			}
+			if got := metricValue(t, registry, events.LiveDeliveryUntimedMetric+`{path="bus",reason="no_bus_answer"}`); got != 1 {
+				t.Errorf("%v events are counted as untimed, want the second alone", got)
+			}
+		})
+	}
+}
+
+func TestAnEventSentThroughTheRoleServiceHasNoBusTime(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []rolesend.Outcome{rolesend.Delivered, rolesend.Stored} {
+		t.Run("the role service answers "+string(outcome), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			if _, err := database.Pool.Exec(ctx, `
+				insert into issues (key, project_key, number, title, route, created_by, rank)
+				values ('T-2', 'TT', 2, 'Routed', 'role:reviewer', '{"kind":"user","id":"alice"}', 'U')
+			`); err != nil {
+				t.Fatalf("create the issue routed to a role: %v", err)
+			}
+			fake := clocktest.New(time.Now().Truncate(time.Microsecond))
+			registry, counter := publishedCounter()
+			broker := events.NewBroker()
+			delivery := events.NewLiveDelivery(registry, fake)
+			broker.TimeDeliveries(delivery)
+			plain := appendIssueMessage(t, database, broker)
+			routed := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "for the role"},
+			})
+			broker.Committed(plain)
+			fake.Advance(17 * time.Second)
+			broker.Committed(routed)
+			delivery.SendLast(ctx, commitTimesTo{delivery})
+			fake.Advance(3 * time.Second)
+
+			publisher, service := newAcknowledgingPublisher(fake), &toldRoles{rest: rolesend.Answer{Outcome: outcome}}
+			holding(t, withHeldRoles(Deps{
+				Store: database, Publisher: publisher, Broker: broker, EventsPublished: counter, RoleSender: service, clock: fake.Now,
+			})).scan(ctx, unfenced{})
+
+			for _, event := range []model.Event{plain, routed} {
+				if publishedAt(t, database, event.ID) == nil {
+					t.Fatalf("event %d is not recorded as published", event.ID)
+				}
+			}
+			acknowledged := 0
+			for _, item := range publisher.all() {
+				if strings.Contains(item.Topic, "T-2") {
+					acknowledged++
+				}
+			}
+			if asked := service.requests(); len(asked) != 1 || acknowledged == 0 {
+				t.Fatalf("the role service got %d sends and the bus acknowledged %d of the routed event, want one and at least one", len(asked), acknowledged)
+			}
+			bucket := func(le string) float64 {
+				return metricValue(t, registry, events.LiveDeliveryMetric+`_bucket{path="bus",le="`+le+`"}`)
+			}
+			if all, within5 := bucket("+Inf"), bucket("5"); all != 1 || within5 != 0 {
+				t.Errorf("%v events are observed and %v within 5 s, want the plain one alone at 20 s: the bus acknowledged the routed one's topics at 3 s", all, within5)
+			}
+			if got := metricValue(t, registry, events.LiveDeliveryUntimedMetric+`{path="bus",reason="no_bus_answer"}`); got != 1 {
+				t.Errorf("%v events are counted as untimed, want the routed one alone", got)
+			}
+		})
+	}
+}

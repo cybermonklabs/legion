@@ -335,8 +335,8 @@
 // page that was subscribed when the event committed, or bus, the last answer of Envoy's bus for an event
 // that the outbox recorded as published. The process that committed the event sends the commit time to
 // every process within about 100 ms (events.CommitStampsChannel), so the histogram compares two
-// processes' clocks. Where the event was created before this process first listened for commit times,
-// the delivery is timed from the event's created_at instead, and
+// processes' clocks. Where the commit time did not come and the event was created before this process
+// first listened for commit times, the delivery is timed from the event's created_at instead, and
 // envoy_dispatch_live_delivery_before_start_total{path} counts it.
 //
 // envoy_dispatch_live_delivery_unstamped_total{path} counts the other deliveries whose event's commit
@@ -348,12 +348,14 @@
 // convert-decisions.
 //
 // envoy_dispatch_live_delivery_untimed_total{path, reason} counts the deliveries that the histogram
-// lacks. On socket, replay is a frame that a new subscription read from the event log, of an event that
-// committed while its page was not subscribed, as after a reconnect. On bus, no_bus_answer is an event
-// recorded as published in a batch in which the bus took none of its sends: it refused them, or an
-// earlier batch had made them. On both, before_commit is a delivery more than 10 ms earlier than its event's commit time: the
-// two clocks differ, or the writer noted the commit late. An event that a page got no frame for, because
-// its subscription ended too far behind, is not counted.
+// lacks. On socket, replay is a frame of an event that committed before its page subscribed: the page
+// read it from the event log, as after a reconnect, or a relay behind the log sent it. On bus,
+// no_bus_answer is an event recorded as published whose last acknowledgement has no known time: the bus
+// refused its sends, an earlier batch had made them, a delivery intent settled with nothing sent, or the
+// outbox sent a copy of the event through Envoy's role service (outbox.Deps.RoleSender), which does not
+// say when the bus acknowledged it. On both, before_commit is a delivery more than 10 ms earlier than its
+// event's commit time: the two clocks differ, or the writer noted the commit late. An event that a page
+// got no frame for, because its subscription ended too far behind, is not counted.
 //
 // envoy_dispatch_live_delivery_commit_stamps_abandoned_total{reason} counts the commit times that
 // this process did not send: reason is backlog_full, where 262144 were unsent already, or shutdown,
@@ -774,8 +776,8 @@
 // with its reason. api/going_grant.go's goingTokenCaller takes its token row's lock clause as a
 // parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the grant,
 // and passes from its token case); it reads its answer (the token's owner, name, scopes,
-// revocation and expiry, in a materialized with) under the role's default, as the row locks above
-// that do other work do.
+// projects, revocation and expiry, in a materialized with) under the role's default, as the row
+// locks above that do other work do.
 //
 // # Caller share of database time
 //

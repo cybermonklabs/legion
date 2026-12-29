@@ -96,9 +96,9 @@ func (g *eventGapReread) due() <-chan time.Time {
 }
 
 type relayedEvent struct {
-	Event   model.Event
-	Encoded []byte
-	fresh   bool
+	Event      model.Event
+	Encoded    []byte
+	subscribed time.Time
 }
 
 type eventStreamRelay struct {

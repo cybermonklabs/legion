@@ -29,15 +29,20 @@ func relayIntentDestination(
 	holder uuid.UUID,
 	intent model.DeliveryIntent,
 	turn *model.SendTurn,
+	relayedAt *time.Time,
 ) <-chan error {
 	if deps.Intents == nil {
 		turn.Release(false)
 		return failedAnswer(intentRetryError{text: "delivery intent relay is not configured"})
 	}
-	if hold != nil && !time.Now().Before(hold.Deadline()) {
-		turn.Release(false)
-		return failedAnswer(errIntentFenced)
+	if hold != nil {
+		if !time.Now().Before(hold.Deadline()) {
+			turn.Release(false)
+			return failedAnswer(errIntentFenced)
+		}
+		deps.holdDeadline = hold.Deadline
 	}
+	deps.relayed = func(at time.Time) { *relayedAt = at }
 	answer := make(chan error, 1)
 	go func() {
 		if hold != nil && !time.Now().Before(hold.Deadline()) {
@@ -57,6 +62,10 @@ func relayIntentDestination(
 		}
 		if outcome.Settled {
 			answer <- nil
+			return
+		}
+		if outcome.AwaitsRoleService {
+			answer <- roleServiceWait{text: outcome.Error}
 			return
 		}
 		if outcome.Retry {
@@ -94,6 +103,9 @@ func relayWithTurn(
 	}
 	defer deps.relaying.release(intent.ID)
 	outcome, err := deps.Intents(poolguard.ForConcurrentWorker(ctx), intent, turn, intentFence(deps, holder, intent))
+	if errors.Is(err, model.ErrFencePassed) {
+		err = errIntentFenced
+	}
 	settled := err == nil && outcome.Settled
 	turn.Release(settled)
 	if settled && deps.afterIntentSettle != nil {
@@ -151,12 +163,16 @@ func (r *relayingIntents) release(id string) {
 // removed, an attempt another sender finished - fires nothing. A nil holder - a batch a test runs
 // with no outbox - holds nothing.
 func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model.Fence {
-	var fence model.Fence
+	fence := model.Fence{Deadline: deps.holdDeadline}
 	if intent.EventCreatedAt != nil {
 		fence.OnDelivered = func(destination string) {
 			switch destination {
 			case sendSession, sendRoleForward, sendRoleKept:
-				deps.observeSend(destination, *intent.EventCreatedAt, deps.now())
+				now := deps.now()
+				if deps.relayed != nil {
+					deps.relayed(now)
+				}
+				deps.observeSend(destination, *intent.EventCreatedAt, now)
 			}
 		}
 	}

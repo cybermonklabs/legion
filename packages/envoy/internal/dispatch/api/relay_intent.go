@@ -143,7 +143,14 @@ func (s *server) tryIntent(
 	} else if err := stampFirstTry(ctx); err != nil {
 		return model.IntentOutcome{}, err
 	}
+	send.deadline = fence.Deadline
 	outcome := s.sendResolvedDelivery(ctx, send)
+	if outcome.leftUnsent() {
+		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
+			return model.IntentOutcome{}, undoErr
+		}
+		return model.IntentOutcome{}, model.ErrFencePassed
+	}
 	if errors.Is(outcome.beforeSendErr, errStaleFixFinding) {
 		return settle(relaySettle{
 			claim: message.pending.attemptClaim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
@@ -338,11 +345,12 @@ func (s *server) settleRelayIntent(
 			return model.IntentOutcome{}, err
 		}
 	}
-	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment); err != nil {
+	committed, err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment)
+	if err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if receipt != nil {
-		s.publish(ctx, event)
+		s.publishAt(ctx, committed, event)
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
 }
@@ -365,7 +373,7 @@ func (s *server) endUnreadableIntent(
 		return model.IntentOutcome{}, nil
 	}
 	intentState := attemptStateToIntentState(state)
-	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, nil, true, fence, nil); err != nil {
+	if _, err := commitSettledIntent(ctx, tx, intent, intentState, lastError, nil, true, fence, nil); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
@@ -377,7 +385,7 @@ func (s *server) endUnreadableIntent(
 func commitSettledIntent(
 	ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, state string, lastError *string, receiptID *int64,
 	attemptEnded bool, fence model.Fence, comment model.CommitComment,
-) error {
+) (committed time.Time, err error) {
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("settle delivery intent", settleIntentSQL, intent.ID, state, lastError, receiptID)
 		b.Queue("notify delivery intent settled", `select pg_notify($1, $2)`,
@@ -387,15 +395,15 @@ func commitSettledIntent(
 		}
 		return nil
 	}); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if comment != nil {
 		return comment(ctx, fence.Lock)
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
-		return err
+		return time.Time{}, err
 	}
-	return tx.Commit(ctx)
+	return time.Time{}, tx.Commit(ctx)
 }
 
 func keptDeliveryExpired(
@@ -481,6 +489,9 @@ func waitsForItsLimit(outcome sendOutcome) bool {
 }
 
 func intentMayRetry(outcome sendOutcome) bool {
+	if outcome.answer != nil {
+		return rolesend.DecidePost(*outcome.answer) == rolesend.TryAgain
+	}
 	return outcome.failure != "" && (outcome.roleNotKept || retryableDeliveryFailure(outcome.failure))
 }
 
@@ -571,7 +582,7 @@ func (s *server) recordIntentRetry(
 	if err := tx.Commit(ctx); err != nil {
 		return model.IntentOutcome{}, err
 	}
-	return model.IntentOutcome{Retry: true, Error: outcome.failure}, nil
+	return model.IntentOutcome{Retry: true, Error: outcome.failure, AwaitsRoleService: outcome.answer != nil}, nil
 }
 
 func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) string {

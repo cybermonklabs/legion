@@ -669,8 +669,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     event back.
 //
 // The other leased names are:
-//   - ci-verify: the CI verify loop (cireconcile.VerifyLease), taken only by a pass that lists a
-//     request to answer, beside a reconcile pass that holds its own for minutes.
+//   - ci-verify: every CI verify pass (cireconcile.VerifyLease), apart from a reconcile pass
+//     that can hold its own lease for minutes.
 //   - delivery-consumer-delivery-events, delivery-consumer-delivery-jobs and
 //     delivery-consumer-legion-state-events: one per durable for its intake's take-over
 //     (delivery.consumerLease), the two delivery durables and the Legion state intake's
@@ -1708,13 +1708,6 @@ func (p *Pool) applicationName(name string) string {
 	return p.baseAppName + "/" + name
 }
 
-// separateConfig is a pool configuration copied from the shared pool's and sized at size. Its
-// connections name themselves applicationName in pg_stat_activity, after the shared pool's own name
-// when it has one (applicationName), or keep the shared pool's name when it is empty, and send
-// settings in their startup message beside the shared pool's (sessionSettings). The copy keeps the
-// shared pool's tracer, so its connections give back a large statement's arguments on release too
-// (argumentReleaser), and keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared
-// pool (WithMaxConnIdleTime).
 func (p *Pool) separateConfig(size int, name, applicationName string, settings map[string]string) *pgxpool.Config {
 	config := p.ConfigNamed(name)
 	config.MaxConns = int32(size)

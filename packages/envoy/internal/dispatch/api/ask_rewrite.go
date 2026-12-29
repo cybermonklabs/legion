@@ -654,7 +654,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	if err := ledger.Commit(ctx); err != nil {
 		return askRewriteWrite{}, "", err
 	}
-	s.publish(ctx, *event)
+	s.publishAt(ctx, ledger.CommittedAt(), *event)
 	s.storeDisplayTrees(ctx, rewritten.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, rewritten.Question, rewritten.Options), previous.Question, previous.Options)...)
 	return written, "", nil

@@ -56,9 +56,6 @@ func takeAndGiveBack(t *testing.T, pool *pgxpool.Pool) {
 	conn.Release()
 }
 
-// A caller of a pool whose one connection is held is observed to wait at least as long as the
-// connection stayed held after its acquire began, and a caller that gives up is observed too. An
-// acquire of a free connection is observed as no wait: most of 50 end in the smallest bucket.
 func TestAWaitForAPooledConnectionIsObservedAtItsLength(t *testing.T) {
 	t.Parallel()
 	pool, registry := openMeasuredStore(t)
@@ -122,8 +119,6 @@ func TestAWaitForAPooledConnectionIsObservedAtItsLength(t *testing.T) {
 	}
 }
 
-// Each pool's waits carry the name its connection gauges carry (Stats), and each pool counts only
-// its own: every pool is acquired from a different number of times, and its series counts that many.
 func TestEachPoolsWaitsCarryTheNameOfItsGauges(t *testing.T) {
 	t.Parallel()
 	p, registry := openMeasuredStore(t)

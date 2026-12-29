@@ -530,6 +530,8 @@ func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, strin
 	return p.PublishAsync(contracts.Envelope{})
 }
 
+func (*stallingPublisher) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
+
 func (p *stallingPublisher) Probe(time.Duration) error { return nil }
 
 func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
@@ -1002,10 +1004,6 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 	requireShutdownDecidesByTheExitDeadline(t, func(*clocktest.Fake, *store.Pool) {})
 }
 
-// A commit time that is unsent when the database stops answering keeps no send going through the
-// shutdown: each one would give a connection back late, which the shutdown reads as an answer. The last
-// send ends at the exit deadline, answered or not.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, in requireShutdownDecidesByTheExitDeadline).
 func TestAnUnsentCommitTimeDoesNotHoldUpAShutdownWithTheDatabaseUnanswering(t *testing.T) {
 	var sendLast func(time.Time)
@@ -1034,6 +1032,19 @@ func TestAnUnsentCommitTimeDoesNotHoldUpAShutdownWithTheDatabaseUnanswering(t *t
 		t.Errorf("%d connections were acquired during the shutdown, want none", now-acquired)
 	}
 	testwait.Returns(t, "the last send to end at the exit deadline", func() { sendLast(time.Now()) })
+}
+
+func TestTheLastCommitTimesAndTheDeregistrationTakeOneBound(t *testing.T) {
+	t.Parallel()
+	sending, deregistering := make(chan struct{}), make(chan struct{})
+	testwait.Returns(t, "the last send and the deregistration, each held until the other began", func() {
+		deregisterBeside(func() { close(sending); <-deregistering }, func() { close(deregistering); <-sending })
+	})
+	sent := false
+	deregisterBeside(func() { sent = true }, func() {})
+	if !sent {
+		t.Error("the shutdown went on before the last send ended")
+	}
 }
 
 func requireShutdownDecidesByTheExitDeadline(t *testing.T, whenSilent func(*clocktest.Fake, *store.Pool)) {

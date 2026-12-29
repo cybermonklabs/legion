@@ -6,8 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type everyMove struct {
@@ -462,6 +465,46 @@ func (m *everyMove) reparentOwn(parent *string) {
 	}
 	if _, err := m.pool.Exec(m.ctx, `update issues set parent_key = $2 where key = $1`, m.issues.own, parent); err != nil {
 		m.t.Fatalf("reparent %s under %v: %v", m.issues.own, parent, err)
+	}
+}
+
+func TestTheEventsOfOneStoredPassShareItsCommitTime(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number = 2110
+	m.merge(number, &firstSourcePull{
+		title: "feat: the work", body: "Dispatch: " + m.issues.bystander, branch: "topic", commits: []string{"Do the work"},
+	})
+	reading := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	delivery := events.NewLiveDelivery(metrics.New(), clocktest.WithNow(clocktest.New(reading), func() time.Time {
+		reading = reading.Add(time.Second)
+		return reading
+	}))
+	m.broker.TimeDeliveries(delivery)
+	pass := func(step string) time.Time {
+		t.Helper()
+		m.stored()
+		times := storetest.CommitTimes{}
+		delivery.SendLast(m.ctx, times)
+		if len(times) < 2 {
+			t.Fatalf("%s sent the commit times %v, want those of both issues' events", step, times)
+		}
+		var committed time.Time
+		for _, at := range times {
+			if committed.IsZero() {
+				committed = at
+			}
+			if !at.Equal(committed) {
+				t.Fatalf("%s sent the commit times %v, want one time for its one commit", step, times)
+			}
+		}
+		return committed
+	}
+	m.link(m.issues.own, firstSourceURL(number))
+	linked := pass("the pass after the link")
+	m.unlink(m.issues.own, firstSourceURL(number))
+	if unlinked := pass("the pass after the unlink"); !unlinked.After(linked) {
+		t.Errorf("the second commit is timed at %v, want later than the first's %v", unlinked, linked)
 	}
 }
 
