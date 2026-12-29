@@ -25,6 +25,7 @@ export interface GitHubOwnerDecision {
   interval?: DecisionInterval;
   sourceEntry?: string;
   auditReceipt?: string;
+  coverCutoffAt?: string;
 }
 
 export async function recordGitHubLearning(
@@ -112,6 +113,7 @@ export async function recordGitHubLearning(
       decision_interval: decision.interval,
       source_entry: decision.sourceEntry,
       audit_receipt: decision.auditReceipt,
+      cover_cutoff_at: decision.coverCutoffAt,
       link: decision.link,
       answer: decision.body.trim() || decision.action,
       trigger,

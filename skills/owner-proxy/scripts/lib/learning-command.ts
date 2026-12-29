@@ -8,6 +8,7 @@ import { report } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { learnEntry } from "./learning.ts";
+import { learningEvidence } from "./learning-evidence.ts";
 import { observeGitHubLearning } from "./learning-github-answer.ts";
 import { reconcileLearning } from "./learning-ledger.ts";
 import {
@@ -135,6 +136,7 @@ async function learnCommand(args: string[], configPath?: string) {
 
 export function registerLearningCommands() {
   registerCommand("learn", learnCommand);
+  registerCommand("learning-evidence", learningEvidence);
   registerDispatchDecisionObserver(observeDispatchAnswer);
   registerWakeHooks({ learningWork: pendingLearningWork });
 }

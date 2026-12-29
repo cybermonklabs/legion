@@ -19,3 +19,5 @@ Use this reference in the parent session when it receives `owner-proxy wake <RFC
 For a pending `follow_claim` with `action: read_back`, use `owner-proxy follow --entry <entry_id>` after its original worker exits.
 
 To move the ledger, pause scheduled wakes and quiesce its writers, including any outside the parent's config volume. Preserve existing judging and sending records. Change `ledger` in the config, keep the graph `records` destination, and run `bun "$SKILL_DIR/scripts/owner-proxy.ts" switch-ledger --config <path>`. After it returns the new ledger, resume the outstanding work using the existing claim IDs. Read back a sending intent at its source before any further action.
+
+For Check 12, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" learning-evidence --config <path> --from <declared readiness timestamp>`. Use `--to <timestamp>` for a fixed end. The result gives the first and last timestamps recorded in that interval, or `unknown` if it contains no records. Use the same readiness timestamp on each read so the first shadow answers remain in scope.

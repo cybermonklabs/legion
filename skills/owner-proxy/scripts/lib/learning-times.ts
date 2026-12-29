@@ -6,6 +6,8 @@ export interface DecisionInterval {
   upper: string;
   pending_receipt: string;
   reviewed_receipt: string;
+  pending_read_at?: string;
+  reviewed_read_at?: string;
 }
 
 export function decisionInterval(value: unknown): DecisionInterval | undefined {
@@ -22,8 +24,31 @@ export function decisionInterval(value: unknown): DecisionInterval | undefined {
   try {
     const lower = utcTime(input.lower, "decision.interval.lower");
     const upper = utcTime(input.upper, "decision.interval.upper");
-    if (Date.parse(lower) < Date.parse(upper)) {
-      return { lower, upper, pending_receipt, reviewed_receipt };
+    const pending_read_at =
+      input.pending_read_at === undefined
+        ? undefined
+        : utcTime(input.pending_read_at, "decision.interval.pending_read_at");
+    const reviewed_read_at =
+      input.reviewed_read_at === undefined
+        ? undefined
+        : utcTime(input.reviewed_read_at, "decision.interval.reviewed_read_at");
+    const start = Date.parse(lower);
+    const end = Date.parse(upper);
+    const observedPending = pending_read_at === undefined ? start : Date.parse(pending_read_at);
+    if (
+      start < end &&
+      start <= observedPending &&
+      observedPending <= end &&
+      (reviewed_read_at === undefined || Date.parse(reviewed_read_at) === end)
+    ) {
+      return {
+        lower,
+        upper,
+        pending_receipt,
+        reviewed_receipt,
+        ...(pending_read_at === undefined ? {} : { pending_read_at }),
+        ...(reviewed_read_at === undefined ? {} : { reviewed_read_at }),
+      };
     }
   } catch {
     return;

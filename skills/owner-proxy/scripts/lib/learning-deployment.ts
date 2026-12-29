@@ -88,6 +88,7 @@ export async function observeDeploymentLearning(
     if (decision.proxyAct) continue;
     const cutoff = coverCutoff(records, decision);
     if (cutoff === undefined) continue;
+    const coverCutoffAt = new Date(cutoff).toISOString();
     if (Date.parse(at) <= cutoff) {
       if (interval && Date.parse(interval.upper) >= cutoff) {
         records.push(
@@ -100,6 +101,7 @@ export async function observeDeploymentLearning(
               source_entry: entry.id,
               link,
               reason: "cover_cutoff_straddled",
+              cover_cutoff_at: coverCutoffAt,
               decision_interval: interval,
             })
           )
@@ -107,7 +109,7 @@ export async function observeDeploymentLearning(
       }
       continue;
     }
-    const answer = await record(config, ledger, decision);
+    const answer = await record(config, ledger, { ...decision, coverCutoffAt });
     if (answer) records.push(answer);
   }
 }

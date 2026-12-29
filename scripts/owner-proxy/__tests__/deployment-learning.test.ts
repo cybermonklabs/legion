@@ -36,7 +36,8 @@ test("deployment learning uses audit time or a complete post-cover source interv
       return writes;
     };
     const bounds = (lower, upper) => ({ interval: {
-      lower, upper, pending_receipt: 'pending-source-read', reviewed_receipt: 'approved-source-read'
+      lower, upper, pending_receipt: 'pending-source-read', reviewed_receipt: 'approved-source-read',
+      pending_read_at: lower, reviewed_read_at: upper,
     } });
     console.log(JSON.stringify({
       exact: await observed(${JSON.stringify(after)}, { audit_receipt: 'audit-source-event' }),
@@ -57,6 +58,7 @@ test("deployment learning uses audit time or a complete post-cover source interv
       trigger: "direct",
       answered_at: after,
       audit_receipt: "audit-source-event",
+      cover_cutoff_at: cutoff,
     },
   ]);
   expect(full).toMatchObject([
@@ -64,11 +66,14 @@ test("deployment learning uses audit time or a complete post-cover source interv
       type: "owner_answer",
       trigger: "direct",
       observed_at: latest,
+      cover_cutoff_at: cutoff,
       decision_interval: {
         lower: after,
         upper: latest,
         pending_receipt: "pending-source-read",
         reviewed_receipt: "approved-source-read",
+        pending_read_at: after,
+        reviewed_read_at: latest,
       },
     },
   ]);
@@ -77,11 +82,14 @@ test("deployment learning uses audit time or a complete post-cover source interv
     {
       type: "learning_attribution",
       reason: "cover_cutoff_straddled",
+      cover_cutoff_at: cutoff,
       decision_interval: {
         lower: before,
         upper: after,
         pending_receipt: "pending-source-read",
         reviewed_receipt: "approved-source-read",
+        pending_read_at: before,
+        reviewed_read_at: after,
       },
     },
   ]);
