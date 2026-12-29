@@ -2928,9 +2928,7 @@ test("a change of the delivery targets' rows draws no text of a targeted message
     await act(() => queryClient.invalidateQueries({ queryKey: ["agent-states"] }));
     await waitFor(() => expect(screen.queryAllByText(unsupported)).toHaveLength(0));
     expect(
-      screen
-        .getAllByRole("button", { name: "Use Send instead" })
-        .map((b) => b.hasAttribute("disabled"))
+      screen.getAllByRole("button", { name: "Send again" }).map((b) => b.hasAttribute("disabled"))
     ).toEqual([false, false]);
     expect(bodies, "the message's text and its reply's are not drawn again").not.toHaveBeenCalled();
   } finally {

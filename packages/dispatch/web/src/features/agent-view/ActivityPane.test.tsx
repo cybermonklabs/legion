@@ -176,7 +176,7 @@ test("a session whose work was cleared says so in the pane", () => {
   cleanup();
   render(<ActivityPane id="pane" />);
   expect(screen.getByTestId("agent-activity-pane")).toHaveTextContent(
-    "Waiting for the session to report its work."
+    "Nothing to show until the session reports its work."
   );
 });
 
@@ -225,6 +225,61 @@ describe("the pills", () => {
       expect(row).toBeVisible();
     }
     await waitFor(() => expect(subagents).toHaveFocus());
+  });
+
+  function marks(): (string | undefined)[] {
+    return [...screen.getByTestId("agent-activity-pills").querySelectorAll("button")].map(
+      (pill) => {
+        const mark = pill.querySelector("svg");
+        return mark?.dataset["pillMark"] ?? mark?.dataset["statusGlyph"];
+      }
+    );
+  }
+
+  test.each([
+    ["nothing begun", ["pending", "blocked"], "0/2 done \u00b7 Entry 0", "todo"],
+    ["one in progress", ["in_progress", "pending"], "0/2 done \u00b7 Entry 0", "begun"],
+    ["one done and none in progress", ["completed", "pending"], "1/2 done \u00b7 Entry 1", "begun"],
+    ["the rest blocked", ["completed", "blocked"], "1/2 done", "begun"],
+    ["all done", ["completed", "completed"], "2/2 done", "done"],
+    ["all done but one dropped", ["completed", "abandoned"], "1/1 done", "done"],
+  ] as const)("the to-do pill with %s", (_name, statuses, words, mark) => {
+    const entries = statuses.map((status, index) => ({ content: `Entry ${index}`, status }));
+    render(pillsPage({ plan: planOf(entries) }));
+    expect(pills()).toEqual([words]);
+    expect(marks()).toEqual([mark]);
+  });
+
+  test.each([
+    ["one that runs beside one that failed", ["failed", "running"], "1 running", "turning"],
+    ["one that failed and one that waits", ["pending", "failed"], "1 failed", "failed"],
+    ["one that waits and one that was stopped", ["incomplete", "pending"], "0 running", "todo"],
+    ["one that was stopped", ["completed", "incomplete"], "0 running", "retracted"],
+    ["each one done", ["completed", "completed"], "0 running", "done"],
+  ] as const)("the subagents pill with %s", (_name, states, words, mark) => {
+    const list = states.map((state, index) => child(`${index}`, { state }));
+    render(pillsPage({ subagents: subagentsOf(list) }));
+    expect(pills()).toEqual([`2 subagents \u00b7 ${words}`]);
+    expect(marks()).toEqual([mark]);
+  });
+
+  test("only the mark of a running subagent turns, and not for a reader who asked for less motion", () => {
+    render(pillsPage({ plan: PLAN, subagents: subagentsOf([child("A")]) }));
+    const [todo, subagents] = screen
+      .getByTestId("agent-activity-pills")
+      .querySelectorAll("[data-pill-mark]");
+    expect(todo).not.toHaveClass("animate-spin");
+    expect(subagents).toHaveClass("animate-spin", "motion-reduce:animate-none");
+  });
+
+  test("the arrow points to where the list opens, and back down while it is open", async () => {
+    render(pillsPage({ plan: PLAN }));
+    const pill = screen.getByRole("button", { name: /1\/4 done/u });
+    const arrow = pill.querySelector("svg:not([data-pill-mark])")?.parentElement;
+    expect(arrow).toHaveClass("rotate-180");
+    await userEvent.click(pill);
+    await screen.findByRole("dialog", { name: "To-do" });
+    expect(arrow).not.toHaveClass("rotate-180");
   });
 
   test("a list that is open when the work is cleared keeps its rows until the reader closes it", async () => {
