@@ -175,7 +175,8 @@ Opening the plain Inbox address restores that view, and the drawer uses the same
 Opening a shared Inbox address shows the view in the link and saves nothing.
 A field filter, sort or grouping that you change there is saved as it then stands, and your other saved choices stay.
 **Clear filters** clears your saved field filters too, and keeps your saved sort and grouping.
-When your filters leave nothing to show, the list says `Nothing matches these filters`, with its own **Clear filters** button under that line at every width.
+When your filters leave nothing to show and the search box is empty, the list says `Nothing matches these filters`, with its own **Clear filters** button under that line at every width.
+With words in the search box, the list says `Nothing matches this text` instead, whatever filters are on, and has no **Clear filters** button under it.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
 agent sessions as you. Pending ones are listed under **Credential requests**, above the list.
