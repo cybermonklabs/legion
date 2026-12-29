@@ -36,7 +36,7 @@ function ShownImage({
   const bytes = useQuery({
     queryFn: ({ signal }) => readAgentStreamImage(sessionId, image.cursor, type, signal),
     queryKey: ["agent-stream-image", sessionId, image.cursor],
-    staleTime: Number.POSITIVE_INFINITY,
+    staleTime: "static",
   });
   const src = useObjectUrl(bytes.data);
   const format = type.slice("image/".length).toUpperCase();
