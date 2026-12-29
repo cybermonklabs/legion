@@ -1323,7 +1323,11 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		if event.failure != nil || event.owner == "" {
 			continue
 		}
-		item, err := scopedEnvelope(event.event, event.slug, event.record, event.visibility)
+		carried := event.event
+		if event.mayBeSent {
+			carried.Seq++
+		}
+		item, err := scopedEnvelope(carried, event.slug, event.record, event.visibility)
 		if err == nil {
 			if err = item.Validate(); err != nil {
 				err = fmt.Errorf("validate envelope: %w", err)
