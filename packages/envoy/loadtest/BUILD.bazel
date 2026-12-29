@@ -1775,7 +1775,6 @@ filegroup(
 # gazelle:exclude live_test.go
 # gazelle:exclude plandocs_test.go
 # gazelle:exclude register_test.go
-# gazelle:exclude sessions_listed_test.go
 # gazelle:exclude relay_test.go
 # gazelle:exclude replay_record_test.go
 # gazelle:exclude routes_test.go
