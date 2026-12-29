@@ -83,6 +83,9 @@ jobs:
           df -i / || true
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: &checkout-stall
+          GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
+          GIT_HTTP_LOW_SPEED_TIME: '120'
         with:
           ref: ${{ github.event.pull_request.base.sha || github.event.after }}
           # The full worktree needs the head's blobs before it can run CI.
@@ -92,6 +95,7 @@ jobs:
       - name: Check out the pull request merge commit
         if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: *checkout-stall
         with:
           path: source
           # The full worktree needs the head's blobs before it can run CI.
@@ -296,7 +300,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
-            echo 'Full selection checks the test inventory.'
+            echo 'Main cache checks the test inventory on pushes to main.'
             exit 0
           fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
@@ -516,6 +520,7 @@ jobs:
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
+            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); fi
             if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
