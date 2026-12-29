@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsurl"
@@ -103,6 +104,10 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	if err != nil {
 		return NATSCallout{}, err
 	}
+	tokenFile := strings.TrimSpace(getenv(natscred.ServiceTokenFileEnvVar))
+	if serverNames != nil && tokenFile == "" {
+		return NATSCallout{}, fmt.Errorf("%s and the %s entry of %s have connections cut, and %s is not set: name the file with the broker's own token for the hub, by which it signs in to cut them", NATSServerNamesVariable, NATSConnectionCut, NATSServicesVariable, natscred.ServiceTokenFileEnvVar)
+	}
 	settings := NATSCallout{
 		SeedFile:         strings.TrimSpace(getenv("BROKER_NATS_SEED_FILE")),
 		IssuerSeedFile:   strings.TrimSpace(getenv("BROKER_NATS_ISSUER_SEED_FILE")),
@@ -111,6 +116,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		Account:          account,
 		ClickHouseIssuer: clickHouseIssuer,
 		ServerNames:      serverNames,
+		ServiceTokenFile: tokenFile,
 		SessionPaths:     sessionPaths,
 	}
 	for index, entry := range strings.Split(getenv("BROKER_NATS_URLS"), ",") {

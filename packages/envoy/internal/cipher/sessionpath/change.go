@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -29,6 +30,8 @@ func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (c
 // A change takes its time only when it holds the session's row and has its lock on the table of
 // changes. So each login that read the path before is older than that time, each login after it
 // waits, and ChangedSince waits for a change that has its time and is not written yet.
+//
+// The same transaction writes the row that has the connections by the replaced path cut (ends.Store).
 func (s Store) Change(ctx context.Context, rules Rules, r ChangeRequest) (Changed, *ChangeRefused, error) {
 	if refused := r.refusedAlone(rules); refused != nil {
 		return Changed{}, refused, nil
@@ -190,7 +193,7 @@ func (s Store) madeBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (*Rec
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('session-path-transfer ' || $1, 0))`, r.Transfer); err != nil {
 		return nil, fmt.Errorf("sessionpath: wait for the transfer's other request: %w", err)
 	}
-	made, err := scanChange(tx.QueryRow(ctx, `select `+changeColumns+` from `+s.table("session_path_changes")+` c
+	made, err := scanChange(tx.QueryRow(ctx, `select `+s.changeColumns()+` from `+s.table("session_path_changes")+` c
 		where c.session = $1 and c.transfer = $2 and c.to_path = $3`, r.Session, r.Transfer, r.To))
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -329,14 +332,39 @@ func (s Store) usesOf(ctx context.Context, tx pgx.Tx, r ChangeRequest) (transfer
 	return uses, nil
 }
 
+func (s Store) endPath(ctx context.Context, tx pgx.Tx, session, next string) (cut *int64, err error) {
+	var link string
+	err = tx.QueryRow(ctx, `select p.link from `+s.table("session_paths")+` p where p.session = $1 and p.link <> '' and p.link <> $2 and `+counts,
+		session, next).Scan(&link)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("sessionpath: read the path that ends: %w", err)
+	}
+	number, err := ends.Store{Schema: s.Schema}.Write(ctx, tx, "path", link, "path_changed")
+	if err != nil {
+		return nil, err
+	}
+	return &number, nil
+}
+
 func (s Store) setPath(ctx context.Context, tx pgx.Tx, session string, path Path, link string, at time.Time) error {
+	_, err := s.replacePath(ctx, tx, session, path, link, at)
+	return err
+}
+
+func (s Store) replacePath(ctx context.Context, tx pgx.Tx, session string, path Path, link string, at time.Time) (cut *int64, err error) {
+	if cut, err = s.endPath(ctx, tx, session, link); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(ctx, `update `+s.table("session_paths")+` as p set path = $2, link = $3, set_at = $4, used_at = $4,
 			holder = case when `+counts+` then p.holder end, programs = case when `+counts+` then p.programs end, actor = p.actor and `+counts+`
 		where p.session = $1`,
 		session, path, link, at); err != nil {
-		return fmt.Errorf("sessionpath: store the path: %w", err)
+		return nil, fmt.Errorf("sessionpath: store the path: %w", err)
 	}
-	return nil
+	return cut, nil
 }
 
 func (s Store) mendAnUnknownPath(ctx context.Context, tx pgx.Tx, r ChangeRequest, made *RecordedChange) (bool, error) {
@@ -365,14 +393,15 @@ func (s Store) mendAnUnknownPath(ctx context.Context, tx pgx.Tx, r ChangeRequest
 }
 
 func (s Store) record(ctx context.Context, tx pgx.Tx, r ChangeRequest, c Change) (Changed, error) {
-	if err := s.setPath(ctx, tx, r.Session, c.To, c.Link, c.At); err != nil {
+	cut, err := s.replacePath(ctx, tx, r.Session, c.To, c.Link, c.At)
+	if err != nil {
 		return Changed{}, err
 	}
 	made := RecordedChange{Change: c}
 	if err := tx.QueryRow(ctx, `insert into `+s.table("session_path_changes")+` as c
-			(session, place, transfer, from_path, to_path, link, at, from_path_ends, changed_by)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning clock_timestamp() >= c.from_path_ends`,
-		r.Session, c.Place, c.Transfer, c.From, c.To, c.Link, c.At, c.FromPathEnds, r.By).Scan(&made.FromPathEnded); err != nil {
+			(session, place, transfer, from_path, to_path, link, at, from_path_ends, changed_by, cut_number)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning clock_timestamp() >= c.from_path_ends`,
+		r.Session, c.Place, c.Transfer, c.From, c.To, c.Link, c.At, c.FromPathEnds, r.By, cut).Scan(&made.FromPathEnded); err != nil {
 		return Changed{}, fmt.Errorf("sessionpath: record the change: %w", err)
 	}
 	return answer(c.To, &made), nil
@@ -398,7 +427,7 @@ func (s Store) Read(ctx context.Context, session string) (State, error) {
 		if err != nil && !errors.Is(err, ErrUnknownPath) {
 			return false, err
 		}
-		rows, err := tx.Query(ctx, `select `+changeColumns+` from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place`, session)
+		rows, err := tx.Query(ctx, `select `+s.changeColumns()+` from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place`, session)
 		if err != nil {
 			return false, fmt.Errorf("sessionpath: read the changes: %w", err)
 		}
@@ -439,7 +468,7 @@ func (s Store) ChangedSince(ctx context.Context, since time.Time, after string, 
 		rows, err := tx.Query(ctx, `with changed as (
 				select distinct c.session from `+changes+` c where c.at >= $1 and c.session > $2 order by c.session limit $3
 			)
-			select changed.session, coalesce(p.path, ''), `+changeColumns+`
+			select changed.session, coalesce(p.path, ''), `+s.changeColumns()+`
 			from changed
 			cross join lateral (select * from `+changes+` c where c.session = changed.session order by c.place desc limit 1) c
 			left join `+s.table("session_paths")+` p on p.session = changed.session and `+counts+`
