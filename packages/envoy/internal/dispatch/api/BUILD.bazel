@@ -394,6 +394,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/answertreetest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/searchcorpus",
         "//packages/envoy/internal/dispatch/api/speedcorpus",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/apptest",
@@ -1081,6 +1082,8 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
+# The phrase case clones its corpus (searchcorpus.PhraseFilled) from the archive
+# //bazel/postgres:search_corpus_snapshot holds, which its service restores, instead of writing it.
 # keep
 go_test_part(
     name = "api_phrase_bound_test",
@@ -1094,6 +1097,7 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
     env = _API_ENV,
+    services = ["postgres_search_corpus"],
     shared = True,
     tags = ["resources:memory:1400"],
 )
