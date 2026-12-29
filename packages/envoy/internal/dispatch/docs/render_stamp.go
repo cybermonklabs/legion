@@ -23,7 +23,7 @@ const RenderStampValues = `(select version from head),
 		(select u.xmin::text from doc_updates u
 			where u.artifact_id = $1 and u.version = (select version from head))`
 
-func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) RenderStamp {
+func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node, schema pmdoc.Schema) RenderStamp {
 	if tree == nil {
 		return RenderStamp{}
 	}
@@ -34,7 +34,7 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 		return RenderStamp{}
 	}
 	renderer := pmdoc.RendererVersion
-	return RenderStamp{Token: &token, Renderer: &renderer, SchemaDigest: pmdoc.ServedSchema().Digest()}
+	return RenderStamp{Token: &token, Renderer: &renderer, SchemaDigest: schema.Digest()}
 }
 
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
@@ -45,7 +45,7 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	if rendered.tree == nil || rendered.markdown != markdown {
 		return RenderStamp{}
 	}
-	return renderStampOf(l.logger(), artifactID, rendered.tree)
+	return renderStampOf(l.logger(), artifactID, rendered.tree, l.schemaOf(artifactID))
 }
 
 var storedVersionSQL = `
@@ -63,6 +63,10 @@ var storedVersionSQL = `
 func (s *Service) storedText(ctx context.Context, artifactID string) (versions.Stored, string, bool, error) {
 	if _, joined := txFromContext(ctx); joined {
 		return versions.Stored{}, "", false, nil
+	}
+	schema, _ := ctx.Value(pinnedSchemaKey{}).(pmdoc.Schema)
+	if schema == (pmdoc.Schema{}) {
+		schema = pmdoc.ServedSchema()
 	}
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
 		return versions.Stored{}, "", false, err
@@ -86,11 +90,11 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 		return versions.Stored{}, "", false, nil
 	}
 	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row ||
-		!pmdoc.ServedSchema().MatchesStoredDigest(*schemaDigest) {
+		!schema.MatchesStoredDigest(*schemaDigest) {
 		return versions.Stored{}, "", false, nil
 	}
 	rendering := s.renderingOf(live)
-	if rendering == nil || !rendering.allClassified() || rendering.loadedUnder != pmdoc.ServedSchema() {
+	if rendering == nil || !rendering.allClassified() || rendering.loadedUnder != schema {
 		return versions.Stored{}, "", false, nil
 	}
 	if hook := s.commitHooks.beforeStoredTextCounts.Load(); hook != nil {

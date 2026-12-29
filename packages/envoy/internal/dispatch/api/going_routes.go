@@ -147,7 +147,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.startGoingRun(answering, card, cancel, origin, request, caller, page)
 	})
 	answer := request
-	shapeBuilt(wantsDisplayTrees(r), answer.shape)
+	shapeBuilt(r.Context(), wantsDisplayTrees(r), answer.shape)
 	s.storeDisplayTrees(r.Context(), request.ID, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }

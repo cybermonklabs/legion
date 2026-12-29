@@ -588,7 +588,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	if settled {
 		return http.StatusOK, approvalRequestResponse{Ask: nil, ArtifactID: artifact.ID, Version: version,
-			Approval:       newArtifactApprovalRead(*artifact.Approval, trees),
+			Approval:       newArtifactApprovalRead(r.Context(), *artifact.Approval, trees),
 			Coverage:       coverage,
 			CoverageUnread: coverageUnread}, true
 	}
@@ -669,11 +669,11 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	var askAnswer *shapedAsk
 	if ask != nil {
-		read := newShapedAsk(*ask, trees)
+		read := newShapedAsk(r.Context(), *ask, trees)
 		askAnswer = &read
 	}
 	return status, approvalRequestResponse{Ask: askAnswer, ArtifactID: artifact.ID, Version: version,
-		Approval:       newArtifactApprovalRead(approval, trees),
+		Approval:       newArtifactApprovalRead(r.Context(), approval, trees),
 		Coverage:       coverage,
 		CoverageUnread: coverageUnread,
 		SpecForm:       formSummary}, true

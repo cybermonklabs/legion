@@ -763,7 +763,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		}
 	}
 	listed := pageOf(items, query.pageQuery)
-	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
+	shapeBuilt(r.Context(), wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range listed.Items {
 			row := &listed.Items[index]
 			reader.textIn(texttrees.ModeOfKind(row.Kind), &row.ExcerptTree, row.Excerpt)

@@ -712,6 +712,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	}
 	again := false
 	made, err := underDocumentSchema(ctx, artifactID, func() (seedWrite, error) {
+		schema := pmdoc.ServedSchema()
 		if again && judged {
 			if err := judgment.judge(); err != nil {
 				return seedWrite{}, err
@@ -738,7 +739,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		return seedWrite{
 			rendered: seeded, read: read, update: update, askBlocks: askBlockIDs(seeded.tree),
 			owes:  !isVersionedSeed(ctx) || seedOwesSettlement(seeded.tree),
-			whole: wholeText{markdown: seeded.markdown, schemaVersion: pmdoc.DocumentSince(seeded.tree), stamp: renderStampOf(s.logger, artifactID, seeded.tree)},
+			whole: wholeText{markdown: seeded.markdown, schemaVersion: pmdoc.DocumentSince(seeded.tree), stamp: renderStampOf(s.logger, artifactID, seeded.tree, schema)},
 		}, nil
 	})
 	if err != nil {
@@ -808,6 +809,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	var written renderedTree
 	var whole wholeText
 	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+		schema := pmdoc.ServedSchema()
 		unchanged = false
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
@@ -867,7 +869,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			return &textRefusalError{err}
 		}
 		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
-		whole = wholeText{markdown: canonical, schemaVersion: pmdoc.DocumentSince(target), stamp: renderStampOf(s.logger, artifactID, target), repaired: repairing}
+		whole = wholeText{markdown: canonical, schemaVersion: pmdoc.DocumentSince(target), stamp: renderStampOf(s.logger, artifactID, target, schema), repaired: repairing}
 		if !repairing && currentMarkdown == canonical {
 			unchanged = true
 			return nil
@@ -1255,6 +1257,18 @@ func (s *Service) TextWithSchemaVersion(ctx context.Context, artifactID string) 
 }
 
 func (s *Service) latestText(ctx context.Context, artifactID string, withToken bool) (versions.Stored, string, error) {
+	type latestRead struct {
+		stored versions.Stored
+		token string
+	}
+	read, err := underOneSchema(ctx, func(ctx context.Context, _ pmdoc.Schema) (latestRead, error) {
+		stored, token, err := s.latestTextUnder(ctx, artifactID, withToken)
+		return latestRead{stored: stored, token: token}, err
+	})
+	return read.stored, read.token, err
+}
+
+func (s *Service) latestTextUnder(ctx context.Context, artifactID string, withToken bool) (versions.Stored, string, error) {
 	stored, token, served, err := s.storedText(ctx, artifactID)
 	if err != nil || served {
 		return stored, token, err
@@ -2628,6 +2642,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered renderedTree, removals func() error) (stagedVersion, error) {
 	again := false
 	return underDocumentSchema(ctx, artifactID, func() (stagedVersion, error) {
+		schema := pmdoc.ServedSchema()
 		if removals != nil {
 			if err := removals(); err != nil {
 				return stagedVersion{}, err
@@ -2642,7 +2657,7 @@ func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered 
 			}
 		}
 		again = true
-		return stagedVersion{rendered: made, stamp: renderStampOf(s.logger, artifactID, made.tree), since: pmdoc.DocumentSince(made.tree)}, nil
+		return stagedVersion{rendered: made, stamp: renderStampOf(s.logger, artifactID, made.tree, schema), since: pmdoc.DocumentSince(made.tree)}, nil
 	})
 }
 

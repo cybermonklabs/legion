@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"log/slog"
@@ -34,7 +35,7 @@ func attachEventTrees(events []model.Event, reader *displayTreeReader) {
 }
 
 func eventDisplayTrees(event model.Event) map[string]json.RawMessage {
-	reader := builtDisplayTrees(true)
+	reader := builtDisplayTrees(context.Background(), true)
 	events := []model.Event{event}
 	attachEventTrees(events, reader)
 	reader.resolve()

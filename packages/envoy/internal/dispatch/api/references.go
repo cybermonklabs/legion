@@ -212,7 +212,7 @@ func (s *server) readReferences(
 	reader := s.readDisplayTrees(r.Context(), trees)
 	answer := graphReferencesRead{
 		Node:         graphNodeRead{GraphNode: node},
-		Edges:        graphEdgeReads(edges, trees, footnotes.excerpts, s.graphExcerptsHidden(listed, trees)),
+		Edges:        graphEdgeReads(r.Context(), edges, trees, footnotes.excerpts, s.graphExcerptsHidden(listed, trees)),
 		UnknownKinds: unknownKinds,
 	}
 	answer.Node.shape(reader, footnotes, prefixes)
@@ -1169,7 +1169,7 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 			answer.Outgoing[i].Artifact = &projected
 		}
 	}
-	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
+	registerBacklinkExcerpts(r.Context(), answer.ReferencedBy, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)
 }
 

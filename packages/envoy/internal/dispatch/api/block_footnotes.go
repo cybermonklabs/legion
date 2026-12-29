@@ -43,7 +43,7 @@ func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *
 			*field = displaymodel.DisplayTree(shown)
 			return
 		}
-		*field = displaymodel.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode))
+		*field = displaymodel.DisplayTree(builtDisplayTreeUnder(trees.schema, pmdoc.TextSum(markdown), markdown, mode))
 	}, pmdoc.WithStandInDefinitions(markdown, source.labels))
 }
 

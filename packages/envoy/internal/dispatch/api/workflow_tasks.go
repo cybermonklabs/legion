@@ -87,7 +87,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.provesProjectDaemon)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
 	if wantsDisplayTrees(r) {
-		trees := builtDisplayTrees(true)
+		trees := builtDisplayTrees(r.Context(), true)
 		read := issueWorkflowRead{
 			issueWorkflowSnapshot: answer,
 			Attempts:              make([]workflowAttemptRead, len(answer.Attempts)),

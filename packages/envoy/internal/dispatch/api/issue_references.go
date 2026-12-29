@@ -48,7 +48,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	var answer bytes.Buffer
-	if err := json.NewEncoder(&answer).Encode(newIssueReferencesRead(model.IssueReferences{
+	if err := json.NewEncoder(&answer).Encode(newIssueReferencesRead(r.Context(), model.IssueReferences{
 		Members:    members,
 		Truncated:  false,
 		Links:      read.Links,

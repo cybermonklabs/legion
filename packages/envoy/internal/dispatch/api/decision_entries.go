@@ -374,7 +374,7 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			registerBlockTree(reader, pmdoc.DisplayLatest, &reading.TextTree, withoutPrefix(deref(reading.Text), prefixes[reading.Node]), source)
 		}
 	}
-	shapeBuilt(reader != nil, func(cuts *displayTreeReader) {
+	shapeBuilt(ctx, reader != nil, func(cuts *displayTreeReader) {
 		for _, entry := range entries {
 			for at := range entry.Shaped {
 				to := &entry.Shaped[at].To

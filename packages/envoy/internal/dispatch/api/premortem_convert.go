@@ -762,7 +762,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	s.publish(ctx, events...)
 	s.deps.Docs.CountRoomSyncSends(report.sends)
-	shapeBuilt(wantsDisplayTrees(r), report.shape)
+	shapeBuilt(ctx, wantsDisplayTrees(r), report.shape)
 	if !report.DryRun {
 		s.storeDisplayTrees(ctx, r.PathValue("key"), walkedTexts(report.texts)...)
 	}

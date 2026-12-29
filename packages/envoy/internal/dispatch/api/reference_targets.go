@@ -123,7 +123,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
 	}
-	referenceTargetNameTrees(answers, pieces, trees != nil)
+	referenceTargetNameTrees(ctx, answers, pieces, trees != nil)
 	return answers, nil
 }
 
@@ -159,8 +159,8 @@ var nameTreeKinds = []string{
 	graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, graphstore.KindLensKind,
 }
 
-func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, pieces []bool, trees bool) {
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+func referenceTargetNameTrees(ctx context.Context, answers []displaymodel.ReferenceTarget, pieces []bool, trees bool) {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
 				reader.firstLineIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name, pieces[index])

@@ -746,7 +746,7 @@ func commentsToFill() []model.Comment {
 }
 
 func builtShapedComments(comments []model.Comment, trees bool) []shapedComment {
-	reader := builtDisplayTrees(trees)
+	reader := builtDisplayTrees(context.Background(), trees)
 	reads := shapedComments(comments, reader)
 	reader.resolve()
 	return reads

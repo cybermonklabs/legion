@@ -103,8 +103,8 @@ func buildDisplayTrees(count int, build func(index int)) {
 	wait.Wait()
 }
 
-func shapeBuilt(trees bool, shape func(reader *displayTreeReader)) {
-	reader := builtDisplayTrees(trees)
+func shapeBuilt(ctx context.Context, trees bool, shape func(reader *displayTreeReader)) {
+	reader := builtDisplayTrees(ctx, trees)
 	shape(reader)
 	reader.resolve()
 }
@@ -248,9 +248,9 @@ func askOptionReads(options []model.AskOption) []askOptionRead {
 	return reads
 }
 
-func newShapedAsk(ask model.Ask, trees bool) shapedAsk {
+func newShapedAsk(ctx context.Context, ask model.Ask, trees bool) shapedAsk {
 	read := shapedAsk{Ask: ask}
-	shapeBuilt(trees, read.shape)
+	shapeBuilt(ctx, trees, read.shape)
 	return read
 }
 
@@ -359,9 +359,9 @@ func (c *shapedComment) shape(reader *displayTreeReader) {
 	reader.body(&c.BodyTree, c.Comment.Body)
 }
 
-func newShapedComment(comment model.Comment, trees bool) shapedComment {
+func newShapedComment(ctx context.Context, comment model.Comment, trees bool) shapedComment {
 	read := shapedComment{Comment: comment}
-	shapeBuilt(trees, read.shape)
+	shapeBuilt(ctx, trees, read.shape)
 	return read
 }
 
@@ -390,9 +390,9 @@ func (m *shapedMessage) shape(reader *displayTreeReader) {
 	reader.body(&m.BodyTree, m.Message.Body)
 }
 
-func newShapedMessage(message model.Message, trees bool) shapedMessage {
+func newShapedMessage(ctx context.Context, message model.Message, trees bool) shapedMessage {
 	read := shapedMessage{Message: message}
-	shapeBuilt(trees, read.shape)
+	shapeBuilt(ctx, trees, read.shape)
 	return read
 }
 
@@ -442,9 +442,9 @@ func (a *artifactRead) shape(reader *displayTreeReader) {
 	}
 }
 
-func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) displaymodel.ArtifactApprovalWithTree {
+func newArtifactApprovalRead(ctx context.Context, approval model.ArtifactApproval, trees bool) displaymodel.ArtifactApprovalWithTree {
 	read := displaymodel.ArtifactApprovalWithTree{ArtifactApproval: approval}
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		reader.textOf(&read.ReasonTree, approval.Reason)
 	})
 	return read

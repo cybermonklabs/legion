@@ -152,7 +152,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	s.publish(r.Context(), events...)
-	shapeBuilt(wantsDisplayTrees(r), created.attachTrees)
+	shapeBuilt(r.Context(), wantsDisplayTrees(r), created.attachTrees)
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }
 
@@ -413,7 +413,7 @@ func (s *server) writeBroadcast(
 		events = append(events, event)
 		message.Deliveries = []model.MessageDelivery{attempt}
 		sent.Recipients = append(sent.Recipients, broadcastRecipient{
-			SessionID: recipient.sessionID, Message: newShapedMessage(message, false), Replies: []shapedMessage{},
+			SessionID: recipient.sessionID, Message: newShapedMessage(ctx, message, false), Replies: []shapedMessage{},
 		})
 	}
 	if s.beforeDeliveryCommit != nil {

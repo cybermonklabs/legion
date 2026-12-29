@@ -66,11 +66,11 @@ type displayTreeReader struct {
 	err        error
 }
 
-func (r *displayTreeReader) primeDisplayTrees(stored map[texttrees.Key]json.RawMessage) {
+func (r *displayTreeReader) primeDisplayTrees(schema pmdoc.Schema, stored map[texttrees.Key]json.RawMessage) {
 	if r == nil {
 		return
 	}
-	r.read, r.primed, r.readSchema = stored, true, pmdoc.ServedSchema()
+	r.read, r.primed, r.readSchema = stored, true, schema
 }
 
 type readDisplayText struct {
@@ -98,11 +98,11 @@ func (s *server) readDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode,
 	return &displayTreeReader{server: s, ctx: ctx, mode: mode}
 }
 
-func builtDisplayTrees(trees bool) *displayTreeReader {
+func builtDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
 	if !trees {
 		return nil
 	}
-	return &displayTreeReader{mode: pmdoc.DisplayLatest}
+	return &displayTreeReader{ctx: ctx, mode: pmdoc.DisplayLatest}
 }
 
 func (r *displayTreeReader) text(field *displaymodel.DisplayTree, markdown string) {
@@ -182,15 +182,19 @@ func (r *displayTreeReader) resolve() {
 	if r == nil || len(r.texts) == 0 {
 		return
 	}
-	missing, schema, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) ([]int, error) {
+	ctx := r.ctx
+	missing, schema, err := underDisplaySchema(r.ctx, func(ctx context.Context, schema pmdoc.Schema) ([]int, error) {
 		r.schema = schema
+		r.ctx = ctx
 		for index := range r.texts {
 			r.texts[index].tree = nil
 		}
 		return r.resolveUnder(schema), nil
 	})
+	r.ctx = ctx
 	if err != nil {
 		r.err = err
+		displayFailure(r.ctx, err)
 		return
 	}
 	r.schema = schema
@@ -198,10 +202,6 @@ func (r *displayTreeReader) resolve() {
 		slot := &r.texts[index]
 		if slot.tree == nil {
 			continue
-		}
-		pmdoc.PutStoredDisplayTreeUnder(schema, slot.key.Sum, slot.key.Mode, slot.tree)
-		if len(slot.exact) > 0 {
-			pmdoc.PutDisplayExactUnder(schema, slot.key.Sum, slot.verdict)
 		}
 		for _, field := range slot.fields {
 			*field = displaymodel.DisplayTree(slot.tree)
@@ -213,6 +213,15 @@ func (r *displayTreeReader) resolve() {
 			*exact = &slot.verdict
 		}
 	}
+	keepDisplayAnswer(r.ctx, func() {
+		for index := range r.texts {
+			slot := &r.texts[index]
+			pmdoc.PutStoredDisplayTreeUnder(schema, slot.key.Sum, slot.key.Mode, slot.tree)
+			if len(slot.exact) > 0 {
+				pmdoc.PutDisplayExactUnder(schema, slot.key.Sum, slot.verdict)
+			}
+		}
+	})
 	r.storeOf(missing)
 }
 
@@ -316,15 +325,17 @@ func (s *server) storeTreesDetached(ctx context.Context, write func(context.Cont
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(ctx))
 	table, hold := texttrees.For(s.deps.Store), s.beforeTreeStore
-	s.detached.Go(func() {
-		if hold != nil {
-			hold()
-		}
-		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
-		defer cancel()
-		if err := write(ctx, table); err != nil {
-			s.log().Warn("dispatch: store display trees failed", append(slices.Clip(attrs), "error", err)...)
-		}
+	keepDisplayAnswer(ctx, func() {
+		s.detached.Go(func() {
+			if hold != nil {
+				hold()
+			}
+			ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
+			defer cancel()
+			if err := write(ctx, table); err != nil {
+				s.log().Warn("dispatch: store display trees failed", append(slices.Clip(attrs), "error", err)...)
+			}
+		})
 	})
 }
 
