@@ -145,7 +145,7 @@ func (c *RoleServiceClient) RoleHolder(ctx context.Context, role string) (Holder
 	if err != nil {
 		return Holder{}, undecided(AnswerUnreadable, 0, fmt.Errorf("its answer cannot be read: %w", err))
 	}
-	holder := Holder{Epoch: lease.HolderEpoch, Side: RoleService}
+	holder := Holder{Side: RoleService}
 	switch lease.Result {
 	case native.LeaseResultNotAllowed:
 		return Holder{}, failed(&SetupError{Fault: FaultCaller, Role: role, Fix: callerFix})
