@@ -49,7 +49,7 @@ The product leaves out four kinds of connection:
 - The connection of an index build that still runs when its server stops.
   Postgres keeps that session until the build ends, also after the server has exited.
 
-- A connection whose statement still runs 15 seconds after its connection closed, because the request that sent it ended.
+- A connection whose statement still runs 15 seconds after its connection closed, because the request that sent it ended or its own deadline passed.
   The pool counts it until then, and can open another one after that.
 
 The `gcp:Dispatch` component sets both settings from its `connectionBudget` input and checks at preview that all the declared processes fit the database instance.
@@ -88,7 +88,7 @@ The caller is the first of these that applies:
 
 - `session`: an agent session, by session id.
   It is the session that the token proves and, with a delegated token, the session that acts.
-  With a token that proves no session, it is the session that the request names, if the server accepts that session as the one that makes the request.
+  With a personal token, a service-account token or the shared token, it is the session that the request names, if the server accepts that session as the one that makes the request.
   Most writes name it in `actor`.
   A request that acts for the token's person can also name it in its session parameter.
 
@@ -101,7 +101,7 @@ An unchanged answer or decline checks an unproved body's session before charging
 
 Dispatch can answer a repeated keyed request without running it, for example with the result of its first run, with `KEY_COMMITTED` if that run's write was committed and its result was lost, or with `KEY_IN_FLIGHT` if that run has not stored its result.
 When a run of the request commits a write or stores its result, Dispatch stores with the key the session that the request names and that this run accepted, or none, in place of what the key held.
-If the key holds a session, a repeat that Dispatch answers without running it is charged to that session, provided that it is sent with a token that proves no session, and that Dispatch has read the repeat and found it the same.
+If the key holds a session, a repeat that Dispatch answers without running it is charged to that session, provided that it is sent with a personal token, a service-account token or the shared token, and that Dispatch has read the repeat and found it the same.
 Every other repeat that Dispatch does not run is charged as its own sender's request.
 A release from before migration `20261229043957` does not write the session.
 So during a roll, a key that such a process runs again keeps the session of an earlier run, and a repeat is charged to that session.

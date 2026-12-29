@@ -317,7 +317,8 @@
 // metrics.LimitBuckets, from 5 ms to 60 s, with 300 ms among them.
 //
 // envoy_dispatch_caller_database_seconds_total{caller_kind} counts the database time of each
-// request that writes an access-log line, charged by caller kind: person, session, token or address.
+// request that builds an access-log line, charged by caller kind: person, session, token or address.
+// A full log queue can drop the line without dropping the charge.
 // It has no series for an individual caller.
 // Caller share of database time, below, says which caller a request's time is charged to and
 // describes the per-minute caller-share log.
@@ -525,9 +526,9 @@
 // refuse a build migration that declares a bound, naming it, before anything of it runs.
 // pgmigrate.IndexBuildLockTimeout bounds each of a build's lock waits, except in the deferred index
 // builds (deferredIndexVersion in internal/dispatch/store/store.go), which a migrate run, or a
-// step-off server as it starts serving, applies: they wait for the build's own locks with no
-// lock_timeout (pgmigrate.Locking.ExecNonTransactionalWaiting), while the drop of a leftover before
-// it keeps pgmigrate.IndexBuildLockTimeout, and the lock watch reports the holders.
+// step-off server with the worker role applies as it starts serving: they wait for the build's
+// own locks with no lock_timeout (pgmigrate.Locking.ExecNonTransactionalWaiting), while the drop
+// of a leftover before it keeps pgmigrate.IndexBuildLockTimeout, and the lock watch reports the holders.
 //
 // Nothing stops a build or drop at the Deployment's 600-second progress deadline: the deploy's
 // apply reports a roll whose build or drop runs past it as failed, but a drop continues until its
@@ -702,8 +703,9 @@
 //   - In access: a group's name (LockGroupName), the Slack channels (lockSlackChannels) and an
 //     owner's groups (roomForAGroup). Also a person's machine-login approvals
 //     (store.LockMachineLoginApprovals), the per-person session-owner locks of
-//     accessrule.RecordReachedProjects, and the person's people row, which a change of their kind
-//     takes (SetMemberKind).
+//     accessrule.RecordReachedProjects, a session's tie to its person, which takes that person's
+//     lock shared and then the session's (TieSession), and the person's people row, which a change
+//     of their kind takes (SetMemberKind).
 //   - In delivery: a program's deploys, with its repository's set of programs shared
 //     (lockDeployProgram), the deploys that a verified close compares (LockCheckedDeploys), the
 //     session groups (lockSessionGroups), the change log's lock (queueLockChanges), a merged head's
@@ -767,7 +769,7 @@
 // delete it guards. A lock that a trigger takes waits under the bound of the statement that fires the
 // trigger. A deferred trigger's lock, as priority_members_lock_shared() takes, waits at the commit,
 // where Postgres applies no statement_timeout. A try (pg_try_advisory_lock, for update skip locked)
-// waits for nothing. Five kinds of lock keep a short lock_timeout of their own. The shutdown
+// waits for nothing. Some locks keep a short lock_timeout of their own. Among them, the shutdown
 // settlement's room lock waits 100 ms, since a stopping process leaves a held document's settlement
 // to the next process. Three requests hold back other sessions that queue behind them while they
 // wait, and the next pass tries each again: the meaning vectors partition attach at 500 ms
@@ -775,16 +777,19 @@
 // (guardedDropTextTreePartition) and the write counts' triggers install at 500 ms
 // (store.InstallEmbeddingsWriteCountsTriggers). The text trees' partition key waits 500 ms
 // (withTextTreePartitionKey), since a detach in another process can hold what it needs for most of a
-// minute and its callers try it again. Two waits go through a helper under a lock_timeout of their
-// own: a plan document's write waits 500 ms for its holder's issue, below PostgreSQL's one-second
-// deadlock_timeout, so that it gives up first in a cycle (lockPlanHolderIssue), and the repair of a
-// private project waits an equal share of 2 s for each project that another transaction holds, so
-// that one cannot keep the others open (privateprojects.Writer). A transactional migration's lock
-// waits run under pgmigrate.LockTimeout, or the lock_timeout that the migration sets for itself, and
-// its first locks under pgmigrate.FirstLockTimeout; a concurrent index build's or drop's under
-// pgmigrate.IndexBuildLockTimeout, and the deferred index builds' own statements, whoever applies
-// them, with none. The write phase's owner lock (store.QueueLockOwner) waits past the default like
-// every lock-only statement, and returns at once where the read phase holds it.
+// minute and its callers try it again. Other waits go through a helper under a lock_timeout of
+// their own. Among them, a plan document's write waits 500 ms for its holder's issue, below
+// PostgreSQL's one-second deadlock_timeout, so that it gives up first in a cycle
+// (lockPlanHolderIssue). The repair of a private project waits an equal share of 2 s for each
+// project that another transaction holds, so that one cannot keep the others open
+// (privateprojects.Writer). A verified close that reads exact branches takes its locks under
+// 1 ms, retries contention within a 2 s window, and restores the previous lock_timeout for its writes.
+// A transactional migration's lock waits run under pgmigrate.LockTimeout, or the lock_timeout that
+// the migration sets for itself, and its first locks under pgmigrate.FirstLockTimeout; a concurrent
+// index build's or drop's under pgmigrate.IndexBuildLockTimeout, and the deferred index builds' own
+// statements, whoever applies them, with none. Except for such explicit lock_timeout bounds, the
+// write phase's owner lock (store.QueueLockOwner) waits past the default like every lock-only
+// statement, and returns at once where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
@@ -833,14 +838,15 @@
 // unchanged answer or decline.
 // A repeat of a keyed request that its key answers once it has matched the repeat's content, with a
 // run's stored answer, with KEY_COMMITTED or, once a run committed a write, with KEY_IN_FLIGHT, is
-// logged, where its token proves no session, as the session that the key holds: the one that the
-// request names and that the last run to commit a write or store its answer accepted, a run by a
-// broker token that proved that session included. The key stores it, or none, when a run commits a
-// write and when it stores its answer (request_keys.charged_session); where the key holds none, the
-// repeat is logged as its own caller: its credential or, on a definition's recovered replay, which
-// resolves its caller again, the session that repeat's ?session= names. A direct-conversation read by the shared token, or by a
-// personal or service-account token without the person scope, is logged as the session it reads the
-// conversation as.
+// logged, when sent with a personal token, a service-account token or the shared token, as the
+// session that the key holds: the one that the request names and that the last run to commit a
+// write or store its answer accepted, a run by a broker token that proved that session included.
+// The key stores it, or none, when a run commits a write and when it stores its answer
+// (request_keys.charged_session); where the key holds none, the repeat is logged as its own caller:
+// its credential or, on a definition's recovered replay, which resolves its caller again, the
+// session that repeat's ?session= names. A direct-conversation read by the shared token, or by a
+// personal or service-account token without the person scope, is logged as the session it reads
+// the conversation as.
 //
 // accesslog.Caller supplies each search record's caller_kind and caller_id, and a command run's
 // origin, which its answerer's search records carry. They match the access-log line's caller

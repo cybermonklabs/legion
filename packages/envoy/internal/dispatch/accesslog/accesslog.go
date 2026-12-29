@@ -738,8 +738,9 @@ func NoteBrokerToken(ctx context.Context, writer, session string) {
 
 // NoteActingSession notes the session that a request names, in its session parameter or as its
 // body's actor, where the server accepts that session for the request, or, for a repeat that a
-// request's key answers, the session that the keyed layer stored with the key (ActingSession). It
-// charges the request to that session in place of a credential that proved no session of its own.
+// request's key answers, the session that the keyed layer stored with the key (ActingSession).
+// It charges the request to that session in place of a personal token, a service-account token
+// or the shared token.
 // For a token that NoteToken noted, the access line writes caller_kind=session caller=<session>
 // credential=<kind>:<id> (token:<owner> or service:<subject>) and Shares charges the session, while
 // Caller keeps returning the token's kind and id, so a search record and a command run's origin
@@ -773,9 +774,9 @@ func NoteActingSession(ctx context.Context, session string) {
 // session, and for any other caller. It is cut as the line and Shares cut it (Clip), since a
 // request may name an id as long as its body. The keyed layer stores it with a request's key when
 // the request commits a write and when its answer is stored. From then on, each answer of the key
-// to a repeat whose content it has matched, by a token that proves no session, is charged to that
-// session. Where the key holds none, or the repeat's body was not read, the repeat is charged as
-// its own sender's request.
+// to a repeat whose content it has matched, sent with a personal token, a service-account token or
+// the shared token, is charged to that session. Where the key holds none, or the repeat's body was
+// not read, the repeat is charged as its own sender's request.
 func ActingSession(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
