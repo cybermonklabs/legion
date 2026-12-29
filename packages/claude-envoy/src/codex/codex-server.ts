@@ -29,10 +29,7 @@ import {
   sessionDispatchUrl,
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
-import {
-  createCommandScope,
-  type ShellHostAdapter,
-} from "@legion/envoy-client/shell-host"
+import { createCommandScope, type ShellHostAdapter } from "@legion/envoy-client/shell-host"
 import {
   createEnvoyClient,
   newClientInstanceID,
@@ -2033,7 +2030,9 @@ function startCodexThreadRuntime(
             tell,
             warn,
             shellCommand: (command, line, messageId) =>
-              commandScope.executeCommand(codexShell, bound.session_id, command, line, { messageId }),
+              commandScope.executeCommand(codexShell, bound.session_id, command, line, {
+                messageId,
+              }),
           }),
         reopen,
         startSignal: stopping.signal,

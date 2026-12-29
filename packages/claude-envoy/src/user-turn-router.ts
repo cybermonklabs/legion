@@ -699,7 +699,13 @@ export function createModUserTurnRouter<Effort>(
     const outcome = await options.shellCommand?.(command, body, delivery.id)
     if (outcome === undefined) return
     const commandOutcome =
-      outcome.refusal === "busy" ? "refused" : outcome.refusal !== undefined ? "not_sent" : outcome.started ? "ran" : "refused"
+      outcome.refusal === "busy"
+        ? "refused"
+        : outcome.refusal !== undefined
+          ? "not_sent"
+          : outcome.started
+            ? "ran"
+            : "refused"
     await answer(delivery, outcome.report, { acceptingSessionId, outcome: commandOutcome })
   }
 

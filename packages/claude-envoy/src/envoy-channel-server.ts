@@ -230,11 +230,11 @@ import {
   touchStateFile,
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
+import { createClaudeShellAdapter } from "./shell-adapter"
 import { shorterInterval } from "./shorter-interval"
 import { StartupDeferral } from "./startup-deferral"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
-import { createClaudeShellAdapter } from "./shell-adapter"
 import {
   type ClaudeUserTurnRouterOptions,
   COMMAND_WAITING_MS,

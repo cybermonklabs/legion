@@ -249,7 +249,7 @@ describe("Pi production adapter: createPiShellAdapter", () => {
       "ses_pi_B",
       "sleep 1 && printf pi_B_output",
       "!sleep 1 && printf pi_B_output",
-      { limitMs: 10_000, messageId: "msg_pi_B" },
+      { limitMs: 10_000, messageId: "msg_pi_B" }
     );
     await startedB.promise;
 
@@ -355,7 +355,7 @@ describe("Pi production adapter: createPiShellAdapter", () => {
       "ses_new",
       "printf switched_ok",
       "!printf switched_ok",
-      { limitMs: 10_000, messageId: "msg_new" },
+      { limitMs: 10_000, messageId: "msg_new" }
     );
     await startedNew.promise;
 
@@ -392,7 +392,7 @@ describe("Pi production adapter: createPiShellAdapter", () => {
       "ses_hand_B",
       "sleep 1 && printf hand_B_output",
       "!sleep 1 && printf hand_B_output",
-      { limitMs: 10_000, messageId: "msg_hand_B" },
+      { limitMs: 10_000, messageId: "msg_hand_B" }
     );
     await startedB.promise;
 
@@ -435,23 +435,26 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     });
 
     // Instance starts command on session A
-    const promiseA = instanceScope.executeCommand(
-      adapterA, "ses_A", "sleep 60", "!sleep 60",
-      { limitMs: 30_000, messageId: "msg_A" },
-    );
+    const promiseA = instanceScope.executeCommand(adapterA, "ses_A", "sleep 60", "!sleep 60", {
+      limitMs: 30_000,
+      messageId: "msg_A",
+    });
     await startedA.promise;
 
     // Session switches to B; A's command is still running
-    const promiseB = instanceScope.executeCommand(
-      adapterB, "ses_B", "sleep 60", "!sleep 60",
-      { limitMs: 30_000, messageId: "msg_B" },
-    );
+    const promiseB = instanceScope.executeCommand(adapterB, "ses_B", "sleep 60", "!sleep 60", {
+      limitMs: 30_000,
+      messageId: "msg_B",
+    });
     await startedB.promise;
 
     // Another instance starts command on session C
     const promiseC = otherScope.executeCommand(
-      adapterC, "ses_C", "sleep 1 && printf other_ok", "!sleep 1 && printf other_ok",
-      { limitMs: 10_000, messageId: "msg_C" },
+      adapterC,
+      "ses_C",
+      "sleep 1 && printf other_ok",
+      "!sleep 1 && printf other_ok",
+      { limitMs: 10_000, messageId: "msg_C" }
     );
     await startedC.promise;
 

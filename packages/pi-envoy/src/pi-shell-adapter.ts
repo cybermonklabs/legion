@@ -1,7 +1,7 @@
 import { shellCommandFrom } from "@legion/contracts/agent-stream";
 import {
-  checkShellRefusal,
   type CommandScope,
+  checkShellRefusal,
   createCommandScope,
   executeShellCommand,
   getRunningCommand,
@@ -130,8 +130,8 @@ export function piShellCommandScope(): CommandScope {
 }
 
 export {
-  checkShellRefusal,
   type CommandScope,
+  checkShellRefusal,
   createCommandScope,
   executeShellCommand,
   getRunningCommand,

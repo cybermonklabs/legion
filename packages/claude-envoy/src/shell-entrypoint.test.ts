@@ -5,7 +5,11 @@ import { createServer, type Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { SHELL_COMMAND_REPORT_TEXT, shellCommandFrom } from "@legion/contracts/agent-stream"
-import { type DispatchDelivery, type RenderInboundResult, renderInbound } from "@legion/envoy-client/delivery"
+import {
+  type DispatchDelivery,
+  type RenderInboundResult,
+  renderInbound,
+} from "@legion/envoy-client/delivery"
 import {
   createCommandScope,
   executeShellCommand,
@@ -25,13 +29,10 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
-import { collected } from "../tests/row-deadline"
-import { NO_TRANSPILER_CACHE } from "../tests/transpiler-cache"
 import { personSendFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
-import { modSession } from "./mod-session"
-import { createUserTurnRouter, type UserTurnRouterOptions } from "./user-turn-router"
-import { userTurnState, userTurnStateFile } from "./user-turn-state"
+import { collected } from "../tests/row-deadline"
+import { NO_TRANSPILER_CACHE } from "../tests/transpiler-cache"
 import { type ClaudeStop, createClaudeStop } from "./claude-stop"
 import { type CodexDelivery, createCodexDelivery } from "./codex/codex-delivery"
 import { codexInboxDirectory, inboxContext, putInbox, takeInbox } from "./codex/codex-inbox"
@@ -42,13 +43,16 @@ import {
   createCodexShellAdapter,
   runCodexShellCommand,
 } from "./codex/codex-shell-adapter"
+import { createChannelRouter } from "./envoy-channel-server"
 import { codexRoleBindingPath } from "./legion/codex-role-binding"
+import { modSession } from "./mod-session"
 import {
   type ClaudeShellState,
   createClaudeShellAdapter,
   runClaudeShellCommand,
 } from "./shell-adapter"
-import { createChannelRouter } from "./envoy-channel-server"
+import { createUserTurnRouter, type UserTurnRouterOptions } from "./user-turn-router"
+import { userTurnState, userTurnStateFile } from "./user-turn-state"
 
 function scratch(): string {
   return mkdtempSync(join(tmpdir(), "shell-entry-"))
@@ -1771,13 +1775,10 @@ describe("shell and model turn lifetimes are independent", () => {
       },
     )
     const cmd = `sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300" & wait) & wait'`
-    const running = executeShellCommand(
-      adapter,
-      "ses_shutdown",
-      cmd,
-      `!${cmd}`,
-      { limitMs: 30_000, messageId: "msg_shutdown" },
-    )
+    const running = executeShellCommand(adapter, "ses_shutdown", cmd, `!${cmd}`, {
+      limitMs: 30_000,
+      messageId: "msg_shutdown",
+    })
     await started
 
     const grandchildPid = await readChildPid(pidFile)
@@ -1813,13 +1814,10 @@ describe("shell and model turn lifetimes are independent", () => {
       },
     )
     const cmd = `sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300" & wait) & wait'`
-    const running = executeShellCommand(
-      adapter,
-      "ses_timeout",
-      cmd,
-      `!${cmd}`,
-      { limitMs: 200, messageId: "msg_timeout" },
-    )
+    const running = executeShellCommand(adapter, "ses_timeout", cmd, `!${cmd}`, {
+      limitMs: 200,
+      messageId: "msg_timeout",
+    })
     await started
 
     const grandchildPid = await readChildPid(pidFile)
@@ -2707,7 +2705,8 @@ describe("production adapter acceptance: real host factories", () => {
     // immediately start Y on the same session ID.
     const { promise: startedY, resolve: onY } = Promise.withResolvers<void>()
     const raceReady = Promise.withResolvers<void>()
-    claimX!.finished.then(() => {
+    if (claimX === undefined) throw new Error("claimX was not captured by onCommandStarted")
+    claimX.finished.then(() => {
       // X's claim has been removed from runningCommands. Start Y.
       raceReady.resolve()
     })
