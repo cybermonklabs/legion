@@ -456,17 +456,59 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 1. Read how it stands with `envoy-dispatch row-security status`.
    It says since when row security is on, or that it is off, names each point in the way of the first private project that Dispatch can find by itself, and lists the rest for a person to check.
 
-2. Turn it on with `envoy-dispatch row-security on`.
+2. Make sure of what must be live before you turn it on, since no command can see it:
+
+   - Every server runs a release that notes which item each kept answer for an idempotency key came from, and which items a kept refusal names.
+     A refusal without that note counts as readable for 24 hours, and the 24 hours of step 4 cover it only if every server noted the items by the time row security was turned on.
+
+   - Every server runs a release whose lists of agents and issues do not read `session_projects` and `session_reached_projects`.
+     `dispatch_app` may not read these tables, so an older server's lists would answer 500.
+
+   - Every server runs a release whose key fill includes `search_records` and `search_opened_hits`.
+     The policies cannot tell who may see a record without keys, and a check of the fill does not ask about a table that the fill passes over.
+
+   - Every server reads the block schema through its own pool (`getBlockSchema`).
+     The rows of the schema belong to no project, so under the policies a limited person would get an incomplete one.
+
+3. Turn it on with `envoy-dispatch row-security on`.
    It refuses, changes nothing and exits 1 while the database has no validated checks of the stored keys.
    No migration makes those checks yet, so it refuses always.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
 
-3. Read the status until Dispatch finds nothing open: it also waits for 24 hours with row security on.
+4. Read the status until Dispatch finds nothing open: it also waits for 24 hours with row security on.
    Then check what it lists for a person to check.
    An older transaction that it names has to end first. End one that does not end by itself with `select pg_terminate_backend(<process>);`.
 
-4. To turn it off, run `envoy-dispatch row-security off`.
+5. Before the first private project or limited person, make sure of what must be live by then:
+
+   - Every server has run for 7 days a release that notes which projects a run of the command bar read.
+     An older run names only the projects of its own issues, and its author can read it for 7 days, also after losing a project that it read.
+
+   - Every message server (the listener) runs a release that asks Dispatch's stored privacy answer whether anything is hidden.
+     An older one knows only the list of private projects, which says nothing of a limited person or of a project that is being made private.
+
+6. Before that too, say from when every use of a session is known, whichever credential brought it:
+   `insert into session_history_complete (complete_from) values (now() + interval '1 minute')`.
+   Without this row a new session does not count its person among its readers, so a limited person could not read their own agent.
+   Inserted too early, it makes the one person that Dispatch knows of a reader of a session that somebody else used as well.
+   So insert it only when all of this holds:
+
+   - Every server records each use of a session, and the migration has run that sets `agent_sessions.seen_before` for every session of its moment.
+     That mark is for good, so it would also take the person from the sessions that began after your row.
+
+   - Every broker keeps for which session and person it issued a token, and each token from before has expired.
+
+   - The hub admits clients through the auth service alone, and every message server checks its callers with the broker.
+
+   - Dispatch reads the broker's record before it shows a session.
+
+   A time still to come leaves out no session that begins before the row is there.
+
+7. To turn it off, run `envoy-dispatch row-security off`.
    It refuses, changes nothing and exits 1 while a project is private or is being made private, or a person is limited, and names each.
+
+Once something is hidden, no rollback goes back past the last release that protects rows.
+An older server can name a hidden project in an event, keeps copies in the command bar without their sources, and answers 500 for the lists of agents.
 
 Turning it on or off and a write that hides something wait for each other at the switch's row, so none of them passes another that has not committed.
 The write shares the row until it commits (`store.RequireRowSecurity`), and turning it on or off changes the row before it asks whether it may; where it may not, it rolls that back.

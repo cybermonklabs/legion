@@ -78,6 +78,8 @@ var rowSecurityByHand = []string{
 	"no name in the database holds the project's key",
 	"the secrets broker's workflow entry of the project names a person who sees it",
 	"copies of the event log outside Dispatch show no text and no writer while a project is private",
+	"every message server runs a release that asks Dispatch whether anything is hidden",
+	"what \"Row security switch\" in packages/envoy/internal/dispatch/store/README.md asks of the releases that are live",
 }
 
 func rowSecurityStatus(ctx context.Context, database *store.Store, stdout io.Writer) error {
