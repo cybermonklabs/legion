@@ -138,8 +138,10 @@ export async function shutDisplayMenu(page: Page, within: Locator | Page = page)
 
 export function displayChoice(menu: Locator, section: string, value: string): Locator {
   return menu
-    .getByRole("group", { name: section })
-    .locator(`input[type="radio"][value="${value}"]`);
+    .getByRole("radiogroup", { name: section })
+    .locator("label")
+    .filter({ has: menu.page().locator(`input[type="radio"][value="${value}"]`) })
+    .getByRole("radio");
 }
 
 export async function chooseDisplay(

@@ -1997,102 +1997,102 @@
   },
   "GET /api/v1/search": {
     "cold": {
-      "statements": 40,
-      "round_trips": 36
+      "statements": 33,
+      "round_trips": 27
     },
     "warm": {
-      "statements": 40,
-      "round_trips": 25
+      "statements": 33,
+      "round_trips": 20
     }
   },
   "GET /api/v1/search [at a cut]": {
     "cold": {
-      "statements": 32,
-      "round_trips": 46
+      "statements": 33,
+      "round_trips": 44
     },
     "warm": {
-      "statements": 32,
-      "round_trips": 32
+      "statements": 33,
+      "round_trips": 29
     }
   },
   "GET /api/v1/search [at a cut] trees": {
     "cold": {
-      "statements": 32,
-      "round_trips": 46
+      "statements": 33,
+      "round_trips": 44
     },
     "warm": {
-      "statements": 32,
-      "round_trips": 32
+      "statements": 33,
+      "round_trips": 29
     }
   },
   "GET /api/v1/search trees": {
     "cold": {
-      "statements": 40,
-      "round_trips": 36
+      "statements": 33,
+      "round_trips": 27
     },
     "warm": {
-      "statements": 40,
-      "round_trips": 25
+      "statements": 33,
+      "round_trips": 20
     }
   },
   "GET /api/v1/search/results": {
     "cold": {
-      "statements": 40,
-      "round_trips": 36
+      "statements": 33,
+      "round_trips": 27
     },
     "warm": {
-      "statements": 40,
-      "round_trips": 25
+      "statements": 33,
+      "round_trips": 20
     }
   },
   "GET /api/v1/search/results [at a cut]": {
     "cold": {
-      "statements": 32,
-      "round_trips": 46
+      "statements": 33,
+      "round_trips": 44
     },
     "warm": {
-      "statements": 32,
-      "round_trips": 32
+      "statements": 33,
+      "round_trips": 29
     }
   },
   "GET /api/v1/search/results [at a cut] trees": {
     "cold": {
-      "statements": 32,
-      "round_trips": 46
+      "statements": 33,
+      "round_trips": 44
     },
     "warm": {
-      "statements": 32,
-      "round_trips": 32
+      "statements": 33,
+      "round_trips": 29
     }
   },
   "GET /api/v1/search/results [one kind]": {
     "cold": {
-      "statements": 39,
-      "round_trips": 34
+      "statements": 32,
+      "round_trips": 27
     },
     "warm": {
-      "statements": 39,
-      "round_trips": 24
+      "statements": 32,
+      "round_trips": 20
     }
   },
   "GET /api/v1/search/results [one kind] trees": {
     "cold": {
-      "statements": 39,
-      "round_trips": 34
+      "statements": 32,
+      "round_trips": 27
     },
     "warm": {
-      "statements": 39,
-      "round_trips": 24
+      "statements": 32,
+      "round_trips": 20
     }
   },
   "GET /api/v1/search/results trees": {
     "cold": {
-      "statements": 40,
-      "round_trips": 36
+      "statements": 33,
+      "round_trips": 27
     },
     "warm": {
-      "statements": 40,
-      "round_trips": 25
+      "statements": 33,
+      "round_trips": 20
     }
   },
   "GET /api/v2/agents/{session_id}/messages": {
@@ -3613,42 +3613,42 @@
   },
   "GET /api/v2/search-results": {
     "cold": {
-      "statements": 40,
-      "round_trips": 36
+      "statements": 33,
+      "round_trips": 27
     },
     "warm": {
-      "statements": 40,
-      "round_trips": 25
+      "statements": 33,
+      "round_trips": 20
     }
   },
   "GET /api/v2/search-results [one kind]": {
     "cold": {
-      "statements": 39,
-      "round_trips": 34
+      "statements": 32,
+      "round_trips": 27
     },
     "warm": {
-      "statements": 39,
-      "round_trips": 24
+      "statements": 32,
+      "round_trips": 20
     }
   },
   "GET /api/v2/search-results [one kind] trees": {
     "cold": {
-      "statements": 39,
-      "round_trips": 34
+      "statements": 32,
+      "round_trips": 27
     },
     "warm": {
-      "statements": 39,
-      "round_trips": 24
+      "statements": 32,
+      "round_trips": 20
     }
   },
   "GET /api/v2/search-results trees": {
     "cold": {
-      "statements": 40,
-      "round_trips": 36
+      "statements": 33,
+      "round_trips": 27
     },
     "warm": {
-      "statements": 40,
-      "round_trips": 25
+      "statements": 33,
+      "round_trips": 20
     }
   }
 }

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    A merged pull request no longer goes missing from the delivery measures when two Dispatch processes handle its merge at the same time.
+    A process that had read older labels or settings, by which the pull request does not count, could delete the row that the other process had just stored, and nothing stored it again. A process now leaves a row that was stored while it read the pull request, and leaves any row once newer delivery settings are saved. The merge is then judged again later, with the labels and settings of that moment.
+time: 2026-12-28T18:45:12Z
+custom:
+    Issue: INFRA-7369
