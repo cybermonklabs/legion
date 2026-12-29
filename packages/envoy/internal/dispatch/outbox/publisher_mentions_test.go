@@ -74,6 +74,9 @@ func seedDelivery(t *testing.T, database *store.Store, commentID, target, sessio
 	}
 }
 
+// seedIntents gives each stored attempt of a comment the delivery intent that the comment's write
+// commits beside it, on the comment's event and in the attempt's own state, so the outbox decides
+// the comment's copies by its mentions.
 func seedIntents(t *testing.T, database *store.Store, event model.Event, commentID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -92,12 +95,16 @@ func seedIntents(t *testing.T, database *store.Store, event model.Event, comment
 	}
 }
 
+// seedRetriedDelivery seeds a mention whose first attempt is still pending beside its Retry's. A
+// batch relays the intent of neither, so a copy bound for the mention's session finds the mention
+// still being sent.
 func seedRetriedDelivery(t *testing.T, database *store.Store, commentID, target, sessionID string) {
 	t.Helper()
 	seedDelivery(t, database, commentID, target, sessionID, "pending")
 	seedDelivery(t, database, commentID, target, sessionID, "pending")
 }
 
+// settleMentions settles every pending attempt of a comment, and its intent, in state.
 func settleMentions(t *testing.T, database *store.Store, commentID, state string) {
 	t.Helper()
 	ctx := context.Background()

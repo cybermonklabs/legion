@@ -104,6 +104,9 @@ func (resumedPastTheDeadline) Deadline() time.Time { return passedDeadline }
 
 var errMentionPending = errors.New("a mention's delivery is still undecided")
 
+// publish sends one event's copies as a batch of it alone would, deciding each copy of a comment
+// with delivery intents by its mentions (decideIntentCopy), and leaves the intents' own sends, the
+// relay's to make, out.
 func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered recordedSet) error {
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
 		return nil

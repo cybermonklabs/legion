@@ -279,6 +279,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			var refusal error
 			if refusal, keep.answer = refusedAtOnce(forward.send(ctx, deps, sender, keep.item, handed)); refusal != nil {
 				judgeSend(ctx, deps, refusal, "expired copy", attrsOf(held)...)
+				// Sent before the next event, so that the role reads its events in order.
 				sendStandIn(&keep)
 			}
 			sent = append(sent, keep)
@@ -356,8 +357,12 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *ba
 	return event, taken, err
 }
 
+// expiryClaim is how long a pass's claim keeps an expired copy's row out of every other pass: the
+// claim is a next_attempt_at of its own, so a pass that dies before it records its rows leaves them
+// claimed for no longer than this.
 const expiryClaim = time.Minute
 
+// The last order by is what keeps a role's events in order: an update returns its rows in any order.
 const expiryClaimQuery = `
 		with claimed as (
 			update outbox_role_copy_expiries set next_attempt_at = now() + $2

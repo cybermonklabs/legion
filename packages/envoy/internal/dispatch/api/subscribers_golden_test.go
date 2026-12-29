@@ -128,6 +128,13 @@ func readSubscribersGolden(t *testing.T) map[string]subscriberAnswer {
 	return golden
 }
 
+// The four subscriber lists (v1 and v2, issue and document) and the removals that are refused
+// answer, status and body byte for byte, as the routes answered at the base of their move onto the
+// listener's filtered reads, over one set of listener records served with the filters on
+// (subscriberRecords): a session that follows only every issue of the project is listed by the
+// issue routes and by no document route, an issue whose stored project differs from its key's is
+// read through its stored project's form, and each removal is requested, refused or not found. A
+// requested removal answers 202 with its request's write recipients.
 func TestTheSubscriberAnswerIsTheSameAsBefore(t *testing.T) {
 	t.Parallel()
 	records := newSubscriberRecords(t)
@@ -196,6 +203,13 @@ func sessionReadSizes(t *testing.T, lines []string) []int {
 	return sizes
 }
 
+// Each subscriber route asks the listener for one topic's interests and the sessions they name,
+// never for the whole lists: no GET /v1/sessions without ids, no GET /v1/interests/ without subject
+// and no GET /v1/interests/{id} without subject, over the four lists and the four removals of
+// TestTheSubscriberAnswerIsTheSameAsBefore's records, whose removals answer as that test's golden
+// holds, recorded at the base. An issue followed by 201 sessions lists all 201, read in two session
+// reads of 200 ids and of 1, the listener's bound (listenerwire.MaxSessionQueryIDs), and an issue
+// nobody follows lists nobody and makes no session read.
 func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 	t.Parallel()
 	records := newSubscriberRecords(t)

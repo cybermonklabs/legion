@@ -299,6 +299,10 @@ func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
 	}
 }
 
+// An issue's subscribers include the sessions that follow it in its stored project's form, and
+// every issue of that project, as well as the old form, on both versions, through a listener that
+// serves the filters. A session that follows two broader topics and no topic of the issue is
+// listed via the first of them in the listener's order.
 // If this test fails because it is brittle, delete it.
 func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 	t.Parallel()

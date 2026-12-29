@@ -126,6 +126,10 @@ func afterPrefix(expr, prefix string) string {
 	return `substr(` + expr + `, ` + strconv.Itoa(len(prefix)+1) + `)`
 }
 
+// dispatchFormSessionSQL is the SQL expression of the session that expr, a SQL expression of a
+// subject, names as Dispatch's form of a session's copy: the session of a subject
+// native.ParseDispatchAgentSubject accepts, and null for every other subject. deliveryaudit's
+// comments.sql, a script psql runs, holds its text for d.subject.
 func dispatchFormSessionSQL(expr string) string {
 	session := `split_part(` + expr + `, '.', -1)`
 	return `(case when ` + expr + ` ~ '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
