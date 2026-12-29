@@ -35,13 +35,19 @@ export function instant(value: unknown, field: string): string {
   return `${second}.${(parts[2] ?? "").padEnd(9, "0")}Z`;
 }
 
-export async function readOffsetRows(read: DispatchRead, path: string): Promise<JsonObject[]> {
+export async function readOffsetRows(
+  read: DispatchRead,
+  path: string,
+  filters: Record<string, string> = {},
+  collection: "rows" | "items" = "rows"
+): Promise<JsonObject[]> {
   const rows: JsonObject[] = [];
   for (;;) {
     const offset = rows.length;
-    const target = `${path}?limit=200&offset=${offset}`;
+    const params = new URLSearchParams({ ...filters, limit: "200", offset: String(offset) });
+    const target = `${path}?${params}`;
     const page = object(await read(target), target);
-    const pageRows = list(page.rows, `${target} rows`);
+    const pageRows = list(page[collection], `${target} ${collection}`);
     const total = integer(page.total, `${target} total`, 0);
     if (page.offset !== offset || (pageRows.length === 0 && offset < total)) {
       throw new Error(`Invalid Dispatch offset page at ${target}`);

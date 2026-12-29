@@ -210,12 +210,7 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[myAnswersV2Query](r).pageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
-	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
-		var first displaymodel.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
-		answers.Total = first.Total
-	}
+	answers, err := s.readMyAnswersV2Page(r, caller, query, "")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -225,6 +220,37 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		items[index] = answers.Rows[index].MyAnswerItem
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
+}
+
+type myAskAnswerRow displaymodel.MyAnswerRow
+
+func (s *server) listMyAskAnswersV2(w http.ResponseWriter, r *http.Request) {
+	caller, ok := s.actingPerson(w, r)
+	askID := r.PathValue("id")
+	if !ok || !s.requireReadAskV2(w, r, askID) {
+		return
+	}
+	query := v2Query[myAnswersV2Query](r).pageQuery
+	answers, err := s.readMyAnswersV2Page(r, caller, query, askID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	items := make([]myAskAnswerRow, len(answers.Rows))
+	for index, row := range answers.Rows {
+		items[index] = myAskAnswerRow(row)
+	}
+	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
+}
+
+func (s *server) readMyAnswersV2Page(r *http.Request, caller model.Actor, query pageQuery, askID string) (displaymodel.MyAnswersResponse, error) {
+	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{}, askID)
+	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
+		var first displaymodel.MyAnswersResponse
+		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{}, askID)
+		answers.Total = first.Total
+	}
+	return answers, err
 }
 
 type markV2 struct {

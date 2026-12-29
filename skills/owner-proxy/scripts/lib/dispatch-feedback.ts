@@ -48,6 +48,28 @@ export type DispatchFeedback =
   | DispatchDirectReview
   | DispatchDismissal;
 
+export async function readDispatchAskFeedback(
+  read: DispatchRead,
+  sources: DispatchFeedbackSources,
+  askIds: readonly string[]
+): Promise<(DispatchAgreement | DispatchDisagreement)[]> {
+  const feedback: (DispatchAgreement | DispatchDisagreement)[] = [];
+  for (const askId of new Set(askIds)) {
+    const answers = await readOffsetRows(
+      read,
+      `/api/v2/asks/${encodeURIComponent(askId)}/my-answers`,
+      {},
+      "items"
+    );
+    const agreements = await readOffsetRows(read, "/api/v1/me/agreements", { ask: askId });
+    if ([...answers, ...agreements].some((row) => row.ask_id !== askId)) {
+      throw new Error(`Dispatch returned feedback outside ask ${askId}`);
+    }
+    feedback.push(...(await readAnswerFeedback(read, answers, agreements, sources)));
+  }
+  return newestFirst(feedback);
+}
+
 export async function readDispatchFeedback(
   read: DispatchRead,
   sources: DispatchFeedbackSources
@@ -88,7 +110,10 @@ export async function readDispatchFeedback(
       act: null,
     });
   }
-  const feedback = [...answerFeedback, ...reviewFeedback.values(), ...dismissals.values()];
+  return newestFirst([...answerFeedback, ...reviewFeedback.values(), ...dismissals.values()]);
+}
+
+function newestFirst<Row extends DispatchFeedback>(feedback: readonly Row[]): Row[] {
   const timed = feedback.map((row) => ({
     row,
     time: instant(row.at, `${row.kind} time`),

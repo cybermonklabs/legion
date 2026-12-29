@@ -28,6 +28,7 @@ type myAnswerRowRead struct {
 	EditedAt *string          `json:"edited_at"`
 	Owner    openAskOwner     `json:"owner"`
 	Answer   *model.AskAnswer `json:"answer"`
+	EventID  int64            `json:"event_id"`
 	Current  bool             `json:"current"`
 	Reply    *struct {
 		ID   string `json:"id"`
@@ -134,9 +135,17 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 		}
 	}
 
-	page := getMyAnswers(t, handler, "alice", "?limit=1&offset=1")
-	if page.Total != 3 || page.Limit != 1 || page.Offset != 1 || len(page.Rows) != 1 || page.Rows[0].AskID != secondAsk.ID {
-		t.Fatalf("answer page at offset one = %#v", page)
+	secondPage := getMyAnswers(t, handler, "alice", "?limit=1&offset=1")
+	if secondPage.Total != 3 || secondPage.Limit != 1 || secondPage.Offset != 1 || len(secondPage.Rows) != 1 || secondPage.Rows[0].AskID != secondAsk.ID {
+		t.Fatalf("answer page at offset one = %#v", secondPage)
+	}
+	scoped := dispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+firstAsk.ID+"/my-answers?limit=1", nil, "alice")
+	if scoped.Code != http.StatusOK {
+		t.Fatalf("scoped answer page: status=%d body=%s", scoped.Code, scoped.Body.String())
+	}
+	one := decodeBody[page[myAnswerRowRead]](t, scoped)
+	if one.Total != 1 || len(one.Items) != 1 || one.Items[0].AskID != firstAsk.ID || one.Items[0].EventID == 0 || one.Items[0].EventID != answers.Rows[2].EventID {
+		t.Fatalf("scoped answer page = %#v, want only Alice's first ask and original event", one)
 	}
 	if invalid := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/answers?limit=0", nil, "alice"); invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_QUERY"`) {
 		t.Fatalf("invalid answer page: status=%d body=%s", invalid.Code, invalid.Body.String())
