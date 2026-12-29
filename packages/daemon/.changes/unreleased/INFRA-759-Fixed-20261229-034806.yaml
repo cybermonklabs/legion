@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The launcher retries test database resets that gVisor refuses to start.
+  During startup and reset, the database script also retries refused server starts,
+  readiness probes, and its own SQL steps whose connection closes before a statement runs.
+time: 2026-12-29T03:48:06Z
+custom:
+    Issue: INFRA-759

@@ -1,10 +1,10 @@
 package launcher
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -269,13 +269,84 @@ func (r *pgDiskRig) script(t *testing.T, command string) {
 
 func (r *pgDiskRig) psql(sql string, connection ...string) (string, error) {
 	args := append([]string{"-X", "-w", "-tAq"}, connection...)
-	cmd := exec.Command("psql", append(args, "-c", sql)...)
-	cmd.Env = append(os.Environ(), "PGCONNECT_TIMEOUT=10")
-	out, err := cmd.CombinedOutput()
+	var out strings.Builder
+	stderr, err := runPGDiskPSQL(context.Background(), "psql", &out, r.log, append(args, "-c", sql)...)
 	if err != nil {
-		return "", fmt.Errorf("psql %s -c %q: %w: %s", strings.Join(connection, " "), sql, err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("psql %s -c %q: %w: %s%s", strings.Join(connection, " "), sql, err, out.String(), strings.TrimSpace(stderr))
 	}
-	return strings.TrimSpace(string(out)), nil
+	return strings.TrimSpace(out.String()), nil
+}
+
+var pgDiskClosedConnection = regexp.MustCompile(`^psql: error: connection to server .* failed: server closed the connection unexpectedly$`)
+
+func runPGDiskPSQL(ctx context.Context, program string, stdout, log io.Writer, args ...string) (string, error) {
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		var stderr strings.Builder
+		cmd := exec.CommandContext(ctx, program, args...)
+		cmd.Env = append(os.Environ(), "PGCONNECT_TIMEOUT=10")
+		cmd.Stdout, cmd.Stderr = stdout, &stderr
+		err := cmd.Run()
+		first, _, _ := strings.Cut(stderr.String(), "\n")
+		var exit *exec.ExitError
+		if attempt == attempts || !errors.As(err, &exit) || exit.ExitCode() != 2 || !pgDiskClosedConnection.MatchString(first) {
+			return stderr.String(), err
+		}
+		_, _ = fmt.Fprintf(log, "test database rig: %s, trying a fresh connection, %d of %d\n", first, attempt+1, attempts)
+	}
+}
+
+func TestPGDiskPSQLRetriesOnlyAClosedInitialConnection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, stderr          string
+		failures, exit, tries int
+	}{
+		{"closed_once", scriptPGClosed, 1, 2, 2},
+		{"closed_every_time", scriptPGClosed, 4, 2, 3},
+		{"other_first_line", "another failure\n" + scriptPGClosed, 1, 2, 1},
+		{"exit_one", scriptPGClosed, 1, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			program := filepath.Join(dir, "psql")
+			script := `#!/bin/sh
+set -eu
+printf 'called\n' >> "$1"
+if [ "$(wc -l < "$1")" -le "$2" ]; then
+  printf '%s\n' "$3" >&2
+  exit "$4"
+fi
+printf 'answer\n'
+printf 'notice\n' >&2
+`
+			if err := testexec.WriteFile(program, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var stdout strings.Builder
+			retries := &lockedBuffer{}
+			stderr, err := runPGDiskPSQL(t.Context(), program, &stdout, retries,
+				calls, strconv.Itoa(tc.failures), tc.stderr, strconv.Itoa(tc.exit))
+			written, readErr := os.ReadFile(calls)
+			if count := strings.Count(string(written), "\n"); readErr != nil || count != tc.tries {
+				t.Errorf("psql calls = %d, %v, want %d", count, readErr, tc.tries)
+			}
+			if count := strings.Count(retries.String(), "trying a fresh connection"); count != tc.tries-1 {
+				t.Errorf("retry count = %d, want %d: %s", count, tc.tries-1, retries)
+			}
+			if tc.tries > tc.failures {
+				if err != nil || stdout.String() != "answer\n" || stderr != "notice\n" {
+					t.Errorf("psql returned stdout %q, stderr %q, error %v", stdout.String(), stderr, err)
+				}
+				return
+			}
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != tc.exit || stdout.Len() != 0 || stderr != tc.stderr+"\n" {
+				t.Errorf("psql returned stdout %q, stderr %q, error %v, want exit %d and stderr %q", stdout.String(), stderr, err, tc.exit, tc.stderr)
+			}
+		})
+	}
 }
 
 func (r *pgDiskRig) superuserSocket() []string {
@@ -314,7 +385,14 @@ func (r *pgDiskRig) answers(t *testing.T) {
 }
 
 func (r *pgDiskRig) listening() bool {
-	return exec.Command("pg_isready", "-q", "-h", filepath.Join(r.dir, "sockets"), "-p", strconv.Itoa(r.port)).Run() == nil
+	for attempt := 1; ; attempt++ {
+		err := exec.Command("pg_isready", "-q", "-h", filepath.Join(r.dir, "sockets"), "-p", strconv.Itoa(r.port)).Run()
+		var exit *exec.ExitError
+		if attempt == 3 || !errors.As(err, &exit) || exit.ExitCode() != 2 {
+			return err == nil
+		}
+		_, _ = fmt.Fprintf(r.log, "test database rig: pg_isready gave no response, trying again, %d of 3\n", attempt+1)
+	}
 }
 
 func (r *pgDiskRig) resetLines() []string {
@@ -415,33 +493,34 @@ func TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	r.cfg.testPG.env = append(r.cfg.testPG.env, pgDiskListTimeoutVariable+"=1s")
 	args := append([]string{"-X", "-w"}, r.superuserSocket()...)
-	holder := exec.Command("psql", append(args, "-c", "begin", "-c", "lock table pg_proc in access exclusive mode", "-c", "select pg_sleep(600)")...)
-	out, err := holder.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	holderLog := &lockedBuffer{}
-	holder.Stderr = holderLog
-	release := pgDiskHolder(t, holder)
-	defer release()
-	locked := make(chan bool, 1)
+	args = append(args, "-c", "begin", "-c", "lock table pg_proc in access exclusive mode", "-c", "select pg_sleep(600)")
+	holderCtx, cancel := context.WithCancel(t.Context())
+	holderOut := &lockedBuffer{}
+	done := make(chan struct{})
+	var holderStderr string
+	var holderErr error
 	go func() {
-		scanner := bufio.NewScanner(out)
-		for scanner.Scan() {
-			if scanner.Text() == "LOCK TABLE" {
-				locked <- true
-				return
-			}
-		}
-		locked <- false
+		defer close(done)
+		holderStderr, holderErr = runPGDiskPSQL(holderCtx, "psql", holderOut, r.log, args...)
 	}()
-	select {
-	case ok := <-locked:
-		if !ok {
-			t.Fatalf("the superuser's psql ended before it locked pg_proc: %s", holderLog)
+	defer func() {
+		cancel()
+		<-done
+	}()
+	if !testwait.Holds(30*time.Second, 10*time.Millisecond, func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return strings.Contains(holderOut.String(), "\nLOCK TABLE\n")
 		}
-	case <-time.After(time.Minute):
-		t.Fatalf("the superuser's psql had not locked pg_proc after a minute: %s", holderLog)
+	}) {
+		t.Fatalf("the superuser's psql had not locked pg_proc after 30 s: %s\n%s", holderOut, r.log)
+	}
+	select {
+	case <-done:
+		t.Fatalf("the superuser's psql ended before it could hold pg_proc: %v: %s\n%s", holderErr, holderStderr, holderOut)
+	default:
 	}
 	r.check(pgDiskUnder)
 	line := r.assertReset(t)

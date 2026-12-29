@@ -101,6 +101,14 @@ Then:
   The `-o` closes the lock's descriptor in the child, without which the server inherits it and every later `ensure` waits on a lock the server holds for the pod's life.
   That connection is a connection: a suite that has taken every slot the server allows (the script's `max_connections`) makes each tick's `ensure` fail and log, and spend a slot trying, until the suite gives them back.
 
+- On gVisor, a process can be refused a new session or process group when its process ID matches a group in another process ID namespace.
+  The launcher tries a new reset process when creating its process group fails with `EPERM`.
+  The script tries `pg_ctl start` again if `pg_ctl` reports a `setsid()` refusal, and repeats an unanswered `pg_isready` probe if a new refusal appears in the server log during that probe.
+  It starts its own `psql` step again only if `psql` reports that the server closed the initial connection before any statement ran.
+  Each retry allows at most three attempts in all.
+  The script gives up on a statement that fails after connecting.
+  A role's own connections can still encounter the refusal until the gVisor fix reaches Google Kubernetes Engine (GKE).
+
 - Each `ensure` is bounded at 60 s, and a reset of a disk of its own at 5 minutes (below).
   The first `ensure` runs before the launcher serves any role, and the daemon gives a pod 120 s to boot by default, so an `ensure` that hangs costs that pod a log line and not its boot.
 
