@@ -1567,18 +1567,9 @@ func SessionOwnSubjects(sessionID string) []string {
 
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
 	ctx = WithStoredReadOwner(ctx, AgentReadOwner, sessionID)
-	return FirstStoredOf(SessionOwnSubjects(sessionID), none, func(subject string) (StoredMessage, error) {
-		return s.client.NextStoredMessage(ctx, subject, 1)
-	})
-}
-
-// FirstStoredOf is the lowest of none and the sequences of the messages read answers for subjects,
-// each read once. A read that answers nats.ErrMsgNotFound adds no sequence; any other error ends
-// it, wrapped with the subject read.
-func FirstStoredOf(subjects []string, none uint64, read func(subject string) (StoredMessage, error)) (uint64, error) {
 	first := none
-	for _, subject := range subjects {
-		switch stored, err := read(subject); {
+	for _, subject := range SessionOwnSubjects(sessionID) {
+		switch stored, err := s.client.NextStoredMessage(ctx, subject, 1); {
 		case err == nil:
 			first = min(first, stored.Sequence)
 		case !errors.Is(err, nats.ErrMsgNotFound):

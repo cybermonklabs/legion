@@ -2572,6 +2572,9 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 }
 
 func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
+	if strings.HasPrefix(msg.Subject, bus.ListTopicPrefix) {
+		return frameDrops(withheldSessionList), roleFrameResult{}
+	}
 	formOf, underForm := formSession(msg.Subject)
 	if underForm && formOf != sessionID {
 		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}
