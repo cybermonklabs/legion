@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -329,50 +328,6 @@ func TestSearchRerankerReceivesNothingOfAProjectItsCallerMayNotRead(t *testing.T
 	}
 	if text := fmt.Sprintf("%+v", sent); strings.Contains(text, hidden) || strings.Contains(text, "behind the wall") {
 		t.Errorf("the reranker got text of a project its caller may not read: %s", text)
-	}
-}
-
-//nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestSearchRerankerReceivesNoPlanBindingToAPrivateIssue(t *testing.T) {
-	t.Cleanup(pmdoc.CreateStagedForTest())
-	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
-	producer := rig.issue(t, privateTestProject, "First producer", nil)
-	const privateTask, prose = "hidden-input", "Record the orrery ledger before assembly."
-	createIssueDocument(t, rig.handler, producer, "plan.md", ":::plan_task{#"+privateTask+" role=\"implementer\"}\nPrepare the first input.\n:::\n")
-	task := ":::plan_task{#assemble role=\"implementer\" issue=\"dispatch://" + producer + "\" needs=\"dispatch://" + producer + "/artifact/plan-md#b-" + privateTask + "\"}\n" + prose + "\n:::\n"
-	plain := rig.issue(t, brokerTestProject, "Orrery assembly plan", map[string]any{"spec": task})
-	afterAsk := rig.issue(t, brokerTestProject, "Orrery repair manual", map[string]any{"spec": "Write `:::ask{` to open a question.\n\n" + task})
-	braced := rig.issue(t, brokerTestProject, "Orrery brace ledger", map[string]any{"spec": "Write `:::ask{` to open a question.\n\n" +
-		":::plan_task{#brace role=\"implementer\" docs=\"[&#x22;docs/{name}.md&#x22;]\" issue=\"dispatch://" + producer + "\"}\n" + prose + "\n:::\n"})
-	footnoted := rig.issue(t, brokerTestProject, "Orrery footnote ledger", map[string]any{"spec": "Text[^1].\n\n[^1]: " + task})
-	rig.makePrivate(t)
-	var sent []rerank.Input
-	rig.served.deps.SearchReranking = SearchReranking{Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
-		sent = slices.Clone(inputs)
-		return reverseRerank(ctx, q, inputs)
-	})}
-	settleServed(t, rig.served)
-	for _, indexed := range []bool{false, true} {
-		if indexed {
-			drainSearchItems(t, t.Context(), rig.database)
-		}
-		sent = nil
-		requireTaken(t, "a search by a caller who may not read the producer",
-			rig.send(t, scopedToken, http.MethodGet, "/api/v1/search/results?q=orrery", nil), http.StatusOK)
-		held := make(map[string]string)
-		for _, input := range sent {
-			held[input.OwnerKey+" "+input.Kind] = input.Text
-		}
-		if len(sent) != 8 || !strings.Contains(held[plain+" document"], prose) || !strings.Contains(held[afterAsk+" document"], prose) ||
-			!strings.Contains(held[braced+" document"], prose) || !strings.Contains(held[footnoted+" document"], prose) ||
-			indexed && !strings.Contains(held[plain+" issue"], prose) {
-			t.Fatalf("control, indexed=%t: the reranker got %+v, want each issue and its spec with the text of the plan task", indexed, sent)
-		}
-		for item, text := range held {
-			if strings.Contains(text, producer) || strings.Contains(text, privateTask) {
-				t.Errorf("indexed=%t: the reranker got a plan binding to an issue its caller may not read, of %s: %s", indexed, item, text)
-			}
-		}
 	}
 }
 

@@ -336,14 +336,13 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     -- search_items_queue_kind_item_id (20261218183802), so a long queue does not reach this read.
   left join lateral (
     select regexp_replace(left(case r.kind
-      when 'issue' then coalesce((select case when i.head !~ '\m(needs|issue)[[:blank:]]*=[[:blank:]]*"' then i.head end
-                                    from (select left(si.text, %[1]d) as head from search_items si
-                                           where si.kind = 'issue' and si.id = r.id
-                                             and not exists (select from search_items_queue sq
-                                                              where sq.kind = 'issue' and sq.item_id = r.id)
-                                           limit 1) i), search_text(txt.text))
+      when 'issue' then coalesce((select left(si.text, %[1]d) from search_items si
+                                   where si.kind = 'issue' and si.id = r.id
+                                     and not exists (select from search_items_queue sq
+                                                      where sq.kind = 'issue' and sq.item_id = r.id)
+                                   limit 1), search_text(txt.text))
       when 'document' then search_text(ar.name) || ' ' || search_text(ar.slug) || E'\n' ||
-                           search_document_text(search_without_plan_bindings(coalesce(txt.text, '')))
+                           search_document_text(coalesce(txt.text, ''))
       else search_text(txt.text)
     end, %[1]d), '\s+', ' ', 'g') as rerank_text
     where r.position <= %[2]d
