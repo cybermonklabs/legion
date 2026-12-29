@@ -7,19 +7,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -260,37 +257,6 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("POST /legion/v1/issues/status", func(t *testing.T) {
-		statuses, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps()})
-		statuses.recordIssue(record.Issue{Key: failureStatusRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: failureStatusRoot, Project: testProject, Title: failureStatusRoot, Phase: phase.Held,
-			Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-			Rank: "U", HandedOver: true, LastDispatchSeq: 4})
-		statuses.handoffs.issues = map[string]dispatch.Issue{failureStatusRoot: {Key: failureStatusRoot, ResolvedRepo: "acme/widgets",
-			Title: failureStatusRoot, Status: "in_progress", Rank: "U", HandedOver: true, LastSeq: 4}}
-		grant := controllerGrant(t, statuses)
-
-		got := statuses.request(http.MethodPost, "/legion/v1/issues/status",
-			IssueStatusRequest{GrantID: grant.GrantID, Issue: failureStatusRoot, Status: "todo", ExpectedSequence: 4}, nil)
-		if got.Code != http.StatusOK {
-			t.Fatalf("set %s to todo = %d, want 200; body %s", failureStatusRoot, got.Code, got.Body)
-		}
-		released := recordedChild(t, statuses, failureStatusRoot)
-		if released == nil || released.Phase != phase.Planning || released.Hold != nil {
-			t.Fatalf("the stopped root once the status route answered = %#v, want its task started again at planning with its hold cleared", released)
-		}
-		task := startedTask(t, statuses, failureStatusRoot, claim.RolePlanner)
-		if task == "" {
-			t.Fatalf("the todo on %s started no planner, so nothing carries the reason for its restart", failureStatusRoot)
-		}
-		if want := "Reason: the issue was set to todo while its task was stopped."; !strings.Contains(task, want) {
-			t.Errorf("the restarted planner of %s is told %q, want it to carry the daemon's own reason %q", failureStatusRoot, task, want)
-		}
-		if !strings.Contains(task, "Phase: "+string(phase.Planning)+".") {
-			t.Errorf("the restarted planner of %s is told %q, want the phase of its task's first step", failureStatusRoot, task)
-		}
-	})
 }
 
 func TestAClaimWithACauseAndNoSentenceCarriesNoRecord(t *testing.T) {

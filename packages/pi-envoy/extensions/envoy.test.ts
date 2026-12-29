@@ -1306,19 +1306,19 @@ describe("the live view's stop", () => {
     expect(relayAnswers("ordered-stop-claim")).toEqual(["received", "done"]);
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("a Send whose accept Dispatch has not answered when Stop arrives is not withdrawn: Stop's answer names nothing, and the Send reaches the host after the stop", async () => {
+  test("a Stop that comes while a Send's take is in flight aborts the turn at once, withdraws the Send once Dispatch accepts it, and names it in its answer", async () => {
     const host = createQueuedInputHost();
     const answer = Promise.withResolvers<AcceptAnswer>();
-    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
-      "open-accept",
-      { ...host, accept: () => answer.promise, idle: () => false }
-    );
+    const { accepts, agent, emit, fixture, inputs, replies } = await bootStop("open-accept", {
+      ...host,
+      accept: () => answer.promise,
+      idle: () => false,
+    });
     await watch();
     await emit("agent_start");
     const turnId = running();
     agent.push(directDispatchEnvelope("steer", "open-accept"), "open-accept-claim");
-    await until("the Send's accept to reach Dispatch", () => accepts.length === 1);
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
     await interrupt(turnId, "open-accept-stop");
     expect(host.calls).toEqual([
       { kind: "withdraw", tags: [], options: { forInterrupt: true }, sessionID: session },
@@ -1326,13 +1326,115 @@ describe("the live view's stop", () => {
       { kind: "after-withdraw" },
     ]);
     await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-    expect(answers("open-accept-stop")).toEqual([stopped]);
-    expect(inputs).toEqual([]);
+    expect(answers("open-accept-stop")).toEqual([]);
     answer.resolve({ accepted: true });
-    await settled("the Send to reach the host after the stop", delivered(1));
-    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    await until("the Stop's answer", () => answers("open-accept-stop").length === 1);
+    expect(answers("open-accept-stop")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    await until("the withdrawn Send's claim to settle", () =>
+      relayAnswers("open-accept-claim").includes("done")
+    );
+    await settle();
+    expect(inputs).toEqual([]);
+    expect(host.queued).toEqual([]);
+    expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(1);
+    expect(stopEntries(fixture)).toEqual([
+      {
+        type: "custom",
+        customType: STOP_WITHDRAWN_ENTRY,
+        data: { turnId, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
+      },
+    ]);
+    expect(relayAnswers("open-accept-claim")).toEqual(["received", "done"]);
+    expect(replies).toEqual([]);
+  });
+
+  test("a Stop that comes while a Send's take is in flight names nothing when Dispatch refuses the take, and the Send is not injected", async () => {
+    const host = createQueuedInputHost();
+    const answer = Promise.withResolvers<AcceptAnswer>();
+    const { accepts, agent, emit, fixture, inputs, replies } = await bootStop("refused-accept", {
+      ...host,
+      accept: () => answer.promise,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", "refused-accept"), "refused-accept-claim");
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
+    await interrupt(turnId, "refused-accept-stop");
+    expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+    await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    expect(answers("refused-accept-stop")).toEqual([]);
+    answer.resolve({ status: 409, code: "ACCEPT_NOT_WRITTEN_BY_PERSON" });
+    await until("the Stop's answer", () => answers("refused-accept-stop").length === 1);
+    expect(answers("refused-accept-stop")).toEqual([stopped]);
+    await settle();
+    expect(inputs).toEqual([]);
+    expect(host.queued).toEqual([]);
     expect(stopEntries(fixture)).toEqual([]);
     expect(replies).toEqual([]);
+  });
+
+  test("a throwing abort leaves a Send whose take is in flight to reach the host", async () => {
+    const host = createQueuedInputHost();
+    const answer = Promise.withResolvers<AcceptAnswer>();
+    const { accepts, agent, delivered, emit, fixture } = await bootStop("throws-during-take", {
+      ...host,
+      abort: () => {
+        throw new Error("abort failed during the take");
+      },
+      accept: () => answer.promise,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "throws-during-take"));
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
+    await interrupt(running(), "throws-during-take-stop");
+    answer.resolve({ accepted: true });
+    await settled("the Send to reach the host", delivered(1));
+    expect(answers("throws-during-take-stop")).toEqual([
+      {
+        outcome: "cannot_stop",
+        reason: "Oh My Pi's abort failed: abort failed during the take",
+        v: protocol,
+      },
+    ]);
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    expect(stopEntries(fixture)).toEqual([]);
+  });
+
+  test("a run that starts while a Stop waits for a Send's take is a turn of its own, which a later Stop aborts", async () => {
+    const host = createQueuedInputHost();
+    const answer = Promise.withResolvers<AcceptAnswer>();
+    const { accepts, agent, emit } = await bootStop("run-during-take", {
+      ...host,
+      accept: () => answer.promise,
+      idle: () => false,
+    });
+    const aborted = { messages: [{ role: "assistant", stopReason: "aborted" }] };
+    await watch();
+    await emit("agent_start");
+    const first = running();
+    agent.push(directDispatchEnvelope("steer", "run-during-take"));
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
+    await interrupt(first, "first-run-stop");
+    await emit("agent_end", aborted);
+    expect(frames(session).at(-1)?.running).toBe(false);
+    await emit("agent_start");
+    const second = running();
+    expect(second).not.toBe(first);
+    await interrupt(second, "second-run-stop");
+    expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(2);
+    await emit("agent_end", aborted);
+    expect(answers("second-run-stop")).toEqual([stopped]);
+    expect(answers("first-run-stop")).toEqual([]);
+    await emit("agent_start");
+    const third = running();
+    answer.resolve({ accepted: true });
+    await until("the first Stop's answer", () => answers("first-run-stop").length === 1);
+    expect(answers("first-run-stop")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(running()).toBe(third);
   });
 
   test("an old host keeps accepted Sends waiting for pictures and ordered handoff after Stop", async () => {
@@ -24114,6 +24216,94 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a child's wildcard topic takes neither the body copy nor the readiness invalidation its parent names", async () => {
+    const fixture = transcriptFixture();
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    const host = await subagentProcess(
+      "subagent-five-token-kinds",
+      "ses_parent",
+      fixture.transcript
+    );
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const repository = "notifications.github.acme.widgets";
+      const tool = async (target: typeof child, topics: string[]) => {
+        const action = target.tools.find((entry) => entry.name === "envoy_subscribe");
+        if (action === undefined) throw new Error("tool not registered: subscribe");
+        const result = await action.execute("", { topics }, undefined, undefined, target.context);
+        expect(result.details.registrationError).toBeUndefined();
+        expect(result.isError).toBeFalsy();
+      };
+      const publish = async (subject: string, label: string, seq: number) => {
+        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+        if (relay === undefined) throw new Error("parent has no relay");
+        const ack = `_INBOX.${label}.${seq}`;
+        relay.push(
+          JSON.stringify({
+            event_id: label,
+            source: "github",
+            source_event_id: label,
+            topic: subject,
+            dedupe_key: `github.${label}`,
+            issued_at: 1,
+            payload_summary: label,
+            trace_id: `trace-${label}`,
+          }),
+          ack,
+          {
+            [RelayHeader.subject]: subject,
+            [RelayHeader.streamSeq]: String(seq),
+            [RelayHeader.streamID]: TEST_STREAM_ID,
+            [RelayHeader.delivered]: "1",
+            [RelayHeader.storedAt]: new Date().toISOString(),
+          }
+        );
+        const delivery = await until(`${label} handed to parent`, () =>
+          host.parent.deliveries.find(({ content }) => content.includes(label))
+        );
+        const { options: _options, ...record } = delivery;
+        await host.parent.handlers.get("message_end")?.(
+          { message: { role: "custom", ...record } },
+          host.parent.context
+        );
+        await until(`${label} settled`, () =>
+          natsState.published.some(
+            ({ subject: reply, data }) => reply === ack && new TextDecoder().decode(data) === "done"
+          )
+        );
+      };
+      await tool(host.parent, [
+        `${repository}.body`,
+        `${repository}.readiness`,
+        `${repository}.repository`,
+      ]);
+      await tool(child, [`${repository}.*`]);
+
+      await publish(`${repository}.repository`, "ordinary-five-token-shared", 1);
+      expect(child.messages.join("\n")).toContain("ordinary-five-token-shared");
+
+      await publish(`${repository}.body`, "body-copy-parent-only", 2);
+      await publish(`${repository}.readiness`, "readiness-parent-only", 3);
+      expect(host.parent.messages.join("\n")).toContain("body-copy-parent-only");
+      expect(host.parent.messages.join("\n")).toContain("readiness-parent-only");
+      expect(child.messages.join("\n")).not.toContain("body-copy-parent-only");
+      expect(child.messages.join("\n")).not.toContain("readiness-parent-only");
+
+      await tool(child, [`${repository}.body`]);
+      await publish(`${repository}.body`, "body-copy-shared", 4);
+      expect(child.messages.join("\n")).toContain("body-copy-shared");
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
   test("a rejected child send never NAKs the shared relay or settles ahead of a sibling", async () => {
     const fixture = transcriptFixture();
     recordingRegistrations();
@@ -24585,6 +24775,7 @@ describe("envoy OMP extension", () => {
         Object.assign(host.parent.pi, {
           agents: {
             ensureLive: async (id: string) => {
+              if (scout.session !== null) return;
               revived.push(id);
               scout.status = "running";
               scout.session = liveSession("ses_child");

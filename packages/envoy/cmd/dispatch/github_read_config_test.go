@@ -81,6 +81,42 @@ func TestGitHubComparisonReaderRefusesUnicodeRepositoryAliasAtBoot(t *testing.T)
 	})
 }
 
+func TestBrokerGitHubReaderRefusesAWindowOutsideItsRepository(t *testing.T) {
+	t.Parallel()
+	for _, repos := range []string{"example/other", comparisonTestRepo + ",example/other"} {
+		t.Run(repos, func(t *testing.T) {
+			refusedWith(t, map[string]string{
+				"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
+				"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
+				"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
+				"DISPATCH_AGENT_SECRETS_URL":                "http://127.0.0.1:1",
+				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "projected-token", comparisonPodToken("example-reader")),
+				"DISPATCH_MERGE_WINDOW_REPOS":               repos,
+				"DISPATCH_MERGE_WINDOW_WORKER_URL":          "http://127.0.0.1:2",
+			}, "DISPATCH_MERGE_WINDOW_REPOS")
+		})
+	}
+}
+
+func TestBrokerGitHubWindowRequiresADistinctContentsProfile(t *testing.T) {
+	t.Parallel()
+	const setting = "DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE"
+	for _, profile := range []string{"", comparisonTestProfile} {
+		t.Run("profile="+profile, func(t *testing.T) {
+			refusedWith(t, map[string]string{
+				"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
+				"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
+				"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
+				"DISPATCH_AGENT_SECRETS_URL":                "http://127.0.0.1:1",
+				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "projected-token", comparisonPodToken("example-reader")),
+				"DISPATCH_MERGE_WINDOW_REPOS":               comparisonTestRepo,
+				"DISPATCH_MERGE_WINDOW_WORKER_URL":          "http://127.0.0.1:2",
+				setting:                                     profile,
+			}, setting)
+		})
+	}
+}
+
 func TestGitHubComparisonReaderCollectsConfigProblemsWithUnrelatedSettings(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
