@@ -102,9 +102,10 @@ func withoutARow(newest *RecordedChange) (Path, string, error) {
 }
 
 type rowAndNewestChange struct {
-	row    storedPath
-	found  bool
-	newest *RecordedChange
+	row      storedPath
+	found    bool
+	newest   *RecordedChange
+	replaced Path
 }
 
 func (n rowAndNewestChange) path() (Path, error) {
@@ -125,19 +126,22 @@ func (n rowAndNewestChange) place() *int64 {
 func (s Store) selectRowAndNewestChange() string {
 	return `select p.session is not null, coalesce(p.path, ''), coalesce(p.link, ''), coalesce(p.holder, ''), p.programs,
 			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - interval '1 day', false),
-			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, '')
+			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, ''),
+			coalesce(case when p.session is null then (select p.path from unnest($3::text[]) with ordinality as replaced (session, place)
+				join ` + s.table("session_paths") + ` p on p.session = replaced.session and p.holder = $2 and ` + counts + `
+				order by replaced.place limit 1) end, '')
 		from (select $1::text as session) asked
 		left join ` + s.table("session_paths") + ` p on p.session = asked.session and ` + counts + `
 		left join lateral (select n.place, n.link, n.to_path from ` + s.table("session_path_changes") + ` n
 			where n.session = asked.session order by n.place desc limit 1) c on true`
 }
 
-func (s Store) rowAndNewestChange(ctx context.Context, session string) (rowAndNewestChange, error) {
+func (s Store) rowAndNewestChange(ctx context.Context, session, holder string, replaces []string) (rowAndNewestChange, error) {
 	var now rowAndNewestChange
 	var newest RecordedChange
-	if err := s.Pool.QueryRow(ctx, s.selectRowAndNewestChange(), session).
+	if err := s.Pool.QueryRow(ctx, s.selectRowAndNewestChange(), session, holder, replaces[:min(len(replaces), ReplacesLimit)]).
 		Scan(&now.found, &now.row.path, &now.row.link, &now.row.holder, &now.row.programs, &now.row.actor, &now.row.usedLongAgo,
-			&newest.Place, &newest.Link, &newest.To); err != nil {
+			&newest.Place, &newest.Link, &newest.To, &now.replaced); err != nil {
 		return rowAndNewestChange{}, fmt.Errorf("sessionpath: read the stored path and the newest change: %w", err)
 	}
 	if now.found && !now.row.path.Known() {
@@ -194,7 +198,7 @@ func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, erro
 	if rules.Offer == Restoring {
 		return Standing{Path: StoredUnknown, Problem: TryAgain}, nil
 	}
-	now, err := s.rowAndNewestChange(ctx, l.Session)
+	now, err := s.rowAndNewestChange(ctx, l.Session, "", nil)
 	if err != nil {
 		return Standing{}, err
 	}
@@ -227,7 +231,7 @@ func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, err
 		return Told{}, err
 	}
 	if path == "" {
-		if path, err = s.newSessionsPath(ctx, rules, r, programs); err != nil {
+		if path, err = newSessionsPath(rules, r, programs, now.replaced); err != nil {
 			return Told{}, err
 		}
 	}
@@ -240,7 +244,7 @@ func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, err
 
 func (s Store) noteRequest(ctx context.Context, r TokenRequest, programs []Path) (rowAndNewestChange, error) {
 	for {
-		now, err := s.rowAndNewestChange(ctx, r.Session)
+		now, err := s.rowAndNewestChange(ctx, r.Session, r.Holder, r.Replaces)
 		if err != nil || !now.found {
 			return now, err
 		}
@@ -274,48 +278,16 @@ func (s Store) note(ctx context.Context, session string, stored storedPath, hold
 	return tag.RowsAffected() == 1, nil
 }
 
-func (s Store) newSessionsPath(ctx context.Context, rules Rules, r TokenRequest, programs []Path) (Path, error) {
-	if !slices.Contains(canRun(r.Actor, programs), Native) {
+func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced Path) (Path, error) {
+	switch {
+	case !slices.Contains(canRun(r.Actor, programs), Native):
 		return Legacy, nil
-	}
-	replaced, err := s.replacedPath(ctx, r.Holder, r.Replaces)
-	if err != nil {
-		return "", err
-	}
-	if replaced == Native || rules.Offers(r.Session) && (r.Actor || rules.NewSessions == Native) {
+	case replaced != "" && !replaced.Known():
+		return "", ErrUnknownPath
+	case replaced == Native || rules.Offers(r.Session) && (r.Actor || rules.NewSessions == Native):
 		return Native, nil
 	}
 	return Legacy, nil
-}
-
-func (s Store) replacedPath(ctx context.Context, holder string, names []string) (Path, error) {
-	if holder == "" || len(names) == 0 {
-		return "", nil
-	}
-	names = names[:min(len(names), ReplacesLimit)]
-	rows, err := s.Pool.Query(ctx, `select p.session, p.path from `+s.table("session_paths")+` p
-		where p.session = any($1) and p.holder = $2 and `+counts, names, holder)
-	if err != nil {
-		return "", fmt.Errorf("sessionpath: read the replaced sessions: %w", err)
-	}
-	paths := map[string]Path{}
-	var name string
-	var path Path
-	if _, err := pgx.ForEachRow(rows, []any{&name, &path}, func() error {
-		paths[name] = path
-		return nil
-	}); err != nil {
-		return "", fmt.Errorf("sessionpath: read the replaced sessions: %w", err)
-	}
-	for _, name := range names {
-		if path, counting := paths[name]; counting {
-			if !path.Known() {
-				return "", ErrUnknownPath
-			}
-			return path, nil
-		}
-	}
-	return "", nil
 }
 
 const sharedLock = ` and set_config('synchronous_commit', 'off', true) is not null for share`

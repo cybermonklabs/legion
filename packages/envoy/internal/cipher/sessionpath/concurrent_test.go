@@ -199,36 +199,48 @@ func TestTwoChangesOfASessionWithoutARowDoNotPassEachOther(t *testing.T) {
 }
 
 func TestThePathAndItsPlaceAreOfOneMoment(t *testing.T) {
-	const session = "example-session"
+	const session, older = "example-session", "example-older"
 	type pair struct {
 		path  string
 		place int64
 		err   error
 	}
-	for name, ask := range map[string]func(context.Context, Store) (string, *int64, error){
-		"a-token-request": func(ctx context.Context, s Store) (string, *int64, error) {
-			told, err := s.Tell(ctx, offered, TokenRequest{Session: session, Holder: owner, Programs: both})
-			return string(told.Path), told.Place, err
-		},
-		"an-introspection": func(ctx context.Context, s Store) (string, *int64, error) {
-			stands, err := s.Stored(ctx, offered, Login{Session: session})
-			return stands.Path, stands.Place, err
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := fixture(t)
+	tell := func(ctx context.Context, s Store) (string, *int64, error) {
+		told, err := s.Tell(ctx, offered, TokenRequest{Session: session, Holder: owner, Programs: both, Replaces: []string{older}})
+		return string(told.Path), told.Place, err
+	}
+	stored := func(ctx context.Context, s Store) (string, *int64, error) {
+		stands, err := s.Stored(ctx, offered, Login{Session: session})
+		return stands.Path, stands.Place, err
+	}
+	movesThere := func(t *testing.T, s Store) { move(t, s, offered, change(session, 1, Legacy, Native)) }
+	for _, row := range []struct {
+		name, connected string
+		ask             func(context.Context, Store) (string, *int64, error)
+		meanwhile       func(*testing.T, Store)
+	}{
+		{"a-token-request", session, tell, movesThere},
+		{"an-introspection", session, stored, movesThere},
+		{"a-first-token-request-beside-the-session-that-it-replaces", older, tell, func(t *testing.T, s Store) {
 			connect(t, s, session, Legacy)
+			movesThere(t, s)
+			move(t, s, offered, change(older, 2, Legacy, Native))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := fixture(t)
+			connect(t, s, row.connected, Legacy)
 			mine, g, _ := oneConnection(t, s, afterItsFirstRead)
 			asked := make(chan pair, 1)
 			go func() {
-				path, place, err := ask(t.Context(), mine)
+				path, place, err := row.ask(t.Context(), mine)
 				if place == nil {
 					place = new(int64(-1))
 				}
 				asked <- pair{path, *place, err}
 			}()
 			testwait.Receive(t, "the end of its first read", g.entered)
-			move(t, s, offered, change(session, 1, Legacy, Native))
+			row.meanwhile(t, s)
 			g.open()
 			if got := testwait.Receive(t, "the answer", asked); got != (pair{"legacy", 0, nil}) {
 				t.Errorf("a change during the answer gave %+v, want legacy and 0, both from before it", got)
