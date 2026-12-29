@@ -10,7 +10,9 @@ for main in "${@:2}"; do
 	name=${main##*/}
 	name=${name%.lean}
 	"$tc/bin/lake" env "$tc/bin/lean" -c ".lake/build/ir/$name.main.c" "$main"
-	cc -O2 -DNDEBUG -I"$tc/include" -o ".lake/build/bin/$name" ".lake/build/ir/$name.main.c" \
+	# -fPIC: without it a program that names a constant of the shared libraries gets a copy of it that they never
+	# initialize (a copy relocation), and reads NULL before `main`.
+	cc -O2 -fPIC -DNDEBUG -I"$tc/include" -o ".lake/build/bin/$name" ".lake/build/ir/$name.main.c" \
 		-Wl,--whole-archive .lake/build/lib/libleanplug_LeanPlug.a -Wl,--no-whole-archive \
 		-L"$tc/lib/lean" -lLake_shared -lleanshared -Wl,-rpath,"$tc/lib:$tc/lib/lean" -Wl,-rpath-link,"$tc/lib" -Wl,--allow-shlib-undefined
 done
