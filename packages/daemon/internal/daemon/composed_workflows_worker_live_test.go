@@ -872,6 +872,13 @@ func composedWorkerProcess(t *testing.T) error {
 		} else if endErr != nil {
 			return endErr
 		}
+		if !submission.ExpectClosedStream {
+			if err := stream.writer.WriteFrame(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true, Status: "completed"}); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "RETURN_PROMPT_RESULT at=%s session=%s attempt=%s launch=%d prompt=%s\n",
+				time.Now().UTC().Format(time.RFC3339Nano), start.Session, start.Attempt, start.Launch, prompt.ID)
+		}
 		next = submission.AwaitNextTask
 		return output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed, ReportKey: key})
 	}
